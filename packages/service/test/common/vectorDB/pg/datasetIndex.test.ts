@@ -115,7 +115,7 @@ describe('getPgDatasetIndexName', () => {
   it('derives stable bounded names and rejects unsafe IDs', () => {
     expect(getPgDatasetIndexName(scope.datasetId)).toBe(`modeldata_fp16_${scope.datasetId}`);
     expect(getPgDatasetIndexName(scope.datasetId.toUpperCase())).toBe(
-      `modeldata_fp16_${scope.datasetId.toUpperCase()}`
+      `modeldata_fp16_${scope.datasetId}`
     );
     expect(() => getPgDatasetIndexName("bad'--")).toThrow(ZodError);
   });
@@ -153,6 +153,26 @@ describe('cancelPgDatasetIndexBuild', () => {
 });
 
 describe('ensurePgDatasetIndex', () => {
+  it('reuses canonical lowercase PG index and predicate when scope IDs are uppercase 24-hex', async () => {
+    rows = 20000;
+    index = { ...validIndex };
+    expect(
+      await ensurePgDatasetIndex({
+        teamId: scope.teamId.toUpperCase(),
+        datasetId: scope.datasetId.toUpperCase(),
+        ...callbacks
+      })
+    ).toEqual({
+      pgIndex: 'ready',
+      created: false
+    });
+    const countQuery = mocks.query.mock.calls.find(([sql]) =>
+      String(sql).includes('SELECT count(*)')
+    )?.[0];
+    expect(countQuery).toContain(`team_id = '${scope.teamId}'`);
+    expect(countQuery).toContain(`dataset_id = '${scope.datasetId}'`);
+  });
+
   it.each([false, true])(
     'never builds during cleanup after rows rebound above 10000, with invalid index=%s',
     async (exists) => {

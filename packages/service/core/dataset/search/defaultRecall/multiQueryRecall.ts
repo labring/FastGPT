@@ -1,4 +1,4 @@
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { getForbidCollectionIdList, filterCollectionByMetadata } from '../filter/collectionFilter';
 import { embeddingRecall } from './embeddingRecall';
 import { fullTextRecall } from './fullTextRecall';
@@ -74,18 +74,14 @@ export const multiQueryRecall = async ({
     return emptyMultiQueryRecallResult();
   }
 
-  const normalizedForbidCollectionIdList = Array.from(
-    new Set(forbidCollectionIdList.map((id) => normalizeEntityId(String(id))))
-  );
+  const normalizedForbidCollectionIdList = toUniqueNormalizedIds(forbidCollectionIdList);
   const normalizedReadableCollectionIdList =
     readableCollectionIdList !== undefined
-      ? Array.from(new Set(readableCollectionIdList.map((id) => normalizeEntityId(String(id)))))
+      ? toUniqueNormalizedIds(readableCollectionIdList)
       : undefined;
   const normalizedMetadataFilterCollectionIdList =
     metadataFilterCollectionIdList !== undefined
-      ? Array.from(
-          new Set(metadataFilterCollectionIdList.map((id) => normalizeEntityId(String(id))))
-        )
+      ? toUniqueNormalizedIds(metadataFilterCollectionIdList)
       : undefined;
 
   // 权限可读集合 ∩ 用户 metadata 过滤集合 → 有效过滤集合（AND 语义）。

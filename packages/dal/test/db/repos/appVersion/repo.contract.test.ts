@@ -1679,8 +1679,25 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
             modelIds: ['modern-model']
           })
       });
+      expect(modelResPlan.collation).toEqual({ locale: 'en', strength: 2 });
       expect(modelResPlan.explain.hasCollscan).toBe(false);
       expect(modelResPlan.explain.usesIndex('_id_')).toBe(true);
+
+      const resourceMatcherPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findResourcesByIdsAndResourceMatchers({
+            ids: [legacyId, newCreated._id],
+            matchers: [
+              { type: 'dataset', ids: [createEntityId().toUpperCase()] },
+              { type: 'skill', ids: ['Skill-Exact'] }
+            ]
+          })
+      });
+      expect(resourceMatcherPlan.collation).toEqual({ locale: 'en', strength: 2 });
+      expect(resourceMatcherPlan.explain.hasCollscan).toBe(false);
+      expect(resourceMatcherPlan.explain.usesIndex('_id_')).toBe(true);
 
       // 聚合 explain 验证 findLatestPublishedWorkflowsByAppIds 复用版本排序索引
       const aggregateExplain = inspectMongoExplainResult(

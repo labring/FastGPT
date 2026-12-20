@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import { asRedisLogicalKey, RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { AccountCancellationCache } from '@fastgpt/dal/redis/caches/accountCancellation';
 import { DailyActiveDedupeCache } from '@fastgpt/dal/redis/caches/dailyActiveDedupe';
 import { SystemVersionCache } from '@fastgpt/dal/redis/caches/systemVersion';
@@ -38,7 +38,11 @@ const EVAL_ID = '65f000000000000000000a08';
 
 describe('DAL Redis & BullMQ 24-hex entity ID normalization', () => {
   it('normalizes 24-hex IDs across Redis caches, leases, and session prefix scans', async () => {
-    const redis = new RedisCacheAdapter({});
+    const redis = new RedisCacheAdapter({
+      getCommandClient: () => {
+        throw new Error('Unexpected Redis command');
+      }
+    });
     const get = vi.spyOn(redis, 'get').mockResolvedValue(null);
     const getOrSet = vi.spyOn(redis, 'getOrSet').mockResolvedValue('v1');
     const getPair = vi.spyOn(redis, 'getPair').mockResolvedValue([null, null]);
@@ -47,7 +51,7 @@ describe('DAL Redis & BullMQ 24-hex entity ID normalization', () => {
     const iterateByPrefix = vi
       .spyOn(redis, 'iterateByPrefix')
       .mockImplementation(async function* () {
-        yield [`session-token:{${USER_ID}:device1}`];
+        yield [asRedisLogicalKey(`session-token:{${USER_ID}:device1}`)];
       });
     const logger = { warn: vi.fn() };
 
@@ -217,6 +221,8 @@ describe('DAL Redis & BullMQ 24-hex entity ID normalization', () => {
     expect(getJobScheduler).toHaveBeenLastCalledWith(DATASET_ID);
     await datasetSync.removeScheduler(DATASET_ID.toUpperCase());
     expect(removeJobScheduler).toHaveBeenLastCalledWith(DATASET_ID);
+    await datasetSync.removeSchedulerByKey(DATASET_ID.toUpperCase());
+    expect(removeJobScheduler).toHaveBeenLastCalledWith(DATASET_ID.toUpperCase());
 
     const evalMq = new EvaluationMQService(binding);
     await evalMq.addJob({ evalId: EVAL_ID.toUpperCase() });

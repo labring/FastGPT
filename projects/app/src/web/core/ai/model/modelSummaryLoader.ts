@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type {
   GetModelSummariesBody,
   GetModelSummariesResponse,
@@ -18,7 +19,12 @@ export const createModelSummaryLoader = (
   };
   type Key = { identity: string; modelId: string; appId?: string };
   const cache = new Map<string, Entry>();
-  const getKey = ({ identity, modelId, appId }: Key) => JSON.stringify([identity, modelId, appId]);
+  const getKey = ({ identity, modelId, appId }: Key) =>
+    JSON.stringify([
+      identity,
+      normalizeEntityId(modelId),
+      appId ? normalizeEntityId(appId) : appId
+    ]);
   const save = (key: string, entry: Entry) => {
     cache.set(key, entry);
     if (cache.size > 256) cache.delete(cache.keys().next().value!);
@@ -36,7 +42,8 @@ export const createModelSummaryLoader = (
     outLinkAuthData?: GetModelSummariesBody['outLinkAuthData'];
     force?: boolean;
   }) => {
-    const key = getKey({ identity, modelId, appId });
+    const normalizedModelId = normalizeEntityId(modelId);
+    const key = getKey({ identity, modelId: normalizedModelId, appId });
     const cached = cache.get(key);
     if (cached && (cached.expiresAt === Infinity || (!force && cached.expiresAt > Date.now()))) {
       return cached.promise;
@@ -48,7 +55,9 @@ export const createModelSummaryLoader = (
           // 请求发出后可能已通过新 catalog 确认状态，旧响应不能覆盖新选择。
           const newer = cache.get(key);
           if (newer !== entry && newer?.detail) return newer.detail;
-          const detail = response.models.find((model) => model.modelId === modelId);
+          const detail = response.models.find(
+            (model) => normalizeEntityId(model.modelId) === normalizedModelId
+          );
           if (!detail) throw new Error('Missing model display details');
           entry.detail = detail;
           entry.expiresAt = Date.now() + 30_000;

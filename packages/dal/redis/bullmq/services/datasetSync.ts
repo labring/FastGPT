@@ -205,9 +205,14 @@ export class DatasetSyncMQService {
     return this.getQueue().getJobScheduler(normalizeEntityId(String(datasetId)));
   }
 
-  /** 删除 dataset sync scheduler。 */
+  /** 按规范业务 ID 删除 dataset sync scheduler。 */
   removeScheduler(datasetId: string) {
     return this.getQueue().removeJobScheduler(normalizeEntityId(String(datasetId)));
+  }
+
+  /** 按枚举得到的 BullMQ 物理调度键原样删除（供对账清理历史大写残留键，避免误删新建的小写调度）。 */
+  removeSchedulerByKey(schedulerKey: string) {
+    return this.getQueue().removeJobScheduler(String(schedulerKey));
   }
 }
 

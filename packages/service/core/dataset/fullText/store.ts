@@ -1,7 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataRecallItemDTO } from '@fastgpt/dal/db/repos/datasetData/repo.type';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId, toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { recallFullTextFromVectorStore } from '../../../common/vectorDB/controller';
 import type { FullTextSearchProps, FullTextSearchItem } from '../../../common/vectorDB/type';
 
@@ -26,16 +26,12 @@ export const searchVectorFullTextDocs = async (
 ): Promise<VectorFullTextDocHit[]> => {
   if (props.limit <= 0 || !props.query.trim() || !props.datasetIds.length) return [];
   const teamId = normalizeEntityId(String(props.teamId));
-  const datasetIds = Array.from(
-    new Set(props.datasetIds.map((id) => normalizeEntityId(String(id))))
-  );
-  const forbidCollectionIdList = Array.from(
-    new Set(props.forbidCollectionIdList.map((id) => normalizeEntityId(String(id))))
-  );
+  const datasetIds = toUniqueNormalizedIds(props.datasetIds);
+  const forbidCollectionIdList = toUniqueNormalizedIds(props.forbidCollectionIdList);
   const forbidden = new Set(forbidCollectionIdList);
   const filterCollectionIdList =
     props.filterCollectionIdList !== undefined
-      ? Array.from(new Set(props.filterCollectionIdList.map((id) => normalizeEntityId(String(id)))))
+      ? toUniqueNormalizedIds(props.filterCollectionIdList)
       : undefined;
   const allowed = filterCollectionIdList?.filter((id) => !forbidden.has(id));
   if (allowed?.length === 0) return [];
@@ -64,8 +60,8 @@ export const searchVectorFullTextDocs = async (
       const colId = normalizeEntityId(String(hit.collectionId));
       return Boolean(colId) && !forbidden.has(colId) && (!allowedSet || allowedSet.has(colId));
     });
-    const hitCollectionIds = Array.from(
-      new Set(scopedHits.map((hit) => normalizeEntityId(String(hit.collectionId))))
+    const hitCollectionIds = toUniqueNormalizedIds(
+      scopedHits.map((hit) => String(hit.collectionId))
     );
 
     // 扩候后底层引擎（如 PG 从 AND 放宽到 OR）可能重排完整 Top-K，每轮须按当前轮有序命中重新映射与去重。

@@ -778,8 +778,13 @@ export type CapturableMongoModelMethod =
   | 'deleteMany'
   | 'findOneAndUpdate';
 
+type MongoExplainCollationOptions = Parameters<ReturnType<Model<unknown>['find']>['collation']>[0];
+
+const isMongoCollationOptions = (value: unknown): value is MongoExplainCollationOptions =>
+  isPlainRecord(value) && typeof value.locale === 'string';
+
 /**
- * 拦截真实发出的 Mongoose 查询/更新命令，提取真实 `filter`（及可选 `sort`）并执行 `explain('executionStats')`，
+ * 拦截真实发出的 Mongoose 查询/更新命令，提取真实 `filter`（及可选 `sort`、`collation`）并执行 `explain('executionStats')`，
  * 防止手抄伪造 filter 导致索引测试失真。
  */
 export const captureAndExplainMongoQuery = async <TDoc>({
@@ -793,33 +798,50 @@ export const captureAndExplainMongoQuery = async <TDoc>({
 }): Promise<{
   filter: Record<string, unknown>;
   sort?: Record<string, unknown>;
+  collation?: MongoExplainCollationOptions;
   explain: InspectedMongoExplain;
 }> => {
   let capturedFilter: Record<string, unknown> | undefined;
   let capturedSort: Record<string, unknown> | undefined;
+  let capturedCollation: MongoExplainCollationOptions | undefined;
 
   const original = model[method] as (...args: unknown[]) => unknown;
   const patched = function (this: unknown, ...args: unknown[]) {
-    if (capturedFilter === undefined) {
+    const isFirstCall = capturedFilter === undefined;
+    if (isFirstCall) {
       capturedFilter = isPlainRecord(args[0]) ? { ...args[0] } : {};
       const optionsArg = method === 'find' || method === 'findOne' ? args[2] : args[1];
       if (isPlainRecord(optionsArg) && isPlainRecord(optionsArg.sort)) {
         capturedSort = { ...optionsArg.sort };
       }
+      if (isPlainRecord(optionsArg) && isMongoCollationOptions(optionsArg.collation)) {
+        capturedCollation = { ...optionsArg.collation };
+      }
     }
     const result = original.apply(this, args);
-    if (
-      (method === 'find' || method === 'findOne') &&
-      isPlainRecord(result) &&
-      typeof result.sort === 'function'
-    ) {
-      const originalSort = result.sort as (...sortArgs: unknown[]) => unknown;
-      result.sort = function (this: unknown, ...sortArgs: unknown[]) {
-        if (capturedSort === undefined && isPlainRecord(sortArgs[0])) {
-          capturedSort = { ...sortArgs[0] };
-        }
-        return originalSort.apply(this, sortArgs);
-      };
+    if ((method === 'find' || method === 'findOne') && isPlainRecord(result)) {
+      if (typeof result.sort === 'function') {
+        const originalSort = result.sort as (...sortArgs: unknown[]) => unknown;
+        result.sort = function (this: unknown, ...sortArgs: unknown[]) {
+          if (isFirstCall && capturedSort === undefined && isPlainRecord(sortArgs[0])) {
+            capturedSort = { ...sortArgs[0] };
+          }
+          return originalSort.apply(this, sortArgs);
+        };
+      }
+      if (typeof result.collation === 'function') {
+        const originalCollation = result.collation as (...collationArgs: unknown[]) => unknown;
+        result.collation = function (this: unknown, ...collationArgs: unknown[]) {
+          if (
+            isFirstCall &&
+            capturedCollation === undefined &&
+            isMongoCollationOptions(collationArgs[0])
+          ) {
+            capturedCollation = { ...collationArgs[0] };
+          }
+          return originalCollation.apply(this, collationArgs);
+        };
+      }
     }
     return result;
   };
@@ -844,13 +866,20 @@ export const captureAndExplainMongoQuery = async <TDoc>({
     throw new Error(`captureAndExplainMongoQuery: expected model.${method}() to be invoked`);
   }
 
-  const rawExplain = await model
-    .find(capturedFilter, { _id: 1 }, capturedSort !== undefined ? { sort: capturedSort } : {})
-    .explain('executionStats');
+  const explainQuery = model.find(
+    capturedFilter,
+    { _id: 1 },
+    capturedSort !== undefined ? { sort: capturedSort } : {}
+  );
+  if (capturedCollation !== undefined) {
+    explainQuery.collation(capturedCollation);
+  }
+  const rawExplain = await explainQuery.explain('executionStats');
 
   return {
     filter: capturedFilter,
     ...(capturedSort !== undefined ? { sort: capturedSort } : {}),
+    ...(capturedCollation !== undefined ? { collation: capturedCollation } : {}),
     explain: inspectMongoExplainResult(rawExplain)
   };
 };

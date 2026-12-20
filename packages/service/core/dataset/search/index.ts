@@ -1,4 +1,4 @@
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId, toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { withDatasetSearchPerf } from '../../../common/opsPerf/datasetSearch';
 import { getVectorCount } from '../../../common/vectorDB/controller';
 import type { DefaultSearchDatasetDataProps, SearchDatasetDataResponse } from './type';
@@ -21,9 +21,7 @@ export const defaultSearchDatasetData = async ({
   ...props
 }: DefaultSearchDatasetDataProps): Promise<SearchDatasetDataResponse> => {
   const teamId = normalizeEntityId(String(props.teamId));
-  const datasetIds = Array.from(
-    new Set(props.datasetIds.map((id) => normalizeEntityId(String(id))))
-  );
+  const datasetIds = toUniqueNormalizedIds(props.datasetIds);
   const textQueries = props.textQueries.map((query) => query.trim()).filter(Boolean);
   const query = textQueries.join('\n');
 

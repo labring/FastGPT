@@ -6,7 +6,7 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -233,8 +233,8 @@ export const dispatchAgentDatasetSearch = async ({
 
   const nodeSummary = createNodeSummary();
   try {
-    const requestedDatasetIds = Array.from(
-      new Set(datasetParams.datasets.map((item) => normalizeEntityId(String(item.datasetId))))
+    const requestedDatasetIds = toUniqueNormalizedIds(
+      datasetParams.datasets.map((item) => item.datasetId)
     );
     const datasetIds = datasetParams.authTmbId
       ? await filterDatasetsByTmbId({
