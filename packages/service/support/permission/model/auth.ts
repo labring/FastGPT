@@ -91,7 +91,7 @@ export const getAuthorizedModelIds = async ({
       catalogVersion: handle.version,
       hasManagePer
     });
-    if (cached) return new Set(cached.modelIds);
+    if (cached) return new Set(cached.modelIds.map(normalizeEntityId));
   }
 
   const [groups, orgs, aclList] = await Promise.all([
@@ -139,7 +139,7 @@ export const getAuthorizedModelIds = async ({
         grantedIds.has(normalizedModelId)
       );
     })
-    .map((model) => model.modelId);
+    .map((model) => normalizeEntityId(model.modelId));
 
   if (!isOutLink && !includeInactive) {
     await setMemberModelsCache({

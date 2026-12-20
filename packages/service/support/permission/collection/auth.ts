@@ -18,6 +18,7 @@ import { getTmbPermission } from '../controller';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 /**
  * The minimal fields of a `dataset_collections` document that are required to
@@ -77,25 +78,25 @@ export async function getCollectionPermissionMap({
 }): Promise<Map<string, PermissionValueType>> {
   if (collections.length === 0) return new Map();
 
-  const normalizedTeamId = String(teamId);
-  const normalizedTmbId = String(tmbId);
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedTmbId = normalizeEntityId(String(tmbId));
   const permissionRows = await injectRepo(
     ResourcePermissionRepoToken
   ).findByResourceIdsWithAnyPermissionBits({
     teamId: normalizedTeamId,
     resourceType: PerResourceTypeEnum.collection,
-    resourceIds: collections.map((item) => String(item._id)),
+    resourceIds: collections.map((item) => normalizeEntityId(String(item._id))),
     tmbId: normalizedTmbId,
-    groupIds: groupIds.map(String),
-    orgIds: orgIds.map(String),
+    groupIds: groupIds.map((id) => normalizeEntityId(String(id))),
+    orgIds: orgIds.map((id) => normalizeEntityId(String(id))),
     permissionMask: COLLECTION_READABLE_ROLE_MASK
   });
 
   const personalPermissions = new Map<string, PermissionValueType>();
   const inheritedPermissions = new Map<string, PermissionValueType[]>();
   for (const row of permissionRows) {
-    const resourceId = String(row.resourceId);
-    if (String(row.tmbId ?? '') === normalizedTmbId) {
+    const resourceId = normalizeEntityId(String(row.resourceId));
+    if (normalizeEntityId(String(row.tmbId ?? '')) === normalizedTmbId) {
       personalPermissions.set(resourceId, row.permission);
       continue;
     }
@@ -106,7 +107,7 @@ export async function getCollectionPermissionMap({
 
   return new Map(
     collections.map((collection) => {
-      const resourceId = String(collection._id);
+      const resourceId = normalizeEntityId(String(collection._id));
       const personalPermission = personalPermissions.get(resourceId);
       const role =
         personalPermission !== undefined
@@ -208,19 +209,21 @@ export async function canShortCircuitCollectionPermission({
 }): Promise<boolean> {
   if (datasetIds.length === 0) return true;
 
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedDatasetIds = datasetIds.map((id) => normalizeEntityId(String(id)));
   const info = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true }));
-  if (String(info.teamId) !== String(teamId)) return false;
+  if (normalizeEntityId(String(info.teamId)) !== normalizedTeamId) return false;
   if (!ignoreTeamOwner && info.permission.isOwner) return true;
 
   // 普通成员（含团队管理员）：全部 Dataset 均处于关闭态才短路。关闭态 ⇒ 不存在自定义
   // collection 权限，由「开关是唯一入口」保证：未启用时所有 collection 写路径都会拒绝。
   const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
-    datasetIds: datasetIds.map(String)
+    datasetIds: normalizedDatasetIds
   });
   const flags = new Map<string, boolean | undefined>(
-    datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
+    datasets.map((ds) => [normalizeEntityId(String(ds._id)), ds.collectionPermissionEnabled])
   );
-  return datasetIds.every((id) => flags.get(id) !== true);
+  return normalizedDatasetIds.every((id) => flags.get(id) !== true);
 }
 
 /**
@@ -255,12 +258,18 @@ export async function resolveReadableCollectionIds({
 }): Promise<string[] | undefined> {
   if (datasetIds.length === 0) return undefined;
 
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedTmbId = normalizeEntityId(String(tmbId));
+  const normalizedDatasetIds = Array.from(
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id))))
+  );
+
   // 团队 owner（除非要求遵守文件 ACL）或全部关闭态 → 短路，无需 collection 级过滤
   if (
     await canShortCircuitCollectionPermission({
-      teamId,
-      datasetIds,
-      tmbId,
+      teamId: normalizedTeamId,
+      datasetIds: normalizedDatasetIds,
+      tmbId: normalizedTmbId,
       tmbInfo,
       ignoreTeamOwner
     })
@@ -272,8 +281,8 @@ export async function resolveReadableCollectionIds({
   const { items: collections, skippedCount } = await injectRepo(
     DatasetCollectionRepoToken
   ).listPermissionItems({
-    teamId: String(teamId),
-    datasetIds: datasetIds.map(String),
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
     excludeFolder: true
   });
   // 只有候选集完整（无损坏跳过行）且为空时，才能判定不存在 file collection 并短路；
@@ -281,32 +290,34 @@ export async function resolveReadableCollectionIds({
   if (collections.length === 0) return skippedCount === 0 ? undefined : [];
 
   const datasets = await injectRepo(DatasetRepoToken).listCollectionPermissionFlagsByIds({
-    datasetIds: datasetIds.map(String)
+    datasetIds: normalizedDatasetIds
   });
   const flagMap = new Map<string, boolean | undefined>(
-    datasets.map((ds) => [String(ds._id), ds.collectionPermissionEnabled])
+    datasets.map((ds) => [normalizeEntityId(String(ds._id)), ds.collectionPermissionEnabled])
   );
 
   // 按 datasetId 分组，逐 dataset 并行解析可读 ID（各 dataset 独立、候选 `$in` 限定）
   const byDataset = new Map<string, CollectionPermissionItemType[]>();
   for (const collection of collections) {
-    const datasetId = String(collection.datasetId);
+    const datasetId = normalizeEntityId(String(collection.datasetId));
     const list = byDataset.get(datasetId) ?? [];
     list.push(collection);
     byDataset.set(datasetId, list);
   }
 
   const [groupIds, orgIds] = await Promise.all([
-    getGroupsByTmbId({ tmbId, teamId }).then((list) => list.map((item) => String(item._id))),
-    getOrgIdSetWithParentByTmbId({ tmbId, teamId })
+    getGroupsByTmbId({ tmbId: normalizedTmbId, teamId: normalizedTeamId }).then((list) =>
+      list.map((item) => String(item._id))
+    ),
+    getOrgIdSetWithParentByTmbId({ tmbId: normalizedTmbId, teamId: normalizedTeamId })
   ]);
 
   const readableNested = await Promise.all(
     Array.from(byDataset.entries()).map(([datasetId, datasetCollections]) =>
       getReadableCollectionIds({
         collections: datasetCollections,
-        tmbId,
-        teamId,
+        tmbId: normalizedTmbId,
+        teamId: normalizedTeamId,
         groupIds,
         orgIds: Array.from(orgIds),
         // 前置条件已保证 dataset read 通过；关闭态 dataset 在此短路为全部可读

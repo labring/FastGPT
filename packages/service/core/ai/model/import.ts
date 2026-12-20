@@ -102,7 +102,9 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
     const retainedModelIds = new Set(
       resolvedModels.filter((model) => model.isExistingModel).map((model) => model.modelId)
     );
-    const removedModels = existingModels.filter(({ _id }) => !retainedModelIds.has(_id));
+    const removedModels = existingModels.filter(
+      ({ _id }) => !retainedModelIds.has(normalizeEntityId(_id))
+    );
     await deleteModelRecords(
       removedModels.map(({ _id }) => _id),
       tx

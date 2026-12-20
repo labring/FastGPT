@@ -755,4 +755,29 @@ describe('getAuthorizedModelIds', () => {
     const clearedUpper = await clearMemberModelsCache({ teamId: teamId.toUpperCase() });
     expect(clearedUpper.deletedCount).toBe(1);
   });
+
+  it('normalizes uppercase 24-hex modelIds when reading member model cache', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    await grant(created.modelId, tmbId);
+
+    // 模拟历史脏缓存中包含大写 24-hex modelId
+    await getTmpDataCollection().insertOne({
+      dataId: `my_models--${teamId}--${tmbId}`,
+      data: {
+        teamId,
+        tmbId,
+        modelIds: [created.modelId.toUpperCase()],
+        catalogVersion: handle.version,
+        hasManagePer: false
+      },
+      expireAt: new Date(Date.now() + 60_000)
+    });
+
+    const authorizedIds = await getAuthorizedModelIds({ actor, handle });
+    expect(authorizedIds.has(created.modelId)).toBe(true);
+    expect(await authModels({ actor, modelIds: [created.modelId.toUpperCase()], handle })).toEqual(
+      []
+    );
+  });
 });

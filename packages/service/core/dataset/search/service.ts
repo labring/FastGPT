@@ -1,4 +1,5 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import type {
   DatasetSearchTagCondition,
@@ -21,7 +22,10 @@ export const search = async ({
 }: DatasetSearchProps): Promise<DatasetSearchResult> => {
   const start = Date.now();
   const { actor, capabilities } = context;
-  const datasetIds = [...new Set(input.scope.datasetIds)];
+  const normalizedTeamId = normalizeEntityId(String(actor.teamId));
+  const datasetIds = [
+    ...new Set(input.scope.datasetIds.map((id) => normalizeEntityId(String(id))))
+  ];
   if (datasetIds.length === 0)
     throw new UserConfigError(
       'At least one dataset is required',
@@ -32,7 +36,8 @@ export const search = async ({
   const datasets = await Promise.all(
     datasetIds.map(async (datasetId) => {
       const dataset = await deps.permissions.loadReadableDataset({ actor, datasetId });
-      if (String(dataset.teamId) !== actor.teamId) throw DatasetErrEnum.unAuthDataset;
+      if (normalizeEntityId(String(dataset.teamId)) !== normalizedTeamId)
+        throw DatasetErrEnum.unAuthDataset;
       if (dataset.type === DatasetTypeEnum.folder) {
         throw new UserConfigError(
           'Search targets must be datasets, not folders',

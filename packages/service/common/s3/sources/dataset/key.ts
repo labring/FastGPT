@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isS3ObjectKey } from '../../utils';
 
 /**
@@ -36,11 +37,14 @@ export function isAuthorizedDatasetFileS3Key({
   const parsedKey = parseDatasetFileS3Key(key);
   if (!parsedKey) return false;
 
+  const normalizedParsedDatasetId = normalizeEntityId(parsedKey.datasetId);
   if (Array.isArray(datasetId)) {
-    return datasetId.some((id) => id && parsedKey.datasetId === String(id));
+    return datasetId.some(
+      (id) => id && normalizedParsedDatasetId === normalizeEntityId(String(id))
+    );
   }
 
-  return !!datasetId && parsedKey.datasetId === String(datasetId);
+  return !!datasetId && normalizedParsedDatasetId === normalizeEntityId(String(datasetId));
 }
 
 /**

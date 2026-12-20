@@ -152,4 +152,33 @@ describe('defaultSearchDatasetData', () => {
     );
     expect(mockSearchDatasetData).toHaveBeenCalledWith(expect.objectContaining({ userKey }));
   });
+
+  it('normalizes and deduplicates uppercase 24-hex teamId and datasetIds', async () => {
+    const teamId = '6b23a389681a1ecb8ac18a01';
+    const datasetId = '6b23a389681a1ecb8ac18a02';
+
+    await defaultSearchDatasetData({
+      metadataFilterEnabled: false,
+      histories: [],
+      teamId: teamId.toUpperCase(),
+      datasetIds: [datasetId.toUpperCase(), datasetId],
+      model: embeddingModel,
+      textQueries: ['alpha'],
+      limit: 5000,
+      datasetSearchUsingExtensionQuery: false
+    });
+
+    expect(mockDatasetSearchQueryExtension).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId,
+        datasetIds: [datasetId]
+      })
+    );
+    expect(mockSearchDatasetData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId,
+        datasetIds: [datasetId]
+      })
+    );
+  });
 });

@@ -50,7 +50,7 @@ export const getStaticModelReference = (reference: { modelId?: unknown }) => {
 export const createReferenceModelLookup = <Model extends { modelId: string }>(
   models: readonly Model[]
 ) => {
-  const byId = new Map(models.map((model) => [model.modelId, model]));
+  const byId = new Map(models.map((model) => [normalizeEntityId(model.modelId), model]));
   const find = ({ modelId }: ModelReferenceType) => {
     if (typeof modelId !== 'string' || isEmptyModelValue(modelId)) return undefined;
     return byId.get(normalizeEntityId(modelId));
@@ -68,7 +68,7 @@ export const computeAppModelIssues = ({
   lookup: IssueModelLookup;
   deletedModelTypeById?: ReadonlyMap<string, string>;
 }): AppModelIssue[] =>
-  Array.from(new Set(modelIds))
+  Array.from(new Set(modelIds.map(normalizeEntityId)))
     .sort()
     .flatMap((modelId) => {
       const model = lookup.byId.get(modelId);

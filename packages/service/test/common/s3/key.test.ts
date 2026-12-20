@@ -218,6 +218,14 @@ describe('authorized S3 object key helpers', () => {
     });
     expect(isAuthorizedDatasetFileS3Key({ key, datasetId: 'dataset-1' })).toBe(true);
     expect(isAuthorizedDatasetFileS3Key({ key, datasetId: 'dataset-2' })).toBe(false);
+
+    const hexDatasetId = '6b23a389681a1ecb8ac18a73';
+    expect(
+      isAuthorizedDatasetFileS3Key({
+        key: `dataset/${hexDatasetId}/file/demo.png`,
+        datasetId: [hexDatasetId.toUpperCase()]
+      })
+    ).toBe(true);
   });
 
   it('authorizes temp file keys by exact team path segment', () => {

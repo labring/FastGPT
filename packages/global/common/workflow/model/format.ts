@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '../../string/entityId';
 import { ModelTypeEnum } from '../../../core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '../../../core/ai/model/reference';
 import { isSystemModel } from '../../../core/ai/model/utils';
@@ -45,8 +46,13 @@ const getSystemFallbackModelId = ({
   type: ModelTypeEnum;
 }) => {
   const defaultModelId = defaultModelIds[type];
+  const normalizedDefaultModelId =
+    defaultModelId !== undefined ? normalizeEntityId(defaultModelId) : undefined;
   const defaultModel = models.find(
-    (item) => isSystemModel(item) && item.modelId === defaultModelId && item.type === type
+    (item) =>
+      isSystemModel(item) &&
+      normalizeEntityId(item.modelId) === normalizedDefaultModelId &&
+      item.type === type
   );
   if (defaultModel) return defaultModel.modelId;
   if (type in defaultModelIds && defaultModelId === undefined) return '';
@@ -120,8 +126,13 @@ export const formatModels = ({
     defaultWhenEmpty?: boolean;
     feature: WorkflowModelFeature;
   }) => {
-    const matchedModelById = !isEmptyModelValue(modelId)
-      ? models.find((item) => item.modelId === String(modelId) && item.type === type)
+    const normalizedModelId = !isEmptyModelValue(modelId)
+      ? normalizeEntityId(String(modelId))
+      : undefined;
+    const matchedModelById = normalizedModelId
+      ? models.find(
+          (item) => normalizeEntityId(item.modelId) === normalizedModelId && item.type === type
+        )
       : undefined;
     // 旧 model 标识与跨环境导入只允许匹配系统模型，避免误命中团队私有模型。
     const matchedModelByName =

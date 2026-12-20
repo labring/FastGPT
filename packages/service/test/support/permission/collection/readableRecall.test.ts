@@ -332,4 +332,28 @@ describe.sequential('resolveReadableCollectionIds', () => {
       })
     ).resolves.toEqual([String(validFile._id)]);
   });
+
+  it('does not bypass collection permission filtering when datasetId is uppercase 24-hex', async () => {
+    const users = await getFakeUsers(2);
+    const teamId = String(users.owner.teamId);
+    const dataset = await createDataset({ user: users.owner });
+    const datasetId = String(dataset._id);
+    const readableFile = await createCollection({ user: users.owner, datasetId, name: 'readable' });
+    await createCollection({ user: users.owner, datasetId, name: 'hidden' });
+
+    await enableDatasetCollectionPermissions({ teamId, datasetId });
+    await grantCollectionRead({
+      teamId,
+      collectionId: String(readableFile._id),
+      tmbId: String(users.members[0].tmbId)
+    });
+
+    await expect(
+      resolveReadableCollectionIds({
+        teamId: teamId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        tmbId: String(users.members[0].tmbId).toUpperCase()
+      })
+    ).resolves.toEqual([String(readableFile._id)]);
+  });
 });
