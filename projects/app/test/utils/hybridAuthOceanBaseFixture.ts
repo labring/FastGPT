@@ -96,12 +96,16 @@ export const createHybridAuthReadOnlyMockExecutor = (
     seededPermissionRows?: SeededPermissionRow[];
     owner?: HybridAuthOwnerIdentity;
     ownerOptions?: HybridAuthOwnerSeedOptions;
+    mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
   }
 ) => {
-  const { seededPermissionRows = [], owner, ownerOptions } = options ?? {};
+  const { seededPermissionRows = [], owner, ownerOptions, mockObHandler } = options ?? {};
   return createMockOceanBaseKysely((query) => {
     const normalizedSql = query.sql.trim().toLowerCase();
     if (!normalizedSql.startsWith('select')) {
+      if (mockObHandler) {
+        return mockObHandler(query);
+      }
       throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
     }
     if (normalizedSql.includes('`resource_permissions`')) {
@@ -183,6 +187,9 @@ export const createHybridAuthReadOnlyMockExecutor = (
           }
         ]
       };
+    }
+    if (mockObHandler) {
+      return mockObHandler(query);
     }
     throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
   });
@@ -297,6 +304,7 @@ export const withHybridOceanBaseMongoRuntime = async (
     ownerOptions?: HybridAuthOwnerSeedOptions;
     defaultGroup?: HybridAuthDefaultGroupSeed;
     transactionRunner?: DbTransactionRunner;
+    mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
   }
 ): Promise<void> => {
   const resolvedAuthTeamId = options?.authTeamId ?? options?.owner?.teamId;
@@ -323,7 +331,8 @@ export const withHybridOceanBaseMongoRuntime = async (
       const readOnlyMockOb = createHybridAuthReadOnlyMockExecutor(mockDefaultGroup, {
         seededPermissionRows: options?.seededPermissionRows,
         owner: options?.owner,
-        ownerOptions: options?.ownerOptions
+        ownerOptions: options?.ownerOptions,
+        mockObHandler: options?.mockObHandler
       });
       const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
       configureDbRuntime({
@@ -332,7 +341,8 @@ export const withHybridOceanBaseMongoRuntime = async (
         oceanBaseExecutorResolver: () => readOnlyMockOb.db,
         transactionRunner:
           options?.transactionRunner ??
-          (async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })),
+          (async ({ execute }) =>
+            execute(options?.mockObHandler ? readOnlyMockOb.db : { engine: 'oceanbase-hybrid' })),
         fallbackMongo: {
           mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
           mongoModelBinder: mongoDeps.mongoModelBinder,
