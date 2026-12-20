@@ -11,6 +11,7 @@ import { isProVersion } from '../../common/system/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { resolveApiKeyScope } from './utils';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 
 const ApiKeyAppIdCredentialReg = /^(.+)-([a-fA-F0-9]{24})$/;
@@ -34,7 +35,7 @@ export function resolveOpenApiCredential(rawCredential: string) {
 
   return {
     apikey: match[1],
-    parsedAppId: match[2]
+    parsedAppId: normalizeEntityId(match[2])
   };
 }
 
