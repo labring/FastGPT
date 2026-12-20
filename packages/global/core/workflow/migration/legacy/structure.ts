@@ -4,6 +4,9 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '../../node/constant';
+import { PluginInputModule } from '../../template/system/pluginInput';
+import { PluginOutputModule } from '../../template/system/pluginOutput';
+import { WorkflowStart } from '../../template/system/workflowStart';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
 
@@ -11,6 +14,11 @@ const inputTypes = new Set<string>(Object.values(FlowNodeInputTypeEnum));
 const outputTypes = new Set(Object.values(FlowNodeOutputTypeEnum));
 const nodeTypes = new Set(Object.values(FlowNodeTypeEnum));
 const legacyNodeTypes = new Set(['userGuide', 'pluginConfig']);
+const templatesByLegacyName = new Map([
+  ['workflow:template.plugin_start', PluginInputModule],
+  ['common:core.module.template.self_output', PluginOutputModule],
+  ['common:core.module.template.work_start', WorkflowStart]
+]);
 const valueTypes = new Set(Object.values(WorkflowIOValueTypeEnum));
 const variableTypes = new Set(Object.values(VariableInputEnum));
 // 这些字段在历史数据中允许为 null；迁移后删除 null，让 canonical schema 只接收有效值或缺省值。
@@ -218,8 +226,13 @@ export const migrateLegacyWorkflowStructureData = ({
         typeof node.moduleId === 'string' && node.moduleId ? node.moduleId : `legacy-${index}`;
     }
     // 节点名称缺失时使用 flowNodeType 或 nodeId，保证 UI 和 schema 获得字符串。
-    if (typeof node.name !== 'string')
+    if (typeof node.name !== 'string') {
       node.name = String(node.flowNodeType ?? node.flowType ?? node.nodeId);
+    } else {
+      // 仅迁移对应节点的旧模板键，保留用户改名和已翻译的标题。
+      const template = templatesByLegacyName.get(node.name);
+      if (template && template.flowNodeType === node.flowNodeType) node.name = template.name;
+    }
     if (
       node.flowNodeType === 'lafModule' ||
       typeof node.flowNodeType !== 'string' ||
