@@ -6,8 +6,7 @@ import { SourceMemberSchema } from '../../user/type';
 import { UsageSourceEnum } from './constants';
 import { UsageSourceWriteSchema } from './type';
 
-const UsageObjectIdSchema = ObjectIdSchema.overwrite((id) => id.toLowerCase());
-const UsageIdsSchema = z.array(UsageObjectIdSchema).overwrite((ids) => [...new Set(ids)]);
+const UsageIdsSchema = z.array(ObjectIdSchema).overwrite((ids) => [...new Set(ids)]);
 
 export const UsageSubjectFilterSchema = z.discriminatedUnion('type', [
   z.strictObject({
