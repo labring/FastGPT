@@ -21,6 +21,7 @@ sources:
   - packages/service/core/workflow/dispatch/tools/runUpdateVar.ts
   - packages/service/core/workflow/dispatch/ai/toolcall/toolProvider/createToolCallToolProvider.ts
   - packages/service/core/workflow/dispatch/ai/agentLoopCore/application/runtime/workflowToolRunner.ts
+  - packages/service/test/core/workflow/dispatch/ai/agentLoopCore/runtime/workflowToolRunner.test.ts
   - packages/service/core/workflow/dispatch/loopRun/runLoopRun.ts
   - packages/service/core/workflow/dispatch/parallelRun/runParallelRun.ts
   - packages/service/core/workflow/dispatch/child/runApp.ts
@@ -65,7 +66,7 @@ baseline: "cd4fea54d75c013464761450262dfb7ef135edb2"
 | --- | --- | --- |
 | C1 | 基础/边界；D0 | 变量更新节点依次写 `n=0`、`flag=false`、`text=""`、`obj={items:[1,2]}`，紧接条件判断和输出节点读取。文件变量写回已知私有文件运行 URL，密码改为测试新值；先调试，再用独立会话发布运行并刷新。 |
 | C2 | 边界；服务入口、两个工具均已进入 gate | 使用真实 provider 先启动 S 再启动 F，但先放行 F，等待其 Promise 返回并读取父 b=B1，再放行 S；复位后交换发起顺序，仍保持 F 先完成。比较最终父 Context 变量、两个工具输出和实际数据库响应，不伪造 MQ 或聊天并发。 |
-| C3 | 异常/恢复；D0 | 单工具写变量并完成一个输出节点后触发错误，调用者继续到消费者；以相同前序节点后正常暂停表单作独立对照。暂停后沿用 chatId 提交表单，核对恢复后的变量与前序 gate 次数。 |
+| C3 | 异常/恢复；D0 | 单工具写变量，工具内 HTTP 节点把已完成节点的输出和本轮标识发给返回 503 的 gate，父流程继续读取变量；以相同前序节点后正常暂停表单作独立对照。暂停后沿用 chatId 提交表单，核对恢复后的变量与前序 gate 次数。 |
 | C4 | 边界；D0，循环只含一项 | 循环内先写 `a="checkpoint"` 并请求一次 RUN gate，再暂停于表单节点；记录暂停结果，提交表单恢复，执行后续消费者。不得把恢复当成新会话。 |
 | C5 | 异常/恢复；D0 | 并行容器两个任务：任务 0 第一次写入 `a="failed"` 后失败、重试成功写 `a="retry-ok"`；任务 1 独立写 `b="B1"`。启用一次重试，验证每次尝试的 gate 记录和最终结果；另以不重试的失败副本作对照。 |
 | C6 | 边界；D0 | 通过子应用节点调用 A，显式传入同名变量 `a="child-input"`；A 将其改为 `child-output` 并作为业务输出返回，父消费者同时读取父 `a` 和 A 输出。 |
@@ -80,7 +81,7 @@ baseline: "cd4fea54d75c013464761450262dfb7ef135edb2"
 | --- | --- | --- |
 | C1 | 后续节点精确读到 `0/false/""/{items:[1,2]}`，不回退默认值。已知私有文件持久化仍含原 key/name/type，不把预览签名当永久外链；密码存储为 secret 加密结构，运行消费者可验证新密码。 | 消费者 JSON、调试 `newVariables`、限定会话的 variables 快照；不以 SSE 中间变量事件代替最终父状态。 |
 | C2 | 两个变体最终均为 `a=A1,b=B1,stamp=slow`；F 的旧副本不能把 a 改回 A0，S 的旧副本不能把 b 改回 B0。provider 的完成提交不按调用发起顺序排队，不能要求整份对象最后写入覆盖；不覆盖聊天外壳自身串行策略。 | 真实 provider 调用清单、gate/Promise 完成顺序、两个子输出、writer rows 与父变量的精确差集。 |
-| C3 | 失败工具的全局变量仍为父基线；正常交互暂停保存已完成增量 `a=A1,stamp=slow`，同会话恢复仍可读到这些值且不重跑前序 gate。工具 runner 已完成的节点输出按独立 finally 策略保留；错误、交互结果与真实用量不会回滚。 | 父变量前后快照、已完成节点 output、暂停/恢复数据和 gate 次数；拒绝把错误前的外部请求计数重置为 0。 |
+| C3 | 失败工具的全局变量仍为父基线；正常交互暂停保存已完成增量 `a=A1,stamp=slow`，同会话恢复仍可读到这些值且不重跑前序 gate。工具 runner 已完成的节点输出按独立 finally 策略保留；错误、交互结果与真实用量不会回滚。 | 按本轮标识核对 gate 收到的输出和失败后持久化的节点结果，核对父变量、暂停恢复数据和 gate 次数。父流程不跨作用域引用工具内部节点，另由 workflowToolRunner.test.ts 直接核验 finally 写回。 |
 | C4 | 循环交互暂停是 checkpoint：暂停前修改可保留；恢复后仍为 checkpoint，已完成 gate 不重放，后续消费者只执行应续跑部分。 | 暂停/恢复响应、gate 精确次数、会话 variables 与节点运行记录。 |
 | C5 | 只有成功尝试写入父状态，最终 `a=retry-ok,b=B1`；重试成功时已恢复的失败 attempt 保留详情并标记 `errorCaptured=true`，本轮 `errorCount=0`。无重试的失败任务不写 failed，若另一个任务成功则并行状态为部分成功，未恢复的失败仍可见且计入错误；用量允许累计真实失败尝试。 | 并行任务/attempt 明细、消费者 JSON、gate 清单、chat.errorCount 及最终变量差集。 |
 | C6 | A 消费 child-input、返回 child-output；父 a 保持 A0，只有明确映射的业务输出变化。子应用的变量实例不能因共享 Context 能力而与父实例合并。 | A 输入/输出、父消费者输出与最终会话快照。 |

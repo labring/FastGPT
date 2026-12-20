@@ -5,6 +5,19 @@ import { createScenario, success, poll, required } from '../../../support/scenar
 import { workflowDatabase } from './workflow-database.mjs';
 import { Blocked } from '../../../support/runtime.mjs';
 
+/**
+ * Pro 默认打开统计图。日志详情用例统一从表格视图开始，刷新后仍可定位会话。
+ */
+export async function openWorkflowLogs(page, appId) {
+  await page.addInitScript(() => {
+    localStorage.setItem('app_log_view_mode', JSON.stringify('table'));
+  });
+  await page.goto(`/app/detail?appId=${appId}&currentTab=logs`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 120000
+  });
+}
+
 /** 真实 HTTP 及沙盒链路：只按本轮 chatId 关联供应商记录和持久化详情。 */
 export async function runHttpWorkflow(c, { name, graph, variables }) {
   const appId = await c.create(name, graph);

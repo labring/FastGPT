@@ -238,7 +238,8 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
     const { insertIds } = await ctrl.insert({
       ...scope,
       collectionId: 'allowed',
-      vectors: [[3, ...vector.slice(1)]]
+      vectors: [[3, ...vector.slice(1)]],
+      texts: ['indexed vector']
     });
     try {
       expect(await ctrl.getVectorCount(scope)).toBe(count + 1);

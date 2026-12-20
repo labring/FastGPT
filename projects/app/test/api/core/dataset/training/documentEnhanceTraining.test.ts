@@ -186,11 +186,13 @@ it.skipIf(!redisUrl).each([
       if (!license.data) throw new Error('Expected an active test license before enqueue');
       license.data.expiredTime = '2001-01-01T00:00:00.000Z';
     }
-    if (enhancement === 'proLicense' || enhancement === 'skipImage') {
+    if (usesImageStage) {
       await MongoDatasetData.updateOne(
         { _id: dataId },
         { $set: { indexStatus: DatasetDataIndexStageEnum.image } }
       );
+    }
+    if (enhancement === 'proLicense' || enhancement === 'skipImage') {
       postToPro.mockReset().mockResolvedValue({
         status: 'skipped',
         ...(enhancement === 'proLicense' && { reason: 'license' })
@@ -200,10 +202,6 @@ it.skipIf(!redisUrl).each([
       enhancement === 'permanentImageDownload403' ||
       enhancement === 'transientImageDownload500'
     ) {
-      await updateOneDatasetDataDoc(
-        { _id: dataId },
-        { $set: { indexStatus: DatasetDataIndexStageEnum.image } }
-      );
       postToPro.mockReset().mockImplementation(async (request) => {
         if (request.mode === 'image') {
           if (enhancement === 'permanentImageDownload403') {

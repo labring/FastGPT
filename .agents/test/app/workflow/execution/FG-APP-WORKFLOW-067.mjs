@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
-import { workflowScenario } from './workflow-api.mjs';
+import { openWorkflowLogs, workflowScenario } from './workflow-api.mjs';
 import { workflowModel } from './workflow-model.mjs';
 import { fixtureEdge, fixtureNode, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 
@@ -27,10 +27,7 @@ async function inspectResponseTree(context, { c, appId, expected, hidden = false
       storageState: c.secret(c.fixture.actors.owner.stateEnv)
     });
     page = await browserContext.newPage();
-    await page.goto(`/app/detail?appId=${appId}&currentTab=logs`, {
-      waitUntil: 'domcontentloaded',
-      timeout: 120000
-    });
+    await openWorkflowLogs(page, appId);
     await page.locator('tbody tr').first().click({ timeout: 60000 });
     await page
       .getByText(/^(运行详情|Run Details)$/)
@@ -197,12 +194,15 @@ async function responseGraph({ c, modelId, interactive }) {
       .inputs.find((input) => input.key === 'system_httpReqUrl').value =
       c.fixture.workflowRuntime.gateUrl + '/count';
   const loop = await c.load(interactive ? 'loop-checkpoint' : 'loop-container');
+  graph.chatConfig.variables.push({
+    ...loop.chatConfig.variables.find((v) => v.key === 'items'),
+    defaultValue: ['one', 'two']
+  });
   const children = loop.nodes.filter((node) => !['Start', 'ReadVariables'].includes(node.nodeId));
   for (const node of children) {
     if (node.nodeId === 'Container') {
       node.nodeId = 'Loop';
       node.name = 'Loop';
-      node.inputs.find((input) => input.key === 'loopRunInputArray').value = ['one', 'two'];
       node.inputs.find((input) => input.key === 'childrenNodeIdList').value.push('BodyModel');
     }
     if (node.parentNodeId === 'Container') node.parentNodeId = 'Loop';
@@ -213,7 +213,13 @@ async function responseGraph({ c, modelId, interactive }) {
   model.nodeId = 'BodyModel';
   model.name = 'BodyModel';
   model.parentNodeId = 'Loop';
-  model.inputs.find((input) => input.key === 'userChatInput').value = 'BODY-RUN';
+  Object.assign(
+    model.inputs.find((input) => input.key === 'userChatInput'),
+    {
+      selectedType: 'textarea',
+      value: 'BODY-RUN'
+    }
+  );
   model.inputs.find((input) => input.key === 'isResponseAnswerText').value = false;
   graph.nodes.push(...children, model);
   graph.edges.push(fixtureEdge({ source: 'SlowUpdate', target: 'Loop' }));
@@ -478,12 +484,14 @@ await runNodeCase('FG-APP-WORKFLOW-067', {
       );
       graph.edges.push(
         fixtureEdge({ source: 'SlowUpdate', target: 'Failure' }),
-        fixtureEdge({ source: 'Failure', target: 'Loop' }),
-        {
+        fixtureEdge({ source: 'Failure', target: 'Loop' })
+      );
+      if (caught) {
+        graph.edges.push({
           ...fixtureEdge({ source: 'Failure', target: 'Loop' }),
           sourceHandle: 'Failure-source_catch-right'
-        }
-      );
+        });
+      }
       const appId = await c.create(`tool-failure-${caught}`, graph);
       const chatId = `${c.run}-failure-${caught}`;
       const before = model.calls.length;
@@ -534,29 +542,6 @@ await runNodeCase('FG-APP-WORKFLOW-067', {
         node.position = { ...node.position, y: node.position.y + 1200 };
       }
     }
-    // 调试抽屉先校验画布：数组引用和输入模式必须与编辑器可配置的格式一致。
-    graph.chatConfig.variables.push({
-      key: 'items',
-      label: 'items',
-      description: '',
-      type: 'custom',
-      valueType: 'arrayString',
-      defaultValue: ['one', 'two'],
-      required: false
-    });
-    const toolsInput = graph.nodes
-      .find((node) => node.nodeId === 'Tools')
-      .inputs.find((input) => input.key === 'userChatInput');
-    toolsInput.selectedType = 'reference';
-    toolsInput.value = ['Start', 'userChatInput'];
-    const loopInput = graph.nodes
-      .find((node) => node.nodeId === 'Loop')
-      .inputs.find((input) => input.key === 'loopRunInputArray');
-    loopInput.value = ['VARIABLE_NODE_ID', 'items'];
-    const bodyInput = graph.nodes
-      .find((node) => node.nodeId === 'BodyModel')
-      .inputs.find((input) => input.key === 'userChatInput');
-    bodyInput.selectedType = 'textarea';
     const appId = await c.create('debug-output-scope', graph),
       debugChatId = c.run + '-debug';
     let state = toDebugRuntimeGraph(graph),

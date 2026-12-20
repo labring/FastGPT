@@ -101,7 +101,7 @@
           ],
           "label": "",
           "valueType": "string",
-          "value": "system"
+          "value": "user"
         },
         {
           "key": "quoteTemplate",
@@ -264,7 +264,10 @@
           "toolDescription": "user question",
           "required": true,
           "defaultToAgentGenerated": true,
-          "value": "{{$Start.userChatInput$}}"
+          "value": [
+            "Start",
+            "userChatInput"
+          ]
         }
       ],
       "outputs": [

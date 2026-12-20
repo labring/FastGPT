@@ -666,13 +666,6 @@ export const schedulingCases = {
         ]
       }
     });
-    form.outputs.push({
-      id: 'ref',
-      key: 'ref',
-      label: '批次',
-      type: 'static',
-      valueType: 'string'
-    });
     const graph = topology(
       [
         choose('Route', 'n', 1),

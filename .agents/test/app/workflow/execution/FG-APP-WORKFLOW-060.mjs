@@ -247,7 +247,9 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         const written = persisted.rows.filter((row) => row.data.nodeId === id);
         assert.ok(written.length, `${id} 必须通过真实 writer 持久化`);
         assert.equal(new Set(written.map((row) => row.data.id)).size, 1);
-        assert.ok(written.every((row) => row.chatItemDataId === `${c.run}-response`));
+        assert.ok(
+          written.every((row) => row.chatId === run && row.chatItemDataId === `${run}-response`)
+        );
       }
       c.record('工具调用/完成顺序与父差量', { order, ...result });
     }
@@ -257,6 +259,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
     const c = await workflowScenario(context),
       model = await workflowModel(context, c);
     for (const mode of ['error', 'interactive']) {
+      const chatId = c.run + '-' + mode;
       const graph = await c.load('tool-concurrent', { __MODEL_ID__: model.modelId });
       const removed = new Set(['Fast', 'FastGate', 'FastUpdate']);
       graph.nodes = graph.nodes.filter((node) => !removed.has(node.nodeId));
@@ -280,7 +283,12 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
               kind: 'http',
               id: 'StopPoint',
               values: {
-                system_httpReqUrl: c.fixture.workflowRuntime.gateUrl + '/fail'
+                system_httpReqUrl: c.fixture.workflowRuntime.gateUrl + '/fail',
+                // 工具内的输出只在当前工具作用域消费，父流程读取变量提交结果。
+                system_httpJsonBody: JSON.stringify({
+                  runId: chatId,
+                  completed: '{{$CompletedOutput.system_text$}}'
+                })
               }
             })
           : fixtureNode({
@@ -303,12 +311,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         fixtureEdge({ source: 'SlowUpdate', target: 'CompletedOutput' }),
         fixtureEdge({ source: 'CompletedOutput', target: 'StopPoint' })
       );
-      graph.nodes
-        .find((node) => node.nodeId === 'ReadVariables')
-        .inputs.find((input) => input.key === 'text').value +=
-        '|completed={{$CompletedOutput.system_text$}}';
-      const appId = await c.create('tool-settlement-' + mode, graph),
-        chatId = c.run + '-' + mode;
+      const appId = await c.create('tool-settlement-' + mode, graph);
       const result = await c.complete(appId, { chatId, stream: true });
       assert.equal(result.http, 200);
       assert.equal(result.done, true);
@@ -322,10 +325,12 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         )
       );
       if (mode === 'error') {
-        assert.ok(
-          result.text.includes('completed=NODE-OUTPUT-KEPT'),
-          '已完成节点输出按 runner finally 提交，与全局变量事务不同'
+        const attempts = (await c.gateObservations()).filter(
+          (entry) => entry.path === '/fail' && entry.body.runId === chatId
         );
+        assert.ok(attempts.length > 0);
+        for (const attempt of attempts) assert.equal(attempt.body.completed, 'NODE-OUTPUT-KEPT');
+        c.record('失败前工具内已消费的节点输出', attempts);
         assert.ok(result.text.includes('a=A0'));
         assert.ok(stored.rows.some((row) => row.data.nodeId === 'StopPoint' && row.data.errorText));
       } else {
@@ -367,7 +372,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         modelCalls: model.calls
       });
     }
-    return '真实 ToolCall 错误分支保留父变量基线；正常表单暂停提交 A1/slow，同会话恢复后仍可读取且前序 gate 未重跑；已完成节点输出按 finally 保留。';
+    return '真实 ToolCall 错误分支保留父变量基线；正常表单暂停提交 A1/slow，同会话恢复后仍可读取且前序 gate 未重跑；已完成节点输出在工具内可读，失败后仍有持久化记录。';
   },
   async C4(context) {
     const c = await workflowScenario(context);
