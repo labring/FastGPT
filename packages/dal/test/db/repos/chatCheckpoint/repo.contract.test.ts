@@ -211,10 +211,13 @@ describe('ChatCheckpointRepository contract', () => {
         expect(second.createdAt).toEqual(T1);
         expect(second.updatedAt).toEqual(t2);
         expect(second.usageId).toBeUndefined();
+        expect(Object.hasOwn(second, 'usageId')).toBe(false);
 
         const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: longChatId };
         expect(await repo.findByChat({ ...scope, teamId: createEntityId() })).toBeNull();
-        expect(await repo.findByChat({ ...scope, teamId })).toEqual(second);
+        const foundSecond = await repo.findByChat({ ...scope, teamId });
+        expect(foundSecond).toEqual(second);
+        expect(Object.hasOwn(foundSecond!, 'usageId')).toBe(false);
 
         // Must-Fix 4: >1024 chars aiChatItemDataId stored via raw driver (legacy/MEDIUMTEXT) round-trips without truncation.
         const archiveDataId = `__cancelled_${'z'.repeat(1024)}_abcd1234`;
@@ -527,7 +530,7 @@ describe('ChatCheckpointRepository contract', () => {
           });
           expect(plans.length).toBeGreaterThanOrEqual(2);
           for (const { plan } of plans) {
-            expect(plan).not.toContain('TABLE FULL SCAN');
+            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
           }
         }
       });

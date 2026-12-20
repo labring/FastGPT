@@ -139,6 +139,9 @@ const parseMetadataObject = (raw: unknown): Record<string, unknown> => {
   return isPlainRecord(parsed) ? { ...parsed } : {};
 };
 
+const sqlJsonValue = (value: unknown) =>
+  sql<string>`CAST(CONVERT(${Buffer.from(JSON.stringify(value), 'utf8')} USING utf8mb4) AS JSON)`;
+
 const buildNormalizedPublishSourceExpr = () =>
   sql<string>`CASE WHEN COALESCE(publish_source_type, source) IN (${sql.join(
     KNOWN_CHAT_SOURCE_VALUES.map((v) => sql`${v}`)
@@ -1284,10 +1287,11 @@ export class OceanBaseChatRepository
   }: { data: CreatePublishSourceChatWriteInput } & DbWriteOptions): Promise<void> {
     const executor = this.db(tx);
     const parsed = CreatePublishSourceChatWriteSchema.parse(data);
-    const metadata =
+    // 对齐 Mongoose 默认值：数组列初始化为 []，空 object（variables/metadata）因 minimize 省略为 NULL；JSON 经 Buffer 绑定规避 NO_BACKSLASH_ESCAPES 报错。
+    const metadataExpr =
       parsed.appSandboxEnabled !== undefined
-        ? { [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled }
-        : {};
+        ? sqlJsonValue({ [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled })
+        : null;
 
     await this.withUniqueConflict(
       () =>
@@ -1310,8 +1314,10 @@ export class OceanBaseChatRepository
             out_link_uid: parsed.outLinkUid ?? null,
             title: '',
             top: 0,
-            variables: JSON.stringify({}),
-            metadata: JSON.stringify(metadata),
+            variable_list: sqlJsonValue([]),
+            plugin_inputs: sqlJsonValue([]),
+            variables: null,
+            metadata: metadataExpr,
             error_count: 0,
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0,
@@ -1369,10 +1375,13 @@ export class OceanBaseChatRepository
         }
       }
 
-      const nextMetadata = parseMetadataObject(existing.metadata);
-      if (parsed.appSandboxEnabled !== undefined) {
-        nextMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] = parsed.appSandboxEnabled;
-      }
+      const nextMetadata =
+        parsed.appSandboxEnabled !== undefined
+          ? {
+              ...parseMetadataObject(existing.metadata),
+              [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled
+            }
+          : undefined;
 
       await this.withUniqueConflict(
         () =>
@@ -1394,7 +1403,7 @@ export class OceanBaseChatRepository
               out_link_uid: parsed.outLinkUid ?? null,
               update_time: parsed.now,
               has_been_read: 0,
-              metadata: JSON.stringify(nextMetadata)
+              ...(nextMetadata !== undefined ? { metadata: sqlJsonValue(nextMetadata) } : {})
             })
             .where('_id', '=', existing._id)
             .executeTakeFirst(),
@@ -2022,15 +2031,15 @@ export class OceanBaseChatRepository
         return {
           _id: row._id,
           chatId: row.chat_id,
-          title: row.title,
-          customTitle: row.custom_title,
+          title: row.title ?? undefined,
+          customTitle: row.custom_title ?? undefined,
           source: row.source,
-          sourceName: row.source_name,
+          sourceName: row.source_name ?? undefined,
           publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
           updateTime: row.update_time,
           createTime: row.create_time,
           errorCount: parseOceanBaseIntegerColumn(row.error_count),
-          outLinkUid: row.out_link_uid,
+          outLinkUid: row.out_link_uid ?? undefined,
           tmbId: row.tmb_id,
           appVersionId: row.app_version_id,
           originIp: isPlainRecord(meta) ? meta.originIp : undefined
@@ -2136,10 +2145,10 @@ export class OceanBaseChatRepository
     const toExportRow = (row: Record<string, unknown>) => ({
       _id: row._id,
       chatId: row.chat_id,
-      title: row.title,
-      customTitle: row.custom_title,
+      title: row.title ?? undefined,
+      customTitle: row.custom_title ?? undefined,
       source: row.source,
-      sourceName: row.source_name,
+      sourceName: row.source_name ?? undefined,
       publishSource: buildPublishSourceDto(
         row.publish_source_type as string | null,
         row.publish_source_id as string | null
@@ -2147,11 +2156,11 @@ export class OceanBaseChatRepository
       updateTime: row.update_time,
       createTime: row.create_time,
       errorCount: parseOceanBaseIntegerColumn(row.error_count),
-      outLinkUid: row.out_link_uid,
+      outLinkUid: row.out_link_uid ?? undefined,
       tmbId: row.tmb_id,
       ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
-      ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) } : {}),
-      metadata: parseOceanBaseJsonColumn(row.metadata)
+      ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) ?? undefined } : {}),
+      metadata: parseOceanBaseJsonColumn(row.metadata) ?? undefined
     });
 
     return {

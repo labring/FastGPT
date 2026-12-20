@@ -2414,7 +2414,7 @@ describe('ChatItemResponseRepository contract suite', () => {
           });
           expect(plans.length).toBeGreaterThanOrEqual(3);
           for (const { plan } of plans) {
-            expect(plan).not.toContain('TABLE FULL SCAN');
+            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
           }
           // Duplicate _id replay inside single batch returns exact inserted count.
           const dupId = createEntityId();

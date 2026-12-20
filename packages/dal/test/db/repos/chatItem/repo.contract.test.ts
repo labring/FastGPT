@@ -2445,7 +2445,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
           });
           expect(plans.length).toBeGreaterThanOrEqual(9);
           for (const { plan } of plans) {
-            expect(plan).not.toContain('TABLE FULL SCAN');
+            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
           }
         }
       });

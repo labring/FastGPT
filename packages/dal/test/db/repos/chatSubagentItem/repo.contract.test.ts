@@ -634,6 +634,11 @@ describe('ChatSubagentItemRepository contract', () => {
         expect(nullOptionalRuns).toHaveLength(1);
         expect(nullOptionalRuns[0]?.parentRunSeq).toBeUndefined();
         expect(nullOptionalRuns[0]?.status).toBeUndefined();
+        expect(nullOptionalRuns[0]?.createdAt).toBeUndefined();
+
+        const runOne = await repo.findRunsBySubSession({ ...scope, runSeq: 1 });
+        expect(runOne).toHaveLength(1);
+        expect(Object.hasOwn(runOne[0]!, 'parentRunSeq')).toBe(false);
 
         await expect(repo.findRunsBySubSession({ ...scope, runSeq: 2 })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
@@ -755,7 +760,7 @@ describe('ChatSubagentItemRepository contract', () => {
           });
           expect(plans.length).toBeGreaterThanOrEqual(4);
           for (const { plan } of plans) {
-            expect(plan).not.toContain('TABLE FULL SCAN');
+            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
           }
 
           // Must-Fix 9: paged deleteBySource must reuse root_chat_id scope predicate on DELETE statement.

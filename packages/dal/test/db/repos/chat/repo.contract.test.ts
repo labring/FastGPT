@@ -2,6 +2,7 @@ import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -1790,7 +1791,7 @@ describe('ChatRepository live contract', () => {
           });
           expect(plans.length).toBeGreaterThanOrEqual(8);
           for (const { plan } of plans) {
-            expect(plan).not.toContain('TABLE FULL SCAN');
+            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
           }
         }
       });
@@ -2430,6 +2431,260 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(chatRow?.has_good_feedback).toBeNull();
           expect(chatRow?.has_unread_good_feedback).toBeNull();
           expect(chatRow?.update_time?.getTime()).toBe(now.getTime());
+        }
+      });
+
+      it('preserves sparse DTO keys and publishSource defaults across Mongo and OceanBase (including NO_BACKSLASH_ESCAPES JSON writes)', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const now = new Date('2026-10-02T08:00:00.000Z');
+        const sparseRowId = createEntityId();
+
+        // P1-1: raw row omitting title / customTitle / sourceName / outLinkUid / variables / metadata.
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(sparseRowId),
+              chatId: 'sparse-log-chat',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              source: ChatSourceEnum.online,
+              errorCount: 0,
+              createTime: now,
+              updateTime: now
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: sparseRowId,
+              chat_id: 'sparse-log-chat',
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              source: ChatSourceEnum.online,
+              title: null,
+              custom_title: null,
+              source_name: null,
+              out_link_uid: null,
+              variables: null,
+              metadata: null,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: now,
+              update_time: now
+            }
+          });
+        }
+
+        const sparseFilter: ChatAppLogFilter = {
+          appId,
+          dateStart: new Date(now.getTime() - HOUR_MS),
+          dateEnd: new Date(now.getTime() + HOUR_MS)
+        };
+        const sparsePage = await chatRepo.listAppLogsPage({
+          filter: sparseFilter,
+          sort: { updateTime: -1, _id: -1 },
+          limit: 10
+        });
+        expect(sparsePage).toHaveLength(1);
+        for (const omittedKey of ['title', 'customTitle', 'sourceName', 'outLinkUid'] as const) {
+          expect(Object.hasOwn(sparsePage[0]!, omittedKey)).toBe(false);
+        }
+
+        const sparseExportStream = chatRepo.openAppLogExportStream({
+          filter: sparseFilter,
+          needVersionName: true,
+          needVariables: true,
+          batchSize: 10
+        });
+        const sparseExportRows = await Array.fromAsync(sparseExportStream);
+        expect(sparseExportRows).toHaveLength(1);
+        for (const omittedKey of [
+          'title',
+          'customTitle',
+          'sourceName',
+          'outLinkUid',
+          'variables',
+          'metadata'
+        ] as const) {
+          expect(Object.hasOwn(sparseExportRows[0]!, omittedKey)).toBe(false);
+        }
+
+        // P1-2: createPublishSourceChat defaults without appSandboxEnabled & compareAndSetPublishSource metadata preservation.
+        const pubChatId = 'pub-defaults-chat';
+        await chatRepo.createPublishSourceChat({
+          data: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: pubChatId,
+            teamId,
+            tmbId,
+            publishSource: { type: ChatSourceEnum.online },
+            source: ChatSourceEnum.online,
+            now
+          }
+        });
+
+        const initDetail = await chatRepo.findInitDetailBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: pubChatId
+        });
+        expect(initDetail).not.toBeNull();
+        expect(initDetail!.variableList).toEqual([]);
+        expect(initDetail!.pluginInputs).toEqual([]);
+        expect(Object.hasOwn(initDetail!, 'variables')).toBe(false);
+        expect(Object.hasOwn(initDetail!, 'metadata')).toBe(false);
+
+        const varsDto = await chatRepo.findVariablesBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: pubChatId
+        });
+        expect(varsDto).toEqual({ _id: initDetail!._id });
+        expect(Object.hasOwn(varsDto!, 'variables')).toBe(false);
+
+        const metaDto = await chatRepo.findMetadataBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: pubChatId
+        });
+        expect(metaDto).toEqual({ _id: initDetail!._id });
+        expect(Object.hasOwn(metaDto!, 'metadata')).toBe(false);
+
+        const pubExportRows = await Array.fromAsync(
+          chatRepo.openAppLogExportStream({
+            filter: { ...sparseFilter, searchType: 'chatId', chatSearch: pubChatId },
+            needVersionName: false,
+            needVariables: true,
+            batchSize: 10
+          })
+        );
+        expect(pubExportRows).toHaveLength(1);
+        expect(Object.hasOwn(pubExportRows[0]!, 'variables')).toBe(false);
+        expect(Object.hasOwn(pubExportRows[0]!, 'metadata')).toBe(false);
+        expect(Object.hasOwn(pubExportRows[0]!, 'sourceName')).toBe(false);
+        expect(Object.hasOwn(pubExportRows[0]!, 'customTitle')).toBe(false);
+
+        // compareAndSetPublishSource WITHOUT appSandboxEnabled must keep metadata omitted/null.
+        expect(
+          await chatRepo.compareAndSetPublishSource({
+            data: {
+              id: initDetail!._id,
+              teamId,
+              guardMode: 'publishSourceAndUser',
+              expectedPublishSource: { type: ChatSourceEnum.online },
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: pubChatId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now: new Date(now.getTime() + 1000)
+            }
+          })
+        ).toBe(true);
+        const metaAfterCasNoFlag = await chatRepo.findMetadataBySourceChatId({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: pubChatId
+        });
+        expect(Object.hasOwn(metaAfterCasNoFlag!, 'metadata')).toBe(false);
+
+        // compareAndSetPublishSource WITH appSandboxEnabled and createPublishSourceChat WITH appSandboxEnabled (safe under NO_BACKSLASH_ESCAPES).
+        const verifySandboxMetadataWrites = async (
+          tx?: Parameters<typeof chatRepo.createPublishSourceChat>[0]['tx']
+        ) => {
+          expect(
+            await chatRepo.compareAndSetPublishSource({
+              data: {
+                id: initDetail!._id,
+                teamId,
+                guardMode: 'publishSourceAndUser',
+                expectedPublishSource: { type: ChatSourceEnum.online },
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: pubChatId,
+                tmbId,
+                publishSource: { type: ChatSourceEnum.online },
+                source: ChatSourceEnum.online,
+                appSandboxEnabled: true,
+                now: new Date(now.getTime() + 2000)
+              },
+              tx
+            })
+          ).toBe(true);
+          const metaAfterCasWithFlag = await chatRepo.findMetadataBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: pubChatId,
+            tx
+          });
+          expect(metaAfterCasWithFlag?.metadata).toEqual({
+            [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: true
+          });
+
+          const flagChatId = 'pub-sandbox-flag-chat';
+          await chatRepo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: flagChatId,
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              appSandboxEnabled: false,
+              now: new Date(now.getTime() + 3000)
+            },
+            tx
+          });
+          const flagMeta = await chatRepo.findMetadataBySourceChatId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: flagChatId,
+            tx
+          });
+          expect(flagMeta?.metadata).toEqual({
+            [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false
+          });
+        };
+
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          await obDb.connection().execute(async (conn) => {
+            const origModeRow = await sql<{
+              mode: string;
+            }>`SELECT @@SESSION.sql_mode AS mode`.execute(conn);
+            const origMode = String(origModeRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              await verifySandboxMetadataWrites(managed.session);
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+        } else {
+          await verifySandboxMetadataWrites();
         }
       });
     });

@@ -53,7 +53,7 @@ const mapRow = (row: Omit<ChatCheckpointSelectableRow, 'chat_id_byte_len'>) => (
   sourceId: row.source_id,
   chatId: row.chat_id,
   aiChatItemDataId: row.ai_chat_item_data_id,
-  usageId: row.usage_id,
+  ...(row.usage_id !== null ? { usageId: row.usage_id } : {}),
   scopes: parseOceanBaseJsonColumn(row.scopes),
   pendingInterrupts: parseOceanBaseJsonColumn(row.pending_interrupts),
   createdAt: row.created_at,

@@ -49,9 +49,11 @@ const mapRow = (row: ChatSubagentItemSelectableRow) => ({
   rootChatId: row.root_chat_id,
   rootChatItemDataId: row.root_chat_item_data_id,
   runSeq: parseOceanBaseIntegerColumn(row.run_seq),
-  parentRunSeq: parseOceanBaseIntegerColumn(row.parent_run_seq),
-  status: row.status,
-  createdAt: row.created_at,
+  ...(row.parent_run_seq !== null
+    ? { parentRunSeq: parseOceanBaseIntegerColumn(row.parent_run_seq) }
+    : {}),
+  ...(row.status !== null ? { status: row.status } : {}),
+  ...(row.created_at !== null ? { createdAt: row.created_at } : {}),
   input: parseOceanBaseJsonColumn(row.input),
   steps: parseOceanBaseJsonColumn(row.steps)
 });
