@@ -2381,6 +2381,22 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           .values(noiseApps.slice(offset, offset + 500))
           .execute();
       }
+      const noiseAncestors = Array.from({ length: 300 }, (_, i) => ({
+        app_id: createEntityId(),
+        team_id: i < 20 ? teamId : createEntityId(),
+        type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
+        ancestor_id: i < 5 ? parentFolder._id : createEntityId(),
+        depth: 1
+      }));
+      await obDb.insertInto(AppAncestorTableName).values(noiseAncestors).execute();
+      const noiseModelIssues = Array.from({ length: 300 }, (_, i) => ({
+        app_id: createEntityId(),
+        seq: 0,
+        model_id: i < 5 ? 'm1' : `noise-model-${i}`,
+        status: 'invalid',
+        model_type: ModelTypeEnum.llm
+      }));
+      await obDb.insertInto(AppModelIssueTableName).values(noiseModelIssues).execute();
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
@@ -2404,7 +2420,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           const result = await obDb.executeQuery<Record<string, unknown>>(
             CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
           );
-          plans.push(JSON.stringify(result.rows));
+          const plan = JSON.stringify(result.rows);
+          expect(plan).not.toMatch(/TABLE FULL SCAN/i);
+          plans.push(plan);
         }
         return plans;
       };
