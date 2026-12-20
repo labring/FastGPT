@@ -2645,12 +2645,25 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       const baseTime = new Date('2026-10-10T12:00:00.000Z');
       const dateStart = new Date('2026-10-10T11:00:00.000Z');
       const dateEnd = new Date('2026-10-10T13:00:00.000Z');
+      const targetArchiveId1 = createEntityId();
+      const targetArchiveId2 = createEntityId();
+      const [sortedArchiveId1, sortedArchiveId2] = [targetArchiveId1, targetArchiveId2].sort();
 
       await obLogDb
         .insertInto(TeamAuditTableName)
         .values([
           {
-            _id: createEntityId(),
+            _id: sortedArchiveId1!,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          {
+            _id: sortedArchiveId2!,
             team_id: targetTeamId,
             tmb_id: targetTmbId,
             scope: null,
@@ -2682,9 +2695,40 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         ])
         .execute();
 
+      // 写入独立租户 bulkTeamId 的 505 条命中行，既保持 targetTeamId 选择性又触发 mergeChunkedAuditKeys 的 batchSize=500 翻批 keyset OR 分支。
+      const bulkTeamId = createEntityId();
+      const multiChunkRows = Array.from({ length: 505 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: bulkTeamId,
+        tmb_id: targetTmbId,
+        scope: null,
+        timestamp: new Date(baseTime.getTime() - (idx + 1) * 10),
+        event: AuditEventEnum.CREATE_APP,
+        resources: null,
+        metadata: '{}'
+      }));
+      await obLogDb.insertInto(TeamAuditTableName).values(multiChunkRows).execute();
+
       await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
 
-      const explainCases = [
+      const archivePage1 = await repo.findTeamArchivePage({
+        teamId: targetTeamId,
+        cutoffDate: dateEnd,
+        limit: 1
+      });
+      expect(archivePage1.nextCursor).toBeDefined();
+
+      const multiChunkTmbIds = [
+        targetTmbId,
+        ...Array.from({ length: 500 }, () => createEntityId())
+      ];
+
+      const explainCases: Array<{
+        name: string;
+        run: () => Promise<unknown>;
+        expectedIndex: RegExp;
+        requireCursorOr?: boolean;
+      }> = [
         {
           name: 'findTeamPage',
           run: () =>
@@ -2712,6 +2756,20 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
           expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
         },
         {
+          name: 'findTeamPage (multi-chunk keyset OR)',
+          run: () =>
+            repo.findTeamPage({
+              teamId: bulkTeamId,
+              dateStart,
+              dateEnd,
+              tmbIds: multiChunkTmbIds,
+              offset: 500,
+              limit: 5
+            }),
+          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt|fg_op_log_ts_team/,
+          requireCursorOr: true
+        },
+        {
           name: 'findAdminPage',
           run: () =>
             repo.findAdminPage({
@@ -2732,18 +2790,34 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               limit: 10
             }),
           expectedIndex: /fg_op_log_team_ts_id/
+        },
+        {
+          name: 'findTeamArchivePage (page 2 cursor OR)',
+          run: () =>
+            repo.findTeamArchivePage({
+              teamId: targetTeamId,
+              cutoffDate: dateEnd,
+              cursor: archivePage1.nextCursor,
+              limit: 1
+            }),
+          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_ts_team/,
+          requireCursorOr: true
         }
       ];
 
-      for (const { name, run, expectedIndex } of explainCases) {
+      for (const { name, run, expectedIndex, requireCursorOr } of explainCases) {
         const queryPlans = await explainCapturedOceanBaseQueries({
           db: obLogDb,
           run
         });
-        const pagePlan = queryPlans.find(
-          (item) =>
-            item.sql.toLowerCase().includes('order by') && item.sql.toLowerCase().includes('limit')
-        );
+        const pagePlan = queryPlans.find((item) => {
+          const lowerSql = item.sql.toLowerCase();
+          return (
+            lowerSql.includes('order by') &&
+            lowerSql.includes('limit') &&
+            (!requireCursorOr || lowerSql.includes(' or '))
+          );
+        });
         expect(pagePlan, `missing page query for ${name}`).toBeDefined();
         expect(pagePlan!.plan).toMatch(expectedIndex);
         expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');

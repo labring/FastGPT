@@ -1684,6 +1684,61 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           expect(pagePlan).toBeDefined();
           expect(pagePlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
           expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+
+          // 补齐 505 条命中行并触发 keyword + userIds 多分片 batchSize=500 翻批 keyset OR 分支 EXPLAIN。
+          await obDb
+            .insertInto(OpsEventTableName)
+            .values(
+              Array.from({ length: 505 }, (_, idx) => ({
+                _id: createEntityId(),
+                schema_version: 1,
+                domain: 'sandbox',
+                created_at: new Date(dbNow.getTime() - (idx + 200) * 1_000),
+                expire_at: new Date(dbNow.getTime() + RETENTION_MS),
+                level: 'error',
+                operation: 'provision',
+                category: 'pod_ready_timeout',
+                resource_type: 'sandbox',
+                resource_id: `res-bulk-${idx}`,
+                source_type: null,
+                source_id: null,
+                team_id: `team-bulk-${idx}`,
+                user_id: null,
+                message: `bulk-cursor-${idx}`,
+                trace_id: null,
+                detail: '{}'
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
+
+          const multiChunkPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: () =>
+              repo.findPage({
+                domain: 'sandbox',
+                since: new Date(dbNow.getTime() - 1_000 * 1_000),
+                keyword: 'bulk-cursor-',
+                matchedUserIds: Array.from({ length: 501 }, (_, idx) => `u-extra-${idx}`),
+                offset: 500,
+                pageSize: 5
+              })
+          });
+          const cursorOrPlan = multiChunkPlans.find((item) => {
+            const lowerSql = item.sql.toLowerCase();
+            return (
+              lowerSql.includes('order by') &&
+              lowerSql.includes('limit') &&
+              lowerSql.includes('`created_at` <') &&
+              lowerSql.includes(' or ')
+            );
+          });
+          expect(
+            cursorOrPlan,
+            'missing multi-chunk keyset OR query in opsEvent.findPage'
+          ).toBeDefined();
+          expect(cursorOrPlan!.plan).toContain('fg_ops_evt_dom_ct_id');
+          expect(cursorOrPlan!.plan).not.toContain('TABLE FULL SCAN');
         }
       });
     });

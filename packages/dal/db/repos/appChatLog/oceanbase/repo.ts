@@ -81,8 +81,9 @@ const buildNormalizedSourceSql = (): RawBuilder<string> => {
 
 const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean> => {
   const sourceExpr = buildNormalizedSourceSql();
-  const sourceVals = sql.join(sources.map((item) => sql`${item}`));
-  return sql<boolean>`(${sourceExpr}) IN (${sourceVals})`;
+  const sourceVals = sql.join(sources.map((item) => sql`${Buffer.from(item, 'utf8')}`));
+  // sources 入参未 trim 且 Mongo $in 为 NO-PAD 精确匹配，统一走 BINARY + UTF-8 Buffer 避免 PAD SPACE 与反斜杠失真。
+  return sql<boolean>`CAST(${sourceExpr} AS BINARY) IN (${sourceVals})`;
 };
 
 const DST_SCAN_STEP_SECONDS = 7 * 24 * 60 * 60;

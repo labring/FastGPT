@@ -1114,6 +1114,17 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           total: 1
         });
 
+        // Mongo $in 为 NO-PAD 精确匹配，带尾空格的 sources 不得命中无尾空格记录。
+        expect(
+          await repo.aggregateUsers({
+            teamId,
+            appId,
+            dateStart: start,
+            dateEnd: end,
+            sources: [`${ChatSourceEnum.share} `]
+          })
+        ).toEqual({ list: [], total: 0 });
+
         // userIdSearch 转义正则字符并与 matchedUserIds 并集过滤
         const searchedUnion = await repo.aggregateUsers({
           teamId,

@@ -508,33 +508,87 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         let activeByRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
         if (backend.dialect === 'oceanbase') {
           const obLogDb = getObLogDb();
-          // 直接对仓储实际编译的分页 SQL 执行 EXPLAIN，确认 EXISTS 子查询命中 fg_ops_perf_evt_res_lookup 前缀。
-          await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
-          await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
-          const queryPlans = await explainCapturedOceanBaseQueries({
-            db: obLogDb,
-            run: async () => {
-              activeByRes = await repo.findPage({
-                domain: 'dataset.search',
-                startTime: baseTime,
-                resourceId: ds1,
-                searchMode: 'embedding',
-                indexScale: 'm_100k',
-                pageNum: 1,
-                pageSize: 10
-              });
-            }
-          });
-          const pagePlan = queryPlans.find(
-            (item) =>
-              item.sql.toLowerCase().includes('select') &&
-              item.sql.includes('ops_perf_event_resources') &&
-              item.sql.toLowerCase().includes('order by') &&
-              item.sql.toLowerCase().includes('limit')
-          );
-          expect(pagePlan).toBeDefined();
-          expect(pagePlan!.plan).toContain('ops_perf_event_resources');
-          expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
+          // 临时写入双表噪声行并 ANALYZE 后验证 EXISTS 子查询与主表均命中预期索引且零 TABLE FULL SCAN。
+          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+            eventId: createEntityId(),
+            noiseTime: new Date(baseTime.getTime() - (idx + 10) * 1_000),
+            noiseRes: `noise-res-${idx}`
+          }));
+          const noiseExpireAt = createFutureExpireAt(baseTime);
+          try {
+            await obLogDb
+              .insertInto(OpsPerfEventTableName)
+              .values(
+                noiseRows.map((row) => ({
+                  _id: row.eventId,
+                  schema_version: 1,
+                  domain: 'noise.domain',
+                  create_time: row.noiseTime,
+                  expire_at: noiseExpireAt,
+                  reason: 'sample',
+                  status: 'ok',
+                  error_code: null,
+                  team_id: null,
+                  resource_ids: JSON.stringify([row.noiseRes]),
+                  total_ms: 10,
+                  dim_search_mode: 'embedding',
+                  dim_index_scale: 's_10k',
+                  dims: JSON.stringify({}),
+                  stages: JSON.stringify({}),
+                  detail: JSON.stringify({})
+                }))
+              )
+              .execute();
+            await obLogDb
+              .insertInto(OpsPerfEventResourceTableName)
+              .values(
+                noiseRows.map((row) => ({
+                  _id: createEntityId(),
+                  event_id: row.eventId,
+                  domain: 'noise.domain',
+                  create_time: row.noiseTime,
+                  expire_at: noiseExpireAt,
+                  resource_id: Buffer.from(row.noiseRes, 'utf8')
+                }))
+              )
+              .execute();
+            await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
+            await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
+            const queryPlans = await explainCapturedOceanBaseQueries({
+              db: obLogDb,
+              run: async () => {
+                activeByRes = await repo.findPage({
+                  domain: 'dataset.search',
+                  startTime: baseTime,
+                  resourceId: ds1,
+                  searchMode: 'embedding',
+                  indexScale: 'm_100k',
+                  pageNum: 1,
+                  pageSize: 10
+                });
+              }
+            });
+            const pagePlan = queryPlans.find(
+              (item) =>
+                item.sql.toLowerCase().includes('select') &&
+                item.sql.includes('ops_perf_event_resources') &&
+                item.sql.toLowerCase().includes('order by') &&
+                item.sql.toLowerCase().includes('limit')
+            );
+            expect(pagePlan).toBeDefined();
+            expect(pagePlan!.plan).toContain('ops_perf_event_resources');
+            expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
+            expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+          } finally {
+            await obLogDb
+              .deleteFrom(OpsPerfEventResourceTableName)
+              .where('domain', '=', 'noise.domain')
+              .execute();
+            await obLogDb
+              .deleteFrom(OpsPerfEventTableName)
+              .where('domain', '=', 'noise.domain')
+              .execute();
+          }
         } else {
           activeByRes = await repo.findPage({
             domain: 'dataset.search',

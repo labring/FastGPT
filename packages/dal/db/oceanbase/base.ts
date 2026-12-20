@@ -735,8 +735,7 @@ export const sqlBinaryEq = (column: string, value: string): RawBuilder<SqlBool> 
  */
 export const sqlIndexedBinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
   const colRef = sql.ref(assertOceanBaseIdentifier(column, 'indexed BINARY equality column'));
-  const valueBytes = Buffer.from(value, 'utf8');
-  return sql<SqlBool>`(${colRef} = CONVERT(${valueBytes} USING utf8mb4) COLLATE utf8mb4_bin AND CAST(${colRef} AS BINARY) = ${valueBytes})`;
+  return sql<SqlBool>`(${colRef} = ${sqlOceanBaseUtf8Bin(value)} AND CAST(${colRef} AS BINARY) = ${Buffer.from(value, 'utf8')})`;
 };
 
 /**
