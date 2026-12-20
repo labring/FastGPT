@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type CompiledQuery } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -18,11 +18,11 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { TmpDataReadSchema } from '@fastgpt/dal/db/repos/tmpData/repo.type';
@@ -61,12 +61,9 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TMP_DATA_OCEANBASE_DDL).not.toContain('fg_tmp_datas_tmb_id');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`data` JSON NULL');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`expire_at` DATETIME(3) NULL');
-    expect(TMP_DATA_OCEANBASE_DDL).toContain(
-      '`data_id_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`data_id`)) STORED NOT NULL'
-    );
-    expect(TMP_DATA_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`, `data_id_len`)'
-    );
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('`data_id` VARBINARY(2048) NOT NULL');
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('`data_id_len`');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`)');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('KEY `fg_tmp_datas_expire_at` (`expire_at`)');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
@@ -78,7 +75,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     let nextUpdateAffectedRows = 1n;
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
-      if (q.sql.includes('`data_id` = CONVERT(') && q.sql.includes('for update')) {
+      if (q.sql.includes('`data_id` = ?') && q.sql.includes('for update')) {
         const paramKey = Buffer.isBuffer(q.parameters[0])
           ? q.parameters[0].toString('utf8')
           : q.parameters[0];
@@ -87,7 +84,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
             rows: [
               {
                 _id: id,
-                data_id: paramKey,
+                data_id: Buffer.from(paramKey, 'utf8'),
                 data: JSON.stringify({ targetX: 42, attempts: 1 }),
                 data_is_null: 0,
                 expire_at: expireAt,
@@ -109,7 +106,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [
             {
               _id: id,
-              data_id: 'null:vs:undefined',
+              data_id: Buffer.from('null:vs:undefined', 'utf8'),
               data: 'null',
               data_is_null: 0,
               expire_at: expireAt
@@ -122,7 +119,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [
             {
               _id: id,
-              data_id: 'active:undef',
+              data_id: Buffer.from('active:undef', 'utf8'),
               data: null,
               data_is_null: 1,
               expire_at: expireAt
@@ -132,15 +129,15 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
       }
       if (q.sql.includes('select `data_id` from `tmp_datas`')) {
         return {
-          rows: [{ data_id: 'valid-id' }, { data_id: 123 }]
+          rows: [{ data_id: Buffer.from('valid-id', 'utf8') }, { data_id: 123 }]
         };
       }
-      if (q.sql.includes('`data_id` = CONVERT(')) {
+      if (q.sql.includes('`data_id` = ?')) {
         return {
           rows: [
             {
               _id: id,
-              data_id: 'scalar:text',
+              data_id: Buffer.from('scalar:text', 'utf8'),
               data: JSON.stringify('plain-scalar'),
               data_is_null: 0,
               expire_at: expireAt
@@ -185,7 +182,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     const scalarText = await repo.findActiveByDataId({ dataId: 'scalar:text' });
     expect(scalarText?.data).toBe('plain-scalar');
     const scalarSelect = queries.find(
-      (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = CONVERT(')
+      (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = ?')
     );
     expect(scalarSelect?.sql).toContain('CAST(`data` AS CHAR)');
 
@@ -219,10 +216,11 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
       })
     ).toBeNull();
 
-    // deleteByDataIdPrefix uses sqlLikeWithEscape (Buffer + CONVERT + ESCAPE '!')
+    // deleteByDataIdPrefix uses sqlBinaryLikeWithEscape (raw UTF-8 Buffer + ESCAPE '!' for VARBINARY index scan)
     expect(await repo.deleteByDataIdPrefix({ prefix: 'team_1%!_\\a' })).toBe(4);
     const delPrefixQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
-    expect(delPrefixQuery?.sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(delPrefixQuery?.sql).toContain("`data_id` LIKE ? ESCAPE '!'");
+    expect(delPrefixQuery?.sql).not.toContain('CONVERT(');
     expect(delPrefixQuery?.parameters).toEqual([Buffer.from('team!_1!%!!!_\\a%', 'utf8')]);
   });
 });
@@ -1133,68 +1131,83 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
 
         if (ctx.dialect === 'oceanbase') {
           const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
-          // Seed noise rows so optimizer chooses index plans after ANALYZE TABLE
-          const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+          // Seed 600+ noise rows so optimizer chooses index plans after ANALYZE TABLE
+          const noiseRows = Array.from({ length: 600 }, (_, i) => ({
             _id: createEntityId(),
-            data_id: `noise-tenant-${i}`,
+            data_id: Buffer.from(`noise-tenant-${i}`, 'utf8'),
             data: JSON.stringify({ idx: i }),
             expire_at: new Date(Date.now() + 60_000)
           }));
-          noiseRows.push({
-            _id: createEntityId(),
-            data_id: 'expired-create-if-inactive-target',
-            data: JSON.stringify({ code: 'stale' }),
-            expire_at: new Date(Date.now() - 10_000)
-          });
+          noiseRows.push(
+            {
+              _id: createEntityId(),
+              data_id: Buffer.from('expired-create-if-inactive-target', 'utf8'),
+              data: JSON.stringify({ code: 'stale' }),
+              expire_at: new Date(Date.now() - 10_000)
+            },
+            {
+              _id: createEntityId(),
+              data_id: Buffer.from('expired-self-tx-target', 'utf8'),
+              data: JSON.stringify({ code: 'stale-self-tx' }),
+              expire_at: new Date(Date.now() - 10_000)
+            }
+          );
           await obDb.insertInto(TmpDataTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${TmpDataTableName}\``).execute(obDb);
+
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<TmpDataDatabase>({
+              executor: obDb,
+              repoToken: TmpDataRepoToken
+            });
 
           const assertNoFullScanWithIndex = (
             plans: Array<{ sql: string; plan: string }>,
             filter: (p: { sql: string; plan: string }) => boolean,
-            expectedIndex: string
+            expectedPattern: string | RegExp
           ) => {
             const matched = plans.filter(filter);
             expect(matched.length).toBeGreaterThan(0);
             for (const entry of matched) {
-              expect(entry.plan).toContain(expectedIndex);
-              expect(entry.plan).not.toContain('TABLE FULL SCAN');
+              if (typeof expectedPattern === 'string') {
+                expect(entry.plan, entry.sql).toContain(expectedPattern);
+              } else {
+                expect(entry.plan, entry.sql).toMatch(expectedPattern);
+              }
+              expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
             }
           };
 
-          const findActivePlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const findActivePlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 (await repo.findActiveByDataId({ dataId: 'my_models--team-a--member-3' }))?.dataId
               ).toBe('my_models--team-a--member-3');
-            }
-          });
+            })
+          );
           assertNoFullScanWithIndex(
             findActivePlans,
             (p) => p.sql.toLowerCase().startsWith('select '),
             'fg_tmp_datas_data_id'
           );
 
-          const findIdsPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const findIdsPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.findActiveDataIds({
                   dataIds: ['my_models--team-a--member-1', 'my_models--team-a--member-2']
                 })
               ).toHaveLength(2);
-            }
-          });
+            })
+          );
           assertNoFullScanWithIndex(
             findIdsPlans,
             (p) => p.sql.toLowerCase().startsWith('select '),
             'fg_tmp_datas_data_id'
           );
 
-          const updateActivePlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const updateActivePlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.updateIfActive({
                   data: {
@@ -1204,108 +1217,155 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
                   }
                 })
               ).toEqual({ matchedCount: 1, modifiedCount: 1 });
-            }
-          });
+            })
+          );
           assertNoFullScanWithIndex(
             updateActivePlans,
             (p) => p.sql.toLowerCase().startsWith('update '),
             'fg_tmp_datas_data_id'
           );
 
-          await runInTransaction(async (tx) => {
-            const txDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main', tx });
+          // 自开事务过期替换路径（无外部 tx）：捕获事务内 FOR UPDATE、过期 DELETE 及写后按 _id 回读的真实执行计划
+          const executorProto = Object.getPrototypeOf(obDb.getExecutor()) as {
+            executeQuery: (compiledQuery: CompiledQuery) => Promise<unknown>;
+          };
+          const selfTxSpy = vi.spyOn(executorProto, 'executeQuery');
+          let selfTxCaptured: CompiledQuery[] = [];
+          try {
+            expect(
+              await repo.createIfInactive({
+                data: {
+                  dataId: 'expired-self-tx-target',
+                  data: { code: 'replaced-self-tx' },
+                  ttlMs: 60_000
+                }
+              })
+            ).not.toBeNull();
+            selfTxCaptured = selfTxSpy.mock.calls
+              .map((call) => call[0])
+              .filter((q) => /^\s*(select|update|delete)\b/i.test(q.sql));
+          } finally {
+            selfTxSpy.mockRestore();
+          }
+          const selfTxPlans = await explainQueries(selfTxCaptured);
+          assertNoFullScanWithIndex(
+            selfTxPlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = ?'),
+            'fg_tmp_datas_data_id'
+          );
+          assertNoFullScanWithIndex(
+            selfTxPlans,
+            (p) => p.sql.toLowerCase().startsWith('delete '),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
+          assertNoFullScanWithIndex(
+            selfTxPlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('where `_id` = ?'),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
 
-            const createInactivePlans = await explainCapturedOceanBaseQueries({
-              db: txDb,
-              run: async () => {
-                expect(
-                  await repo.createIfInactive({
-                    data: {
-                      dataId: 'expired-create-if-inactive-target',
-                      data: { code: 'fresh' },
-                      ttlMs: 60_000
-                    },
-                    tx
-                  })
-                ).not.toBeNull();
-              }
-            });
-            assertNoFullScanWithIndex(
-              createInactivePlans,
-              (p) =>
-                p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = CONVERT('),
-              'fg_tmp_datas_data_id'
-            );
-            for (const p of createInactivePlans) {
-              expect(p.plan).not.toContain('TABLE FULL SCAN');
-            }
-
-            const upsertPlans = await explainCapturedOceanBaseQueries({
-              db: txDb,
-              run: async () => {
-                await repo.upsert({
+          // 外传事务分支（createIfInactive 原地 UPDATE、upsert、incrementActiveAttempts）
+          const createInactivePlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.createIfInactive({
                   data: {
                     dataId: 'expired-create-if-inactive-target',
-                    data: { code: 'upserted', attempts: 0 },
+                    data: { code: 'fresh' },
                     ttlMs: 60_000
                   },
                   tx
-                });
-              }
-            });
-            assertNoFullScanWithIndex(
-              upsertPlans,
-              (p) =>
-                p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = CONVERT('),
-              'fg_tmp_datas_data_id'
-            );
-            for (const p of upsertPlans) {
-              expect(p.plan).not.toContain('TABLE FULL SCAN');
-            }
+                })
+              ).not.toBeNull();
+            })
+          );
+          assertNoFullScanWithIndex(
+            createInactivePlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = ?'),
+            'fg_tmp_datas_data_id'
+          );
+          assertNoFullScanWithIndex(
+            createInactivePlans,
+            (p) => p.sql.toLowerCase().startsWith('update '),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
+          assertNoFullScanWithIndex(
+            createInactivePlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('where `_id` = ?'),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
 
-            const incAttemptsPlans = await explainCapturedOceanBaseQueries({
-              db: txDb,
-              run: async () => {
-                const updated = await repo.incrementActiveAttempts({
-                  data: {
-                    dataId: 'expired-create-if-inactive-target',
-                    maxAttempts: 5
-                  },
-                  tx
-                });
-                expect((updated?.data as { attempts: number })?.attempts).toBe(1);
-              }
-            });
-            assertNoFullScanWithIndex(
-              incAttemptsPlans,
-              (p) => p.sql.toLowerCase().startsWith('select '),
-              'fg_tmp_datas_data_id'
-            );
-            for (const p of incAttemptsPlans) {
-              expect(p.plan).not.toContain('TABLE FULL SCAN');
-            }
-          });
+          const upsertPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              await repo.upsert({
+                data: {
+                  dataId: 'expired-create-if-inactive-target',
+                  data: { code: 'upserted', attempts: 0 },
+                  ttlMs: 60_000
+                },
+                tx
+              });
+            })
+          );
+          assertNoFullScanWithIndex(
+            upsertPlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = ?'),
+            'fg_tmp_datas_data_id'
+          );
+          assertNoFullScanWithIndex(
+            upsertPlans,
+            (p) => p.sql.toLowerCase().startsWith('update '),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
 
-          const delActivePlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              expect(
-                await repo.deleteActiveByDataId({ dataId: 'expired-create-if-inactive-target' })
-              ).toBe(1);
-            }
-          });
+          const incAttemptsPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              // 使用已存在的活跃记录（先通过 upsert 写入 attempts: 0）验证 FOR UPDATE + UPDATE 计划
+              await repo.upsert({
+                data: {
+                  dataId: 'expired-create-if-inactive-target',
+                  data: { code: 'attempt-seed', attempts: 0 },
+                  ttlMs: 60_000
+                },
+                tx
+              });
+              const updated = await repo.incrementActiveAttempts({
+                data: {
+                  dataId: 'expired-create-if-inactive-target',
+                  maxAttempts: 5
+                },
+                tx
+              });
+              expect((updated?.data as { attempts: number })?.attempts).toBe(1);
+            })
+          );
+          assertNoFullScanWithIndex(
+            incAttemptsPlans,
+            (p) => p.sql.toLowerCase().startsWith('select ') && p.sql.includes('`data_id` = ?'),
+            'fg_tmp_datas_data_id'
+          );
+          assertNoFullScanWithIndex(
+            incAttemptsPlans,
+            (p) => p.sql.toLowerCase().startsWith('update '),
+            /TABLE GET\s*\|\s*tmp_datas[\s\S]*range_key\(\[tmp_datas\._id\]\)/
+          );
+
+          const delActivePlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(await repo.deleteActiveByDataId({ dataId: 'expired-self-tx-target' })).toBe(1);
+            })
+          );
           assertNoFullScanWithIndex(
             delActivePlans,
             (p) => p.sql.toLowerCase().startsWith('delete '),
             'fg_tmp_datas_data_id'
           );
 
-          const delPrefixPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const delPrefixPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(await repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--' })).toBe(8);
-            }
-          });
+            })
+          );
           assertNoFullScanWithIndex(
             delPrefixPlans,
             (p) => p.sql.toLowerCase().startsWith('delete '),
@@ -1390,7 +1450,7 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
               .values(
                 ids.slice(offset, offset + 250).map((dataId) => ({
                   _id: createEntityId(),
-                  data_id: dataId,
+                  data_id: Buffer.from(dataId, 'utf8'),
                   data: null,
                   expire_at: futureExpiry
                 }))

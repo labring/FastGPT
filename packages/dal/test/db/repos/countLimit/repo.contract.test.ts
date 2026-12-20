@@ -14,12 +14,12 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { CountLimitRepoToken } from '@fastgpt/dal/db/repos/countLimit/repo';
 import {
@@ -116,14 +116,12 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `system_count_limits`');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`count` DOUBLE NULL');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`type` VARBINARY(512) NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`key` VARBINARY(1536) NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`type_len`');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`key_len`');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
-      '`type_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`type`)) STORED NOT NULL'
-    );
-    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
-      '`key_len` INT UNSIGNED GENERATED ALWAYS AS (LENGTH(`key`)) STORED NOT NULL'
-    );
-    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_count_limits_type_key` (`type`, `type_len`, `key`, `key_len`)'
+      'UNIQUE KEY `fg_count_limits_type_key` (`type`, `key`)'
     );
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('KEY `fg_count_limits_key` (`key`, `type`, `_id`)');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
@@ -148,8 +146,8 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
             rows: [
               {
                 _id: id,
-                type: 'notice:expired',
-                key: 'k1',
+                type: Buffer.from('notice:expired', 'utf8'),
+                key: Buffer.from('k1', 'utf8'),
                 count: 3,
                 create_time: new Date('2026-06-01T11:58:00.000Z'),
                 __db_now: serverNow
@@ -174,8 +172,8 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
             rows: [
               {
                 _id: badRowId,
-                type: 'notice:bad',
-                key: 'k-bad',
+                type: Buffer.from('notice:bad', 'utf8'),
+                key: Buffer.from('k-bad', 'utf8'),
                 count: Number.NaN,
                 create_time: serverNow
               }
@@ -186,8 +184,8 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [
             {
               _id: id,
-              type: 'notice:new',
-              key: 'k1',
+              type: Buffer.from('notice:new', 'utf8'),
+              key: Buffer.from('k1', 'utf8'),
               count: 1,
               create_time: serverNow
             }
@@ -266,9 +264,7 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(await repo.findByTypeAndKey({ type: 'notice:raw', key: 'k1' })).toBeNull();
     const rawLookupQuery = queries.find(
       (q) =>
-        q.sql.startsWith('select ') &&
-        q.sql.includes('`type` = CONVERT(') &&
-        !q.sql.includes('for update')
+        q.sql.startsWith('select ') && q.sql.includes('`type` = ?') && !q.sql.includes('for update')
     );
     expect(rawLookupQuery?.sql).not.toContain('UTC_TIMESTAMP(3)');
 
@@ -277,9 +273,7 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     ).toBeNull();
     const ttlLookupQuery = queries.filter(
       (q) =>
-        q.sql.startsWith('select ') &&
-        q.sql.includes('`type` = CONVERT(') &&
-        !q.sql.includes('for update')
+        q.sql.startsWith('select ') && q.sql.includes('`type` = ?') && !q.sql.includes('for update')
     )[1];
     expect(ttlLookupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
     expect(ttlLookupQuery?.sql).toContain('DATE_SUB');
@@ -363,129 +357,139 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           const now = await getBackendServerNow(ctx);
           const rows = Array.from({ length: 120 }, (_, i) => ({
             _id: createEntityId(),
-            type: `type-${i % 5}`,
-            key: `key-${i}`,
+            type: Buffer.from(`type-${i % 5}`, 'utf8'),
+            key: Buffer.from(`key-${i}`, 'utf8'),
             count: i + 1,
             create_time: new Date(now.getTime() - (120 - i) * 100)
           }));
+          for (let i = 0; i < 480; i++) {
+            rows.push({
+              _id: createEntityId(),
+              type: Buffer.from(`noise-type-${i % 5}`, 'utf8'),
+              key: Buffer.from(`noise-key-${i}`, 'utf8'),
+              count: 1,
+              create_time: new Date(now.getTime() + 60_000)
+            });
+          }
           const targetId = createEntityId();
           rows.push({
             _id: targetId,
-            type: 'target-type',
-            key: 'target-key',
+            type: Buffer.from('target-type', 'utf8'),
+            key: Buffer.from('target-key', 'utf8'),
             count: 2,
             create_time: now
           });
           await obDb.insertInto(CountLimitTableName).values(rows).execute();
           await sql.raw(`ANALYZE TABLE \`${CountLimitTableName}\``).execute(obDb);
 
-          const findByIdPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () => repo.findById({ id: targetId })
-          });
-          expect(findByIdPlans).toHaveLength(1);
-          expect(findByIdPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<CountLimitDatabase>({
+              executor: obDb,
+              repoToken: CountLimitRepoToken
+            });
 
-          const byTypeKeyPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () =>
+          const findByIdPlans = await explainQueries(
+            await captureNonTx(() => repo.findById({ id: targetId }))
+          );
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(findByIdPlans[0]?.plan).toContain('range_key([system_count_limits._id])');
+          expect(findByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const byTypeKeyPlans = await explainQueries(
+            await captureNonTx(() =>
               repo.findByTypeAndKey({
                 type: 'target-type',
                 key: 'target-key',
                 ttlMs: 60_000
               })
-          });
+            )
+          );
           expect(byTypeKeyPlans).toHaveLength(1);
           expect(byTypeKeyPlans[0]?.plan).toContain('fg_count_limits_type_key');
-          expect(byTypeKeyPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(byTypeKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const byKeyPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () => repo.findByKey({ key: 'target-key', ttlMs: 60_000 })
-          });
+          const byKeyPlans = await explainQueries(
+            await captureNonTx(() => repo.findByKey({ key: 'target-key', ttlMs: 60_000 }))
+          );
           expect(byKeyPlans).toHaveLength(1);
           expect(byKeyPlans[0]?.plan).toContain('fg_count_limits_key');
-          expect(byKeyPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(byKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          await runInTransaction(async (tx) => {
-            const txDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main', tx });
-            const incExistingPlans = await explainCapturedOceanBaseQueries({
-              db: txDb,
-              run: async () => {
-                const res = await repo.tryIncrement({
-                  data: {
-                    type: 'target-type',
-                    key: 'target-key',
-                    delta: 1,
-                    maxCount: 10,
-                    ttlMs: 60_000
-                  },
-                  tx
-                });
-                expect(res?.count).toBe(3);
-              }
-            });
-            const incExistingSelect = incExistingPlans.find((p) =>
-              p.sql.toLowerCase().startsWith('select ')
-            );
-            const incExistingUpdate = incExistingPlans.find((p) =>
-              p.sql.toLowerCase().startsWith('update ')
-            );
-            expect(incExistingSelect?.plan).toContain('fg_count_limits_type_key');
-            expect(incExistingSelect?.plan).not.toContain('TABLE FULL SCAN');
-            expect(incExistingUpdate).toBeDefined();
-            expect(incExistingUpdate?.plan).not.toContain('TABLE FULL SCAN');
+          const incExistingPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              const res = await repo.tryIncrement({
+                data: {
+                  type: 'target-type',
+                  key: 'target-key',
+                  delta: 1,
+                  maxCount: 10,
+                  ttlMs: 60_000
+                },
+                tx
+              });
+              expect(res?.count).toBe(3);
+            })
+          );
+          const incExistingSelect = incExistingPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          const incExistingUpdate = incExistingPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('update ')
+          );
+          expect(incExistingSelect?.plan).toContain('fg_count_limits_type_key');
+          expect(incExistingSelect?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(incExistingUpdate?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(incExistingUpdate?.plan).toContain('range_key([system_count_limits._id])');
+          expect(incExistingUpdate?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-            const incInsertPlans = await explainCapturedOceanBaseQueries({
-              db: txDb,
-              run: async () => {
-                const res = await repo.tryIncrement({
-                  data: {
-                    type: 'target-type',
-                    key: 'target-insert-key',
-                    delta: 1,
-                    maxCount: 10,
-                    ttlMs: 60_000
-                  },
-                  tx
-                });
-                expect(res?.count).toBe(1);
-              }
-            });
-            const incInsertSelects = incInsertPlans.filter((p) =>
-              p.sql.toLowerCase().startsWith('select ')
-            );
-            expect(incInsertSelects.length).toBeGreaterThanOrEqual(2);
-            expect(incInsertSelects[0]?.plan).toContain('fg_count_limits_type_key');
-            for (const plan of incInsertSelects) {
-              expect(plan.plan).not.toContain('TABLE FULL SCAN');
-            }
-          });
+          const incInsertPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              const res = await repo.tryIncrement({
+                data: {
+                  type: 'target-type',
+                  key: 'target-insert-key',
+                  delta: 1,
+                  maxCount: 10,
+                  ttlMs: 60_000
+                },
+                tx
+              });
+              expect(res?.count).toBe(1);
+            })
+          );
+          const incInsertSelects = incInsertPlans.filter((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          expect(incInsertSelects.length).toBeGreaterThanOrEqual(2);
+          expect(incInsertSelects[0]?.plan).toContain('fg_count_limits_type_key');
+          expect(incInsertSelects[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(incInsertSelects[1]?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(incInsertSelects[1]?.plan).toContain('range_key([system_count_limits._id])');
+          expect(incInsertSelects[1]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const delByKeyPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              expect(await repo.deleteByKey({ key: 'target-insert-key' })).toBe(1);
-            }
-          });
+          const delByKeyPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(await repo.deleteByKey({ key: 'target-key' })).toBe(1);
+            })
+          );
           expect(delByKeyPlans).toHaveLength(1);
           expect(delByKeyPlans[0]?.plan).toContain('fg_count_limits_key');
-          expect(delByKeyPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(delByKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const cleanupPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const cleanupPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.deleteExpiredBefore({
                   before: new Date(now.getTime() - 6_000),
                   limit: 10
                 })
               ).toBe(10);
-            }
-          });
+            })
+          );
           expect(cleanupPlans).toHaveLength(1);
           expect(cleanupPlans[0]?.plan).toContain('fg_count_limits_create_time');
-          expect(cleanupPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
         it('round-trips backslash and quote strings across write/read/delete under NO_BACKSLASH_ESCAPES', async () => {

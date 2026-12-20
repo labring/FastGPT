@@ -5,9 +5,7 @@ import {
   escapeOceanBaseLikePattern,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
-  sqlExactOceanBaseStringEq,
-  sqlLikeWithEscape,
-  sqlOceanBaseUtf8Bin,
+  sqlBinaryLikeWithEscape,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -49,9 +47,9 @@ export class OceanBaseTimerLockRepository
   ) {
     return {
       _id: row._id,
-      timerId: row.timer_id,
+      timerId: row.timer_id.toString('utf8'),
       expiredTime: row.expired_time,
-      ownerToken: row.owner_token
+      ownerToken: row.owner_token !== null ? row.owner_token.toString('utf8') : null
     };
   }
 
@@ -86,8 +84,7 @@ export class OceanBaseTimerLockRepository
     const row = await executor
       .selectFrom(TimerLockTableName)
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
-      .where(sqlExactOceanBaseStringEq('timer_id', timerId))
-      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
+      .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
       .executeTakeFirst();
 
     return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
@@ -105,16 +102,18 @@ export class OceanBaseTimerLockRepository
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
 
+    const timerIdBytes = Buffer.from(parsed.timerId, 'utf8');
+    const ownerTokenBytes = Buffer.from(ownerToken, 'utf8');
+
     // 统一按服务端 UTC_TIMESTAMP(3) 原子覆写已过期锁（或 expired_time IS NULL 的损坏行）；
     // 旧版无令牌锁（owner_token IS NULL）仍等待其主动释放或 TTL 清理，不抢占。
     const updateRes = await executor
       .updateTable(TimerLockTableName)
       .set({
         expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
-        owner_token: sqlOceanBaseUtf8Bin(ownerToken)
+        owner_token: ownerTokenBytes
       })
-      .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
-      .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
+      .where('timer_id', '=', timerIdBytes)
       .where((eb) =>
         eb.or([
           eb('expired_time', 'is', null),
@@ -130,9 +129,8 @@ export class OceanBaseTimerLockRepository
       const preemptedRow = await executor
         .selectFrom(TimerLockTableName)
         .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
-        .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
-        .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
-        .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
+        .where('timer_id', '=', timerIdBytes)
+        .where('owner_token', '=', ownerTokenBytes)
         .executeTakeFirst();
 
       return this.parseNullable(
@@ -145,8 +143,7 @@ export class OceanBaseTimerLockRepository
       const existing = await executor
         .selectFrom(TimerLockTableName)
         .select(['_id'])
-        .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
-        .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
+        .where('timer_id', '=', timerIdBytes)
         .executeTakeFirst();
       if (existing !== undefined) {
         return null;
@@ -160,9 +157,9 @@ export class OceanBaseTimerLockRepository
             .insertInto(TimerLockTableName)
             .values({
               _id: id,
-              timer_id: sqlOceanBaseUtf8Bin(parsed.timerId),
+              timer_id: timerIdBytes,
               expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
-              owner_token: sqlOceanBaseUtf8Bin(ownerToken)
+              owner_token: ownerTokenBytes
             })
             .execute(),
         { table: TimerLockTableName }
@@ -184,8 +181,8 @@ export class OceanBaseTimerLockRepository
       .selectFrom(TimerLockTableName)
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
       .where('_id', '=', id)
-      .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
-      .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
+      .where('timer_id', '=', timerIdBytes)
+      .where('owner_token', '=', ownerTokenBytes)
       .executeTakeFirst();
 
     return this.parseNullable(
@@ -210,9 +207,8 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
-      .where(sqlExactOceanBaseStringEq('timer_id', timerId))
-      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
-      .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
+      .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
+      .where('owner_token', '=', Buffer.from(ownerToken, 'utf8'))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);
@@ -226,8 +222,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
-      .where(sqlExactOceanBaseStringEq('timer_id', timerId))
-      .where('timer_id_len', '=', Buffer.byteLength(timerId, 'utf8'))
+      .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);
@@ -241,7 +236,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
-      .where(sqlLikeWithEscape('timer_id', `%${escapeOceanBaseLikePattern(suffix)}`))
+      .where(sqlBinaryLikeWithEscape('timer_id', `%${escapeOceanBaseLikePattern(suffix)}`))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

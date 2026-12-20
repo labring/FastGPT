@@ -395,6 +395,22 @@ export const sqlLikeWithEscape = (
 };
 
 /**
+ * 构造适用于 `VARBINARY` / `BINARY` 列的显式非反斜杠 `ESCAPE '!'` 字节级 `LIKE` 条件表达式。
+ *
+ * 直接绑定 UTF-8 `Buffer`（`mysql2` 文本协议输出十六进制字面量 `X'...'`），避免 `CONVERT(... USING utf8mb4)`
+ * 导致 `VARBINARY` 列发生隐式字符集转换而退化为 `TABLE FULL SCAN`，同时免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
+ * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
+ */
+export const sqlBinaryLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  return sql<SqlBool>`${lhs} LIKE ${Buffer.from(pattern, 'utf8')} ESCAPE '!'`;
+};
+
+/**
  * Unicode 14.0.0 `CaseFolding.txt`（仅 `C` 通用与 `S` 简单折叠状态，共 1,424 个等价类 / 2,878 个码点）静态映射表。
  *
  * - 与 MongoDB 8.x 随附的 PCRE2 UCD 14.0.0 `/i` 语义保持一致，不随 Node.js 运行时 ICU/Unicode 版本漂移；

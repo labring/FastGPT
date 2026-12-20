@@ -44,7 +44,7 @@ export class OceanBaseTTSBufferRepository
   private mapRow(row: Omit<TTSBufferOceanBaseRow, 'text_hash'>) {
     return {
       _id: row._id,
-      bufferId: row.buffer_id,
+      bufferId: row.buffer_id.toString('utf8'),
       text: row.text,
       buffer: row.buffer,
       createTime: row.create_time
@@ -96,7 +96,7 @@ export class OceanBaseTTSBufferRepository
     let query = executor
       .selectFrom(TTSBufferTableName)
       .select(['_id', 'buffer', 'create_time'])
-      .where(sqlExactOceanBaseStringEq('buffer_id', bufferId))
+      .where('buffer_id', '=', Buffer.from(bufferId, 'utf8'))
       .where('text_hash', '=', textHash)
       // 生成列仅加速等值定位，同时回表做字节精确核对以规避理论哈希碰撞并保持 NO-PAD 与 NO_BACKSLASH_ESCAPES 语义
       .where(sqlExactOceanBaseStringEq('text', text));
@@ -140,7 +140,7 @@ export class OceanBaseTTSBufferRepository
         .insertInto(TTSBufferTableName)
         .values({
           _id: id,
-          buffer_id: sqlOceanBaseUtf8Bin(parsed.bufferId),
+          buffer_id: Buffer.from(parsed.bufferId, 'utf8'),
           text: sqlOceanBaseUtf8Bin(parsed.text),
           buffer: parsed.buffer,
           create_time: createTime

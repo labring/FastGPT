@@ -13,11 +13,11 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import {
@@ -47,7 +47,7 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares native OceanBase utf8mb4_bin DDL with related_id scalar column & fg_ indexes', () => {
     expect(IMAGE_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `images`');
-    expect(IMAGE_OCEANBASE_DDL).toContain('`related_id` VARCHAR(512) NULL');
+    expect(IMAGE_OCEANBASE_DDL).toContain('`related_id` VARBINARY(2048) NULL');
     expect(IMAGE_OCEANBASE_DDL).toContain('`binary` LONGBLOB NULL');
     expect(IMAGE_OCEANBASE_DDL).toContain('`metadata` JSON NULL');
     expect(IMAGE_OCEANBASE_DDL).toContain('KEY `fg_images_expired_time` (`expired_time`)');
@@ -108,7 +108,7 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
           {
             _id: id,
             team_id: teamId,
-            related_id: 'rel-1',
+            related_id: Buffer.from('rel-1', 'utf8'),
             create_time: now,
             expired_time: new Date('2026-06-01T13:00:00.000Z'),
             binary: Buffer.from('ok'),
@@ -139,7 +139,6 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(created._id).toBe(id);
     expect(created.teamId).toBe(teamId);
     expect(queries[0].sql).toContain('insert into `images`');
-    expect(queries[0].sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
     expect(queries[0].sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
     expect(queries[0].parameters[2]).toEqual(Buffer.from('rel-1', 'utf8'));
 
@@ -161,12 +160,9 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
     expect(await repo.deleteByRelatedIds({ teamId, relatedIds: ['rel-1', 'rel-2'] })).toBe(2);
-    const inDeleteQuery = queries.find((q) => q.sql.includes('`related_id` IN ('));
-    expect(inDeleteQuery?.sql).toContain('CAST(`related_id` AS BINARY) IN (');
+    const inDeleteQuery = queries.find((q) => q.sql.includes('`related_id` in ('));
     expect(inDeleteQuery?.parameters).toEqual([
       teamId,
-      Buffer.from('rel-1', 'utf8'),
-      Buffer.from('rel-2', 'utf8'),
       Buffer.from('rel-1', 'utf8'),
       Buffer.from('rel-2', 'utf8')
     ]);
@@ -281,7 +277,7 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
                 relatedIds.slice(offset, offset + 250).map((relatedId) => ({
                   _id: createEntityId(),
                   team_id: teamId,
-                  related_id: relatedId,
+                  related_id: Buffer.from(relatedId, 'utf8'),
                   create_time: now,
                   expired_time: null,
                   binary: Buffer.from('x'),
@@ -315,15 +311,15 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           const noiseRows: Array<{
             _id: string;
             team_id: string;
-            related_id: string | null;
+            related_id: Buffer | null;
             create_time: Date;
             expired_time: Date | null;
             binary: Buffer;
             metadata: string;
-          }> = Array.from({ length: 120 }, (_, i) => ({
+          }> = Array.from({ length: 600 }, (_, i) => ({
             _id: createEntityId(),
             team_id: i % 3 === 0 ? targetTeamId : createEntityId(),
-            related_id: `noise-rel-${i}`,
+            related_id: Buffer.from(`noise-rel-${i}`, 'utf8'),
             create_time: now,
             expired_time: null,
             binary: Buffer.from('img'),
@@ -333,7 +329,7 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
             {
               _id: targetId,
               team_id: targetTeamId,
-              related_id: 'target-rel',
+              related_id: Buffer.from('target-rel', 'utf8'),
               create_time: now,
               expired_time: new Date(now.getTime() + 60_000),
               binary: Buffer.from('target'),
@@ -342,7 +338,7 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
             {
               _id: deleteByIdTargetId,
               team_id: targetTeamId,
-              related_id: 'delete-by-id-rel',
+              related_id: Buffer.from('delete-by-id-rel', 'utf8'),
               create_time: now,
               expired_time: null,
               binary: Buffer.from('del-by-id'),
@@ -361,52 +357,57 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           await obDb.insertInto(ImageTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${ImageTableName}\``).execute(obDb);
 
-          const findPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<ImageDatabase>({
+            executor: obDb,
+            repoToken: ImageRepoToken
+          });
+
+          const findPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect((await repo.findById({ id: targetId, teamId: targetTeamId }))?._id).toBe(
                 targetId
               );
-            }
-          });
+            })
+          );
           expect(findPlans).toHaveLength(1);
-          expect(findPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(findPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*images/);
+          expect(findPlans[0]?.plan).toContain('range_key([images._id])');
+          expect(findPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const delByIdPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const delByIdPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(await repo.deleteById({ id: deleteByIdTargetId })).toBe(1);
-            }
-          });
+            })
+          );
           expect(delByIdPlans).toHaveLength(1);
-          expect(delByIdPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(delByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*images/);
+          expect(delByIdPlans[0]?.plan).toContain('range_key([images._id])');
+          expect(delByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const delRelatedPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const delRelatedPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.deleteByRelatedIds({
                   teamId: targetTeamId,
                   relatedIds: ['target-rel', overflowRelatedId]
                 })
               ).toBe(2);
-            }
-          });
+            })
+          );
           expect(delRelatedPlans).toHaveLength(2);
           for (const plan of delRelatedPlans) {
             expect(plan.plan).toContain('fg_images_team_related');
-            expect(plan.plan).not.toContain('TABLE FULL SCAN');
+            expect(plan.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
 
-          const delTeamPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const delTeamPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(await repo.deleteByTeam({ teamId: targetTeamId })).toBeGreaterThan(0);
-            }
-          });
+            })
+          );
           expect(delTeamPlans).toHaveLength(1);
           expect(delTeamPlans[0]?.plan).toContain('fg_images_team_related');
-          expect(delTeamPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(delTeamPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
         it('round-trips JSON quotes, backslashes, and relatedId under NO_BACKSLASH_ESCAPES', async () => {

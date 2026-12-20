@@ -573,7 +573,6 @@ export class ResourcePermissionService {
     permission: number;
     tx?: DbSession;
   }): Promise<void> {
-    const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
     assertDbSession({ tx, repos: RESOURCE_PERMISSION_BASE_REPOS });
     if (resourceIds.length === 0 || resourceTypes.length === 0) return;
 
@@ -694,7 +693,6 @@ export class ResourcePermissionService {
           ? resourceType
           : [resourceType]
         : undefined;
-    const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
     assertDbSession({ tx, repos: RESOURCE_PERMISSION_BASE_REPOS });
     const normalizedTeamId = String(teamId);
     const normalizedResourceIds = resourceIds?.map(String);
@@ -1440,7 +1438,6 @@ export class ResourcePermissionService {
     parentResourceId?: string;
     tx?: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
-    const touchesModel = affectsModelResourcePermission({ resourceType });
     const extraRepos = resourceTreeAdapter?.txRepos;
     assertDbSession({
       tx,

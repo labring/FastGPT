@@ -32,6 +32,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlBinaryLikeWithEscape,
   sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
@@ -874,6 +875,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(OCEANBASE_LIKE_ESCAPE_CHAR).toBe('!');
     expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
     expect(() => sqlLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
+    expect(() => sqlBinaryLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
 
     const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const likeSql = mockDb
@@ -885,6 +887,15 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "`code` LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(likeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
+
+    const binaryLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryLikeWithEscape('code', `${escapeOceanBaseLikePattern('100%_!\\')}%`))
+      .compile();
+    expect(binaryLikeSql.sql).toContain("`code` LIKE ? ESCAPE '!'");
+    expect(binaryLikeSql.sql).not.toContain('CONVERT(');
+    expect(binaryLikeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
 
     const rawLikeSql = mockDb
       .selectFrom('ob_helper_items')

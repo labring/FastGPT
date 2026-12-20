@@ -11,10 +11,10 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
@@ -39,6 +39,7 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
 
   it('declares native OceanBase utf8mb4_bin DDL with SHA-256 generated column and fg_ indexes', () => {
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `buffer_tts`');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer_id` VARBINARY(2048) NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`text` MEDIUMTEXT NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
       '`text_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`text`, 256)) STORED'
@@ -71,7 +72,7 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
             rows: [
               {
                 _id: badBinaryId,
-                buffer_id: 'tts-1',
+                buffer_id: Buffer.from('tts-1', 'utf8'),
                 text: 'hello',
                 buffer: 'not-a-buffer',
                 create_time: null
@@ -83,7 +84,7 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [
             {
               _id: id,
-              buffer_id: 'tts-1',
+              buffer_id: Buffer.from('tts-1', 'utf8'),
               text: 'hello',
               buffer: audioBuf,
               create_time: null
@@ -255,17 +256,17 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
         it('uses indexed EXPLAIN plans for OceanBase ttsBuffer lookup and cleanup queries', async () => {
           const obDb = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main' });
           const now = new Date();
-          const noiseRows = Array.from({ length: 120 }, (_, i) => ({
+          const noiseRows = Array.from({ length: 600 }, (_, i) => ({
             _id: createEntityId(),
-            buffer_id: `voice-${i % 10}`,
+            buffer_id: Buffer.from(`voice-${i % 10}`, 'utf8'),
             text: `sample text ${i}`,
             buffer: Buffer.from(`audio-${i}`),
-            create_time: new Date(now.getTime() - (120 - i) * 1000)
+            create_time: new Date(now.getTime() - (600 - i) * 1000)
           }));
           const targetId = createEntityId();
           noiseRows.push({
             _id: targetId,
-            buffer_id: 'target-voice',
+            buffer_id: Buffer.from('target-voice', 'utf8'),
             text: 'target phrase',
             buffer: Buffer.from('target-audio'),
             create_time: now
@@ -273,18 +274,25 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
           await obDb.insertInto(TTSBufferTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${TTSBufferTableName}\``).execute(obDb);
 
-          const findByIdPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              expect((await repo.findById({ id: targetId }))?._id).toBe(targetId);
+          const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<TTSBufferDatabase>(
+            {
+              executor: obDb,
+              repoToken: TTSBufferRepoToken
             }
-          });
-          expect(findByIdPlans).toHaveLength(1);
-          expect(findByIdPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          );
 
-          const audioPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const findByIdPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect((await repo.findById({ id: targetId }))?._id).toBe(targetId);
+            })
+          );
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*buffer_tts/);
+          expect(findByIdPlans[0]?.plan).toContain('range_key([buffer_tts._id])');
+          expect(findByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const audioPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.findAudioByKey({
                   bufferId: 'target-voice',
@@ -292,26 +300,25 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
                   minCreateTime: new Date(now.getTime() - 60_000)
                 })
               ).not.toBeNull();
-            }
-          });
+            })
+          );
           expect(audioPlans).toHaveLength(1);
           expect(audioPlans[0]?.plan).toContain('fg_buffer_tts_key_create_time');
-          expect(audioPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(audioPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const cleanupPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const cleanupPlans = await explainQueries(
+            await captureNonTx(async () => {
               expect(
                 await repo.deleteExpiredBefore({
                   before: new Date(now.getTime() - 60_000),
                   limit: 10
                 })
               ).toBe(10);
-            }
-          });
+            })
+          );
           expect(cleanupPlans).toHaveLength(1);
           expect(cleanupPlans[0]?.plan).toContain('fg_buffer_tts_create_time');
-          expect(cleanupPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+          expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
         it('round-trips backslash bufferId/text and exact SHA-256 text_hash under NO_BACKSLASH_ESCAPES', async () => {

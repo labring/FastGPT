@@ -5,8 +5,6 @@ import { DbTransactionConflictError } from '../../../errors';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
-  sqlExactOceanBaseStringEq,
-  sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -50,8 +48,8 @@ export class OceanBaseCountLimitRepository
   ) {
     return {
       _id: row._id,
-      type: row.type,
-      key: row.key,
+      type: row.type.toString('utf8'),
+      key: row.key.toString('utf8'),
       count: row.count,
       createTime: row.create_time
     };
@@ -93,10 +91,8 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
-      .where(sqlExactOceanBaseStringEq('type', type))
-      .where('type_len', '=', Buffer.byteLength(type, 'utf8'))
-      .where(sqlExactOceanBaseStringEq('key', key))
-      .where('key_len', '=', Buffer.byteLength(key, 'utf8'));
+      .where('type', '=', Buffer.from(type, 'utf8'))
+      .where('key', '=', Buffer.from(key, 'utf8'));
 
     if (validTtlMs !== undefined) {
       // TTL 过滤下推 SQL；保留 create_time / count 为 NULL 的损坏行以维持 fail-fast 契约。
@@ -131,17 +127,14 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
-      .where(sqlExactOceanBaseStringEq('key', key));
+      .where('key', '=', Buffer.from(key, 'utf8'));
 
     if (validTtlMs !== undefined) {
       query = query.where('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub'));
     }
 
-    // 按 UTF-8 字节序排序以对齐 MongoDB 对同前缀尾空格及控制字符（如 'a' < 'a\x01' < 'a '）的排序语义。
-    const rows = await query
-      .orderBy(sql`CAST(\`type\` AS BINARY)`, 'asc')
-      .orderBy('_id', 'asc')
-      .execute();
+    // `type` 列为 VARBINARY，直接升序即按原始 UTF-8 字节序（NO-PAD）排序，对齐 MongoDB 并命中 fg_count_limits_key。
+    const rows = await query.orderBy('type', 'asc').orderBy('_id', 'asc').execute();
 
     return this.parseList(rows.map((row) => this.mapRow(row)));
   }
@@ -157,6 +150,9 @@ export class OceanBaseCountLimitRepository
     tx: DbSession;
     executor: ReturnType<OceanBaseCountLimitRepository['db']>;
   }): Promise<CountLimitDomainDTO | null> {
+    const typeBytes = Buffer.from(parsed.type, 'utf8');
+    const keyBytes = Buffer.from(parsed.key, 'utf8');
+
     // 通过事务内行锁（FOR UPDATE）串行化同 (type, key) 的检查/重置/累加/返回闭环，
     // 保证并发递增精确返回递增后计数值，并兼容 OceanBase 1062 不中毒当前事务的特性。
     for (let attempt = 0; attempt < MAX_TRY_INCREMENT_ATTEMPTS; attempt += 1) {
@@ -174,10 +170,8 @@ export class OceanBaseCountLimitRepository
               'create_time',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
-            .where(sqlExactOceanBaseStringEq('type', parsed.type))
-            .where('type_len', '=', Buffer.byteLength(parsed.type, 'utf8'))
-            .where(sqlExactOceanBaseStringEq('key', parsed.key))
-            .where('key_len', '=', Buffer.byteLength(parsed.key, 'utf8'))
+            .where('type', '=', typeBytes)
+            .where('key', '=', keyBytes)
       });
 
       const existing = lockedRows[0];
@@ -232,8 +226,8 @@ export class OceanBaseCountLimitRepository
               .insertInto(CountLimitTableName)
               .values({
                 _id: id,
-                type: sqlOceanBaseUtf8Bin(parsed.type),
-                key: sqlOceanBaseUtf8Bin(parsed.key),
+                type: typeBytes,
+                key: keyBytes,
                 count: parsed.delta,
                 create_time: sql<Date>`UTC_TIMESTAMP(3)`
               })
@@ -296,7 +290,7 @@ export class OceanBaseCountLimitRepository
 
     const result = await executor
       .deleteFrom(CountLimitTableName)
-      .where(sqlExactOceanBaseStringEq('key', key))
+      .where('key', '=', Buffer.from(key, 'utf8'))
       .executeTakeFirst();
 
     return Number(result.numDeletedRows ?? 0n);

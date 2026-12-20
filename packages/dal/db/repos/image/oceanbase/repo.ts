@@ -3,9 +3,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlExactOceanBaseStringIn,
-  sqlOceanBaseJsonLiteral,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseJsonLiteral
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -172,7 +170,7 @@ export class OceanBaseImageRepository
         .values({
           _id: id,
           team_id: teamId,
-          related_id: indexedRelatedId !== null ? sqlOceanBaseUtf8Bin(indexedRelatedId) : null,
+          related_id: indexedRelatedId !== null ? Buffer.from(indexedRelatedId, 'utf8') : null,
           create_time: createTime,
           expired_time: parsed.expiredTime ?? null,
           binary: parsed.binary,
@@ -238,7 +236,11 @@ export class OceanBaseImageRepository
       const result = await executor
         .deleteFrom(ImageTableName)
         .where('team_id', '=', normalizedTeamId)
-        .where(sqlExactOceanBaseStringIn('related_id', chunk))
+        .where(
+          'related_id',
+          'in',
+          chunk.map((item) => Buffer.from(item, 'utf8'))
+        )
         .executeTakeFirst();
       deletedCount += Number(result.numDeletedRows ?? 0n);
     }
