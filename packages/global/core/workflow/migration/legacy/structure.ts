@@ -10,6 +10,9 @@ import {
   FlowNodeTypeEnum,
   NodeColorSchemaEnum
 } from '../../node/constant';
+import { PluginInputModule } from '../../template/system/pluginInput';
+import { PluginOutputModule } from '../../template/system/pluginOutput';
+import { WorkflowStart } from '../../template/system/workflowStart';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
 import { BoolSchema } from '../../../../common/zod';
@@ -20,6 +23,11 @@ const nodeTypes = new Set(Object.values(FlowNodeTypeEnum));
 const colorSchemas = new Set<string>(NodeColorSchemaEnum);
 const timeGranularities = new Set<string>(WorkflowTimeGranularityValues);
 const legacyNodeTypes = new Set(['userGuide', 'pluginConfig']);
+const templatesByLegacyName = new Map([
+  ['workflow:template.plugin_start', PluginInputModule],
+  ['common:core.module.template.self_output', PluginOutputModule],
+  ['common:core.module.template.work_start', WorkflowStart]
+]);
 
 /** 清理历史或跨版本无法识别的时间粒度；保留合法粒度与缺省键语义，供输入与两类历史变量来源共用。 */
 export const stripInvalidTimeGranularity = <T extends { timeGranularity?: unknown }>(
@@ -243,8 +251,13 @@ export const migrateLegacyWorkflowStructureData = ({
         typeof node.moduleId === 'string' && node.moduleId ? node.moduleId : `legacy-${index}`;
     }
     // 节点名称缺失时使用 flowNodeType 或 nodeId，保证 UI 和 schema 获得字符串。
-    if (typeof node.name !== 'string')
+    if (typeof node.name !== 'string') {
       node.name = String(node.flowNodeType ?? node.flowType ?? node.nodeId);
+    } else {
+      // 仅迁移对应节点的旧模板键，保留用户改名和已翻译的标题。
+      const template = templatesByLegacyName.get(node.name);
+      if (template && template.flowNodeType === node.flowNodeType) node.name = template.name;
+    }
     if (
       node.colorSchema !== undefined &&
       (typeof node.colorSchema !== 'string' || !colorSchemas.has(node.colorSchema))
