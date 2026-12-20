@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -28,7 +29,13 @@ import {
 } from '@fastgpt/dal/testing';
 import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
 import { OceanBaseTeamRepository } from '../../../../db/repos/team/oceanbase/repo';
-import { TEAM_OCEANBASE_DDL, TeamTableName } from '../../../../db/repos/team/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import {
+  TEAM_OCEANBASE_DDL,
+  TeamTableName,
+  type TeamDatabase
+} from '../../../../db/repos/team/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [teamMongoCollection],
@@ -1149,6 +1156,134 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     } finally {
       foreignDialectTx.dispose('committed');
       foreignLogTx.dispose('committed');
+    }
+  });
+  it('uses OceanBase indexes without TABLE FULL SCAN for core team queries and updates', async () => {
+    if (backend.name !== 'oceanbase') return;
+
+    const obDb = getOceanBaseExecutor<TeamDatabase>();
+    const targetOwnerId = createEntityId();
+    const baseTime = new Date('2026-01-01T00:00:00.000Z');
+    const targetCorpId = 'ww-explain-corp-id';
+    const noiseTeams = Array.from({ length: 120 }, (_, i) => {
+      const id = createEntityId();
+      return {
+        _id: id,
+        name: `noise-team-${i}`,
+        owner_id: i === 0 ? targetOwnerId : createEntityId(),
+        avatar: null,
+        create_time: new Date(baseTime.getTime() + i * 1000),
+        balance: i === 0 ? 100 : 0,
+        last_export_dataset_time: null,
+        last_website_sync_time: null,
+        openai_account: null,
+        external_workflow_variables: null,
+        notification_account: 'notify@example.com',
+        notification_account_is_null: 0,
+        meta: null,
+        wecom_corp_id: i === 0 ? targetCorpId : null,
+        wecom_corp_id_uk: i === 0 ? `val:${'a'.repeat(64)}` : `missing:${id}`,
+        wecom_permanent_code: null,
+        wecom_license_capacity: null,
+        wecom_license_pending_capacity: null,
+        delete_time: i === 119 ? baseTime : null
+      };
+    });
+    const createdTarget = await repo.create({
+      data: {
+        name: 'explain-target',
+        ownerId: targetOwnerId,
+        notificationAccount: 'target@example.com',
+        balance: 50,
+        meta: { wecom: { corpId: targetCorpId } }
+      }
+    });
+    const remainingNoise = noiseTeams.slice(1);
+    await obDb.insertInto(TeamTableName).values(remainingNoise).execute();
+    await sql.raw(`ANALYZE TABLE \`${TeamTableName}\``).execute(obDb);
+
+    const { captureNonTx, captureRolledBackTx, explainQueries } =
+      createOceanBaseExplainCapture<TeamDatabase>({
+        executor: obDb,
+        repoToken: TeamRepoToken
+      });
+
+    const cases: Array<[string, RegExp, Awaited<ReturnType<typeof captureNonTx>>]> = [
+      [
+        'findById',
+        /TABLE GET|range_key\(\[teams\._id\]\)/i,
+        await captureNonTx(() => repo.findById({ id: createdTarget._id }))
+      ],
+      [
+        'findByWecomCorpId',
+        /fg_teams_wecom_corp_id/i,
+        await captureNonTx(() => repo.findByWecomCorpId({ corpId: targetCorpId }))
+      ],
+      [
+        'findOldestActiveIdByOwner',
+        /fg_teams_owner_create_id/i,
+        await captureNonTx(() => repo.findOldestActiveIdByOwner({ ownerId: targetOwnerId }))
+      ],
+      [
+        'findLatestActiveId',
+        /fg_teams_create_id|fg_teams_delete_time_id/i,
+        await captureNonTx(() => repo.findLatestActiveId())
+      ],
+      [
+        'listActiveInformTargetsByIdRange_page2',
+        /TABLE GET|range_key\(\[teams\._id\]\)|fg_teams_delete_time_id/i,
+        await captureNonTx(() =>
+          repo.listActiveInformTargetsByIdRange({
+            cursorTeamId: remainingNoise[0]._id,
+            upperTeamId: 'f'.repeat(24),
+            limit: 10
+          })
+        )
+      ],
+      [
+        'findAdminPage',
+        /fg_teams_create_id/i,
+        await captureNonTx(() => repo.findAdminPage({ offset: 0, limit: 20 }))
+      ],
+      [
+        'claimPositiveBalanceToZero',
+        /TABLE GET|range_key\(\[teams\._id\]\)/i,
+        await captureRolledBackTx((tx) =>
+          repo.claimPositiveBalanceToZero({ id: createdTarget._id, tx })
+        )
+      ],
+      [
+        'markDeletedById',
+        /TABLE GET|range_key\(\[teams\._id\]\)/i,
+        await captureRolledBackTx((tx) => repo.markDeletedById({ id: createdTarget._id, tx }))
+      ]
+    ];
+
+    for (const [label, expectedIndex, captured] of cases) {
+      const plans = await explainQueries(captured);
+      expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+      for (const entry of plans) {
+        const isUnfilteredCreateIndexScan =
+          label === 'findAdminPage' &&
+          !/\bwhere\b/i.test(entry.sql) &&
+          ((/\bcount\(\*\)/i.test(entry.sql) &&
+            /teams\(fg_teams_create_id\)/i.test(entry.plan) &&
+            /is_index_back=false/i.test(entry.plan) &&
+            /pushdown_aggregation\(\[T_FUN_COUNT\(\*\)\]\)/i.test(entry.plan)) ||
+            (/order by `create_time` desc, `_id` desc limit/i.test(entry.sql) &&
+              /teams\(fg_teams_create_id,Reverse\)/i.test(entry.plan) &&
+              /limit\(20\)/i.test(entry.plan) &&
+              !/\bsort\b/i.test(entry.plan)));
+        if (!isUnfilteredCreateIndexScan) {
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+            /TABLE FULL SCAN/i
+          );
+        }
+      }
+      expect(
+        plans.some((entry) => expectedIndex.test(entry.plan)),
+        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
+      ).toBe(true);
     }
   });
 });

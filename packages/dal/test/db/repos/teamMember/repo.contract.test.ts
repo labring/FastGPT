@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -31,10 +32,13 @@ import {
   TeamMemberCollectionName,
   teamMemberMongoCollection
 } from '../../../../db/repos/teamMember/mongo/schema';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import {
   TEAM_MEMBER_OCEANBASE_DDL,
-  TeamMemberTableName
+  TeamMemberTableName,
+  type TeamMemberDatabase
 } from '../../../../db/repos/teamMember/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [teamMemberMongoCollection],
@@ -1493,6 +1497,109 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(page1.members.map((m) => m.name)).toEqual(expectedIds.slice(0, 20).map((m) => m.name));
     expect(page2.members.map((m) => m.name)).toEqual(expectedIds.slice(20, 40).map((m) => m.name));
   }, 60_000);
+  it('uses OceanBase indexes without TABLE FULL SCAN for core team member queries and deletes', async () => {
+    if (backend.name !== 'oceanbase') return;
+
+    const obDb = getOceanBaseExecutor<TeamMemberDatabase>();
+    const targetTeamId = createEntityId();
+    const targetUserId = createEntityId();
+    const baseTime = new Date('2026-01-01T00:00:00.000Z');
+    const targetId = createEntityId();
+    const noiseRows = Array.from({ length: 160 }, (_, i) => ({
+      _id: i === 0 ? targetId : createEntityId(),
+      team_id: i < 12 ? targetTeamId : createEntityId(),
+      user_id: i === 0 ? targetUserId : createEntityId(),
+      avatar: null,
+      name: `member-${i}`,
+      name_sort_key: `0:member-${String(i).padStart(4, '0')}`,
+      is_set_member_name: 1,
+      status: i % 4 === 0 ? TeamMemberStatusEnum.active : TeamMemberStatusEnum.forbidden,
+      status_is_null: 0,
+      forbidden_before_pending_leave: null,
+      create_time: new Date(baseTime.getTime() + i * 1000),
+      update_time: null,
+      last_switch_time: i === 0 ? new Date(baseTime.getTime() + 99999) : null,
+      role: i === 0 ? TeamMemberRoleEnum.owner : null,
+      role_is_null: i === 0 ? 0 : 1
+    }));
+    await obDb.insertInto(TeamMemberTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${TeamMemberTableName}\``).execute(obDb);
+
+    const { captureNonTx, captureRolledBackTx, explainQueries } =
+      createOceanBaseExplainCapture<TeamMemberDatabase>({
+        executor: obDb,
+        repoToken: TeamMemberRepoToken
+      });
+
+    const cases: Array<[string, RegExp, Awaited<ReturnType<typeof captureNonTx>>]> = [
+      [
+        'findIdByTeamAndUser',
+        /fg_tmb_user_team/i,
+        await captureNonTx(() =>
+          repo.findIdByTeamAndUser({ teamId: targetTeamId, userId: targetUserId })
+        )
+      ],
+      [
+        'findByTeamAndId',
+        /TABLE GET|range_key\(\[team_members\._id\]\)|fg_tmb_team_id/i,
+        await captureNonTx(() => repo.findByTeamAndId({ teamId: targetTeamId, id: targetId }))
+      ],
+      [
+        'findFirstActiveSessionByUser',
+        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
+        await captureNonTx(() => repo.findFirstActiveSessionByUser({ userId: targetUserId }))
+      ],
+      [
+        'findOwnerDisplayByTeam',
+        /fg_tmb_team_role/i,
+        await captureNonTx(() => repo.findOwnerDisplayByTeam({ teamId: targetTeamId }))
+      ],
+      [
+        'listByTeam',
+        /fg_tmb_team_id|fg_tmb_team_status_sort/i,
+        await captureNonTx(() => repo.listByTeam({ teamId: targetTeamId }))
+      ],
+      [
+        'findPage',
+        /fg_tmb_team_status_sort|fg_tmb_team_id/i,
+        await captureNonTx(() => repo.findPage({ teamId: targetTeamId, offset: 0, pageSize: 20 }))
+      ],
+      [
+        'findUsageFilterPageByTeam',
+        /fg_tmb_team_status_sort|fg_tmb_team_id/i,
+        await captureNonTx(() =>
+          repo.findUsageFilterPageByTeam({ teamId: targetTeamId, offset: 0, pageSize: 20 })
+        )
+      ],
+      [
+        'countByTeam',
+        /fg_tmb_team_status_sort|fg_tmb_team_id/i,
+        await captureNonTx(() => repo.countByTeam({ teamId: targetTeamId }))
+      ],
+      [
+        'listActiveTeamIdsByUser',
+        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
+        await captureNonTx(() => repo.listActiveTeamIdsByUser({ userId: targetUserId }))
+      ],
+      [
+        'deleteByTeam',
+        /fg_tmb_team_id|fg_tmb_team_status_sort/i,
+        await captureRolledBackTx((tx) => repo.deleteByTeam({ teamId: targetTeamId, tx }))
+      ]
+    ];
+
+    for (const [label, expectedIndex, captured] of cases) {
+      const plans = await explainQueries(captured);
+      expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+      for (const entry of plans) {
+        expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+      }
+      expect(
+        plans.some((entry) => expectedIndex.test(entry.plan)),
+        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
+      ).toBe(true);
+    }
+  });
 });
 
 describe('TeamMemberRepository MongoDB explain & index upgrade', () => {

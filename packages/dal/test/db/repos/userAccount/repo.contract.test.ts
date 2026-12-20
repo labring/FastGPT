@@ -24,8 +24,10 @@ import {
 } from '../../../../db/repos/userAccount/mongo/schema';
 import {
   USER_ACCOUNT_OCEANBASE_DDL,
-  UserAccountTableName
+  UserAccountTableName,
+  type UserAccountDatabase
 } from '../../../../db/repos/userAccount/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 describe('UserAccountRepository OceanBase DDL definition', () => {
   it('declares native OceanBase utf8mb4_bin DDL with fg_ unique and lookup indexes', () => {
@@ -794,6 +796,103 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
           expect(result).toEqual({ boundCount: 0, existingCount: 1 });
         } finally {
           insertManySpy.mockRestore();
+        }
+      });
+      it('uses OceanBase indexes without TABLE FULL SCAN for core userAccount queries and mutations', async () => {
+        if (backend.name !== 'oceanbase') return;
+
+        const obDb = getOceanBaseExecutor<UserAccountDatabase>();
+        const targetUserId = createEntityId();
+        const targetExternalId = 'explain-target-ext-id';
+        const now = new Date('2026-01-01T00:00:00.000Z');
+        await repo.bind({
+          data: {
+            userId: targetUserId,
+            type: 'sso',
+            externalId: targetExternalId,
+            rawUsername: targetExternalId
+          }
+        });
+        const noiseRows = Array.from({ length: 150 }, (_, i) => ({
+          _id: createEntityId(),
+          user_id: i < 5 ? targetUserId : createEntityId(),
+          type: i % 3 === 0 ? 'sso' : i % 3 === 1 ? 'wechat' : 'wecom',
+          external_id: `noise-ext-${i}`,
+          raw_username: `noise-user-${i}`,
+          bound_at: new Date(now.getTime() + i * 1000),
+          last_login_at: null,
+          update_time: new Date(now.getTime() + i * 1000)
+        }));
+        await obDb.insertInto(UserAccountTableName).values(noiseRows).execute();
+        await sql.raw(`ANALYZE TABLE \`${UserAccountTableName}\``).execute(obDb);
+
+        const { captureNonTx, captureRolledBackTx, explainQueries } =
+          createOceanBaseExplainCapture<UserAccountDatabase>({
+            executor: obDb,
+            repoToken: UserAccountRepoToken
+          });
+
+        const cases: Array<[string, RegExp, Awaited<ReturnType<typeof captureNonTx>>]> = [
+          [
+            'findByIdentity',
+            /fg_user_acct_identity_uq/i,
+            await captureNonTx(() =>
+              repo.findByIdentity({ type: 'sso', externalId: targetExternalId })
+            )
+          ],
+          [
+            'findByIdentities',
+            /fg_user_acct_identity_uq/i,
+            await captureNonTx(() =>
+              repo.findByIdentities({
+                type: 'sso',
+                externalIds: [targetExternalId, 'noise-ext-0']
+              })
+            )
+          ],
+          [
+            'listByUserId',
+            /fg_user_acct_user_type_idx/i,
+            await captureNonTx(() => repo.listByUserId({ userId: targetUserId }))
+          ],
+          [
+            'listByUserIds',
+            /fg_user_acct_user_type_idx/i,
+            await captureNonTx(() =>
+              repo.listByUserIds({ userIds: [targetUserId, noiseRows[10].user_id] })
+            )
+          ],
+          [
+            'touchLastLogin',
+            /fg_user_acct_identity_uq|TABLE GET|range_key\(\[user_external_accounts\._id\]\)/i,
+            await captureRolledBackTx((tx) =>
+              repo.touchLastLogin({
+                type: 'sso',
+                externalId: targetExternalId,
+                userId: targetUserId,
+                tx
+              })
+            )
+          ],
+          [
+            'deleteByUserId',
+            /fg_user_acct_user_type_idx/i,
+            await captureRolledBackTx((tx) => repo.deleteByUserId({ userId: targetUserId, tx }))
+          ]
+        ];
+
+        for (const [label, expectedIndex, captured] of cases) {
+          const plans = await explainQueries(captured);
+          expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+          for (const entry of plans) {
+            expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+              /TABLE FULL SCAN/i
+            );
+          }
+          expect(
+            plans.some((entry) => expectedIndex.test(entry.plan)),
+            `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
+          ).toBe(true);
         }
       });
     });

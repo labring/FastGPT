@@ -32,7 +32,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
     configureDalRuntime({ dialect: 'mongo' });
   });
 
-  it('fails closed before callback in OceanBase+fallbackMongo hybrid mode for initSystemUser, updatePassword, and updateTeam', async () => {
+  it('fails closed before callback in OceanBase+fallbackMongo hybrid mode for mixed transactions and runs updateTeam on OceanBase', async () => {
     mockWithLease.mockImplementation(async ({ fn }: { fn: () => Promise<unknown> }) => fn());
 
     await closeDbRuntime();
@@ -52,7 +52,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-    // 1. initSystemUser: User/Team/TeamMember (OB) 混用 MemberGroup/ResourcePermission/Org (Mongo-only)
+    // 1. initSystemUser: User/Team/TeamMember/MemberGroup/Org (OB) 混用 ResourcePermission (Mongo-only)
     await expect(initSystemUser()).rejects.toSatisfy((error: unknown) => {
       const cause = error instanceof Error ? error.cause : undefined;
       return (
@@ -60,9 +60,9 @@ describe('identity and team mixed-mode transaction boundaries', () => {
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/.test(
           cause.message
         ) &&
-        /MemberGroupRepository/.test(cause.message) &&
-        /ResourcePermissionRepository/.test(cause.message) &&
-        /OrgRepository/.test(cause.message)
+        !/MemberGroupRepository/.test(cause.message) &&
+        !/OrgRepository/.test(cause.message) &&
+        /ResourcePermissionRepository/.test(cause.message)
       );
     });
 
@@ -83,23 +83,20 @@ describe('identity and team mixed-mode transaction boundaries', () => {
         /TmpDataRepository/.test(error.message)
     );
 
-    // 3. updateTeam: Team (OB) & S3Ttl (OB) 混用 MemberGroup (Mongo-only)
-    await expect(
-      updateTeam({
-        teamId: createEntityId(),
-        name: 'Hybrid Blocked Team'
-      })
-    ).rejects.toSatisfy(
-      (error: unknown) =>
-        error instanceof DbConfigurationError &&
-        /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/.test(
-          error.message
-        ) &&
-        /MemberGroupRepository/.test(error.message)
-    );
-
     expect(obTxCallCount).toBe(0);
     expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     expect(mockOb.queries).toHaveLength(0);
+
+    // 3. updateTeam: Team/MemberGroup/S3Ttl 均已适配 OceanBase，不再触发混库拒绝或 commit-only timeoutScope 报错
+    await expect(
+      updateTeam({
+        teamId: createEntityId(),
+        name: 'Pure OceanBase Team'
+      })
+    ).resolves.toBeUndefined();
+
+    expect(obTxCallCount).toBe(1);
+    expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+    expect(mockOb.queries.some((q) => /from\s+`teams`/i.test(q.sql))).toBe(true);
   });
 });

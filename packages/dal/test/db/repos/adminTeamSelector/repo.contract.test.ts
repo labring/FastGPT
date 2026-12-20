@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -19,12 +20,19 @@ import {
   adminTeamSelectorTeamsMongoCollection
 } from '../../../../db/repos/adminTeamSelector/mongo/schema';
 import { teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
-import { TEAM_OCEANBASE_DDL, TeamTableName } from '../../../../db/repos/team/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import {
+  TEAM_OCEANBASE_DDL,
+  TeamTableName,
+  type TeamDatabase
+} from '../../../../db/repos/team/oceanbase/table';
 import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
 import {
   TEAM_MEMBER_OCEANBASE_DDL,
-  TeamMemberTableName
+  TeamMemberTableName,
+  type TeamMemberDatabase
 } from '../../../../db/repos/teamMember/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [
@@ -536,6 +544,100 @@ describe.each(backends)(
       } finally {
         foreignDialectTx.dispose('committed');
         foreignLogTx.dispose('committed');
+      }
+    });
+    it('uses OceanBase indexes without TABLE FULL SCAN for all selector queries', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const targetUserId = createEntityId();
+      const baseTime = new Date('2026-01-01T00:00:00.000Z');
+      const obDb = getOceanBaseExecutor<TeamDatabase & TeamMemberDatabase>();
+
+      const noiseTeams = Array.from({ length: 120 }, (_, i) => {
+        const id = createEntityId();
+        return {
+          _id: id,
+          name: `noise-team-${i}`,
+          owner_id: i < 5 ? targetUserId : createEntityId(),
+          avatar: null,
+          create_time: new Date(baseTime.getTime() + i * 1000),
+          balance: 0,
+          last_export_dataset_time: null,
+          last_website_sync_time: null,
+          openai_account: null,
+          external_workflow_variables: null,
+          notification_account: null,
+          notification_account_is_null: 0,
+          meta: null,
+          wecom_corp_id: null,
+          wecom_corp_id_uk: `missing:${id}`,
+          wecom_permanent_code: null,
+          wecom_license_capacity: null,
+          wecom_license_pending_capacity: null,
+          delete_time: null
+        };
+      });
+      await obDb.insertInto(TeamTableName).values(noiseTeams).execute();
+
+      const noiseMembers = noiseTeams.map((team, i) => ({
+        _id: createEntityId(),
+        team_id: team._id,
+        user_id: i < 10 ? targetUserId : createEntityId(),
+        avatar: null,
+        name: `member-${i}`,
+        name_sort_key: `0:member-${i}`,
+        is_set_member_name: 1,
+        status: TeamMemberStatusEnum.active,
+        status_is_null: 0,
+        forbidden_before_pending_leave: null,
+        create_time: new Date(baseTime.getTime() + i * 1000),
+        update_time: null,
+        last_switch_time: i < 7 ? new Date(baseTime.getTime() + (i + 1) * 1000) : null,
+        role: i < 5 ? 'owner' : 'visitor',
+        role_is_null: 0
+      }));
+      await obDb.insertInto(TeamMemberTableName).values(noiseMembers).execute();
+      await sql.raw(`ANALYZE TABLE \`${TeamTableName}\`, \`${TeamMemberTableName}\``).execute(obDb);
+
+      const { captureNonTx, explainQueries } = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: AdminTeamSelectorRepoToken
+      });
+
+      const ownedCaptured = await captureNonTx(() =>
+        repo.findOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
+      );
+      const switchedCaptured = await captureNonTx(() =>
+        repo.findSwitchedNonOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
+      );
+      const unswitchedCaptured = await captureNonTx(() =>
+        repo.findUnswitchedNonOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
+      );
+
+      for (const [label, captured, expectedIndex] of [
+        ['findOwnedTeamsPage', ownedCaptured, /fg_teams_owner_create_id/i],
+        [
+          'findSwitchedNonOwnedTeamsPage',
+          switchedCaptured,
+          /fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ],
+        [
+          'findUnswitchedNonOwnedTeamsPage',
+          unswitchedCaptured,
+          /fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ]
+      ] as const) {
+        const plans = await explainQueries(captured);
+        expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+        for (const entry of plans) {
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+            /TABLE FULL SCAN/i
+          );
+        }
+        expect(
+          plans.some((entry) => expectedIndex.test(entry.plan)),
+          `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
+        ).toBe(true);
       }
     });
   }

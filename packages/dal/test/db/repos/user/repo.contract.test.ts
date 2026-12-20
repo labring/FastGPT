@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -29,7 +30,13 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { UserCollectionName, userMongoCollection } from '../../../../db/repos/user/mongo/schema';
-import { USER_OCEANBASE_DDL, UserTableName } from '../../../../db/repos/user/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import {
+  USER_OCEANBASE_DDL,
+  UserTableName,
+  type UserDatabase
+} from '../../../../db/repos/user/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
 import {
   TEAM_MEMBER_OCEANBASE_DDL,
@@ -776,6 +783,115 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     } finally {
       foreignDialectTx.dispose('committed');
       foreignLogTx.dispose('committed');
+    }
+  });
+  it('uses OceanBase indexes without TABLE FULL SCAN for core user queries and updates', async () => {
+    if (backend.name !== 'oceanbase') return;
+
+    const obDb = getOceanBaseExecutor<UserDatabase>();
+    const baseTime = new Date('2026-01-01T00:00:00.000Z');
+    const targetUsername = 'explain-target-user';
+    const createdTarget = await repo.create({
+      data: {
+        username: targetUsername,
+        password: hashUserPasswordForStorage('secret'),
+        status: UserStatusEnum.active
+      }
+    });
+    const noiseRows = Array.from({ length: 150 }, (_, i) => ({
+      _id: createEntityId(),
+      status: i % 5 === 0 ? UserStatusEnum.forbidden : UserStatusEnum.active,
+      status_is_null: 0,
+      username: `noise-user-${i}`,
+      password: null,
+      password_update_time: null,
+      create_time: new Date(baseTime.getTime() + i * 1000),
+      openai_account: null,
+      timezone: null,
+      language: null,
+      last_login_tmb_id: null,
+      fastgpt_sem: null,
+      phone_prefix: null,
+      contact: null,
+      contact_is_null: 0,
+      tags: '[]',
+      meta: null,
+      wecom_license_activated: null,
+      avatar: null
+    }));
+    await obDb.insertInto(UserTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${UserTableName}\``).execute(obDb);
+
+    const { captureNonTx, captureRolledBackTx, explainQueries } =
+      createOceanBaseExplainCapture<UserDatabase>({
+        executor: obDb,
+        repoToken: UserRepoToken
+      });
+
+    const cases: Array<[string, RegExp, Awaited<ReturnType<typeof captureNonTx>>]> = [
+      [
+        'findIdByUsername',
+        /fg_users_username/i,
+        await captureNonTx(() => repo.findIdByUsername({ username: targetUsername }))
+      ],
+      [
+        'findLoginByUsername',
+        /fg_users_username/i,
+        await captureNonTx(() => repo.findLoginByUsername({ username: targetUsername }))
+      ],
+      [
+        'findLoginByCredentials',
+        /fg_users_username/i,
+        await captureNonTx(() =>
+          repo.findLoginByCredentials({
+            username: targetUsername,
+            password: hashUserPasswordForStorage('secret')
+          })
+        )
+      ],
+      [
+        'existsByUsername',
+        /fg_users_username/i,
+        await captureNonTx(() => repo.existsByUsername({ username: targetUsername }))
+      ],
+      [
+        'findAdminPage_status',
+        /fg_users_status_id/i,
+        await captureNonTx(() =>
+          repo.findAdminPage({ statuses: [UserStatusEnum.active], offset: 0, limit: 20 })
+        )
+      ],
+      [
+        'countCreatedBefore',
+        /fg_users_create_time/i,
+        await captureNonTx(() =>
+          repo.countCreatedBefore({ before: new Date(baseTime.getTime() + 10_000) })
+        )
+      ],
+      [
+        'anonymizeById',
+        /TABLE GET|range_key\(\[users\._id\]\)/i,
+        await captureRolledBackTx((tx) =>
+          repo.anonymizeById({
+            id: createdTarget._id,
+            username: 'deleted-user',
+            password: hashUserPasswordForStorage('deleted-secret'),
+            tx
+          })
+        )
+      ]
+    ];
+
+    for (const [label, expectedIndex, captured] of cases) {
+      const plans = await explainQueries(captured);
+      expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+      for (const entry of plans) {
+        expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+      }
+      expect(
+        plans.some((entry) => expectedIndex.test(entry.plan)),
+        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
+      ).toBe(true);
     }
   });
 });

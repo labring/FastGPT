@@ -23,7 +23,9 @@ import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseBinary,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -96,11 +98,11 @@ const hashUsername = (username: string): string =>
 
 // 先命中 STORED SHA-256 哈希唯一索引，再按 BINARY 字节精确比对，规避 utf8mb4_bin PAD SPACE 尾空格误撞与哈希碰撞。
 const exactUsernameEquals = (username: string) =>
-  sql<SqlBool>`CAST(${sql.ref('username')} AS BINARY) = ${Buffer.from(username, 'utf8')}`;
+  sql<SqlBool>`CAST(${sql.ref('username')} AS BINARY) = ${sqlOceanBaseBinary(username)}`;
 
 const exactUsernameIn = (usernames: readonly string[]) =>
   sql<SqlBool>`CAST(${sql.ref('username')} AS BINARY) IN (${sql.join(
-    usernames.map((username) => Buffer.from(username, 'utf8'))
+    usernames.map(sqlOceanBaseBinary)
   )})`;
 
 const USER_ID_CURSOR_BATCH_DEFAULT = 1000;
@@ -1367,7 +1369,7 @@ export class OceanBaseUserRepository
           eb.or(
             effectiveStatuses.map((statusItem) =>
               statusItem === 'cancelled'
-                ? sql<SqlBool>`REGEXP_LIKE(${sql.ref('username')}, ${accountCancellationAnonymizedUsernameReg.source}, 'c')`
+                ? sql<SqlBool>`REGEXP_LIKE(${sql.ref('username')}, ${sqlOceanBaseUtf8Bin(accountCancellationAnonymizedUsernameReg.source)}, 'c')`
                 : eb('status', '=', statusItem)
             )
           )

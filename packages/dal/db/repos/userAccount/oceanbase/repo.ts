@@ -7,6 +7,7 @@ import {
 import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
 import {
   chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   OceanBaseRepositoryBase
 } from '../../../oceanbase/base';
@@ -239,7 +240,7 @@ export class OceanBaseUserAccountRepository
 
     return results.sort((a, b) => {
       const diff = a.boundAt.getTime() - b.boundAt.getTime();
-      return diff !== 0 ? diff : a._id.localeCompare(b._id);
+      return diff !== 0 ? diff : compareOceanBaseUtf8(a._id, b._id);
     });
   }
 
