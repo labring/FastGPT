@@ -161,4 +161,33 @@ describe('DatasetSyncMQService', () => {
       expect.objectContaining({ datasetId: 'dataset-1', jobId: '10' })
     );
   });
+
+  it('matches legacy uppercase 24-hex repeat jobs in getPendingScheduleIds while preserving non-hex case', async () => {
+    const lowerId = '65f000000000000000000b01';
+    const upperId = lowerId.toUpperCase();
+    const upperPlanId = '65F000000000000000000B02';
+    const lowerPlanId = upperPlanId.toLowerCase();
+    const queue = {
+      getRanges: vi
+        .fn()
+        .mockResolvedValueOnce([
+          `repeat:${upperId}:1000`,
+          `repeat:${lowerPlanId}:1000`,
+          'repeat:Legacy-NonHex:1000',
+          'repeat:legacy-nonhex:1000'
+        ])
+    };
+    const service = new DatasetSyncMQService(createBinding(queue));
+
+    const pending = await service.getPendingScheduleIds(
+      new Map<string, Date | undefined>([
+        [lowerId, undefined],
+        [upperPlanId, undefined],
+        ['Legacy-NonHex', undefined]
+      ])
+    );
+
+    expect(pending).toEqual(new Set([lowerId, lowerPlanId, 'Legacy-NonHex']));
+    expect(pending.has('legacy-nonhex')).toBe(false);
+  });
 });

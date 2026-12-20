@@ -125,14 +125,18 @@ export class DatasetPermissionSyncMQService {
   private async cleanupFailedJobs(job: Job<DatasetPermissionSyncJobData>) {
     const datasetId = normalizeEntityId(String(job.data.datasetId));
     const isFullSync = !job.data.collectionIds?.length;
+    const jobKey = getDatasetPermissionSyncJobKey(job.data);
 
     await removeSupersededFailedJobs({
       queue: this.getQueue(),
       job,
-      // 全量同步覆盖整库，连同定向失败一起清；定向同步只清相同参数（同去重键）
+      // 全量同步覆盖整库，连同定向失败一起清；定向同步只清相同参数（同去重键，兼容历史大写参数）
       match: (failedJob) => {
         if (isFullSync)
           return normalizeEntityId(String(failedJob.data?.datasetId ?? '')) === datasetId;
+        if (failedJob.data?.datasetId && failedJob.data.collectionIds?.length) {
+          return getDatasetPermissionSyncJobKey(failedJob.data) === jobKey;
+        }
         return failedJob.name === job.name;
       },
       onRemoveError: (failedJob, error) => {

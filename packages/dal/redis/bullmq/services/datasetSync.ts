@@ -166,6 +166,15 @@ export class DatasetSyncMQService {
 
   /** 仅旧库首次回填时查未完成的定时任务。按原周期识别已取走的本期，退避和重新排队也保留认领权。 */
   async getPendingScheduleIds(plans: Map<string, Date | undefined>) {
+    const normalizedPlans = new Map<string, Date | undefined>();
+    for (const [rawDatasetId, next] of plans) {
+      const normalizedId = normalizeEntityId(String(rawDatasetId));
+      const existing = normalizedPlans.get(normalizedId);
+      if (!normalizedPlans.has(normalizedId) || (!existing && next)) {
+        normalizedPlans.set(normalizedId, next);
+      }
+    }
+
     const pending = new Set<string>();
     const queue = this.getQueue();
     for (let start = 0; ; start += 100) {
@@ -176,9 +185,11 @@ export class DatasetSyncMQService {
         true
       );
       for (const id of ids) {
-        const [kind, datasetId, slot] = id.split(':');
-        if (kind !== 'repeat' || !plans.has(datasetId)) continue;
-        const next = plans.get(datasetId);
+        const [kind, rawDatasetId, slot] = id.split(':');
+        if (kind !== 'repeat' || !rawDatasetId) continue;
+        const datasetId = normalizeEntityId(rawDatasetId);
+        if (!normalizedPlans.has(datasetId)) continue;
+        const next = normalizedPlans.get(datasetId);
         // BullMQ 的定时 ID 以周期起点结尾，实际时间还含 offset，不能直接拿两者比较。
         if (
           !next ||
