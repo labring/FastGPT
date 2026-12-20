@@ -33,6 +33,8 @@ import {
   sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
+  sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -425,6 +427,23 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    const jsonSample = {
+      quote: 'say "hi" \'yo\'',
+      backslash: 'a\\b\\c',
+      nested: { items: [0, false, null, 'line1\nline2', '😀'] }
+    };
+    const jsonCompiled = sqlOceanBaseJson(jsonSample).compile(codecMock.db);
+    const jsonLiteralCompiled = sqlOceanBaseJsonLiteral(JSON.stringify(jsonSample)).compile(
+      codecMock.db
+    );
+    expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonCompiled.sql).toBe(jsonLiteralCompiled.sql);
+    expect(jsonCompiled.parameters).toEqual([Buffer.from(JSON.stringify(jsonSample), 'utf8')]);
+
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => 'fn')).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(Symbol('sym'))).toThrow(TypeError);
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');

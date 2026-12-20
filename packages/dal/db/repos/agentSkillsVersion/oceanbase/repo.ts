@@ -1,9 +1,10 @@
-import { sql, type RawBuilder, type SqlBool } from 'kysely';
+import { sql, type SqlBool } from 'kysely';
 import { createEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
@@ -28,10 +29,6 @@ import {
   type AgentSkillsVersionDatabase,
   type AgentSkillsVersionOceanBaseRow
 } from './table';
-
-/** 将 JSON 载荷经 Buffer 十六进制绑定转为原生 JSON，免疫 `NO_BACKSLASH_ESCAPES` 会话下的反斜杠翻倍与 JSON 解析错误。 */
-const sqlOceanBaseJson = (value: unknown): RawBuilder<string> =>
-  sql<string>`CAST(${sqlOceanBaseUtf8Bin(JSON.stringify(value))} AS JSON)`;
 
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):?(\d{2}))$/;

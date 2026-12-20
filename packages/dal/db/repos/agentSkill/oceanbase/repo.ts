@@ -20,6 +20,7 @@ import {
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   sqlCaseInsensitiveContains,
+  sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -73,10 +74,6 @@ import {
   type AgentSkillDatabase,
   type AgentSkillOceanBaseRow
 } from './table';
-
-/** 将 JSON 载荷经 Buffer 十六进制绑定转为原生 JSON，免疫 `NO_BACKSLASH_ESCAPES` 会话下的反斜杠翻倍与 JSON 解析错误。 */
-const sqlOceanBaseJson = (value: unknown): RawBuilder<string> =>
-  sql<string>`CAST(${sqlOceanBaseUtf8Bin(JSON.stringify(value))} AS JSON)`;
 
 const AgentSkillIdReadSchema = z.object({
   _id: EntityIdSchema

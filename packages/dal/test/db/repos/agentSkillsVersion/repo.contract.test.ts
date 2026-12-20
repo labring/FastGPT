@@ -1,4 +1,5 @@
-import { CompiledQuery, sql } from 'kysely';
+import type { CompiledQuery } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -1436,153 +1437,213 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
       await executor.insertInto(AgentSkillsVersionTableName).values(noiseRows).execute();
       await sql`ANALYZE TABLE agent_skills_versions`.execute(executor);
 
-      const { captureNonTx } = createOceanBaseExplainCapture({
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
         executor,
         repoToken: AgentSkillsVersionRepoToken
       });
-      const isSelectSql = (query: CompiledQuery) =>
-        query.sql.trimStart().toLowerCase().startsWith('select');
 
-      const assertObPlanUsesIndex = async ({
-        compiled,
-        expectedIndex,
+      type ExpectedPlanRule = {
+        sqlPrefix: 'select' | 'update' | 'delete';
+        expectedIndex: string;
+        sqlIncludes?: RegExp;
+        label: string;
+      };
+      const assertExplainEntries = async ({
+        captured,
+        rules,
         label
       }: {
-        compiled: CompiledQuery;
-        expectedIndex: string;
+        captured: readonly CompiledQuery[];
+        rules: readonly ExpectedPlanRule[];
         label: string;
       }) => {
-        const res = await executor.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${compiled.sql}`, [...compiled.parameters])
-        );
-        const rows = res.rows;
-        const planText = rows
-          .map((row) =>
-            Object.values(row)
-              .filter((v) => typeof v === 'string')
-              .join(' ')
-          )
-          .join('\n');
+        const plans = await explainQueries(captured);
         expect(
-          planText,
-          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${planText}`
-        ).not.toContain('TABLE FULL SCAN');
-        const mysqlMatched = rows.some((row) => row.key === expectedIndex);
-        const obPlanRegex =
-          expectedIndex === 'PRIMARY'
-            ? /TABLE GET\s*\|\s*agent_skills_versions(?:\s|\||$)/
-            : new RegExp(
-                `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
-              );
-        expect(
-          mysqlMatched || obPlanRegex.test(planText),
-          `Expected ${label} EXPLAIN to select ${expectedIndex}, got:\n${planText}`
-        ).toBe(true);
+          plans.length,
+          `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
+        ).toBe(rules.length);
+        for (const [idx, rule] of rules.entries()) {
+          const entry = plans[idx];
+          expect(
+            entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix),
+            `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
+          ).toBe(true);
+          if (rule.sqlIncludes !== undefined) {
+            expect(
+              entry.sql,
+              `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
+            ).toMatch(rule.sqlIncludes);
+          }
+          expect(
+            entry.plan,
+            `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+          ).not.toMatch(/TABLE FULL SCAN/i);
+          const obPlanRegex =
+            rule.expectedIndex === 'PRIMARY'
+              ? /(?:TABLE (?:GET|RANGE SCAN|SKIP SCAN)\s*\|\s*agent_skills_versions(?:\s|\||$)|TABLE (?:RANGE|SKIP|GET) SCAN\s*\|[^|\n]*\(PRIMARY(?:,[^)]*)?\))/
+              : new RegExp(
+                  `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(${rule.expectedIndex}(?:,[^)]*)?\\)`
+                );
+          expect(
+            obPlanRegex.test(entry.plan),
+            `Expected ${rule.label} EXPLAIN to select ${rule.expectedIndex}, got:\n${entry.plan}`
+          ).toBe(true);
+        }
       };
 
-      const pageQueries = await captureNonTx(() =>
-        repo.findPageBySkillId({ skillId: targetSkillId, offset: 0, limit: 5 })
-      );
-      const pageListSql = pageQueries.find((q) => isSelectSql(q) && q.sql.includes('order by'));
-      expect(pageListSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: pageListSql!,
-        expectedIndex: 'fg_asv_skill_ctime_id',
-        label: 'findPageBySkillId'
+      const pageQueries = await captureNonTx(async () => {
+        const res = await repo.findPageBySkillId({ skillId: targetSkillId, offset: 0, limit: 5 });
+        expect(res.total).toBe(6);
+        expect(res.list).toHaveLength(5);
+      });
+      await assertExplainEntries({
+        captured: pageQueries,
+        label: 'findPageBySkillId',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_asv_skill_ctime_id',
+            sqlIncludes: /count\(\*\)/i,
+            label: 'findPageBySkillId(count)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_asv_skill_ctime_id',
+            sqlIncludes: /order by/i,
+            label: 'findPageBySkillId(list)'
+          }
+        ]
       });
 
-      const pageCountSql = pageQueries.find((q) => isSelectSql(q) && q.sql.includes('count(*)'));
-      expect(pageCountSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: pageCountSql!,
-        expectedIndex: 'fg_asv_skill_ctime_id',
-        label: 'findPageBySkillId(count)'
-      });
-
-      const pageNonCurrentQueries = await captureNonTx(() =>
-        repo.findPageBySkillId({
+      const pageNonCurrentQueries = await captureNonTx(async () => {
+        const res = await repo.findPageBySkillId({
           skillId: targetSkillId,
           currentVersionId: targetCreated._id,
           isCurrent: false,
           offset: 0,
           limit: 5
-        })
-      );
-      const pageNonCurrentSql = pageNonCurrentQueries.find(
-        (q) => isSelectSql(q) && q.sql.includes('order by')
-      );
-      expect(pageNonCurrentSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: pageNonCurrentSql!,
-        expectedIndex: 'fg_asv_skill_ctime_id',
-        label: 'findPageBySkillId(isCurrent=false)'
+        });
+        expect(res.total).toBe(5);
+        expect(res.list).toHaveLength(5);
+        expect(res.list.every((item) => item._id !== targetCreated._id)).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: pageNonCurrentQueries,
+        label: 'findPageBySkillId(isCurrent=false)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_asv_skill_ctime_id',
+            sqlIncludes: /count\(\*\).*NOT\s*\(`_id`\s*<=>\s*\?\)/is,
+            label: 'findPageBySkillId(isCurrent=false,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_asv_skill_ctime_id',
+            sqlIncludes: /NOT\s*\(`_id`\s*<=>\s*\?\).*order by/is,
+            label: 'findPageBySkillId(isCurrent=false,list)'
+          }
+        ]
       });
 
-      const pageCurrentQueries = await captureNonTx(() =>
-        repo.findPageBySkillId({
+      const pageCurrentQueries = await captureNonTx(async () => {
+        const res = await repo.findPageBySkillId({
           skillId: targetSkillId,
           currentVersionId: targetCreated._id,
           isCurrent: true,
           offset: 0,
           limit: 5
-        })
-      );
-      const pageCurrentSql = pageCurrentQueries.find(
-        (q) => isSelectSql(q) && q.sql.includes('order by')
-      );
-      expect(pageCurrentSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: pageCurrentSql!,
-        expectedIndex: 'PRIMARY',
-        label: 'findPageBySkillId(isCurrent=true)'
+        });
+        expect(res.total).toBe(1);
+        expect(res.list.map((item) => item._id)).toEqual([targetCreated._id]);
+      });
+      await assertExplainEntries({
+        captured: pageCurrentQueries,
+        label: 'findPageBySkillId(isCurrent=true)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            sqlIncludes: /count\(\*\)/i,
+            label: 'findPageBySkillId(isCurrent=true,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            sqlIncludes: /order by/i,
+            label: 'findPageBySkillId(isCurrent=true,list)'
+          }
+        ]
       });
 
-      const byIdSql = (
-        await captureNonTx(() =>
-          repo.findByIdAndSkillId({ id: targetCreated._id, skillId: targetSkillId })
-        )
-      ).find(isSelectSql);
-      expect(byIdSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: byIdSql!,
-        expectedIndex: 'PRIMARY',
-        label: 'findByIdAndSkillId'
+      const byIdQueries = await captureNonTx(async () => {
+        expect(
+          (await repo.findByIdAndSkillId({ id: targetCreated._id, skillId: targetSkillId }))?._id
+        ).toBe(targetCreated._id);
+      });
+      await assertExplainEntries({
+        captured: byIdQueries,
+        label: 'findByIdAndSkillId',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            label: 'findByIdAndSkillId'
+          }
+        ]
       });
 
-      const storageSql = (
-        await captureNonTx(() => repo.findStorageByIds({ ids: [targetCreated._id] }))
-      ).find(isSelectSql);
-      expect(storageSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: storageSql!,
-        expectedIndex: 'PRIMARY',
-        label: 'findStorageByIds'
+      const storageQueries = await captureNonTx(async () => {
+        const rows = await repo.findStorageByIds({ ids: [targetCreated._id] });
+        expect(rows.map((item) => item._id)).toEqual([targetCreated._id]);
+      });
+      await assertExplainEntries({
+        captured: storageQueries,
+        label: 'findStorageByIds',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            label: 'findStorageByIds'
+          }
+        ]
       });
 
-      const updateSql = (
-        await captureNonTx(() =>
-          repo.updateVersionNameByIdAndSkillId({
+      const updateQueries = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.updateVersionNameByIdAndSkillId({
             id: targetCreated._id,
             skillId: targetSkillId,
-            versionName: 'v-plan-updated'
+            versionName: 'v-plan-updated',
+            tx
           })
-        )
-      ).find((q) => q.sql.trimStart().toLowerCase().startsWith('update'));
-      expect(updateSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: updateSql!,
-        expectedIndex: 'PRIMARY',
-        label: 'updateVersionNameByIdAndSkillId'
+        ).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: updateQueries,
+        label: 'updateVersionNameByIdAndSkillId',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            label: 'updateVersionNameByIdAndSkillId'
+          }
+        ]
       });
 
-      const deleteSql = (
-        await captureNonTx(() => repo.deleteBySkillIds({ skillIds: [createEntityId()] }))
-      ).find((q) => q.sql.trimStart().toLowerCase().startsWith('delete'));
-      expect(deleteSql).toBeDefined();
-      await assertObPlanUsesIndex({
-        compiled: deleteSql!,
-        expectedIndex: 'fg_asv_skill_ctime_id',
-        label: 'deleteBySkillIds'
+      const deleteQueries = await captureRolledBackTx(async (tx) => {
+        expect(await repo.deleteBySkillIds({ skillIds: [targetSkillId], tx })).toBe(6);
+      });
+      await assertExplainEntries({
+        captured: deleteQueries,
+        label: 'deleteBySkillIds',
+        rules: [
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'fg_asv_skill_ctime_id',
+            label: 'deleteBySkillIds'
+          }
+        ]
       });
 
       // 验证 MEDIUMTEXT 容量（> 64KB UTF-8 不会触发 TEXT 截断报错）

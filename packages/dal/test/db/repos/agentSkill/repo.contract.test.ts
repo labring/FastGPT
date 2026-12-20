@@ -1,4 +1,5 @@
-import { CompiledQuery, sql } from 'kysely';
+import type { CompiledQuery } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
@@ -3931,6 +3932,18 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           tmbId
         }
       });
+      const searchTargetSkill = await repo.create({
+        data: {
+          source: AgentSkillSourceEnum.personal,
+          name: '研发A组',
+          description: '研发A组技能说明',
+          parentId: folder._id,
+          teamId,
+          tmbId,
+          category: [AgentSkillCategoryEnum.tool],
+          creationStatus: AgentSkillCreationStatusEnum.ready
+        }
+      });
       const normalCreating = await repo.create({
         data: {
           source: AgentSkillSourceEnum.personal,
@@ -4036,10 +4049,11 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       const catIndexNames = new Set(showCatIndexes.rows.map((row) => row.Key_name));
       expect(catIndexNames).toEqual(new Set(['PRIMARY', 'fg_asc_cat_skill']));
 
-      // 注入跨团队主表与分类子表背景样本并刷新统计信息，随后捕获仓储真实编译 SQL 核对 EXPLAIN 选中索引
+      // 注入跨团队主表与分类子表背景样本、跨页目标状态及真实待删批次，随后 ANALYZE TABLE 并对全部读写删 SQL 执行 EXPLAIN。
       const noiseTeamId = createEntityId();
       const now = new Date();
-      const noiseSkillIds = Array.from({ length: 120 }, () => createEntityId());
+      // 使用 1000 条噪声行维持 <10% 的待创建与软删选择率，确保 CBO 基于真实分布评估索引计划。
+      const noiseSkillIds = Array.from({ length: 1_000 }, () => createEntityId());
       const noiseCategories = [
         AgentSkillCategoryEnum.search,
         AgentSkillCategoryEnum.coding,
@@ -4048,32 +4062,34 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         AgentSkillCategoryEnum.communication,
         AgentSkillCategoryEnum.other
       ];
-      await executor
-        .insertInto(AgentSkillTableName)
-        .values(
-          noiseSkillIds.map((skillId, i) => ({
-            _id: skillId,
-            parent_id: createEntityId(),
-            type: AgentSkillTypeEnum.skill,
-            inherit_permission: 1,
-            source: AgentSkillSourceEnum.personal,
-            name: `noise-${i}`,
-            description: '',
-            avatar: null,
-            team_id: noiseTeamId,
-            tmb_id: tmbId,
-            create_time: now,
-            update_time: now,
-            delete_time: null,
-            current_version_id: null,
-            current_runtime_skills_json: '[]',
-            creation_status: AgentSkillCreationStatusEnum.ready,
-            creation_error: null
-          }))
-        )
-        .execute();
+      for (let offset = 0; offset < noiseSkillIds.length; offset += 500) {
+        await executor
+          .insertInto(AgentSkillTableName)
+          .values(
+            noiseSkillIds.slice(offset, offset + 500).map((skillId, i) => ({
+              _id: skillId,
+              parent_id: createEntityId(),
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `noise-${offset + i}`,
+              description: '',
+              avatar: null,
+              team_id: noiseTeamId,
+              tmb_id: tmbId,
+              create_time: now,
+              update_time: now,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }))
+          )
+          .execute();
+      }
       // 为噪声技能注入足够多分类行（120×15=1800），使 SeekDB 优化器稳定走 NESTED-LOOP + 主键 RANGE SCAN 而非小表 HASH 全扫。
-      const noiseCategoryRows = noiseSkillIds.flatMap((skillId) =>
+      const noiseCategoryRows = noiseSkillIds.slice(0, 120).flatMap((skillId) =>
         Array.from({ length: 15 }, (_, position) => ({
           skill_id: skillId,
           category: noiseCategories[position % noiseCategories.length],
@@ -4087,7 +4103,35 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           .execute();
       }
 
-      // 插入 1 条独立软删根样本，供 CBO 基于真实分布为 iterateDeletionRoots 评估 fg_as_del_time
+      // 补足 103 条待创建样本（叠加 normalCreating + legacyNoTypeCreating 共 105 条 > STREAM_BATCH_SIZE=100），覆盖第二页 _id > lastId。
+      const pendingPageTeam = createEntityId();
+      const extraPendingIds = Array.from({ length: 103 }, () => createEntityId());
+      await executor
+        .insertInto(AgentSkillTableName)
+        .values(
+          extraPendingIds.map((skillId, i) => ({
+            _id: skillId,
+            parent_id: null,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1,
+            source: AgentSkillSourceEnum.personal,
+            name: `pending-page-${i}`,
+            description: '',
+            avatar: null,
+            team_id: pendingPageTeam,
+            tmb_id: tmbId,
+            create_time: now,
+            update_time: now,
+            delete_time: null,
+            current_version_id: null,
+            current_runtime_skills_json: '[]',
+            creation_status: AgentSkillCreationStatusEnum.creating,
+            creation_error: null
+          }))
+        )
+        .execute();
+
+      // 写入 105 条独立软删根样本（> STREAM_BATCH_SIZE=100），覆盖 iterateDeletionRoots 第二页 _id > lastId。
       const delPlanTeam = createEntityId();
       const delPlanRoot = await repo.create({
         data: {
@@ -4098,181 +4142,686 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         }
       });
       await repo.markDeletedByIds({ ids: [delPlanRoot._id], teamId: delPlanTeam });
+      const extraDelRootIds = Array.from({ length: 104 }, () => createEntityId());
+      await executor
+        .insertInto(AgentSkillTableName)
+        .values(
+          extraDelRootIds.map((skillId, i) => ({
+            _id: skillId,
+            parent_id: null,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1,
+            source: AgentSkillSourceEnum.personal,
+            name: `deleted-root-page-${i}`,
+            description: '',
+            avatar: null,
+            team_id: delPlanTeam,
+            tmb_id: tmbId,
+            create_time: now,
+            update_time: now,
+            delete_time: now,
+            current_version_id: null,
+            current_runtime_skills_json: '[]',
+            creation_status: AgentSkillCreationStatusEnum.ready,
+            creation_error: null
+          }))
+        )
+        .execute();
+
+      // 写入 5 条活跃行供 markDeletedByTeam(batchSize=2) 触发 3 页游标软删。
+      const teamSoftDeletePlanTeam = createEntityId();
+      await executor
+        .insertInto(AgentSkillTableName)
+        .values(
+          Array.from({ length: 5 }, (_, i) => ({
+            _id: createEntityId(),
+            parent_id: null,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1,
+            source: AgentSkillSourceEnum.personal,
+            name: `team-soft-del-${i}`,
+            description: '',
+            avatar: null,
+            team_id: teamSoftDeletePlanTeam,
+            tmb_id: tmbId,
+            create_time: now,
+            update_time: now,
+            delete_time: null,
+            current_version_id: null,
+            current_runtime_skills_json: '[]',
+            creation_status: AgentSkillCreationStatusEnum.ready,
+            creation_error: null
+          }))
+        )
+        .execute();
+
+      // 写入 505 条真实带分类的待物理删除技能（delete_time 置 null 避免拉高全局软删占比干扰 fg_as_del_time 选择率；覆盖 500 + 5 两批锁定与主子表真实 DELETE）。
+      const deletePlanTeam = createEntityId();
+      const lockIds = Array.from({ length: 505 }, () => createEntityId()).sort();
+      for (let offset = 0; offset < lockIds.length; offset += 500) {
+        await executor
+          .insertInto(AgentSkillTableName)
+          .values(
+            lockIds.slice(offset, offset + 500).map((skillId, i) => ({
+              _id: skillId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `delete-plan-${offset + i}`,
+              description: '',
+              avatar: null,
+              team_id: deletePlanTeam,
+              tmb_id: tmbId,
+              create_time: now,
+              update_time: now,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }))
+          )
+          .execute();
+      }
+      const deletePlanCategoryTargets = [...lockIds.slice(0, 5), ...lockIds.slice(500, 505)];
+      await executor
+        .insertInto(AgentSkillCategoryTableName)
+        .values(
+          deletePlanCategoryTargets.map((skillId) => ({
+            skill_id: skillId,
+            category: AgentSkillCategoryEnum.tool,
+            position: 0
+          }))
+        )
+        .execute();
 
       await sql`ANALYZE TABLE agent_skills`.execute(executor);
       await sql`ANALYZE TABLE agent_skill_categories`.execute(executor);
 
-      // 通过共享 captureNonTx 捕获执行器真实编译 SQL 与参数，避免手写简化 SQL 与实现漂移
-      const { captureNonTx, captureRolledBackTx } = createOceanBaseExplainCapture({
+      // 统一复用共享 captureNonTx / captureRolledBackTx / explainQueries 捕获并解释全部非 INSERT SQL。
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
         executor,
         repoToken: AgentSkillRepoToken
       });
-      const isSelectSql = (query: CompiledQuery) =>
-        query.sql.trimStart().toLowerCase().startsWith('select');
 
-      const runExplain = async (compiled: CompiledQuery) => {
-        const res = await executor.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${compiled.sql}`, [...compiled.parameters])
-        );
-        return res.rows;
+      type ExpectedPlanRule = {
+        sqlPrefix: 'select' | 'update' | 'delete';
+        expectedIndex: string | readonly string[];
+        expectedTable?: string;
+        sqlIncludes?: RegExp;
+        label: string;
       };
-      const assertPlanUsesIndex = ({
-        rows,
-        expectedIndex,
+      const assertExplainEntries = async ({
+        captured,
+        rules,
         label
       }: {
-        rows: readonly Record<string, unknown>[];
-        expectedIndex: string;
+        captured: readonly CompiledQuery[];
+        rules: readonly ExpectedPlanRule[];
         label: string;
       }) => {
-        // MySQL 格式直接核对 key 列；OceanBase/SeekDB Query Plan 文本严禁放行任何 TABLE FULL SCAN，并核对实际选中索引名（兼容 `,Reverse` 等修饰符）。
-        const mysqlMatched = rows.some((row) => row.key === expectedIndex);
-        const planText = rows
-          .map((row) =>
-            Object.values(row)
-              .filter((v) => typeof v === 'string')
-              .join(' ')
-          )
-          .join('\n');
+        const plans = await explainQueries(captured);
         expect(
-          planText,
-          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${planText}`
-        ).not.toContain('TABLE FULL SCAN');
-        const obPlanRegex = new RegExp(
-          `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
-        );
-        const obMatched = obPlanRegex.test(planText);
-        expect(
-          mysqlMatched || obMatched,
-          `Expected ${label} EXPLAIN to select ${expectedIndex}, got:\n${planText}`
-        ).toBe(true);
+          plans.length,
+          `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
+        ).toBe(rules.length);
+        for (const [idx, rule] of rules.entries()) {
+          const entry = plans[idx];
+          expect(
+            entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix),
+            `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
+          ).toBe(true);
+          if (rule.sqlIncludes !== undefined) {
+            expect(
+              entry.sql,
+              `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
+            ).toMatch(rule.sqlIncludes);
+          }
+          expect(
+            entry.plan,
+            `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+          ).not.toMatch(/TABLE FULL SCAN/i);
+          const expectedIndexes = Array.isArray(rule.expectedIndex)
+            ? rule.expectedIndex
+            : [rule.expectedIndex];
+          const tableName = rule.expectedTable ?? 'agent_skills';
+          const matchedExpected = expectedIndexes.some((indexName) => {
+            const obPlanRegex =
+              indexName === 'PRIMARY'
+                ? new RegExp(
+                    `(?:TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${tableName}(?:\\s|\\||$)|TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(PRIMARY(?:,[^)]*)?\\))`
+                  )
+                : new RegExp(
+                    `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(${indexName}(?:,[^)]*)?\\)`
+                  );
+            return obPlanRegex.test(entry.plan);
+          });
+          expect(
+            matchedExpected,
+            `Expected ${rule.label} EXPLAIN to select ${expectedIndexes.join(' | ')}, got:\n${entry.plan}`
+          ).toBe(true);
+        }
       };
 
-      const listCompiled = (
-        await captureNonTx(() =>
-          repo.listActive({
+      const listCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          paged: true,
+          limit: 20,
+          includeTotal: false
+        });
+        expect(res.list.length).toBeGreaterThan(0);
+      });
+      await assertExplainEntries({
+        captured: listCaptured,
+        label: 'listActive',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_src_team_utime',
+            sqlIncludes: /order by/i,
+            label: 'listActive'
+          }
+        ]
+      });
+
+      const listCreateTimeCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          sort: AppListSortEnum.createTimeDesc,
+          paged: true,
+          limit: 20,
+          includeTotal: false
+        });
+        expect(res.list.length).toBeGreaterThan(0);
+      });
+      await assertExplainEntries({
+        captured: listCreateTimeCaptured,
+        label: 'listActive(createTime)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_src_team_ctime',
+            sqlIncludes: /order by/i,
+            label: 'listActive(createTime)'
+          }
+        ]
+      });
+
+      const listSearchCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          searchKey: '研发A组',
+          paged: true,
+          limit: 20,
+          includeTotal: false
+        });
+        expect(res.list.some((item) => item._id === searchTargetSkill._id)).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: listSearchCaptured,
+        label: 'listActive(searchKey)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_src_team_utime',
+            sqlIncludes: /REGEXP_LIKE/,
+            label: 'listActive(searchKey)'
+          }
+        ]
+      });
+
+      const listCatCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          category: AgentSkillCategoryEnum.tool,
+          paged: true,
+          limit: 20,
+          includeTotal: false
+        });
+        expect(res.list.some((item) => item._id === normalCreating._id)).toBe(true);
+        expect(res.list.some((item) => item._id === searchTargetSkill._id)).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: listCatCaptured,
+        label: 'listActive(category EXISTS)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_asc_cat_skill',
+            sqlIncludes: /exists/i,
+            label: 'listActive(category EXISTS)'
+          }
+        ]
+      });
+
+      const treeCaptured = await captureNonTx(async () => {
+        const res = await repo.findChildrenLinksByParentIds({ teamId, parentIds: [folder._id] });
+        expect(res.length).toBeGreaterThanOrEqual(2);
+      });
+      await assertExplainEntries({
+        captured: treeCaptured,
+        label: 'findChildrenLinksByParentIds',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_team_parent_del',
+            label: 'findChildrenLinksByParentIds'
+          }
+        ]
+      });
+
+      const pendingCaptured = await captureNonTx(async () => {
+        const rows = await Array.fromAsync(repo.iteratePendingCreationSkills());
+        expect(rows).toHaveLength(105);
+      });
+      await assertExplainEntries({
+        captured: pendingCaptured,
+        label: 'iteratePendingCreationSkills',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_pending_create',
+            label: 'iteratePendingCreationSkills(page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_pending_create',
+            sqlIncludes: /`_id`\s*>\s*\?/,
+            label: 'iteratePendingCreationSkills(page2)'
+          }
+        ]
+      });
+      // 清理临时跨页待创建样本，保持后续未来版本边界用例仅断言 normalCreating 与 legacyNoTypeCreating。
+      await executor.deleteFrom(AgentSkillTableName).where('_id', 'in', extraPendingIds).execute();
+
+      const globalDelRootsCaptured = await captureNonTx(async () => {
+        const rows = await Array.fromAsync(repo.iterateDeletionRoots());
+        expect(rows).toHaveLength(105);
+      });
+      await assertExplainEntries({
+        captured: globalDelRootsCaptured,
+        label: 'iterateDeletionRoots',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_del_time',
+            sqlIncludes: /delete_time/i,
+            label: 'iterateDeletionRoots(page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: ['fg_as_del_time', 'PRIMARY'],
+            expectedTable: 'r',
+            sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
+            label: 'iterateDeletionRoots(page2)'
+          }
+        ]
+      });
+
+      const teamDelRootsCaptured = await captureNonTx(async () => {
+        const rows = await Array.fromAsync(repo.iterateDeletionRoots({ teamId: delPlanTeam }));
+        expect(rows).toHaveLength(105);
+      });
+      await assertExplainEntries({
+        captured: teamDelRootsCaptured,
+        label: 'iterateDeletionRoots(teamId)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_team_parent_del',
+            sqlIncludes: /delete_time/i,
+            label: 'iterateDeletionRoots(teamId,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: ['fg_as_team_parent_del', 'PRIMARY'],
+            expectedTable: 'r',
+            sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
+            label: 'iterateDeletionRoots(teamId,page2)'
+          }
+        ]
+      });
+
+      const updateMetadataCaptured = await captureRolledBackTx(async (tx) => {
+        const updated = await repo.updateMetadataById({
+          id: searchTargetSkill._id,
+          teamId,
+          data: {
+            name: '研发A组-更新',
+            description: '更新说明',
+            category: [AgentSkillCategoryEnum.coding]
+          },
+          tx
+        });
+        expect(updated).not.toBeNull();
+      });
+      await assertExplainEntries({
+        captured: updateMetadataCaptured,
+        label: 'updateMetadataById',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            sqlIncludes: /for update/i,
+            label: 'updateMetadataById(lock)'
+          },
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'updateMetadataById(update)'
+          },
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillCategoryTableName,
+            label: 'updateMetadataById(deleteCategories)'
+          }
+        ]
+      });
+
+      const markDeletedByIdsCaptured = await captureRolledBackTx(async (tx) => {
+        expect(await repo.markDeletedByIds({ ids: [searchTargetSkill._id], teamId, tx })).toBe(1);
+      });
+      await assertExplainEntries({
+        captured: markDeletedByIdsCaptured,
+        label: 'markDeletedByIds',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'markDeletedByIds'
+          }
+        ]
+      });
+
+      const bindCurrentCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.bindCurrentVersion({
+            id: normalCreating._id,
             teamId,
-            source: AgentSkillSourceEnum.personal,
-            paged: true,
-            limit: 20,
-            includeTotal: false
+            data: {
+              currentVersionId: createEntityId(),
+              runtimeSkills: [{ name: 'plan', description: 'desc', path: 'SKILL.md' }],
+              markReady: true,
+              onlyInitialCreation: true
+            },
+            tx
           })
-        )
-      ).find((q) => isSelectSql(q) && q.sql.includes('order by'));
-      expect(listCompiled).toBeDefined();
+        ).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: bindCurrentCaptured,
+        label: 'bindCurrentVersion',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'bindCurrentVersion'
+          }
+        ]
+      });
 
-      const listCreateTimeCompiled = (
-        await captureNonTx(() =>
-          repo.listActive({
+      const markFailedCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.markCreationFailed({
+            id: normalCreating._id,
             teamId,
-            source: AgentSkillSourceEnum.personal,
-            sort: AppListSortEnum.createTimeDesc,
-            paged: true,
-            limit: 20,
-            includeTotal: false
+            error: 'plan-fail',
+            tx
           })
-        )
-      ).find((q) => isSelectSql(q) && q.sql.includes('order by'));
-      expect(listCreateTimeCompiled).toBeDefined();
+        ).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: markFailedCaptured,
+        label: 'markCreationFailed',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'markCreationFailed'
+          }
+        ]
+      });
 
-      const listCatCompiled = (
-        await captureNonTx(() =>
-          repo.listActive({
+      const moveCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.moveById({
+            id: normalCreating._id,
             teamId,
-            source: AgentSkillSourceEnum.personal,
-            category: AgentSkillCategoryEnum.tool,
-            paged: true,
-            limit: 20,
-            includeTotal: false
+            parentId: null,
+            inheritPermission: false,
+            tx
           })
-        )
-      ).find((q) => isSelectSql(q) && q.sql.includes('exists'));
-      expect(listCatCompiled).toBeDefined();
+        ).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: moveCaptured,
+        label: 'moveById',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'moveById'
+          }
+        ]
+      });
 
-      const treeCompiled = (
-        await captureNonTx(() =>
-          repo.findChildrenLinksByParentIds({ teamId, parentIds: [folder._id] })
-        )
-      ).find(isSelectSql);
-      expect(treeCompiled).toBeDefined();
-
-      const pendingCompiled = (
-        await captureNonTx(() => Array.fromAsync(repo.iteratePendingCreationSkills()))
-      ).find(isSelectSql);
-      expect(pendingCompiled).toBeDefined();
-
-      const deletionRootsCompiled = (
-        await captureNonTx(() => Array.fromAsync(repo.iterateDeletionRoots()))
-      ).find((q) => isSelectSql(q) && q.sql.includes('delete_time'));
-      expect(deletionRootsCompiled).toBeDefined();
-
-      const listSearchCompiled = (
-        await captureNonTx(() =>
-          repo.listActive({
+      const setInheritCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.setInheritPermission({
+            id: normalCreating._id,
             teamId,
-            source: AgentSkillSourceEnum.personal,
-            searchKey: '研发A组',
-            paged: true,
-            limit: 20,
-            includeTotal: false
+            inheritPermission: false,
+            tx
           })
-        )
-      ).find((q) => isSelectSql(q) && q.sql.includes('REGEXP_LIKE'));
-      expect(listSearchCompiled).toBeDefined();
-
-      assertPlanUsesIndex({
-        rows: await runExplain(listCompiled!),
-        expectedIndex: 'fg_as_src_team_utime',
-        label: 'listActive'
+        ).toBe(true);
       });
-      assertPlanUsesIndex({
-        rows: await runExplain(listCreateTimeCompiled!),
-        expectedIndex: 'fg_as_src_team_ctime',
-        label: 'listActive(createTime)'
-      });
-      assertPlanUsesIndex({
-        rows: await runExplain(listSearchCompiled!),
-        expectedIndex: 'fg_as_src_team_utime',
-        label: 'listActive(searchKey)'
-      });
-      assertPlanUsesIndex({
-        rows: await runExplain(listCatCompiled!),
-        expectedIndex: 'fg_asc_cat_skill',
-        label: 'listActive(category EXISTS)'
-      });
-      assertPlanUsesIndex({
-        rows: await runExplain(treeCompiled!),
-        expectedIndex: 'fg_as_team_parent_del',
-        label: 'findChildrenLinksByParentIds'
-      });
-      assertPlanUsesIndex({
-        rows: await runExplain(pendingCompiled!),
-        expectedIndex: 'fg_as_pending_create',
-        label: 'iteratePendingCreationSkills'
-      });
-      assertPlanUsesIndex({
-        rows: await runExplain(deletionRootsCompiled!),
-        expectedIndex: 'fg_as_del_time',
-        label: 'iterateDeletionRoots'
+      await assertExplainEntries({
+        captured: setInheritCaptured,
+        label: 'setInheritPermission',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'setInheritPermission'
+          }
+        ]
       });
 
-      // deleteByIds 跨分片与分片内加锁必须按 `_id` 升序排序防死锁
-      const lockIds = Array.from({ length: 505 }, () => createEntityId()).sort();
+      const touchCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.touchUpdateTimeById({ id: normalCreating._id, teamId, tx })
+        ).not.toBeNull();
+      });
+      await assertExplainEntries({
+        captured: touchCaptured,
+        label: 'touchUpdateTimeById',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            sqlIncludes: /for update/i,
+            label: 'touchUpdateTimeById(lock)'
+          },
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'touchUpdateTimeById(update)'
+          }
+        ]
+      });
+
+      const updateOwnerCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.updateOwnerAndInheritPermission({
+            id: normalCreating._id,
+            teamId,
+            fromTmbId: tmbId,
+            tmbId: createEntityId(),
+            inheritPermission: false,
+            tx
+          })
+        ).toBe(true);
+      });
+      await assertExplainEntries({
+        captured: updateOwnerCaptured,
+        label: 'updateOwnerAndInheritPermission',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'updateOwnerAndInheritPermission'
+          }
+        ]
+      });
+
+      const reassignCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.reassignOwnerByIds({
+            teamId,
+            ids: [normalCreating._id],
+            fromTmbId: tmbId,
+            toTmbId: createEntityId(),
+            tx
+          })
+        ).toBe(1);
+      });
+      await assertExplainEntries({
+        captured: reassignCaptured,
+        label: 'reassignOwnerByIds',
+        rules: [
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'reassignOwnerByIds'
+          }
+        ]
+      });
+
+      const markDeletedByTeamCaptured = await captureRolledBackTx(async (tx) => {
+        expect(
+          await repo.markDeletedByTeam({ teamId: teamSoftDeletePlanTeam, batchSize: 2, tx })
+        ).toBe(5);
+      });
+      await assertExplainEntries({
+        captured: markDeletedByTeamCaptured,
+        label: 'markDeletedByTeam',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_team_parent_del',
+            label: 'markDeletedByTeam(select,page1)'
+          },
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'markDeletedByTeam(update,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_team_parent_del',
+            sqlIncludes: /`_id`\s*>\s*\?/,
+            label: 'markDeletedByTeam(select,page2)'
+          },
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'markDeletedByTeam(update,page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'fg_as_team_parent_del',
+            sqlIncludes: /`_id`\s*>\s*\?/,
+            label: 'markDeletedByTeam(select,page3)'
+          },
+          {
+            sqlPrefix: 'update',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'markDeletedByTeam(update,page3)'
+          }
+        ]
+      });
+
+      // deleteByIds 跨分片与分片内加锁必须按 `_id` 升序排序防死锁，并真实命中 500 + 5 主子表 DELETE 走 EXPLAIN。
       const reversedLockIds = [...lockIds].reverse();
-      const deleteLockQueries = await captureRolledBackTx((tx) =>
-        repo.deleteByIds({ ids: reversedLockIds, teamId: delPlanTeam, tx })
-      );
+      const deleteLockQueries = await captureRolledBackTx(async (tx) => {
+        expect(await repo.deleteByIds({ ids: reversedLockIds, teamId: deletePlanTeam, tx })).toBe(
+          505
+        );
+      });
       const selectForUpdateQueries = deleteLockQueries.filter((q) =>
         q.sql.toLowerCase().includes('for update')
       );
-      expect(selectForUpdateQueries.length).toBeGreaterThanOrEqual(2);
+      expect(selectForUpdateQueries).toHaveLength(2);
       for (const lockQuery of selectForUpdateQueries) {
         expect(lockQuery.sql.toLowerCase()).toContain('order by `_id` asc');
       }
-      const firstChunkIds = selectForUpdateQueries[0].parameters.slice(0, 500);
-      const secondChunkIds = selectForUpdateQueries[1].parameters.slice(0, 5);
-      expect(firstChunkIds).toEqual(lockIds.slice(0, 500));
-      expect(secondChunkIds).toEqual(lockIds.slice(500, 505));
+      expect(selectForUpdateQueries[0].parameters.slice(0, 500)).toEqual(lockIds.slice(0, 500));
+      expect(selectForUpdateQueries[1].parameters.slice(0, 5)).toEqual(lockIds.slice(500, 505));
+      await assertExplainEntries({
+        captured: deleteLockQueries,
+        label: 'deleteByIds(505 real rows)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            sqlIncludes: /for update/i,
+            label: 'deleteByIds(chunk1,lock)'
+          },
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillCategoryTableName,
+            label: 'deleteByIds(chunk1,deleteCategories)'
+          },
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'deleteByIds(chunk1,deleteMain)'
+          },
+          {
+            sqlPrefix: 'select',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            sqlIncludes: /for update/i,
+            label: 'deleteByIds(chunk2,lock)'
+          },
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillCategoryTableName,
+            label: 'deleteByIds(chunk2,deleteCategories)'
+          },
+          {
+            sqlPrefix: 'delete',
+            expectedIndex: 'PRIMARY',
+            expectedTable: AgentSkillTableName,
+            label: 'deleteByIds(chunk2,deleteMain)'
+          }
+        ]
+      });
 
       // 验证 agent_skills.name 与 avatar 为 MEDIUMTEXT（写入 > 64KB UTF-8 不会触发 TEXT 截断）
       const largeName = '名'.repeat(27_000) + 'end';
