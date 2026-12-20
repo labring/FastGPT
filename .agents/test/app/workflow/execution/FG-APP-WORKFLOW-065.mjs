@@ -33,6 +33,7 @@ await runNodeCase('FG-APP-WORKFLOW-065', {
       }
       if (stop) {
         // 停止节点只能放在当前 ToolCall 的工具流程中，不能通过 JSON 将其塞进无 ToolCall 的子应用。
+        graph.nodes = graph.nodes.filter((node) => node.nodeId !== 'SlowUpdate');
         graph.nodes.push(fixtureNode({ kind: 'stop', id: 'StopSignal' }));
         graph.edges = graph.edges.filter(
           (edge) => !(edge.source === 'RunChildTool' && edge.target === 'SlowUpdate')

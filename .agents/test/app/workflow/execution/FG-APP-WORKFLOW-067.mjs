@@ -484,12 +484,14 @@ await runNodeCase('FG-APP-WORKFLOW-067', {
       );
       graph.edges.push(
         fixtureEdge({ source: 'SlowUpdate', target: 'Failure' }),
-        fixtureEdge({ source: 'Failure', target: 'Loop' }),
-        {
+        fixtureEdge({ source: 'Failure', target: 'Loop' })
+      );
+      if (caught) {
+        graph.edges.push({
           ...fixtureEdge({ source: 'Failure', target: 'Loop' }),
           sourceHandle: 'Failure-source_catch-right'
-        }
-      );
+        });
+      }
       const appId = await c.create(`tool-failure-${caught}`, graph);
       const chatId = `${c.run}-failure-${caught}`;
       const before = model.calls.length;
