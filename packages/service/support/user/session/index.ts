@@ -143,7 +143,8 @@ export const getTeamSwitchSession = async ({
 }) => {
   const normalizedUserId = normalizeEntityId(String(userId));
   const data = await sessionTokenCache.get(sessionId);
-  if (!data || data.userId !== normalizedUserId) throw new Error(SessionErrEnum.revoked);
+  if (!data || normalizeEntityId(String(data.userId)) !== normalizedUserId)
+    throw new Error(SessionErrEnum.revoked);
   const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: normalizedUserId });
   if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
     await sessionTokenCache.delete(sessionId);
@@ -161,6 +162,10 @@ export const rekeyUserSession = async (
   if ('data' in params) {
     return userSessionTokenService.rekey({
       ...params,
+      data: {
+        ...params.data,
+        userId: normalizeEntityId(String(params.data.userId))
+      },
       teamId: normalizeEntityId(String(params.teamId)),
       tmbId: normalizeEntityId(String(params.tmbId))
     });
@@ -170,6 +175,12 @@ export const rekeyUserSession = async (
   if (!data) throw new Error(SessionErrEnum.revoked);
   return userSessionTokenService.rekey({
     sessionId,
-    data: { ...data, passwordVerifiedAt: passwordUpdateTime.getTime() }
+    data: {
+      ...data,
+      userId: normalizeEntityId(String(data.userId)),
+      teamId: normalizeEntityId(String(data.teamId)),
+      tmbId: normalizeEntityId(String(data.tmbId)),
+      passwordVerifiedAt: passwordUpdateTime.getTime()
+    }
   });
 };

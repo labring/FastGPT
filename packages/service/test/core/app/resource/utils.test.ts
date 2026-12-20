@@ -447,6 +447,27 @@ describe('mergeAppResources', () => {
         { type: 'tool', id: toolHexId.toUpperCase() }
       ])
     ).toEqual([{ type: 'tool', id: toolHexId }]);
+
+    // 单条 uppercase tool 与不同顺序的 24-hex 非 tool 资源都应稳定输出规范小写 ID
+    const datasetHexId = '6b277e6c0c4d0f7bff04def0';
+    expect(
+      mergeAppResources([{ type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['a'] } }])
+    ).toEqual([{ type: 'tool', id: toolHexId, data: { toolNames: ['a'] } }]);
+    expect(
+      mergeAppResources([
+        { type: 'dataset', id: datasetHexId.toUpperCase() },
+        { type: 'dataset', id: datasetHexId }
+      ])
+    ).toEqual([{ type: 'dataset', id: datasetHexId }]);
+    expect(
+      mergeAppResources([
+        { type: 'dataset', id: datasetHexId },
+        { type: 'dataset', id: datasetHexId.toUpperCase() }
+      ])
+    ).toEqual([{ type: 'dataset', id: datasetHexId }]);
+    expect(mergeAppResources([{ type: 'model', id: 'GPT-4o' }])).toEqual([
+      { type: 'model', id: 'GPT-4o' }
+    ]);
   });
 });
 
@@ -496,6 +517,25 @@ describe('resolveStoredAppResources', () => {
         resources: [{ type: 'model', id: 'model-1', data: { modelType: 'llm' } }]
       })
     ).toEqual([{ type: 'model', id: 'model-1' }]);
+  });
+
+  it('normalizes uppercase 24-hex IDs in stored snapshots across all resource types', () => {
+    const datasetHexId = '6b277e6c0c4d0f7bff04aa01';
+    const toolHexId = '6b277e6c0c4d0f7bff04aa02';
+    const modelHexId = '6b277e6c0c4d0f7bff04aa03';
+    expect(
+      resolveStoredAppResources({
+        resources: [
+          { type: 'dataset', id: datasetHexId.toUpperCase() },
+          { type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['search'] } },
+          { type: 'model', id: modelHexId.toUpperCase() }
+        ]
+      })
+    ).toEqual([
+      { type: 'dataset', id: datasetHexId },
+      { type: 'model', id: modelHexId },
+      { type: 'tool', id: toolHexId, data: { toolNames: ['search'] } }
+    ]);
   });
 
   it('extracts BSON ObjectId model references and ignores whitespace-only model IDs', () => {

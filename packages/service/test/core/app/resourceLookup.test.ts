@@ -10,8 +10,10 @@ import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVe
 import {
   countTeamAppsByPublishedResourceGroups,
   findPublishedAppVersionNames,
+  findPublishedVersionModelResources,
   findTeamAppsByPublishedResource,
-  getAppPublishedResourceType
+  getAppPublishedResourceType,
+  iteratePublishedVersionModelResources
 } from '@fastgpt/service/core/app/resourceLookup';
 
 const teamId = new Types.ObjectId('65f000000000000000000071');
@@ -367,11 +369,81 @@ describe('findTeamAppsByPublishedResource', () => {
       expect(apps.map((app) => String(app._id))).toEqual([String(targetAppId)]);
       expect(counts.get(dsId)).toBe(1);
 
+      const upperQuery = await findTeamAppsByPublishedResource({
+        teamId: String(teamId).toUpperCase(),
+        type: 'dataset',
+        ids: dsId.toUpperCase()
+      });
+      expect(upperQuery.apps.map((app) => String(app._id))).toEqual([String(targetAppId)]);
+      expect(upperQuery.counts.get(dsId.toUpperCase())).toBe(1);
+
       const groupCounts = await countTeamAppsByPublishedResourceGroups({
         teamId: String(teamId),
         resourceGroups: [{ id: dsId, isOwner: true, resources: [{ type: 'dataset', id: dsId }] }]
       });
       expect(groupCounts.get(dsId)).toBe(1);
+
+      const upperGroupCounts = await countTeamAppsByPublishedResourceGroups({
+        teamId: String(teamId).toUpperCase(),
+        resourceGroups: [
+          {
+            id: dsId.toUpperCase(),
+            isOwner: true,
+            resources: [{ type: 'dataset', id: dsId.toUpperCase() }]
+          }
+        ]
+      });
+      expect(upperGroupCounts.get(dsId.toUpperCase())).toBe(1);
     }
+  });
+
+  it('matches published model resources when querying with uppercase 24-hex modelIds while preserving non-hex case sensitivity', async () => {
+    const modelId = new Types.ObjectId().toHexString();
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
+      _id: appId,
+      teamId,
+      tmbId,
+      name: 'App using model',
+      type: 'workflow',
+      publishedVersionId,
+      deleteTime: null
+    });
+    await getAppVersionCollection().insertOne({
+      _id: publishedVersionId,
+      appId,
+      tmbId,
+      time: new Date('2026-08-22T00:00:00.000Z'),
+      isPublish: true,
+      resources: [
+        { type: 'model', id: modelId },
+        { type: 'skill', id: 'Skill-Exact' }
+      ]
+    });
+
+    const foundMap = await findPublishedVersionModelResources({
+      versionIds: [String(publishedVersionId)],
+      modelIds: [modelId.toUpperCase()]
+    });
+    expect(foundMap.get(String(publishedVersionId))).toEqual([
+      { type: 'model', id: modelId },
+      { type: 'skill', id: 'Skill-Exact' }
+    ]);
+
+    const iterated: unknown[] = [];
+    for await (const resources of iteratePublishedVersionModelResources({
+      versionIds: [String(publishedVersionId)],
+      modelIds: [modelId.toUpperCase()]
+    })) {
+      iterated.push(resources);
+    }
+    expect(iterated).toHaveLength(1);
+
+    // 非 24-hex 资源 ID 保持大小写敏感
+    const nonHexMismatch = await findTeamAppsByPublishedResource({
+      teamId: String(teamId),
+      type: 'skill',
+      ids: 'skill-exact'
+    });
+    expect(nonHexMismatch.apps).toHaveLength(0);
   });
 });

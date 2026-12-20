@@ -34,6 +34,7 @@ vi.mock('@fastgpt/dal/redis/session/account/sessionToken', () => ({
 let authUserSession: typeof import('@fastgpt/service/support/user/session').authUserSession;
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
+let getTeamSwitchSession: typeof import('@fastgpt/service/support/user/session').getTeamSwitchSession;
 let getUserSessionCount: typeof import('@fastgpt/service/support/user/session').getUserSessionCount;
 let rekeyUserSession: typeof import('@fastgpt/service/support/user/session').rekeyUserSession;
 let findActiveSessionAccount: typeof import('@fastgpt/service/support/user/session/service').findActiveSessionAccount;
@@ -47,6 +48,7 @@ beforeAll(async () => {
   authUserSession = sessionModule.authUserSession;
   createUserSession = sessionModule.createUserSession;
   delUserAllSession = sessionModule.delUserAllSession;
+  getTeamSwitchSession = sessionModule.getTeamSwitchSession;
   getUserSessionCount = sessionModule.getUserSessionCount;
   rekeyUserSession = sessionModule.rekeyUserSession;
   findActiveSessionAccount = sessionServiceModule.findActiveSessionAccount;
@@ -328,8 +330,59 @@ describe('user session service', () => {
       expect.objectContaining({
         sessionId: initial.session.sessionId,
         next: expect.objectContaining({
+          userId,
           teamId: nextTeamId,
           tmbId: nextTmbId
+        })
+      })
+    );
+  });
+
+  it('normalizes both sides of userId in getTeamSwitchSession and normalizes legacy uppercase IDs in rekeyUserSession', async () => {
+    const { owner } = await getFakeUsers(1);
+    const initial = await createUserSession({
+      userId: owner.userId,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      isRoot: false,
+      ip: null
+    });
+    const legacyUpperData = {
+      ...mocks.tokenCache.create.mock.calls[0][0].data,
+      userId: owner.userId.toUpperCase(),
+      teamId: owner.teamId.toUpperCase(),
+      tmbId: owner.tmbId.toUpperCase()
+    };
+
+    mocks.tokenCache.get.mockResolvedValueOnce(legacyUpperData);
+    await expect(
+      getTeamSwitchSession({
+        userId: owner.userId,
+        sessionId: initial.session.sessionId
+      })
+    ).resolves.toEqual(legacyUpperData);
+
+    mocks.tokenCache.get.mockResolvedValueOnce(legacyUpperData);
+    await expect(
+      getTeamSwitchSession({
+        userId: new Types.ObjectId().toHexString(),
+        sessionId: initial.session.sessionId
+      })
+    ).rejects.toThrow(SessionErrEnum.revoked);
+
+    mocks.tokenCache.replace.mockClear();
+    mocks.tokenCache.get.mockResolvedValueOnce(legacyUpperData);
+    await rekeyUserSession({
+      sessionId: initial.session.sessionId,
+      passwordUpdateTime: new Date('2026-09-01T00:00:00.000Z')
+    });
+    expect(mocks.tokenCache.replace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: initial.session.sessionId,
+        next: expect.objectContaining({
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId
         })
       })
     );

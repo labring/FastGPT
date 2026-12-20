@@ -248,11 +248,7 @@ export class ModelIssueScanMQService {
             if (!current) throw new Error('Running model issue scan job is missing');
 
             const { delta, reconciliation } = current.data;
-            const scope: ModelIssueScanScope = normalizeScanScope(
-              current.data.scope === 'system'
-                ? { scope: 'system' }
-                : { scope: 'team', teamId: current.data.teamId }
-            );
+            const scope: ModelIssueScanScope = normalizeScanScope(current.data);
             const now = Date.now();
             // BullMQ 已按最早截止时间激活 Job；只有后续窗口需要单独判断。
             const pendingDelta = reconciliation && delta && delta.dueAt > now ? delta : undefined;

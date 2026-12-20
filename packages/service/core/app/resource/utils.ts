@@ -93,7 +93,12 @@ const normalizeToolNames = (toolNames?: string[]) => {
 };
 
 const normalizeAppResource = (resource: AppResource): AppResource => {
-  if (resource.type !== 'tool') return resource;
+  if (resource.type !== 'tool') {
+    return {
+      ...resource,
+      id: normalizeEntityId(resource.id)
+    };
+  }
 
   // MCP/HTTP 节点保存的是 child tool id，但权限主体是 toolset app。
   // 快照落库和读取都统一到 parent id，避免同一资源在差量比较时被拆成两条。
@@ -106,7 +111,7 @@ const normalizeAppResource = (resource: AppResource): AppResource => {
   ]);
   return {
     type: 'tool',
-    id: normalizedTool?.id ?? resource.id,
+    id: normalizeEntityId(normalizedTool?.id ?? resource.id),
     ...(toolNames ? { data: { toolNames } } : {})
   };
 };
@@ -125,19 +130,18 @@ export const mergeAppResources = (resources: AppResourcesType): AppResourcesType
     }
 
     if (normalizedResource.type !== 'tool' || current.type !== 'tool') return;
-    const mergedId = normalizeEntityId(normalizedResource.id);
     if (!normalizedResource.data?.toolNames) {
-      resourceMap.set(key, { type: 'tool', id: mergedId });
+      resourceMap.set(key, { type: 'tool', id: normalizedResource.id });
       return;
     }
     if (!current.data?.toolNames) {
-      resourceMap.set(key, { type: 'tool', id: mergedId });
+      resourceMap.set(key, { type: 'tool', id: normalizedResource.id });
       return;
     }
 
     resourceMap.set(key, {
       type: 'tool',
-      id: mergedId,
+      id: normalizedResource.id,
       data: {
         toolNames: Array.from(
           new Set([...current.data.toolNames, ...normalizedResource.data.toolNames])
