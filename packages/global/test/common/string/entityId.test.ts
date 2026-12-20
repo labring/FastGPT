@@ -5,8 +5,10 @@ import {
   EntityIdStringSchema,
   getEntityIdTimestamp,
   isValidEntityId,
+  NormalizedIdSchema,
   normalizeEntityId,
-  toUniqueEntityIds
+  toUniqueEntityIds,
+  toUniqueNormalizedIds
 } from '@fastgpt/global/common/string/entityId';
 
 describe('entityId utilities', () => {
@@ -93,6 +95,31 @@ describe('entityId utilities', () => {
           idB.toUpperCase()
         ])
       ).toEqual([idA, idB]);
+    });
+  });
+
+  describe('NormalizedIdSchema & toUniqueNormalizedIds', () => {
+    it('normalizes 24-hex IDs to lowercase while preserving non-hex identifiers verbatim', () => {
+      const idA = createEntityId();
+      const idB = createEntityId();
+
+      expect(NormalizedIdSchema.parse(idA.toUpperCase())).toBe(idA);
+      expect(NormalizedIdSchema.parse('GPT-4o')).toBe('GPT-4o');
+      expect(NormalizedIdSchema.safeParse('').success).toBe(false);
+
+      expect(
+        toUniqueNormalizedIds([
+          undefined,
+          null,
+          '',
+          idA.toUpperCase(),
+          'GPT-4o',
+          idA,
+          'gpt-4o',
+          idB.toUpperCase(),
+          'GPT-4o'
+        ])
+      ).toEqual([idA, 'GPT-4o', 'gpt-4o', idB]);
     });
   });
 });

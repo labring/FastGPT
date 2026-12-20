@@ -765,6 +765,25 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           [v3._id, otherAppVersion._id].sort()
         );
 
+        // 历史大写/混写 24-hex 资源快照在混写查询中命中，同批非 24-hex 仍保持大小写精确匹配
+        const legacyHexDatasetId = createEntityId();
+        const legacyUpperVersion = await repo.create({
+          data: {
+            appId: createEntityId(),
+            tmbId: createEntityId(),
+            time: new Date('2026-08-25T00:00:00.000Z'),
+            resources: [{ type: 'dataset', id: legacyHexDatasetId.toUpperCase() }]
+          }
+        });
+        const legacyCaseMatched = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [legacyUpperVersion._id, v3._id],
+          matchers: [
+            { type: 'dataset', ids: [legacyHexDatasetId] },
+            { type: 'skill', ids: ['SKILL-1'] }
+          ]
+        });
+        expect(legacyCaseMatched.map((item) => item._id)).toEqual([legacyUpperVersion._id]);
+
         // 6. 原地更新方法（版本名、资源快照、节点与资源快照）与幂等/跨应用隔离
         expect(
           await repo.updateVersionNameByIdAndAppId({

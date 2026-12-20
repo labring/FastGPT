@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import { defaultWorkerOptions, fastRetryJobOptions } from '../options';
@@ -31,15 +32,15 @@ export class EvaluationMQService {
 
   /** 投递以 evalId 去重的评测任务。 */
   addJob(data: EvaluationJobData) {
-    const evalId = String(data.evalId);
-    return this.getQueue().add(evalId, data, { deduplication: { id: evalId } });
+    const evalId = normalizeEntityId(String(data.evalId));
+    return this.getQueue().add(evalId, { ...data, evalId }, { deduplication: { id: evalId } });
   }
 
   /** 查询评测任务是否仍处于可执行状态。 */
   async isJobActive(evalId: string): Promise<boolean> {
     try {
       const queue = this.getQueue();
-      const jobId = await queue.getDeduplicationJobId(String(evalId));
+      const jobId = await queue.getDeduplicationJobId(normalizeEntityId(String(evalId)));
       if (!jobId) return false;
 
       const job = await queue.getJob(jobId);
@@ -55,7 +56,7 @@ export class EvaluationMQService {
 
   /** 删除尚未开始执行的评测任务，active/completed 任务保持原状态。 */
   async removeJob(evalId: string): Promise<boolean> {
-    const formatEvalId = String(evalId);
+    const formatEvalId = normalizeEntityId(String(evalId));
     try {
       const queue = this.getQueue();
       const jobId = await queue.getDeduplicationJobId(formatEvalId);

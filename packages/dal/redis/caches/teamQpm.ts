@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   asRedisLogicalKey,
   redisCacheAdapter,
@@ -32,7 +33,8 @@ export class TeamQpmCache {
     this.redis = redis;
   }
 
-  private getKey = (teamId: string) => asRedisLogicalKey(`${TEAM_QPM_KEY_PREFIX}${teamId}`);
+  private getKey = (teamId: string) =>
+    asRedisLogicalKey(`${TEAM_QPM_KEY_PREFIX}${normalizeEntityId(String(teamId))}`);
 
   async getCachedLimit(teamId: string): Promise<number | null> {
     const cached = await this.redis.get(this.getKey(teamId));

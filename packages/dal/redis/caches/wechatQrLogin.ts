@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { z } from 'zod';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
 import { RedisInvalidArgumentError, RedisInvalidResponseError } from '../runtime/errors';
@@ -34,7 +35,9 @@ export class WechatQrLoginCache {
   }
 
   private getKey = ({ outLinkId, tmbId, attemptId }: WechatQrLoginKey) =>
-    asRedisLogicalKey(`cache:publish:wechat:qrcode:${outLinkId}:${tmbId}:${attemptId}`);
+    asRedisLogicalKey(
+      `cache:publish:wechat:qrcode:${normalizeEntityId(String(outLinkId))}:${normalizeEntityId(String(tmbId))}:${attemptId}`
+    );
 
   /** 校验并保存查询 iLink 状态所需的二维码标识。 */
   async set({

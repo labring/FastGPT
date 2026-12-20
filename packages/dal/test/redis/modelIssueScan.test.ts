@@ -62,7 +62,9 @@ const makeService = () => {
   const lease = { signal: new AbortController().signal, assertValid: vi.fn() };
   const leaseCache = new LeaseCache();
   const withLease = vi.spyOn(leaseCache, 'withLease').mockImplementation(({ fn }) => fn(lease));
-  vi.spyOn(leaseCache, 'withConcurrency').mockImplementation(({ fn }) => fn(lease));
+  const withConcurrency = vi
+    .spyOn(leaseCache, 'withConcurrency')
+    .mockImplementation(({ fn }) => fn(lease));
 
   const service = new ModelIssueScanMQService(binding, leaseCache);
   const acknowledge = vi
@@ -81,6 +83,7 @@ const makeService = () => {
   return {
     queue,
     withLease,
+    withConcurrency,
     lease,
     service,
     deliver,
@@ -324,5 +327,48 @@ describe('model issue scan queue', () => {
     expect(queue.removeDeduplicationKey).not.toHaveBeenCalled();
     expect(processor).not.toHaveBeenCalled();
     expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it('normalizes uppercase 24-hex teamId in deduplication ID, lease key, and job payload', async () => {
+    const { queue, service, withConcurrency } = makeService();
+    const teamId = '6b23a389681a1ecb8ac18a01';
+    const expectedDedupId = `team:${teamId}`;
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+
+    await service.deliverPending(
+      { scope: 'team', teamId: teamId.toUpperCase() },
+      {
+        load: async () => [
+          {
+            revision: 1,
+            createdAt: 1_000,
+            dueAt,
+            changes: [
+              {
+                modelId: 'model-a',
+                modelScope: 'team',
+                revision: 1,
+                initialStatus: 'active',
+                nextStatus: 'disabled'
+              }
+            ]
+          }
+        ]
+      }
+    );
+
+    expect(withConcurrency).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: `model-issue-scan:enqueue:${expectedDedupId}`
+      })
+    );
+    expect(queue.add).toHaveBeenCalledWith(
+      QueueNames.modelIssueScan,
+      expect.objectContaining({ scope: 'team', teamId }),
+      expect.objectContaining({
+        jobId: `scan-${encodeURIComponent(expectedDedupId)}-1`,
+        deduplication: { id: expectedDedupId }
+      })
+    );
   });
 });

@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetSearchModeEnum,
   DatasetSearchModeMap
@@ -40,7 +41,7 @@ export async function searchDatasetData(
   props: SearchDatasetDataProps
 ): Promise<SearchDatasetDataResponse> {
   const {
-    teamId,
+    teamId: rawTeamId,
     reRankQuery,
     textQueries,
     imageQueries = [],
@@ -57,12 +58,18 @@ export async function searchDatasetData(
     rerankModel,
     rerankWeight = 0.5,
     rerankCandidateNum,
-    datasetIds = [],
+    datasetIds: rawDatasetIds = [],
     collectionFilterMatch,
     metadataFilterEnabled,
-    readableCollectionIdList,
+    readableCollectionIdList: rawReadableCollectionIdList,
     stopSignal
   } = props;
+  const teamId = normalizeEntityId(String(rawTeamId));
+  const datasetIds = Array.from(new Set(rawDatasetIds.map((id) => normalizeEntityId(String(id)))));
+  const readableCollectionIdList =
+    rawReadableCollectionIdList !== undefined
+      ? Array.from(new Set(rawReadableCollectionIdList.map((id) => normalizeEntityId(String(id)))))
+      : undefined;
 
   const searchMode = DatasetSearchModeMap[inputSearchMode]
     ? inputSearchMode

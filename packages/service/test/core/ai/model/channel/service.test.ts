@@ -45,6 +45,11 @@ import {
   getChannelTypeMetas
 } from '@fastgpt/service/core/ai/model/channel/service';
 import { resetChannelCache } from '@fastgpt/service/core/ai/model/channel/cache';
+import { resolveChannelObservabilityScope } from '@fastgpt/service/core/ai/model/channel/resolve';
+import {
+  getMemberGroupId,
+  parseTmbIdFromGroupId
+} from '@fastgpt/service/thirdProvider/aiproxy/group';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
@@ -655,6 +660,41 @@ describe('channel service', () => {
       } finally {
         addAuditSpy.mockRestore();
       }
+    });
+  });
+
+  describe('member groupId 24-hex normalization', () => {
+    it('normalizes uppercase 24-hex tmbId in member groupId helpers while preserving non-hex IDs', () => {
+      expect(getMemberGroupId(TMB_ID.toUpperCase())).toBe(GROUP_ID);
+      expect(parseTmbIdFromGroupId(`fastgpt:tmb:${TMB_ID.toUpperCase()}`)).toBe(TMB_ID);
+      expect(getMemberGroupId('Member-Alpha')).toBe('fastgpt:tmb:Member-Alpha');
+      expect(parseTmbIdFromGroupId('fastgpt:tmb:Member-Alpha')).toBe('Member-Alpha');
+      expect(parseTmbIdFromGroupId('other:group')).toBeUndefined();
+    });
+
+    it('routes uppercase 24-hex tmbId team channel updates and observability to canonical lowercase groupId', async () => {
+      const current = makeChannel(1, { name: 'Alpha', priority: 5 });
+      mocks.groupFactory.mockClear();
+      mocks.group.get.mockResolvedValue(current);
+      mocks.group.list.mockResolvedValue({ channels: [current], total: 1 });
+      mocks.group.update.mockResolvedValue(undefined);
+
+      await updateChannel({
+        id: 1,
+        channelType: 'team',
+        tmbId: TMB_ID.toUpperCase(),
+        channelData: { priority: 9 }
+      });
+
+      expect(mocks.groupFactory).toHaveBeenCalled();
+      expect(mocks.groupFactory.mock.calls.every(([groupId]) => groupId === GROUP_ID)).toBe(true);
+      await expect(
+        resolveChannelObservabilityScope({
+          channelType: 'team',
+          tmbId: TMB_ID.toUpperCase(),
+          channelId: 1
+        })
+      ).resolves.toEqual({ groupId: GROUP_ID });
     });
   });
 });

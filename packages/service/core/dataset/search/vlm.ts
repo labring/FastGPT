@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { getDatasetModelReference } from '../model';
@@ -34,16 +35,20 @@ export const getDatasetSearchVlmModel = async ({
   modelHandle?: ModelHandle;
 }) => {
   if (datasetIds.length === 0) return;
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedDatasetIds = datasetIds.map((id) => normalizeEntityId(String(id)));
   const datasets = await injectRepo(DatasetRepoToken).listVlmModelRefsByIds({
-    teamId: String(teamId),
-    datasetIds: datasetIds.map(String)
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds
   });
-  const datasetMap = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
+  const datasetMap = new Map(
+    datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset])
+  );
   return findFirstDatasetSearchVlmModel(
-    datasetIds.flatMap((id) => {
+    normalizedDatasetIds.flatMap((id) => {
       const dataset = datasetMap.get(id);
       return dataset ? [dataset] : [];
     }),
-    modelHandle ?? (await getTeamModelHandle({ teamId }))
+    modelHandle ?? (await getTeamModelHandle({ teamId: normalizedTeamId }))
   );
 };

@@ -1,6 +1,7 @@
 import { isProVersion } from '../../../../common/system/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -144,7 +145,9 @@ export const dispatchDatasetSearch = async (
   }
 
   try {
-    const requestedDatasetIds = datasets.map((item) => item.datasetId);
+    const requestedDatasetIds = Array.from(
+      new Set(datasets.map((item) => normalizeEntityId(String(item.datasetId))))
+    );
     const datasetIds = authTmbId
       ? await filterDatasetsByTmbId({
           datasetIds: requestedDatasetIds,

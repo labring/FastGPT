@@ -1,5 +1,6 @@
 import json5 from 'json5';
 import safeRegex from 'safe-regex';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   FROM_MIGRATION_CARRIER,
@@ -234,28 +235,33 @@ export async function filterCollectionByKeyValueTags({
   }
   if (tagNames.size === 0) return undefined;
 
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedDatasetIds = Array.from(
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id))))
+  );
   const hasMigrationCondition = tagNames.has(FROM_MIGRATION_CARRIER);
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
   const tagDocs = await datasetCollectionTagV2Repo.findForCollectionFilter({
-    teamId,
-    datasetIds,
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
     tags: [...tagNames],
     includeMigrationCarrier: hasMigrationCondition,
     useReadReplica: true
   });
 
   const datasetTagMap = new Map<string, Map<string, { id: string; type: string }>>();
-  for (const dsId of datasetIds) {
+  for (const dsId of normalizedDatasetIds) {
     datasetTagMap.set(dsId, new Map());
   }
 
   const addToMap = (dsId: string, tagName: string, id: string, type: string) => {
-    const tagMap = datasetTagMap.get(dsId);
+    const normalizedDsId = normalizeEntityId(dsId);
+    const tagMap = datasetTagMap.get(normalizedDsId);
     if (tagMap) {
       tagMap.set(tagName, { id, type });
       return;
     }
-    datasetTagMap.set(dsId, new Map([[tagName, { id, type }]]));
+    datasetTagMap.set(normalizedDsId, new Map([[tagName, { id, type }]]));
   };
   for (const doc of tagDocs) {
     addToMap(String(doc.datasetId), doc.tag, String(doc._id), doc.tagType ?? 'string');
@@ -447,7 +453,7 @@ export async function filterCollectionByKeyValueTags({
     }
 
     const collections = await injectRepo(DatasetCollectionRepoToken).listTagPrefilterCandidates({
-      teamId: String(teamId),
+      teamId: normalizedTeamId,
       datasetId: String(dsId),
       ...(requiredAllTagIds !== undefined ? { requiredAllTagIds } : {}),
       ...(anyTagIds !== undefined ? { anyTagIds } : {}),

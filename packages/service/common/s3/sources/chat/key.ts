@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isS3ObjectKey } from '../../utils';
 import { encodeS3ObjectKey } from '../../keySanitizer';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
@@ -76,13 +77,23 @@ export function isAuthorizedChatFileS3Key({
   const authorized =
     isChatFileS3KeyForChat({ key, sourceType, sourceId, chatId }) &&
     !!parsedKey &&
-    String(parsedKey.uid) === String(uid);
+    normalizeEntityId(String(parsedKey.uid)) === normalizeEntityId(String(uid));
   if (authorized) return true;
 
+  const normalizedSourceId = normalizeEntityId(String(sourceId));
+  const normalizedUid = normalizeEntityId(String(uid));
   const legacySanitizedPrefix = encodeS3ObjectKey(
-    ['chat', sourceType, sourceId, uid, chatId].join('/')
+    ['chat', sourceType, normalizedSourceId, normalizedUid, chatId].join('/')
   );
-  return key.startsWith(`${legacySanitizedPrefix}/`);
+  if (key.startsWith(`${legacySanitizedPrefix}/`)) return true;
+
+  if (normalizedSourceId !== String(sourceId) || normalizedUid !== String(uid)) {
+    const rawLegacySanitizedPrefix = encodeS3ObjectKey(
+      ['chat', sourceType, sourceId, uid, chatId].join('/')
+    );
+    return key.startsWith(`${rawLegacySanitizedPrefix}/`);
+  }
+  return false;
 }
 
 /**
@@ -108,7 +119,7 @@ export function isChatFileS3KeyForChat({
   return (
     !!parsedKey &&
     parsedKey.sourceType === sourceType &&
-    String(parsedKey.sourceId) === String(sourceId) &&
+    normalizeEntityId(String(parsedKey.sourceId)) === normalizeEntityId(String(sourceId)) &&
     (chatId === undefined || String(parsedKey.chatId) === String(chatId))
   );
 }

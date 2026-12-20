@@ -136,4 +136,21 @@ describe('dataset search VLM selection', () => {
       getDatasetSearchVlmModel({ teamId: 'team', datasetIds: ['first'] })
     ).rejects.toThrow('database unavailable');
   });
+
+  it('normalizes uppercase 24-hex teamId and datasetIds when matching VLM refs', async () => {
+    const teamId = '6b23a389681a1ecb8ac18a01';
+    const datasetId = '6b23a389681a1ecb8ac18a02';
+    listVlmModelRefsByIdsMock.mockResolvedValue([{ _id: datasetId, vlmModelId: 'active-id' }]);
+
+    expect(
+      await getDatasetSearchVlmModel({
+        teamId: teamId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()]
+      })
+    ).toEqual(activeModel);
+    expect(listVlmModelRefsByIdsMock).toHaveBeenCalledExactlyOnceWith({
+      teamId,
+      datasetIds: [datasetId]
+    });
+  });
 });

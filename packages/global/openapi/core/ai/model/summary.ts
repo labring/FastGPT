@@ -5,6 +5,7 @@ import {
 import { z } from 'zod';
 import { strictEnum } from '../../../../common/zod/enum';
 import { ModelTypeEnum } from '../../../../core/ai/constants';
+import { normalizeEntityId } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 
@@ -18,7 +19,7 @@ import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 
 export const GetModelSummariesBodySchema = z.object({
   modelIds: z
-    .array(z.string().trim().min(1).max(200))
+    .array(z.string().trim().min(1).max(200).overwrite(normalizeEntityId))
     .min(1)
     .max(100)
     .meta({

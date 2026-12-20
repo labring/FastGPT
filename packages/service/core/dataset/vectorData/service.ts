@@ -1,4 +1,5 @@
 import type { DatasetVectorSearchData } from '@fastgpt/global/core/dataset/vectorData/type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getVectorCount } from '../../../common/vectorDB/controller';
 import { getVectorType } from '../../../common/vectorDB/constants';
@@ -20,8 +21,9 @@ export const removeDatasetVectorIndexes = async ({
   const provider = getVectorType();
   if (provider !== 'pg' && provider !== 'opengauss') return;
   const removeIndex = provider === 'pg' ? removePgDatasetIndex : removeOpenGaussDatasetIndex;
-  for (const datasetId of new Set(datasetIds.map(String))) {
-    await removeIndex({ teamId: String(teamId), datasetId });
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  for (const datasetId of new Set(datasetIds.map((id) => normalizeEntityId(String(id))))) {
+    await removeIndex({ teamId: normalizedTeamId, datasetId });
   }
 };
 
@@ -35,20 +37,26 @@ export const getDatasetVectorSearchData = async ({
 }): Promise<DatasetVectorSearchData[] | undefined> => {
   const provider = getVectorType();
   if ((provider !== 'pg' && provider !== 'opengauss') || datasetIds.length === 0) return;
-  const uniqueDatasetIds = [...new Set(datasetIds.map(String))];
-  const datasets = await findDatasetsVectorData({ teamId, datasetIds: uniqueDatasetIds });
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const uniqueDatasetIds = [...new Set(datasetIds.map((id) => normalizeEntityId(String(id))))];
+  const datasets = await findDatasetsVectorData({
+    teamId: normalizedTeamId,
+    datasetIds: uniqueDatasetIds
+  });
   // Mongo/SQL 的 $in 查询在不同索引计划（如 { teamId: 1, updateTime: -1 }）下不保证返回顺序，按去重后的入参顺序稳定重排。
-  const datasetMap = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
+  const datasetMap = new Map(
+    datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset])
+  );
   const orderedDatasets = uniqueDatasetIds
     .map((id) => datasetMap.get(id))
     .filter((dataset): dataset is (typeof datasets)[number] => dataset !== undefined);
   return batchRun({
     arr: orderedDatasets,
     fn: async (dataset) => {
-      const datasetId = String(dataset._id);
+      const datasetId = normalizeEntityId(String(dataset._id));
       return {
         datasetId,
-        rows: await getVectorCount({ teamId, datasetId }),
+        rows: await getVectorCount({ teamId: normalizedTeamId, datasetId }),
         ...(provider === 'pg'
           ? { pgIndex: dataset.vectorData?.pgIndex ?? 'none' }
           : { openGaussIndex: dataset.vectorData?.openGaussIndex ?? 'none' })

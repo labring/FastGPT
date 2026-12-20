@@ -34,7 +34,9 @@ vi.mock('@fastgpt/dal/redis/session/account/sessionToken', () => ({
 let authUserSession: typeof import('@fastgpt/service/support/user/session').authUserSession;
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
+let getTeamSwitchSession: typeof import('@fastgpt/service/support/user/session').getTeamSwitchSession;
 let getUserSessionCount: typeof import('@fastgpt/service/support/user/session').getUserSessionCount;
+let rekeyUserSession: typeof import('@fastgpt/service/support/user/session').rekeyUserSession;
 let findActiveSessionAccount: typeof import('@fastgpt/service/support/user/session/service').findActiveSessionAccount;
 let originalMaxLoginSession: number;
 
@@ -46,7 +48,9 @@ beforeAll(async () => {
   authUserSession = sessionModule.authUserSession;
   createUserSession = sessionModule.createUserSession;
   delUserAllSession = sessionModule.delUserAllSession;
+  getTeamSwitchSession = sessionModule.getTeamSwitchSession;
   getUserSessionCount = sessionModule.getUserSessionCount;
+  rekeyUserSession = sessionModule.rekeyUserSession;
   findActiveSessionAccount = sessionServiceModule.findActiveSessionAccount;
   originalMaxLoginSession = getTestInstanceConfig().security.maxLoginSession;
 });
@@ -139,6 +143,35 @@ describe('user session service', () => {
     expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:remove');
     expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:corrupt');
     expect(mocks.tokenCache.delete).not.toHaveBeenCalledWith('user-1:keep');
+  });
+
+  it('normalizes uppercase 24-hex userId across session creation, count, and revocation', async () => {
+    const userId = '65f0000000000000000000ab';
+    const teamId = '65f0000000000000000000ac';
+    const tmbId = '65f0000000000000000000ad';
+
+    const credentials = await createUserSession({
+      userId: userId.toUpperCase(),
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase(),
+      isRoot: false
+    });
+    expect(mocks.tokenCache.create).toHaveBeenCalledWith({
+      sessionId: credentials.session.sessionId,
+      data: expect.objectContaining({ userId, teamId, tmbId })
+    });
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await expect(getUserSessionCount(userId.toUpperCase())).resolves.toBe(1);
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValueOnce([credentials.session.sessionId]);
+    await delUserAllSession(userId.toUpperCase());
+    expect(mocks.tokenCache.listSessionIdsByUser).toHaveBeenCalledWith(userId);
+    expect(mocks.tokenCache.delete).toHaveBeenCalledWith(credentials.session.sessionId);
+
+    mocks.tokenCache.get.mockResolvedValueOnce(undefined);
+    await expect(authUserSession(credentials.token)).rejects.toThrow(SessionErrEnum.revoked);
   });
 
   it('removes the oldest sessions in background when the login limit is exceeded', async () => {
@@ -270,5 +303,132 @@ describe('user session service', () => {
         isRoot: false
       })
     ).resolves.toBeNull();
+  });
+
+  it('normalizes uppercase 24-hex teamId and tmbId when rekeying team-switch sessions', async () => {
+    const userId = '65f000000000000000000201';
+    const nextTeamId = '65f000000000000000000202';
+    const nextTmbId = '65f000000000000000000203';
+    const initial = await createUserSession({
+      userId,
+      teamId: '65f000000000000000000200',
+      tmbId: '65f000000000000000000299',
+      isRoot: false,
+      ip: null
+    });
+    const createdData = mocks.tokenCache.create.mock.calls[0][0].data;
+
+    const res = await rekeyUserSession({
+      sessionId: initial.session.sessionId,
+      data: createdData,
+      teamId: nextTeamId.toUpperCase(),
+      tmbId: nextTmbId.toUpperCase()
+    });
+
+    expect(res.session.sessionId).toMatch(new RegExp(`^${userId}:`));
+    expect(mocks.tokenCache.replace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: initial.session.sessionId,
+        next: expect.objectContaining({
+          userId,
+          teamId: nextTeamId,
+          tmbId: nextTmbId
+        })
+      })
+    );
+  });
+
+  it('normalizes both sides of userId in getTeamSwitchSession and preserves legacy userId across atomic rekey checks', async () => {
+    const { owner } = await getFakeUsers(1);
+    const nextTeamId = '65f000000000000000000212';
+    const nextTmbId = '65f000000000000000000213';
+    const initial = await createUserSession({
+      userId: owner.userId,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      isRoot: false,
+      ip: null
+    });
+    const legacyUpperData = {
+      ...mocks.tokenCache.create.mock.calls[0][0].data,
+      userId: owner.userId.toUpperCase(),
+      teamId: owner.teamId.toUpperCase(),
+      tmbId: owner.tmbId.toUpperCase()
+    };
+
+    // 模拟 REPLACE_ACCOUNT_SESSION_SCRIPT 的严格原子校验：userId 必须逐字一致，且 generation/contextVersion 匹配
+    let stored = legacyUpperData;
+    mocks.tokenCache.replace.mockImplementation(
+      async ({ next, expectedGeneration, expectedContextVersion }) => {
+        if (
+          stored.generation !== expectedGeneration ||
+          stored.contextVersion !== expectedContextVersion ||
+          next.generation !== stored.generation + 1 ||
+          next.contextVersion !== stored.contextVersion + 1 ||
+          next.userId !== stored.userId
+        ) {
+          return false;
+        }
+        stored = next;
+        return true;
+      }
+    );
+
+    mocks.tokenCache.get.mockImplementation(async () => stored);
+    const verified = await getTeamSwitchSession({
+      userId: owner.userId,
+      sessionId: initial.session.sessionId
+    });
+    expect(verified).toEqual(legacyUpperData);
+
+    await expect(
+      getTeamSwitchSession({
+        userId: new Types.ObjectId().toHexString(),
+        sessionId: initial.session.sessionId
+      })
+    ).rejects.toThrow(SessionErrEnum.revoked);
+
+    // 切团队换签：保留旧会话 userId 以通过 Redis 原子校验，同时归一新 teamId/tmbId
+    await rekeyUserSession({
+      sessionId: initial.session.sessionId,
+      data: verified,
+      teamId: nextTeamId.toUpperCase(),
+      tmbId: nextTmbId.toUpperCase()
+    });
+    expect(stored).toMatchObject({
+      userId: owner.userId.toUpperCase(),
+      teamId: nextTeamId,
+      tmbId: nextTmbId,
+      generation: 2,
+      contextVersion: 2
+    });
+
+    // 过期快照并发冲突必须抛 contextChanged
+    await expect(
+      rekeyUserSession({
+        sessionId: initial.session.sessionId,
+        data: verified,
+        teamId: nextTeamId,
+        tmbId: nextTmbId
+      })
+    ).rejects.toThrow(SessionErrEnum.contextChanged);
+
+    // 改密换签：同样保留旧会话 userId 并归一 teamId/tmbId
+    stored = {
+      ...stored,
+      teamId: nextTeamId.toUpperCase(),
+      tmbId: nextTmbId.toUpperCase()
+    };
+    await rekeyUserSession({
+      sessionId: initial.session.sessionId,
+      passwordUpdateTime: new Date('2026-09-01T00:00:00.000Z')
+    });
+    expect(stored).toMatchObject({
+      userId: owner.userId.toUpperCase(),
+      teamId: nextTeamId,
+      tmbId: nextTmbId,
+      generation: 3,
+      contextVersion: 3
+    });
   });
 });

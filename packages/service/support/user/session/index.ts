@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -24,11 +25,14 @@ export const userSessionTokenService = new UserSessionTokenService({
 });
 
 /** 枚举用户当前活跃设备会话，刷新辅助 Key 不计入登录数量。 */
-const listUserSessions = (userId: string) => sessionTokenCache.listByUser(String(userId));
+const listUserSessions = (userId: string) =>
+  sessionTokenCache.listByUser(normalizeEntityId(String(userId)));
 
 export const delUserAllSession = async (userId: string, whiteList?: (string | undefined)[]) => {
   // 全设备下线只需 sessionId，不反序列化 value，避免单条脏数据阻断改密/退出/禁用踢人。
-  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(
+    normalizeEntityId(String(userId))
+  );
   const whiteListSet = new Set(whiteList?.filter((item): item is string => Boolean(item)));
   const targetSessionIds = sessionIds.filter((sessionId) => !whiteListSet.has(sessionId));
 
@@ -36,7 +40,9 @@ export const delUserAllSession = async (userId: string, whiteList?: (string | un
 };
 
 export const getUserSessionCount = async (userId: string) => {
-  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(
+    normalizeEntityId(String(userId))
+  );
   return sessionIds.length;
 };
 
@@ -81,16 +87,17 @@ export const createUserSession = async ({
   device?: SessionDeviceInfo;
   oauth?: OAuthSessionMetadata;
 }): Promise<SessionCredentials> => {
+  const normalizedUserId = normalizeEntityId(String(userId));
   const credentials = await userSessionTokenService.create({
-    userId: String(userId),
-    teamId: String(teamId),
-    tmbId: String(tmbId),
+    userId: normalizedUserId,
+    teamId: normalizeEntityId(String(teamId)),
+    tmbId: normalizeEntityId(String(tmbId)),
     isRoot,
     ip,
     ...(device ? { device } : {}),
     ...(oauth ? { oauth } : {})
   });
-  void delRedundantSession(userId);
+  void delRedundantSession(normalizedUserId);
   return credentials;
 };
 
@@ -134,9 +141,11 @@ export const getTeamSwitchSession = async ({
   userId: string;
   sessionId: string;
 }) => {
+  const normalizedUserId = normalizeEntityId(String(userId));
   const data = await sessionTokenCache.get(sessionId);
-  if (!data || data.userId !== userId) throw new Error(SessionErrEnum.revoked);
-  const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: userId });
+  if (!data || normalizeEntityId(String(data.userId)) !== normalizedUserId)
+    throw new Error(SessionErrEnum.revoked);
+  const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: normalizedUserId });
   if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
     await sessionTokenCache.delete(sessionId);
     throw new Error(SessionErrEnum.revoked);
@@ -150,12 +159,24 @@ export const rekeyUserSession = async (
     | { sessionId: string; passwordUpdateTime: Date }
     | { sessionId: string; data: SessionTokenData; teamId: string; tmbId: string }
 ): Promise<SessionCredentials> => {
-  if ('data' in params) return userSessionTokenService.rekey(params);
+  // Redis 原子替换脚本要求 next.userId 与旧记录逐字相等，历史大写 userId 需原样保留，仅归一可变更的 teamId/tmbId。
+  if ('data' in params) {
+    return userSessionTokenService.rekey({
+      ...params,
+      teamId: normalizeEntityId(String(params.teamId)),
+      tmbId: normalizeEntityId(String(params.tmbId))
+    });
+  }
   const { sessionId, passwordUpdateTime } = params;
   const data = await sessionTokenCache.get(sessionId);
   if (!data) throw new Error(SessionErrEnum.revoked);
   return userSessionTokenService.rekey({
     sessionId,
-    data: { ...data, passwordVerifiedAt: passwordUpdateTime.getTime() }
+    data: {
+      ...data,
+      teamId: normalizeEntityId(String(data.teamId)),
+      tmbId: normalizeEntityId(String(data.tmbId)),
+      passwordVerifiedAt: passwordUpdateTime.getTime()
+    }
   });
 };

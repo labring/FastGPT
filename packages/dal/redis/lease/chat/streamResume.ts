@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { NormalizedIdSchema } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import {
   asRedisLogicalKey,
@@ -54,9 +55,9 @@ return 1
 `;
 
 export const StreamResumeParamsSchema = z.object({
-  teamId: z.string().min(1),
+  teamId: NormalizedIdSchema,
   sourceType: z.string().min(1),
-  sourceId: z.string().min(1),
+  sourceId: NormalizedIdSchema,
   chatId: ChatIdSchema.min(1)
 });
 export type StreamResumeParams = z.infer<typeof StreamResumeParamsSchema>;

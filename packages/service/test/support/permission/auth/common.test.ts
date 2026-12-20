@@ -219,6 +219,38 @@ describe('token auth cancellation access', () => {
       })
     ).resolves.toMatchObject({ userId: 'user-1' });
   });
+
+  it('normalizes uppercase 24-hex identity fields on parseHeaderCert exit while preserving sessionId case', async () => {
+    const parseHeaderCert = await loadParseHeaderCert();
+    const userId = '65f000000000000000000101';
+    const teamId = '65f000000000000000000102';
+    const tmbId = '65f000000000000000000103';
+    const sessionId = `${userId.toUpperCase()}:MixedCaseToken123`;
+    mocks.authUserSession.mockResolvedValue({
+      ...session,
+      userId: userId.toUpperCase(),
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase(),
+      sessionId,
+      session: { ...session.session, sessionId }
+    });
+
+    await expect(
+      parseHeaderCert({
+        req: createRequest({ [SESSION_ACCESS_HEADER_NAME]: 'header-at' }),
+        authToken: true
+      })
+    ).resolves.toMatchObject({
+      userId,
+      teamId,
+      tmbId,
+      sessionId
+    });
+    expect(mocks.assertCancellation).toHaveBeenCalledWith({
+      teamId,
+      userId
+    });
+  });
 });
 
 describe('auth cookie', () => {

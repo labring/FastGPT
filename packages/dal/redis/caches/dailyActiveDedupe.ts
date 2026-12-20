@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
 import type { RedisCacheLogger } from '../types';
 
@@ -27,7 +28,7 @@ export class DailyActiveDedupeCache {
   async shouldRecord({ uid, date }: { uid: string; date: string }) {
     try {
       return await this.redis.setIfAbsent({
-        key: asRedisLogicalKey(`cache:dailyUserActive:${uid}_${date}`),
+        key: asRedisLogicalKey(`cache:dailyUserActive:${normalizeEntityId(String(uid))}_${date}`),
         value: '1',
         ttlSeconds: DAILY_ACTIVE_DEDUPE_TTL_SECONDS
       });

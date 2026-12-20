@@ -5,6 +5,7 @@ import { removeSupersededFailedJobs } from '../failed-job-cleanup';
 import { QueueNames } from '../names';
 import { defaultWorkerOptions, fastRetryJobOptions } from '../options';
 import type { Job, Queue, Worker } from '../types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetStatusEnum } from '@fastgpt/global/core/dataset/constants';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 
@@ -37,10 +38,15 @@ export type DatasetPermissionSyncProcessor<T> = (
  * 只能等每日全量同步收敛。
  */
 export const getDatasetPermissionSyncJobKey = (data: DatasetPermissionSyncJobData) => {
-  const datasetId = String(data.datasetId);
+  const datasetId = normalizeEntityId(String(data.datasetId));
   if (!data.collectionIds?.length) return datasetId;
 
-  const fingerprint = hashStr([...data.collectionIds].map(String).sort().join(',')).slice(0, 16);
+  const fingerprint = hashStr(
+    [...data.collectionIds]
+      .map((id) => normalizeEntityId(String(id)))
+      .sort()
+      .join(',')
+  ).slice(0, 16);
   return `${datasetId}:${fingerprint}`;
 };
 
@@ -70,7 +76,7 @@ export class DatasetPermissionSyncMQService {
     return this.binding.getWorker<DatasetPermissionSyncJobData, unknown>(
       QueueNames.datasetPermissionSync,
       async (job, token) => {
-        const datasetId = String(job.data.datasetId);
+        const datasetId = normalizeEntityId(String(job.data.datasetId));
         try {
           return await this.leaseCache.withLease({
             key: `dataset-permission-sync:${datasetId}`,
@@ -117,7 +123,7 @@ export class DatasetPermissionSyncMQService {
    * id 比较是租约失效时的兜底。
    */
   private async cleanupFailedJobs(job: Job<DatasetPermissionSyncJobData>) {
-    const datasetId = String(job.data.datasetId);
+    const datasetId = normalizeEntityId(String(job.data.datasetId));
     const isFullSync = !job.data.collectionIds?.length;
 
     await removeSupersededFailedJobs({
@@ -125,7 +131,8 @@ export class DatasetPermissionSyncMQService {
       job,
       // 全量同步覆盖整库，连同定向失败一起清；定向同步只清相同参数（同去重键）
       match: (failedJob) => {
-        if (isFullSync) return String(failedJob.data?.datasetId ?? '') === datasetId;
+        if (isFullSync)
+          return normalizeEntityId(String(failedJob.data?.datasetId ?? '')) === datasetId;
         return failedJob.name === job.name;
       },
       onRemoveError: (failedJob, error) => {
@@ -139,8 +146,15 @@ export class DatasetPermissionSyncMQService {
   }
 
   addJob(data: DatasetPermissionSyncJobData) {
-    const jobKey = getDatasetPermissionSyncJobKey(data);
-    return this.getQueue().add(jobKey, data, { deduplication: { id: jobKey } });
+    const normalizedData: DatasetPermissionSyncJobData = {
+      ...data,
+      datasetId: normalizeEntityId(String(data.datasetId)),
+      ...(data.collectionIds
+        ? { collectionIds: data.collectionIds.map((id) => normalizeEntityId(String(id))) }
+        : {})
+    };
+    const jobKey = getDatasetPermissionSyncJobKey(normalizedData);
+    return this.getQueue().add(jobKey, normalizedData, { deduplication: { id: jobKey } });
   }
 
   /**
@@ -154,8 +168,9 @@ export class DatasetPermissionSyncMQService {
    */
   async getStatus(datasetId: string) {
     const queue = this.getQueue();
+    const normalizedDatasetId = normalizeEntityId(String(datasetId));
     const matchDataset = (job: { data?: DatasetPermissionSyncJobData }) =>
-      String(job.data?.datasetId ?? '') === String(datasetId);
+      normalizeEntityId(String(job.data?.datasetId ?? '')) === normalizedDatasetId;
 
     const PAGE_SIZE = 500;
     const findJob = async (

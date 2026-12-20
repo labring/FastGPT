@@ -1,4 +1,5 @@
 import type { AIModelCatalogScope } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { withTimeout } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -51,9 +52,10 @@ subscribeCatalogVersionMutation((scope) => {
     if (systemInFlightLoad) systemInFlightLoad.stale = true;
     return;
   }
-  const cachedTeam = teamHandles.get(scope.teamId);
+  const normalizedTeamId = normalizeEntityId(scope.teamId);
+  const cachedTeam = teamHandles.get(normalizedTeamId);
   if (cachedTeam) cachedTeam.stale = true;
-  const inFlightTeam = teamLoads.get(scope.teamId);
+  const inFlightTeam = teamLoads.get(normalizedTeamId);
   if (inFlightTeam) inFlightTeam.stale = true;
 });
 
@@ -133,9 +135,10 @@ export const runVersionedCatalogRefresh = async <T>({
 
 /** 清理本进程的团队快照并标记在途加载失效；跨实例一致性由 Redis 目录版本与兜底 TTL 保证。 */
 export const invalidateTeamModelCatalog = (teamId: string) => {
-  const inFlight = teamLoads.get(teamId);
+  const normalizedTeamId = normalizeEntityId(teamId);
+  const inFlight = teamLoads.get(normalizedTeamId);
   if (inFlight) inFlight.stale = true;
-  teamHandles.delete(teamId);
+  teamHandles.delete(normalizedTeamId);
 };
 
 /** 清理全部团队快照，仅用于独立运行环境或测试重置。 */
@@ -155,14 +158,15 @@ export const getScopedTeamModelHandle = async ({
   teamId: string;
   systemHandle: ModelHandle;
 }): Promise<ModelHandle> => {
-  const context = { scope: ModelScopeEnum.team, teamId } as const;
+  const normalizedTeamId = normalizeEntityId(teamId);
+  const context = { scope: ModelScopeEnum.team, teamId: normalizedTeamId } as const;
 
   return runVersionedCatalogRefresh({
     context,
     timeoutMessage: 'Team model catalog refresh timed out',
-    getCached: () => teamHandles.get(teamId)?.handle,
+    getCached: () => teamHandles.get(normalizedTeamId)?.handle,
     isFresh: (requiredVersion) => {
-      const cached = teamHandles.get(teamId);
+      const cached = teamHandles.get(normalizedTeamId);
       return (
         !!cached &&
         !cached.stale &&
@@ -171,7 +175,7 @@ export const getScopedTeamModelHandle = async ({
         cached.expiresAt > Date.now()
       );
     },
-    getInFlight: () => teamLoads.get(teamId),
+    getInFlight: () => teamLoads.get(normalizedTeamId),
     startLoad: (requiredVersion) => {
       const entry: InFlightCatalogLoad<ModelHandle> = {
         stale: false,
@@ -190,9 +194,9 @@ export const getScopedTeamModelHandle = async ({
           defaultModels: systemHandle.defaultModels,
           configuredDefaultModelIds: systemHandle.configuredDefaultModelIds,
           revision: systemHandle.revision,
-          version: `${systemHandle.version}:team:${teamId}:${teamRuntimeVersion}`
+          version: `${systemHandle.version}:team:${normalizedTeamId}:${teamRuntimeVersion}`
         });
-        teamHandles.set(teamId, {
+        teamHandles.set(normalizedTeamId, {
           handle,
           version: requiredVersion,
           stale: entry.stale,
@@ -201,11 +205,11 @@ export const getScopedTeamModelHandle = async ({
         });
         return handle;
       })().finally(() => {
-        if (teamLoads.get(teamId) === entry) {
-          teamLoads.delete(teamId);
+        if (teamLoads.get(normalizedTeamId) === entry) {
+          teamLoads.delete(normalizedTeamId);
         }
       });
-      teamLoads.set(teamId, entry);
+      teamLoads.set(normalizedTeamId, entry);
       return entry.promise;
     },
     onFallback: (error) => {
@@ -213,8 +217,8 @@ export const getScopedTeamModelHandle = async ({
         'Using local team model catalog after refresh failure',
         {
           error,
-          teamId,
-          version: teamHandles.get(teamId)?.version
+          teamId: normalizedTeamId,
+          version: teamHandles.get(normalizedTeamId)?.version
         }
       );
     }

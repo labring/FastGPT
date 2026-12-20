@@ -428,4 +428,51 @@ describe('member knowledge search orchestration', () => {
     );
     expect(mocks.recall).not.toHaveBeenCalled();
   });
+
+  it('normalizes uppercase 24-hex actor teamId and tmbId for temp image authorization and recall', async () => {
+    const hexTeamId = '6b23a389681a1ecb8ac18a01';
+    const hexTmbId = '6b23a389681a1ecb8ac18a02';
+    const hexDatasetId = '6b23a389681a1ecb8ac18a03';
+    const imageKey = `temp/${hexTeamId}/query.png`;
+    mocks.auth.mockImplementation(async ({ datasetId }) => ({
+      _id: datasetId,
+      teamId: hexTeamId,
+      type: 'dataset'
+    }));
+    const isAuthorizedKey = vi.fn(({ key, teamId }: { key: string; teamId: string }) =>
+      key.startsWith(`temp/${teamId}/`)
+    );
+
+    const { promise } = run(
+      {
+        scope: { datasetIds: [hexDatasetId.toUpperCase()] },
+        query: { text: 'q', imageKeys: [imageKey] }
+      },
+      {
+        context: {
+          actor: { teamId: hexTeamId.toUpperCase(), tmbId: hexTmbId.toUpperCase(), isRoot: false },
+          capabilities: { metadataFilter: true }
+        },
+        deps: {
+          images: {
+            isAuthorizedKey,
+            createQueryUrl: async ({ key }) => `https://files.example/${key}`
+          }
+        }
+      }
+    );
+
+    await promise;
+    expect(isAuthorizedKey).toHaveBeenCalledExactlyOnceWith({
+      key: imageKey,
+      teamId: hexTeamId
+    });
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: hexTeamId,
+        tmbId: hexTmbId,
+        datasetIds: [hexDatasetId]
+      })
+    );
+  });
 });

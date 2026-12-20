@@ -97,7 +97,10 @@ export const findWorkflowModelReference = ({
   allowLegacyModelFallback?: boolean;
 }) => {
   if (!isEmptyModelValue(modelId)) {
-    const match = references.find((item) => item.type === type && item.modelId === String(modelId));
+    const normalizedModelId = normalizeEntityId(String(modelId));
+    const match = references.find(
+      (item) => item.type === type && normalizeEntityId(item.modelId) === normalizedModelId
+    );
     if (match || !allowLegacyModelFallback) return match;
     model = modelId;
   }

@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
 import { FiniteNumberSchema } from '../runtime/schema';
 import type { RedisCacheLogger } from '../types';
@@ -42,10 +43,13 @@ export class TeamPointCache {
     this.logger = logger;
   }
 
-  private getKeys = (teamId: string) => ({
-    surplus: asRedisLogicalKey(`${TEAM_POINT_SURPLUS_KEY_PREFIX}${teamId}`),
-    total: asRedisLogicalKey(`${TEAM_POINT_TOTAL_KEY_PREFIX}${teamId}`)
-  });
+  private getKeys = (teamId: string) => {
+    const normalizedTeamId = normalizeEntityId(String(teamId));
+    return {
+      surplus: asRedisLogicalKey(`${TEAM_POINT_SURPLUS_KEY_PREFIX}${normalizedTeamId}`),
+      total: asRedisLogicalKey(`${TEAM_POINT_TOTAL_KEY_PREFIX}${normalizedTeamId}`)
+    };
+  };
 
   private parsePoint = (value: string | null) => {
     if (value === null) return;
