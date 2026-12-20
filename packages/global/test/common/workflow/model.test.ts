@@ -1320,10 +1320,12 @@ describe('formatModels', () => {
   });
 
   it('matches and canonicalizes uppercase 24-hex modelId across format, parse, and export', () => {
+    const otherLlmId = '6b23a389681a1ecb8ac18a70';
     const llmId = '6b23a389681a1ecb8ac18a73';
     const rerankId = '6b23a389681a1ecb8ac18a74';
     const ttsId = '6b23a389681a1ecb8ac18a75';
     const hexModels: WorkflowModelCatalogItem[] = [
+      { modelId: otherLlmId, model: 'other-llm', type: ModelTypeEnum.llm, isSystem: true },
       { modelId: llmId, model: 'deepseek-v4.1-flash', type: ModelTypeEnum.llm, isSystem: true },
       { modelId: rerankId, model: 'bge-reranker', type: ModelTypeEnum.rerank, isSystem: true },
       { modelId: ttsId, model: 'tts-1', type: ModelTypeEnum.tts, isSystem: true }
@@ -1405,7 +1407,7 @@ describe('formatModels', () => {
 
     expect(
       findWorkflowModelReference({
-        references: [{ modelId: llmId, type: ModelTypeEnum.llm, status: 'active' }],
+        references: [{ modelId: llmId, type: ModelTypeEnum.llm }],
         type: ModelTypeEnum.llm,
         modelId: llmId.toUpperCase()
       })

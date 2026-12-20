@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
 import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
@@ -309,5 +312,66 @@ describe('findTeamAppsByPublishedResource', () => {
 
     expect(apps.map((app) => String(app._id))).toEqual([String(appId)]);
     expect(counts.get('tool-with-null-name')).toBe(1);
+  });
+
+  it('normalizes uppercase and mixed-case dataset IDs in persisted snapshots so reverse lookup hits regardless of order', async () => {
+    const cases = [
+      { label: 'upper-only', order: (id: string) => [id.toUpperCase()] },
+      { label: 'upper-then-lower', order: (id: string) => [id.toUpperCase(), id] },
+      { label: 'lower-then-upper', order: (id: string) => [id, id.toUpperCase()] }
+    ];
+
+    for (const item of cases) {
+      const dsId = new Types.ObjectId().toHexString();
+      const targetAppId = new Types.ObjectId();
+      const targetVersionId = new Types.ObjectId();
+      const rawDatasets = item.order(dsId).map((datasetId) => ({ datasetId }));
+      const nodes = [
+        {
+          nodeId: `ds-${item.label}`,
+          name: 'Dataset Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          inputs: [{ key: NodeInputKeyEnum.datasetSelectList, value: rawDatasets }],
+          outputs: []
+        }
+      ];
+
+      const resources = extractAppResources({ nodes });
+      expect(resources).toEqual([{ type: 'dataset', id: dsId }]);
+      // 保留节点原始输入，仅在持久化资源快照中归一 ID
+      expect(nodes[0].inputs[0].value).toEqual(rawDatasets);
+
+      await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
+        _id: targetAppId,
+        teamId,
+        tmbId,
+        name: `App ${item.label}`,
+        type: 'workflow',
+        publishedVersionId: targetVersionId,
+        deleteTime: null
+      });
+      await getAppVersionCollection().insertOne({
+        _id: targetVersionId,
+        appId: targetAppId,
+        tmbId,
+        time: new Date(),
+        isPublish: true,
+        resources
+      });
+
+      const { apps, counts } = await findTeamAppsByPublishedResource({
+        teamId: String(teamId),
+        type: 'dataset',
+        ids: dsId
+      });
+      expect(apps.map((app) => String(app._id))).toEqual([String(targetAppId)]);
+      expect(counts.get(dsId)).toBe(1);
+
+      const groupCounts = await countTeamAppsByPublishedResourceGroups({
+        teamId: String(teamId),
+        resourceGroups: [{ id: dsId, isOwner: true, resources: [{ type: 'dataset', id: dsId }] }]
+      });
+      expect(groupCounts.get(dsId)).toBe(1);
+    }
   });
 });

@@ -868,16 +868,21 @@ const resolvePreservedUnresolvedToolResources = async ({
           );
         })
       ) {
-        preserved.push({ type: 'model', id: modelId });
+        preserved.push({ type: 'model', id: normalizedModelId });
       }
     }
     for (const [key, datasetIds] of currentEntries.datasets) {
       for (const datasetId of datasetIds) {
-        if (!baselineDatasetIds.has(datasetId)) continue;
+        const normalizedDatasetId = normalizeEntityId(datasetId);
+        if (!baselineDatasetIds.has(normalizedDatasetId)) continue;
         if (
-          draftGroups.some((draftEntries) => draftEntries.datasets.get(key)?.includes(datasetId))
+          draftGroups.some((draftEntries) =>
+            draftEntries.datasets
+              .get(key)
+              ?.some((draftId) => normalizeEntityId(draftId) === normalizedDatasetId)
+          )
         ) {
-          preserved.push({ type: 'dataset', id: datasetId });
+          preserved.push({ type: 'dataset', id: normalizedDatasetId });
         }
       }
     }

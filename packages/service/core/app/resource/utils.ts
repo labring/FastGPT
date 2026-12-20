@@ -226,7 +226,7 @@ export const extractAppResources = ({
     if (!resource) return;
     addResource({
       type: 'tool',
-      id: resource.id,
+      id: normalizeEntityId(resource.id),
       ...(resource.toolName ? { data: { toolNames: [resource.toolName] } } : {})
     });
   };
@@ -234,7 +234,7 @@ export const extractAppResources = ({
   const addDataset = (value: unknown) => {
     getValueList(value).forEach((item) => {
       const id = getEntityId(item, 'datasetId');
-      if (id) addResource({ type: 'dataset', id });
+      if (id) addResource({ type: 'dataset', id: normalizeEntityId(id) });
       const nested = getObjectValue(item, 'datasets');
       if (nested) addDataset(nested);
     });
@@ -243,7 +243,7 @@ export const extractAppResources = ({
   const addSkills = (value: unknown) => {
     getValueList(value).forEach((item) => {
       const id = getEntityId(item, 'skillId');
-      if (id) addResource({ type: 'skill', id });
+      if (id) addResource({ type: 'skill', id: normalizeEntityId(id) });
     });
   };
 
@@ -274,7 +274,7 @@ export const extractAppResources = ({
     const toolConfig = isRecord(rawNode.toolConfig) ? rawNode.toolConfig : undefined;
 
     if (flowNodeType === FlowNodeTypeEnum.appModule && pluginId) {
-      addResource({ type: 'agent', id: pluginId });
+      addResource({ type: 'agent', id: normalizeEntityId(pluginId) });
     }
     if (flowNodeType === FlowNodeTypeEnum.pluginModule) addTool(pluginId);
     if (flowNodeType === FlowNodeTypeEnum.tool && pluginId) addTool(pluginId);
@@ -344,7 +344,7 @@ export const extractAppResources = ({
       }
       if (input.key === NodeInputKeyEnum.runAppSelectApp) {
         const id = getEntityId(input.value, 'appId');
-        if (id) addResource({ type: 'agent', id });
+        if (id) addResource({ type: 'agent', id: normalizeEntityId(id) });
       }
     });
   });
@@ -387,7 +387,10 @@ export const resolveStoredAppResources = ({
   });
   return mergeAppResources([
     ...extracted,
-    ...getLegacySkillIds(resourceRefs).map((id) => ({ type: 'skill' as const, id }))
+    ...getLegacySkillIds(resourceRefs).map((id) => ({
+      type: 'skill' as const,
+      id: normalizeEntityId(id)
+    }))
   ]);
 };
 

@@ -726,10 +726,14 @@ describe('dispatchAgentDatasetSearch', () => {
       tmbId: 'tmb_1',
       llmModel: llmModelData('gpt-main'),
       datasetParams: {
-        datasets: [{ datasetId: datasetId.toUpperCase() }, { datasetId }],
+        datasets: [datasetId.toUpperCase(), datasetId].map((id) => ({
+          datasetId: id,
+          name: 'dataset',
+          vectorModel: { model: 'text-embedding-3-small' }
+        })),
         searchMode: DatasetSearchModeEnum.embedding,
         authTmbId: true
-      } as any
+      }
     });
 
     expect(filterDatasetsByTmbIdMock).toHaveBeenCalledWith({
