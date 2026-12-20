@@ -4036,14 +4036,23 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       const catIndexNames = new Set(showCatIndexes.rows.map((row) => row.Key_name));
       expect(catIndexNames).toEqual(new Set(['PRIMARY', 'fg_asc_cat_skill']));
 
-      // 注入跨团队背景样本并刷新统计信息，随后捕获仓储真实编译 SQL 核对 EXPLAIN 选中索引
+      // 注入跨团队主表与分类子表背景样本并刷新统计信息，随后捕获仓储真实编译 SQL 核对 EXPLAIN 选中索引
       const noiseTeamId = createEntityId();
       const now = new Date();
+      const noiseSkillIds = Array.from({ length: 120 }, () => createEntityId());
+      const noiseCategories = [
+        AgentSkillCategoryEnum.search,
+        AgentSkillCategoryEnum.coding,
+        AgentSkillCategoryEnum.data,
+        AgentSkillCategoryEnum.analysis,
+        AgentSkillCategoryEnum.communication,
+        AgentSkillCategoryEnum.other
+      ];
       await executor
         .insertInto(AgentSkillTableName)
         .values(
-          Array.from({ length: 40 }, (_, i) => ({
-            _id: createEntityId(),
+          noiseSkillIds.map((skillId, i) => ({
+            _id: skillId,
             parent_id: createEntityId(),
             type: AgentSkillTypeEnum.skill,
             inherit_permission: 1,
@@ -4063,6 +4072,20 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           }))
         )
         .execute();
+      // 为噪声技能注入足够多分类行（120×15=1800），使 SeekDB 优化器稳定走 NESTED-LOOP + 主键 RANGE SCAN 而非小表 HASH 全扫。
+      const noiseCategoryRows = noiseSkillIds.flatMap((skillId) =>
+        Array.from({ length: 15 }, (_, position) => ({
+          skill_id: skillId,
+          category: noiseCategories[position % noiseCategories.length],
+          position
+        }))
+      );
+      for (let offset = 0; offset < noiseCategoryRows.length; offset += 500) {
+        await executor
+          .insertInto(AgentSkillCategoryTableName)
+          .values(noiseCategoryRows.slice(offset, offset + 500))
+          .execute();
+      }
 
       // 插入 1 条独立软删根样本，供 CBO 基于真实分布为 iterateDeletionRoots 评估 fg_as_del_time
       const delPlanTeam = createEntityId();
@@ -4096,15 +4119,13 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       const assertPlanUsesIndex = ({
         rows,
         expectedIndex,
-        targetTable = AgentSkillTableName,
         label
       }: {
         rows: readonly Record<string, unknown>[];
         expectedIndex: string;
-        targetTable?: string;
         label: string;
       }) => {
-        // MySQL 格式直接核对 key 列；OceanBase/SeekDB Query Plan 文本严禁放行目标表 TABLE FULL SCAN，并核对实际选中索引名（兼容 `,Reverse` 等修饰符）。
+        // MySQL 格式直接核对 key 列；OceanBase/SeekDB Query Plan 文本严禁放行任何 TABLE FULL SCAN，并核对实际选中索引名（兼容 `,Reverse` 等修饰符）。
         const mysqlMatched = rows.some((row) => row.key === expectedIndex);
         const planText = rows
           .map((row) =>
@@ -4113,13 +4134,10 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
               .join(' ')
           )
           .join('\n');
-        const fullScanRegex = new RegExp(
-          `TABLE FULL SCAN\\s*\\|[^|]*\\(${targetTable}(?:\\s|,|\\))`
-        );
         expect(
-          fullScanRegex.test(planText),
-          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN on ${targetTable}, got:\n${planText}`
-        ).toBe(false);
+          planText,
+          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${planText}`
+        ).not.toContain('TABLE FULL SCAN');
         const obPlanRegex = new RegExp(
           `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|]*\\(${expectedIndex}(?:,[^)]*)?\\)`
         );
@@ -4220,7 +4238,6 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       assertPlanUsesIndex({
         rows: await runExplain(listCatCompiled!),
         expectedIndex: 'fg_asc_cat_skill',
-        targetTable: AgentSkillCategoryTableName,
         label: 'listActive(category EXISTS)'
       });
       assertPlanUsesIndex({

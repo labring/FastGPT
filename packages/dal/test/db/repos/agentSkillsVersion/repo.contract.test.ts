@@ -1463,11 +1463,10 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
               .join(' ')
           )
           .join('\n');
-        const fullScanRegex = /TABLE FULL SCAN\s*\|[^|]*\(agent_skills_versions(?:\s|,|\))/;
         expect(
-          fullScanRegex.test(planText),
-          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN on agent_skills_versions, got:\n${planText}`
-        ).toBe(false);
+          planText,
+          `Expected ${label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${planText}`
+        ).not.toContain('TABLE FULL SCAN');
         const mysqlMatched = rows.some((row) => row.key === expectedIndex);
         const obPlanRegex =
           expectedIndex === 'PRIMARY'
