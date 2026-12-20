@@ -895,6 +895,68 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
           ).toBe(true);
         }
       });
+      it('roundtrips backslash/!%/_ externalId and rawUsername under NO_BACKSLASH_ESCAPES session', async () => {
+        if (backend.name !== 'oceanbase') return;
+
+        const userId = createEntityId();
+        const specialExtId = 'ext\\a!%_1';
+        const specialRaw = 'raw\\a!%_1';
+
+        await runInTransaction(
+          async (tx) => {
+            const obDb = getOceanBaseExecutor<UserAccountDatabase>({ tx });
+            const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              obDb
+            );
+            const originalMode = modeRow.rows[0]?.mode ?? '';
+            const strictMode =
+              originalMode.length > 0
+                ? `${originalMode},NO_BACKSLASH_ESCAPES`
+                : 'NO_BACKSLASH_ESCAPES';
+            await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
+            try {
+              const bound = await repo.bind({
+                data: {
+                  userId,
+                  type: 'sso',
+                  externalId: specialExtId,
+                  rawUsername: specialRaw
+                },
+                tx
+              });
+              expect(bound.externalId).toBe(specialExtId);
+              expect(bound.rawUsername).toBe(specialRaw);
+
+              const found = await repo.findByIdentity({
+                type: 'sso',
+                externalId: specialExtId,
+                tx
+              });
+              expect(found?._id).toBe(bound._id);
+              expect(found?.externalId).toBe(specialExtId);
+              expect(found?.rawUsername).toBe(specialRaw);
+
+              const bulkExtId = 'ext\\bulk!%_2';
+              const bulkRaw = 'raw\\bulk!%_2';
+              const bulkRes = await repo.bulkBind({
+                items: [{ userId, type: 'sso', externalId: bulkExtId, rawUsername: bulkRaw }],
+                tx
+              });
+              expect(bulkRes).toEqual({ boundCount: 1, existingCount: 0 });
+              const foundBulk = await repo.findByIdentity({
+                type: 'sso',
+                externalId: bulkExtId,
+                tx
+              });
+              expect(foundBulk?.externalId).toBe(bulkExtId);
+              expect(foundBulk?.rawUsername).toBe(bulkRaw);
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+            }
+          },
+          { repos: [UserAccountRepoToken] }
+        );
+      });
     });
   }
 });

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { sql, type SqlBool } from 'kysely';
+import { sql, type InsertObject, type SqlBool, type UpdateObject } from 'kysely';
 import z from 'zod';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import {
@@ -19,6 +19,7 @@ import { ALLOWED_AUTH_USER_STATUSES, hasStoredPassword } from '@fastgpt/global/s
 import { DbUniqueConflictError } from '../../../errors';
 import {
   chunkOceanBaseByParamBudget,
+  compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
@@ -95,6 +96,23 @@ import {
 
 const hashUsername = (username: string): string =>
   createHash('sha256').update(username, 'utf8').digest('hex');
+
+// 按 Buffer 十六进制绑定 JSON 文本，避免 NO_BACKSLASH_ESCAPES 会话下引号反斜杠触发 ERROR 3140。
+const encodeJsonParam = (jsonText: string) =>
+  sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
+
+// 写库时以 Buffer 十六进制绑定 SHA2 生成列源字符串与 JSON 列，保证任意 sql_mode 下无损落库且保留 plain row 供 mapFullRow 复用。
+const toUserInsertValues = (
+  row: UserInsertRow
+): InsertObject<UserDatabase, typeof UserTableName> => ({
+  ...row,
+  username: sqlOceanBaseUtf8Bin(row.username),
+  contact: row.contact !== null ? sqlOceanBaseUtf8Bin(row.contact) : null,
+  fastgpt_sem:
+    typeof row.fastgpt_sem === 'string' ? encodeJsonParam(row.fastgpt_sem) : row.fastgpt_sem,
+  tags: typeof row.tags === 'string' ? encodeJsonParam(row.tags) : row.tags,
+  meta: typeof row.meta === 'string' ? encodeJsonParam(row.meta) : row.meta
+});
 
 // 先命中 STORED SHA-256 哈希唯一索引，再按 BINARY 字节精确比对，规避 utf8mb4_bin PAD SPACE 尾空格误撞与哈希碰撞。
 const exactUsernameEquals = (username: string) =>
@@ -1479,7 +1497,7 @@ export class OceanBaseUserRepository
       }
 
       const sortedEntries = Array.from(bucketTotals.entries()).sort(([a], [b]) =>
-        a.localeCompare(b)
+        compareOceanBaseUtf8(a, b)
       );
       return this.parseList(
         sortedEntries.map(([bucketKey, count]) => ({
@@ -1507,7 +1525,7 @@ export class OceanBaseUserRepository
 
     try {
       await this.withUniqueConflict(
-        () => executor.insertInto(UserTableName).values(row).execute(),
+        () => executor.insertInto(UserTableName).values(toUserInsertValues(row)).execute(),
         { table: UserTableName }
       );
     } catch (error) {
@@ -1534,11 +1552,10 @@ export class OceanBaseUserRepository
         estimateParams: (row) => Object.keys(row).length,
         maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
       })) {
-        await this.insertChunked({
-          rows: chunk,
-          chunkSize: chunk.length,
-          tx
-        });
+        await this.withUniqueConflict(
+          () => executor.insertInto(UserTableName).values(chunk.map(toUserInsertValues)).execute(),
+          { table: UserTableName }
+        );
       }
     } catch (error) {
       this.mapUsernameConflict(error);
@@ -1651,9 +1668,9 @@ export class OceanBaseUserRepository
       return false;
     }
 
-    const updateValues: Partial<UserInsertRow> = {};
+    const updateValues: UpdateObject<UserDatabase, typeof UserTableName> = {};
     if (parsed.username !== undefined) {
-      updateValues.username = parsed.username;
+      updateValues.username = sqlOceanBaseUtf8Bin(parsed.username);
     }
     if (parsed.password !== undefined) {
       updateValues.password = hashUserPasswordForStorage(parsed.password);
@@ -1675,11 +1692,13 @@ export class OceanBaseUserRepository
       updateValues.last_login_tmb_id = normalizeEntityId(parsed.lastLoginTmbId);
     }
     if (parsed.contact !== undefined) {
-      updateValues.contact = parsed.contact;
+      updateValues.contact = parsed.contact !== null ? sqlOceanBaseUtf8Bin(parsed.contact) : null;
       updateValues.contact_is_null = parsed.contact === null ? 1 : 0;
     }
     if (parsed.fastgpt_sem !== undefined) {
-      updateValues.fastgpt_sem = JSON.stringify(omitUndefinedFields(parsed.fastgpt_sem));
+      updateValues.fastgpt_sem = encodeJsonParam(
+        JSON.stringify(omitUndefinedFields(parsed.fastgpt_sem))
+      );
     }
 
     if (Object.keys(updateValues).length === 0) {
@@ -1765,7 +1784,7 @@ export class OceanBaseUserRepository
         .updateTable(UserTableName)
         .set({
           wecom_license_activated: activated ? 1 : 0,
-          meta: JSON.stringify(nextMeta)
+          meta: encodeJsonParam(JSON.stringify(nextMeta))
         })
         .where('_id', '=', existing._id)
         .execute();
@@ -1833,7 +1852,7 @@ export class OceanBaseUserRepository
             .set({
               status: UserStatusEnum.forbidden,
               status_is_null: 0,
-              username,
+              username: sqlOceanBaseUtf8Bin(username),
               password: hashUserPasswordForStorage(password),
               contact: '',
               contact_is_null: 0,

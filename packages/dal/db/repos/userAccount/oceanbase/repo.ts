@@ -9,7 +9,8 @@ import {
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
-  OceanBaseRepositoryBase
+  OceanBaseRepositoryBase,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -264,7 +265,7 @@ export class OceanBaseUserAccountRepository
       .updateTable(UserAccountTableName)
       .set({
         update_time: now,
-        ...(rawUsername !== undefined ? { raw_username: rawUsername } : {}),
+        ...(rawUsername !== undefined ? { raw_username: sqlOceanBaseUtf8Bin(rawUsername) } : {}),
         ...(lastLoginAt !== undefined ? { last_login_at: lastLoginAt } : {})
       })
       .where('_id', '=', existing._id)
@@ -339,7 +340,12 @@ export class OceanBaseUserAccountRepository
       // 无条件回查 FOR UPDATE 并比对 _id，避免不同 MySQL/OceanBase 版本对 no-op affectedRows（0/1）的差异。
       await db
         .insertInto(UserAccountTableName)
-        .values(newRow)
+        .values({
+          ...newRow,
+          external_id: sqlOceanBaseUtf8Bin(newRow.external_id),
+          raw_username:
+            newRow.raw_username !== null ? sqlOceanBaseUtf8Bin(newRow.raw_username) : null
+        })
         .onDuplicateKeyUpdate({
           user_id: (eb) => eb.ref('user_id')
         })
@@ -498,7 +504,13 @@ export class OceanBaseUserAccountRepository
       // 无条件按 _id 回查归属（活跃事务下走 FOR UPDATE 当前读），避免 SeekDB/OB 对 no-op affectedRows 返回 1 误计。
       await executor
         .insertInto(UserAccountTableName)
-        .values(chunk.map((entry) => entry.row))
+        .values(
+          chunk.map(({ row }) => ({
+            ...row,
+            external_id: sqlOceanBaseUtf8Bin(row.external_id),
+            raw_username: row.raw_username !== null ? sqlOceanBaseUtf8Bin(row.raw_username) : null
+          }))
+        )
         .onDuplicateKeyUpdate({
           user_id: (eb) => eb.ref('user_id')
         })

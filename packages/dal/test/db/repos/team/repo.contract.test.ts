@@ -1286,6 +1286,72 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       ).toBe(true);
     }
   });
+  it('roundtrips JSON quotes and backslash/!%/_ strings under NO_BACKSLASH_ESCAPES session', async () => {
+    if (backend.name !== 'oceanbase') return;
+
+    const ownerId = createEntityId();
+    const specialCorpId = 'corp\\a!%_1';
+    const specialName = 'Team\\quote"a!%_1';
+    const specialVarVal = 'val\\quote"a!%_1';
+
+    await runInTransaction(
+      async (tx) => {
+        const obDb = getOceanBaseExecutor<TeamDatabase>({ tx });
+        const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          obDb
+        );
+        const originalMode = modeRow.rows[0]?.mode ?? '';
+        const strictMode =
+          originalMode.length > 0 ? `${originalMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES';
+        await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
+        try {
+          const created = await repo.create({
+            data: {
+              name: specialName,
+              ownerId,
+              openaiAccount: { key: 'sk\\a"b', baseUrl: 'https://example.com/a\\b' },
+              externalWorkflowVariables: { k1: specialVarVal },
+              meta: { wecom: { corpId: specialCorpId } }
+            },
+            tx
+          });
+          const byId = await repo.findById({ id: created._id, tx });
+          expect(byId?.name).toBe(specialName);
+          expect(byId?.openaiAccount).toEqual({
+            key: 'sk\\a"b',
+            baseUrl: 'https://example.com/a\\b'
+          });
+          expect(byId?.externalWorkflowVariables).toEqual({ k1: specialVarVal });
+          expect((await repo.findByWecomCorpId({ corpId: specialCorpId, tx }))?._id).toBe(
+            created._id
+          );
+
+          await repo.updateSettingsAndReturnPreviousAvatarById({
+            id: created._id,
+            data: {
+              name: `${specialName}-u`,
+              openaiAccount: { key: 'sk\\updated"2', baseUrl: 'https://example.com/u\\2' },
+              externalWorkflowVariable: { key: 'k2', value: 'v2\\x"y' }
+            },
+            tx
+          });
+          const updated = await repo.findById({ id: created._id, tx });
+          expect(updated?.name).toBe(`${specialName}-u`);
+          expect(updated?.openaiAccount).toEqual({
+            key: 'sk\\updated"2',
+            baseUrl: 'https://example.com/u\\2'
+          });
+          expect(updated?.externalWorkflowVariables).toEqual({
+            k1: specialVarVal,
+            k2: 'v2\\x"y'
+          });
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+        }
+      },
+      { repos: [TeamRepoToken] }
+    );
+  });
 });
 
 describe('TeamRepository explain, legacy index upgrade & readConcern', () => {
