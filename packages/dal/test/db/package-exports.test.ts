@@ -56,6 +56,10 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/oceanbase/migrations/runner',
   '@fastgpt/dal/db/oceanbase/migrations/registry',
   '@fastgpt/dal/db/oceanbase/migrations/inspectCli',
+  '@fastgpt/dal/db/oceanbase/ttl/types',
+  '@fastgpt/dal/db/oceanbase/ttl/executor',
+  '@fastgpt/dal/db/oceanbase/ttl/runner',
+  '@fastgpt/dal/db/oceanbase/ttl/registry',
   '@fastgpt/dal/redis',
   '@fastgpt/dal/redis/runtime',
   '@fastgpt/dal/redis/bullmq',
@@ -554,6 +558,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
       },
       {
+        name: 'app cron directly importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/service/common/system/cron.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
+        name: 'pro service cron directly importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/service/common/system/cron.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
         name: 'service importing private DAL _catalog',
         filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
         code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
@@ -643,6 +657,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'pro DAL importing @fastgpt/dal/db/oceanbase/migrations/runner',
         filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/migrations/runner.ts'),
         code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
+      },
+      {
+        name: 'service common/db infra importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/db/oceanbaseTtl.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
+        name: 'pro DAL importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/ttl/runner.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
       },
       {
         name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',
