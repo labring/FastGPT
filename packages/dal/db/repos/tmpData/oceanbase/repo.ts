@@ -10,6 +10,7 @@ import {
   sqlExactOceanBaseStringIn,
   sqlLikeWithEscape,
   sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
@@ -53,12 +54,13 @@ type TmpDataSelectedRow = {
   expire_at: Date | null;
 };
 
-const serializeTmpData = (data: unknown): unknown => {
+const serializeTmpData = (data: unknown): RawBuilder<unknown> | null => {
   if (data === undefined) {
     return null;
   }
   const encoded = JSON.stringify(data);
-  return encoded !== undefined ? encoded : null;
+  // 经 Buffer + CONVERT(utf8mb4) AS JSON 写入，防止 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍转义触发 ERROR 3140。
+  return encoded !== undefined ? sqlOceanBaseJsonLiteral(encoded) : null;
 };
 
 const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>[] => {
@@ -160,7 +162,7 @@ export class OceanBaseTmpDataRepository
           .insertInto(TmpDataTableName)
           .values({
             _id: id,
-            data_id: parsed.dataId,
+            data_id: sqlOceanBaseUtf8Bin(parsed.dataId),
             data: serializeTmpData(parsed.data),
             expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
           })
@@ -247,7 +249,7 @@ export class OceanBaseTmpDataRepository
               .insertInto(TmpDataTableName)
               .values({
                 _id: id,
-                data_id: parsed.dataId,
+                data_id: sqlOceanBaseUtf8Bin(parsed.dataId),
                 data: serializeTmpData(parsed.data),
                 expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
               })
@@ -319,7 +321,7 @@ export class OceanBaseTmpDataRepository
                 .insertInto(TmpDataTableName)
                 .values({
                   _id: id,
-                  data_id: parsed.dataId,
+                  data_id: sqlOceanBaseUtf8Bin(parsed.dataId),
                   data: serializeTmpData(parsed.data),
                   expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
                 })

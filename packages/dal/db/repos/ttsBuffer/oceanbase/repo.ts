@@ -3,7 +3,8 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
-  sqlExactOceanBaseStringEq
+  sqlExactOceanBaseStringEq,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -139,8 +140,8 @@ export class OceanBaseTTSBufferRepository
         .insertInto(TTSBufferTableName)
         .values({
           _id: id,
-          buffer_id: parsed.bufferId,
-          text: parsed.text,
+          buffer_id: sqlOceanBaseUtf8Bin(parsed.bufferId),
+          text: sqlOceanBaseUtf8Bin(parsed.text),
           buffer: parsed.buffer,
           create_time: createTime
         })

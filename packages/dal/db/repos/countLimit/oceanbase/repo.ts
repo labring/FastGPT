@@ -6,6 +6,7 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   sqlExactOceanBaseStringEq,
+  sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -231,8 +232,8 @@ export class OceanBaseCountLimitRepository
               .insertInto(CountLimitTableName)
               .values({
                 _id: id,
-                type: parsed.type,
-                key: parsed.key,
+                type: sqlOceanBaseUtf8Bin(parsed.type),
+                key: sqlOceanBaseUtf8Bin(parsed.key),
                 count: parsed.delta,
                 create_time: sql<Date>`UTC_TIMESTAMP(3)`
               })

@@ -1,4 +1,5 @@
-import { CompiledQuery, sql } from 'kysely';
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,6 +11,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -260,8 +262,9 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
             buffer: Buffer.from(`audio-${i}`),
             create_time: new Date(now.getTime() - (120 - i) * 1000)
           }));
+          const targetId = createEntityId();
           noiseRows.push({
-            _id: createEntityId(),
+            _id: targetId,
             buffer_id: 'target-voice',
             text: 'target phrase',
             buffer: Buffer.from('target-audio'),
@@ -270,59 +273,99 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
           await obDb.insertInto(TTSBufferTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${TTSBufferTableName}\``).execute(obDb);
 
-          const obExecutor = obDb.getExecutor();
-          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
-          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
-          const querySpy = vi
-            .spyOn(obExecutor, 'executeQuery')
-            .mockImplementation(async (compiled) => {
-              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
-              return origExecuteQuery(compiled);
-            });
-          try {
-            expect(
-              await repo.findAudioByKey({
-                bufferId: 'target-voice',
-                text: 'target phrase',
-                minCreateTime: new Date(now.getTime() - 60_000)
-              })
-            ).not.toBeNull();
-            expect(
-              await repo.deleteExpiredBefore({
-                before: new Date(now.getTime() - 60_000),
-                limit: 10
-              })
-            ).toBe(10);
-          } finally {
-            querySpy.mockRestore();
-          }
+          const findByIdPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect((await repo.findById({ id: targetId }))?._id).toBe(targetId);
+            }
+          });
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
 
-          const audioQ = capturedQueries.find((q) => q.sql.includes('`text_hash` = ?'));
-          const cleanupQ = capturedQueries.find((q) =>
-            q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
-          );
-          expect(audioQ).toBeDefined();
-          expect(cleanupQ).toBeDefined();
+          const audioPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect(
+                await repo.findAudioByKey({
+                  bufferId: 'target-voice',
+                  text: 'target phrase',
+                  minCreateTime: new Date(now.getTime() - 60_000)
+                })
+              ).not.toBeNull();
+            }
+          });
+          expect(audioPlans).toHaveLength(1);
+          expect(audioPlans[0]?.plan).toContain('fg_buffer_tts_key_create_time');
+          expect(audioPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
 
-          const audioPlan = JSON.stringify(
-            (
-              await obDb.executeQuery(
-                CompiledQuery.raw(`EXPLAIN ${audioQ!.sql}`, [...audioQ!.parameters])
-              )
-            ).rows
-          );
-          expect(audioPlan).toContain('fg_buffer_tts_key_create_time');
-          expect(audioPlan).not.toContain('TABLE FULL SCAN');
+          const cleanupPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect(
+                await repo.deleteExpiredBefore({
+                  before: new Date(now.getTime() - 60_000),
+                  limit: 10
+                })
+              ).toBe(10);
+            }
+          });
+          expect(cleanupPlans).toHaveLength(1);
+          expect(cleanupPlans[0]?.plan).toContain('fg_buffer_tts_create_time');
+          expect(cleanupPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+        });
 
-          const cleanupPlan = JSON.stringify(
-            (
-              await obDb.executeQuery(
-                CompiledQuery.raw(`EXPLAIN ${cleanupQ!.sql}`, [...cleanupQ!.parameters])
-              )
-            ).rows
-          );
-          expect(cleanupPlan).toContain('fg_buffer_tts_create_time');
-          expect(cleanupPlan).not.toContain('TABLE FULL SCAN');
+        it('round-trips backslash bufferId/text and exact SHA-256 text_hash under NO_BACKSLASH_ESCAPES', async () => {
+          const specialBufferId = "tts\\voice'1";
+          const specialText = '{"text":"a\\b\\\\c\\"d"}';
+          const expectedHash = createHash('sha256').update(specialText, 'utf8').digest('hex');
+          const audio = Buffer.from([0x49, 0x44, 0x33, 0x5c]);
+          await runInTransaction(async (tx) => {
+            const db = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main', tx });
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            const noBackslashMode = originalSqlMode
+              ? originalSqlMode.includes('NO_BACKSLASH_ESCAPES')
+                ? originalSqlMode
+                : `${originalSqlMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            try {
+              await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
+              const created = await repo.create({
+                data: {
+                  bufferId: specialBufferId,
+                  text: specialText,
+                  buffer: audio
+                },
+                tx
+              });
+              expect(created.bufferId).toBe(specialBufferId);
+              expect(created.text).toBe(specialText);
+
+              const rawHashRow = await db
+                .selectFrom(TTSBufferTableName)
+                .select(['text_hash', 'text'])
+                .where('_id', '=', created._id)
+                .executeTakeFirstOrThrow();
+              expect(rawHashRow.text).toBe(specialText);
+              expect(rawHashRow.text_hash).toBe(expectedHash);
+
+              const byId = await repo.findById({ id: created._id, tx });
+              expect(byId?.bufferId).toBe(specialBufferId);
+              expect(byId?.text).toBe(specialText);
+
+              const hit = await repo.findAudioByKey({
+                bufferId: specialBufferId,
+                text: specialText,
+                tx
+              });
+              expect(hit?._id).toBe(created._id);
+              expect(hit?.buffer.equals(audio)).toBe(true);
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
+          });
         });
       }
 

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -13,6 +13,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
@@ -138,7 +139,9 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(created._id).toBe(id);
     expect(created.teamId).toBe(teamId);
     expect(queries[0].sql).toContain('insert into `images`');
-    expect(queries[0].parameters[2]).toBe('rel-1');
+    expect(queries[0].sql).toContain('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(queries[0].sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(queries[0].parameters[2]).toEqual(Buffer.from('rel-1', 'utf8'));
 
     const loaded = await repo.findById({
       id: id.toUpperCase(),
@@ -307,10 +310,12 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           const now = await getBackendServerNow(ctx);
           const targetTeamId = createEntityId();
           const targetId = createEntityId();
+          const deleteByIdTargetId = createEntityId();
+          const overflowRelatedId = `overflow\\${'x'.repeat(520)}`;
           const noiseRows: Array<{
             _id: string;
             team_id: string;
-            related_id: string;
+            related_id: string | null;
             create_time: Date;
             expired_time: Date | null;
             binary: Buffer;
@@ -324,78 +329,154 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
             binary: Buffer.from('img'),
             metadata: JSON.stringify({ relatedId: `noise-rel-${i}` })
           }));
-          noiseRows.push({
-            _id: targetId,
-            team_id: targetTeamId,
-            related_id: 'target-rel',
-            create_time: now,
-            expired_time: new Date(now.getTime() + 60_000),
-            binary: Buffer.from('target'),
-            metadata: JSON.stringify({ relatedId: 'target-rel' })
-          });
+          noiseRows.push(
+            {
+              _id: targetId,
+              team_id: targetTeamId,
+              related_id: 'target-rel',
+              create_time: now,
+              expired_time: new Date(now.getTime() + 60_000),
+              binary: Buffer.from('target'),
+              metadata: JSON.stringify({ relatedId: 'target-rel' })
+            },
+            {
+              _id: deleteByIdTargetId,
+              team_id: targetTeamId,
+              related_id: 'delete-by-id-rel',
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('del-by-id'),
+              metadata: JSON.stringify({ relatedId: 'delete-by-id-rel' })
+            },
+            {
+              _id: createEntityId(),
+              team_id: targetTeamId,
+              related_id: null,
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('overflow'),
+              metadata: JSON.stringify({ relatedId: overflowRelatedId })
+            }
+          );
           await obDb.insertInto(ImageTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${ImageTableName}\``).execute(obDb);
 
-          const obExecutor = obDb.getExecutor();
-          const origExecuteQuery = obExecutor.executeQuery.bind(obExecutor);
-          const capturedQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
-          const querySpy = vi
-            .spyOn(obExecutor, 'executeQuery')
-            .mockImplementation(async (compiled) => {
-              capturedQueries.push({ sql: compiled.sql, parameters: compiled.parameters });
-              return origExecuteQuery(compiled);
-            });
-          try {
-            expect((await repo.findById({ id: targetId, teamId: targetTeamId }))?._id).toBe(
-              targetId
-            );
-            expect(
-              await repo.deleteByRelatedIds({ teamId: targetTeamId, relatedIds: ['target-rel'] })
-            ).toBe(1);
-            expect(await repo.deleteByTeam({ teamId: targetTeamId })).toBeGreaterThan(0);
-          } finally {
-            querySpy.mockRestore();
+          const findPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect((await repo.findById({ id: targetId, teamId: targetTeamId }))?._id).toBe(
+                targetId
+              );
+            }
+          });
+          expect(findPlans).toHaveLength(1);
+          expect(findPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+
+          const delByIdPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect(await repo.deleteById({ id: deleteByIdTargetId })).toBe(1);
+            }
+          });
+          expect(delByIdPlans).toHaveLength(1);
+          expect(delByIdPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+
+          const delRelatedPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect(
+                await repo.deleteByRelatedIds({
+                  teamId: targetTeamId,
+                  relatedIds: ['target-rel', overflowRelatedId]
+                })
+              ).toBe(2);
+            }
+          });
+          expect(delRelatedPlans).toHaveLength(2);
+          for (const plan of delRelatedPlans) {
+            expect(plan.plan).toContain('fg_images_team_related');
+            expect(plan.plan).not.toContain('TABLE FULL SCAN');
           }
 
-          const findQ = capturedQueries.find((q) => q.sql.startsWith('select '));
-          const delRelatedQ = capturedQueries.find(
-            (q) => q.sql.startsWith('delete from `images`') && q.sql.includes('`related_id`')
-          );
-          const delTeamQ = capturedQueries.find(
-            (q) => q.sql.startsWith('delete from `images`') && !q.sql.includes('related_id')
-          );
-          expect(findQ).toBeDefined();
-          expect(delRelatedQ).toBeDefined();
-          expect(delTeamQ).toBeDefined();
+          const delTeamPlans = await explainCapturedOceanBaseQueries({
+            db: obDb,
+            run: async () => {
+              expect(await repo.deleteByTeam({ teamId: targetTeamId })).toBeGreaterThan(0);
+            }
+          });
+          expect(delTeamPlans).toHaveLength(1);
+          expect(delTeamPlans[0]?.plan).toContain('fg_images_team_related');
+          expect(delTeamPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+        });
 
-          const findPlan = JSON.stringify(
-            (
-              await obDb.executeQuery(
-                CompiledQuery.raw(`EXPLAIN ${findQ!.sql}`, [...findQ!.parameters])
-              )
-            ).rows
-          );
-          expect(findPlan).not.toContain('TABLE FULL SCAN');
+        it('round-trips JSON quotes, backslashes, and relatedId under NO_BACKSLASH_ESCAPES', async () => {
+          const teamId = createEntityId();
+          const specialRelatedId = `rel\\path"'1`;
+          const overflowRelatedId = `overflow\\"'${'z'.repeat(520)}`;
+          await runInTransaction(async (tx) => {
+            const db = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main', tx });
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            const noBackslashMode = originalSqlMode
+              ? originalSqlMode.includes('NO_BACKSLASH_ESCAPES')
+                ? originalSqlMode
+                : `${originalSqlMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            try {
+              await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
+              const indexed = await repo.create({
+                data: {
+                  teamId,
+                  binary: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+                  metadata: {
+                    mime: 'image/png',
+                    relatedId: specialRelatedId,
+                    note: 'quote "here" and slash \\here\\'
+                  }
+                },
+                tx
+              });
+              const overflow = await repo.create({
+                data: {
+                  teamId,
+                  binary: Buffer.from([0xff, 0xd8, 0xff]),
+                  metadata: {
+                    mime: 'image/jpeg',
+                    relatedId: overflowRelatedId,
+                    note: 'overflow \\"val\\"'
+                  }
+                },
+                tx
+              });
 
-          const delRelatedPlan = JSON.stringify(
-            (
-              await obDb.executeQuery(
-                CompiledQuery.raw(`EXPLAIN ${delRelatedQ!.sql}`, [...delRelatedQ!.parameters])
-              )
-            ).rows
-          );
-          expect(delRelatedPlan).toContain('fg_images_team_related');
-          expect(delRelatedPlan).not.toContain('TABLE FULL SCAN');
+              const loadedIndexed = await repo.findById({ id: indexed._id, teamId, tx });
+              expect(loadedIndexed?.metadata).toEqual({
+                mime: 'image/png',
+                relatedId: specialRelatedId,
+                note: 'quote "here" and slash \\here\\'
+              });
+              const loadedOverflow = await repo.findById({ id: overflow._id, teamId, tx });
+              expect(loadedOverflow?.metadata).toEqual({
+                mime: 'image/jpeg',
+                relatedId: overflowRelatedId,
+                note: 'overflow \\"val\\"'
+              });
 
-          const delTeamPlan = JSON.stringify(
-            (
-              await obDb.executeQuery(
-                CompiledQuery.raw(`EXPLAIN ${delTeamQ!.sql}`, [...delTeamQ!.parameters])
-              )
-            ).rows
-          );
-          expect(delTeamPlan).toContain('fg_images_team_related');
-          expect(delTeamPlan).not.toContain('TABLE FULL SCAN');
+              expect(
+                await repo.deleteByRelatedIds({
+                  teamId,
+                  relatedIds: [specialRelatedId, overflowRelatedId],
+                  tx
+                })
+              ).toBe(2);
+              expect(await repo.findById({ id: indexed._id, teamId, tx })).toBeNull();
+              expect(await repo.findById({ id: overflow._id, teamId, tx })).toBeNull();
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
+          });
         });
       }
 

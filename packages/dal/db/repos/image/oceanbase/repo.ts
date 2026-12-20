@@ -1,10 +1,11 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlExactOceanBaseStringIn,
-  sqlOceanBaseJsonLiteral
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -45,11 +46,13 @@ const extractIndexedRelatedId = (metadata: unknown): string | null => {
   return raw;
 };
 
-const serializeJsonColumn = (value: unknown): string | null => {
+const serializeJsonColumn = (value: unknown): RawBuilder<unknown> | null => {
   if (value === undefined) {
     return null;
   }
-  return JSON.stringify(value) ?? null;
+  const encoded = JSON.stringify(value);
+  // 经 Buffer + CONVERT(utf8mb4) AS JSON 写入，防止 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍转义触发 ERROR 3140。
+  return encoded !== undefined ? sqlOceanBaseJsonLiteral(encoded) : null;
 };
 
 /** Image 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
@@ -169,7 +172,7 @@ export class OceanBaseImageRepository
         .values({
           _id: id,
           team_id: teamId,
-          related_id: indexedRelatedId,
+          related_id: indexedRelatedId !== null ? sqlOceanBaseUtf8Bin(indexedRelatedId) : null,
           create_time: createTime,
           expired_time: parsed.expiredTime ?? null,
           binary: parsed.binary,

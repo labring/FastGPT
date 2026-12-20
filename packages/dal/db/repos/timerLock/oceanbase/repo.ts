@@ -7,6 +7,7 @@ import {
   OceanBaseRepositoryBase,
   sqlExactOceanBaseStringEq,
   sqlLikeWithEscape,
+  sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -110,7 +111,7 @@ export class OceanBaseTimerLockRepository
       .updateTable(TimerLockTableName)
       .set({
         expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
-        owner_token: ownerToken
+        owner_token: sqlOceanBaseUtf8Bin(ownerToken)
       })
       .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
       .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
@@ -132,7 +133,6 @@ export class OceanBaseTimerLockRepository
         .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
         .where('timer_id_len', '=', Buffer.byteLength(parsed.timerId, 'utf8'))
         .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
-        .where('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`)
         .executeTakeFirst();
 
       return this.parseNullable(
@@ -160,9 +160,9 @@ export class OceanBaseTimerLockRepository
             .insertInto(TimerLockTableName)
             .values({
               _id: id,
-              timer_id: parsed.timerId,
+              timer_id: sqlOceanBaseUtf8Bin(parsed.timerId),
               expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
-              owner_token: ownerToken
+              owner_token: sqlOceanBaseUtf8Bin(ownerToken)
             })
             .execute(),
         { table: TimerLockTableName }
@@ -186,7 +186,6 @@ export class OceanBaseTimerLockRepository
       .where('_id', '=', id)
       .where(sqlExactOceanBaseStringEq('timer_id', parsed.timerId))
       .where(sqlExactOceanBaseStringEq('owner_token', ownerToken))
-      .where('expired_time', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
     return this.parseNullable(
