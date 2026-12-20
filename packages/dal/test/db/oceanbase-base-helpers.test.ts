@@ -103,7 +103,7 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   }
 
   insertItems(params: {
-    rows: readonly HelperRow[];
+    rows: readonly HelperRow[] | (() => readonly HelperRow[]);
     chunkSize?: number;
     ignore?: boolean;
     constraint?: string;
@@ -570,6 +570,38 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     );
     await expect(repo.insertItems({ rows: [], chunkSize: 0 })).rejects.toThrow(RangeError);
     expect(await repo.insertItems({ rows: [] })).toBe(0);
+
+    // 惰性 rows 工厂在 tx 方言或 chunkSize 校验失败时不会被调用；正常调用仅执行一次并支持空批次与多分片
+    const rejectedFactory = vi.fn<() => readonly HelperRow[]>(() => {
+      throw new Error('factory should not be invoked');
+    });
+    await expect(repo.insertItems({ rows: rejectedFactory, tx: mongoTx.session })).rejects.toThrow(
+      DbConfigurationError
+    );
+    await expect(repo.insertItems({ rows: rejectedFactory, chunkSize: 0 })).rejects.toThrow(
+      RangeError
+    );
+    expect(rejectedFactory).not.toHaveBeenCalled();
+
+    const emptyFactory = vi.fn<() => readonly HelperRow[]>(() => []);
+    const queriesBeforeEmpty = queries.length;
+    expect(await repo.insertItems({ rows: emptyFactory })).toBe(0);
+    expect(emptyFactory).toHaveBeenCalledTimes(1);
+    expect(queries.length).toBe(queriesBeforeEmpty);
+
+    const lazyRows: HelperRow[] = [11, 12, 13].map((i) => ({
+      _id: `6700000000000000000000${i}`,
+      code: `lc${i}`,
+      score: i,
+      perm: null,
+      status: 'pending'
+    }));
+    const lazyFactory = vi.fn<() => readonly HelperRow[]>(() => lazyRows);
+    await repo.insertItems({ rows: lazyFactory, chunkSize: 2 });
+    expect(lazyFactory).toHaveBeenCalledTimes(1);
+    expect(queries.length).toBe(queriesBeforeEmpty + 2);
+    queries.length = 0;
+
     mongoTx.dispose('aborted');
 
     // 2. insertChunked 分片写 + 子表写 + ignore + 1062 映射

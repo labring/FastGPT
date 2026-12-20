@@ -60,6 +60,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261215_0200_s3_moderation',
         '20261215_0600_openapi_mcp_chat_pref',
         '20261215_0800_dataset_tags_synonyms',
+        '20261215_1100_eval_sandbox',
         '20261215_1300_cancel_group_org'
       ])
     );
@@ -88,6 +89,9 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`eval_items`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`evals`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`agent_sandbox_instances_v3`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`account_cancellation`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`team_member_groups`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`team_group_members`'))).toBe(true);
