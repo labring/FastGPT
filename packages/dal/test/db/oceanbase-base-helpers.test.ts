@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -27,7 +28,10 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
-  sqlLikeWithEscape
+  sqlCaseInsensitiveContains,
+  sqlLikeWithEscape,
+  sqlOceanBaseBinary,
+  sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -305,6 +309,10 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
       .orderBy('_id', 'asc')
       .execute();
   }
+
+  checkIsInActiveTransaction(tx?: DbSession): boolean {
+    return this.isInActiveTransaction(tx);
+  }
 }
 
 describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
@@ -404,6 +412,75 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       message: "Duplicate entry 'x' for key 'items.PRIMARY'"
     };
     expect(extractOceanBaseDuplicateKeyName(mongoDup)).toBeUndefined();
+  });
+
+  it('binds UTF-8/binary buffers, hashes UTF-8 consistently, and enforces transaction checks in isInActiveTransaction', async () => {
+    const codecMock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const utf8BinCompiled = sqlOceanBaseUtf8Bin('a\\b').compile(codecMock.db);
+    expect(utf8BinCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(utf8BinCompiled.parameters).toEqual([Buffer.from('a\\b', 'utf8')]);
+
+    const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
+    expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
+    expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    expect(hashStr('QA')).not.toBe(hashStr('QA '));
+    expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
+
+    const mock = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as typeof mock.db | undefined) ?? mock.db
+    });
+
+    const repo = new TestHelperOceanBaseRepository();
+
+    expect(repo.checkIsInActiveTransaction(undefined)).toBe(false);
+
+    const invalidTx = {} as DbSession;
+    expect(() => repo.checkIsInActiveTransaction(invalidTx)).toThrow(DbConfigurationError);
+
+    const wrongDialectTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      expect(() => repo.checkIsInActiveTransaction(wrongDialectTx.session)).toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      wrongDialectTx.dispose('aborted');
+    }
+
+    const wrongDatasourceTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: mock.db
+    });
+    try {
+      expect(() => repo.checkIsInActiveTransaction(wrongDatasourceTx.session)).toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      wrongDatasourceTx.dispose('aborted');
+    }
+
+    const externalManaged = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: mock.db
+    });
+    try {
+      expect(repo.checkIsInActiveTransaction(externalManaged.session)).toBe(true);
+    } finally {
+      externalManaged.dispose('committed');
+    }
+    expect(() => repo.checkIsInActiveTransaction(externalManaged.session)).toThrow(
+      DbConfigurationError
+    );
   });
 
   it('compiles insertChunked, upsertRow, selectForUpdate, claimOneWithSkipLocked, and enforces safety guards', async () => {
@@ -775,6 +852,72 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(rawLikeSql.parameters).toEqual([Buffer.from('%foo%', 'utf8')]);
+
+    expect(() => sqlCaseInsensitiveContains('bad col', '')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('bad col', 'a')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', 'a\0b')).toThrow(RangeError);
+    expect(() => sqlCaseInsensitiveContains('code', '\0')).toThrow(RangeError);
+
+    const emptyContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', ''))
+      .compile();
+    expect(emptyContainsSql.sql).toContain('`code` IS NOT NULL');
+    expect(emptyContainsSql.parameters).toEqual([]);
+
+    const rawEmptyContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains(sql`TRIM(\`code\`)`, ''))
+      .compile();
+    expect(rawEmptyContainsSql.sql).toContain('TRIM(`code`) IS NOT NULL');
+
+    const ciContainsSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlCaseInsensitiveContains('code', 'İstanbul'))
+      .compile();
+    expect(ciContainsSql.sql).toContain(
+      "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+    );
+    expect(ciContainsSql.sql).not.toContain('utf8mb4_0900_as_ci');
+    expect(ciContainsSql.parameters).toEqual([
+      Buffer.from('İ[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]', 'utf8')
+    ]);
+
+    const compileContainsPattern = (literal: string): string => {
+      const compiled = mockDb
+        .selectFrom('ob_helper_items')
+        .select('_id')
+        .where(sqlCaseInsensitiveContains('code', literal))
+        .compile();
+      expect(compiled.sql).toContain(
+        "REGEXP_LIKE(`code`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
+      );
+      expect(compiled.sql).not.toContain('utf8mb4_0900_as_ci');
+      const param = compiled.parameters[0];
+      expect(Buffer.isBuffer(param)).toBe(true);
+      return (param as Buffer).toString('utf8');
+    };
+
+    expect(compileContainsPattern('i\u0307stanbul')).toBe(
+      '[Ii]\u0307[Ssſ][Tt][Aa][Nn][Bb][Uu][Ll]'
+    );
+    expect(compileContainsPattern('ΟΣ')).toBe('[Οο][Σςσ]');
+    expect(compileContainsPattern('Σσς')).toBe('[Σςσ][Σςσ][Σςσ]');
+    expect(compileContainsPattern('café')).toBe('[Cc][Aa][Ff][Éé]');
+    expect(compileContainsPattern('研发A组')).toBe('研发[Aa]组');
+    expect(compileContainsPattern('研发Ａ组')).toBe('研发[Ａａ]组');
+    expect(compileContainsPattern('ßẞſKµΜμÅåÅ')).toBe(
+      '[ßẞ][ßẞ][Ssſ][KkK][µΜμ][µΜμ][µΜμ][ÅåÅ][ÅåÅ][ÅåÅ]'
+    );
+    // Unicode 14.0.0 边界：Unicode 15+ 新增的折叠对（ɤ/Ɤ、Ᲊ/ᲊ）与 İ/ı 不得互折，保持单字符字面量。
+    expect(compileContainsPattern('ɤꟋᲉᲊİı1①カかｶ')).toBe('ɤꟋᲉᲊİı1①カかｶ');
+    expect(compileContainsPattern('a\\0b')).toBe('[Aa]\\\\0[Bb]');
+    expect(compileContainsPattern('\\^$.*+?()[]{}|')).toBe(
+      '\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|'
+    );
 
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);
@@ -1301,6 +1444,29 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
+
+      // 校验 @fastgpt/global hashStr 与 OceanBase SQL SHA2(col, 256) 生成列摘要语义一致（含中文与尾空格）
+      await harness.clearAll();
+      const digestSamples = ['QA', 'QA ', '研发组', '研发组 '];
+      const digestRows = digestSamples.map((sample, idx) => ({
+        _id: createEntityId(),
+        code: `sha-${idx}`,
+        score: idx,
+        perm: 0,
+        status: sample
+      }));
+      await repo.insertItems({ rows: digestRows });
+      const digestResults = await sql<{ status: string; digest: string }>`
+        SELECT \`status\`, SHA2(\`status\`, 256) AS \`digest\`
+        FROM \`ob_helper_items\`
+        ORDER BY \`score\` ASC
+      `.execute(harness.db);
+      expect(digestResults.rows).toEqual(
+        digestSamples.map((sample) => ({
+          status: sample,
+          digest: hashStr(sample)
+        }))
+      );
     } finally {
       await harness.close();
     }

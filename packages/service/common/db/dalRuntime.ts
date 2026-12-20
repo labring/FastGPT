@@ -6,7 +6,13 @@ import {
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
-import type { DbDialect, DbLogger, DbMetrics, DbTransactionRunner } from '@fastgpt/dal/db/types';
+import type {
+  DbDialect,
+  DbLogger,
+  DbMetrics,
+  DbTransactionRunner,
+  OceanBaseExecutorResolver
+} from '@fastgpt/dal/db/types';
 import { getConfiguredRedisBullMQRuntime } from '@fastgpt/dal/redis/bullmq';
 import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from '@fastgpt/dal/redis/bullmq/options';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -41,6 +47,8 @@ export type ConfigureDalRuntimeOptions = {
   maxConnections?: number;
   /** 可选 OceanBase 连接池与会话超时调优参数（未传入时使用生产默认值）。 */
   oceanBasePool?: Omit<OceanBasePoolOptions, 'maxConnections'>;
+  /** 可选 OceanBase 执行器解析器覆盖（仅用于单测在混合模式下注入只读预读替身）。 */
+  oceanBaseExecutorResolver?: OceanBaseExecutorResolver;
   transactionRunner?: DbTransactionRunner;
   /**
    * Phase 1A 应用启动门禁：为 `true` 时若主方言为 `oceanbase` 但未显式配置伴生 `MONGODB_URI`，
@@ -697,7 +705,8 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
       maxConnections,
       logger: oceanBaseLogger,
       metrics,
-      oceanBaseExecutorResolver: oceanBaseDeps.oceanBaseExecutorResolver,
+      oceanBaseExecutorResolver:
+        options?.oceanBaseExecutorResolver ?? oceanBaseDeps.oceanBaseExecutorResolver,
       transactionRunner: options?.transactionRunner ?? oceanBaseDeps.transactionRunner,
       closeHandler: oceanBaseDeps.closeHandler,
       fallbackMongo

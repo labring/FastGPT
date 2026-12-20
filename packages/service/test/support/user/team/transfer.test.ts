@@ -32,9 +32,6 @@ import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appF
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -42,10 +39,15 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   countResourcePermissionDocs,
@@ -423,7 +425,7 @@ describe('transferTeamMemberResources', () => {
       [{ resourceType: PerResourceTypeEnum.app, resourceId: ownedApp._id }, OwnerRoleVal],
       [
         { resourceType: PerResourceTypeEnum.app, resourceId: ownerApp._id },
-        sumPer(WritePermissionVal, ReadPermissionVal, AppReadChatLogRoleVal)
+        sumPer(WritePermissionVal, ReadPermissionVal, AppReadChatLogRoleVal) ?? null
       ],
       [{ resourceType: PerResourceTypeEnum.app, resourceId: deniedApp._id }, null],
       [{ resourceType: PerResourceTypeEnum.app, resourceId: groupManagedApp._id }, null],
@@ -810,6 +812,23 @@ describe('transferTeamMemberResources', () => {
         apps: []
       }
     });
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const orgRepo = injectRepo(OrgRepoToken);
+    const orgMemberRepo = injectRepo(OrgMemberRepoToken);
+
+    const group = await memberGroupRepo.create({
+      data: { teamId, name: 'Hybrid Leaving Group' }
+    });
+    await groupMemberRepo.create({
+      data: { groupId: group._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
+    });
+    const org = await orgRepo.create({
+      data: { teamId, name: 'Hybrid Dept', path: '/hybrid-dept', pathId: 'hybrid-dept' }
+    });
+    await orgMemberRepo.createMany({
+      items: [{ teamId, orgId: org._id, tmbId: leaving.tmbId }]
+    });
 
     await closeDbRuntime();
     const mockOb = createMockOceanBaseKysely((query) =>
@@ -857,6 +876,13 @@ describe('transferTeamMemberResources', () => {
     expect(personalBeforeRestore?.tmbId).toBe(leaving.tmbId);
     expect((await openApiRepo.findById({ id: appKey._id }))?.tmbId).toBe(leaving.tmbId);
     expect(await mcpKeyRepo.findById({ id: mcpKey._id })).not.toBeNull();
+    // 混合模式拒绝发生在事务回调前，群组所有权与组织关系均未被部分写入
+    expect(
+      (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: leaving.tmbId }))?.role
+    ).toBe(GroupMemberRole.owner);
+    expect(
+      await orgMemberRepo.listOrgIdsByTeamAndTmb({ teamId, tmbId: leaving.tmbId })
+    ).toHaveLength(1);
 
     const result = await transferTeamMemberResources({
       teamId,
@@ -872,5 +898,8 @@ describe('transferTeamMemberResources', () => {
     expect((await openApiRepo.findById({ id: personalKey._id }))?.disabled).toBe(true);
     expect((await openApiRepo.findById({ id: appKey._id }))?.tmbId).toBe(target.tmbId);
     expect(await mcpKeyRepo.findById({ id: mcpKey._id })).toBeNull();
+    expect(
+      (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: target.tmbId }))?.role
+    ).toBe(GroupMemberRole.owner);
   });
 });
