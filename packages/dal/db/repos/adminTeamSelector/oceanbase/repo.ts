@@ -2,11 +2,7 @@ import { sql, type SelectQueryBuilder } from 'kysely';
 import { EntityIdStringSchema, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
-import {
-  escapeOceanBaseLikePattern,
-  OceanBaseRepositoryBase,
-  sqlLikeWithEscape
-} from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, sqlCaseInsensitiveContains } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions } from '../../../types';
@@ -62,12 +58,12 @@ export class OceanBaseAdminTeamSelectorRepository
     query: SelectQueryBuilder<DB, TB, O>,
     {
       teamAlias,
-      searchLikePattern,
+      searchKey,
       excludeColumn,
       excludeTeamId
     }: {
       teamAlias?: string;
-      searchLikePattern?: string;
+      searchKey?: string;
       excludeColumn?: string;
       excludeTeamId?: string | null;
     }
@@ -80,10 +76,8 @@ export class OceanBaseAdminTeamSelectorRepository
         excludeColumn ?? (teamAlias !== undefined ? `${teamAlias}._id` : '_id');
       next = next.where(sql.ref(targetExcludeCol), '!=', excludeTeamId);
     }
-    if (searchLikePattern !== undefined) {
-      next = next.where(() =>
-        sqlLikeWithEscape(sql`LOWER(${sql.ref(nameCol)})`, searchLikePattern)
-      );
+    if (searchKey !== undefined && searchKey.length > 0) {
+      next = next.where(() => sqlCaseInsensitiveContains(nameCol, searchKey));
     }
     return next;
   }
@@ -125,10 +119,6 @@ export class OceanBaseAdminTeamSelectorRepository
       defaultLimit: 20,
       maxLimit: PaginationPageSizeLimit
     });
-    const searchLikePattern =
-      searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
-        : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
     let pinnedRowId: string | undefined;
@@ -140,7 +130,7 @@ export class OceanBaseAdminTeamSelectorRepository
           .select(['_id', 'name', 'avatar'])
           .where('_id', '=', normalizedCurrentTeamId)
           .where('owner_id', '=', normalizedUserId),
-        { searchLikePattern }
+        { searchKey }
       ).executeTakeFirst();
 
       if (pinnedRow !== undefined) {
@@ -163,7 +153,7 @@ export class OceanBaseAdminTeamSelectorRepository
               .on('m.last_switch_time', 'is not', null)
           )
           .where('t.owner_id', '=', normalizedUserId),
-        { teamAlias: 't', searchLikePattern, excludeTeamId: pinnedId }
+        { teamAlias: 't', searchKey, excludeTeamId: pinnedId }
       );
 
     const buildUnswitchedOwnedBase = () =>
@@ -183,7 +173,7 @@ export class OceanBaseAdminTeamSelectorRepository
               )
             )
           ),
-        { teamAlias: 't', searchLikePattern, excludeTeamId: pinnedId }
+        { teamAlias: 't', searchKey, excludeTeamId: pinnedId }
       );
 
     const [switchedCountRow, unswitchedCountRow] = await this.runReadPair({
@@ -283,10 +273,6 @@ export class OceanBaseAdminTeamSelectorRepository
       defaultLimit: 20,
       maxLimit: PaginationPageSizeLimit
     });
-    const searchLikePattern =
-      searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
-        : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
     const buildBaseQuery = () =>
@@ -302,7 +288,7 @@ export class OceanBaseAdminTeamSelectorRepository
           ),
         {
           teamAlias: 't',
-          searchLikePattern,
+          searchKey,
           excludeColumn: 'm.team_id',
           excludeTeamId: normalizedExcludeTeamId
         }
@@ -355,10 +341,6 @@ export class OceanBaseAdminTeamSelectorRepository
       defaultLimit: 20,
       maxLimit: PaginationPageSizeLimit
     });
-    const searchLikePattern =
-      searchKey !== undefined && searchKey.length > 0
-        ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`
-        : undefined;
     const activeMemberStatuses = [...effectiveTeamMemberStatuses];
 
     const rows = await this.applyActiveTeamSearch(
@@ -380,7 +362,7 @@ export class OceanBaseAdminTeamSelectorRepository
             )
           )
         ),
-      { teamAlias: 't', searchLikePattern, excludeTeamId: normalizedExcludeTeamId }
+      { teamAlias: 't', searchKey, excludeTeamId: normalizedExcludeTeamId }
     )
       .orderBy('t.create_time', 'desc')
       .orderBy('t._id', 'desc')

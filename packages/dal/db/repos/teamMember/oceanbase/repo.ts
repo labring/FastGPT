@@ -1,4 +1,4 @@
-import { sql, type SelectQueryBuilder } from 'kysely';
+import type { InsertObject, SelectQueryBuilder } from 'kysely';
 import z from 'zod';
 import {
   createEntityId,
@@ -16,9 +16,9 @@ import {
   chunkOceanBaseByParamBudget,
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
-  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
-  sqlLikeWithEscape
+  sqlCaseInsensitiveContains,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -117,6 +117,16 @@ const compareNullablePadSpaceUtf8 = (left: string | null, right: string | null):
   }
   return compareOceanBaseUtf8(left.replace(/ +$/, ''), right.replace(/ +$/, ''));
 };
+
+/** 写库时按 Buffer 十六进制绑定自由文本列，免疫 `NO_BACKSLASH_ESCAPES` 会话反斜杠翻倍并保留原行映射 DTO。 */
+const toTeamMemberInsertValues = (
+  row: TeamMemberOceanBaseRow
+): InsertObject<TeamMemberDatabase, typeof TeamMemberTableName> => ({
+  ...row,
+  avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
+  name: row.name !== null ? sqlOceanBaseUtf8Bin(row.name) : null,
+  name_sort_key: row.name_sort_key !== null ? sqlOceanBaseUtf8Bin(row.name_sort_key) : null
+});
 
 /** `team_members` 领域仓储的 OceanBase（Kysely + mysql2）实现。 */
 export class OceanBaseTeamMemberRepository
@@ -2123,14 +2133,13 @@ export class OceanBaseTeamMemberRepository
     }
 
     const uniqueUserIds = toUniqueEntityIds(userIds);
-    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     if (uniqueUserIds.length === 0) {
       const rows = await executor
         .selectFrom(TeamMemberTableName)
         .select(['_id'])
         .where('team_id', '=', normalizedTeamId)
-        .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern))
+        .where(() => sqlCaseInsensitiveContains('name', searchKey))
         .execute();
       return this.parseList(rows, TeamMemberIdReadSchema).map((item) => item._id);
     }
@@ -2141,10 +2150,7 @@ export class OceanBaseTeamMemberRepository
         .select(['_id'])
         .where('team_id', '=', normalizedTeamId)
         .where((eb) =>
-          eb.or([
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern),
-            eb('user_id', 'in', uniqueUserIds)
-          ])
+          eb.or([sqlCaseInsensitiveContains('name', searchKey), eb('user_id', 'in', uniqueUserIds)])
         )
         .execute();
       return this.parseList(rows, TeamMemberIdReadSchema).map((item) => item._id);
@@ -2155,7 +2161,7 @@ export class OceanBaseTeamMemberRepository
       .selectFrom(TeamMemberTableName)
       .select(['_id'])
       .where('team_id', '=', normalizedTeamId)
-      .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern))
+      .where(() => sqlCaseInsensitiveContains('name', searchKey))
       .execute();
     for (const item of this.parseList(nameRows, TeamMemberIdReadSchema)) {
       matchedIds.add(item._id);
@@ -2404,10 +2410,7 @@ export class OceanBaseTeamMemberRepository
 
     const matchedUserIds = search !== undefined ? toUniqueEntityIds(search.matchedUserIds) : [];
     const matchedUserIdSet = new Set(matchedUserIds);
-    const searchLikePattern =
-      search?.searchKey !== undefined
-        ? `%${escapeOceanBaseLikePattern(search.searchKey.toLowerCase())}%`
-        : undefined;
+    const searchKey = search?.searchKey;
 
     const applySharedFilters = <O>(
       qb: SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O>
@@ -2416,19 +2419,17 @@ export class OceanBaseTeamMemberRepository
       if (normalizedExcludeUserId !== undefined) {
         query = query.where('user_id', '!=', normalizedExcludeUserId);
       }
-      if (matchedUserIds.length > 0 && searchLikePattern !== undefined) {
+      if (matchedUserIds.length > 0 && searchKey !== undefined) {
         query = query.where((eb) =>
           eb.or([
             eb('user_id', 'in', matchedUserIds),
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern)
+            sqlCaseInsensitiveContains('name', searchKey)
           ])
         );
       } else if (matchedUserIds.length > 0) {
         query = query.where('user_id', 'in', matchedUserIds);
-      } else if (searchLikePattern !== undefined) {
-        query = query.where(() =>
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern)
-        );
+      } else if (searchKey !== undefined) {
+        query = query.where(() => sqlCaseInsensitiveContains('name', searchKey));
       }
       return query;
     };
@@ -2507,16 +2508,16 @@ export class OceanBaseTeamMemberRepository
         .executeTakeFirst();
       if (rawPinned !== undefined) {
         let matchesSearch = true;
-        if (matchedUserIds.length > 0 || searchLikePattern !== undefined) {
+        if (matchedUserIds.length > 0 || searchKey !== undefined) {
           const matchedByUserId = matchedUserIdSet.has(rawPinned.user_id);
           if (matchedByUserId) {
             matchesSearch = true;
-          } else if (searchLikePattern !== undefined) {
+          } else if (searchKey !== undefined) {
             const nameHit = await executor
               .selectFrom(TeamMemberTableName)
               .select(['_id'])
               .where('_id', '=', rawPinned._id)
-              .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+              .where(() => sqlCaseInsensitiveContains('name', searchKey))
               .executeTakeFirst();
             matchesSearch = nameHit !== undefined;
           } else {
@@ -2651,7 +2652,7 @@ export class OceanBaseTeamMemberRepository
           estimateParams: () => 1,
           maxParams: TEAM_MEMBER_ID_FILTER_CHUNK_SIZE
         })) {
-          if (matchedUserIds.length === 0 && searchLikePattern === undefined) {
+          if (matchedUserIds.length === 0 && searchKey === undefined) {
             const rows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
               .select(['_id', 'status', 'name_sort_key'])
               .where('_id', 'in', idChunk)
@@ -2677,11 +2678,11 @@ export class OceanBaseTeamMemberRepository
                 }
               }
             }
-            if (searchLikePattern !== undefined) {
+            if (searchKey !== undefined) {
               const nameRows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
                 .select(['_id', 'status', 'name_sort_key'])
                 .where('_id', 'in', idChunk)
-                .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+                .where(() => sqlCaseInsensitiveContains('name', searchKey))
                 .execute();
               for (const row of nameRows) {
                 if (!chunkSeenIds.has(row._id)) {
@@ -2708,12 +2709,12 @@ export class OceanBaseTeamMemberRepository
           }
         }
         // Branch B：按 _id 游标分批扫描姓名命中项，跳过 Branch A 已计数的 user_id，确保两分支严格互斥且无需全局 Map。
-        if (searchLikePattern !== undefined) {
+        if (searchKey !== undefined) {
           let lastId: string | undefined;
           while (true) {
             const nameRows = await applyBaseBounds(executor.selectFrom(TeamMemberTableName))
               .select(['_id', 'user_id', 'status', 'name_sort_key'])
-              .where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, searchLikePattern))
+              .where(() => sqlCaseInsensitiveContains('name', searchKey))
               .$if(lastId !== undefined, (qb) => qb.where('_id', '>', lastId ?? ''))
               .orderBy('_id', 'asc')
               .limit(TEAM_MEMBER_NAME_SCAN_BATCH_SIZE)
@@ -2869,15 +2870,12 @@ export class OceanBaseTeamMemberRepository
       defaultLimit: 20,
       maxLimit: MAX_USAGE_FILTER_PAGE_SIZE
     });
-    const likePattern =
-      searchKey.length > 0 ? `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%` : undefined;
-
     const applyBaseWhere = <O>(
       qb: SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O>
     ): SelectQueryBuilder<TeamMemberDatabase, typeof TeamMemberTableName, O> => {
       let query = qb.where('team_id', '=', normalizedTeamId);
-      if (likePattern !== undefined) {
-        query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
+      if (searchKey.length > 0) {
+        query = query.where(() => sqlCaseInsensitiveContains('name', searchKey));
       }
       return query;
     };
@@ -2936,7 +2934,8 @@ export class OceanBaseTeamMemberRepository
     const row = this.buildCreateRow(data);
 
     await this.withUniqueConflict(
-      () => executor.insertInto(TeamMemberTableName).values(row).execute(),
+      () =>
+        executor.insertInto(TeamMemberTableName).values(toTeamMemberInsertValues(row)).execute(),
       { table: TeamMemberTableName }
     );
 
@@ -2948,7 +2947,6 @@ export class OceanBaseTeamMemberRepository
     tx
   }: { items: readonly CreateTeamMemberWriteInput[] } & DbWriteOptions): Promise<TeamMemberDTO[]> {
     const executor = this.db(tx);
-    void executor;
     if (items.length === 0) {
       return [];
     }
@@ -2959,7 +2957,14 @@ export class OceanBaseTeamMemberRepository
       estimateParams: (row) => Object.keys(row).length,
       maxParams: DEFAULT_OCEANBASE_MAX_BIND_PARAMS
     })) {
-      await this.insertChunked({ rows: chunk, chunkSize: chunk.length, tx });
+      await this.withUniqueConflict(
+        () =>
+          executor
+            .insertInto(TeamMemberTableName)
+            .values(chunk.map(toTeamMemberInsertValues))
+            .execute(),
+        { table: TeamMemberTableName }
+      );
     }
     return this.parseList(rows.map((row) => this.mapRow(row)));
   }
@@ -3016,9 +3021,9 @@ export class OceanBaseTeamMemberRepository
             _id: createEntityId(),
             team_id: normalizedTeamId,
             user_id: normalizedUserId,
-            name: 'root',
-            name_sort_key: nameSortKey,
-            avatar,
+            name: sqlOceanBaseUtf8Bin('root'),
+            name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+            avatar: sqlOceanBaseUtf8Bin(avatar),
             is_set_member_name: 1,
             status: TeamMemberStatusEnum.active,
             status_is_null: 0,
@@ -3084,8 +3089,8 @@ export class OceanBaseTeamMemberRepository
           .set({
             status: TeamMemberStatusEnum.active,
             status_is_null: 0,
-            name,
-            name_sort_key: nameSortKey,
+            name: sqlOceanBaseUtf8Bin(name),
+            name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
             is_set_member_name: isSetMemberName ? 1 : 0
           })
           .where('_id', '=', existing._id)
@@ -3099,11 +3104,11 @@ export class OceanBaseTeamMemberRepository
           _id: createEntityId(),
           team_id: normalizedTeamId,
           user_id: normalizedUserId,
-          avatar: getRandomUserAvatar(),
+          avatar: sqlOceanBaseUtf8Bin(getRandomUserAvatar()),
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
-          name,
-          name_sort_key: nameSortKey,
+          name: sqlOceanBaseUtf8Bin(name),
+          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
           is_set_member_name: isSetMemberName ? 1 : 0,
           create_time: new Date(),
           role_is_null: 0
@@ -3111,8 +3116,8 @@ export class OceanBaseTeamMemberRepository
         update: {
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
-          name,
-          name_sort_key: nameSortKey,
+          name: sqlOceanBaseUtf8Bin(name),
+          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
           is_set_member_name: isSetMemberName ? 1 : 0
         }
       });
@@ -3164,8 +3169,8 @@ export class OceanBaseTeamMemberRepository
       await executor
         .updateTable(TeamMemberTableName)
         .set({
-          name,
-          name_sort_key: nameSortKey,
+          name: sqlOceanBaseUtf8Bin(name),
+          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
           is_set_member_name: isSetMemberName ? 1 : 0
         })
         .where('_id', '=', normalizedId)
@@ -3206,8 +3211,8 @@ export class OceanBaseTeamMemberRepository
     const res = await executor
       .updateTable(TeamMemberTableName)
       .set({
-        name,
-        name_sort_key: nameSortKey,
+        name: sqlOceanBaseUtf8Bin(name),
+        name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
         is_set_member_name: isSetMemberName ? 1 : 0
       })
       .where('team_id', '=', normalizedTeamId)
@@ -3241,8 +3246,8 @@ export class OceanBaseTeamMemberRepository
     const res = await executor
       .updateTable(TeamMemberTableName)
       .set({
-        name,
-        name_sort_key: nameSortKey,
+        name: sqlOceanBaseUtf8Bin(name),
+        name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
         is_set_member_name: isSetMemberName ? 1 : 0,
         update_time: validUpdateTime
       })
@@ -3266,7 +3271,7 @@ export class OceanBaseTeamMemberRepository
 
     const res = await executor
       .updateTable(TeamMemberTableName)
-      .set({ avatar })
+      .set({ avatar: sqlOceanBaseUtf8Bin(avatar) })
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 

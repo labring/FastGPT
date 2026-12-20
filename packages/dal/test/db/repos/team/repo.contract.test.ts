@@ -1158,7 +1158,48 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       foreignLogTx.dispose('committed');
     }
   });
-  it('uses OceanBase indexes without TABLE FULL SCAN for core team queries and updates', async () => {
+  it('distinguishes İstanbul from i\\u0307stanbul in case-insensitive team searches', async () => {
+    const ownerId = createEntityId();
+    const otherUserId = createEntityId();
+    const turkishTeam = await repo.create({
+      data: { name: 'İstanbul', ownerId }
+    });
+    await repo.create({
+      data: { name: 'Plain Team', ownerId }
+    });
+
+    expect(await repo.countActive({ searchKey: 'İstanbul' })).toBe(1);
+    expect(await repo.countActive({ searchKey: 'i\u0307stanbul' })).toBe(0);
+
+    expect(
+      (
+        await repo.findActiveSelectorByIdExcludingOwner({
+          id: turkishTeam._id,
+          excludeOwnerId: otherUserId,
+          searchKey: 'İstanbul'
+        })
+      )?._id
+    ).toBe(turkishTeam._id);
+    expect(
+      await repo.findActiveSelectorByIdExcludingOwner({
+        id: turkishTeam._id,
+        excludeOwnerId: otherUserId,
+        searchKey: 'i\u0307stanbul'
+      })
+    ).toBeNull();
+
+    const hitPage = await repo.findAdminPage({ teamName: 'İstanbul', offset: 0, limit: 20 });
+    const missPage = await repo.findAdminPage({
+      teamName: 'i\u0307stanbul',
+      offset: 0,
+      limit: 20
+    });
+    expect(hitPage.total).toBe(1);
+    expect(hitPage.list.map((t) => t._id)).toEqual([turkishTeam._id]);
+    expect(missPage.total).toBe(0);
+    expect(missPage.list).toEqual([]);
+  });
+  it('uses OceanBase indexes without base-table FULL SCAN for core team queries and updates', async () => {
     if (backend.name !== 'oceanbase') return;
 
     const obDb = getOceanBaseExecutor<TeamDatabase>();
@@ -1241,6 +1282,13 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         )
       ],
       [
+        'findAdminPage_filteredByTeamId',
+        /TABLE GET|range_key\(\[teams\._id\]\)/i,
+        await captureNonTx(() =>
+          repo.findAdminPage({ teamId: createdTarget._id, offset: 0, limit: 20 })
+        )
+      ],
+      [
         'findAdminPage',
         /fg_teams_create_id/i,
         await captureNonTx(() => repo.findAdminPage({ offset: 0, limit: 20 }))
@@ -1263,35 +1311,36 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       const plans = await explainQueries(captured);
       expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
       for (const entry of plans) {
-        const isUnfilteredCreateIndexScan =
-          label === 'findAdminPage' &&
-          !/\bwhere\b/i.test(entry.sql) &&
-          ((/\bcount\(\*\)/i.test(entry.sql) &&
-            /teams\(fg_teams_create_id\)/i.test(entry.plan) &&
-            /is_index_back=false/i.test(entry.plan) &&
-            /pushdown_aggregation\(\[T_FUN_COUNT\(\*\)\]\)/i.test(entry.plan)) ||
-            (/order by `create_time` desc, `_id` desc limit/i.test(entry.sql) &&
-              /teams\(fg_teams_create_id,Reverse\)/i.test(entry.plan) &&
-              /limit\(20\)/i.test(entry.plan) &&
-              !/\bsort\b/i.test(entry.plan)));
-        if (!isUnfilteredCreateIndexScan) {
+        if (label === 'findAdminPage') {
+          // 无过滤后台分页必须走二级覆盖索引 fg_teams_create_id，绝不允许回退到基础表 teams 全扫
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).toMatch(
+            /teams\(fg_teams_create_id(?:,Reverse)?\)/i
+          );
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+            /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
+          );
+        } else {
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN/i
           );
+          expect(
+            expectedIndex.test(entry.plan),
+            `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+          ).toBe(true);
         }
       }
-      expect(
-        plans.some((entry) => expectedIndex.test(entry.plan)),
-        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
-      ).toBe(true);
     }
   });
   it('roundtrips JSON quotes and backslash/!%/_ strings under NO_BACKSLASH_ESCAPES session', async () => {
     if (backend.name !== 'oceanbase') return;
 
     const ownerId = createEntityId();
+    const emptyNotifyOwnerId = createEntityId();
     const specialCorpId = 'corp\\a!%_1';
+    const specialPermCode = 'perm\\code!%_1';
     const specialName = 'Team\\quote"a!%_1';
+    const specialAvatar = '/avatar\\team/a!%_1.png';
+    const specialNotify = 'notify\\acct!%_1@example.com';
     const specialVarVal = 'val\\quote"a!%_1';
 
     await runInTransaction(
@@ -1303,25 +1352,40 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         const originalMode = modeRow.rows[0]?.mode ?? '';
         const strictMode =
           originalMode.length > 0 ? `${originalMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES';
+        let createdId = '';
+        let emptyNotifyTeamId = '';
         await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
         try {
           const created = await repo.create({
             data: {
               name: specialName,
               ownerId,
+              avatar: specialAvatar,
+              notificationAccount: specialNotify,
               openaiAccount: { key: 'sk\\a"b', baseUrl: 'https://example.com/a\\b' },
               externalWorkflowVariables: { k1: specialVarVal },
-              meta: { wecom: { corpId: specialCorpId } }
+              meta: { wecom: { corpId: specialCorpId, permanentCode: specialPermCode } }
             },
             tx
           });
+          createdId = created._id;
+
+          const emptyNotifyTeam = await repo.create({
+            data: { name: 'Empty Notify', ownerId: emptyNotifyOwnerId },
+            tx
+          });
+          emptyNotifyTeamId = emptyNotifyTeam._id;
+
           const byId = await repo.findById({ id: created._id, tx });
           expect(byId?.name).toBe(specialName);
+          expect(byId?.avatar).toBe(specialAvatar);
+          expect(byId?.notificationAccount).toBe(specialNotify);
           expect(byId?.openaiAccount).toEqual({
             key: 'sk\\a"b',
             baseUrl: 'https://example.com/a\\b'
           });
           expect(byId?.externalWorkflowVariables).toEqual({ k1: specialVarVal });
+          expect(byId?.meta?.wecom?.permanentCode).toBe(specialPermCode);
           expect((await repo.findByWecomCorpId({ corpId: specialCorpId, tx }))?._id).toBe(
             created._id
           );
@@ -1330,24 +1394,50 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
             id: created._id,
             data: {
               name: `${specialName}-u`,
+              avatar: `${specialAvatar}-u`,
               openaiAccount: { key: 'sk\\updated"2', baseUrl: 'https://example.com/u\\2' },
               externalWorkflowVariable: { key: 'k2', value: 'v2\\x"y' }
             },
             tx
           });
-          const updated = await repo.findById({ id: created._id, tx });
-          expect(updated?.name).toBe(`${specialName}-u`);
-          expect(updated?.openaiAccount).toEqual({
-            key: 'sk\\updated"2',
-            baseUrl: 'https://example.com/u\\2'
+          await repo.updateNotificationAccountById({
+            id: created._id,
+            notificationAccount: `${specialNotify}-u`,
+            tx
           });
-          expect(updated?.externalWorkflowVariables).toEqual({
-            k1: specialVarVal,
-            k2: 'v2\\x"y'
+          await repo.updateWecomPermanentCodeById({
+            id: created._id,
+            permanentCode: `${specialPermCode}-u`,
+            tx
           });
+          expect(
+            await repo.setNotificationAccountIfEmptyByOwner({
+              ownerId: emptyNotifyOwnerId,
+              notificationAccount: `${specialNotify}-empty`,
+              tx
+            })
+          ).toBe(true);
         } finally {
           await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
         }
+
+        // 恢复默认 sql_mode 后从库重读，确保落库原始字节无双写反斜杠
+        const updated = await repo.findById({ id: createdId, tx });
+        expect(updated?.name).toBe(`${specialName}-u`);
+        expect(updated?.avatar).toBe(`${specialAvatar}-u`);
+        expect(updated?.notificationAccount).toBe(`${specialNotify}-u`);
+        expect(updated?.meta?.wecom?.permanentCode).toBe(`${specialPermCode}-u`);
+        expect(updated?.openaiAccount).toEqual({
+          key: 'sk\\updated"2',
+          baseUrl: 'https://example.com/u\\2'
+        });
+        expect(updated?.externalWorkflowVariables).toEqual({
+          k1: specialVarVal,
+          k2: 'v2\\x"y'
+        });
+        expect((await repo.findById({ id: emptyNotifyTeamId, tx }))?.notificationAccount).toBe(
+          `${specialNotify}-empty`
+        );
       },
       { repos: [TeamRepoToken] }
     );

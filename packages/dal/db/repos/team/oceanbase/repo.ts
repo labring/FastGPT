@@ -8,10 +8,9 @@ import {
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import {
-  escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlLikeWithEscape,
+  sqlCaseInsensitiveContains,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
@@ -291,6 +290,7 @@ export class OceanBaseTeamRepository
     const insertValues: InsertObject<TeamDatabase, typeof TeamTableName> = {
       ...row,
       name: row.name !== null ? sqlOceanBaseUtf8Bin(row.name) : null,
+      avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
       openai_account:
         typeof row.openai_account === 'string'
           ? encodeJsonParam(row.openai_account)
@@ -299,8 +299,12 @@ export class OceanBaseTeamRepository
         typeof row.external_workflow_variables === 'string'
           ? encodeJsonParam(row.external_workflow_variables)
           : row.external_workflow_variables,
+      notification_account:
+        row.notification_account !== null ? sqlOceanBaseUtf8Bin(row.notification_account) : null,
       meta: typeof row.meta === 'string' ? encodeJsonParam(row.meta) : row.meta,
-      wecom_corp_id: row.wecom_corp_id !== null ? sqlOceanBaseUtf8Bin(row.wecom_corp_id) : null
+      wecom_corp_id: row.wecom_corp_id !== null ? sqlOceanBaseUtf8Bin(row.wecom_corp_id) : null,
+      wecom_permanent_code:
+        row.wecom_permanent_code !== null ? sqlOceanBaseUtf8Bin(row.wecom_permanent_code) : null
     };
 
     try {
@@ -633,8 +637,7 @@ export class OceanBaseTeamRepository
       );
 
     if (searchKey !== undefined && searchKey.length > 0) {
-      const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
-      query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
+      query = query.where(() => sqlCaseInsensitiveContains('name', searchKey));
     }
 
     const row = await query.executeTakeFirst();
@@ -876,8 +879,7 @@ export class OceanBaseTeamRepository
       .where('delete_time', 'is', null);
 
     if (searchKey !== undefined && searchKey.length > 0) {
-      const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
-      query = query.where(() => sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, likePattern));
+      query = query.where(() => sqlCaseInsensitiveContains('name', searchKey));
     }
 
     const row = await query.executeTakeFirstOrThrow();
@@ -1177,20 +1179,13 @@ export class OceanBaseTeamRepository
       defaultLimit: DEFAULT_TEAM_PAGE_LIMIT,
       maxLimit: MAX_TEAM_PAGE_LIMIT
     });
-    const nameLikePattern =
-      teamName !== undefined && teamName.length > 0
-        ? `%${escapeOceanBaseLikePattern(teamName.toLowerCase())}%`
-        : undefined;
-
     const buildFilteredQuery = () => {
       let query = executor.selectFrom(TeamTableName);
       if (normalizedTeamId !== null) {
         query = query.where('_id', '=', normalizedTeamId);
       }
-      if (nameLikePattern !== undefined) {
-        query = query.where(() =>
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, nameLikePattern)
-        );
+      if (teamName !== undefined && teamName.length > 0) {
+        query = query.where(() => sqlCaseInsensitiveContains('name', teamName));
       }
       return query;
     };
@@ -1243,7 +1238,7 @@ export class OceanBaseTeamRepository
       updateValues.name = sqlOceanBaseUtf8Bin(parsed.name);
     }
     if (parsed.avatar !== undefined) {
-      updateValues.avatar = parsed.avatar;
+      updateValues.avatar = sqlOceanBaseUtf8Bin(parsed.avatar);
     }
     if (Object.keys(updateValues).length === 0) {
       return true;
@@ -1297,7 +1292,7 @@ export class OceanBaseTeamRepository
         updateValues.name = sqlOceanBaseUtf8Bin(parsed.name);
       }
       if (parsed.avatar !== undefined && parsed.avatar.length > 0) {
-        updateValues.avatar = parsed.avatar;
+        updateValues.avatar = sqlOceanBaseUtf8Bin(parsed.avatar);
       }
       if (parsed.openaiAccount === null) {
         updateValues.openai_account = null;
@@ -1367,7 +1362,7 @@ export class OceanBaseTeamRepository
       await executor
         .updateTable(TeamTableName)
         .set({
-          notification_account: notificationAccount,
+          notification_account: sqlOceanBaseUtf8Bin(notificationAccount),
           notification_account_is_null: 0
         })
         .where('_id', '=', normalizedId)
@@ -1413,7 +1408,7 @@ export class OceanBaseTeamRepository
       const res = await executor
         .updateTable(TeamTableName)
         .set({
-          notification_account: notificationAccount,
+          notification_account: sqlOceanBaseUtf8Bin(notificationAccount),
           notification_account_is_null: 0
         })
         .where('_id', '=', existing._id)
@@ -1608,7 +1603,7 @@ export class OceanBaseTeamRepository
 
     const res = await executor
       .updateTable(TeamTableName)
-      .set({ wecom_permanent_code: permanentCode })
+      .set({ wecom_permanent_code: sqlOceanBaseUtf8Bin(permanentCode) })
       .where('_id', '=', normalizedId)
       .executeTakeFirst();
 

@@ -785,6 +785,57 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       foreignLogTx.dispose('committed');
     }
   });
+  it('distinguishes İstanbul from i\\u0307stanbul in case-insensitive searches and keeps prefix search case-sensitive', async () => {
+    const turkishUser = await repo.create({
+      data: { username: 'İstanbul', contact: 'İstanbul@example.com' }
+    });
+    const plainUser = await repo.create({
+      data: { username: 'PrefixUser', contact: 'plain@example.com' }
+    });
+
+    expect(await repo.listIdsByKeyword({ searchKey: 'İstanbul' })).toEqual([turkishUser._id]);
+    expect(await repo.listIdsByKeyword({ searchKey: 'i\u0307stanbul' })).toEqual([]);
+
+    const hitContacts = await repo.listContactsByIdsOrKeyword({
+      includedIds: [],
+      scopeIds: [turkishUser._id, plainUser._id],
+      searchKey: 'İstanbul'
+    });
+    const missContacts = await repo.listContactsByIdsOrKeyword({
+      includedIds: [],
+      scopeIds: [turkishUser._id, plainUser._id],
+      searchKey: 'i\u0307stanbul'
+    });
+    expect(hitContacts.map((u) => u._id)).toEqual([turkishUser._id]);
+    expect(missContacts).toEqual([]);
+
+    const hitPage = await repo.findAdminPage({ username: 'İstanbul', offset: 0, limit: 20 });
+    const missPage = await repo.findAdminPage({
+      username: 'i\u0307stanbul',
+      offset: 0,
+      limit: 20
+    });
+    expect(hitPage.total).toBe(1);
+    expect(hitPage.list.map((u) => u._id)).toEqual([turkishUser._id]);
+    expect(missPage.total).toBe(0);
+    expect(missPage.list).toEqual([]);
+
+    // 区分大小写的前缀匹配语义保持不变
+    expect(
+      (
+        await repo.listSyncCandidatesByIdsAndPrefix({
+          ids: [plainUser._id],
+          prefix: 'Prefix'
+        })
+      ).map((u) => u._id)
+    ).toEqual([plainUser._id]);
+    expect(
+      await repo.listSyncCandidatesByIdsAndPrefix({
+        ids: [plainUser._id],
+        prefix: 'prefix'
+      })
+    ).toEqual([]);
+  });
   it('uses OceanBase indexes without TABLE FULL SCAN for core user queries and updates', async () => {
     if (backend.name !== 'oceanbase') return;
 
@@ -887,11 +938,11 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
       expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
       for (const entry of plans) {
         expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+        expect(
+          expectedIndex.test(entry.plan),
+          `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+        ).toBe(true);
       }
-      expect(
-        plans.some((entry) => expectedIndex.test(entry.plan)),
-        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
-      ).toBe(true);
     }
   });
   it('roundtrips JSON quotes and backslash/!%/_ strings under NO_BACKSLASH_ESCAPES session', async () => {
@@ -899,6 +950,9 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
 
     const specialUsername = 'user\\a!%_1';
     const specialContact = 'c\\a!%_1@example.com';
+    const specialAvatar = '/avatar\\user/a!%_1.png';
+    const specialTimezone = 'Etc\\Custom';
+    const specialLanguage = 'zh\\CN';
 
     await runInTransaction(
       async (tx) => {
@@ -909,63 +963,92 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
         const originalMode = modeRow.rows[0]?.mode ?? '';
         const strictMode =
           originalMode.length > 0 ? `${originalMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES';
+        let createdId = '';
+        let batchId = '';
         await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
         try {
           const created = await repo.create({
             data: {
               username: specialUsername,
               contact: specialContact,
+              avatar: specialAvatar,
+              timezone: specialTimezone,
+              language: specialLanguage,
               fastgpt_sem: { keyword: 's\\a"b!%_' },
               tags: [UserTagsEnum.wecom],
               meta: { isActivatedWecomLicense: true }
             },
             tx
           });
+          createdId = created._id;
           expect(await repo.findIdByUsername({ username: specialUsername, tx })).toBe(created._id);
-          const detail = await repo.findDetailById({ id: created._id, tx });
-          expect(detail?.username).toBe(specialUsername);
-          expect(detail?.contact).toBe(specialContact);
-          expect((await repo.findFastgptSemById({ id: created._id, tx }))?.fastgpt_sem).toEqual({
-            keyword: 's\\a"b!%_'
-          });
 
           const batchCreated = await repo.createMany({
             items: [
-              { username: `${specialUsername}-b`, fastgpt_sem: { shortUrlSource: 'r\\q"1' } }
+              {
+                username: `${specialUsername}-b`,
+                avatar: `${specialAvatar}-b`,
+                fastgpt_sem: { shortUrlSource: 'r\\q"1' }
+              }
             ],
             tx
           });
-          expect(await repo.findIdByUsername({ username: `${specialUsername}-b`, tx })).toBe(
-            batchCreated[0]._id
-          );
-          expect(
-            (await repo.findFastgptSemById({ id: batchCreated[0]._id, tx }))?.fastgpt_sem
-          ).toEqual({
-            shortUrlSource: 'r\\q"1'
-          });
+          batchId = batchCreated[0]._id;
 
           await repo.updateProfileById({
             id: created._id,
             data: {
               username: `${specialUsername}-u`,
               contact: `${specialContact}-u`,
+              timezone: `${specialTimezone}-u`,
+              language: `${specialLanguage}-u`,
               fastgpt_sem: { keyword: 's\\u"2' }
             },
             tx
           });
-          expect(await repo.findIdByUsername({ username: `${specialUsername}-u`, tx })).toBe(
-            created._id
-          );
           await repo.updateWecomLicenseById({ id: created._id, activated: false, tx });
-          expect((await repo.findFastgptSemById({ id: created._id, tx }))?.fastgpt_sem).toEqual({
-            keyword: 's\\u"2'
-          });
-          expect(
-            await repo.findFirstActivatedWecomLicenseIdByIds({ ids: [created._id], tx })
-          ).toBeNull();
         } finally {
           await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
         }
+
+        // 恢复默认 sql_mode 后从库重读，验证原始落库字节无反斜杠翻倍
+        expect(await repo.findIdByUsername({ username: `${specialUsername}-u`, tx })).toBe(
+          createdId
+        );
+        const detail = await repo.findDetailById({ id: createdId, tx });
+        expect(detail?.username).toBe(`${specialUsername}-u`);
+        expect(detail?.contact).toBe(`${specialContact}-u`);
+        expect(detail?.timezone).toBe(`${specialTimezone}-u`);
+        expect(detail?.language).toBe(`${specialLanguage}-u`);
+        expect(
+          (
+            await obDb
+              .selectFrom(UserTableName)
+              .select(['avatar'])
+              .where('_id', '=', createdId)
+              .executeTakeFirstOrThrow()
+          ).avatar
+        ).toBe(specialAvatar);
+        expect((await repo.findFastgptSemById({ id: createdId, tx }))?.fastgpt_sem).toEqual({
+          keyword: 's\\u"2'
+        });
+        expect(
+          await repo.findFirstActivatedWecomLicenseIdByIds({ ids: [createdId], tx })
+        ).toBeNull();
+
+        expect(await repo.findIdByUsername({ username: `${specialUsername}-b`, tx })).toBe(batchId);
+        expect(
+          (
+            await obDb
+              .selectFrom(UserTableName)
+              .select(['avatar'])
+              .where('_id', '=', batchId)
+              .executeTakeFirstOrThrow()
+          ).avatar
+        ).toBe(`${specialAvatar}-b`);
+        expect((await repo.findFastgptSemById({ id: batchId, tx }))?.fastgpt_sem).toEqual({
+          shortUrlSource: 'r\\q"1'
+        });
       },
       { repos: [UserRepoToken] }
     );

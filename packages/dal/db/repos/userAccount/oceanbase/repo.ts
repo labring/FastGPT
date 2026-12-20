@@ -117,7 +117,7 @@ export class OceanBaseUserAccountRepository
     const row = await executor
       .selectFrom(UserAccountTableName)
       .select(USER_ACCOUNT_SELECT_COLUMNS)
-      .where('type', '=', normalizedType)
+      .where('type', '=', sqlOceanBaseUtf8Bin(normalizedType))
       .where('external_id_hash', '=', hashExternalId(normalizedExternalId))
       .executeTakeFirst();
 
@@ -160,7 +160,7 @@ export class OceanBaseUserAccountRepository
       const rows = await executor
         .selectFrom(UserAccountTableName)
         .select(USER_ACCOUNT_SELECT_COLUMNS)
-        .where('type', '=', normalizedType)
+        .where('type', '=', sqlOceanBaseUtf8Bin(normalizedType))
         .where('external_id_hash', 'in', hashChunk)
         .execute();
       const exactRows = rows.filter((row) => exactIdSet.has(row.external_id));
@@ -194,7 +194,7 @@ export class OceanBaseUserAccountRepository
       if (normalizedType.length === 0) {
         return [];
       }
-      query = query.where('type', '=', normalizedType);
+      query = query.where('type', '=', sqlOceanBaseUtf8Bin(normalizedType));
     }
 
     const rows = await query.orderBy('bound_at', 'asc').orderBy('_id', 'asc').execute();
@@ -232,7 +232,7 @@ export class OceanBaseUserAccountRepository
         .where('user_id', 'in', chunk);
 
       if (normalizedType !== undefined) {
-        query = query.where('type', '=', normalizedType);
+        query = query.where('type', '=', sqlOceanBaseUtf8Bin(normalizedType));
       }
 
       const rows = await query.orderBy('bound_at', 'asc').orderBy('_id', 'asc').execute();
@@ -302,7 +302,7 @@ export class OceanBaseUserAccountRepository
           q
             .selectFrom(UserAccountTableName)
             .select(USER_ACCOUNT_SELECT_COLUMNS)
-            .where('type', '=', parsed.type)
+            .where('type', '=', sqlOceanBaseUtf8Bin(parsed.type))
             .where('external_id_hash', '=', externalIdHash)
       });
 
@@ -342,6 +342,7 @@ export class OceanBaseUserAccountRepository
         .insertInto(UserAccountTableName)
         .values({
           ...newRow,
+          type: sqlOceanBaseUtf8Bin(newRow.type),
           external_id: sqlOceanBaseUtf8Bin(newRow.external_id),
           raw_username:
             newRow.raw_username !== null ? sqlOceanBaseUtf8Bin(newRow.raw_username) : null
@@ -358,7 +359,7 @@ export class OceanBaseUserAccountRepository
           q
             .selectFrom(UserAccountTableName)
             .select(USER_ACCOUNT_SELECT_COLUMNS)
-            .where('type', '=', parsed.type)
+            .where('type', '=', sqlOceanBaseUtf8Bin(parsed.type))
             .where('external_id_hash', '=', externalIdHash)
       });
       const persisted = persistedRows[0];
@@ -449,7 +450,7 @@ export class OceanBaseUserAccountRepository
         const rows = await executor
           .selectFrom(UserAccountTableName)
           .select(['type', 'external_id', 'user_id'])
-          .where('type', '=', type)
+          .where('type', '=', sqlOceanBaseUtf8Bin(type))
           .where('external_id_hash', 'in', hashChunk)
           .execute();
         for (const row of rows) {
@@ -507,6 +508,7 @@ export class OceanBaseUserAccountRepository
         .values(
           chunk.map(({ row }) => ({
             ...row,
+            type: sqlOceanBaseUtf8Bin(row.type),
             external_id: sqlOceanBaseUtf8Bin(row.external_id),
             raw_username: row.raw_username !== null ? sqlOceanBaseUtf8Bin(row.raw_username) : null
           }))
@@ -534,13 +536,13 @@ export class OceanBaseUserAccountRepository
                   q
                     .selectFrom(UserAccountTableName)
                     .select(['_id', 'type', 'external_id', 'user_id'])
-                    .where('type', '=', type)
+                    .where('type', '=', sqlOceanBaseUtf8Bin(type))
                     .where('external_id_hash', 'in', uniqueHashes)
               })
             : await executor
                 .selectFrom(UserAccountTableName)
                 .select(['_id', 'type', 'external_id', 'user_id'])
-                .where('type', '=', type)
+                .where('type', '=', sqlOceanBaseUtf8Bin(type))
                 .where('external_id_hash', 'in', uniqueHashes)
                 .execute();
         for (const row of currentRows) {
@@ -601,7 +603,7 @@ export class OceanBaseUserAccountRepository
     const existing = await executor
       .selectFrom(UserAccountTableName)
       .select(['_id', 'external_id'])
-      .where('type', '=', normalizedType)
+      .where('type', '=', sqlOceanBaseUtf8Bin(normalizedType))
       .where('external_id_hash', '=', externalIdHash)
       .where('user_id', '=', normalizedUserId)
       .executeTakeFirst();

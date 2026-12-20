@@ -546,6 +546,86 @@ describe.each(backends)(
         foreignLogTx.dispose('committed');
       }
     });
+    it('distinguishes İstanbul from i\\u0307stanbul in selector searches', async () => {
+      const targetUserId = createEntityId();
+      const otherOwnerId = createEntityId();
+      const ownedTeamId = createEntityId();
+      const switchedNonOwnedId = createEntityId();
+      const unswitchedNonOwnedId = createEntityId();
+      await insertTeamRaw({
+        _id: ownedTeamId,
+        name: 'İstanbul',
+        ownerId: targetUserId,
+        createTime: new Date('2026-01-01T00:00:00.000Z')
+      });
+      await insertTeamRaw({
+        _id: switchedNonOwnedId,
+        name: 'İstanbul Switched',
+        ownerId: otherOwnerId,
+        createTime: new Date('2026-01-02T00:00:00.000Z')
+      });
+      await insertTeamRaw({
+        _id: unswitchedNonOwnedId,
+        name: 'İstanbul Unswitched',
+        ownerId: otherOwnerId,
+        createTime: new Date('2026-01-03T00:00:00.000Z')
+      });
+      await insertMemberRaw({
+        teamId: switchedNonOwnedId,
+        userId: targetUserId,
+        status: TeamMemberStatusEnum.active,
+        lastSwitchTime: new Date('2026-01-04T00:00:00.000Z')
+      });
+
+      const ownedHit = await repo.findOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const ownedMiss = await repo.findOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(ownedHit.total).toBe(1);
+      expect(ownedHit.list.map((t) => t._id)).toEqual([ownedTeamId]);
+      expect(ownedMiss.total).toBe(0);
+      expect(ownedMiss.list).toEqual([]);
+
+      const switchedHit = await repo.findSwitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const switchedMiss = await repo.findSwitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(switchedHit.total).toBe(1);
+      expect(switchedHit.list.map((t) => t._id)).toEqual([switchedNonOwnedId]);
+      expect(switchedMiss.total).toBe(0);
+      expect(switchedMiss.list).toEqual([]);
+
+      const unswitchedHit = await repo.findUnswitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const unswitchedMiss = await repo.findUnswitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(unswitchedHit.map((t) => t._id)).toEqual([unswitchedNonOwnedId]);
+      expect(unswitchedMiss).toEqual([]);
+    });
     it('uses OceanBase indexes without TABLE FULL SCAN for all selector queries', async () => {
       if (backend.name !== 'oceanbase') return;
 
@@ -553,12 +633,14 @@ describe.each(backends)(
       const baseTime = new Date('2026-01-01T00:00:00.000Z');
       const obDb = getOceanBaseExecutor<TeamDatabase & TeamMemberDatabase>();
 
+      // 0..2: 自有已切换, 3..5: 自有未切换（确保 unswitchedCount > 0 覆盖反连接分页 SELECT）,
+      // 6..8: 非自有已切换, 9..11: 非自有未切换
       const noiseTeams = Array.from({ length: 120 }, (_, i) => {
         const id = createEntityId();
         return {
           _id: id,
           name: `noise-team-${i}`,
-          owner_id: i < 5 ? targetUserId : createEntityId(),
+          owner_id: i < 6 ? targetUserId : createEntityId(),
           avatar: null,
           create_time: new Date(baseTime.getTime() + i * 1000),
           balance: 0,
@@ -582,7 +664,7 @@ describe.each(backends)(
       const noiseMembers = noiseTeams.map((team, i) => ({
         _id: createEntityId(),
         team_id: team._id,
-        user_id: i < 10 ? targetUserId : createEntityId(),
+        user_id: i < 12 ? targetUserId : createEntityId(),
         avatar: null,
         name: `member-${i}`,
         name_sort_key: `0:member-${i}`,
@@ -592,8 +674,9 @@ describe.each(backends)(
         forbidden_before_pending_leave: null,
         create_time: new Date(baseTime.getTime() + i * 1000),
         update_time: null,
-        last_switch_time: i < 7 ? new Date(baseTime.getTime() + (i + 1) * 1000) : null,
-        role: i < 5 ? 'owner' : 'visitor',
+        last_switch_time:
+          i < 3 || (i >= 6 && i < 9) ? new Date(baseTime.getTime() + (i + 1) * 1000) : null,
+        role: i < 6 ? 'owner' : 'visitor',
         role_is_null: 0
       }));
       await obDb.insertInto(TeamMemberTableName).values(noiseMembers).execute();
@@ -604,18 +687,57 @@ describe.each(backends)(
         repoToken: AdminTeamSelectorRepoToken
       });
 
-      const ownedCaptured = await captureNonTx(() =>
-        repo.findOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
-      );
-      const switchedCaptured = await captureNonTx(() =>
-        repo.findSwitchedNonOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
-      );
-      const unswitchedCaptured = await captureNonTx(() =>
-        repo.findUnswitchedNonOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 })
-      );
+      const ownedCaptured = await captureNonTx(async () => {
+        const page = await repo.findOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 });
+        expect(page.total).toBe(6);
+        expect(page.list.map((t) => t._id)).toEqual([
+          noiseTeams[2]._id,
+          noiseTeams[1]._id,
+          noiseTeams[0]._id,
+          noiseTeams[5]._id,
+          noiseTeams[4]._id,
+          noiseTeams[3]._id
+        ]);
+      });
+      const switchedCaptured = await captureNonTx(async () => {
+        const page = await repo.findSwitchedNonOwnedTeamsPage({
+          userId: targetUserId,
+          offset: 0,
+          limit: 10
+        });
+        expect(page.total).toBe(3);
+        expect(page.list.map((t) => t._id)).toEqual([
+          noiseTeams[8]._id,
+          noiseTeams[7]._id,
+          noiseTeams[6]._id
+        ]);
+      });
+      const unswitchedCaptured = await captureNonTx(async () => {
+        const list = await repo.findUnswitchedNonOwnedTeamsPage({
+          userId: targetUserId,
+          offset: 0,
+          limit: 10
+        });
+        expect(list.length).toBe(10);
+        expect(list.map((t) => t._id)).not.toContain(noiseTeams[0]._id);
+        expect(list.map((t) => t._id)).not.toContain(noiseTeams[8]._id);
+      });
+
+      // 自有团队同时含已切换与未切换，必须捕获 2 条 count + 2 条 paged SELECT（含反连接）
+      expect(ownedCaptured.length).toBeGreaterThanOrEqual(4);
+      expect(
+        ownedCaptured.some(
+          (entry) => /\bnot exists\b/i.test(entry.sql) && /\border by\b/i.test(entry.sql)
+        ),
+        'findOwnedTeamsPage must execute unswitched anti-join sorted paged SELECT'
+      ).toBe(true);
 
       for (const [label, captured, expectedIndex] of [
-        ['findOwnedTeamsPage', ownedCaptured, /fg_teams_owner_create_id/i],
+        [
+          'findOwnedTeamsPage',
+          ownedCaptured,
+          /fg_teams_owner_create_id|fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ],
         [
           'findSwitchedNonOwnedTeamsPage',
           switchedCaptured,
@@ -624,7 +746,7 @@ describe.each(backends)(
         [
           'findUnswitchedNonOwnedTeamsPage',
           unswitchedCaptured,
-          /fg_tmb_user_status_switch|fg_tmb_user_team/i
+          /fg_teams_create_id|fg_tmb_user_status_switch|fg_tmb_user_team/i
         ]
       ] as const) {
         const plans = await explainQueries(captured);
@@ -633,11 +755,11 @@ describe.each(backends)(
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN/i
           );
+          expect(
+            expectedIndex.test(entry.plan),
+            `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+          ).toBe(true);
         }
-        expect(
-          plans.some((entry) => expectedIndex.test(entry.plan)),
-          `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
-        ).toBe(true);
       }
     });
   }

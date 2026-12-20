@@ -24,6 +24,7 @@ import {
   escapeOceanBaseLikePattern,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
@@ -101,13 +102,16 @@ const hashUsername = (username: string): string =>
 const encodeJsonParam = (jsonText: string) =>
   sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
 
-// 写库时以 Buffer 十六进制绑定 SHA2 生成列源字符串与 JSON 列，保证任意 sql_mode 下无损落库且保留 plain row 供 mapFullRow 复用。
+// 写库时以 Buffer 十六进制绑定自由文本与 JSON 列，保证任意 sql_mode 下无损落库且保留 plain row 供 mapFullRow 复用。
 const toUserInsertValues = (
   row: UserInsertRow
 ): InsertObject<UserDatabase, typeof UserTableName> => ({
   ...row,
   username: sqlOceanBaseUtf8Bin(row.username),
+  timezone: row.timezone !== null ? sqlOceanBaseUtf8Bin(row.timezone) : null,
+  language: row.language !== null ? sqlOceanBaseUtf8Bin(row.language) : null,
   contact: row.contact !== null ? sqlOceanBaseUtf8Bin(row.contact) : null,
+  avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
   fastgpt_sem:
     typeof row.fastgpt_sem === 'string' ? encodeJsonParam(row.fastgpt_sem) : row.fastgpt_sem,
   tags: typeof row.tags === 'string' ? encodeJsonParam(row.tags) : row.tags,
@@ -1190,7 +1194,6 @@ export class OceanBaseUserRepository
     useReadReplica
   }: { searchKey: string; ids?: readonly string[] } & DbReadOptions): Promise<string[]> {
     const executor = this.readDb({ tx, useReadReplica });
-    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     if (ids !== undefined) {
       const uniqueIds = toUniqueEntityIds(ids);
@@ -1206,8 +1209,8 @@ export class OceanBaseUserRepository
           .where('_id', 'in', chunk)
           .where((eb) =>
             eb.or([
-              sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
-              sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+              sqlCaseInsensitiveContains('username', searchKey),
+              sqlCaseInsensitiveContains('contact', searchKey)
             ])
           )
           .execute();
@@ -1223,8 +1226,8 @@ export class OceanBaseUserRepository
       .select(['_id'])
       .where((eb) =>
         eb.or([
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+          sqlCaseInsensitiveContains('username', searchKey),
+          sqlCaseInsensitiveContains('contact', searchKey)
         ])
       )
       .execute();
@@ -1246,7 +1249,6 @@ export class OceanBaseUserRepository
     const executor = this.readDb({ tx, useReadReplica });
     const uniqueIncludedIds = toUniqueEntityIds(includedIds);
     const uniqueScopeIds = toUniqueEntityIds(scopeIds);
-    const likePattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
 
     const unionMap = new Map<string, UserContactDTO>();
 
@@ -1275,8 +1277,8 @@ export class OceanBaseUserRepository
         .where('_id', 'in', chunk)
         .where((eb) =>
           eb.or([
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, likePattern),
-            sqlLikeWithEscape(sql`LOWER(${sql.ref('contact')})`, likePattern)
+            sqlCaseInsensitiveContains('username', searchKey),
+            sqlCaseInsensitiveContains('contact', searchKey)
           ])
         )
         .execute();
@@ -1367,20 +1369,13 @@ export class OceanBaseUserRepository
       defaultLimit: DEFAULT_USER_PAGE_LIMIT,
       maxLimit: MAX_USER_PAGE_LIMIT
     });
-    const usernameLikePattern =
-      username !== undefined && username.length > 0
-        ? `%${escapeOceanBaseLikePattern(username.toLowerCase())}%`
-        : undefined;
-
     const buildFilteredQuery = () => {
       let query = executor.selectFrom(UserTableName);
       if (normalizedUserId !== undefined) {
         query = query.where('_id', '=', normalizedUserId);
       }
-      if (usernameLikePattern !== undefined) {
-        query = query.where(() =>
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('username')})`, usernameLikePattern)
-        );
+      if (username !== undefined && username.length > 0) {
+        query = query.where(() => sqlCaseInsensitiveContains('username', username));
       }
       if (effectiveStatuses !== undefined) {
         query = query.where((eb) =>
@@ -1621,7 +1616,7 @@ export class OceanBaseUserRepository
         password: hashUserPasswordForStorage(password),
         password_update_time: validPasswordTime,
         ...(validNextStatus !== undefined ? { status: validNextStatus, status_is_null: 0 } : {}),
-        ...(language !== undefined ? { language } : {})
+        ...(language !== undefined ? { language: sqlOceanBaseUtf8Bin(language) } : {})
       })
       .where('_id', '=', normalizedId);
 
@@ -1683,10 +1678,10 @@ export class OceanBaseUserRepository
       updateValues.status_is_null = 0;
     }
     if (parsed.timezone !== undefined) {
-      updateValues.timezone = parsed.timezone;
+      updateValues.timezone = sqlOceanBaseUtf8Bin(parsed.timezone);
     }
     if (parsed.language !== undefined) {
-      updateValues.language = parsed.language;
+      updateValues.language = sqlOceanBaseUtf8Bin(parsed.language);
     }
     if (parsed.lastLoginTmbId !== undefined) {
       updateValues.last_login_tmb_id = normalizeEntityId(parsed.lastLoginTmbId);

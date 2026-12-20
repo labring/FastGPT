@@ -1391,8 +1391,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     );
   });
 
-  it('streams and merges findPage accurately with >400 matchedUserIds, wide overlapping name matches, and no matchedTmbIds whitelist', async () => {
-    const teamId = createEntityId();
+  const seedWideNameContinuationMembers = async (teamId: string) => {
     const matchedUserIds: string[] = [];
     const itemsToCreate: CreateTeamMemberWriteInput[] = [];
     const statuses = [
@@ -1452,6 +1451,13 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
 
     await repo.createMany({ items: itemsToCreate });
+    return { matchedUserIds, itemsToCreate, statuses, continuationName };
+  };
+
+  it('streams and merges findPage accurately with >400 matchedUserIds, wide overlapping name matches, and no matchedTmbIds whitelist', async () => {
+    const teamId = createEntityId();
+    const { matchedUserIds, itemsToCreate, statuses, continuationName } =
+      await seedWideNameContinuationMembers(teamId);
 
     const page1 = await repo.findPage({
       teamId,
@@ -1497,15 +1503,79 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     expect(page1.members.map((m) => m.name)).toEqual(expectedIds.slice(0, 20).map((m) => m.name));
     expect(page2.members.map((m) => m.name)).toEqual(expectedIds.slice(20, 40).map((m) => m.name));
   }, 60_000);
-  it('uses OceanBase indexes without TABLE FULL SCAN for core team member queries and deletes', async () => {
+  it('distinguishes İstanbul from i\\u0307stanbul in case-insensitive member searches', async () => {
+    const teamId = createEntityId();
+    const turkishMember = await repo.create({
+      data: {
+        teamId,
+        userId: createEntityId(),
+        name: 'İstanbul',
+        nameSortKey: '0:istanbul',
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        userId: createEntityId(),
+        name: 'Regular Alice',
+        nameSortKey: '0:regular',
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    const hitPage = await repo.findPage({
+      teamId,
+      offset: 0,
+      pageSize: 10,
+      search: { searchKey: 'İstanbul', matchedUserIds: [] }
+    });
+    const missPage = await repo.findPage({
+      teamId,
+      offset: 0,
+      pageSize: 10,
+      search: { searchKey: 'i\u0307stanbul', matchedUserIds: [] }
+    });
+    expect(hitPage.total).toBe(1);
+    expect(hitPage.members.map((m) => m._id)).toEqual([turkishMember._id]);
+    expect(missPage.total).toBe(0);
+    expect(missPage.members).toEqual([]);
+
+    const hitUsage = await repo.findUsageFilterPageByTeam({
+      teamId,
+      searchKey: 'İstanbul',
+      offset: 0,
+      pageSize: 10
+    });
+    const missUsage = await repo.findUsageFilterPageByTeam({
+      teamId,
+      searchKey: 'i\u0307stanbul',
+      offset: 0,
+      pageSize: 10
+    });
+    expect(hitUsage.total).toBe(1);
+    expect(hitUsage.list.map((m) => m._id)).toEqual([turkishMember._id]);
+    expect(missUsage.total).toBe(0);
+    expect(missUsage.list).toEqual([]);
+
+    expect(
+      await repo.listIdsByTeamAndNameOrUsers({ teamId, searchKey: 'İstanbul', userIds: [] })
+    ).toEqual([turkishMember._id]);
+    expect(
+      await repo.listIdsByTeamAndNameOrUsers({ teamId, searchKey: 'i\u0307stanbul', userIds: [] })
+    ).toEqual([]);
+  });
+  it('uses OceanBase indexes without TABLE FULL SCAN for core team member queries, updates, continuation, and deletes', async () => {
     if (backend.name !== 'oceanbase') return;
 
     const obDb = getOceanBaseExecutor<TeamMemberDatabase>();
     const targetTeamId = createEntityId();
+    const continuationTeamId = createEntityId();
     const targetUserId = createEntityId();
     const baseTime = new Date('2026-01-01T00:00:00.000Z');
     const targetId = createEntityId();
-    const noiseRows = Array.from({ length: 160 }, (_, i) => ({
+    // 灌入多租户噪声行，使含 970 成员的 continuationTeamId 保持真实多租户选择性，让 CBO 命中 fg_tmb_team_id
+    const noiseRows = Array.from({ length: 2400 }, (_, i) => ({
       _id: i === 0 ? targetId : createEntityId(),
       team_id: i < 12 ? targetTeamId : createEntityId(),
       user_id: i === 0 ? targetUserId : createEntityId(),
@@ -1522,7 +1592,13 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       role: i === 0 ? TeamMemberRoleEnum.owner : null,
       role_is_null: i === 0 ? 0 : 1
     }));
-    await obDb.insertInto(TeamMemberTableName).values(noiseRows).execute();
+    for (let offset = 0; offset < noiseRows.length; offset += 200) {
+      await obDb
+        .insertInto(TeamMemberTableName)
+        .values(noiseRows.slice(offset, offset + 200))
+        .execute();
+    }
+    const { matchedUserIds } = await seedWideNameContinuationMembers(continuationTeamId);
     await sql.raw(`ANALYZE TABLE \`${TeamMemberTableName}\``).execute(obDb);
 
     const { captureNonTx, captureRolledBackTx, explainQueries } =
@@ -1565,6 +1641,18 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await captureNonTx(() => repo.findPage({ teamId: targetTeamId, offset: 0, pageSize: 20 }))
       ],
       [
+        'findPage_nameContinuation',
+        /fg_tmb_team_id|fg_tmb_team_status_sort|fg_tmb_user_team|TABLE GET|range_key\(\[team_members\._id\]\)/i,
+        await captureNonTx(() =>
+          repo.findPage({
+            teamId: continuationTeamId,
+            offset: 0,
+            pageSize: 20,
+            search: { searchKey: 'wide', matchedUserIds }
+          })
+        )
+      ],
+      [
         'findUsageFilterPageByTeam',
         /fg_tmb_team_status_sort|fg_tmb_team_id/i,
         await captureNonTx(() =>
@@ -1582,6 +1670,35 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await captureNonTx(() => repo.listActiveTeamIdsByUser({ userId: targetUserId }))
       ],
       [
+        'updateStatusByTeamAndId',
+        /TABLE GET|range_key\(\[team_members\._id\]\)|fg_tmb_team_id/i,
+        await captureRolledBackTx(async (tx) => {
+          const updated = await repo.updateStatusByTeamAndId({
+            teamId: targetTeamId,
+            id: targetId,
+            status: TeamMemberStatusEnum.forbidden,
+            updateTime: new Date('2026-02-01T00:00:00.000Z'),
+            tx
+          });
+          expect(updated).toBe(true);
+        })
+      ],
+      [
+        'updateNameByTeamAndId',
+        /TABLE GET|range_key\(\[team_members\._id\]\)|fg_tmb_team_id/i,
+        await captureRolledBackTx(async (tx) => {
+          const updated = await repo.updateNameByTeamAndId({
+            teamId: targetTeamId,
+            id: targetId,
+            name: 'updated-name',
+            nameSortKey: '0:updated-name',
+            isSetMemberName: true,
+            tx
+          });
+          expect(updated).toBe(true);
+        })
+      ],
+      [
         'deleteByTeam',
         /fg_tmb_team_id|fg_tmb_team_status_sort/i,
         await captureRolledBackTx((tx) => repo.deleteByTeam({ teamId: targetTeamId, tx }))
@@ -1589,16 +1706,159 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     ];
 
     for (const [label, expectedIndex, captured] of cases) {
+      if (label === 'findPage_nameContinuation') {
+        expect(
+          captured.some((entry) => /\blimit\b/i.test(entry.sql) && /`_id`\s*>\s*/i.test(entry.sql)),
+          'findPage_nameContinuation must capture cross-batch _id cursor continuation query'
+        ).toBe(true);
+      }
       const plans = await explainQueries(captured);
       expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
       for (const entry of plans) {
         expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+        expect(
+          expectedIndex.test(entry.plan),
+          `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+        ).toBe(true);
       }
-      expect(
-        plans.some((entry) => expectedIndex.test(entry.plan)),
-        `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
-      ).toBe(true);
     }
+  }, 60_000);
+  it('roundtrips backslash/!%/_ member strings across create, batch create, invite, and updates under NO_BACKSLASH_ESCAPES session', async () => {
+    if (backend.name !== 'oceanbase') return;
+
+    const teamId = createEntityId();
+    const specialName = 'A\\B!%_name';
+    const specialSortKey = '0:a\\b!%_sort';
+    const specialAvatar = '/avatar\\dir/a!%_1.png';
+
+    await runInTransaction(
+      async (tx) => {
+        const obDb = getOceanBaseExecutor<TeamMemberDatabase>({ tx });
+        const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+          obDb
+        );
+        const originalMode = modeRow.rows[0]?.mode ?? '';
+        const strictMode =
+          originalMode.length > 0 ? `${originalMode},NO_BACKSLASH_ESCAPES` : 'NO_BACKSLASH_ESCAPES';
+
+        let singleId = '';
+        let batchId = '';
+        let invitedId = '';
+        let rootId = '';
+
+        await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
+        try {
+          const single = await repo.create({
+            data: {
+              teamId,
+              userId: createEntityId(),
+              name: specialName,
+              nameSortKey: specialSortKey,
+              avatar: specialAvatar,
+              status: TeamMemberStatusEnum.active
+            },
+            tx
+          });
+          singleId = single._id;
+
+          const batch = await repo.createMany({
+            items: [
+              {
+                teamId,
+                userId: createEntityId(),
+                name: `${specialName}-batch`,
+                nameSortKey: `${specialSortKey}-batch`,
+                avatar: `${specialAvatar}-b`,
+                status: TeamMemberStatusEnum.active
+              }
+            ],
+            tx
+          });
+          batchId = batch[0]._id;
+
+          const invited = await repo.upsertActiveMemberOnInvitation({
+            teamId,
+            userId: createEntityId(),
+            name: `${specialName}-invite`,
+            nameSortKey: `${specialSortKey}-invite`,
+            isSetMemberName: true,
+            tx
+          });
+          invitedId = invited._id;
+
+          const root = await repo.upsertRootMember({
+            teamId,
+            userId: createEntityId(),
+            isOwner: true,
+            lastSwitchTime: new Date('2026-01-01T00:00:00.000Z'),
+            nameSortKey: `${specialSortKey}-root`,
+            avatar: `${specialAvatar}-root`,
+            tx
+          });
+          rootId = root._id;
+
+          await repo.updateNameById({
+            id: singleId,
+            name: `${specialName}-renamed`,
+            nameSortKey: `${specialSortKey}-renamed`,
+            isSetMemberName: true,
+            tx
+          });
+          await repo.updateAvatarById({
+            id: singleId,
+            avatar: `${specialAvatar}-renamed`,
+            tx
+          });
+          await repo.updateNameByTeamAndId({
+            teamId,
+            id: batchId,
+            name: `${specialName}-team-upd`,
+            nameSortKey: `${specialSortKey}-team-upd`,
+            isSetMemberName: true,
+            tx
+          });
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+        }
+
+        // 恢复默认 sql_mode 后从库重读原始落库值，避免仅校验内存返回 DTO
+        const singleRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key', 'avatar'])
+          .where('_id', '=', singleId)
+          .executeTakeFirstOrThrow();
+        expect(singleRow.name).toBe(`${specialName}-renamed`);
+        expect(singleRow.name_sort_key).toBe(`${specialSortKey}-renamed`);
+        expect(singleRow.avatar).toBe(`${specialAvatar}-renamed`);
+
+        const batchRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key', 'avatar'])
+          .where('_id', '=', batchId)
+          .executeTakeFirstOrThrow();
+        expect(batchRow.name).toBe(`${specialName}-team-upd`);
+        expect(batchRow.name_sort_key).toBe(`${specialSortKey}-team-upd`);
+        expect(batchRow.avatar).toBe(`${specialAvatar}-b`);
+
+        const invitedRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key'])
+          .where('_id', '=', invitedId)
+          .executeTakeFirstOrThrow();
+        expect(invitedRow.name).toBe(`${specialName}-invite`);
+        expect(invitedRow.name_sort_key).toBe(`${specialSortKey}-invite`);
+
+        const rootRow = await obDb
+          .selectFrom(TeamMemberTableName)
+          .select(['name', 'name_sort_key', 'avatar'])
+          .where('_id', '=', rootId)
+          .executeTakeFirstOrThrow();
+        expect(rootRow.name).toBe('root');
+        expect(rootRow.name_sort_key).toBe(`${specialSortKey}-root`);
+        expect(rootRow.avatar).toBe(`${specialAvatar}-root`);
+      },
+      { repos: [TeamMemberRepoToken] }
+    );
   });
 });
 

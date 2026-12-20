@@ -888,19 +888,22 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
             expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
               /TABLE FULL SCAN/i
             );
+            expect(
+              expectedIndex.test(entry.plan),
+              `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+            ).toBe(true);
           }
-          expect(
-            plans.some((entry) => expectedIndex.test(entry.plan)),
-            `${label} should hit ${expectedIndex}:\n${plans.map((p) => `${p.sql}\n${p.plan}`).join('\n---\n')}`
-          ).toBe(true);
         }
       });
-      it('roundtrips backslash/!%/_ externalId and rawUsername under NO_BACKSLASH_ESCAPES session', async () => {
+      it('roundtrips backslash/!%/_ type, externalId, and rawUsername under NO_BACKSLASH_ESCAPES session', async () => {
         if (backend.name !== 'oceanbase') return;
 
         const userId = createEntityId();
+        const specialType = 'sso\\custom!%_1';
         const specialExtId = 'ext\\a!%_1';
         const specialRaw = 'raw\\a!%_1';
+        const bulkExtId = 'ext\\bulk!%_2';
+        const bulkRaw = 'raw\\bulk!%_2';
 
         await runInTransaction(
           async (tx) => {
@@ -913,46 +916,73 @@ describe('UserAccountRepository live contract (MongoDB + OceanBase)', () => {
               originalMode.length > 0
                 ? `${originalMode},NO_BACKSLASH_ESCAPES`
                 : 'NO_BACKSLASH_ESCAPES';
+            let boundId = '';
             await sql`SET SESSION sql_mode = ${strictMode}`.execute(obDb);
             try {
               const bound = await repo.bind({
                 data: {
                   userId,
-                  type: 'sso',
+                  type: specialType,
                   externalId: specialExtId,
                   rawUsername: specialRaw
                 },
                 tx
               });
+              boundId = bound._id;
+              expect(bound.type).toBe(specialType);
               expect(bound.externalId).toBe(specialExtId);
               expect(bound.rawUsername).toBe(specialRaw);
 
               const found = await repo.findByIdentity({
-                type: 'sso',
+                type: specialType,
                 externalId: specialExtId,
                 tx
               });
-              expect(found?._id).toBe(bound._id);
-              expect(found?.externalId).toBe(specialExtId);
-              expect(found?.rawUsername).toBe(specialRaw);
+              expect(found?._id).toBe(boundId);
+              expect(found?.type).toBe(specialType);
 
-              const bulkExtId = 'ext\\bulk!%_2';
-              const bulkRaw = 'raw\\bulk!%_2';
               const bulkRes = await repo.bulkBind({
-                items: [{ userId, type: 'sso', externalId: bulkExtId, rawUsername: bulkRaw }],
+                items: [{ userId, type: specialType, externalId: bulkExtId, rawUsername: bulkRaw }],
                 tx
               });
               expect(bulkRes).toEqual({ boundCount: 1, existingCount: 0 });
-              const foundBulk = await repo.findByIdentity({
-                type: 'sso',
-                externalId: bulkExtId,
-                tx
-              });
-              expect(foundBulk?.externalId).toBe(bulkExtId);
-              expect(foundBulk?.rawUsername).toBe(bulkRaw);
+              expect(
+                await repo.touchLastLogin({
+                  type: specialType,
+                  externalId: specialExtId,
+                  userId,
+                  tx
+                })
+              ).toBe(true);
             } finally {
               await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
             }
+
+            // 恢复默认 sql_mode 后从库重读验证 type/external_id/raw_username 原始字节一致
+            const foundAfter = await repo.findByIdentity({
+              type: specialType,
+              externalId: specialExtId,
+              tx
+            });
+            expect(foundAfter?._id).toBe(boundId);
+            expect(foundAfter?.type).toBe(specialType);
+            expect(foundAfter?.externalId).toBe(specialExtId);
+            expect(foundAfter?.rawUsername).toBe(specialRaw);
+
+            const byIds = await repo.findByIdentities({
+              type: specialType,
+              externalIds: [specialExtId, bulkExtId],
+              tx
+            });
+            expect(byIds.map((r) => r.externalId).sort()).toEqual([bulkExtId, specialExtId].sort());
+            expect(
+              (await repo.listByUserId({ userId, type: specialType, tx })).map((r) => r.type)
+            ).toEqual([specialType, specialType]);
+            expect(
+              (await repo.listByUserIds({ userIds: [userId], type: specialType, tx }))
+                .map((r) => r.externalId)
+                .sort()
+            ).toEqual([bulkExtId, specialExtId].sort());
           },
           { repos: [UserAccountRepoToken] }
         );
