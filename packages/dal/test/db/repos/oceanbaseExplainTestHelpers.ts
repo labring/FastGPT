@@ -1,5 +1,5 @@
 import { CompiledQuery, type Kysely } from 'kysely';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
@@ -7,6 +7,22 @@ import type { DbDatasource, DbSession, DialectAwareRepoToken } from '@fastgpt/da
 export type OceanBaseExplainPlanEntry = {
   sql: string;
   plan: string;
+};
+
+export type OceanBaseExplainScanRule = {
+  /** OceanBase 执行计划中出现的目标表名或 SQL 别名。 */
+  table: string;
+  /** 期望命中的索引名（`PRIMARY` 或 `fg_*`），支持传入多个可接受候选。 */
+  index: string | readonly string[];
+};
+
+export type OceanBaseExplainPlanRule = {
+  sqlPrefix: 'select' | 'update' | 'delete';
+  /** 至少声明一条目标表/别名索引断言，严禁空规则放行。 */
+  scans: readonly OceanBaseExplainScanRule[];
+  sqlIncludes?: RegExp;
+  sqlExcludes?: RegExp;
+  label: string;
 };
 
 export type OceanBaseExplainCapture = {
@@ -101,4 +117,85 @@ export const createOceanBaseExplainCapture = <TDatabase>({
     captureRolledBackTx,
     explainQueries
   };
+};
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const matchesOceanBaseExplainScan = (plan: string, table: string, indexName: string): boolean => {
+  const escapedTable = escapeRegExp(table);
+  if (indexName === 'PRIMARY') {
+    const primaryRegex = new RegExp(
+      `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}(?:\\(PRIMARY(?:,[^)]*)?\\))?(?:\\s|\\||$)`
+    );
+    return primaryRegex.test(plan);
+  }
+  const escapedIndex = escapeRegExp(indexName);
+  const secondaryRegex = new RegExp(
+    `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}\\(${escapedIndex}(?:,[^)]*)?\\)`
+  );
+  return secondaryRegex.test(plan);
+};
+
+/**
+ * 校验捕获到的非 `INSERT` SQL 数量、语句前缀及可选正则约束，并逐条核实 SeekDB/OceanBase 执行计划：
+ * - 显式拒绝 `TABLE FULL SCAN`；
+ * - 按 `table`（或 SQL 别名）严格锚定预期 `PRIMARY` / `fg_*` 索引命中。
+ */
+export const assertOceanBaseExplainEntries = async ({
+  captured,
+  explainQueries,
+  rules,
+  label
+}: {
+  captured: readonly CompiledQuery[];
+  explainQueries: OceanBaseExplainCapture['explainQueries'];
+  rules: readonly OceanBaseExplainPlanRule[];
+  label: string;
+}): Promise<OceanBaseExplainPlanEntry[]> => {
+  const plans = await explainQueries(captured);
+  expect(
+    plans.length,
+    `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
+  ).toBe(rules.length);
+
+  for (const [idx, rule] of rules.entries()) {
+    const entry = plans[idx];
+    expect(
+      entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix),
+      `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
+    ).toBe(true);
+    if (rule.sqlIncludes !== undefined) {
+      expect(
+        entry.sql,
+        `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
+      ).toMatch(rule.sqlIncludes);
+    }
+    if (rule.sqlExcludes !== undefined) {
+      expect(
+        entry.sql,
+        `Expected ${rule.label} SQL not to match ${rule.sqlExcludes}, got:\n${entry.sql}`
+      ).not.toMatch(rule.sqlExcludes);
+    }
+    expect(
+      entry.plan,
+      `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+    ).not.toMatch(/TABLE FULL SCAN/i);
+    expect(
+      rule.scans.length,
+      `Expected ${rule.label} to declare at least one table/index scan rule`
+    ).toBeGreaterThan(0);
+
+    for (const scan of rule.scans) {
+      const expectedIndexes = Array.isArray(scan.index) ? scan.index : [scan.index];
+      const matched = expectedIndexes.some((indexName) =>
+        matchesOceanBaseExplainScan(entry.plan, scan.table, indexName)
+      );
+      expect(
+        matched,
+        `Expected ${rule.label} EXPLAIN to scan ${scan.table} using ${expectedIndexes.join(' | ')}, got:\n${entry.plan}`
+      ).toBe(true);
+    }
+  }
+
+  return plans;
 };

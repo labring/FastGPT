@@ -1,4 +1,3 @@
-import type { CompiledQuery } from 'kysely';
 import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +38,11 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
+import {
+  assertOceanBaseExplainEntries,
+  createOceanBaseExplainCapture,
+  type OceanBaseExplainPlanRule
+} from '../oceanbaseExplainTestHelpers';
 import {
   AgentSkillCollectionName,
   agentSkillMongoCollection,
@@ -4245,66 +4248,17 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         repoToken: AgentSkillRepoToken
       });
 
-      type ExpectedPlanRule = {
-        sqlPrefix: 'select' | 'update' | 'delete';
-        expectedIndex: string | readonly string[];
-        expectedTable?: string;
-        sqlIncludes?: RegExp;
-        label: string;
-      };
-      const assertExplainEntries = async ({
+      const assertExplainEntries = ({
         captured,
         rules,
         label
       }: {
-        captured: readonly CompiledQuery[];
-        rules: readonly ExpectedPlanRule[];
+        captured: Parameters<typeof assertOceanBaseExplainEntries>[0]['captured'];
+        rules: readonly OceanBaseExplainPlanRule[];
         label: string;
-      }) => {
-        const plans = await explainQueries(captured);
-        expect(
-          plans.length,
-          `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
-        ).toBe(rules.length);
-        for (const [idx, rule] of rules.entries()) {
-          const entry = plans[idx];
-          expect(
-            entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix),
-            `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
-          ).toBe(true);
-          if (rule.sqlIncludes !== undefined) {
-            expect(
-              entry.sql,
-              `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
-            ).toMatch(rule.sqlIncludes);
-          }
-          expect(
-            entry.plan,
-            `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
-          ).not.toMatch(/TABLE FULL SCAN/i);
-          const expectedIndexes = Array.isArray(rule.expectedIndex)
-            ? rule.expectedIndex
-            : [rule.expectedIndex];
-          const tableName = rule.expectedTable ?? 'agent_skills';
-          const matchedExpected = expectedIndexes.some((indexName) => {
-            const obPlanRegex =
-              indexName === 'PRIMARY'
-                ? new RegExp(
-                    `(?:TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${tableName}(?:\\s|\\||$)|TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(PRIMARY(?:,[^)]*)?\\))`
-                  )
-                : new RegExp(
-                    `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(${indexName}(?:,[^)]*)?\\)`
-                  );
-            return obPlanRegex.test(entry.plan);
-          });
-          expect(
-            matchedExpected,
-            `Expected ${rule.label} EXPLAIN to select ${expectedIndexes.join(' | ')}, got:\n${entry.plan}`
-          ).toBe(true);
-        }
-      };
+      }) => assertOceanBaseExplainEntries({ captured, explainQueries, rules, label });
 
-      const listCaptured = await captureNonTx(async () => {
+      const listNoTotalCaptured = await captureNonTx(async () => {
         const res = await repo.listActive({
           teamId,
           source: AgentSkillSourceEnum.personal,
@@ -4315,14 +4269,55 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         expect(res.list.length).toBeGreaterThan(0);
       });
       await assertExplainEntries({
-        captured: listCaptured,
-        label: 'listActive',
+        captured: listNoTotalCaptured,
+        label: 'listActive(includeTotal=false)',
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_src_team_utime',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_src_team_utime' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
             sqlIncludes: /order by/i,
-            label: 'listActive'
+            label: 'listActive(includeTotal=false)'
+          }
+        ]
+      });
+
+      const listDefaultCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThan(0);
+        expect(res.list.length).toBeGreaterThan(0);
+      });
+      await assertExplainEntries({
+        captured: listDefaultCaptured,
+        label: 'listActive(default)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(default,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_src_team_utime' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(default,list)'
           }
         ]
       });
@@ -4333,9 +4328,9 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           source: AgentSkillSourceEnum.personal,
           sort: AppListSortEnum.createTimeDesc,
           paged: true,
-          limit: 20,
-          includeTotal: false
+          limit: 20
         });
+        expect(res.total).toBeGreaterThan(0);
         expect(res.list.length).toBeGreaterThan(0);
       });
       await assertExplainEntries({
@@ -4344,9 +4339,24 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_src_team_ctime',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_src_team_ctime', 'fg_as_src_team_utime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(createTime,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_src_team_ctime' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
             sqlIncludes: /order by/i,
-            label: 'listActive(createTime)'
+            label: 'listActive(createTime,list)'
           }
         ]
       });
@@ -4357,9 +4367,9 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           source: AgentSkillSourceEnum.personal,
           searchKey: '研发A组',
           paged: true,
-          limit: 20,
-          includeTotal: false
+          limit: 20
         });
+        expect(res.total).toBeGreaterThan(0);
         expect(res.list.some((item) => item._id === searchTargetSkill._id)).toBe(true);
       });
       await assertExplainEntries({
@@ -4368,9 +4378,24 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_src_team_utime',
-            sqlIncludes: /REGEXP_LIKE/,
-            label: 'listActive(searchKey)'
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\).*REGEXP_LIKE/is,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(searchKey,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_src_team_utime' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /REGEXP_LIKE.*order by/is,
+            label: 'listActive(searchKey,list)'
           }
         ]
       });
@@ -4381,9 +4406,9 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           source: AgentSkillSourceEnum.personal,
           category: AgentSkillCategoryEnum.tool,
           paged: true,
-          limit: 20,
-          includeTotal: false
+          limit: 20
         });
+        expect(res.total).toBeGreaterThanOrEqual(2);
         expect(res.list.some((item) => item._id === normalCreating._id)).toBe(true);
         expect(res.list.some((item) => item._id === searchTargetSkill._id)).toBe(true);
       });
@@ -4393,9 +4418,96 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_asc_cat_skill',
-            sqlIncludes: /exists/i,
-            label: 'listActive(category EXISTS)'
+            scans: [
+              { table: AgentSkillCategoryTableName, index: 'fg_asc_cat_skill' },
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\).*exists/is,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(category EXISTS,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillCategoryTableName, index: 'fg_asc_cat_skill' },
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /exists.*left\s+join/is,
+            label: 'listActive(category EXISTS,list)'
+          }
+        ]
+      });
+
+      // 分片分页计数（505 > DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE=500），校验两批 COUNT 与列表联查计划均命中索引。
+      const listChunkedCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId: deletePlanTeam,
+          source: AgentSkillSourceEnum.personal,
+          ids: lockIds,
+          paged: true,
+          limit: 20,
+          includeTotal: true
+        });
+        expect(res.total).toBe(505);
+        expect(res.list).toHaveLength(20);
+      });
+      await assertExplainEntries({
+        captured: listChunkedCaptured,
+        label: 'listActive(chunked includeTotal=true)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(chunked,chunk1,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(chunked,chunk1,list)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(chunked,chunk2,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(chunked,chunk2,list)'
           }
         ]
       });
@@ -4410,11 +4522,362 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_team_parent_del',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
             label: 'findChildrenLinksByParentIds'
           }
         ]
       });
+
+      // 表驱动覆盖其余 15 个读取方法的真实命中 SQL 与 SeekDB 执行计划（含 findSubtree 带分类与窄投影双分支）。
+      const readPlanCases: ReadonlyArray<{
+        label: string;
+        run: () => Promise<void>;
+        rules: readonly OceanBaseExplainPlanRule[];
+      }> = [
+        {
+          label: 'findActiveById',
+          run: async () => {
+            const res = await repo.findActiveById({ id: searchTargetSkill._id, teamId });
+            expect(res?._id).toBe(searchTargetSkill._id);
+            expect(res?.category).toEqual([AgentSkillCategoryEnum.tool]);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: AgentSkillTableName, index: 'PRIMARY' },
+                { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+              ],
+              sqlIncludes: /left\s+join/i,
+              label: 'findActiveById'
+            }
+          ]
+        },
+        {
+          label: 'findActiveById(includeRuntimeSkills+allowSystem)',
+          run: async () => {
+            const res = await repo.findActiveById({
+              id: searchTargetSkill._id,
+              teamId,
+              allowSystem: true,
+              includeRuntimeSkills: true
+            });
+            expect(res?._id).toBe(searchTargetSkill._id);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: AgentSkillTableName, index: 'PRIMARY' },
+                { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+              ],
+              sqlIncludes: /current_runtime_skills_json.*left\s+join/is,
+              label: 'findActiveById(includeRuntimeSkills+allowSystem)'
+            }
+          ]
+        },
+        {
+          label: 'findActiveTeamScopeById',
+          run: async () => {
+            const res = await repo.findActiveTeamScopeById({ id: searchTargetSkill._id });
+            expect(res).toEqual({ _id: searchTargetSkill._id, teamId, parentId: null });
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findActiveTeamScopeById'
+            }
+          ]
+        },
+        {
+          label: 'findNodeById',
+          run: async () => {
+            const res = await repo.findNodeById({ id: searchTargetSkill._id });
+            expect(res?._id).toBe(searchTargetSkill._id);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findNodeById'
+            }
+          ]
+        },
+        {
+          label: 'findFolderPathNodeById',
+          run: async () => {
+            const res = await repo.findFolderPathNodeById({
+              id: folder._id,
+              teamId,
+              type: AgentSkillTypeEnum.folder,
+              source: AgentSkillSourceEnum.personal
+            });
+            expect(res?._id).toBe(folder._id);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findFolderPathNodeById'
+            }
+          ]
+        },
+        {
+          label: 'findTreeLinkById',
+          run: async () => {
+            const res = await repo.findTreeLinkById({ id: folder._id, teamId });
+            expect(res?._id).toBe(folder._id);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findTreeLinkById'
+            }
+          ]
+        },
+        {
+          label: 'findSubtree(with category LEFT JOIN)',
+          run: async () => {
+            const res = await repo.findSubtree({ teamId, skillId: folder._id });
+            expect(res.map((item) => item._id)).toEqual(
+              expect.arrayContaining([folder._id, searchTargetSkill._id, normalCreating._id])
+            );
+            const hit = res.find((item) => item._id === searchTargetSkill._id);
+            expect(hit?.category).toEqual([AgentSkillCategoryEnum.tool]);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: AgentSkillTableName, index: 'PRIMARY' },
+                { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+              ],
+              sqlIncludes: /left\s+join/i,
+              label: 'findSubtree(with category,root)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
+                { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+              ],
+              sqlIncludes: /left\s+join/i,
+              label: 'findSubtree(with category,depth1)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
+                { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+              ],
+              sqlIncludes: /left\s+join/i,
+              label: 'findSubtree(with category,depth2)'
+            }
+          ]
+        },
+        {
+          label: 'findSubtree(narrow projection without category)',
+          run: async () => {
+            const res = await repo.findSubtree({
+              teamId,
+              skillId: folder._id,
+              fields: ['parentId', 'type', 'inheritPermission']
+            });
+            expect(res.map((item) => item._id)).toEqual(
+              expect.arrayContaining([folder._id, searchTargetSkill._id, normalCreating._id])
+            );
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              sqlExcludes: /left\s+join/i,
+              label: 'findSubtree(narrow,root)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              sqlExcludes: /left\s+join/i,
+              label: 'findSubtree(narrow,depth1)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              sqlExcludes: /left\s+join/i,
+              label: 'findSubtree(narrow,depth2)'
+            }
+          ]
+        },
+        {
+          label: 'findSummariesByIds',
+          run: async () => {
+            const res = await repo.findSummariesByIds({
+              ids: [folder._id, searchTargetSkill._id, delPlanRoot._id],
+              includeDeleted: true
+            });
+            expect(res).toHaveLength(3);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findSummariesByIds'
+            }
+          ]
+        },
+        {
+          label: 'findNameStatusesByIds',
+          run: async () => {
+            const res = await repo.findNameStatusesByIds({
+              ids: [folder._id, searchTargetSkill._id, delPlanRoot._id],
+              includeDeleted: true
+            });
+            expect(res).toHaveLength(3);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findNameStatusesByIds'
+            }
+          ]
+        },
+        {
+          label: 'findActiveIdsByIds',
+          run: async () => {
+            const res = await repo.findActiveIdsByIds({
+              ids: [folder._id, searchTargetSkill._id, delPlanRoot._id],
+              teamId,
+              allowSystem: true
+            });
+            expect(res.sort()).toEqual([folder._id, searchTargetSkill._id].sort());
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findActiveIdsByIds'
+            }
+          ]
+        },
+        {
+          label: 'findDeletedIdsByIds',
+          run: async () => {
+            const res = await repo.findDeletedIdsByIds({
+              ids: [delPlanRoot._id, searchTargetSkill._id],
+              teamId: delPlanTeam
+            });
+            expect(res).toEqual([delPlanRoot._id]);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'findDeletedIdsByIds'
+            }
+          ]
+        },
+        {
+          label: 'listActivePersonalFolders',
+          run: async () => {
+            const res = await repo.listActivePersonalFolders({ teamId });
+            expect(res.map((item) => item._id)).toContain(folder._id);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                {
+                  table: AgentSkillTableName,
+                  index: ['fg_as_team_parent_del', 'fg_as_src_team_ctime', 'fg_as_src_team_utime']
+                }
+              ],
+              label: 'listActivePersonalFolders'
+            }
+          ]
+        },
+        {
+          label: 'listTeamTransferItems',
+          run: async () => {
+            const res = await repo.listTeamTransferItems({
+              teamId,
+              tmbId,
+              includeDeleted: true
+            });
+            expect(res.length).toBeGreaterThanOrEqual(3);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              label: 'listTeamTransferItems'
+            }
+          ]
+        },
+        {
+          label: 'listTeamIds',
+          run: async () => {
+            const res = await repo.listTeamIds({ teamId: delPlanTeam, includeDeleted: true });
+            expect(res).toHaveLength(105);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              label: 'listTeamIds'
+            }
+          ]
+        },
+        {
+          label: 'countByTeam',
+          run: async () => {
+            expect(await repo.countByTeam({ teamId: delPlanTeam })).toBe(105);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              sqlIncludes: /count\(\*\)/i,
+              label: 'countByTeam'
+            }
+          ]
+        },
+        {
+          label: 'existsActivePersonalSkillInFolders',
+          run: async () => {
+            expect(
+              await repo.existsActivePersonalSkillInFolders({
+                teamId,
+                skillIds: [searchTargetSkill._id],
+                parentIds: [folder._id]
+              })
+            ).toBe(true);
+          },
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                {
+                  table: AgentSkillTableName,
+                  index: ['PRIMARY', 'fg_as_team_parent_del']
+                }
+              ],
+              label: 'existsActivePersonalSkillInFolders'
+            }
+          ]
+        }
+      ];
+
+      for (const testCase of readPlanCases) {
+        const captured = await captureNonTx(testCase.run);
+        await assertExplainEntries({
+          captured,
+          label: testCase.label,
+          rules: testCase.rules
+        });
+      }
 
       const pendingCaptured = await captureNonTx(async () => {
         const rows = await Array.fromAsync(repo.iteratePendingCreationSkills());
@@ -4426,12 +4889,12 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_pending_create',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_pending_create' }],
             label: 'iteratePendingCreationSkills(page1)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_pending_create',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_pending_create' }],
             sqlIncludes: /`_id`\s*>\s*\?/,
             label: 'iteratePendingCreationSkills(page2)'
           }
@@ -4450,14 +4913,19 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_del_time',
+            scans: [
+              { table: 'r', index: 'fg_as_del_time' },
+              { table: 'p', index: ['fg_as_del_time', 'PRIMARY'] }
+            ],
             sqlIncludes: /delete_time/i,
             label: 'iterateDeletionRoots(page1)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: ['fg_as_del_time', 'PRIMARY'],
-            expectedTable: 'r',
+            scans: [
+              { table: 'r', index: ['fg_as_del_time', 'PRIMARY'] },
+              { table: 'p', index: ['fg_as_del_time', 'PRIMARY'] }
+            ],
             sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
             label: 'iterateDeletionRoots(page2)'
           }
@@ -4474,14 +4942,19 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_team_parent_del',
+            scans: [
+              { table: 'r', index: 'fg_as_team_parent_del' },
+              { table: 'p', index: ['fg_as_team_parent_del', 'PRIMARY'] }
+            ],
             sqlIncludes: /delete_time/i,
             label: 'iterateDeletionRoots(teamId,page1)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: ['fg_as_team_parent_del', 'PRIMARY'],
-            expectedTable: 'r',
+            scans: [
+              { table: 'r', index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: 'p', index: ['fg_as_team_parent_del', 'PRIMARY'] }
+            ],
             sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
             label: 'iterateDeletionRoots(teamId,page2)'
           }
@@ -4507,21 +4980,18 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             sqlIncludes: /for update/i,
             label: 'updateMetadataById(lock)'
           },
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'updateMetadataById(update)'
           },
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillCategoryTableName,
+            scans: [{ table: AgentSkillCategoryTableName, index: 'PRIMARY' }],
             label: 'updateMetadataById(deleteCategories)'
           }
         ]
@@ -4536,8 +5006,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'markDeletedByIds'
           }
         ]
@@ -4564,8 +5033,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'bindCurrentVersion'
           }
         ]
@@ -4587,8 +5055,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'markCreationFailed'
           }
         ]
@@ -4611,8 +5078,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'moveById'
           }
         ]
@@ -4634,8 +5100,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'setInheritPermission'
           }
         ]
@@ -4652,15 +5117,13 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             sqlIncludes: /for update/i,
             label: 'touchUpdateTimeById(lock)'
           },
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'touchUpdateTimeById(update)'
           }
         ]
@@ -4684,8 +5147,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'updateOwnerAndInheritPermission'
           }
         ]
@@ -4708,8 +5170,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'reassignOwnerByIds'
           }
         ]
@@ -4726,37 +5187,34 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_team_parent_del',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
             label: 'markDeletedByTeam(select,page1)'
           },
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'markDeletedByTeam(update,page1)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_team_parent_del',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
             sqlIncludes: /`_id`\s*>\s*\?/,
             label: 'markDeletedByTeam(select,page2)'
           },
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'markDeletedByTeam(update,page2)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_as_team_parent_del',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
             sqlIncludes: /`_id`\s*>\s*\?/,
             label: 'markDeletedByTeam(select,page3)'
           },
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'markDeletedByTeam(update,page3)'
           }
         ]
@@ -4784,40 +5242,34 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             sqlIncludes: /for update/i,
             label: 'deleteByIds(chunk1,lock)'
           },
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillCategoryTableName,
+            scans: [{ table: AgentSkillCategoryTableName, index: 'PRIMARY' }],
             label: 'deleteByIds(chunk1,deleteCategories)'
           },
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'deleteByIds(chunk1,deleteMain)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             sqlIncludes: /for update/i,
             label: 'deleteByIds(chunk2,lock)'
           },
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillCategoryTableName,
+            scans: [{ table: AgentSkillCategoryTableName, index: 'PRIMARY' }],
             label: 'deleteByIds(chunk2,deleteCategories)'
           },
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'PRIMARY',
-            expectedTable: AgentSkillTableName,
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
             label: 'deleteByIds(chunk2,deleteMain)'
           }
         ]

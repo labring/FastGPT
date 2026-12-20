@@ -1,4 +1,3 @@
-import type { CompiledQuery } from 'kysely';
 import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +22,11 @@ import {
   createOceanBaseTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
+import {
+  assertOceanBaseExplainEntries,
+  createOceanBaseExplainCapture,
+  type OceanBaseExplainPlanRule
+} from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
@@ -1442,54 +1445,15 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         repoToken: AgentSkillsVersionRepoToken
       });
 
-      type ExpectedPlanRule = {
-        sqlPrefix: 'select' | 'update' | 'delete';
-        expectedIndex: string;
-        sqlIncludes?: RegExp;
-        label: string;
-      };
-      const assertExplainEntries = async ({
+      const assertExplainEntries = ({
         captured,
         rules,
         label
       }: {
-        captured: readonly CompiledQuery[];
-        rules: readonly ExpectedPlanRule[];
+        captured: Parameters<typeof assertOceanBaseExplainEntries>[0]['captured'];
+        rules: readonly OceanBaseExplainPlanRule[];
         label: string;
-      }) => {
-        const plans = await explainQueries(captured);
-        expect(
-          plans.length,
-          `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
-        ).toBe(rules.length);
-        for (const [idx, rule] of rules.entries()) {
-          const entry = plans[idx];
-          expect(
-            entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix),
-            `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
-          ).toBe(true);
-          if (rule.sqlIncludes !== undefined) {
-            expect(
-              entry.sql,
-              `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
-            ).toMatch(rule.sqlIncludes);
-          }
-          expect(
-            entry.plan,
-            `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
-          ).not.toMatch(/TABLE FULL SCAN/i);
-          const obPlanRegex =
-            rule.expectedIndex === 'PRIMARY'
-              ? /(?:TABLE (?:GET|RANGE SCAN|SKIP SCAN)\s*\|\s*agent_skills_versions(?:\s|\||$)|TABLE (?:RANGE|SKIP|GET) SCAN\s*\|[^|\n]*\(PRIMARY(?:,[^)]*)?\))/
-              : new RegExp(
-                  `TABLE (?:RANGE|SKIP|GET) SCAN\\s*\\|[^|\\n]*\\(${rule.expectedIndex}(?:,[^)]*)?\\)`
-                );
-          expect(
-            obPlanRegex.test(entry.plan),
-            `Expected ${rule.label} EXPLAIN to select ${rule.expectedIndex}, got:\n${entry.plan}`
-          ).toBe(true);
-        }
-      };
+      }) => assertOceanBaseExplainEntries({ captured, explainQueries, rules, label });
 
       const pageQueries = await captureNonTx(async () => {
         const res = await repo.findPageBySkillId({ skillId: targetSkillId, offset: 0, limit: 5 });
@@ -1502,13 +1466,13 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_asv_skill_ctime_id',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'fg_asv_skill_ctime_id' }],
             sqlIncludes: /count\(\*\)/i,
             label: 'findPageBySkillId(count)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_asv_skill_ctime_id',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'fg_asv_skill_ctime_id' }],
             sqlIncludes: /order by/i,
             label: 'findPageBySkillId(list)'
           }
@@ -1533,13 +1497,13 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_asv_skill_ctime_id',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'fg_asv_skill_ctime_id' }],
             sqlIncludes: /count\(\*\).*NOT\s*\(`_id`\s*<=>\s*\?\)/is,
             label: 'findPageBySkillId(isCurrent=false,count)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'fg_asv_skill_ctime_id',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'fg_asv_skill_ctime_id' }],
             sqlIncludes: /NOT\s*\(`_id`\s*<=>\s*\?\).*order by/is,
             label: 'findPageBySkillId(isCurrent=false,list)'
           }
@@ -1563,13 +1527,13 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'PRIMARY' }],
             sqlIncludes: /count\(\*\)/i,
             label: 'findPageBySkillId(isCurrent=true,count)'
           },
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'PRIMARY' }],
             sqlIncludes: /order by/i,
             label: 'findPageBySkillId(isCurrent=true,list)'
           }
@@ -1587,7 +1551,7 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'PRIMARY' }],
             label: 'findByIdAndSkillId'
           }
         ]
@@ -1603,7 +1567,7 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'select',
-            expectedIndex: 'PRIMARY',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'PRIMARY' }],
             label: 'findStorageByIds'
           }
         ]
@@ -1625,7 +1589,7 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'update',
-            expectedIndex: 'PRIMARY',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'PRIMARY' }],
             label: 'updateVersionNameByIdAndSkillId'
           }
         ]
@@ -1640,7 +1604,7 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         rules: [
           {
             sqlPrefix: 'delete',
-            expectedIndex: 'fg_asv_skill_ctime_id',
+            scans: [{ table: AgentSkillsVersionTableName, index: 'fg_asv_skill_ctime_id' }],
             label: 'deleteBySkillIds'
           }
         ]
