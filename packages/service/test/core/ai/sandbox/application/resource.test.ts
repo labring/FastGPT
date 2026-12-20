@@ -1,4 +1,9 @@
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
@@ -394,7 +399,9 @@ describe('sandbox resource lifecycle', () => {
         mountPath: '/workspace'
       }
     });
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(noArchive);
+    mocks.findSandboxInstanceBySandboxId
+      .mockResolvedValueOnce(noArchive)
+      .mockResolvedValueOnce(noArchive);
     const claimedNoArchive = {
       ...noArchive,
       status: 'deleting',
@@ -898,5 +905,152 @@ describe('sandbox resource lifecycle', () => {
 
     expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
+  });
+
+  it('fails closed before destroying container or volume when preflight rejects mixed tx repos, and deletes on OceanBase post-OB-2', async () => {
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const obTxSpy = vi.fn(async ({ execute }: any) => execute(mockOb.db));
+    const mongoTxSpy = vi.fn(async ({ execute }: any) => execute(undefined));
+    const originalResolveDialect = dalTransaction.resolveTransactionDialect;
+    const resolveDialectSpy = vi
+      .spyOn(dalTransaction, 'resolveTransactionDialect')
+      .mockImplementation((repos) => {
+        if (repos?.includes(S3TtlRepoToken)) {
+          throw new DbConfigurationError('simulated mixed dialect');
+        }
+        return originalResolveDialect(repos);
+      });
+    const restoreMongo = () => {
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+        transactionRunner: mongoTxSpy
+      });
+    };
+    const lease = { signal: new AbortController().signal, assertValid: vi.fn() } as any;
+
+    try {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: obTxSpy,
+        fallbackMongo: {
+          mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+          transactionRunner: mongoTxSpy
+        }
+      });
+
+      // 1. 已知带归档实例：在 claimOperation 与远端容器/卷销毁前即被 fail-closed 拒绝
+      await expect(
+        deleteSandboxResourceWithinLease({
+          current: createResource(),
+          lease
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
+      expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
+      expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+      expect(obTxSpy).not.toHaveBeenCalled();
+      expect(mongoTxSpy).not.toHaveBeenCalled();
+
+      // 2. TOCTOU：预读无归档，但 claimOperation 返回的新快照带归档；仍在不可逆远端删除前 fail-closed 拒绝
+      const noArchive = createResource({
+        storage: {
+          volumes: [
+            {
+              name: 'workspace',
+              claimName: 'fastgpt-session-sandbox-1-current',
+              mountPath: '/workspace'
+            }
+          ],
+          mountPath: '/workspace'
+        }
+      });
+      mocks.claimSandboxOperation.mockResolvedValueOnce(createClaimed('deleting', 'delete'));
+      await expect(
+        deleteSandboxResourceWithinLease({
+          current: noArchive,
+          lease
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
+      expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+      expect(obTxSpy).not.toHaveBeenCalled();
+
+      // 3. 无归档实例：动态裁剪 S3TtlRepoToken，在混合模式下直接走 OceanBase 事务完成删除
+      resolveDialectSpy.mockRestore();
+      const claimedNoArchive = {
+        ...noArchive,
+        status: 'deleting',
+        operation: {
+          id: 'op-hybrid-no-archive',
+          type: 'delete',
+          phase: 'claimed',
+          startedAt: new Date(),
+          heartbeatAt: new Date()
+        }
+      };
+      mocks.claimSandboxOperation.mockResolvedValueOnce(claimedNoArchive);
+      mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+        ...claimedNoArchive,
+        operation: { ...claimedNoArchive.operation, phase }
+      }));
+      mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(noArchive);
+      await deleteSandboxResourceWithinLease({ current: noArchive, lease });
+      expect(obTxSpy).toHaveBeenCalledTimes(1);
+      expect(mongoTxSpy).not.toHaveBeenCalled();
+      expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+      expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+        expect.objectContaining({ operationId: 'op-hybrid-no-archive', tx: expect.anything() })
+      );
+
+      // 3b. OB-2 合入后 S3TtlRepoToken 已支持 OceanBase：带归档实例在真实混合模式下走 OceanBase 事务并登记 Outbox。
+      obTxSpy.mockClear();
+      mocks.deleteClaimedSandboxRecord.mockClear();
+      const claimedWithArchive = createClaimed('deleting', 'delete');
+      mocks.claimSandboxOperation.mockResolvedValueOnce(claimedWithArchive);
+      mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+        ...claimedWithArchive,
+        operation: { ...claimedWithArchive.operation, phase }
+      }));
+      await deleteSandboxResourceWithinLease({ current: createResource(), lease });
+      expect(obTxSpy).toHaveBeenCalledTimes(1);
+      expect(mongoTxSpy).not.toHaveBeenCalled();
+      expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operationId: claimedWithArchive.operation.id,
+          tx: expect.anything()
+        })
+      );
+      expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bucketName: 'private',
+          key: 'sandbox/sandbox-1/gen1.tar.zst',
+          delayMs: 0,
+          tx: expect.anything()
+        })
+      );
+
+      // 4. 事务内 TOCTOU：claimed 无归档，但事务内复核发现新写入归档，中止事务不删库也不越界访问 S3TtlRepoToken
+      mocks.scheduleS3Deletion.mockClear();
+      mocks.claimSandboxOperation.mockResolvedValueOnce(claimedNoArchive);
+      mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+        ...claimedNoArchive,
+        operation: { ...claimedNoArchive.operation, phase }
+      }));
+      mocks.deleteClaimedSandboxRecord.mockClear();
+      mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(createResource());
+      await expect(deleteSandboxResourceWithinLease({ current: noArchive, lease })).rejects.toThrow(
+        /archive changed after delete claim/
+      );
+      expect(mocks.deleteClaimedSandboxRecord).not.toHaveBeenCalled();
+      expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+    } finally {
+      resolveDialectSpy.mockRestore();
+      await closeDbRuntime();
+      restoreMongo();
+    }
   });
 });
