@@ -709,6 +709,43 @@ describe('dispatchAgentDatasetSearch', () => {
       ])
     );
   });
+
+  it('normalizes and deduplicates uppercase 24-hex datasetIds in agent dataset search', async () => {
+    const datasetId = '6b23a389681a1ecb8ac18a73';
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 2,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: 'hello' }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [datasetId.toUpperCase(), datasetId].map((id) => ({
+          datasetId: id,
+          name: 'dataset',
+          vectorModel: { model: 'text-embedding-3-small' }
+        })),
+        searchMode: DatasetSearchModeEnum.embedding,
+        authTmbId: true
+      }
+    });
+
+    expect(filterDatasetsByTmbIdMock).toHaveBeenCalledWith({
+      datasetIds: [datasetId],
+      tmbId: 'tmb_1'
+    });
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [datasetId]
+      })
+    );
+  });
 });
 
 import { serviceEnv } from '../../../../../../../env';

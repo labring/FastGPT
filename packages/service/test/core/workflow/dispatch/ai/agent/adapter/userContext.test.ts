@@ -10,7 +10,10 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { filterDatasetsByTmbId } from '@fastgpt/service/core/dataset/utils';
-import { useUserContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/adapter/userContext';
+import {
+  loadAgentDatasetContext,
+  useUserContext
+} from '@fastgpt/service/core/workflow/dispatch/ai/agent/adapter/userContext';
 import {
   buildAgentLoopCoreInputFilesPrompt,
   buildAgentLoopCoreSkillsPrompt,
@@ -1041,6 +1044,38 @@ describe('useUserContext', () => {
         expect(text).not.toContain('## 对话文件');
       }
     );
+  });
+
+  it('normalizes and deduplicates uppercase 24-hex datasetIds in loadAgentDatasetContext without losing live metadata', async () => {
+    const datasetId = '6b277e680c4d0f7bff04abcd';
+    listSummariesByIdsMock.mockResolvedValueOnce([
+      {
+        _id: datasetId,
+        name: 'Live Production KB',
+        intro: 'Critical KB intro for Agent'
+      }
+    ]);
+
+    const result = await loadAgentDatasetContext({
+      selectedDataset: [{ datasetId: datasetId.toUpperCase() }, { datasetId, name: 'Stale Name' }],
+      tmbId: 'tmb_1',
+      authTmbId: true
+    });
+
+    expect(filterDatasetsByTmbId).toHaveBeenCalledWith({
+      datasetIds: [datasetId],
+      tmbId: 'tmb_1'
+    });
+    expect(listSummariesByIdsMock).toHaveBeenCalledWith({
+      ids: [datasetId]
+    });
+    expect(result).toEqual([
+      {
+        datasetId,
+        name: 'Live Production KB',
+        intro: 'Critical KB intro for Agent'
+      }
+    ]);
   });
 });
 

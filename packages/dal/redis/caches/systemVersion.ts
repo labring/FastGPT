@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   asRedisLogicalKey,
   redisCacheAdapter,
@@ -35,7 +36,9 @@ export class SystemVersionCache {
 
   private getBaseKey = (key: string) => asRedisLogicalKey(`${SYSTEM_VERSION_PREFIX}${key}`);
   private getKey = ({ key, id }: { key: string; id?: string }) =>
-    id ? asRedisLogicalKey(`${this.getBaseKey(key)}:${id}`) : this.getBaseKey(key);
+    id
+      ? asRedisLogicalKey(`${this.getBaseKey(key)}:${normalizeEntityId(String(id))}`)
+      : this.getBaseKey(key);
 
   /** 返回已有版本；key 不存在时原子写入并返回新的永久版本。 */
   getOrInitialize = ({ key, id }: { key: string; id?: string }) =>

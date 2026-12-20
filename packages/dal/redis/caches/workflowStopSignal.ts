@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
@@ -41,10 +42,8 @@ export const getWorkflowStopSignalKey = ({
     });
   }
 
-  // 与会话租约使用相同的 ObjectId 规范化，保证停止 API 和生成入口能命中同一信号。
-  const normalizedSourceId = /^[0-9a-f]{24}$/i.test(parsed.data.sourceId)
-    ? parsed.data.sourceId.toLowerCase()
-    : parsed.data.sourceId;
+  // 与会话租约使用相同的 EntityId 规范化，保证停止 API 和生成入口能命中同一信号。
+  const normalizedSourceId = normalizeEntityId(parsed.data.sourceId);
   return asRedisLogicalKey(
     `${WORKFLOW_STOP_SIGNAL_PREFIX}:${parsed.data.sourceType}:${normalizedSourceId}:${parsed.data.chatId}`
   );

@@ -317,6 +317,55 @@ describe('DatasetPermissionSyncMQService', () => {
     expect(fullSync.remove).not.toHaveBeenCalled();
   });
 
+  it('clears legacy uppercase targeted failures matching normalized dedup key without touching other targets or full syncs', async () => {
+    const upperDatasetId = '65F000000000000000000C01';
+    const lowerDatasetId = upperDatasetId.toLowerCase();
+    const upperColA = '65F000000000000000000C02';
+    const lowerColA = upperColA.toLowerCase();
+    const upperColB = '65F000000000000000000C03';
+
+    const legacySameTarget = {
+      id: '8',
+      name: `${upperDatasetId}:legacyhash000000`,
+      data: { datasetId: upperDatasetId, collectionIds: [upperColA] },
+      remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    };
+    const otherTarget = {
+      id: '9',
+      name: `${upperDatasetId}:otherhash0000000`,
+      data: { datasetId: upperDatasetId, collectionIds: [upperColB] },
+      remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    };
+    const fullSync = {
+      id: '7',
+      name: upperDatasetId,
+      data: { datasetId: upperDatasetId },
+      remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    };
+
+    const queue = {
+      getFailedCount: vi.fn().mockResolvedValue(3),
+      getFailed: vi.fn().mockResolvedValue([legacySameTarget, otherTarget, fullSync])
+    };
+    const binding = createBinding(queue);
+    const service = new DatasetPermissionSyncMQService(binding, createLeaseCache(allowLease()));
+    service.getWorker(vi.fn().mockResolvedValue(undefined));
+
+    const jobData = { datasetId: lowerDatasetId, collectionIds: [lowerColA] };
+    await getWrappedProcessor(binding)(
+      createJob({
+        id: '10',
+        name: getDatasetPermissionSyncJobKey(jobData),
+        data: jobData
+      }),
+      'token'
+    );
+
+    expect(legacySameTarget.remove).toHaveBeenCalledTimes(1);
+    expect(otherTarget.remove).not.toHaveBeenCalled();
+    expect(fullSync.remove).not.toHaveBeenCalled();
+  });
+
   it('skips the failed scan when there is no failure', async () => {
     const queue = { getFailedCount: vi.fn().mockResolvedValue(0), getFailed: vi.fn() };
     const binding = createBinding(queue);

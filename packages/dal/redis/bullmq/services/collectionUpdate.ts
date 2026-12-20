@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import type { Processor, Queue, Worker, WorkerOptions } from '../types';
@@ -51,12 +52,17 @@ export class CollectionUpdateMQService {
 
   /** 以 collectionId 去重并延迟五秒投递 update 任务。 */
   async pushJob(data: CollectionUpdateJobData) {
-    const jobId = `collection-update-${data.collectionId}`;
+    const normalizedData: CollectionUpdateJobData = {
+      teamId: normalizeEntityId(String(data.teamId)),
+      datasetId: normalizeEntityId(String(data.datasetId)),
+      collectionId: normalizeEntityId(String(data.collectionId))
+    };
+    const jobId = `collection-update-${normalizedData.collectionId}`;
 
     try {
       const queue = this.getQueue();
       const addJob = () =>
-        queue.add('updateCollection', data, {
+        queue.add('updateCollection', normalizedData, {
           jobId,
           delay: 5000
         });

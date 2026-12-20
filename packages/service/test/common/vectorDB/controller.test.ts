@@ -10,6 +10,7 @@ import {
   mockVectorEmbRecall,
   mockVectorFullTextRecall,
   mockVectorInit,
+  mockListVectorIds,
   mockGetVectorCount,
   resetVectorMocks
 } from '@test/mocks/common/vector';
@@ -58,6 +59,7 @@ import {
   getVectorCountByTeamId,
   getVectorCount,
   insertDatasetDataVector,
+  listVectorIds,
   deleteScopedVectors
 } from '@fastgpt/service/common/vectorDB/controller';
 
@@ -230,6 +232,80 @@ describe('VectorDB Controller', () => {
       mockVectorFullTextRecall.mockReset().mockRejectedValue(new Error('offline'));
       await expect(recallFullTextFromVectorStore(props)).rejects.toThrow('offline');
       expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(4);
+    });
+
+    it('normalizes uppercase 24-hex scope IDs before calling vector store recall and count', async () => {
+      const teamId = '6b23a389681a1ecb8ac18a01';
+      const datasetId = '6b23a389681a1ecb8ac18a02';
+      const collectionId = '6b23a389681a1ecb8ac18a03';
+      mockVectorFullTextRecall.mockResolvedValueOnce({ results: [] });
+      mockVectorEmbRecall.mockResolvedValueOnce({ results: [] });
+      mockGetVectorCount.mockResolvedValueOnce(7);
+
+      await recallFullTextFromVectorStore({
+        teamId: teamId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        query: 'alpha',
+        limit: 5,
+        forbidCollectionIdList: [collectionId.toUpperCase()],
+        filterCollectionIdList: [collectionId.toUpperCase()]
+      });
+      expect(mockVectorFullTextRecall).toHaveBeenLastCalledWith({
+        teamId,
+        datasetIds: [datasetId],
+        query: 'alpha',
+        limit: 5,
+        forbidCollectionIdList: [collectionId],
+        filterCollectionIdList: [collectionId]
+      });
+
+      await recallFromVectorStore({
+        teamId: teamId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        vector: [0.1],
+        limit: 5,
+        hnswEfSearch: 200,
+        forbidCollectionIdList: [collectionId.toUpperCase()],
+        filterCollectionIdList: [collectionId.toUpperCase()]
+      });
+      expect(mockVectorEmbRecall).toHaveBeenLastCalledWith({
+        teamId,
+        datasetIds: [datasetId],
+        vector: [0.1],
+        limit: 5,
+        hnswEfSearch: 200,
+        forbidCollectionIdList: [collectionId],
+        filterCollectionIdList: [collectionId]
+      });
+
+      await expect(
+        getVectorCount({
+          teamId: teamId.toUpperCase(),
+          datasetId: datasetId.toUpperCase(),
+          collectionId: collectionId.toUpperCase()
+        })
+      ).resolves.toBe(7);
+      expect(mockGetVectorCount).toHaveBeenLastCalledWith({
+        teamId,
+        datasetId,
+        collectionId
+      });
+
+      mockListVectorIds.mockResolvedValueOnce(['1', '2']);
+      await expect(
+        listVectorIds({
+          teamId: teamId.toUpperCase(),
+          datasetId: datasetId.toUpperCase(),
+          collectionId: collectionId.toUpperCase(),
+          limit: 10
+        })
+      ).resolves.toEqual(['1', '2']);
+      expect(mockListVectorIds).toHaveBeenLastCalledWith({
+        teamId,
+        datasetId,
+        collectionId,
+        limit: 10
+      });
     });
   });
 

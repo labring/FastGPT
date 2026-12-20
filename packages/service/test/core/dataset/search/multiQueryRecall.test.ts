@@ -108,15 +108,19 @@ describe('multiQueryRecall collection filter routing', () => {
   });
 
   it('passes the intersection of the readable set and the metadata filter', async () => {
-    filterCollectionByMetadataMock.mockResolvedValue(['a', 'b']);
+    const sharedCollectionId = '6b277e6c0c4d0f7bff04abcd';
+    filterCollectionByMetadataMock.mockResolvedValue(['a', sharedCollectionId]);
 
-    await multiQueryRecall({ ...baseParams, readableCollectionIdList: ['b', 'c'] });
+    await multiQueryRecall({
+      ...baseParams,
+      readableCollectionIdList: [sharedCollectionId.toUpperCase(), 'c']
+    });
 
     expect(embeddingRecallMock).toHaveBeenCalledWith(
-      expect.objectContaining({ filterCollectionIdList: ['b'] })
+      expect.objectContaining({ filterCollectionIdList: [sharedCollectionId] })
     );
     expect(fullTextRecallMock).toHaveBeenCalledWith(
-      expect.objectContaining({ filterCollectionIdList: ['b'] })
+      expect.objectContaining({ filterCollectionIdList: [sharedCollectionId] })
     );
   });
 

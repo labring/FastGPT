@@ -1,4 +1,5 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import type {
   DatasetSearchTagCondition,
@@ -21,7 +22,10 @@ export const search = async ({
 }: DatasetSearchProps): Promise<DatasetSearchResult> => {
   const start = Date.now();
   const { actor, capabilities } = context;
-  const datasetIds = [...new Set(input.scope.datasetIds)];
+  const normalizedTeamId = normalizeEntityId(String(actor.teamId));
+  const datasetIds = [
+    ...new Set(input.scope.datasetIds.map((id) => normalizeEntityId(String(id))))
+  ];
   if (datasetIds.length === 0)
     throw new UserConfigError(
       'At least one dataset is required',
@@ -32,7 +36,8 @@ export const search = async ({
   const datasets = await Promise.all(
     datasetIds.map(async (datasetId) => {
       const dataset = await deps.permissions.loadReadableDataset({ actor, datasetId });
-      if (String(dataset.teamId) !== actor.teamId) throw DatasetErrEnum.unAuthDataset;
+      if (normalizeEntityId(String(dataset.teamId)) !== normalizedTeamId)
+        throw DatasetErrEnum.unAuthDataset;
       if (dataset.type === DatasetTypeEnum.folder) {
         throw new UserConfigError(
           'Search targets must be datasets, not folders',
@@ -43,7 +48,7 @@ export const search = async ({
     })
   );
   const imageKeys = [...new Set(input.query.imageKeys)];
-  if (imageKeys.some((key) => !deps.images.isAuthorizedKey({ key, teamId: actor.teamId }))) {
+  if (imageKeys.some((key) => !deps.images.isAuthorizedKey({ key, teamId: normalizedTeamId }))) {
     throw new UserConfigError(
       'Query images must be temporary files uploaded by the current team',
       i18nT('dataset:search_query_images_must_belong_to_team')
@@ -70,7 +75,9 @@ export const search = async ({
   }
   if (
     input.retrieval.mode !== DatasetSearchModeEnum.fullTextRecall &&
-    vectorModels.some((model) => model.modelId !== vectorModel.modelId)
+    vectorModels.some(
+      (model) => normalizeEntityId(model.modelId) !== normalizeEntityId(vectorModel.modelId)
+    )
   ) {
     throw new UserConfigError(
       'Multi-dataset vector search requires all datasets to use the same embedding model',
@@ -110,8 +117,8 @@ export const search = async ({
   };
   const topk = input.result.topk;
   const result = await deps.recall({
-    teamId: actor.teamId,
-    tmbId: actor.tmbId,
+    teamId: normalizedTeamId,
+    tmbId: normalizeEntityId(String(actor.tmbId)),
     histories: context.histories ?? [],
     userKey: context.userKey,
     datasetIds,

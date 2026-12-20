@@ -3,6 +3,7 @@ import {
   RedisLeaseUnavailableError,
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches/lease';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 const lockTtlMs = 10 * 60 * 1000;
 const defaultWaitTimeoutMs = 8000;
@@ -16,7 +17,7 @@ export const withUserLock = async <T>(
   target: string | { userId: string; waitTimeoutMs?: number },
   fn: (context: RedisLeaseContext) => Promise<T>
 ) => {
-  const userId = typeof target === 'string' ? target : target.userId;
+  const userId = normalizeEntityId(String(typeof target === 'string' ? target : target.userId));
   const waitTimeoutMs =
     typeof target === 'string'
       ? defaultWaitTimeoutMs
@@ -46,7 +47,7 @@ export const withUserLock = async <T>(
 /** 在团队维度串行化会同时修改团队归属、成员关系或团队资源的操作。 */
 export const withTeamLock = async <T>(teamId: string, fn: () => Promise<T>) =>
   leaseCache.withLease({
-    key: `team:${String(teamId)}`,
+    key: `team:${normalizeEntityId(String(teamId))}`,
     label: 'team-operation',
     ttlMs: lockTtlMs,
     fn: () => fn()

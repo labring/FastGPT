@@ -808,7 +808,9 @@ const resolvePreservedUnresolvedToolResources = async ({
   if (unresolvedToolCandidates.length === 0 || baseline.length === 0) return [];
 
   const baselineModelIds = new Set(
-    baseline.filter((resource) => resource.type === 'model').map((resource) => resource.id)
+    baseline
+      .filter((resource) => resource.type === 'model')
+      .map((resource) => normalizeEntityId(resource.id.trim()))
   );
   const baselineDatasetIds = new Set(
     baseline
@@ -856,18 +858,31 @@ const resolvePreservedUnresolvedToolResources = async ({
       resolveModelId
     });
     for (const [key, modelId] of currentEntries.models) {
-      if (!baselineModelIds.has(modelId)) continue;
-      if (draftGroups.some((draftEntries) => draftEntries.models.get(key) === modelId)) {
-        preserved.push({ type: 'model', id: modelId });
+      const normalizedModelId = normalizeEntityId(modelId);
+      if (!baselineModelIds.has(normalizedModelId)) continue;
+      if (
+        draftGroups.some((draftEntries) => {
+          const draftModelId = draftEntries.models.get(key);
+          return (
+            draftModelId !== undefined && normalizeEntityId(draftModelId) === normalizedModelId
+          );
+        })
+      ) {
+        preserved.push({ type: 'model', id: normalizedModelId });
       }
     }
     for (const [key, datasetIds] of currentEntries.datasets) {
       for (const datasetId of datasetIds) {
-        if (!baselineDatasetIds.has(datasetId)) continue;
+        const normalizedDatasetId = normalizeEntityId(datasetId);
+        if (!baselineDatasetIds.has(normalizedDatasetId)) continue;
         if (
-          draftGroups.some((draftEntries) => draftEntries.datasets.get(key)?.includes(datasetId))
+          draftGroups.some((draftEntries) =>
+            draftEntries.datasets
+              .get(key)
+              ?.some((draftId) => normalizeEntityId(draftId) === normalizedDatasetId)
+          )
         ) {
-          preserved.push({ type: 'dataset', id: datasetId });
+          preserved.push({ type: 'dataset', id: normalizedDatasetId });
         }
       }
     }

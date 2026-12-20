@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { z } from 'zod';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../../adapter';
 import { RedisInvalidResponseError } from '../../runtime/errors';
@@ -191,11 +192,12 @@ export class SessionTokenCache {
 
   /** 按稳定用户前缀仅扫描设备会话 ID（不读取或反序列化 value），避免单条脏数据阻断全设备撤销或计数。 */
   async listSessionIdsByUser(userId: string): Promise<string[]> {
-    if (!/^[\w-]+$/.test(userId)) throw new Error('Invalid session user ID');
+    const normalizedUserId = normalizeEntityId(String(userId));
+    if (!/^[\w-]+$/.test(normalizedUserId)) throw new Error('Invalid session user ID');
     const keyPrefix = 'session-token:{';
     const sessionIds = new Set<string>();
     for await (const keys of this.redis.iterateByPrefix({
-      prefix: asRedisLogicalKey(`${keyPrefix}${userId}`)
+      prefix: asRedisLogicalKey(`${keyPrefix}${normalizedUserId}`)
     })) {
       for (const key of keys) {
         if (!key.startsWith(keyPrefix) || !key.endsWith('}')) continue;

@@ -91,7 +91,7 @@ export const getAuthorizedModelIds = async ({
       catalogVersion: handle.version,
       hasManagePer
     });
-    if (cached) return new Set(cached.modelIds);
+    if (cached) return new Set(cached.modelIds.map(normalizeEntityId));
   }
 
   const [groups, orgs, aclList] = await Promise.all([
@@ -106,7 +106,7 @@ export const getAuthorizedModelIds = async ({
   const orgIds = new Set(orgs.map((org) => String(org.orgId)));
   // 配置过任意 ACL 的系统模型不再默认开放。
   const configuredResourceIds = new Set(
-    aclList.flatMap((acl) => (acl.resourceId ? [String(acl.resourceId)] : []))
+    aclList.flatMap((acl) => (acl.resourceId ? [normalizeEntityId(String(acl.resourceId))] : []))
   );
   // 模型沿用任一 collaborator 授权即可的规则：个人、用户组、直属组织任一命中读权限即授权，
   // 不用个人 ACL 覆盖组或组织授权。
@@ -114,11 +114,11 @@ export const getAuthorizedModelIds = async ({
     aclList.flatMap((acl) => {
       if (!acl.resourceId) return [];
       const isHit =
-        (acl.tmbId && String(acl.tmbId) === tmbId) ||
+        (acl.tmbId && normalizeEntityId(String(acl.tmbId)) === tmbId) ||
         (acl.groupId && groupIds.has(String(acl.groupId))) ||
         (acl.orgId && orgIds.has(String(acl.orgId)));
       return isHit && new Permission({ role: acl.permission }).hasReadPer
-        ? [String(acl.resourceId)]
+        ? [normalizeEntityId(String(acl.resourceId))]
         : [];
     })
   );
@@ -126,12 +126,20 @@ export const getAuthorizedModelIds = async ({
   const models = includeInactive ? handle.getAllModels() : handle.getActiveModels();
   const authorizedIds = models
     .filter((model) => {
-      if (isTeamModel(model)) return model.tmbId === tmbId || grantedIds.has(model.modelId);
+      if (isTeamModel(model)) {
+        return (
+          (typeof model.tmbId === 'string' && normalizeEntityId(model.tmbId) === tmbId) ||
+          grantedIds.has(normalizeEntityId(model.modelId))
+        );
+      }
+      const normalizedModelId = normalizeEntityId(model.modelId);
       return (
-        hasManagePer || !configuredResourceIds.has(model.modelId) || grantedIds.has(model.modelId)
+        hasManagePer ||
+        !configuredResourceIds.has(normalizedModelId) ||
+        grantedIds.has(normalizedModelId)
       );
     })
-    .map((model) => model.modelId);
+    .map((model) => normalizeEntityId(model.modelId));
 
   if (!isOutLink && !includeInactive) {
     await setMemberModelsCache({
@@ -173,7 +181,7 @@ export const authModels = async ({
 
   if (actor.source === 'outLink' || action === 'use') {
     const authorizedIds = await getAuthorizedModelIds({ actor, handle });
-    return ids.filter((modelId) => !authorizedIds.has(modelId));
+    return ids.filter((modelId) => !authorizedIds.has(normalizeEntityId(modelId)));
   }
 
   const normalizedTmbId = normalizeEntityId(String(actor.tmbId));
@@ -183,7 +191,8 @@ export const authModels = async ({
     if (!model) return true;
 
     if (isTeamModel(model)) {
-      const isOwner = model.tmbId === normalizedTmbId;
+      const isOwner =
+        typeof model.tmbId === 'string' && normalizeEntityId(model.tmbId) === normalizedTmbId;
       return action === 'config' ? !(isOwner && hasModelCreatePer) : !isOwner;
     }
     // 系统模型配置只能由 root 修改；授权可由团队管理员维护。
@@ -222,12 +231,17 @@ export const assertAuthModels = async <T extends `${ModelTypeEnum}` = `${ModelTy
   }
 
   // 无权限判断已排除不存在的 ID；use 场景或显式指定 type/vision 时通过 getModelData 校验可用性与类型。
+  const seenModelIds = new Set<string>();
   const models = [...new Set(modelIds)].flatMap((modelId) => {
     const model =
       action === 'use' || type !== undefined || vision !== undefined
         ? handle.getModelData({ modelId }, { type, vision })
         : handle.findModelData({ modelId });
-    return model ? [model as Extract<AIModelDataType, { type: T }>] : [];
+    if (!model) return [];
+    const canonicalModelId = normalizeEntityId(model.modelId);
+    if (seenModelIds.has(canonicalModelId)) return [];
+    seenModelIds.add(canonicalModelId);
+    return [model as Extract<AIModelDataType, { type: T }>];
   });
   return { handle, models };
 };

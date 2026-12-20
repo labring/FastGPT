@@ -110,10 +110,11 @@ describe.sequential('embeddingRecall collection permission re-check', () => {
       indexes: [{ dataId: 'vec-hidden', text: 'hidden question' }]
     });
 
-    // 向量库「泄漏」：即便已下发 filterCollectionIdList，仍返回不可读 collection 的命中。
+    // 向量库「泄漏」：即便已下发 filterCollectionIdList，仍返回不可读 collection 的命中；
+    // 同时以大写 24-hex collectionId 覆盖向量命中查表时的大小写归一化。
     recallFromVectorStoreMock.mockResolvedValue({
       results: [
-        { id: 'vec-readable', collectionId: String(readableCollection._id) },
+        { id: 'vec-readable', collectionId: String(readableCollection._id).toUpperCase() },
         { id: 'vec-hidden', collectionId: String(hiddenCollection._id) }
       ]
     });

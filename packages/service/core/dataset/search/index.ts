@@ -1,3 +1,4 @@
+import { normalizeEntityId, toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { withDatasetSearchPerf } from '../../../common/opsPerf/datasetSearch';
 import { getVectorCount } from '../../../common/vectorDB/controller';
 import type { DefaultSearchDatasetDataProps, SearchDatasetDataResponse } from './type';
@@ -19,13 +20,15 @@ export const defaultSearchDatasetData = async ({
   userKey,
   ...props
 }: DefaultSearchDatasetDataProps): Promise<SearchDatasetDataResponse> => {
+  const teamId = normalizeEntityId(String(props.teamId));
+  const datasetIds = toUniqueNormalizedIds(props.datasetIds);
   const textQueries = props.textQueries.map((query) => query.trim()).filter(Boolean);
   const query = textQueries.join('\n');
 
   return withDatasetSearchPerf(
     {
-      teamId: props.teamId,
-      datasetIds: props.datasetIds,
+      teamId,
+      datasetIds,
       textQueries,
       queryChars: query.length,
       imageQueryCount: props.imageQueries?.length ?? 0,
@@ -46,9 +49,9 @@ export const defaultSearchDatasetData = async ({
             embeddingModel: props.model,
             extensionBg: datasetSearchExtensionBg,
             histories: props.histories,
-            datasetIds: props.datasetIds,
+            datasetIds,
             userKey,
-            teamId: props.teamId,
+            teamId,
             stopSignal: props.stopSignal
           })
         : {
@@ -59,6 +62,8 @@ export const defaultSearchDatasetData = async ({
 
       const result = await searchDatasetData({
         ...props,
+        teamId,
+        datasetIds,
         userKey,
         reRankQuery,
         textQueries: searchQueries,

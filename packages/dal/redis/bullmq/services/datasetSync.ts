@@ -4,6 +4,7 @@ import { removeSupersededFailedJobs } from '../failed-job-cleanup';
 import { QueueNames } from '../names';
 import { defaultWorkerOptions, fastRetryJobOptions } from '../options';
 import type { Processor, Queue, Worker } from '../types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetStatusEnum, datasetSyncIntervalMs } from '@fastgpt/global/core/dataset/constants';
 
 // 仅在 Worker 包装层内传递。业务执行成功也可能返回 undefined，不能据此判断是否跳过。
@@ -40,12 +41,13 @@ export class DatasetSyncMQService {
       async (job, token) => {
         const result = await processor(job, token);
         if (result === SKIP_DATASET_SYNC) return;
-        const datasetId = String(job.data.datasetId);
+        const datasetId = normalizeEntityId(String(job.data.datasetId));
 
         await removeSupersededFailedJobs({
           queue: this.getQueue(),
           job,
-          match: (failedJob) => String(failedJob.data?.datasetId ?? '') === datasetId,
+          match: (failedJob) =>
+            normalizeEntityId(String(failedJob.data?.datasetId ?? '')) === datasetId,
           onRemoveError: (failedJob, error) => {
             this.binding.getLogger().warn('[datasetSync] remove failed job failed', {
               datasetId,
@@ -72,16 +74,17 @@ export class DatasetSyncMQService {
 
   /** 手动同步和按周期补跑分别去重，避免过期的补跑吞掉手动请求。 */
   addJob(data: DatasetSyncJobData) {
-    const datasetId = String(data.datasetId);
+    const datasetId = normalizeEntityId(String(data.datasetId));
+    const normalizedData: DatasetSyncJobData = { ...data, datasetId };
     const id =
       data.scheduledFor === undefined ? datasetId : `catchup-${datasetId}-${data.scheduledFor}`;
-    return this.getQueue().add(datasetId, data, { deduplication: { id } });
+    return this.getQueue().add(datasetId, normalizedData, { deduplication: { id } });
   }
 
   /** 将 BullMQ 状态转换为业务侧 dataset sync 状态。 */
   async getDatasetStatus(datasetId: string) {
     const queue = this.getQueue();
-    const jobId = await queue.getDeduplicationJobId(datasetId);
+    const jobId = await queue.getDeduplicationJobId(normalizeEntityId(String(datasetId)));
     if (!jobId) {
       return { status: DatasetStatusEnum.active, errorMsg: undefined };
     }
@@ -107,7 +110,7 @@ export class DatasetSyncMQService {
 
   /** 创建或更新 dataset sync 的每日 scheduler。 */
   upsertScheduler(data: DatasetSyncJobData, startDate?: number) {
-    const datasetId = String(data.datasetId);
+    const datasetId = normalizeEntityId(String(data.datasetId));
 
     return this.getQueue().upsertJobScheduler(
       datasetId,
@@ -117,7 +120,7 @@ export class DatasetSyncMQService {
       },
       {
         name: datasetId,
-        data
+        data: { ...data, datasetId }
       }
     );
   }
@@ -131,16 +134,17 @@ export class DatasetSyncMQService {
 
   /** 每批两次流水线读取。先取 BullMQ 的周期起点，再只读对应任务的 opts，由 BullMQ 解码。 */
   async getScheduledTimes(datasetIds: string[]) {
+    const normalizedDatasetIds = datasetIds.map((id) => normalizeEntityId(String(id)));
     const queue = this.getQueue();
     const client = await queue.client;
     const schedules = client.pipeline();
-    for (const id of datasetIds) schedules.zscore(queue.keys.repeat, id);
+    for (const id of normalizedDatasetIds) schedules.zscore(queue.keys.repeat, id);
     const slots = await schedules.exec();
     if (!slots) throw new Error('Dataset scheduler lookup failed');
 
     const jobs = client.pipeline();
     for (const [i, [, slot]] of slots.entries()) {
-      if (slot) jobs.hget(queue.toKey(`repeat:${datasetIds[i]}:${slot}`), 'opts');
+      if (slot) jobs.hget(queue.toKey(`repeat:${normalizedDatasetIds[i]}:${slot}`), 'opts');
     }
     const options = await jobs.exec();
     if (!options) throw new Error('Dataset sync job lookup failed');
@@ -162,6 +166,15 @@ export class DatasetSyncMQService {
 
   /** 仅旧库首次回填时查未完成的定时任务。按原周期识别已取走的本期，退避和重新排队也保留认领权。 */
   async getPendingScheduleIds(plans: Map<string, Date | undefined>) {
+    const normalizedPlans = new Map<string, Date | undefined>();
+    for (const [rawDatasetId, next] of plans) {
+      const normalizedId = normalizeEntityId(String(rawDatasetId));
+      const existing = normalizedPlans.get(normalizedId);
+      if (!normalizedPlans.has(normalizedId) || (!existing && next)) {
+        normalizedPlans.set(normalizedId, next);
+      }
+    }
+
     const pending = new Set<string>();
     const queue = this.getQueue();
     for (let start = 0; ; start += 100) {
@@ -172,9 +185,11 @@ export class DatasetSyncMQService {
         true
       );
       for (const id of ids) {
-        const [kind, datasetId, slot] = id.split(':');
-        if (kind !== 'repeat' || !plans.has(datasetId)) continue;
-        const next = plans.get(datasetId);
+        const [kind, rawDatasetId, slot] = id.split(':');
+        if (kind !== 'repeat' || !rawDatasetId) continue;
+        const datasetId = normalizeEntityId(rawDatasetId);
+        if (!normalizedPlans.has(datasetId)) continue;
+        const next = normalizedPlans.get(datasetId);
         // BullMQ 的定时 ID 以周期起点结尾，实际时间还含 offset，不能直接拿两者比较。
         if (
           !next ||
@@ -198,12 +213,17 @@ export class DatasetSyncMQService {
 
   /** 读取 dataset sync scheduler。 */
   getScheduler(datasetId: string) {
-    return this.getQueue().getJobScheduler(String(datasetId));
+    return this.getQueue().getJobScheduler(normalizeEntityId(String(datasetId)));
   }
 
-  /** 删除 dataset sync scheduler。 */
+  /** 按规范业务 ID 删除 dataset sync scheduler。 */
   removeScheduler(datasetId: string) {
-    return this.getQueue().removeJobScheduler(String(datasetId));
+    return this.getQueue().removeJobScheduler(normalizeEntityId(String(datasetId)));
+  }
+
+  /** 按枚举得到的 BullMQ 物理调度键原样删除（供对账清理历史大写残留键，避免误删新建的小写调度）。 */
+  removeSchedulerByKey(schedulerKey: string) {
+    return this.getQueue().removeJobScheduler(String(schedulerKey));
   }
 }
 
