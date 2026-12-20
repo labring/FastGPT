@@ -17,12 +17,13 @@ import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
   hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlLikeWithEscape,
+  sqlCaseInsensitiveContains,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
@@ -322,6 +323,7 @@ const mapFullRow = (
   row: Omit<
     AppSelectableRow,
     | 'has_scheduled_trigger_config'
+    | 'is_published'
     | 'model_issues_json'
     | 'has_model_issues'
     | 'pin_rank'
@@ -536,15 +538,18 @@ const mapPartialRow = (
   return result;
 };
 
-const mergePluginDataNodeVersion = (rawPluginData: unknown, nodeVersion: string): string => {
+const mergePluginDataNodeVersion = (
+  rawPluginData: unknown,
+  nodeVersion: string
+): RawBuilder<string> => {
   const parsed = parseOceanBaseJsonColumn(rawPluginData);
   if (isPlainRecord(parsed)) {
-    return JSON.stringify({
+    return sqlOceanBaseJson({
       ...parsed,
       nodeVersion
     });
   }
-  return JSON.stringify({ nodeVersion });
+  return sqlOceanBaseJson({ nodeVersion });
 };
 
 const areDatesEqual = (left: unknown, right: unknown): boolean => {
@@ -820,11 +825,11 @@ export class OceanBaseAppRepository
     }
 
     if (normalized.searchKey !== undefined) {
-      const pattern = `%${escapeOceanBaseLikePattern(normalized.searchKey.toLowerCase())}%`;
+      const searchKey = normalized.searchKey;
       q = q.where((eb) =>
         eb.or([
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, pattern),
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('intro')})`, pattern)
+          sqlCaseInsensitiveContains('name', searchKey),
+          sqlCaseInsensitiveContains('intro', searchKey)
         ])
       );
     }
@@ -965,9 +970,9 @@ export class OceanBaseAppRepository
       rows: modelIssues.map((issue, seq) => ({
         app_id: appId,
         seq,
-        model_id: issue.modelId,
-        status: issue.status,
-        model_type: issue.modelType ?? null
+        model_id: sqlOceanBaseUtf8Bin(issue.modelId),
+        status: sqlOceanBaseUtf8Bin(issue.status),
+        model_type: issue.modelType !== undefined ? sqlOceanBaseUtf8Bin(issue.modelType) : null
       })),
       tx: activeTx
     });
@@ -1328,7 +1333,7 @@ export class OceanBaseAppRepository
       .where('_id', '=', normalizedAppId)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('published_version_id', 'is not', null)
+      .where('is_published', '=', 1)
       .limit(1)
       .executeTakeFirst();
     if (row === undefined) {
@@ -2510,12 +2515,11 @@ export class OceanBaseAppRepository
       .select(BASIC_INFO_COLUMNS)
       .where('type', '=', AppTypeEnum.workflowTool);
     if (searchKey !== undefined && searchKey.length > 0) {
-      const pattern = `%${escapeOceanBaseLikePattern(searchKey.toLowerCase())}%`;
       const exactId = isValidEntityId(searchKey) ? normalizeEntityId(searchKey) : undefined;
       query = query.where((eb) =>
         eb.or([
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, pattern),
-          sqlLikeWithEscape(sql`LOWER(${sql.ref('intro')})`, pattern),
+          sqlCaseInsensitiveContains('name', searchKey),
+          sqlCaseInsensitiveContains('intro', searchKey),
           ...(exactId !== undefined ? [eb('_id', '=', exactId)] : [])
         ])
       );
@@ -2815,10 +2819,7 @@ export class OceanBaseAppRepository
 
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = clampQueryLimit(limit, { defaultLimit: 20, maxLimit: 500 });
-    const pattern =
-      appName !== undefined && appName.length > 0
-        ? `%${escapeOceanBaseLikePattern(appName.toLowerCase())}%`
-        : undefined;
+    const searchName = appName !== undefined && appName.length > 0 ? appName : undefined;
 
     const applyFilter = <TO>(query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>) => {
       let q = query;
@@ -2828,8 +2829,8 @@ export class OceanBaseAppRepository
       if (parsedTeamId.id !== undefined) {
         q = q.where('team_id', '=', parsedTeamId.id);
       }
-      if (pattern !== undefined) {
-        q = q.where(sqlLikeWithEscape(sql`LOWER(${sql.ref('name')})`, pattern));
+      if (searchName !== undefined) {
+        q = q.where(sqlCaseInsensitiveContains('name', searchName));
       }
       return q;
     };
@@ -2882,7 +2883,7 @@ export class OceanBaseAppRepository
           .select(['_id', 'published_version_id'])
           .where('team_id', '=', normalizedTeamId)
           .where('delete_time', 'is', null)
-          .where('published_version_id', 'is not', null)
+          .where('is_published', '=', 1)
           .orderBy('_id', 'asc')
           .limit(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE);
         if (lastId !== undefined) {
@@ -2932,7 +2933,7 @@ export class OceanBaseAppRepository
       .select(PUBLISHED_POINTER_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('published_version_id', 'is not', null);
+      .where('is_published', '=', 1);
     if (parsedAfter.id !== undefined) {
       query = query.where('_id', '>', parsedAfter.id);
     }
@@ -2966,7 +2967,7 @@ export class OceanBaseAppRepository
           .where('team_id', '=', normalizedTeamId)
           .where('_id', 'in', chunk)
           .where('delete_time', 'is', null)
-          .where('published_version_id', 'is not', null)
+          .where('is_published', '=', 1)
           .execute();
         for (const parsed of this.parseList(
           rows.map(mapPublishedLookupRow),
@@ -2983,7 +2984,7 @@ export class OceanBaseAppRepository
       .select(PUBLISHED_LOOKUP_SUMMARY_COLUMNS)
       .where('team_id', '=', normalizedTeamId)
       .where('delete_time', 'is', null)
-      .where('published_version_id', 'is not', null)
+      .where('is_published', '=', 1)
       .execute();
     return this.parseList(rows.map(mapPublishedLookupRow), AppPublishedLookupSummaryReadSchema);
   }
@@ -3048,7 +3049,7 @@ export class OceanBaseAppRepository
       let q = query
         .where('delete_time', 'is', null)
         .where('type', 'in', PUBLISHED_MODEL_APP_TYPES)
-        .where('published_version_id', 'is not', null);
+        .where('is_published', '=', 1);
       if (normalizedTeamId !== undefined) {
         q = q.where('team_id', '=', normalizedTeamId);
       }
@@ -3058,8 +3059,8 @@ export class OceanBaseAppRepository
       return q;
     };
 
-    // 对齐既有 Mongo `.limit(0)` 表示不限行数语义。
-    const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.trunc(limit)) : 0;
+    // 对齐既有 Mongo `.limit(n)` 语义：0 表示不限行数，负数取绝对值限制最大返回行数。
+    const safeLimit = Number.isFinite(limit) ? Math.abs(Math.trunc(limit)) : 0;
 
     if (existingModelIds === undefined) {
       let query = applyBaseFilter(
@@ -3097,8 +3098,8 @@ export class OceanBaseAppRepository
                 modelChunk.map(hashOceanBaseUtf8Sha256)
               )
               .where(
-                sql<boolean>`${sql.ref(`${AppModelIssueTableName}.model_id`)} IN (${sql.join(
-                  modelChunk.map(sqlOceanBaseUtf8Bin)
+                sql<boolean>`CAST(${sql.ref(`${AppModelIssueTableName}.model_id`)} AS BINARY) IN (${sql.join(
+                  modelChunk.map(sqlOceanBaseBinary)
                 )})`
               )
           )
@@ -3222,7 +3223,7 @@ export class OceanBaseAppRepository
       await exec
         .updateTable(AppTableName)
         .set({
-          model_issues_json: nextIssues.length > 0 ? JSON.stringify(nextIssues) : null
+          model_issues_json: nextIssues.length > 0 ? sqlOceanBaseJson(nextIssues) : null
         })
         .where('_id', '=', normalizedId)
         .limit(1)
@@ -3338,16 +3339,16 @@ export class OceanBaseAppRepository
     const row = {
       _id: id,
       parent_id: parentId,
-      ancestor_ids: parsed.ancestorIds !== undefined ? JSON.stringify(parsed.ancestorIds) : null,
+      ancestor_ids: parsed.ancestorIds !== undefined ? sqlOceanBaseJson(parsed.ancestorIds) : null,
       team_id: parsed.teamId,
       tmb_id: parsed.tmbId,
-      name: parsed.name,
+      name: sqlOceanBaseUtf8Bin(parsed.name),
       type: parsed.type,
-      version: parsed.version ?? null,
-      avatar: parsed.avatar ?? null,
-      intro: introValue,
+      version: parsed.version !== undefined ? sqlOceanBaseUtf8Bin(parsed.version) : null,
+      avatar: parsed.avatar !== undefined ? sqlOceanBaseUtf8Bin(parsed.avatar) : null,
+      intro: introValue === null ? null : sqlOceanBaseUtf8Bin(introValue),
       intro_is_null: introIsNull,
-      template_id: parsed.templateId ?? null,
+      template_id: parsed.templateId !== undefined ? sqlOceanBaseUtf8Bin(parsed.templateId) : null,
       update_time: now,
       update_time_is_null: 0,
       create_time: now,
@@ -3355,7 +3356,8 @@ export class OceanBaseAppRepository
       edges_json: null,
       chat_config_json: null,
       resource_refs_json: null,
-      plugin_data_json: parsed.pluginData !== undefined ? JSON.stringify(parsed.pluginData) : null,
+      plugin_data_json:
+        parsed.pluginData !== undefined ? sqlOceanBaseJson(parsed.pluginData) : null,
       scheduled_trigger_config_json: null,
       scheduled_trigger_next_time: null,
       published_version_id: null,
@@ -3444,7 +3446,7 @@ export class OceanBaseAppRepository
         modelIssues === undefined
           ? undefined
           : modelIssues.length > 0
-            ? JSON.stringify(modelIssues)
+            ? sqlOceanBaseJson(modelIssues)
             : null;
 
       await exec
@@ -3539,26 +3541,26 @@ export class OceanBaseAppRepository
       const updatePayload: {
         update_time: Date;
         update_time_is_null: number;
-        name?: string;
+        name?: RawBuilder<string>;
         type?: string;
-        avatar?: string;
-        intro?: string | null;
+        avatar?: RawBuilder<string>;
+        intro?: RawBuilder<string> | null;
         intro_is_null?: number;
       } = {
         update_time: parsed.updateTime,
         update_time_is_null: 0
       };
       if (parsed.name !== undefined && parsed.name.length > 0) {
-        updatePayload.name = parsed.name;
+        updatePayload.name = sqlOceanBaseUtf8Bin(parsed.name);
       }
       if (parsed.type !== undefined) {
         updatePayload.type = parsed.type;
       }
       if (parsed.avatar !== undefined && parsed.avatar.length > 0) {
-        updatePayload.avatar = parsed.avatar;
+        updatePayload.avatar = sqlOceanBaseUtf8Bin(parsed.avatar);
       }
       if (parsed.intro !== undefined) {
-        updatePayload.intro = parsed.intro;
+        updatePayload.intro = parsed.intro === null ? null : sqlOceanBaseUtf8Bin(parsed.intro);
         updatePayload.intro_is_null = parsed.intro === null ? 1 : 0;
       }
 
@@ -3598,7 +3600,7 @@ export class OceanBaseAppRepository
 
     const res = await executor
       .updateTable(AppTableName)
-      .set({ avatar })
+      .set({ avatar: sqlOceanBaseUtf8Bin(avatar) })
       .where('team_id', '=', normalizedTeamId)
       .where('parent_id', '=', normalizedParentId)
       .where((eb) =>
@@ -3661,7 +3663,7 @@ export class OceanBaseAppRepository
         .updateTable(AppTableName)
         .set({
           parent_id: parsed.parentId,
-          ancestor_ids: JSON.stringify(parsed.ancestorIds),
+          ancestor_ids: sqlOceanBaseJson(parsed.ancestorIds),
           update_time: parsed.updateTime,
           update_time_is_null: 0,
           ...(parsed.inheritPermission !== undefined
@@ -3736,7 +3738,7 @@ export class OceanBaseAppRepository
           const ancestorIds = normalizedMap.get(matchedId)!;
           await exec
             .updateTable(AppTableName)
-            .set({ ancestor_ids: JSON.stringify(ancestorIds) })
+            .set({ ancestor_ids: sqlOceanBaseJson(ancestorIds) })
             .where('_id', '=', matchedId)
             .limit(1)
             .execute();
@@ -3866,7 +3868,7 @@ export class OceanBaseAppRepository
         parsed.modelIssues === undefined
           ? undefined
           : parsed.modelIssues.length > 0
-            ? JSON.stringify(parsed.modelIssues)
+            ? sqlOceanBaseJson(parsed.modelIssues)
             : null;
 
       await exec
@@ -3874,7 +3876,7 @@ export class OceanBaseAppRepository
         .set({
           update_time: parsed.updateTime,
           update_time_is_null: 0,
-          version: parsed.version,
+          version: sqlOceanBaseUtf8Bin(parsed.version),
           plugin_data_json: mergePluginDataNodeVersion(
             locked.plugin_data_json,
             parsed.nodeVersionId
@@ -3886,7 +3888,9 @@ export class OceanBaseAppRepository
             ? { scheduled_trigger_config_json: null, scheduled_trigger_next_time: null }
             : {
                 ...(parsed.scheduledTriggerConfig !== undefined
-                  ? { scheduled_trigger_config_json: JSON.stringify(parsed.scheduledTriggerConfig) }
+                  ? {
+                      scheduled_trigger_config_json: sqlOceanBaseJson(parsed.scheduledTriggerConfig)
+                    }
                   : {}),
                 ...(parsed.scheduledTriggerNextTime !== undefined
                   ? { scheduled_trigger_next_time: parsed.scheduledTriggerNextTime }
@@ -3988,7 +3992,9 @@ export class OceanBaseAppRepository
           update_time_is_null: 0,
           plugin_data_json: nextPluginDataJson,
           ...(modelIssues !== undefined
-            ? { model_issues_json: modelIssues.length > 0 ? JSON.stringify(modelIssues) : null }
+            ? {
+                model_issues_json: modelIssues.length > 0 ? sqlOceanBaseJson(modelIssues) : null
+              }
             : {})
         })
         .where('_id', '=', normalizedAppId)
@@ -4062,7 +4068,9 @@ export class OceanBaseAppRepository
           update_time: nextUpdateTime,
           update_time_is_null: 0,
           ...(modelIssues !== undefined
-            ? { model_issues_json: modelIssues.length > 0 ? JSON.stringify(modelIssues) : null }
+            ? {
+                model_issues_json: modelIssues.length > 0 ? sqlOceanBaseJson(modelIssues) : null
+              }
             : {})
         })
         .where('_id', '=', normalizedAppId)

@@ -29,6 +29,7 @@ export type AppOceanBaseRow = {
   has_scheduled_trigger_config: Generated<number>;
   scheduled_trigger_next_time: Date | null;
   published_version_id: string | null;
+  is_published: Generated<number>;
   model_issues_json: ColumnType<unknown, string | null | undefined, string | null>;
   has_model_issues: Generated<number>;
   inherit_permission: number | null;
@@ -74,7 +75,7 @@ export type AppDatabase = {
  *
  * - `name`/`avatar`/`intro`/`template_id` 采用 `MEDIUMTEXT NULL` 防无上限文本截断（并兼容历史缺省 `name` 脏行）；
  * - `intro_is_null` / `update_time_is_null` 精确保留 `null` 与 `undefined`（缺失）三态语义；
- * - `has_scheduled_trigger_config` / `has_model_issues` 生成列等价模拟 MongoDB 部分索引前缀；
+ * - `has_scheduled_trigger_config` / `has_model_issues` / `is_published` 生成列等价模拟 MongoDB 部分索引前缀与非空等值范围；
  * - `utf8mb4_bin` 保证与 MongoDB 一致的区分大小写等值与 24-hex 字典序语义。
  */
 export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
@@ -102,6 +103,7 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   \`has_scheduled_trigger_config\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`scheduled_trigger_config_json\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   \`scheduled_trigger_next_time\` DATETIME(3) NULL,
   \`published_version_id\` VARCHAR(24) NULL,
+  \`is_published\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`published_version_id\` IS NOT NULL THEN 1 ELSE 0 END) STORED,
   \`model_issues_json\` JSON NULL,
   \`has_model_issues\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`model_issues_json\` IS NOT NULL AND JSON_TYPE(\`model_issues_json\`) = 'ARRAY' AND JSON_LENGTH(\`model_issues_json\`) > 0 THEN 1 ELSE 0 END) STORED,
   \`inherit_permission\` TINYINT(1) NULL,
@@ -121,7 +123,7 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   KEY \`fg_app_team_pin_sort_id\` (\`team_id\`, \`delete_time\`, \`pin_rank\`, \`pin_sort_time\`, \`_id\`),
   KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`delete_time\`, \`type\`, \`_id\`),
   KEY \`fg_app_team_parent_del_id\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
-  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`published_version_id\`, \`_id\`),
+  KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`is_published\`, \`_id\`),
   KEY \`fg_app_model_issues\` (\`team_id\`, \`delete_time\`, \`has_model_issues\`, \`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_sched_due\` (\`has_scheduled_trigger_config\`, \`scheduled_trigger_next_time\`, \`_id\`),
   KEY \`fg_app_type_update_id\` (\`type\`, \`update_time\`, \`_id\`),

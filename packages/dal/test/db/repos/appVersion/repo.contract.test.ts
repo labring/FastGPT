@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -42,6 +42,7 @@ import {
   AppVersionTableName,
   type AppVersionDatabase
 } from '../../../../db/repos/appVersion/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const makeNode = (nodeId: string, name = nodeId): StoreNodeItemType => ({
   nodeId,
@@ -1028,6 +1029,43 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
             matchers: [{ type: 'dataset', ids: ['chunk-dataset'] }]
           })
         ).toHaveLength(505);
+
+        // 单片与跨分片尾空格精确区分（> 499 模型 ID 与 > 374 资源匹配 ID）
+        expect(
+          await repo.findModelResourcesByIds({ ids: versionIds, modelIds: ['chunk-model '] })
+        ).toEqual([]);
+        const multiChunkModelMiss = [
+          ...Array.from({ length: 505 }, (_, i) => `miss-model-${i}`),
+          'CHUNK-MODEL '
+        ];
+        expect(
+          await repo.findModelResourcesByIds({ ids: versionIds, modelIds: multiChunkModelMiss })
+        ).toEqual([]);
+        let trailingStreamCount = 0;
+        for await (const _ of repo.iterateModelResourcesByIds({
+          ids: versionIds,
+          modelIds: multiChunkModelMiss
+        })) {
+          trailingStreamCount++;
+        }
+        expect(trailingStreamCount).toBe(0);
+
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: versionIds,
+            matchers: [{ type: 'dataset', ids: ['chunk-dataset '] }]
+          })
+        ).toEqual([]);
+        const multiChunkDatasetMiss = [
+          ...Array.from({ length: 390 }, (_, i) => `miss-ds-${i}`),
+          'chunk-dataset '
+        ];
+        expect(
+          await repo.findResourcesByIdsAndResourceMatchers({
+            ids: versionIds,
+            matchers: [{ type: 'dataset', ids: multiChunkDatasetMiss }]
+          })
+        ).toEqual([]);
       });
 
       it('preserves legacy dirty documents (missing tmbId, non-array resources fallback, explicit empty array) and isolates corrupted rows', async () => {
@@ -2219,6 +2257,231 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         budgetSpy.mockRestore();
       }
 
+      // 3b. NO_BACKSLASH_ESCAPES 同物理连接全链路写/改/自动保存/读/反查闭环（无 ER_INVALID_JSON_TEXT 与反斜杠翻倍）
+      const dbNameRow = await obDb
+        .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
+        .executeTakeFirstOrThrow();
+      const singleConnUrl = new URL(obUri);
+      singleConnUrl.pathname = `/${dbNameRow.db}`;
+      const { createOceanBaseRuntimeDeps } = await import('@fastgpt/dal/db/oceanbase/runtime');
+      const { DbRuntime } = await import('@fastgpt/dal/db/runtime');
+      const { OceanBaseAppVersionRepository } =
+        await import('../../../../db/repos/appVersion/oceanbase/repo');
+      const nbDeps = createOceanBaseRuntimeDeps({
+        mainWriteUrl: singleConnUrl.toString(),
+        maxConnections: 1
+      });
+      const nbRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: singleConnUrl.toString(),
+        ...nbDeps
+      });
+      try {
+        const singleExec = nbRuntime.getOceanBaseExecutorResolver()({
+          datasource: 'main',
+          useReadReplica: false
+        }) as Kysely<AppVersionDatabase>;
+        const originalModeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
+          singleExec
+        );
+        const originalSqlMode = originalModeRow.rows[0]?.m ?? '';
+        await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+          singleExec
+        );
+        try {
+          const modeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
+            singleExec
+          );
+          expect(modeRow.rows[0]?.m).toContain('NO_BACKSLASH_ESCAPES');
+          const nbRepo = new OceanBaseAppVersionRepository(nbRuntime);
+          const runNbTx = async <T>(
+            fn: (tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<T>
+          ): Promise<T> =>
+            singleExec.transaction().execute(async (trx) => {
+              const { session, dispose } = createManagedDbSession({
+                dialect: 'oceanbase',
+                datasource: 'main',
+                nativeTx: trx
+              });
+              try {
+                const res = await fn(session);
+                dispose('committed');
+                return res;
+              } catch (error) {
+                dispose('aborted');
+                throw error;
+              }
+            });
+          const nbAppId = createEntityId();
+          const nbModelId = 'vendor\\model"1';
+          const nbNodes = [makeNode('nb-node\\1', 'App\\One"Node')];
+          const nbResources = [{ type: 'model' as const, id: nbModelId }];
+          const nbCreated = await runNbTx((tx) =>
+            nbRepo.create({
+              data: {
+                appId: nbAppId,
+                tmbId,
+                isPublish: true,
+                versionName: 'App\\One"Ver',
+                nodes: nbNodes,
+                edges: [],
+                referenceSnapshots: [],
+                chatConfig: { welcomeText: 'Hi\\There"!' },
+                resources: nbResources
+              },
+              tx
+            })
+          );
+          try {
+            const nbLoaded = await nbRepo.findByIdAndAppId({ id: nbCreated._id, appId: nbAppId });
+            expect(nbLoaded?.versionName).toBe('App\\One"Ver');
+            expect(nbLoaded?.nodes).toEqual(nbNodes);
+            expect(nbLoaded?.chatConfig).toEqual({
+              welcomeText: 'Hi\\There"!',
+              variables: [],
+              entryPoints: []
+            });
+            expect(nbLoaded?.resources).toEqual(nbResources);
+
+            const nbDerivedId = await runNbTx((tx) =>
+              nbRepo.createDerivedPublishedVersion({
+                data: {
+                  sourceVersionId: nbCreated._id,
+                  appId: nbAppId,
+                  tmbId,
+                  versionName: 'Derived\\One"Ver',
+                  nodes: [makeNode('derived\\1', 'Derived\\Node"1')],
+                  chatConfig: { welcomeText: 'Derived\\Hi"' },
+                  resources: nbResources
+                },
+                tx
+              })
+            );
+            expect(nbDerivedId).not.toBeNull();
+            const nbDerivedLoaded = await nbRepo.findByIdAndAppId({
+              id: nbDerivedId!,
+              appId: nbAppId
+            });
+            expect(nbDerivedLoaded?.versionName).toBe('Derived\\One"Ver');
+            expect(nbDerivedLoaded?.nodes).toEqual([makeNode('derived\\1', 'Derived\\Node"1')]);
+
+            // upsertAutoSave 首次插入 + 二次更新
+            const nbDraft1 = await runNbTx((tx) =>
+              nbRepo.upsertAutoSave({
+                data: {
+                  appId: nbAppId,
+                  tmbId,
+                  versionName: 'Draft\\1',
+                  nodes: [makeNode('draft\\1', 'Draft\\Node"1')],
+                  edges: [],
+                  referenceSnapshots: [],
+                  chatConfig: { welcomeText: 'Draft\\Hi"' },
+                  resources: nbResources
+                },
+                tx
+              })
+            );
+            const nbDraft2 = await runNbTx((tx) =>
+              nbRepo.upsertAutoSave({
+                data: {
+                  appId: nbAppId,
+                  tmbId,
+                  versionName: 'Draft\\2',
+                  nodes: [makeNode('draft\\2', 'Draft\\Node"2')],
+                  edges: [],
+                  referenceSnapshots: [],
+                  chatConfig: { welcomeText: 'Draft\\Hi"2' },
+                  resources: [{ type: 'model', id: 'vendor\\model"2' }]
+                },
+                tx
+              })
+            );
+            expect(nbDraft2._id).toBe(nbDraft1._id);
+            expect(nbDraft2.nodes).toEqual([makeNode('draft\\2', 'Draft\\Node"2')]);
+            expect(nbDraft2.chatConfig).toEqual({
+              welcomeText: 'Draft\\Hi"2',
+              variables: [],
+              entryPoints: []
+            });
+            expect(nbDraft2.resources).toEqual([{ type: 'model', id: 'vendor\\model"2' }]);
+
+            expect(
+              await nbRepo.updateVersionNameByIdAndAppId({
+                id: nbCreated._id,
+                appId: nbAppId,
+                versionName: 'Renamed\\One"Ver'
+              })
+            ).toBe(true);
+            expect(
+              await runNbTx((tx) =>
+                nbRepo.updateResourcesByIdAndAppId({
+                  id: nbCreated._id,
+                  appId: nbAppId,
+                  resources: [{ type: 'model', id: 'vendor\\model"3' }],
+                  tx
+                })
+              )
+            ).toBe(true);
+            expect(
+              await runNbTx((tx) =>
+                nbRepo.updateNodesAndResourcesByIdAndAppId({
+                  id: nbCreated._id,
+                  appId: nbAppId,
+                  data: {
+                    nodes: [makeNode('upd\\node', 'Updated\\Node"3')],
+                    resources: nbResources
+                  },
+                  tx
+                })
+              )
+            ).toBe(true);
+
+            const rawChildRow = await singleExec
+              .selectFrom(AppVersionResourceTableName)
+              .select(['resource_id'])
+              .where('version_id', '=', nbCreated._id)
+              .executeTakeFirstOrThrow();
+            expect(rawChildRow.resource_id).toBe(nbModelId);
+
+            // 大小写不敏感与精确匹配反查均按原单反斜杠命中且区分尾空格/双反斜杠
+            expect(
+              (
+                await nbRepo.findModelResourcesByIds({
+                  ids: [nbCreated._id],
+                  modelIds: ['VENDOR\\MODEL"1']
+                })
+              ).map((r) => r._id)
+            ).toEqual([nbCreated._id]);
+            expect(
+              await nbRepo.findModelResourcesByIds({
+                ids: [nbCreated._id],
+                modelIds: ['VENDOR\\\\MODEL"1']
+              })
+            ).toEqual([]);
+            expect(
+              (
+                await nbRepo.findResourcesByIdsAndResourceMatchers({
+                  ids: [nbCreated._id],
+                  matchers: [{ type: 'model', ids: [nbModelId] }]
+                })
+              ).map((r) => r._id)
+            ).toEqual([nbCreated._id]);
+            expect(
+              await nbRepo.findResourcesByIdsAndResourceMatchers({
+                ids: [nbCreated._id],
+                matchers: [{ type: 'model', ids: [`${nbModelId} `] }]
+              })
+            ).toEqual([]);
+          } finally {
+            await runNbTx((tx) => nbRepo.deleteByAppId({ appId: nbAppId, tx }));
+          }
+        } finally {
+          await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(singleExec);
+        }
+      } finally {
+        await nbRuntime.close();
+      }
+
       // 4. 所有 25 个方法首行拒绝外方言（mongo）与 log 数据源 DbSession（含空数组与非法 ID 早退）
       const { session: foreignMongoTx } = createManagedDbSession({
         dialect: 'mongo',
@@ -2316,41 +2579,36 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       await sql.raw(`ANALYZE TABLE \`${AppVersionTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppVersionResourceTableName}\``).execute(obDb);
 
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const queries: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              queries.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: AppVersionRepoToken
+      });
+      const explainNonTx = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const entries = await explainQueries(await captureNonTx(run));
+        expect(entries.length).toBeGreaterThan(0);
+        for (const entry of entries) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
-        expect(queries.length).toBeGreaterThan(0);
-        const plans: string[] = [];
-        for (const query of queries) {
-          const result = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const plan = JSON.stringify(result.rows);
-          expect(plan).not.toMatch(/TABLE FULL SCAN/i);
-          plans.push(plan);
+        return entries.map((entry) => entry.plan);
+      };
+      const explainTx = async (
+        run: (tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ): Promise<string[]> => {
+        const entries = await explainQueries(await captureRolledBackTx(run));
+        expect(entries.length).toBeGreaterThan(0);
+        for (const entry of entries) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
-        return plans;
+        return entries.map((entry) => entry.plan);
       };
 
-      const latestPlans = await explainCaptured(() => repo.findLatestByAppId({ appId }));
+      const latestPlans = await explainNonTx(() => repo.findLatestByAppId({ appId }));
       expect(latestPlans[0]).toContain('fg_av_app_time_id');
 
-      const latestPubPlans = await explainCaptured(() =>
-        repo.findLatestPublishedByAppId({ appId })
-      );
+      const latestPubPlans = await explainNonTx(() => repo.findLatestPublishedByAppId({ appId }));
       expect(latestPubPlans[0]).toContain('fg_av_app_pub_time_id');
 
-      const modelResPlans = await explainCaptured(() =>
+      const modelResPlans = await explainNonTx(() =>
         repo.findModelResourcesByIds({
           ids: [createdEdge._id],
           modelIds: ['m1']
@@ -2358,59 +2616,36 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       );
       expect(modelResPlans[0]).toMatch(/fg_avr_type_ridl_ver|fg_avr_ver_type/);
 
-      const pagePlans = await explainCaptured(() =>
+      const pagePlans = await explainNonTx(() =>
         repo.findPageByAppId({ appId, isPublish: true, offset: 0, limit: 10 })
       );
       expect(pagePlans.every((plan) => plan.includes('fg_av_app_pub_time_id'))).toBe(true);
 
-      // upsertAutoSave 必须通过 auto_save_app_id 命中唯一索引 fg_av_autosave_uniq 单行加锁
-      const autoSaveQueries: CompiledQuery[] = [];
-      await obDb.transaction().execute(async (trx) => {
-        const txExec = trx.getExecutor();
-        const autoSaveSpy = vi.spyOn(txExec, 'executeQuery');
-        const { session: txSession } = createManagedDbSession({
-          dialect: 'oceanbase',
-          datasource: 'main',
-          nativeTx: trx
+      // upsertAutoSave 必须通过 auto_save_app_id 命中唯一索引 fg_av_autosave_uniq 单行加锁（回滚事务捕获）
+      const autoSaveCaptured = await captureRolledBackTx(async (tx) => {
+        await repo.upsertAutoSave({
+          data: {
+            appId,
+            tmbId,
+            nodes: [],
+            edges: [],
+            resources: [{ type: 'model', id: 'm1' }]
+          },
+          tx
         });
-        try {
-          await repo.upsertAutoSave({
-            data: {
-              appId,
-              tmbId,
-              nodes: [],
-              edges: [],
-              resources: [{ type: 'model', id: 'm1' }]
-            },
-            tx: txSession
-          });
-          for (const call of autoSaveSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              autoSaveQueries.push(call[0]);
-            }
-          }
-        } finally {
-          autoSaveSpy.mockRestore();
-        }
       });
-      const autoSaveLookup = autoSaveQueries.find(
+      const autoSaveLookup = autoSaveCaptured.find(
         (query) =>
           query.sql.toLowerCase().startsWith('select') &&
           query.sql.includes('auto_save_app_id') &&
           query.sql.toLowerCase().includes('for update')
       );
       expect(autoSaveLookup).toBeDefined();
-      const autoSavePlan = JSON.stringify(
-        (
-          await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${autoSaveLookup!.sql}`, [...autoSaveLookup!.parameters])
-          )
-        ).rows
-      );
-      expect(autoSavePlan).toContain('fg_av_autosave_uniq');
-      expect(autoSavePlan).not.toMatch(/TABLE FULL SCAN/i);
+      const autoSaveEntries = await explainQueries([autoSaveLookup!]);
+      expect(autoSaveEntries[0]?.plan).toContain('fg_av_autosave_uniq');
+      expect(autoSaveEntries[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-      const matcherPlans = await explainCaptured(() =>
+      const matcherPlans = await explainNonTx(() =>
         repo.findResourcesByIdsAndResourceMatchers({
           ids: [createdEdge._id],
           matchers: [{ type: 'model', ids: ['m1'] }]
@@ -2418,49 +2653,56 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       );
       expect(matcherPlans[0]).toMatch(/fg_avr_type_rid_ver|fg_avr_ver_type/);
 
-      const latestWorkflowPlans = await explainCaptured(() =>
+      const latestWorkflowPlans = await explainNonTx(() =>
         repo.findLatestPublishedWorkflowsByAppIds({ appIds: [appId] })
       );
       expect(latestWorkflowPlans[0]).toContain('fg_av_app_pub_time_id');
 
-      const namesPlans = await explainCaptured(() => repo.listNonAutoSaveNamesByAppId({ appId }));
+      const namesPlans = await explainNonTx(() => repo.listNonAutoSaveNamesByAppId({ appId }));
       expect(namesPlans[0]).toContain('fg_av_app_time_id');
 
-      const existsAfterPlans = await explainCaptured(() =>
+      const existsAfterPlans = await explainNonTx(() =>
         repo.existsPublishedAfterId({ appId, afterId: createdEdge._id })
       );
       expect(existsAfterPlans[0]).toContain('fg_av_app_pub_time_id');
 
-      const deleteQueries: CompiledQuery[] = [];
-      await obDb.transaction().execute(async (trx) => {
-        const txExec = trx.getExecutor();
-        const delSpy = vi.spyOn(txExec, 'executeQuery');
-        const { session: txSession } = createManagedDbSession({
-          dialect: 'oceanbase',
-          datasource: 'main',
-          nativeTx: trx
+      // 真实命中行更新与删除 EXPLAIN（在回滚事务内验证受影响行数与索引命中）
+      let renamedOk = false;
+      const renamePlans = await explainTx(async (tx) => {
+        renamedOk = await repo.updateVersionNameByIdAndAppId({
+          id: createdEdge._id,
+          appId,
+          versionName: 'explain-rename',
+          tx
         });
-        try {
-          await repo.deleteByAppId({ appId: createEntityId(), tx: txSession });
-          for (const call of delSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              deleteQueries.push(call[0]);
-            }
-          }
-        } finally {
-          delSpy.mockRestore();
-        }
       });
-      expect(deleteQueries.length).toBeGreaterThan(0);
-      const deletePlans: string[] = [];
-      for (const query of deleteQueries) {
-        const result = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+      expect(renamedOk).toBe(true);
+      expect(renamePlans[0]).toMatch(/TABLE GET|PRIMARY|fg_av_/);
+
+      let updatedResOk = false;
+      const updateResCaptured = await captureRolledBackTx(async (tx) => {
+        updatedResOk = await repo.updateResourcesByIdAndAppId({
+          id: createdEdge._id,
+          appId,
+          resources: [{ type: 'model', id: 'm-explain' }],
+          tx
+        });
+      });
+      const updateResEntries = await explainQueries(updateResCaptured);
+      expect(updatedResOk).toBe(true);
+      expect(updateResEntries).toHaveLength(3);
+      for (const entry of updateResEntries) {
+        expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+        expect(entry.plan, entry.sql).toMatch(
+          /TABLE (?:GET|RANGE SCAN)\s*\|\s*(?:app_versions|app_version_resources)/
         );
-        const plan = JSON.stringify(result.rows);
-        expect(plan).not.toMatch(/TABLE FULL SCAN/i);
-        deletePlans.push(plan);
       }
+
+      let deletedCount = 0;
+      const deletePlans = await explainTx(async (tx) => {
+        deletedCount = await repo.deleteByAppId({ appId, tx });
+      });
+      expect(deletedCount).toBeGreaterThanOrEqual(2);
       expect(deletePlans.some((plan) => plan.includes('fg_avr_app_ver'))).toBe(true);
       expect(
         deletePlans.some(

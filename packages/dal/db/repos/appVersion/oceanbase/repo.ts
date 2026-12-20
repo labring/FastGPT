@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type RawBuilder } from 'kysely';
 import {
   createEntityId,
   EntityIdSchema,
@@ -13,6 +13,8 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -306,7 +308,7 @@ export class OceanBaseAppVersionRepository
         app_id: appId,
         seq,
         resource_type: item.type,
-        resource_id: item.id
+        resource_id: sqlOceanBaseUtf8Bin(item.id)
       })),
       tx: activeTx
     });
@@ -325,15 +327,15 @@ export class OceanBaseAppVersionRepository
       tmb_id: string;
       app_id: string;
       time: Date;
-      nodes: string;
-      edges: string;
-      reference_snapshots: string | null;
-      chat_config: string | null;
+      nodes: RawBuilder<string>;
+      edges: RawBuilder<string>;
+      reference_snapshots: RawBuilder<string> | null;
+      chat_config: RawBuilder<string> | null;
       is_publish: number | null;
       is_auto_save: number | null;
-      version_name: string | null;
-      resources: string | null;
-      resource_refs: string | null;
+      version_name: RawBuilder<string> | null;
+      resources: RawBuilder<string> | null;
+      resource_refs: RawBuilder<string> | null;
     };
     resources?: readonly AppResource[];
   }): Promise<void> {
@@ -350,7 +352,7 @@ export class OceanBaseAppVersionRepository
           app_id: row.app_id,
           seq,
           resource_type: item.type,
-          resource_id: item.id
+          resource_id: sqlOceanBaseUtf8Bin(item.id)
         })),
         tx: activeTx
       });
@@ -386,8 +388,8 @@ export class OceanBaseAppVersionRepository
             existsQuery = existsQuery
               .where(`${AppVersionResourceTableName}.resource_id_lower_hash`, 'in', hashes)
               .where(
-                sql<boolean>`LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) IN (${sql.join(
-                  lowerModelIdChunk.map(sqlOceanBaseUtf8Bin)
+                sql<boolean>`CAST(LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) AS BINARY) IN (${sql.join(
+                  lowerModelIdChunk.map(sqlOceanBaseBinary)
                 )})`
               );
           }
@@ -422,14 +424,15 @@ export class OceanBaseAppVersionRepository
       tmb_id: parsed.tmbId,
       app_id: parsed.appId,
       time,
-      nodes: JSON.stringify(nodes),
-      edges: JSON.stringify(edges),
-      reference_snapshots: JSON.stringify(referenceSnapshots),
-      chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+      nodes: sqlOceanBaseJson(nodes),
+      edges: sqlOceanBaseJson(edges),
+      reference_snapshots: sqlOceanBaseJson(referenceSnapshots),
+      chat_config: chatConfig !== undefined ? sqlOceanBaseJson(chatConfig) : null,
       is_publish: parsed.isPublish !== undefined ? (parsed.isPublish ? 1 : 0) : null,
       is_auto_save: parsed.isAutoSave === false ? 0 : null,
-      version_name: parsed.versionName ?? null,
-      resources: JSON.stringify(resources),
+      version_name:
+        parsed.versionName !== undefined ? sqlOceanBaseUtf8Bin(parsed.versionName) : null,
+      resources: sqlOceanBaseJson(resources),
       resource_refs: null
     };
 
@@ -501,18 +504,19 @@ export class OceanBaseAppVersionRepository
           tmb_id: parsed.tmbId,
           app_id: parsed.appId,
           time,
-          nodes: JSON.stringify(parsed.nodes),
-          edges: JSON.stringify(Array.isArray(sourceEdges) ? sourceEdges : []),
-          reference_snapshots: JSON.stringify(
+          nodes: sqlOceanBaseJson(parsed.nodes),
+          edges: sqlOceanBaseJson(Array.isArray(sourceEdges) ? sourceEdges : []),
+          reference_snapshots: sqlOceanBaseJson(
             sourceRefSnapshots !== undefined && sourceRefSnapshots !== null
               ? sourceRefSnapshots
               : []
           ),
-          chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+          chat_config: chatConfig !== undefined ? sqlOceanBaseJson(chatConfig) : null,
           is_publish: 1,
           is_auto_save: null,
-          version_name: parsed.versionName ?? null,
-          resources: JSON.stringify(parsed.resources),
+          version_name:
+            parsed.versionName !== undefined ? sqlOceanBaseUtf8Bin(parsed.versionName) : null,
+          resources: sqlOceanBaseJson(parsed.resources),
           resource_refs: null
         },
         resources: parsed.resources
@@ -539,23 +543,25 @@ export class OceanBaseAppVersionRepository
         const updatePayload: {
           tmb_id: string;
           time: Date;
-          nodes: string;
-          edges: string;
-          resources: string;
-          chat_config?: string;
-          reference_snapshots?: string;
-          version_name?: string;
+          nodes: RawBuilder<string>;
+          edges: RawBuilder<string>;
+          resources: RawBuilder<string>;
+          chat_config?: RawBuilder<string>;
+          reference_snapshots?: RawBuilder<string>;
+          version_name?: RawBuilder<string>;
         } = {
           tmb_id: parsed.tmbId,
           time,
-          nodes: JSON.stringify(parsed.nodes),
-          edges: JSON.stringify(parsed.edges),
-          resources: JSON.stringify(parsed.resources),
-          ...(chatConfig !== undefined ? { chat_config: JSON.stringify(chatConfig) } : {}),
+          nodes: sqlOceanBaseJson(parsed.nodes),
+          edges: sqlOceanBaseJson(parsed.edges),
+          resources: sqlOceanBaseJson(parsed.resources),
+          ...(chatConfig !== undefined ? { chat_config: sqlOceanBaseJson(chatConfig) } : {}),
           ...(parsed.referenceSnapshots !== undefined
-            ? { reference_snapshots: JSON.stringify(parsed.referenceSnapshots) }
+            ? { reference_snapshots: sqlOceanBaseJson(parsed.referenceSnapshots) }
             : {}),
-          ...(parsed.versionName !== undefined ? { version_name: parsed.versionName } : {})
+          ...(parsed.versionName !== undefined
+            ? { version_name: sqlOceanBaseUtf8Bin(parsed.versionName) }
+            : {})
         };
 
         await exec
@@ -610,14 +616,15 @@ export class OceanBaseAppVersionRepository
                 tmb_id: parsed.tmbId,
                 app_id: parsed.appId,
                 time,
-                nodes: JSON.stringify(parsed.nodes),
-                edges: JSON.stringify(parsed.edges),
-                reference_snapshots: JSON.stringify(initialReferenceSnapshots),
-                chat_config: chatConfig !== undefined ? JSON.stringify(chatConfig) : null,
+                nodes: sqlOceanBaseJson(parsed.nodes),
+                edges: sqlOceanBaseJson(parsed.edges),
+                reference_snapshots: sqlOceanBaseJson(initialReferenceSnapshots),
+                chat_config: chatConfig !== undefined ? sqlOceanBaseJson(chatConfig) : null,
                 is_publish: null,
                 is_auto_save: 1,
-                version_name: parsed.versionName ?? null,
-                resources: JSON.stringify(parsed.resources),
+                version_name:
+                  parsed.versionName !== undefined ? sqlOceanBaseUtf8Bin(parsed.versionName) : null,
+                resources: sqlOceanBaseJson(parsed.resources),
                 resource_refs: null
               })
               .execute(),
@@ -653,7 +660,7 @@ export class OceanBaseAppVersionRepository
             app_id: parsed.appId,
             seq,
             resource_type: item.type,
-            resource_id: item.id
+            resource_id: sqlOceanBaseUtf8Bin(item.id)
           })),
           tx: activeTx
         });
@@ -1263,8 +1270,8 @@ export class OceanBaseAppVersionRepository
                           'in',
                           segment.ids.map(hashOceanBaseUtf8Sha256)
                         ),
-                        sql<boolean>`${sql.ref(`${AppVersionResourceTableName}.resource_id`)} IN (${sql.join(
-                          segment.ids.map(sqlOceanBaseUtf8Bin)
+                        sql<boolean>`CAST(${sql.ref(`${AppVersionResourceTableName}.resource_id`)} AS BINARY) IN (${sql.join(
+                          segment.ids.map(sqlOceanBaseBinary)
                         )})`
                       ])
                     )
@@ -1309,7 +1316,7 @@ export class OceanBaseAppVersionRepository
 
     const res = await executor
       .updateTable(AppVersionTableName)
-      .set({ version_name: validVersionName })
+      .set({ version_name: sqlOceanBaseUtf8Bin(validVersionName) })
       .where('_id', '=', normalizedId)
       .where('app_id', '=', normalizedAppId)
       .limit(1)
@@ -1350,7 +1357,7 @@ export class OceanBaseAppVersionRepository
 
       await exec
         .updateTable(AppVersionTableName)
-        .set({ resources: JSON.stringify(validResources) })
+        .set({ resources: sqlOceanBaseJson(validResources) })
         .where('_id', '=', normalizedId)
         .where('app_id', '=', normalizedAppId)
         .limit(1)
@@ -1401,8 +1408,8 @@ export class OceanBaseAppVersionRepository
       await exec
         .updateTable(AppVersionTableName)
         .set({
-          nodes: JSON.stringify(parsed.nodes),
-          resources: JSON.stringify(parsed.resources)
+          nodes: sqlOceanBaseJson(parsed.nodes),
+          resources: sqlOceanBaseJson(parsed.resources)
         })
         .where('_id', '=', normalizedId)
         .where('app_id', '=', normalizedAppId)

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -35,6 +35,7 @@ import {
   AppTableName,
   type AppDatabase
 } from '../../../../db/repos/app/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [appMongoCollection],
@@ -1459,6 +1460,168 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(await repo.count({ teamIds: chunkedTeamIds })).toBe(3);
     expect(await repo.count({ teamIds: chunkedTeamIds, types: [AppTypeEnum.workflow] })).toBe(1);
   });
+
+  it('matches Unicode case-folding literally across search paths and enforces findModelIssueScanPage limit and trailing-space parity', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+
+    // 1. Unicode 14.0.0 Simple Case Folding 等价类：Σ/ς/σ 互折，S/s/ſ 互折，İ(U+0130) 与 i 不互折
+    const sigmaUpper = await repo.create({
+      data: { teamId, tmbId, name: 'Alpha Σ App', type: AppTypeEnum.workflowTool }
+    });
+    const sigmaFinal = await repo.create({
+      data: { teamId, tmbId, name: 'Alpha ς App', type: AppTypeEnum.workflowTool }
+    });
+    const sigmaLower = await repo.create({
+      data: { teamId, tmbId, name: 'Alpha σ App', type: AppTypeEnum.workflowTool }
+    });
+    const dottedI = await repo.create({
+      data: { teamId, tmbId, name: 'Turgİd', type: AppTypeEnum.workflowTool }
+    });
+    const asciiI = await repo.create({
+      data: { teamId, tmbId, name: 'Turgid', type: AppTypeEnum.workflowTool }
+    });
+    const longS = await repo.create({
+      data: { teamId, tmbId, name: 'ſung-long', type: AppTypeEnum.workflowTool }
+    });
+    const asciiS = await repo.create({
+      data: { teamId, tmbId, name: 'sung-norm', type: AppTypeEnum.workflowTool }
+    });
+
+    const expectedSigmaIds = [sigmaUpper._id, sigmaFinal._id, sigmaLower._id].sort();
+    const expectedSIds = [longS._id, asciiS._id].sort();
+    const expectMatches = (actual: Array<{ _id: string }>, expected: string[]) => {
+      expect(actual.map((item) => item._id).sort()).toEqual(expected);
+    };
+
+    // findList
+    expectMatches(await repo.findList({ filter: { teamId, searchKey: 'σ' } }), expectedSigmaIds);
+    expectMatches(await repo.findList({ filter: { teamId, searchKey: 'i' } }), [asciiI._id]);
+    expectMatches(await repo.findList({ filter: { teamId, searchKey: 'ſ' } }), expectedSIds);
+
+    // findListPage
+    expectMatches(
+      (await repo.findListPage({ filter: { teamId, searchKey: 'σ' }, offset: 0, limit: 20 })).list,
+      expectedSigmaIds
+    );
+    expectMatches(
+      (await repo.findListPage({ filter: { teamId, searchKey: 'i' }, offset: 0, limit: 20 })).list,
+      [asciiI._id]
+    );
+    expectMatches(
+      (await repo.findListPage({ filter: { teamId, searchKey: 'ſ' }, offset: 0, limit: 20 })).list,
+      expectedSIds
+    );
+
+    // findAdminSearchPage
+    expectMatches(
+      (await repo.findAdminSearchPage({ teamId, appName: 'σ', offset: 0, limit: 20 })).list,
+      expectedSigmaIds
+    );
+    expectMatches(
+      (await repo.findAdminSearchPage({ teamId, appName: 'i', offset: 0, limit: 20 })).list,
+      [asciiI._id]
+    );
+    expectMatches(
+      (await repo.findAdminSearchPage({ teamId, appName: 'ſ', offset: 0, limit: 20 })).list,
+      expectedSIds
+    );
+
+    // listSystemWorkflowTools（同时保留 exact-ID 分支）
+    expectMatches(
+      await repo.listSystemWorkflowTools({ searchKey: 'σ', limit: 20 }),
+      expectedSigmaIds
+    );
+    expectMatches(await repo.listSystemWorkflowTools({ searchKey: 'i', limit: 20 }), [asciiI._id]);
+    expectMatches(await repo.listSystemWorkflowTools({ searchKey: 'ſ', limit: 20 }), expectedSIds);
+    expectMatches(
+      await repo.listSystemWorkflowTools({ searchKey: dottedI._id.toUpperCase(), limit: 20 }),
+      [dottedI._id]
+    );
+
+    // 2. findModelIssueScanPage：limit=-1 / 0 / 1（含与不含 existingModelIds）+ 单片/多分片尾空格精确区分
+    const mApp1 = await repo.create({
+      data: { teamId, tmbId, name: 'Scan1', type: AppTypeEnum.simple }
+    });
+    const mApp2 = await repo.create({
+      data: { teamId, tmbId, name: 'Scan2', type: AppTypeEnum.simple }
+    });
+    await repo.updatePublishedVersionAndNodeVersion({
+      id: mApp1._id,
+      versionId: createEntityId(),
+      modelIssues: [{ modelId: 'm-exact', status: 'disabled' }]
+    });
+    await repo.updatePublishedVersionAndNodeVersion({
+      id: mApp2._id,
+      versionId: createEntityId(),
+      modelIssues: [{ modelId: 'm-exact', status: 'disabled' }]
+    });
+    const expectedScanIds = [mApp1._id, mApp2._id].sort();
+
+    expect(
+      (await repo.findModelIssueScanPage({ teamId, limit: 0 })).map((r) => r._id).sort()
+    ).toEqual(expectedScanIds);
+    expect(await repo.findModelIssueScanPage({ teamId, limit: 1 })).toEqual([
+      expect.objectContaining({ _id: expectedScanIds[0] })
+    ]);
+    expect(await repo.findModelIssueScanPage({ teamId, limit: -1 })).toEqual([
+      expect.objectContaining({ _id: expectedScanIds[0] })
+    ]);
+
+    expect(
+      (
+        await repo.findModelIssueScanPage({
+          teamId,
+          existingModelIds: ['m-exact'],
+          limit: 0
+        })
+      )
+        .map((r) => r._id)
+        .sort()
+    ).toEqual(expectedScanIds);
+    expect(
+      await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: ['m-exact'],
+        limit: 1
+      })
+    ).toEqual([expect.objectContaining({ _id: expectedScanIds[0] })]);
+    expect(
+      await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: ['m-exact'],
+        limit: -1
+      })
+    ).toEqual([expect.objectContaining({ _id: expectedScanIds[0] })]);
+
+    // 单片与跨分片（> 400）尾空格精确区分：'m-exact ' 不得命中 'm-exact'
+    expect(
+      await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: ['m-exact '],
+        limit: 10
+      })
+    ).toEqual([]);
+    const multiChunkTrailingMiss = [
+      ...Array.from({ length: 420 }, (_, i) => `miss-${i}`),
+      'm-exact '
+    ];
+    expect(
+      await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: multiChunkTrailingMiss,
+        limit: 10
+      })
+    ).toEqual([]);
+    const multiChunkExactHit = [...Array.from({ length: 420 }, (_, i) => `miss-${i}`), 'm-exact'];
+    expect(
+      await repo.findModelIssueScanPage({
+        teamId,
+        existingModelIds: multiChunkExactHit,
+        limit: -1
+      })
+    ).toEqual([expect.objectContaining({ _id: expectedScanIds[0] })]);
+  });
 });
 
 describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid verification', () => {
@@ -1683,42 +1846,221 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           datasource: 'main',
           useReadReplica: false
         }) as Kysely<AppDatabase>;
+        const originalModeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
+          singleExec
+        );
+        const originalSqlMode = originalModeRow.rows[0]?.m ?? '';
         await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
           singleExec
         );
-        const modeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
-          singleExec
-        );
-        expect(modeRow.rows[0]?.m).toContain('NO_BACKSLASH_ESCAPES');
-        const noBackslashRepo = new OceanBaseAppRepository(noBackslashRuntime);
-        const specialHits = await noBackslashRepo.findList({
-          filter: { teamId, searchKey: '100%!\\lit' }
-        });
-        expect(specialHits.map((item) => item._id)).toEqual([specialApp._id]);
-        const favHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
-          teamId,
-          ids: [specialApp._id, longApp._id],
-          nameSearch: '_100%!\\\\'
-        });
-        expect(favHits.map((item) => item._id)).toEqual([specialApp._id]);
-        const dotApp = await repo.create({
-          data: { teamId, tmbId, name: 'axb-rx', type: AppTypeEnum.simple }
-        });
         try {
-          const favRegexStrictHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
-            teamId,
-            ids: [dotApp._id, longApp._id],
-            nameSearch: 'A\\.B|a.b'
+          const modeRow = await sql<{ m: string }>`SELECT @@SESSION.sql_mode AS m`.execute(
+            singleExec
+          );
+          expect(modeRow.rows[0]?.m).toContain('NO_BACKSLASH_ESCAPES');
+          const noBackslashRepo = new OceanBaseAppRepository(noBackslashRuntime);
+          const specialHits = await noBackslashRepo.findList({
+            filter: { teamId, searchKey: '100%!\\lit' }
           });
-          expect(favRegexStrictHits.map((item) => item._id)).toEqual([dotApp._id]);
+          expect(specialHits.map((item) => item._id)).toEqual([specialApp._id]);
+          const favHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
+            teamId,
+            ids: [specialApp._id, longApp._id],
+            nameSearch: '_100%!\\\\'
+          });
+          expect(favHits.map((item) => item._id)).toEqual([specialApp._id]);
+          const dotApp = await repo.create({
+            data: { teamId, tmbId, name: 'axb-rx', type: AppTypeEnum.simple }
+          });
+          try {
+            const favRegexStrictHits = await noBackslashRepo.listFavouriteSummariesByTeamAndIds({
+              teamId,
+              ids: [dotApp._id, longApp._id],
+              nameSearch: 'A\\.B|a.b'
+            });
+            expect(favRegexStrictHits.map((item) => item._id)).toEqual([dotApp._id]);
+          } finally {
+            await repo.deleteById({ id: dotApp._id });
+          }
+          const sysHits = await noBackslashRepo.listSystemWorkflowTools({
+            searchKey: '100%!\\lit',
+            limit: 10
+          });
+          expect(sysHits.map((item) => item._id)).toEqual([specialApp._id]);
+
+          // 同一 NO_BACKSLASH_ESCAPES 连接上完整执行 create/update/publish/modelIssues/read-back/reverse-lookup 闭环（零 ERROR 3140 与反斜杠翻倍）
+          const runNbTx = async <T>(
+            fn: (tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<T>
+          ): Promise<T> =>
+            singleExec.transaction().execute(async (trx) => {
+              const { session, dispose } = createManagedDbSession({
+                dialect: 'oceanbase',
+                datasource: 'main',
+                nativeTx: trx
+              });
+              try {
+                const res = await fn(session);
+                dispose('committed');
+                return res;
+              } catch (error) {
+                dispose('aborted');
+                throw error;
+              }
+            });
+          const nbTeamId = createEntityId();
+          const nbFolder = await noBackslashRepo.create({
+            data: {
+              teamId: nbTeamId,
+              tmbId,
+              name: 'Folder\\One"Root',
+              intro: 'intro\\with"quote',
+              type: AppTypeEnum.folder,
+              ancestorIds: []
+            }
+          });
+          const nbApp = await runNbTx((tx) =>
+            noBackslashRepo.create({
+              data: {
+                teamId: nbTeamId,
+                tmbId,
+                parentId: nbFolder._id,
+                ancestorIds: [nbFolder._id],
+                name: 'App\\One',
+                version: 'v2',
+                avatar: '/icon\\a"b.png',
+                intro: 'Line\\One"Quote',
+                templateId: 'tpl\\one"id',
+                pluginData: { pluginUniId: 'uni\\one"id' },
+                type: AppTypeEnum.simple
+              },
+              tx
+            })
+          );
+          const nbVersionId = createEntityId();
+          const nbModelId = 'vendor\\model"1';
+          try {
+            const loadedNbApp = await noBackslashRepo.findById({ id: nbApp._id });
+            expect(loadedNbApp?.name).toBe('App\\One');
+            expect(loadedNbApp?.version).toBe('v2');
+            expect(loadedNbApp?.avatar).toBe('/icon\\a"b.png');
+            expect(loadedNbApp?.intro).toBe('Line\\One"Quote');
+            expect(loadedNbApp?.templateId).toBe('tpl\\one"id');
+            expect(loadedNbApp?.pluginData).toEqual({ pluginUniId: 'uni\\one"id' });
+
+            await runNbTx(async (tx) => {
+              await noBackslashRepo.updateMetadataAndReturnPreviousAvatar({
+                id: nbApp._id,
+                data: {
+                  name: 'App\\Two',
+                  avatar: '/icon\\two"b.png',
+                  intro: 'Updated\\Intro"2',
+                  updateTime: new Date('2026-12-11T00:00:00.000Z')
+                },
+                tx
+              });
+              await noBackslashRepo.updateAvatarByParent({
+                teamId: nbTeamId,
+                parentId: nbFolder._id,
+                avatar: '/parent\\avatar"3.png',
+                tx
+              });
+              await noBackslashRepo.updatePublishedVersionAndNodeVersion({
+                id: nbApp._id,
+                versionId: nbVersionId,
+                modelIssues: [{ modelId: nbModelId, status: 'disabled' }],
+                tx
+              });
+              await noBackslashRepo.updatePublishedVersionOnPublish({
+                id: nbApp._id,
+                updateTime: new Date('2026-12-11T01:00:00.000Z'),
+                version: 'v2',
+                nodeVersionId: nbVersionId,
+                scheduledTriggerConfig: {
+                  cronString: '0 * * * *',
+                  timezone: 'UTC',
+                  defaultPrompt: 'run\\now"ok'
+                },
+                modelIssues: [{ modelId: nbModelId, status: 'invalid' }],
+                tx
+              });
+              await noBackslashRepo.moveById({
+                id: nbApp._id,
+                parentId: nbFolder._id,
+                ancestorIds: [nbFolder._id],
+                updateTime: new Date('2026-12-11T02:00:00.000Z'),
+                tx
+              });
+              await noBackslashRepo.bulkUpdateFolderAncestorIds({
+                teamId: nbTeamId,
+                type: AppTypeEnum.folder,
+                updates: [{ id: nbFolder._id, ancestorIds: [] }],
+                tx
+              });
+            });
+
+            const afterNbUpdates = await noBackslashRepo.findById({ id: nbApp._id });
+            expect(afterNbUpdates?.name).toBe('App\\Two');
+            expect(afterNbUpdates?.avatar).toBe('/parent\\avatar"3.png');
+            expect(afterNbUpdates?.intro).toBe('Updated\\Intro"2');
+            expect(afterNbUpdates?.version).toBe('v2');
+            expect(afterNbUpdates?.pluginData).toEqual({
+              pluginUniId: 'uni\\one"id',
+              nodeVersion: nbVersionId
+            });
+            expect(afterNbUpdates?.scheduledTriggerConfig).toEqual({
+              cronString: '0 * * * *',
+              timezone: 'UTC',
+              defaultPrompt: 'run\\now"ok'
+            });
+
+            // 校验子表 app_model_issues.model_id 原值与 SHA2 生成列均未发生反斜杠翻倍
+            const rawIssue = await singleExec
+              .selectFrom(AppModelIssueTableName)
+              .select(['model_id'])
+              .where('app_id', '=', nbApp._id)
+              .executeTakeFirstOrThrow();
+            expect(rawIssue.model_id).toBe(nbModelId);
+
+            expect(
+              (
+                await noBackslashRepo.findModelIssueScanPage({
+                  teamId: nbTeamId,
+                  existingModelIds: [nbModelId],
+                  limit: 10
+                })
+              ).map((row) => row._id)
+            ).toEqual([nbApp._id]);
+            expect(
+              await noBackslashRepo.findModelIssueScanPage({
+                teamId: nbTeamId,
+                existingModelIds: ['vendor\\\\model"1'],
+                limit: 10
+              })
+            ).toEqual([]);
+            expect(
+              await noBackslashRepo.findModelIssueScanPage({
+                teamId: nbTeamId,
+                existingModelIds: [`${nbModelId} `],
+                limit: 10
+              })
+            ).toEqual([]);
+
+            expect(
+              (
+                await noBackslashRepo.findList({
+                  filter: { teamId: nbTeamId, searchKey: 'App\\Two' }
+                })
+              ).map((item) => item._id)
+            ).toEqual([nbApp._id]);
+          } finally {
+            await runNbTx(async (tx) => {
+              await noBackslashRepo.deleteById({ id: nbApp._id, tx });
+              await noBackslashRepo.deleteById({ id: nbFolder._id, tx });
+            });
+          }
         } finally {
-          await repo.deleteById({ id: dotApp._id });
+          await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(singleExec);
         }
-        const sysHits = await noBackslashRepo.listSystemWorkflowTools({
-          searchKey: '100%!\\lit',
-          limit: 10
-        });
-        expect(sysHits.map((item) => item._id)).toEqual([specialApp._id]);
       } finally {
         await noBackslashRuntime.close();
       }
@@ -2401,38 +2743,35 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
 
-      const explainCaptured = async (run: () => Promise<unknown>): Promise<string[]> => {
-        const spy = vi.spyOn(executor, 'executeQuery');
-        const queries: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of spy.mock.calls) {
-            if (call[0] !== undefined) {
-              queries.push(call[0]);
-            }
-          }
-        } finally {
-          spy.mockRestore();
+      const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: AppRepoToken
+      });
+      const explainNonTx = async (run: () => Promise<unknown>): Promise<string[]> => {
+        const entries = await explainQueries(await captureNonTx(run));
+        expect(entries.length).toBeGreaterThan(0);
+        for (const entry of entries) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
-        expect(queries.length).toBeGreaterThan(0);
-        const plans: string[] = [];
-        for (const query of queries) {
-          const result = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const plan = JSON.stringify(result.rows);
-          expect(plan).not.toMatch(/TABLE FULL SCAN/i);
-          plans.push(plan);
+        return entries.map((entry) => entry.plan);
+      };
+      const explainTx = async (
+        run: (tx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ): Promise<string[]> => {
+        const entries = await explainQueries(await captureRolledBackTx(run));
+        expect(entries.length).toBeGreaterThan(0);
+        for (const entry of entries) {
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
-        return plans;
+        return entries.map((entry) => entry.plan);
       };
 
-      const treePlans = await explainCaptured(() =>
+      const treePlans = await explainNonTx(() =>
         repo.listDirectTreeChildren({ teamId, parentIds: [parentFolder._id] })
       );
       expect(treePlans[0]).toContain('fg_app_team_parent_del_id');
 
-      const ancPlans = await explainCaptured(() =>
+      const ancPlans = await explainNonTx(() =>
         repo.listDescendantFolderIdsByAncestor({
           teamId,
           type: AppTypeEnum.folder,
@@ -2441,22 +2780,39 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(ancPlans[0]).toContain('fg_app_anc_team_type_anc');
 
-      const pubPtrPlans = await explainCaptured(() =>
-        repo.findTeamPublishedAppPointerPage({ teamId, limit: 10 })
-      );
-      expect(pubPtrPlans[0]).toContain('fg_app_team_del_pub_id');
+      // findTeamPublishedAppPointerPage：覆盖第 1 页与真实命中的第 2 页游标分支
+      let pubPage1: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const pubPtrPage1Plans = await explainNonTx(async () => {
+        pubPage1 = await repo.findTeamPublishedAppPointerPage({
+          teamId: pubSelectivityTeamId,
+          limit: 2
+        });
+      });
+      expect(pubPage1).toHaveLength(2);
+      expect(pubPtrPage1Plans[0]).toContain('fg_app_team_del_pub_id');
 
-      const schedPlans = await explainCaptured(() =>
+      let pubPage2: Array<{ _id: string; publishedVersionId?: string }> = [];
+      const pubPtrPage2Plans = await explainNonTx(async () => {
+        pubPage2 = await repo.findTeamPublishedAppPointerPage({
+          teamId: pubSelectivityTeamId,
+          afterAppId: pubPage1[1]!._id,
+          limit: 2
+        });
+      });
+      expect(pubPage2).toHaveLength(2);
+      expect(pubPtrPage2Plans[0]).toContain('fg_app_team_del_pub_id');
+
+      const schedPlans = await explainNonTx(() =>
         repo.listDueScheduledTriggers({ now: new Date('2026-12-02T00:00:00.000Z') })
       );
       expect(schedPlans[0]).toContain('fg_app_sched_due');
 
-      const modelIssuePlans = await explainCaptured(() =>
+      const modelIssuePlans = await explainNonTx(() =>
         repo.listModelIssueCandidates({ teamId, category: 'agent' })
       );
       expect(modelIssuePlans[0]).toMatch(/fg_app_model_issues|fg_app_team_update_id/);
 
-      const delRootPlans = await explainCaptured(async () => {
+      const delRootPlans = await explainNonTx(async () => {
         for await (const _ of repo.iterateDeletionRoots()) {
           // drain
         }
@@ -2467,19 +2823,19 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         expect(delRootPlans[1]).not.toMatch(/TABLE FULL SCAN/i);
       }
 
-      const findListPinnedNoSearchPlans = await explainCaptured(() =>
+      const findListPinnedNoSearchPlans = await explainNonTx(() =>
         repo.findList({ filter: { teamId }, pinnedFirst: true, limit: 10 })
       );
       expect(findListPinnedNoSearchPlans[0]).toContain('fg_app_team_pin_sort_id');
       expect(findListPinnedNoSearchPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      const findListPlans = await explainCaptured(() =>
+      const findListPlans = await explainNonTx(() =>
         repo.findList({ filter: { teamId, searchKey: 'App' }, pinnedFirst: true, limit: 10 })
       );
       expect(findListPlans[0]).toContain('fg_app_team_pin_sort_id');
       expect(findListPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      const findListPagePinnedNoSearchPlans = await explainCaptured(() =>
+      const findListPagePinnedNoSearchPlans = await explainNonTx(() =>
         repo.findListPage({
           filter: { teamId },
           pinnedFirst: true,
@@ -2491,7 +2847,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(findListPagePinnedNoSearchPlans[0]).toContain('fg_app_team_pin_sort_id');
       expect(findListPagePinnedNoSearchPlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      const findListPagePlans = await explainCaptured(() =>
+      const findListPagePlans = await explainNonTx(() =>
         repo.findListPage({
           filter: { teamId, searchKey: 'App' },
           pinnedFirst: true,
@@ -2503,27 +2859,44 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(findListPagePlans[0]).toContain('fg_app_team_pin_sort_id');
       expect(findListPagePlans[0]).not.toMatch(/TOP-N SORT|TABLE FULL SCAN/i);
 
-      const adminSearchPlans = await explainCaptured(() =>
+      // 大集合 JSON_TABLE EXPLAIN（> 1,200 appIds）
+      const jsonTableIds = [
+        specialApp._id,
+        ...Array.from({ length: 1_250 }, () => createEntityId())
+      ];
+      let jsonTableRes: { list: unknown[]; total: number } = { list: [], total: 0 };
+      const jsonTablePlans = await explainNonTx(async () => {
+        jsonTableRes = await repo.findListPage({
+          filter: { teamId, appIds: jsonTableIds },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 10
+        });
+      });
+      expect(jsonTableRes.total).toBe(1);
+      expect(jsonTablePlans[0]).toMatch(/fg_app_team_|PRIMARY/);
+
+      const adminSearchPlans = await explainNonTx(() =>
         repo.findAdminSearchPage({ teamId, appName: 'App', offset: 0, limit: 10 })
       );
       expect(adminSearchPlans.every((plan) => /fg_app_team_/.test(plan))).toBe(true);
 
-      const modelIssueScanPlans = await explainCaptured(() =>
+      const modelIssueScanPlans = await explainNonTx(() =>
         repo.findModelIssueScanPage({ teamId, existingModelIds: ['m1'], limit: 10 })
       );
       expect(modelIssueScanPlans[0]).toMatch(/fg_app_model_issues|fg_ami_model_hash_app/);
 
-      const sysToolPlans = await explainCaptured(() =>
+      const sysToolPlans = await explainNonTx(() =>
         repo.listSystemWorkflowTools({ searchKey: 'lit', limit: 10 })
       );
       expect(sysToolPlans[0]).toContain('fg_app_type_update_id');
 
-      const favSummaryPlans = await explainCaptured(() =>
+      const favSummaryPlans = await explainNonTx(() =>
         repo.listFavouriteSummariesByTeamAndIds({ teamId, ids: [specialApp._id] })
       );
       expect(favSummaryPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
 
-      const folderLinkPlans = await explainCaptured(() =>
+      const folderLinkPlans = await explainNonTx(() =>
         repo.listFolderLinksByParentIds({
           teamId,
           parentIds: [parentFolder._id],
@@ -2532,34 +2905,78 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(folderLinkPlans[0]).toContain('fg_app_team_parent_del_id');
 
-      const transferPlans = await explainCaptured(() =>
+      const transferPlans = await explainNonTx(() =>
         repo.listTransferItemsByOwner({ teamId, tmbId })
       );
       expect(transferPlans[0]).toMatch(/fg_app_team_tmb_id|fg_app_team_/);
 
-      const pubAppsPlans = await explainCaptured(() =>
-        repo.listPublishedAppsByTeam({ teamId: pubSelectivityTeamId })
-      );
-      expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
-      expect(pubAppsPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+      // 连续 3 次验证高选择性团队（1,005 未发布 + 15 已发布）确定性命中 fg_app_team_del_pub_id 且零 TABLE FULL SCAN
+      for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+        let pubApps: unknown[] = [];
+        const pubAppsPlans = await explainNonTx(async () => {
+          pubApps = await repo.listPublishedAppsByTeam({ teamId: pubSelectivityTeamId });
+        });
+        expect(pubApps).toHaveLength(15);
+        expect(pubAppsPlans[0]).toContain('fg_app_team_del_pub_id');
+      }
 
-      const updateAvatarPlans = await explainCaptured(() =>
-        repo.updateAvatarByParent({
+      // 真实命中行写/软删/硬删 EXPLAIN（在回滚事务内执行，核验受影响行数与索引命中）
+      const explainChild = await repo.create({
+        data: {
           teamId,
+          tmbId,
           parentId: parentFolder._id,
-          avatar: '/explain-avatar.png'
-        })
-      );
-      expect(updateAvatarPlans[0]).toContain('fg_app_team_parent_del_id');
+          ancestorIds: [parentFolder._id],
+          name: 'Explain Child',
+          type: AppTypeEnum.simple
+        }
+      });
+      await repo.updatePublishedVersionAndNodeVersion({
+        id: explainChild._id,
+        versionId: createEntityId(),
+        modelIssues: [{ modelId: 'm1', status: 'disabled' }]
+      });
+      try {
+        let avatarAffected = 0;
+        const updateAvatarPlans = await explainTx(async (tx) => {
+          avatarAffected = await repo.updateAvatarByParent({
+            teamId,
+            parentId: parentFolder._id,
+            avatar: '/explain-avatar.png',
+            tx
+          });
+        });
+        expect(avatarAffected).toBeGreaterThanOrEqual(1);
+        expect(updateAvatarPlans[0]).toContain('fg_app_team_parent_del_id');
 
-      const markDeletedPlans = await explainCaptured(() =>
-        repo.markDeleted({
-          teamId: createEntityId(),
-          appIds: [createEntityId()],
-          deleteTime: new Date('2026-12-10T00:00:00.000Z')
-        })
-      );
-      expect(markDeletedPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
+        let softDeleted = 0;
+        const markDeletedPlans = await explainTx(async (tx) => {
+          softDeleted = await repo.markDeleted({
+            teamId,
+            appIds: [explainChild._id],
+            deleteTime: new Date('2026-12-10T00:00:00.000Z'),
+            tx
+          });
+        });
+        expect(softDeleted).toBe(1);
+        expect(markDeletedPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
+
+        let hardDeleted = false;
+        const deleteCaptured = await captureRolledBackTx(async (tx) => {
+          hardDeleted = await repo.deleteById({ id: explainChild._id, tx });
+        });
+        const deleteEntries = await explainQueries(deleteCaptured);
+        expect(hardDeleted).toBe(true);
+        expect(deleteEntries).toHaveLength(3);
+        for (const entry of deleteEntries) {
+          expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(entry.plan, entry.sql).toMatch(
+            /TABLE (?:GET|RANGE SCAN)\s*\|\s*(?:app_ancestors|app_model_issues|apps)/
+          );
+        }
+      } finally {
+        await repo.deleteById({ id: explainChild._id });
+      }
     } finally {
       await harness.close();
     }
