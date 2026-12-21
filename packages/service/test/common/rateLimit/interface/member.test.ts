@@ -30,7 +30,11 @@ describe('assertMemberRateLimit', () => {
       getMemberRateLimitKey(MemberRateLimitPolicy.RedeemCoupon, memberId),
       getMemberRateLimitKey(MemberRateLimitPolicy.CheckPayResult, memberId),
       getMemberRateLimitKey(MemberRateLimitPolicy.ExportDataset, memberId),
-      getMemberRateLimitKey(MemberRateLimitPolicy.DownloadDatasetArchive, memberId)
+      getMemberRateLimitKey(MemberRateLimitPolicy.DownloadDatasetArchive, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageMutate, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageMutate, '68ee0bd23d17260b7829b137'),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageQuery, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelTest, memberId)
     );
   });
 
@@ -85,5 +89,54 @@ describe('assertMemberRateLimit', () => {
     await expect(
       assertMemberRateLimit({ policy: MemberRateLimitPolicy.ExportDataset, memberId })
     ).resolves.toBeUndefined();
+  });
+
+  it('enforces QPS=2 on model manage policies, QPS=5 on model test, and normalizes 24-hex memberId', async () => {
+    const hexMemberId = '68ee0bd23d17260b7829b137';
+
+    await expect(
+      assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelManageMutate,
+        memberId: hexMemberId
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelManageMutate,
+        memberId: hexMemberId.toUpperCase()
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelManageMutate,
+        memberId: hexMemberId
+      })
+    ).rejects.toBeTruthy();
+
+    for (let index = 0; index < 2; index++) {
+      await assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelManageQuery,
+        memberId
+      });
+    }
+    await expect(
+      assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelManageQuery,
+        memberId
+      })
+    ).rejects.toBeTruthy();
+
+    for (let index = 0; index < 5; index++) {
+      await assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelTest,
+        memberId
+      });
+    }
+    await expect(
+      assertMemberRateLimit({
+        policy: MemberRateLimitPolicy.ModelTest,
+        memberId
+      })
+    ).rejects.toBeTruthy();
   });
 });

@@ -7,6 +7,7 @@ import {
   type GetChannelLogDetailResponse
 } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { MemberRateLimitPolicy } from '@fastgpt/service/common/rateLimit/interface/member';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getChannelLogDetail } from '@fastgpt/service/core/ai/model/channel/observability';
 import { resolveChannelObservabilityScope } from '@fastgpt/service/core/ai/model/channel/resolve';
@@ -22,7 +23,11 @@ async function handler(
     req,
     querySchema: GetChannelLogDetailQuerySchema
   }).query;
-  const { tmbId } = await authModelScope({ req, channelType });
+  const { tmbId } = await authModelScope({
+    req,
+    channelType,
+    rateLimitPolicy: MemberRateLimitPolicy.ModelManageQuery
+  });
   const { groupId } = await resolveChannelObservabilityScope({
     channelType,
     tmbId

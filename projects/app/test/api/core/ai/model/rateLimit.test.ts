@@ -1,0 +1,185 @@
+import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { TeamModelCreateRoleVal } from '@fastgpt/global/support/permission/user/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getFakeUsers, getRootUser } from '@test/datas/users';
+import { insertAIModelRawDoc } from '@test/utils/aiModelFixture';
+import {
+  createDefaultInstanceConfig,
+  getTestInstanceConfig,
+  setTestLicenseActive
+} from '@test/utils/instanceConfigSnapshot';
+import { Call } from '@test/utils/request';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  searchChannelLogs: vi.fn(),
+  resolveChannelObservabilityScope: vi.fn(),
+  resolveChannelForOperation: vi.fn(),
+  testModelConnection: vi.fn(),
+  replaceTeamModelReferences: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/ai/model/channel/observability', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@fastgpt/service/core/ai/model/channel/observability')
+  >()),
+  searchChannelLogs: mocks.searchChannelLogs
+}));
+vi.mock('@fastgpt/service/core/ai/model/channel/resolve', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/channel/resolve')>()),
+  resolveChannelObservabilityScope: mocks.resolveChannelObservabilityScope,
+  resolveChannelForOperation: mocks.resolveChannelForOperation
+}));
+vi.mock('@fastgpt/service/core/ai/model/test', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/test')>()),
+  testModelConnection: mocks.testModelConnection
+}));
+vi.mock('@/service/core/ai/model/references/replace', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/service/core/ai/model/references/replace')>()),
+  replaceTeamModelReferences: mocks.replaceTeamModelReferences
+}));
+
+import getChannelLogsApi from '@/pages/api/core/ai/model/channel/logs';
+import replaceReferencesApi from '@/pages/api/core/ai/model/references/replace';
+import testModelApi from '@/pages/api/core/ai/model/test';
+
+const logsQueryBase = {
+  startTimestamp: '1787500800000',
+  endTimestamp: '1787673599999',
+  pageSize: '20'
+};
+
+describe('model management API member-level rate limits', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await getRedisRuntime().getCommandConnection().flushdb();
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+    setTestLicenseActive(true);
+    getTestInstanceConfig().feature.enableTeamModel = true;
+    mocks.searchChannelLogs.mockResolvedValue({ total: 0, list: [] });
+    mocks.resolveChannelObservabilityScope.mockResolvedValue({ groupId: 'team-group' });
+    mocks.resolveChannelForOperation.mockResolvedValue({ id: 1 });
+    mocks.testModelConnection.mockResolvedValue(undefined);
+    mocks.replaceTeamModelReferences.mockResolvedValue({ completed: true });
+  });
+
+  it('enforces QPS=2 per member on team channel log queries and isolates distinct members in the same team', async () => {
+    const {
+      owner,
+      members: [memberB]
+    } = await getFakeUsers(1);
+    await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
+      resourceType: PerResourceTypeEnum.team,
+      teamId: owner.teamId,
+      collaborator: { tmbId: memberB.tmbId },
+      permission: TeamModelCreateRoleVal
+    });
+
+    const query = { ...logsQueryBase, channelType: 'team' };
+    const first = await Call(getChannelLogsApi, { auth: owner, method: 'GET', query });
+    const second = await Call(getChannelLogsApi, { auth: owner, method: 'GET', query });
+    const third = await Call(getChannelLogsApi, { auth: owner, method: 'GET', query });
+    const otherMember = await Call(getChannelLogsApi, { auth: memberB, method: 'GET', query });
+
+    expect(first.code).toBe(200);
+    expect(second.code).toBe(200);
+    expect(third.error).toBe(ERROR_ENUM.tooManyRequest);
+    expect(otherMember.code).toBe(200);
+    expect(mocks.searchChannelLogs).toHaveBeenCalledTimes(3);
+  });
+
+  it('enforces QPS=2 on admin log queries, keeps unauthorized calls from consuming quota, and isolates query/mutate buckets', async () => {
+    const { owner } = await getFakeUsers(1);
+    const root = await getRootUser();
+    const systemQuery = { ...logsQueryBase, channelType: 'system' };
+
+    const denied = await Call(getChannelLogsApi, {
+      auth: owner,
+      method: 'GET',
+      query: systemQuery
+    });
+    expect(denied.error).toBe(ModelErrEnum.rootOnlyPermit);
+
+    const first = await Call(getChannelLogsApi, { auth: root, method: 'GET', query: systemQuery });
+    const second = await Call(getChannelLogsApi, { auth: root, method: 'GET', query: systemQuery });
+    const third = await Call(getChannelLogsApi, { auth: root, method: 'GET', query: systemQuery });
+    expect(first.code).toBe(200);
+    expect(second.code).toBe(200);
+    expect(third.error).toBe(ERROR_ENUM.tooManyRequest);
+
+    // Exhausting ModelManageQuery does not block ModelManageMutate for the same member.
+    const mutateRes = await Call(replaceReferencesApi, {
+      auth: root,
+      method: 'POST',
+      body: {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: '68ee0bd23d17260b7829b131', targetModelId: '68ee0bd23d17260b7829b132' }
+        ]
+      }
+    });
+    expect(mutateRes.code).toBe(200);
+  });
+
+  it('enforces QPS=5 independently on /api/core/ai/model/test across POST draft and GET installed tests', async () => {
+    const root = await getRootUser();
+    const installedModel = await insertAIModelRawDoc({
+      type: ModelTypeEnum.llm,
+      provider: 'OpenAI',
+      model: 'gpt-4o-mini',
+      name: 'GPT-4o Mini',
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { maxContext: 16000, maxResponse: 4000, quoteMaxToken: 8000 }
+    });
+    await runInTransaction(
+      (tx) =>
+        injectRepo(AIModelCatalogRepoToken).incrementRevision({
+          scope: { scope: ModelScopeEnum.system },
+          tx
+        }),
+      { repos: [AIModelCatalogRepoToken] }
+    );
+
+    const draftBody = {
+      channelType: 'system',
+      channelId: 1,
+      modelData: {
+        type: ModelTypeEnum.llm,
+        provider: 'OpenAI',
+        model: 'gpt-4o-mini',
+        name: 'GPT-4o Mini',
+        scope: ModelScopeEnum.system,
+        isActive: true,
+        config: { maxContext: 16000, maxResponse: 4000, quoteMaxToken: 8000 }
+      }
+    };
+
+    for (let i = 0; i < 3; i++) {
+      const res = await Call(testModelApi, { auth: root, method: 'POST', body: draftBody });
+      expect(res.code).toBe(200);
+    }
+    for (let i = 0; i < 2; i++) {
+      const res = await Call(testModelApi, {
+        auth: root,
+        method: 'GET',
+        query: { modelId: String(installedModel._id), channelType: 'system', channelId: '1' }
+      });
+      expect(res.code).toBe(200);
+    }
+    const sixth = await Call(testModelApi, {
+      auth: root,
+      method: 'GET',
+      query: { modelId: String(installedModel._id), channelType: 'system', channelId: '1' }
+    });
+    expect(sixth.error).toBe(ERROR_ENUM.tooManyRequest);
+    expect(mocks.testModelConnection).toHaveBeenCalledTimes(5);
+  });
+});
