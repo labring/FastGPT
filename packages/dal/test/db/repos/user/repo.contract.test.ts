@@ -677,6 +677,64 @@ describe.each(backends)('UserRepository contract ($name)', (backend) => {
     expect(quarterBuckets.length).toBeGreaterThan(0);
   });
 
+  it('handles extreme years (1970/2500), America/New_York DST transitions, and now+12h in aggregateRegistrationBuckets (Case C1)', async () => {
+    const nowPlus12h = new Date(Date.now() + 12 * 60 * 60 * 1000);
+    const sampleDates = [
+      new Date('1970-01-01T00:00:00.000Z'), // NY: 1969-12-31 (EST)
+      new Date('2026-03-08T04:30:00.000Z'), // NY: 2026-03-07 23:30 (EST, before DST spring-forward)
+      new Date('2026-03-08T06:30:00.000Z'), // NY: 2026-03-08 01:30 (EST, right before spring-forward)
+      new Date('2026-03-08T07:30:00.000Z'), // NY: 2026-03-08 03:30 (EDT, right after spring-forward)
+      new Date('2026-11-01T04:30:00.000Z'), // NY: 2026-11-01 00:30 (EDT, before fall-back)
+      new Date('2026-11-01T05:30:00.000Z'), // NY: 2026-11-01 01:30 (EDT, first 1:30 AM)
+      new Date('2026-11-01T06:30:00.000Z'), // NY: 2026-11-01 01:30 (EST, repeated 1:30 AM)
+      nowPlus12h,
+      new Date('2500-01-01T00:00:00.000Z') // NY: 2499-12-31 (EST)
+    ];
+
+    await repo.createMany({
+      items: sampleDates.map((createTime, index) => ({
+        username: `dst-c1-${index}@example.com`,
+        createTime
+      }))
+    });
+
+    const formatNyDay = (date: Date) => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(date);
+      const year = parts.find((p) => p.type === 'year')!.value;
+      const month = parts.find((p) => p.type === 'month')!.value;
+      const day = parts.find((p) => p.type === 'day')!.value;
+      return `${year}-${month}-${day}`;
+    };
+
+    const expectedCounts = new Map<string, number>();
+    for (const date of sampleDates) {
+      const key = formatNyDay(date);
+      expectedCounts.set(key, (expectedCounts.get(key) ?? 0) + 1);
+    }
+    const expectedBuckets = Array.from(expectedCounts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, count]) => ({
+        date: new Date(`${day}T00:00:00.000Z`),
+        count
+      }));
+
+    const startedAt = Date.now();
+    const buckets = await repo.aggregateRegistrationBuckets({
+      startTime: new Date('1970-01-01T00:00:00.000Z'),
+      timezone: 'America/New_York',
+      granularity: 'day'
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(buckets).toEqual(expectedBuckets);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+
   it('commits and rolls back writes cleanly inside runInTransaction', async () => {
     const committed = await runInTransaction(
       (tx) =>

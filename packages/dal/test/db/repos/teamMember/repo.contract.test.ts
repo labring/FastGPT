@@ -1625,15 +1625,17 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
   it('preserves NO-PAD UTF-8 trailing-space ordering (and NULL-first + 607B keys) across normal and cross-chunk findPage', async () => {
     const teamId = createEntityId();
     // 统一从同一组互异 24 位十六进制值分配成员与填充 ID，避免与 createEntityId() 自增计数器撞号
-    const ids = Array.from({ length: 403 }, (_, index) =>
+    const ids = Array.from({ length: 405 }, (_, index) =>
       (index + 1).toString(16).padStart(24, '0')
     );
     const longId01 = ids[0]!;
     const shortId02 = ids[1]!;
     const nullKeyId = ids[2]!;
     const longUtf8KeyId = ids[3]!;
-    const fillerIds = ids.slice(4);
-    expect(new Set(ids).size).toBe(403);
+    const bmpHighId = ids[4]!;
+    const emojiId = ids[5]!;
+    const fillerIds = ids.slice(6);
+    expect(new Set(ids).size).toBe(405);
     expect(longId01 < shortId02).toBe(true);
 
     const shortName = 'a'.repeat(119);
@@ -1686,7 +1688,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
 
     // 2. 跨分片归并（401 个合法候选 ID，longId01 在第 1 片、shortId02 在第 2 片）返回 02 -> 01
-    const matchedTmbIds = [longId01, ...fillerIds, shortId02];
+    const matchedTmbIds = [longId01, ...fillerIds.slice(0, 399), shortId02];
     expect(matchedTmbIds).toHaveLength(401);
 
     const chunkP0 = await repo.findPage({
@@ -1746,21 +1748,51 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     });
     expect(Buffer.byteLength(maxUtf8SortKey, 'utf8')).toBe(607);
 
+    // 4. Case C2：非 BMP 4 字节 Emoji '😀'（UTF-8 0xF0...）须排在 BMP 高码点 '\uFFFF'（UTF-8 0xEF...）之后，与 JS UTF-16 序相反
+    const bmpHighSortKey = '0:a:1:\uFFFF';
+    const emojiSortKey = '0:a:1:😀';
+    expect(bmpHighSortKey > emojiSortKey).toBe(true);
+    expect(Buffer.compare(Buffer.from(bmpHighSortKey), Buffer.from(emojiSortKey))).toBeLessThan(0);
+    await repo.create({
+      data: {
+        _id: emojiId,
+        teamId,
+        userId: createEntityId(),
+        name: 'Emoji Sort Key',
+        nameSortKey: emojiSortKey,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    await repo.create({
+      data: {
+        _id: bmpHighId,
+        teamId,
+        userId: createEntityId(),
+        name: 'BMP High Sort Key',
+        nameSortKey: bmpHighSortKey,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    const expectedOrder = [nullKeyId, longUtf8KeyId, shortId02, longId01, bmpHighId, emojiId];
     const normalAll = await repo.findPage({
       teamId,
       status: TeamMemberStatusEnum.active,
       offset: 0,
       pageSize: 10
     });
-    expect(normalAll.total).toBe(4);
-    expect(normalAll.members.map((m) => m._id)).toEqual([
-      nullKeyId,
-      longUtf8KeyId,
-      shortId02,
-      longId01
-    ]);
+    expect(normalAll.total).toBe(6);
+    expect(normalAll.members.map((m) => m._id)).toEqual(expectedOrder);
 
-    const chunkAllIds = [longId01, longUtf8KeyId, ...fillerIds.slice(0, 397), shortId02, nullKeyId];
+    const chunkAllIds = [
+      longId01,
+      longUtf8KeyId,
+      emojiId,
+      ...fillerIds.slice(0, 395),
+      bmpHighId,
+      shortId02,
+      nullKeyId
+    ];
     expect(chunkAllIds).toHaveLength(401);
     const chunkAll = await repo.findPage({
       teamId,
@@ -1769,13 +1801,8 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       offset: 0,
       pageSize: 10
     });
-    expect(chunkAll.total).toBe(4);
-    expect(chunkAll.members.map((m) => m._id)).toEqual([
-      nullKeyId,
-      longUtf8KeyId,
-      shortId02,
-      longId01
-    ]);
+    expect(chunkAll.total).toBe(6);
+    expect(chunkAll.members.map((m) => m._id)).toEqual(expectedOrder);
   });
   it('uses OceanBase indexes without TABLE FULL SCAN for core team member queries, updates, continuation, and deletes', async () => {
     if (backend.name !== 'oceanbase') return;
