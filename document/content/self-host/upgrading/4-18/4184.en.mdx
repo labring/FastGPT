@@ -16,6 +16,8 @@ upgradeTags:
 
 Before upgrading or rolling back, let users finish any sessions waiting for a selection or form submission. During a rolling upgrade, route each session to the same service version that paused it. If you use Pro, upgrade or roll back the matching Pro version at the same time. The scheduler update requires no migration of existing Workflow data.
 
+Workflows with nested parallel branches may take longer when tasks run in batches. Before upgrading, run representative Workflows to check response times and timeout settings.
+
 Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
 
 If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
@@ -41,6 +43,7 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
 8. **[System & operations]** The Dataset search performance dashboard and waterfall chart now show durations of one second or more in seconds, with up to two decimal places. P50 and P95 each include a unit, such as `452 ms / 1.76 s`. The latency card for different Dataset sizes shows the share of requests and HNSW usage on a second line to keep the timings visible.
 9. **[Datasets & files]** FastGPT converts large, simple tables to Markdown faster when syncing websites or importing HTML and DOCX files. If a table has invalid column spans or expands beyond the limit, FastGPT keeps its text and continues converting the rest of the page. In Pro, website sync allows up to 5 minutes per page. On timeout, it cancels the queued or running conversion and discards late results.
+10. **[Workflows & Agents]** Each Workflow request can run up to 10 tasks at a time by default. Nested parallel branches, loops, sub-apps, and Agents share this limit within a request. Raising **Parallel Node Concurrency Limit** above 10 also raises the limit per request. If you set it to 3, each Parallel node can run up to 3 branches at a time while the request limit stays at 10. Agent model and tool timings exclude queue time.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
