@@ -127,14 +127,16 @@ export async function moveCollectionPermission({
   const teamId = collection.teamId;
   const targetParentId = rawTargetParentId || null;
 
+  // 单文件移动也必须与启停写同一文档，事务外鉴权不能替代这次复核。
+  const enabled = await lockDatasetCollectionPermissionState({
+    teamId,
+    datasetId: collection.datasetId,
+    tx
+  });
   // 保持独立配置：仅更新 parentId，快照与 inheritPermission=false 保持不变
   if (collection.inheritPermission === false) {
     // 独立态只可能存在于启用态；断言避免关闭态被隐式开启（关闭态无快照，move 结果会失配）
-    await assertDatasetCollectionPermissionEnabled({
-      teamId,
-      datasetId: collection.datasetId,
-      tx
-    });
+    if (!enabled) throw DatasetErrEnum.collectionPermissionDisabled;
     await injectRepo(DatasetCollectionRepoToken).setParentAndInheritPermission({
       id: String(collection._id),
       parentId: targetParentId ? String(targetParentId) : null,
@@ -496,6 +498,7 @@ export async function syncDatasetToCollections({
     );
 
     for (const child of inheritingChildren) {
+      if (child.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
       const childId = String(child._id);
       const parentId = String(child.parentId);
       datasetNodes.set(childId, {
@@ -517,11 +520,9 @@ export async function syncDatasetToCollections({
     resourceIds: descendantIds,
     tx
   });
-  const rootCollectionPermissionEnabled = await getDatasetCollectionPermissionEnabled({
-    teamId,
-    datasetId,
-    tx
-  });
+  const rootCollectionPermissionEnabled = tx
+    ? await lockDatasetCollectionPermissionState({ teamId, datasetId, tx })
+    : await getDatasetCollectionPermissionEnabled({ teamId, datasetId });
   const ownClbsMap = new Map<string, CollaboratorItemType[]>();
   for (const clb of allClbs) {
     const id = String(clb.resourceId);

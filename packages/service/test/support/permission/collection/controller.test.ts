@@ -289,7 +289,6 @@ describe.sequential('createCollections / createCollectionPermission', () => {
         enableWrite = resolve;
       });
       const readFlag = datasetPermissionState.lockDatasetCollectionPermissionState;
-      const writeFlag = datasetPermissionState.setDatasetCollectionPermissionEnabled;
       const reads = vi
         .spyOn(datasetPermissionState, 'lockDatasetCollectionPermissionState')
         .mockImplementationOnce(async (props) => {
@@ -298,12 +297,10 @@ describe.sequential('createCollections / createCollectionPermission', () => {
           await resumeBarrier;
           return enabled;
         });
-      const writes = vi
-        .spyOn(datasetPermissionState, 'setDatasetCollectionPermissionEnabled')
-        .mockImplementation((props) => {
-          enableWrite();
-          return writeFlag(props);
-        });
+      datasetRepoOverrides.advancePermissionTask = (props) => {
+        enableWrite();
+        return realDatasetRepo.current!.advancePermissionTask(props);
+      };
       try {
         const creation = runInTransaction((tx) =>
           createCollections({
@@ -325,7 +322,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
           mode === 'enable'
             ? enableDatasetCollectionPermissions({ teamId, datasetId })
             : disableDatasetCollectionPermissions({ teamId, datasetId });
-        // 开启事务已读取旧集合列表，但尚未提交开关；让创建事务继续完成。
+        // 切换事务已读取旧集合列表，但尚未登记任务；让创建事务继续完成。
         await enableWriteBarrier;
         resumeCreate();
         const [collections] = await Promise.all([creation, switching]);
@@ -343,7 +340,7 @@ describe.sequential('createCollections / createCollectionPermission', () => {
       } finally {
         resumeCreate();
         reads.mockRestore();
-        writes.mockRestore();
+        delete datasetRepoOverrides.advancePermissionTask;
       }
     }
   );

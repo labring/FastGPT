@@ -18,7 +18,7 @@ import {
  * 语义：开关是 collection 级自定义权限的唯一入口；未启用时相关写路径（配置协作者 / 独立态 move /
  * 恢复继承 / 创建独立态 collection）都会被拒绝并提示先开启。
  *
- * 物化在请求内同步完成，开关最后置位：失败时读语义保持关闭态，重试即再执行一次（幂等）。
+ * 请求内分批物化，最后才启用。中断时沿用知识库权限，后台从已提交的断点继续。
  */
 async function handler(
   req: ApiRequestProps<EnableCollectionPermissionBody>

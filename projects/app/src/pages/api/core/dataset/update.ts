@@ -30,7 +30,10 @@ import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/data
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { ApiDatasetServerSchema } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
-import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
+import {
+  beginPermissionSwitch,
+  runPermissionSwitch
+} from '@fastgpt/service/support/permission/collection/enable';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
 import { addAuditLogs } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -177,7 +180,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
           rootPath: 'apiDatasetServer'
         });
   // 外部权限同步开启 ⇒ collection 权限必须开启：否则快照没有读者，同步结果等于白写。
-  // 只经唯一入口 enableDatasetCollectionPermissions 开启，禁止直写开关（否则会出现
+  // 只经统一权限任务开启，禁止直写开关（否则会出现
   // 「开关已开但 collection 尚无快照」的窗口，读路径会整库不可见）。
   // 有效值一律在事务内按锁后配置重算：事务外快照可能已被并发启停改写。
   const hasApiDatasetServerUpdate =
@@ -200,8 +203,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       { inputSource: 'body' }
     );
   }
-  // 由事务内锁库后的最终状态决定，提交后再据此补全量同步。
-  let shouldEnqueueFullSync = false;
   const configAuditLogs = buildDatasetUpdateAuditLogs({
     dataset,
     modelHandle,
@@ -243,6 +244,8 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       tx
     });
     if (!lockedDataset) throw DatasetErrEnum.unExist;
+    if (lockedDataset.collectionPermissionTask && hasApiDatasetServerUpdate)
+      throw DatasetErrEnum.collectionPermissionBusy;
 
     // 局部 patch 必须在锁后配置上重新合并：事务外快照可能已被并发启停改写，
     // 用它算出的有效值会重新开启刚被关闭的文件权限。空 patch 不产生写入，沿用锁后配置。
@@ -269,19 +272,17 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       lockedDataset.type !== DatasetTypeEnum.folder &&
       lockedDataset.collectionPermissionEnabled !== true;
 
-    // 开启开关与全库物化必须同一事务提交，否则读路径会看到「已开启但未物化」的整库不可见状态。
-    // 按设计顺序先开 collection 权限，再写 apiDatasetServer。
-    if (needsEnableCollectionPermission) {
-      await enableDatasetCollectionPermissions({
-        teamId: datasetTeamId,
-        datasetId: String(id),
-        tx
-      });
-    }
+    // 只登记托管配置，最后一批权限准备完成时与开关一起生效。重启后无需原请求即可继续。
+    const pending = needsEnableCollectionPermission
+      ? await beginPermissionSwitch(
+          { teamId: datasetTeamId, datasetId: String(id) },
+          { enable: true, tx, managed: { patch: apiDatasetServer ?? { permissionSync: true } } }
+        )
+      : undefined;
 
     // 与「是否开启 collection 权限」解耦：开关早已打开但本次才开启托管时，同样需要补一轮全量。
     // folder 不消费外部同步（存量脏数据），不要为它排队。
-    shouldEnqueueFullSync =
+    const shouldEnqueueFullSync =
       lockedDataset.type !== DatasetTypeEnum.folder &&
       lockedApiDatasetServer?.permissionSync === true &&
       (lockedDataset.apiDatasetServer?.permissionSync !== true ||
@@ -339,7 +340,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(typeof syncAll === 'boolean' && { syncAll }),
         // 传空对象等价于恢复全部开关默认值(读取层补全),旧文件已固化的解析结果不受影响
         ...(sangforFileParseConfig !== undefined && { sangforFileParseConfig }),
-        ...(hasApiDatasetServerUpdate ? { apiDatasetServerPatch: apiDatasetServer } : {}),
+        ...(hasApiDatasetServerUpdate && !pending?.task
+          ? { apiDatasetServerPatch: apiDatasetServer }
+          : {}),
         updateTime: new Date()
       },
       tx
@@ -363,9 +366,10 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     }
 
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
+    return { pending, shouldEnqueueFullSync };
   };
 
-  await runInTransaction((tx) => onUpdate(tx), {
+  const { pending, shouldEnqueueFullSync } = await runInTransaction((tx) => onUpdate(tx), {
     repos: [
       DatasetRepoToken,
       DatasetCollectionRepoToken,
@@ -375,6 +379,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     timeoutScope: 'commit'
   });
 
+  if (pending?.task)
+    await runPermissionSwitch(
+      { teamId: datasetTeamId, datasetId: String(id) },
+      { task: pending.task, items: pending.items }
+    );
   if (typeof autoSync === 'boolean') await refreshDatasetSyncSchedule(String(id));
 
   // 刚开启同步时补一轮全量：存量 collection 还没有任何外部快照。

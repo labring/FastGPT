@@ -179,6 +179,7 @@ export const applyCollectionPermissionStates = async ({
     });
     if (!dataset) throw DatasetErrEnum.unExist;
     if (
+      dataset.collectionPermissionTask ||
       !isPermissionSyncDataset(dataset.apiDatasetServer) ||
       !isEqual(dataset.apiDatasetServer, expectedApiDatasetServer)
     ) {

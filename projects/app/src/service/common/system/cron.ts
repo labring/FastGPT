@@ -15,6 +15,8 @@ import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatu
 import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
 import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
+import { recoverPermissionSwitches } from '@fastgpt/service/support/permission/collection/enable';
+import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { recoverChatCleanups } from '@fastgpt/service/core/chat/delete';
 import { recoverAppDeleteJobs } from '@fastgpt/service/core/app/delete';
 import { recoverCollectionDeleteJobs } from '@fastgpt/service/core/dataset/collection/delete';
@@ -147,6 +149,8 @@ export const startCron = () => {
       teamDelete: recoverTeamDeleteJobs,
       appDelete: recoverAppDeleteJobs,
       chatCleanup: recoverChatCleanups,
+      collectionPermissions: (assertValid) =>
+        recoverPermissionSwitches(assertValid, enqueueDatasetPermissionSync),
       collectionDelete: recoverCollectionDeleteJobs,
       datasetDelete: recoverDatasetDeleteJobs,
       skillCreate: resumePendingSkillCreationJobs,

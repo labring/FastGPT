@@ -992,7 +992,7 @@ describe('dataset permission sync switch', () => {
     }
   };
 
-  it('enables collection permissions inside the update transaction and enqueues a full sync', async () => {
+  it('publishes collection permissions together with the managed config and enqueues a full sync', async () => {
     const { owner } = await getFakeUsers(1);
     const teamId = String(owner.teamId);
     const dataset = await createDatasetWithOwnerSnapshot({
