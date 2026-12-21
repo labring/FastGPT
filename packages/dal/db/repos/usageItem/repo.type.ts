@@ -104,19 +104,12 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
 export type UsageItemDomainDTO = z.infer<typeof UsageItemDomainReadSchema>;
 
 /** 窄投影契约：仅读取补齐训练明细去重键，隔离无关历史脏字段。 */
-const TrainingKeyFields = UsageItemDomainBaseReadSchema.pick({
+export const UsageItemTrainingKeyReadSchema = UsageItemDomainBaseReadSchema.pick({
+  usageId: true,
   itemType: true,
   modelId: true
-});
-export const UsageItemTrainingKeyReadSchema = TrainingKeyFields.transform((doc) =>
-  omitUndefinedFields(doc)
-);
-export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
-
-export const UsageItemTrainingKeyByUsageReadSchema = TrainingKeyFields.extend({
-  usageId: EntityIdSchema
 }).transform(({ usageId, ...key }) => ({ usageId, ...omitUndefinedFields(key) }));
-export type UsageItemTrainingKeyByUsageDTO = z.infer<typeof UsageItemTrainingKeyByUsageReadSchema>;
+export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
 
 /**
  * 写入端模型键规范化（与 OptionalUsageModelIdReadSchema 保持单一等价语义）：
@@ -174,12 +167,13 @@ export type UsageItemRepository = {
   listByUsageIds: (
     params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageItemDomainDTO[]>;
-  listTrainingKeysByUsageId: (
-    params: { teamId: string; usageId: string } & DbReadOptions
-  ) => Promise<UsageItemTrainingKeyDTO[]>;
+  /**
+   * 按团队批量读取训练明细键。非法团队、空输入或无匹配返回空数组，账单 ID 过滤非法值后规范化去重。
+   * 明细无软删标志，结果无序、不分页。可传事务，补齐明细时与父账单写入共用事务。
+   */
   listTrainingKeysByUsageIds: (
     params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
-  ) => Promise<UsageItemTrainingKeyByUsageDTO[]>;
+  ) => Promise<UsageItemTrainingKeyDTO[]>;
   incrementOne: (params: { data: IncrementUsageItemWriteInput } & DbWriteOptions) => Promise<void>;
   bulkIncrement: (
     params: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions

@@ -9,7 +9,7 @@ import {
   CreateUsageItemWriteSchema,
   IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
-  UsageItemTrainingKeyByUsageReadSchema,
+  UsageItemTrainingKeyReadSchema,
   type CreateUsageItemWriteInput,
   type IncrementUsageItemWriteInput,
   type UsageItemDomainDTO,
@@ -238,22 +238,14 @@ export class UsageItemMongoRepository
     return rows;
   }
 
-  async listTrainingKeysByUsageId({
-    usageId,
-    ...options
-  }: Parameters<UsageItemRepository['listTrainingKeysByUsageId']>[0]): Promise<
-    UsageItemTrainingKeyDTO[]
-  > {
-    const rows = await this.listTrainingKeysByUsageIds({ ...options, usageIds: [usageId] });
-    return rows.map(({ usageId: _, ...key }) => key);
-  }
-
   async listTrainingKeysByUsageIds({
     teamId,
     usageIds,
     tx,
     useReadReplica
-  }: Parameters<UsageItemRepository['listTrainingKeysByUsageIds']>[0]) {
+  }: Parameters<UsageItemRepository['listTrainingKeysByUsageIds']>[0]): Promise<
+    UsageItemTrainingKeyDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) return [];
@@ -263,7 +255,7 @@ export class UsageItemMongoRepository
       buildFilter: (usageId) => ({ teamId: teamOid, usageId }),
       projection: USAGE_ITEM_TRAINING_KEY_PROJECTION,
       transformRaw: (doc) => normalizeMongoNumericFields(doc, ['itemType']),
-      readSchema: UsageItemTrainingKeyByUsageReadSchema,
+      readSchema: UsageItemTrainingKeyReadSchema,
       readOpts
     });
   }

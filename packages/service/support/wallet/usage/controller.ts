@@ -1,10 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
-import type {
-  IncrementUsageItemWriteInput,
-  UsageItemTrainingKeyDTO
-} from '@fastgpt/dal/db/repos/usageItem/repo.type';
+import type { IncrementUsageItemWriteInput } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -423,15 +420,8 @@ export const ensureTrainingUsageItems = async (
   if (!usageIds.length) return;
 
   const usageItemRepo = injectRepo(UsageItemRepoToken);
-  let existingByUsage: Map<string, UsageItemTrainingKeyDTO[]>;
-  if (usageIds.length === 1) {
-    const [usageId] = usageIds;
-    const keys = await usageItemRepo.listTrainingKeysByUsageId({ teamId, usageId, tx });
-    existingByUsage = new Map([[usageId, keys]]);
-  } else {
-    const keys = await usageItemRepo.listTrainingKeysByUsageIds({ teamId, usageIds, tx });
-    existingByUsage = Map.groupBy(keys, (key) => key.usageId);
-  }
+  const keys = await usageItemRepo.listTrainingKeysByUsageIds({ teamId, usageIds, tx });
+  const existingByUsage = Map.groupBy(keys, (key) => key.usageId);
 
   const missing = usageIds.flatMap((usageId) => {
     const existing = existingByUsage.get(usageId) ?? [];
