@@ -48,7 +48,7 @@ describe('worker/function production text2Chunks', () => {
       getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
     );
     expect(poolConfig.taskTimeoutMs).toBe(5 * 60 * 1000);
-    expect(poolConfig.maxTasksPerWorker).toBe(100);
+    expect(poolConfig.maxTasksPerWorker).toBe(10_000);
     expect(poolConfig.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);
     expect(poolConfig.resourcePolicy.resourcePollIntervalMs).toBe(30 * 1000);
     expect(poolConfig.resourcePolicy.getTaskResourceBytes(props)).toBe(0);
