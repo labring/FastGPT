@@ -3,6 +3,7 @@ import { expect, vi } from 'vitest';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 
 export type OceanBaseExplainPlanEntry = {
   sql: string;
@@ -119,17 +120,15 @@ export const createOceanBaseExplainCapture = <TDatabase>({
   };
 };
 
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 const matchesOceanBaseExplainScan = (plan: string, table: string, indexName: string): boolean => {
-  const escapedTable = escapeRegExp(table);
+  const escapedTable = replaceRegChars(table);
   if (indexName === 'PRIMARY') {
     const primaryRegex = new RegExp(
       `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}(?:\\(PRIMARY(?:,[^)]*)?\\))?(?:\\s|\\||$)`
     );
     return primaryRegex.test(plan);
   }
-  const escapedIndex = escapeRegExp(indexName);
+  const escapedIndex = replaceRegChars(indexName);
   const secondaryRegex = new RegExp(
     `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}\\(${escapedIndex}(?:,[^)]*)?\\)`
   );
