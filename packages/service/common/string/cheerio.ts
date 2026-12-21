@@ -16,23 +16,13 @@ export const cheerioToHtml = ({
   $: cheerio.CheerioAPI;
   selector?: string;
 }) => {
-  // get origin url
-  const originUrl = new URL(fetchUrl).origin;
-  const protocol = new URL(fetchUrl).protocol; // http: or https:
+  const { origin, protocol } = new URL(fetchUrl);
 
   const usedSelector = selector || 'body';
   const selectDom = $(usedSelector);
 
-  // remove i element
+  // 先移除无关节点，只有图标的链接清理后也应被判空。
   selectDom.find('i,script,style').remove();
-
-  // remove empty a element
-  selectDom
-    .find('a')
-    .filter((i, el) => {
-      return $(el).text().trim() === '' && $(el).children().length === 0;
-    })
-    .remove();
 
   /**
    * 把页面里的相对地址补全为绝对地址。
@@ -42,7 +32,7 @@ export const cheerioToHtml = ({
    */
   const toAbsoluteUrl = (value: string) => {
     if (value.startsWith('//')) return protocol + value;
-    if (value.startsWith('/')) return originUrl + value;
+    if (value.startsWith('/')) return origin + value;
     if (value.startsWith('#') || /^[a-z][a-z\d+.-]*:/i.test(value)) return value;
     try {
       return new URL(value, fetchUrl).href;
@@ -51,17 +41,18 @@ export const cheerioToHtml = ({
     }
   };
 
-  selectDom.find('a').each((i, el) => {
-    const href = $(el).attr('href');
-    if (href) {
-      $(el).attr('href', toAbsoluteUrl(href));
+  // 合并链接和媒体遍历，直接读写 DOM 属性，避免为每次取值和赋值创建 Cheerio 包装对象。
+  selectDom.find('a,img,video,source,audio,iframe').each((_, el) => {
+    const isLink = el.name === 'a';
+    // 有子元素的链接（如图片链接）始终保留，无需再遍历整棵子树提取文本。
+    if (isLink && !el.children.some((child) => 'attribs' in child) && !$.text(el.children).trim()) {
+      $(el).remove();
+      return;
     }
-  });
-  selectDom.find('img, video, source, audio, iframe').each((i, el) => {
-    const src = $(el).attr('src');
-    if (src) {
-      $(el).attr('src', toAbsoluteUrl(src));
-    }
+
+    const attr = isLink ? 'href' : 'src';
+    const value = el.attribs[attr];
+    if (value) el.attribs[attr] = toAbsoluteUrl(value);
   });
 
   const html = selectDom
@@ -133,4 +124,6 @@ export const urlsFetch = async ({
   return response;
 };
 
-export const loadContentByCheerio = async (content: string) => cheerio.load(content);
+/** 默认按 HTML5 解析，网站同步可指定原有的 htmlparser2 解析模式。 */
+export const loadContentByCheerio = async (content: string, options?: cheerio.CheerioOptions) =>
+  cheerio.load(content, options);
