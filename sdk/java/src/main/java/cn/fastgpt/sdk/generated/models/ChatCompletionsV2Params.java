@@ -55,6 +55,9 @@ public final class ChatCompletionsV2Params {
   @JsonProperty("interruptId")
   private final JsonField<String> interruptId;
 
+  @JsonProperty("interruptAnswers")
+  private final JsonField<List<ChatCompletionsV2ParamsInterruptAnswersItem>> interruptAnswers;
+
   @JsonProperty("customUid")
   private final JsonField<String> customUid;
 
@@ -72,6 +75,7 @@ public final class ChatCompletionsV2Params {
     this.retainDatasetCite = builder.retainDatasetCite;
     this.showSkillReferences = builder.showSkillReferences;
     this.interruptId = builder.interruptId;
+    this.interruptAnswers = builder.interruptAnswers;
     this.customUid = builder.customUid;
     this.authProxy = builder.authProxy;
   }
@@ -92,6 +96,7 @@ public final class ChatCompletionsV2Params {
     b.retainDatasetCite = this.retainDatasetCite;
     b.showSkillReferences = this.showSkillReferences;
     b.interruptId = this.interruptId;
+    b.interruptAnswers = this.interruptAnswers;
     b.customUid = this.customUid;
     b.authProxy = this.authProxy;
     return b;
@@ -178,6 +183,14 @@ public final class ChatCompletionsV2Params {
   }
 
   /**
+   * 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表
+   */
+  @JsonProperty("interruptAnswers")
+  public JsonField<List<ChatCompletionsV2ParamsInterruptAnswersItem>> interruptAnswers() {
+    return interruptAnswers;
+  }
+
+  /**
    * API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
    */
   @JsonProperty("customUid")
@@ -201,6 +214,7 @@ public final class ChatCompletionsV2Params {
     private JsonField<Boolean> retainDatasetCite = JsonField.ofMissing();
     private JsonField<Boolean> showSkillReferences = JsonField.ofMissing();
     private JsonField<String> interruptId = JsonField.ofMissing();
+    private JsonField<List<ChatCompletionsV2ParamsInterruptAnswersItem>> interruptAnswers = JsonField.ofMissing();
     private JsonField<String> customUid = JsonField.ofMissing();
     private JsonField<AuthProxy> authProxy = JsonField.ofMissing();
 
@@ -437,6 +451,29 @@ public final class ChatCompletionsV2Params {
     }
 
     /**
+     * 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表
+     */
+    public Builder interruptAnswers(List<ChatCompletionsV2ParamsInterruptAnswersItem> value) {
+      this.interruptAnswers = value == null ? JsonField.ofNull() : JsonField.of(List.copyOf(value));
+      return this;
+    }
+
+    public Builder interruptAnswersField(JsonField<List<ChatCompletionsV2ParamsInterruptAnswersItem>> field) {
+      this.interruptAnswers = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder interruptAnswersNull() {
+      this.interruptAnswers = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitInterruptAnswers() {
+      this.interruptAnswers = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
      * API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
      */
     public Builder customUid(String value) {
@@ -481,6 +518,145 @@ public final class ChatCompletionsV2Params {
 
     public ChatCompletionsV2Params build() {
       return new ChatCompletionsV2Params(this);
+    }
+  }
+
+  /**
+   * 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+   */
+  public static sealed interface ChatCompletionsV2ParamsInterruptAnswersItemPayload {
+
+    static ChatCompletionsV2ParamsInterruptAnswersItemPayload ofVariant1(String value) {
+      return new ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant1(value);
+    }
+
+    static ChatCompletionsV2ParamsInterruptAnswersItemPayload ofVariant2(Map<String, Object> value) {
+      return new ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant2(value);
+    }
+
+    static ChatCompletionsV2ParamsInterruptAnswersItemPayload ofRaw(Object rawValue) {
+      return new ChatCompletionsV2ParamsInterruptAnswersItemPayloadRawVariant(rawValue);
+    }
+
+    public static final class ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant1 implements ChatCompletionsV2ParamsInterruptAnswersItemPayload {
+      private final String value;
+
+      public ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant1(String value) {
+        this.value = Objects.requireNonNull(value, "value must not be null");
+      }
+
+      @JsonValue
+      public String value() {
+        return value;
+      }
+    }
+
+    public static final class ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant2 implements ChatCompletionsV2ParamsInterruptAnswersItemPayload {
+      private final Map<String, Object> value;
+
+      public ChatCompletionsV2ParamsInterruptAnswersItemPayloadValueVariant2(Map<String, Object> value) {
+        this.value = Objects.requireNonNull(value, "value must not be null");
+      }
+
+      @JsonValue
+      public Map<String, Object> value() {
+        return value;
+      }
+    }
+
+    public static final class ChatCompletionsV2ParamsInterruptAnswersItemPayloadRawVariant implements ChatCompletionsV2ParamsInterruptAnswersItemPayload {
+      private final Object value;
+
+      public ChatCompletionsV2ParamsInterruptAnswersItemPayloadRawVariant(Object value) {
+        this.value = value;
+      }
+
+      @JsonValue
+      public Object value() {
+        return value;
+      }
+    }
+  }
+
+  public static final class ChatCompletionsV2ParamsInterruptAnswersItem {
+    @JsonProperty("interruptId")
+    private final String interruptId;
+
+    @JsonProperty("payload")
+    private final JsonField<ChatCompletionsV2ParamsInterruptAnswersItemPayload> payload;
+
+    private ChatCompletionsV2ParamsInterruptAnswersItem(Builder builder) {
+      this.interruptId = Objects.requireNonNull(builder.interruptId, "interruptId must not be null");
+      this.payload = builder.payload;
+    }
+
+    public static Builder builder() {
+      return new Builder();
+    }
+
+    public Builder toBuilder() {
+      Builder b = new Builder();
+      b.interruptId = this.interruptId;
+      b.payload = this.payload;
+      return b;
+    }
+
+    /**
+     * 待响应的交互中断 ID
+     */
+    @JsonProperty("interruptId")
+    public String interruptId() {
+      return interruptId;
+    }
+
+    /**
+     * 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+     */
+    @JsonProperty("payload")
+    public JsonField<ChatCompletionsV2ParamsInterruptAnswersItemPayload> payload() {
+      return payload;
+    }
+
+    public static final class Builder {
+      private String interruptId;
+      private JsonField<ChatCompletionsV2ParamsInterruptAnswersItemPayload> payload = JsonField.ofMissing();
+
+      private Builder() {}
+
+      /**
+       * 待响应的交互中断 ID
+       */
+      public Builder interruptId(String value) {
+        this.interruptId = value;
+        return this;
+      }
+
+      /**
+       * 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+       */
+      public Builder payload(ChatCompletionsV2ParamsInterruptAnswersItemPayload value) {
+        this.payload = JsonField.ofNullable(value);
+        return this;
+      }
+
+      public Builder payloadField(JsonField<ChatCompletionsV2ParamsInterruptAnswersItemPayload> field) {
+        this.payload = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder payloadNull() {
+        this.payload = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitPayload() {
+        this.payload = JsonField.ofMissing();
+        return this;
+      }
+
+      public ChatCompletionsV2ParamsInterruptAnswersItem build() {
+        return new ChatCompletionsV2ParamsInterruptAnswersItem(this);
+      }
     }
   }
 }

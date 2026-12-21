@@ -1002,12 +1002,14 @@ export const exportAuthorizedManifest = ({
   histories = [],
   variables,
   checkpoint,
+  interruptAnswers,
   scope
 }: {
   query?: readonly UserChatItemValueItemType[];
   histories?: readonly HistoricalChatItemType[];
   variables?: Record<string, unknown>;
   checkpoint?: unknown;
+  interruptAnswers?: unknown;
   scope: WorkflowFileEntryScope;
 }): AuthorizedFileManifestItem[] => {
   const byIdentity = new Map<string, AuthorizedFileManifestItem>();
@@ -1151,6 +1153,9 @@ export const exportAuthorizedManifest = ({
 
   if (variables) {
     walkUnknown(variables, true, 0, new WeakSet());
+  }
+  if (interruptAnswers) {
+    walkUnknown(interruptAnswers, true, 0, new WeakSet());
   }
   if (checkpoint) {
     walkUnknown(checkpoint, false, 0, new WeakSet());

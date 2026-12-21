@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FastGptError, FastGptNetworkError, FastGptServerError } from '../src/core/errors';
 import { ChatStream } from '../src/core/sse';
+import { extractInteractive, isInteractivePending } from '../src/helpers/interactive';
 
 const createByteStreamFromChunks = (chunks: string[]): ReadableStream<Uint8Array> => {
   const encoder = new TextEncoder();
@@ -442,5 +443,85 @@ describe('ChatStream & Multi-Event SSE Parser', () => {
     expect(caught).toBeInstanceOf(FastGptNetworkError);
     expect(stream2.state).toBe('failed');
     await expect(stream2.finalText()).rejects.toThrow(FastGptNetworkError);
+  });
+
+  it('tracks parallel interactive cards by interruptId in ChatStream and prioritizes pending cards in extractInteractive', async () => {
+    const int1Pending = {
+      type: 'userSelect',
+      interruptId: 'int_1',
+      status: 'pending',
+      params: { description: 'Branch A', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    };
+    const int2Pending = {
+      type: 'userSelect',
+      interruptId: 'int_2',
+      status: 'pending',
+      params: { description: 'Branch B', userSelectOptions: [{ key: 'b', value: 'B' }] }
+    };
+    const int2Submitted = {
+      ...int2Pending,
+      status: 'submitted',
+      params: { ...int2Pending.params, userSelectedVal: 'B' }
+    };
+
+    // 非流式/记录数组含 [submitted, pending] 时优先暴露 pending 卡，全终态时回退首张
+    const nonStreamMixed = {
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: [{ interactive: int2Submitted }, { interactive: int1Pending }]
+          }
+        }
+      ]
+    };
+    expect(extractInteractive(nonStreamMixed)?.interruptId).toBe('int_1');
+    expect(isInteractivePending(nonStreamMixed)).toBe(true);
+
+    const nonStreamAllClosed = {
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: [
+              { interactive: int2Submitted },
+              { interactive: { ...int1Pending, status: 'expired' } }
+            ]
+          }
+        }
+      ]
+    };
+    expect(extractInteractive(nonStreamAllClosed)?.interruptId).toBe('int_2');
+    expect(isInteractivePending(nonStreamAllClosed)).toBe(false);
+
+    // 流式先早推 int_1/int_2 后热提交 int_2，finalResult 仍暴露未提交的 int_1(pending)
+    const partialHotStream = new ChatStream({
+      body: createByteStreamFromChunks([
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int1Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int2Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int2Submitted })}\n\n`,
+        'data: [DONE]\n\n'
+      ]),
+      response: mockResponseInfo,
+      controller: new AbortController()
+    });
+    const partialFinal = await partialHotStream.finalResult();
+    expect(extractInteractive(partialFinal)?.interruptId).toBe('int_1');
+    expect(isInteractivePending(partialFinal)).toBe(true);
+
+    // 两卡均 submitted 后，finalResult 不再误判 pending
+    const allDoneStream = new ChatStream({
+      body: createByteStreamFromChunks([
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int1Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int2Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int2Submitted })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: { ...int1Pending, status: 'submitted' } })}\n\n`,
+        'data: [DONE]\n\n'
+      ]),
+      response: mockResponseInfo,
+      controller: new AbortController()
+    });
+    const allDoneFinal = await allDoneStream.finalResult();
+    expect(isInteractivePending(allDoneFinal)).toBe(false);
   });
 });

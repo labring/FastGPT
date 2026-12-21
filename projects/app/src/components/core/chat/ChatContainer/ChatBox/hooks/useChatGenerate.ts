@@ -28,11 +28,11 @@ import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
 import { ChatBoxContext } from '../Provider';
 import { formatChatValue2InputType, stripChatValueFileUrls } from '../utils/chatValue';
 import {
-  getInteractiveByHistories,
   refreshSubmittedFormInteractiveValues,
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '../utils/interactive';
+import { findAllActivePendingInteractives } from '../utils/interactiveCard';
 import { getLastAiDataId } from '../utils/resume';
 import { applyChatStreamEvent } from '../utils/streamValues';
 import { isTerminalToolWithoutSubAgentRef } from '../utils/subAgentStreamStore';
@@ -538,13 +538,16 @@ export const useChatGenerate = ({
       history = chatRecords,
       interactive,
       interruptId,
+      interruptAnswers,
       select,
       autoTTSResponse = false,
       hideInUI = false,
-      clearInput = false
+      clearInput = false,
+      submittedInput
     }) => {
       // 变量校验可能异步完成，发送快照必须在点击时固定，避免期间编辑的内容被清掉。
-      const submission = clearInput ? captureSubmittedInput({ text, files }) : undefined;
+      const submission =
+        submittedInput ?? (clearInput ? captureSubmittedInput({ text, files }) : undefined);
       variablesForm.handleSubmit(
         async ({ variables = {} }) => {
           if (!onStartChat) return;
@@ -568,7 +571,12 @@ export const useChatGenerate = ({
 
           text = text.trim();
 
-          if (!text && files.length === 0 && !select) {
+          if (
+            !text &&
+            files.length === 0 &&
+            !select &&
+            !(interruptAnswers && interruptAnswers.length > 0)
+          ) {
             toast({
               title: t('chat:content_empty'),
               status: 'warning'
@@ -677,7 +685,8 @@ export const useChatGenerate = ({
               ? rewriteHistoriesByInteractiveResponse({
                   histories: newChatList,
                   interactive,
-                  interactiveVal: text
+                  interactiveVal: text,
+                  interruptAnswers
                 })
               : newChatList
           );
@@ -718,6 +727,7 @@ export const useChatGenerate = ({
               responseChatItemId: responseChatId,
               interactive,
               ...(requestInterruptId ? { interruptId: requestInterruptId } : {}),
+              ...(interruptAnswers && interruptAnswers.length > 0 ? { interruptAnswers } : {}),
               controller: abortSignal,
               generatingMessage: (e) => generatingMessage({ ...e, autoTTSResponse }),
               variables: requestVariables
@@ -755,10 +765,10 @@ export const useChatGenerate = ({
                 };
               });
 
-              const { interactive: lastInteractive } = getInteractiveByHistories(state);
               if (
-                lastInteractive?.type === 'paymentPause' &&
-                lastInteractive.status === 'pending'
+                findAllActivePendingInteractives(state).some(
+                  ({ card }) => card.type === 'paymentPause'
+                )
               ) {
                 setNotSufficientModalType(TeamErrEnum.aiPointsNotEnough);
               }
@@ -767,7 +777,7 @@ export const useChatGenerate = ({
             });
 
             setTimeout(() => {
-              if (!getInteractiveByHistories(newChatHistories).interactive) {
+              if (findAllActivePendingInteractives(newChatHistories).length === 0) {
                 createQuestionGuide();
               }
 

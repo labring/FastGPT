@@ -64,6 +64,7 @@ import {
 import { delAgentRuntimeStopSign, shouldWorkflowStop } from '../../chat/stop';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../checkpoint/type';
 import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -154,6 +155,7 @@ export const commitWorkerChatRound = async ({
   saveParams,
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   shouldFinalizePreparedRound,
   markFinalized
 }: {
@@ -161,6 +163,7 @@ export const commitWorkerChatRound = async ({
   saveParams: SaveChatProps;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
 }): Promise<boolean> => {
@@ -186,6 +189,7 @@ export const commitWorkerChatRound = async ({
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
+      answeringInterrupts,
       shouldFinalizePreparedRound,
       ...guardedSaveParams
     });
@@ -633,6 +637,7 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
+  onAfterLeaseReleased,
   leaseLostSignal,
   releaseLocalLease,
   isLocalExecution = false,
@@ -661,6 +666,8 @@ export const runRealtimeWorkerLifecycle = async ({
     tryShutdownHandoff: () => Promise<boolean>;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
+  /** 可选：在释放生成租约后的 finally 中执行清理（供热中断控制面在未正常封口时按 runId 精确清理 DB activeRun）。 */
+  onAfterLeaseReleased?: () => Promise<void> | void;
   /** 可选覆盖优雅停机交接重投函数（单测可注入桩函数）。 */
   enqueueHandoffRun?: (params: WorkflowRealtimeJobData) => Promise<unknown>;
   /** 可选覆盖交接入队回执丢失时的任务存在性探测（单测可注入桩函数）。 */
@@ -1271,9 +1278,11 @@ export const runRealtimeWorkerLifecycle = async ({
         payloadHeartbeatTimer = undefined;
       }
       if (authority.shouldPreserveSharedResources()) {
+        onCleanupBeforeError?.();
         workerLease?.handoff();
       } else {
         await releaseOwnedLease();
+        await Promise.resolve(onAfterLeaseReleased?.()).catch(() => undefined);
       }
       if (!isLocalExecution && !isLeaseLost() && authority.shouldCleanupOwnedResources()) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);

@@ -129,6 +129,8 @@ describe('formatCompletionResponseContent', () => {
         type: 'interactive',
         interactive: {
           type: 'userSelect',
+          interruptId: 'int-v1-select',
+          status: 'pending',
           params: interactive.params
         }
       }
@@ -216,39 +218,144 @@ describe('formatCompletionResponseContent', () => {
     ]);
   });
 
-  it('returns only public { type, params } fields from flat PersistedInteractiveCard', () => {
-    const interactive: AIChatItemValueItemType['interactive'] = {
+  it('projects public ClientInteractiveCard fields via toClientInteractiveCard, strips internal/extra fields, and ignores invalid cards while keeping visible content', () => {
+    const pendingFormCard: AIChatItemValueItemType['interactive'] = {
       type: 'userInput',
       interruptId: 'int-card-1',
       status: 'pending',
+      nodeName: 'Form Branch',
       parentToolCallId: 'tool_call_1',
       params: {
         description: '填写信息',
         inputForm: []
       }
     };
+    const submittedFormCard: AIChatItemValueItemType['interactive'] = {
+      type: 'userInput',
+      interruptId: 'int-card-2',
+      status: 'submitted',
+      parentToolCallId: 'tool_call_2',
+      params: {
+        description: '已填表单',
+        inputForm: []
+      }
+    };
+    const pendingSelectCard: AIChatItemValueItemType['interactive'] = {
+      type: 'userSelect',
+      interruptId: 'int-card-3',
+      status: 'pending',
+      nodeName: 'Select Branch',
+      params: Object.assign(
+        {
+          description: '请选择',
+          userSelectOptions: [{ key: 'opt_1', value: 'A' }]
+        },
+        { probe: 'undeclared-extra-field' }
+      )
+    };
+    const invalidCard: AIChatItemValueItemType['interactive'] = JSON.parse(
+      '{"type":"userSelect","interruptId":"","status":"pending","params":{}}'
+    );
 
-    const result = formatCompletionResponseContent({
+    const v2Result = formatCompletionResponseContent({
       detail: true,
       includeLegacyType: false,
       responseContent: [
-        {
-          interactive
-        }
+        { interactive: pendingFormCard },
+        { interactive: submittedFormCard },
+        { interactive: pendingSelectCard },
+        { text: { content: '保留可见文本' }, interactive: invalidCard },
+        { hideInUI: true, interactive: invalidCard }
       ]
     });
 
-    expect(result).toEqual([
+    expect(v2Result).toEqual([
       {
         interactive: {
           type: 'userInput',
+          interruptId: 'int-card-1',
+          status: 'pending',
+          nodeName: 'Form Branch',
           params: {
             description: '填写信息',
             inputForm: []
           }
         }
+      },
+      {
+        interactive: {
+          type: 'userInput',
+          interruptId: 'int-card-2',
+          status: 'submitted',
+          params: {
+            description: '已填表单',
+            inputForm: [],
+            submitted: true
+          }
+        }
+      },
+      {
+        interactive: {
+          type: 'userSelect',
+          interruptId: 'int-card-3',
+          status: 'pending',
+          nodeName: 'Select Branch',
+          params: {
+            description: '请选择',
+            userSelectOptions: [{ key: 'opt_1', value: 'A' }]
+          }
+        }
+      },
+      {
+        text: { content: '保留可见文本' }
       }
     ]);
+    expect(JSON.stringify(v2Result)).not.toContain('parentToolCallId');
+    expect(JSON.stringify(v2Result)).not.toContain('undeclared-extra-field');
+
+    const v1Result = formatCompletionResponseContent({
+      detail: true,
+      includeLegacyType: true,
+      responseContent: [
+        { interactive: pendingFormCard },
+        { interactive: pendingSelectCard },
+        { text: { content: '保留可见文本' }, interactive: invalidCard }
+      ]
+    });
+
+    expect(v1Result).toEqual([
+      {
+        type: 'interactive',
+        interactive: {
+          type: 'userInput',
+          interruptId: 'int-card-1',
+          status: 'pending',
+          nodeName: 'Form Branch',
+          params: {
+            description: '填写信息',
+            inputForm: []
+          }
+        }
+      },
+      {
+        type: 'interactive',
+        interactive: {
+          type: 'userSelect',
+          interruptId: 'int-card-3',
+          status: 'pending',
+          nodeName: 'Select Branch',
+          params: {
+            description: '请选择',
+            userSelectOptions: [{ key: 'opt_1', value: 'A' }]
+          }
+        }
+      },
+      {
+        type: 'text',
+        text: { content: '保留可见文本' }
+      }
+    ]);
+    expect(JSON.stringify(v1Result)).not.toContain('undeclared-extra-field');
   });
 
   it('preserves interactive payload while hiding silent text and reasoning when hideInUI is true', () => {
@@ -258,7 +365,8 @@ describe('formatCompletionResponseContent', () => {
       status: 'pending',
       params: {
         toolCallId: 'call_ask_silent',
-        arguments: '{"reason":"Need choice","blockerType":"user_choice","questions":[]}'
+        arguments:
+          '{"reason":"Need choice","blockerType":"user_choice","questions":[{"question":"Pick one","options":[{"summary":"A","value":"A"},{"summary":"B","value":"B"}]}]}'
       }
     };
 
@@ -279,6 +387,8 @@ describe('formatCompletionResponseContent', () => {
       {
         interactive: {
           type: 'agentAsk',
+          interruptId: 'call_ask_silent',
+          status: 'pending',
           params: interactive.params
         }
       }

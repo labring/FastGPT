@@ -15,7 +15,8 @@ import type {
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import {
   ChatCheckpointService,
-  WORKFLOW_INTERRUPT_EXPIRED_ERROR
+  WORKFLOW_INTERRUPT_EXPIRED_ERROR,
+  WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 
 const makeInterrupt = (overrides: Partial<PendingInterruptEntry> = {}): PendingInterruptEntry => ({
@@ -71,6 +72,7 @@ const createFakeRepo = (
   overrides: Partial<ChatCheckpointRepository> = {}
 ): ChatCheckpointRepository => ({
   findByChat: vi.fn().mockResolvedValue(null),
+  findActiveRunByChat: vi.fn().mockResolvedValue(null),
   upsertByChat: vi
     .fn()
     .mockImplementation(async ({ data, now }) =>
@@ -79,6 +81,12 @@ const createFakeRepo = (
   deleteByChat: vi.fn().mockResolvedValue(1),
   deleteByChats: vi.fn().mockResolvedValue(1),
   deleteBySource: vi.fn().mockResolvedValue(1),
+  initActiveRun: vi.fn().mockResolvedValue(undefined),
+  registerActiveRunInterrupt: vi.fn().mockResolvedValue(true),
+  enqueueActiveRunAnswers: vi.fn().mockResolvedValue({ status: 'not_running' }),
+  ackQueuedAnswers: vi.fn().mockResolvedValue(0),
+  trySealActiveRun: vi.fn().mockResolvedValue({ status: 'sealed' }),
+  clearActiveRun: vi.fn().mockResolvedValue(undefined),
   ...overrides
 });
 
@@ -147,7 +155,8 @@ describe('createWorkflowCheckpointContext', () => {
     expect(leafCtx.consumeLeafInterrupt('userInput', 'select1')).toBeUndefined();
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'other')).toBeUndefined();
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'select1')).toEqual({
-      interruptId: 'int-loop-select'
+      interruptId: 'int-loop-select',
+      isStructuredAnswer: false
     });
     expect(leafCtx.consumeLeafInterrupt('userSelect', 'select1')).toBeUndefined();
 
@@ -163,6 +172,116 @@ describe('createWorkflowCheckpointContext', () => {
     expect(bypassedLeaf.isResuming).toBe(false);
     expect(bypassedLeaf.isOnResumePath()).toBe(false);
     expect(bypassedLeaf.consumeLeafInterrupt('userSelect', 'select1')).toBeUndefined();
+  });
+
+  it('supports multi-interrupt answering map with independent answerPayloads and hot branch scope registration', () => {
+    const intA = makeInterrupt({
+      interruptId: 'int-a',
+      scopePath: 'root/formA',
+      rootEntryNodeId: 'formA',
+      sourceNodeId: 'formA',
+      nodeName: 'Form A',
+      prompt: {
+        type: 'userInput',
+        params: { description: 'Fill A', inputForm: [] }
+      }
+    });
+    const intB = makeInterrupt({
+      interruptId: 'int-b',
+      scopePath: 'root/selectB',
+      rootEntryNodeId: 'selectB',
+      sourceNodeId: 'selectB',
+      nodeName: 'Select B'
+    });
+
+    const ctx = createWorkflowCheckpointContext({
+      checkpoint: {
+        scopes: {
+          root: { dag: makeCursor('formA') },
+          'root/formA': { nodeState: { step: 1 } },
+          'root/selectB': { nodeState: { step: 2 } }
+        },
+        pendingInterrupts: [intA, intB]
+      },
+      answeringInterrupts: [
+        { entry: intA, payload: { name: 'Alice' } },
+        { entry: intB, payload: 'V1' }
+      ]
+    });
+
+    const formACtx = ctx.forkScope('formA');
+    const selectBCtx = ctx.forkScope('selectB');
+    expect(formACtx.isOnResumePath()).toBe(true);
+    expect(selectBCtx.isOnResumePath()).toBe(true);
+    expect(ctx.forkScope('unrelated').isOnResumePath()).toBe(false);
+
+    expect(formACtx.consumeLeafInterrupt('userInput', 'formA')).toEqual({
+      interruptId: 'int-a',
+      answerPayload: { name: 'Alice' },
+      isStructuredAnswer: false
+    });
+    expect(formACtx.consumeLeafInterrupt('userInput', 'formA')).toBeUndefined();
+    expect(selectBCtx.consumeLeafInterrupt('userSelect', 'selectB')).toEqual({
+      interruptId: 'int-b',
+      answerPayload: 'V1',
+      isStructuredAnswer: false
+    });
+
+    // Hot branch registration migrates only target subtree from draftScopes -> resumeReadableScopes
+    const freshCtx = createWorkflowCheckpointContext();
+    const branchCtx = freshCtx.forkScope('branch2');
+    branchCtx.writeNodeState({ saved: 42 });
+    const nestedCtx = branchCtx.forkScope('inner');
+    nestedCtx.writeNodeState({ nested: true });
+    freshCtx.forkScope('branch1').writeNodeState({ untouched: true });
+
+    freshCtx.registerHotResumeAnswers([
+      {
+        entry: makeInterrupt({
+          interruptId: 'hot-2',
+          scopePath: 'root/branch2/inner',
+          rootEntryNodeId: 'branch2',
+          sourceNodeId: 'inner'
+        }),
+        payload: 'HotVal'
+      }
+    ]);
+
+    expect(freshCtx.forkScope('branch2').isOnResumePath()).toBe(true);
+    expect(freshCtx.forkScope('branch1').isOnResumePath()).toBe(false);
+    expect(freshCtx.forkScope('branch2').readNodeState(z.object({ saved: z.number() }))).toEqual({
+      saved: 42
+    });
+    expect(
+      freshCtx
+        .forkScope('branch2')
+        .forkScope('inner')
+        .readNodeState(z.object({ nested: z.boolean() }))
+    ).toEqual({ nested: true });
+    expect(
+      freshCtx.forkScope('branch2').forkScope('inner').consumeLeafInterrupt('userSelect', 'inner')
+    ).toEqual({
+      interruptId: 'hot-2',
+      answerPayload: 'HotVal',
+      isStructuredAnswer: true
+    });
+    // 已消费条目不再被 isOnResumePath 命中，且次波 registerHotResumeAnswers 会清理前波已消费条目
+    expect(freshCtx.forkScope('branch2').isOnResumePath()).toBe(false);
+    freshCtx.registerHotResumeAnswers([
+      {
+        entry: makeInterrupt({
+          interruptId: 'hot-3',
+          scopePath: 'root/branch1',
+          rootEntryNodeId: 'branch1',
+          sourceNodeId: 'branch1'
+        }),
+        payload: 'Wave2'
+      }
+    ]);
+    expect(freshCtx.answeringInterrupts.has('hot-2')).toBe(false);
+    expect(freshCtx.answeringInterrupts.has('hot-3')).toBe(true);
+    expect(freshCtx.forkScope('branch1').isOnResumePath()).toBe(true);
+    expect(freshCtx.forkScope('branch2').isOnResumePath()).toBe(false);
   });
 });
 
@@ -205,17 +324,62 @@ describe('ChatCheckpointService', () => {
     expect(await service.resolveForResume(scope)).toEqual({
       kind: 'resume',
       checkpoint: active,
-      answeringInterrupt: biz1
+      answeringInterrupt: biz1,
+      answeringInterrupts: [{ entry: biz1 }]
     });
     expect(await service.resolveForResume({ ...scope, interruptId: 'biz-2' })).toEqual({
       kind: 'resume',
       checkpoint: active,
-      answeringInterrupt: biz2
+      answeringInterrupt: biz2,
+      answeringInterrupts: [{ entry: biz2 }]
     });
+    expect(
+      await service.resolveForResume({
+        ...scope,
+        interruptAnswers: [
+          { interruptId: 'biz-2', payload: 'opt2' },
+          { interruptId: 'biz-1', payload: 'opt1' }
+        ]
+      })
+    ).toEqual({
+      kind: 'resume',
+      checkpoint: active,
+      answeringInterrupt: biz2,
+      answeringInterrupts: [
+        { entry: biz2, payload: 'opt2', isStructuredAnswer: true },
+        { entry: biz1, payload: 'opt1', isStructuredAnswer: true }
+      ]
+    });
+    await expect(
+      service.resolveForResume({
+        ...scope,
+        interruptAnswers: [
+          { interruptId: 'biz-1', payload: 'opt1' },
+          { interruptId: 'biz-1', payload: 'dup' }
+        ]
+      })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
     await expect(service.resolveForResume({ ...scope, interruptId: 'stale' })).rejects.toThrow(
       new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR)
     );
     expect(repo.deleteByChat).not.toHaveBeenCalled();
+
+    // Version drift guard: rejects when checkpoint.appVersionId differs from current published appVersionId
+    const versioned = makeCheckpoint({ appVersionId: 'ver-1', pendingInterrupts: [biz1] });
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    await expect(
+      service.resolveForResume({ ...scope, interruptId: 'biz-1', appVersionId: 'ver-2' })
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_VERSION_CHANGED_ERROR));
+
+    vi.mocked(repo.findByChat).mockResolvedValueOnce(versioned);
+    expect(
+      await service.resolveForResume({ ...scope, interruptId: 'biz-1', appVersionId: 'ver-1' })
+    ).toEqual({
+      kind: 'resume',
+      checkpoint: versioned,
+      answeringInterrupt: biz1,
+      answeringInterrupts: [{ entry: biz1 }]
+    });
 
     vi.mocked(repo.findByChat).mockResolvedValueOnce(null);
     expect(await service.resolveForResume(scope)).toEqual({ kind: 'none' });

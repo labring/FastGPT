@@ -349,6 +349,10 @@ func resolveOrParseInteractive(p *InteractivePayload, raw any) *InteractivePaylo
 	return parseInteractivePayload(raw)
 }
 
+func isInteractivePayloadPending(p *InteractivePayload) bool {
+	return p != nil && (p.Status == "" || p.Status == InteractiveCardStatusPending)
+}
+
 func extractInteractiveFromCompletion(res ChatCompletionsV2Res) *InteractivePayload {
 	if len(res.Choices) == 0 {
 		return nil
@@ -357,12 +361,18 @@ func extractInteractiveFromCompletion(res ChatCompletionsV2Res) *InteractivePayl
 	if !ok {
 		return nil
 	}
+	var firstCard *InteractivePayload
 	for _, item := range parts {
 		if parsed := parseInteractivePayload(item["interactive"]); parsed != nil {
-			return parsed
+			if isInteractivePayloadPending(parsed) {
+				return parsed
+			}
+			if firstCard == nil {
+				firstCard = parsed
+			}
 		}
 	}
-	return nil
+	return firstCard
 }
 
 func extractInteractiveFromJSON(data []byte) *InteractivePayload {
@@ -446,21 +456,26 @@ func extractInteractiveFromAny(val any) *InteractivePayload {
 	if !ok {
 		return nil
 	}
+	var firstCard *InteractivePayload
 	for _, item := range content {
 		if itemMap, ok := toStringAnyMap(item); ok {
 			if parsed := parseInteractivePayload(itemMap["interactive"]); parsed != nil {
-				return parsed
+				if isInteractivePayloadPending(parsed) {
+					return parsed
+				}
+				if firstCard == nil {
+					firstCard = parsed
+				}
 			}
 		}
 	}
-	return nil
+	return firstCard
 }
 
 // IsInteractivePending reports whether a completion, stream final result, or interactive card
 // is waiting for user input (omitted Status or Status == "pending" is pending; all other statuses fail closed).
 func IsInteractivePending(result any) bool {
-	payload := ExtractInteractive(result)
-	return payload != nil && (payload.Status == "" || payload.Status == InteractiveCardStatusPending)
+	return isInteractivePayloadPending(ExtractInteractive(result))
 }
 
 // BuildUserSelectMessage constructs a user recovery message matching FastGPT's dispatchUserSelect protocol.

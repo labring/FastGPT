@@ -130,7 +130,7 @@ export const PaymentPauseInteractiveSchema = z.object({
 });
 export type PaymentPauseInteractive = z.infer<typeof PaymentPauseInteractiveSchema>;
 
-/** 叶子交互纯展示联合体（服务端 PendingInterruptEntry.prompt 与非流式 completions 复用）。 */
+/** 叶子交互纯展示联合体（服务端 PendingInterruptEntry.prompt 复用）。 */
 export const InteractivePromptPayloadSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema,
   UserInputInteractiveSchema,
@@ -143,7 +143,8 @@ export type InteractivePromptPayload = z.infer<typeof InteractivePromptPayloadSc
 /** 扁平附加到顶层 type / params 旁的轻量控制与展示元信息（零引擎运行态字段）。 */
 const ClientInteractiveCardMetaShape = {
   interruptId: z.string().min(1).meta({ description: '服务端签发的不透明交互 ID' }),
-  status: InteractiveCardStatusReadSchema.meta({ description: '卡片展示状态' })
+  status: InteractiveCardStatusReadSchema.meta({ description: '卡片展示状态' }),
+  nodeName: z.string().optional().meta({ description: '产生该交互的来源节点名称' })
 };
 
 /** 写入 SSE event=interactive、历史 API 与公开 OpenAPI 的扁平客户端展示卡片结构。 */

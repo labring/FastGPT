@@ -151,12 +151,15 @@ public final class ChatInteractiveHelper {
 
   private static InteractivePayload extractFromContentParts(JsonNode content) {
     if (content == null || !content.isArray()) return null;
+    InteractivePayload firstCard = null;
     for (JsonNode part : content) {
       if (part.isObject() && part.has("interactive")) {
         InteractivePayload parsed = InteractivePayload.parse(part.get("interactive"));
-        if (parsed != null) return parsed;
+        if (parsed == null) continue;
+        if (parsed.isPending()) return parsed;
+        if (firstCard == null) firstCard = parsed;
       }
     }
-    return null;
+    return firstCard;
   }
 }

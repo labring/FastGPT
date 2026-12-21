@@ -41,6 +41,7 @@ import {
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
@@ -67,7 +68,15 @@ import {
   createGeneratedChatTitleSender,
   syncGeneratedChatTitleFromUserContent
 } from '@fastgpt/service/core/chat/title';
-import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
+import {
+  createWorkflowCheckpointContext,
+  resolveAnsweringInterruptInputs
+} from '@fastgpt/service/core/workflow/checkpoint/context';
+import type { AnsweringInterruptInput } from '@fastgpt/service/core/workflow/checkpoint/type';
+import {
+  createWorkflowHotInterruptController,
+  type WorkflowHotInterruptController
+} from '@fastgpt/service/core/workflow/interrupt/hotChannel';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
@@ -155,6 +164,11 @@ const prepareAppWorkflowExecution = ({
 
   const activeCheckpoint = input.activeCheckpoint as ChatCheckpointDomainDTO | undefined;
   const answeringInterrupt = input.answeringInterrupt as PendingInterruptEntry | undefined;
+  const answeringInterrupts = resolveAnsweringInterruptInputs({
+    checkpoint: activeCheckpoint,
+    answeringInterrupt,
+    interruptAnswers: input.interruptAnswers
+  });
 
   return {
     effectiveUserContent,
@@ -165,9 +179,12 @@ const prepareAppWorkflowExecution = ({
     runtimeEdges: storeEdges2RuntimeEdges(edges),
     runtimeVariables,
     activeCheckpoint,
-    answeringInterrupt,
+    answeringInterrupt: answeringInterrupt ?? answeringInterrupts?.[0]?.entry,
+    answeringInterrupts,
     checkpointContext: createWorkflowCheckpointContext(
-      activeCheckpoint ? { checkpoint: activeCheckpoint, answeringInterrupt } : undefined
+      activeCheckpoint
+        ? { checkpoint: activeCheckpoint, answeringInterrupt, answeringInterrupts }
+        : undefined
     ),
     workflowResponseWrite: getWorkflowResponseWrite({
       detail,
@@ -186,6 +203,63 @@ const prepareAppWorkflowExecution = ({
   };
 };
 
+/** 为 appChat / appTest 共用：从当前断点筛出未回答的 submit 型兄弟待办，初始化 DB Durable Inbox 热中断控制器。 */
+const initRunHotInterruptController = ({
+  prepared,
+  teamId,
+  sourceType,
+  sourceId,
+  chatId,
+  aiChatItemDataId,
+  appVersionId,
+  runId,
+  enabled
+}: {
+  prepared: Pick<
+    Awaited<ReturnType<typeof prepareAppWorkflowExecution>>,
+    'activeCheckpoint' | 'checkpointContext'
+  >;
+  teamId: string;
+  sourceType: ChatSourceTypeEnum;
+  sourceId: string;
+  chatId: string;
+  aiChatItemDataId: string;
+  appVersionId?: string;
+  runId: string;
+  enabled: boolean;
+}) => {
+  const initialCarryoverHotInterrupts = prepared.activeCheckpoint
+    ? prepared.activeCheckpoint.pendingInterrupts.filter(
+        (entry) =>
+          entry.priority === 1 &&
+          getInteractiveContinuationMode(entry.prompt.type) === 'submit' &&
+          !prepared.checkpointContext.answeringInterrupts.has(entry.interruptId)
+      )
+    : [];
+  // 热收件箱单真相源位于 MongoDB chat_checkpoints.activeRun（零 Redis 键写入），
+  // 即使流式 Redis 命中内存水位降级为本机直跑（isLocalExecution）仍可安全开启早推与热唤醒。
+  return createWorkflowHotInterruptController({
+    teamId,
+    sourceType,
+    sourceId,
+    chatId,
+    aiChatItemDataId,
+    ...(appVersionId ? { appVersionId } : {}),
+    runId,
+    enabled,
+    initialActiveEntries: initialCarryoverHotInterrupts,
+    initialConsumedIds: Array.from(prepared.checkpointContext.answeringInterrupts.keys())
+  });
+};
+
+const mergeAnsweringInterrupts = (
+  coldAnswered?: readonly AnsweringInterruptInput[],
+  hotAnswered?: readonly AnsweringInterruptInput[]
+): AnsweringInterruptInput[] | undefined => {
+  const combined = [...(coldAnswered ?? []), ...(hotAnswered ?? [])];
+  return combined.length > 0 ? combined : undefined;
+};
+
 /** 执行已发布应用实时对话（`/v1/chat/completions` 与 `/v2/chat/completions`）的 Worker 内核。 */
 export const executeAppChatRealtimeRun = async ({
   input,
@@ -194,12 +268,19 @@ export const executeAppChatRealtimeRun = async ({
   const startTime = Date.now();
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
   let titleSender: ReturnType<typeof createGeneratedChatTitleSender> | undefined;
+  let hotInterruptController: WorkflowHotInterruptController | undefined;
 
   await runRealtimeWorkerLifecycle({
     input,
     ...chatSource,
     ...runtimeOptions,
-    onCleanupBeforeError: () => titleSender?.close(),
+    onCleanupBeforeError: () => {
+      titleSender?.close();
+      void hotInterruptController?.stopListening();
+    },
+    onAfterLeaseReleased: async () => {
+      await hotInterruptController?.cleanup();
+    },
     execute: async ({
       externalStopSignal,
       isLeaseLost,
@@ -276,6 +357,17 @@ export const executeAppChatRealtimeRun = async ({
         shouldCollectFinalResponseData &&
         (!input.stream || !input.shouldPersistChatRound || Boolean(input.shareId));
 
+      hotInterruptController = await initRunHotInterruptController({
+        prepared,
+        teamId: input.teamId,
+        ...chatSource,
+        chatId: input.chatId,
+        aiChatItemDataId: input.responseChatItemId,
+        ...(versionId ? { appVersionId: String(versionId) } : {}),
+        runId: input.runId,
+        enabled: input.shouldPersistChatRound && input.stream
+      });
+
       const dispatchRes = await dispatchWorkFlow({
         apiVersion: input.apiVersion,
         lang: input.requestContext.lang as localeType | undefined,
@@ -310,6 +402,7 @@ export const executeAppChatRealtimeRun = async ({
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext: prepared.checkpointContext,
+        hotInterruptController,
         chatConfig,
         resourceContext: createWorkflowResourceContext({ resources, teamId: input.teamId }),
         histories: newHistories,
@@ -370,6 +463,11 @@ export const executeAppChatRealtimeRun = async ({
         customFeedbacks: dispatchRes.customFeedbacks
       };
 
+      const mergedAnsweringInterrupts = mergeAnsweringInterrupts(
+        prepared.answeringInterrupts,
+        dispatchRes.hotAnsweredInterrupts
+      );
+
       const saveParams: SaveChatProps = {
         ...chatSource,
         chatId: input.chatId,
@@ -389,6 +487,7 @@ export const executeAppChatRealtimeRun = async ({
         systemMetadata: { originIp: input.requestContext.originIp },
         durationSeconds: dispatchRes.durationSeconds,
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
+        ...(mergedAnsweringInterrupts ? { answeringInterrupts: mergedAnsweringInterrupts } : {}),
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
         stopped: dispatchRes.stopped,
@@ -401,6 +500,7 @@ export const executeAppChatRealtimeRun = async ({
           saveParams,
           activeCheckpoint: prepared.activeCheckpoint,
           answeringInterrupt: prepared.answeringInterrupt,
+          answeringInterrupts: mergedAnsweringInterrupts,
           shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
           markFinalized
         }))
@@ -586,11 +686,18 @@ export const executeAppTestRealtimeRun = async ({
   ...runtimeOptions
 }: RealtimeRunExecutionProps<WorkflowAppTestRunInput>): Promise<void> => {
   const chatSource = { sourceType: ChatSourceTypeEnum.app, sourceId: input.appId };
+  let hotInterruptController: WorkflowHotInterruptController | undefined;
 
   await runRealtimeWorkerLifecycle({
     input,
     ...chatSource,
     ...runtimeOptions,
+    onCleanupBeforeError: () => {
+      void hotInterruptController?.stopListening();
+    },
+    onAfterLeaseReleased: async () => {
+      await hotInterruptController?.cleanup();
+    },
     execute: async ({
       externalStopSignal,
       isLeaseLost,
@@ -638,6 +745,16 @@ export const executeAppTestRealtimeRun = async ({
         showRunningStatus: true
       });
 
+      hotInterruptController = await initRunHotInterruptController({
+        prepared,
+        teamId: input.teamId,
+        ...chatSource,
+        chatId: input.chatId,
+        aiChatItemDataId: input.responseChatItemId,
+        runId: input.runId,
+        enabled: input.shouldPersistChatRound
+      });
+
       const dispatchRes = await dispatchWorkFlow({
         apiVersion: 'v2',
         lang: input.requestContext.lang as localeType | undefined,
@@ -663,6 +780,7 @@ export const executeAppTestRealtimeRun = async ({
         maxFileAmount: input.maxFileAmount,
         maxBytesPerFile: input.maxBytesPerFile,
         checkpointContext: prepared.checkpointContext,
+        hotInterruptController,
         chatConfig,
         histories: newHistories,
         stream: true,
@@ -712,6 +830,11 @@ export const executeAppTestRealtimeRun = async ({
         stoppedByUser: dispatchRes.stoppedByUser,
         workflowRuntimeSummary: dispatchRes.workflowRuntimeSummary
       });
+      const mergedAnsweringInterrupts = mergeAnsweringInterrupts(
+        prepared.answeringInterrupts,
+        dispatchRes.hotAnsweredInterrupts
+      );
+
       const saveParams: SaveChatProps = {
         ...chatSource,
         chatId: input.chatId,
@@ -737,6 +860,7 @@ export const executeAppTestRealtimeRun = async ({
         },
         ...(shutdownFields.metadata ? { metadata: shutdownFields.metadata } : {}),
         workflowRuntimeSummary: shutdownFields.workflowRuntimeSummary,
+        ...(mergedAnsweringInterrupts ? { answeringInterrupts: mergedAnsweringInterrupts } : {}),
         workflowSuspendResult: dispatchRes.workflowSuspendResult,
         usageId: dispatchRes.usageId,
         stopped: dispatchRes.stopped,
@@ -749,6 +873,7 @@ export const executeAppTestRealtimeRun = async ({
           saveParams,
           activeCheckpoint: prepared.activeCheckpoint,
           answeringInterrupt: prepared.answeringInterrupt,
+          answeringInterrupts: mergedAnsweringInterrupts,
           shouldFinalizePreparedRound: input.shouldFinalizePreparedRound,
           markFinalized
         }))

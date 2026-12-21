@@ -68,8 +68,11 @@ public final class ChatStream implements Iterable<ChatSseEvent>, AutoCloseable {
   private String chatTitle = "";
   private double durationSeconds = 0.0;
   private boolean hasDuration = false;
+  private record StreamInteractiveEntry(InteractivePayload interactive, JsonNode raw) {}
+
   private InteractivePayload interactive;
   private JsonNode rawInteractive;
+  private final Map<String, StreamInteractiveEntry> interactiveCards = new LinkedHashMap<>();
   private final Map<String, Object> variables = new LinkedHashMap<>();
   private final List<Map<String, Object>> nodeResponses = new ArrayList<>();
   private final List<Object> quotes = new ArrayList<>();
@@ -429,6 +432,11 @@ public final class ChatStream implements Iterable<ChatSseEvent>, AutoCloseable {
     } else if (event instanceof ChatSseEvent.Interactive interactiveEv) {
       interactive = interactiveEv.interactive();
       rawInteractive = interactiveEv.value();
+      InteractivePayload resolved =
+          interactive != null ? interactive : InteractivePayload.parse(rawInteractive);
+      String key =
+          resolved != null && resolved.interruptId() != null ? resolved.interruptId().trim() : "";
+      interactiveCards.put(key, new StreamInteractiveEntry(interactive, rawInteractive));
     } else if (event instanceof ChatSseEvent.UpdateVariables varsEv) {
       variables.putAll(varsEv.variables());
     } else if (event instanceof ChatSseEvent.FlowNodeResponse nodeEv) {
@@ -447,14 +455,27 @@ public final class ChatStream implements Iterable<ChatSseEvent>, AutoCloseable {
   }
 
   private ChatStreamFinalResult snapshotLocked() {
+    InteractivePayload resolvedInteractive = interactive;
+    JsonNode resolvedRawInteractive = rawInteractive;
+    for (StreamInteractiveEntry entry : interactiveCards.values()) {
+      InteractivePayload candidate =
+          entry.interactive() != null
+              ? entry.interactive()
+              : InteractivePayload.parse(entry.raw());
+      if (candidate != null && candidate.isPending()) {
+        resolvedInteractive = entry.interactive();
+        resolvedRawInteractive = entry.raw();
+        break;
+      }
+    }
     return new ChatStreamFinalResult(
         textBuilder.toString(),
         reasoningBuilder.toString(),
         chatTitle,
         durationSeconds,
         hasDuration,
-        interactive,
-        rawInteractive,
+        resolvedInteractive,
+        resolvedRawInteractive,
         variables,
         nodeResponses,
         quotes);

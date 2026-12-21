@@ -368,6 +368,11 @@ class ChatCompletionsV2ReqMessagesItemVariant6(FastGPTRequestModel):
 ChatCompletionsV2ReqMessagesItem: TypeAlias = ChatCompletionsV2ReqMessagesItemVariant1 | ChatCompletionsV2ReqMessagesItemVariant2 | ChatCompletionsV2ReqMessagesItemVariant3 | ChatCompletionsV2ReqMessagesItemVariant4 | ChatCompletionsV2ReqMessagesItemVariant5 | ChatCompletionsV2ReqMessagesItemVariant6
 
 
+class ChatCompletionsV2ReqInterruptAnswersItem(FastGPTRequestModel):
+    interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="待响应的交互中断 ID")
+    payload: str | dict[str, Any] | None = Field(default=None, description="交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）")
+
+
 class ChatCompletionsV2ReqAuthProxyVariant1(FastGPTRequestModel):
     tmb_id: str = Field(validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="API Key 代理调用的团队成员 ID，优先于 username")
 
@@ -388,6 +393,7 @@ class ChatCompletionsV2Req(FastGPTRequestModel):
     retain_dataset_cite: bool | None = Field(default=None, validation_alias=AliasChoices("retain_dataset_cite", "retainDatasetCite"), serialization_alias="retainDatasetCite", description="是否保留数据集引用")
     show_skill_references: bool | None = Field(default=None, validation_alias=AliasChoices("show_skill_references", "showSkillReferences"), serialization_alias="showSkillReferences", description="是否显示技能引用")
     interrupt_id: str | None = Field(default=None, validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝")
+    interrupt_answers: list[ChatCompletionsV2ReqInterruptAnswersItem] | None = Field(default=None, validation_alias=AliasChoices("interrupt_answers", "interruptAnswers"), serialization_alias="interruptAnswers", description="多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表")
     custom_uid: str | None = Field(default=None, validation_alias=AliasChoices("custom_uid", "customUid"), serialization_alias="customUid", description="API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段")
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
@@ -402,7 +408,7 @@ class ChatCompletionsV2ResUsage(FastGPTResponseModel):
 class ChatCompletionsV2ResChoicesItemMessage(FastGPTResponseModel):
     """助手消息"""
     role: Literal["assistant"] = Field(description="消息角色")
-    content: str | list[dict[str, Any]] = Field(description="消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段")
+    content: str | list[dict[str, Any]] = Field(description="消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段")
     reasoning_content: str | None = Field(default=None, description="思考过程内容（仅推理模型有）")
 
 
@@ -1428,6 +1434,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1(Fas
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
     status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem(FastGPTResponseModel):
@@ -1473,6 +1480,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2(Fas
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
     status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params(FastGPTResponseModel):
@@ -1484,6 +1492,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3(Fas
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant3Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
     status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params(FastGPTResponseModel):
@@ -1496,6 +1505,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4(Fas
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant4Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
     status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params(FastGPTResponseModel):
@@ -1508,6 +1518,7 @@ class ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5(Fas
     params: ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant5Params
     interrupt_id: str = Field(validation_alias=AliasChoices("interrupt_id", "interruptId"), serialization_alias="interruptId", description="服务端签发的不透明交互 ID")
     status: Literal["pending", "submitted", "expired"] = Field(description="卡片展示状态")
+    node_name: str | None = Field(default=None, validation_alias=AliasChoices("node_name", "nodeName"), serialization_alias="nodeName", description="产生该交互的来源节点名称")
 
 
 class ChatRecordsListByAnchorResListItemVariant3ValueItemPlanVariant1StepsItem(FastGPTResponseModel):

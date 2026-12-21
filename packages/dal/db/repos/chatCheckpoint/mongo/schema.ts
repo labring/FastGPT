@@ -11,8 +11,11 @@ export type ChatCheckpointMongoDoc = {
   chatId: string;
   aiChatItemDataId: string;
   usageId?: string | null;
+  appVersionId?: string | null;
   scopes: Record<string, unknown>;
   pendingInterrupts: unknown[];
+  version?: number;
+  activeRun?: unknown;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -43,6 +46,9 @@ const ChatCheckpointMongoSchema = new Schema(
     usageId: {
       type: String
     },
+    appVersionId: {
+      type: String
+    },
     scopes: {
       type: Schema.Types.Mixed,
       required: true
@@ -50,6 +56,12 @@ const ChatCheckpointMongoSchema = new Schema(
     pendingInterrupts: {
       type: [Schema.Types.Mixed],
       required: true
+    },
+    version: {
+      type: Number
+    },
+    activeRun: {
+      type: Schema.Types.Mixed
     },
     createdAt: {
       type: Date,

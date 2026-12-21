@@ -1,9 +1,12 @@
+import { i18nT } from '@fastgpt/web/i18n/utils';
 import type { ChatItemObjItemType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ClientInteractiveCardSchema,
   type ClientInteractiveCard
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+
+export type DockInteractiveCard = Exclude<ClientInteractiveCard, { type: 'paymentPause' }>;
 
 export type ActivePendingInteractive = {
   card: ClientInteractiveCard;
@@ -17,6 +20,20 @@ export const parseClientInteractiveCard = (
 ): ClientInteractiveCard | undefined => {
   const result = ClientInteractiveCardSchema.safeParse(interactive);
   return result.success ? result.data : undefined;
+};
+
+/** 交互卡片缺省展示标题对应的 i18n 键（单点静态注册，供 PendingInterruptDock 使用）。 */
+export const getInteractiveFallbackLabelKey = (type: DockInteractiveCard['type']) => {
+  switch (type) {
+    case 'userInput':
+      return i18nT('chat:interactive.dock.fallback_form');
+    case 'userSelect':
+      return i18nT('chat:interactive.dock.fallback_select');
+    case 'agentAsk':
+      return i18nT('chat:interactive.dock.fallback_ask');
+    case 'workflowBuilderPreview':
+      return i18nT('chat:interactive.dock.fallback_preview');
+  }
 };
 
 /** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交与已过期卡片）。 */
@@ -36,22 +53,60 @@ export const isPendingInteractiveCard = (card: ClientInteractiveCard): boolean =
 export const findActivePendingInteractive = (
   histories: readonly (ChatItemObjItemType & { dataId?: string })[]
 ): ActivePendingInteractive | undefined => {
-  const lastRecord = histories[histories.length - 1];
-  if (!lastRecord || lastRecord.obj !== ChatRoleEnum.AI) return;
+  const allActive = findAllActivePendingInteractives(histories);
+  return allActive.length > 0 ? allActive[allActive.length - 1] : undefined;
+};
 
-  for (let i = lastRecord.value.length - 1; i >= 0; i--) {
+/**
+ * 收集当前会话末尾 AI 消息中所有仍处于待用户响应态的交互卡片（支持并行多卡共存）：
+ * - 仅扫描最后一条消息且必须为 AI 消息，跳过 displayOnly 与已结束卡片；
+ * - 按出现顺序去重返回，供底部交互区与气泡渲染派生使用。
+ */
+export const findAllActivePendingInteractives = (
+  histories: readonly (ChatItemObjItemType & { dataId?: string })[]
+): ActivePendingInteractive[] => {
+  const lastRecord = histories[histories.length - 1];
+  if (!lastRecord || lastRecord.obj !== ChatRoleEnum.AI) return [];
+
+  const result: ActivePendingInteractive[] = [];
+  const seenIds = new Set<string>();
+
+  for (let i = 0; i < lastRecord.value.length; i += 1) {
     const value = lastRecord.value[i];
     if (value.displayOnly || !value.interactive) continue;
 
     const card = parseClientInteractiveCard(value.interactive);
-    if (!card || !isPendingInteractiveCard(card)) return;
+    if (!card || !isPendingInteractiveCard(card) || seenIds.has(card.interruptId)) continue;
 
-    return {
+    seenIds.add(card.interruptId);
+    result.push({
       card,
       chatItemDataId: lastRecord.dataId,
       valueIndex: i
-    };
+    });
   }
 
-  return;
+  return result;
+};
+
+/**
+ * 判断底部交互区当前是否处于用户手动收起态（收起后直接隐藏 Dock 并露出普通 `ChatInput`）：
+ * - 单张 `agentAsk` / `workflowBuilderPreview` 渲染原生独立面板，不支持收起；
+ * - 仅当当前全部待办卡均已记录在 `collapsedInterruptIds` 中时返回 `true`，新待办抵达时自动重新展开。
+ */
+export const isInterruptDockCollapsed = ({
+  cards,
+  collapsedInterruptIds
+}: {
+  cards: readonly DockInteractiveCard[];
+  collapsedInterruptIds: ReadonlySet<string>;
+}): boolean => {
+  if (cards.length === 0) return false;
+  if (
+    cards.length === 1 &&
+    (cards[0].type === 'agentAsk' || cards[0].type === 'workflowBuilderPreview')
+  ) {
+    return false;
+  }
+  return cards.every((card) => collapsedInterruptIds.has(card.interruptId));
 };
