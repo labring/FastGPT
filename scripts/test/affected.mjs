@@ -434,6 +434,11 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     id: 'pro-admin-crawler-fixtures',
     tests: ['pro/admin/test/service/common/crawler/index.proxy.test.ts'],
     match: (file) => matchesPrefix(file, 'pro/admin/test/service/common/crawler/fixtures')
+  },
+  {
+    id: 'scripts-test-typecheck',
+    tests: ['test/scripts/typecheck.test.ts'],
+    match: (file) => file === 'scripts/test/typecheck.mjs' || file === '.husky/pre-push'
   }
 ];
 
