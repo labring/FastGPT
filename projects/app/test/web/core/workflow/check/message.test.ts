@@ -9,11 +9,14 @@ import {
   getToolErrorMessage
 } from '@/web/core/workflow/check/message';
 import commonZh from '@fastgpt/web/i18n/zh-CN/common.json';
+import datasetZh from '@fastgpt/web/i18n/zh-CN/dataset.json';
 import type { TFunction } from 'next-i18next';
 
 describe('workflow check message compatibility', () => {
   const t = ((key: string, params?: Record<string, unknown>) => {
-    const text = (commonZh as Record<string, string>)[key.replace('common:', '')] ?? key;
+    const text = key.startsWith('dataset:')
+      ? ((datasetZh as Record<string, string>)[key.replace('dataset:', '')] ?? key)
+      : ((commonZh as Record<string, string>)[key.replace('common:', '')] ?? key);
     return text.replace(/\{\{(\w+)\}\}/g, (_, name) => String(params?.[name] ?? ''));
   }) as TFunction;
 
@@ -34,7 +37,11 @@ describe('workflow check message compatibility', () => {
     [WorkflowCheckIssueCodeEnum.resourceMissing, '引用的知识库或技能已删除或不可用，请删除'],
     [WorkflowCheckIssueCodeEnum.agentDatasetAbnormal, '引用的知识库存在异常，请处理'],
     [WorkflowCheckIssueCodeEnum.agentSkillAbnormal, '引用的技能存在异常，请处理'],
-    [WorkflowCheckIssueCodeEnum.agentToolAbnormal, '引用的工具存在异常，请处理']
+    [WorkflowCheckIssueCodeEnum.agentToolAbnormal, '引用的工具存在异常，请处理'],
+    [
+      WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+      '系统未配置默认重排模型，请先配置默认重排模型'
+    ]
   ] as const)('preserves existing copy for %s', (issueCode, expected) => {
     expect(getWorkflowCheckIssueMessage({ issueCode, t, params: { inputName: '参数' } })).toBe(
       expected
@@ -46,7 +53,8 @@ describe('workflow check message compatibility', () => {
       WorkflowCheckIssueCodeEnum.resourceMissing,
       WorkflowCheckIssueCodeEnum.agentDatasetAbnormal,
       WorkflowCheckIssueCodeEnum.agentSkillAbnormal,
-      WorkflowCheckIssueCodeEnum.agentToolAbnormal
+      WorkflowCheckIssueCodeEnum.agentToolAbnormal,
+      WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured
     ]) {
       expect(getWorkflowCheckIssueUIStatus(code)).toBe('pending_handle');
     }

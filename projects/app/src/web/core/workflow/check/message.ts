@@ -150,6 +150,7 @@ const WORKFLOW_CHECK_PENDING_HANDLE_CODES = new Set<WorkflowCheckIssue['code']>(
   WorkflowCheckIssueCodeEnum.toolNoPermission,
   WorkflowCheckIssueCodeEnum.toolOffline,
   WorkflowCheckIssueCodeEnum.modelUnavailable,
+  WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
   WorkflowCheckIssueCodeEnum.resourceMissing,
   WorkflowCheckIssueCodeEnum.resourceNoPermission
 ]);
@@ -171,7 +172,7 @@ export const getWorkflowCheckIssueMessage = ({
   issueCode: WorkflowCheckIssue['code'];
   t?: TFunction;
   params?: WorkflowCheckMessageParams;
-}) => {
+}): string => {
   const isWorkflowCheckMessageCode = (
     code: WorkflowCheckIssue['code']
   ): code is WorkflowCheckMessageCode => Object.hasOwn(workflowCheckMessageKeys, code);
@@ -233,6 +234,8 @@ export const getWorkflowCheckIssueMessage = ({
       return t('common:core.workflow.check.model_unavailable_short', params);
     case WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation:
       return t('common:model.upcoming_deprecation');
+    case WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured:
+      return t('dataset:search_default_rerank_not_configured');
     case WorkflowCheckIssueCodeEnum.modelRequired:
       return t('common:core.workflow.check.model_required_short', params);
     case WorkflowCheckIssueCodeEnum.agentDatasetAbnormal:
