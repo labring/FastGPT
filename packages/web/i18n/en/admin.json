@@ -1325,7 +1325,6 @@
   "ops_perf_trend_sub_day": "Daily rolled-up P50 / P95 / P99 and average from hourly histograms",
   "ops_perf_unit_calls": "searches",
   "ops_perf_scale_chart_title": "Latency by Dataset Scale (P50 / P95)",
-  "ops_perf_scale_chart_sub": "Click any bucket to filter the dashboard",
   "ops_perf_reset_filter": "Reset Filter",
   "ops_perf_embedding_title": "Embedding Generation Performance",
   "ops_perf_embedding_sub": "Tracks query embedding latency and error rate by model",

@@ -10,6 +10,7 @@ import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/o
 import MyTag, { type ColorSchemaType } from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { formatLatencyMs } from './utils';
 
 const STAGE_COLOR_MAP: Record<string, string> = {
   queryExtension: '#8B5CF6',
@@ -154,7 +155,7 @@ export const EventWaterfallCard = ({
             {t('admin:ops_perf_total_duration')}
           </Text>
           <Text fontSize={'lg'} fontWeight={'bold'} fontFamily={'mono'} color={'primary.600'}>
-            {Math.round(event.totalMs).toLocaleString()} ms
+            {formatLatencyMs(event.totalMs)}
           </Text>
         </Box>
       </Flex>
@@ -297,9 +298,9 @@ export const EventWaterfallCard = ({
           <Flex justify={'space-between'} fontSize={'11px'} color={'myGray.400'} mb={1.5} px={1}>
             <Text w={'255px'}>{t('admin:ops_perf_col_stage')}</Text>
             <Flex flex={1} justify={'space-between'} px={2}>
-              <Text>0 ms</Text>
-              <Text>{Math.round(axisMaxMs / 2).toLocaleString()} ms</Text>
-              <Text>{Math.round(axisMaxMs).toLocaleString()} ms</Text>
+              <Text>{axisMaxMs >= 2000 ? '0 s' : formatLatencyMs(0)}</Text>
+              <Text>{formatLatencyMs(axisMaxMs / 2)}</Text>
+              <Text>{formatLatencyMs(axisMaxMs)}</Text>
             </Flex>
             <Text w={'84px'} textAlign={'right'}>
               {t('admin:ops_perf_col_duration')}
@@ -384,7 +385,7 @@ export const EventWaterfallCard = ({
                   fontWeight={'semibold'}
                   color={bar.errorCount > 0 ? 'red.600' : 'myGray.900'}
                 >
-                  {Math.round(bar.ms).toLocaleString()} ms
+                  {formatLatencyMs(bar.ms)}
                 </Text>
               </Flex>
             );

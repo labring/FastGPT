@@ -41,6 +41,7 @@ import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/o
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { EventWaterfallCard } from './EventWaterfallCard';
+import { formatLatencyMs } from './utils';
 
 const CardBoxStyle = {
   bg: 'white',
@@ -54,7 +55,6 @@ const CardBoxStyle = {
 const ModelPerfTableColWidths = ['36%', '14%', '16%', '20%', '14%'] as const;
 
 const formatPct = (ratio: number) => `${(ratio * 100).toFixed(ratio > 0 && ratio < 0.01 ? 2 : 1)}%`;
-const formatMs = (ms: number) => `${Math.round(ms).toLocaleString()} ms`;
 
 /** 运维看板 → 性能分析 → 知识库搜索性能主视图。 */
 export default function DatasetSearchPerf(): JSX.Element {
@@ -233,14 +233,14 @@ export default function DatasetSearchPerf(): JSX.Element {
 
   const trendTooltipItems = useMemo(
     () => [
-      { label: 'P99', dataKey: 'p99Ms', color: '#EF4444', formatter: formatMs },
-      { label: 'P95', dataKey: 'p95Ms', color: '#F59E0B', formatter: formatMs },
-      { label: 'P50', dataKey: 'p50Ms', color: '#3B82F6', formatter: formatMs },
+      { label: 'P99', dataKey: 'p99Ms', color: '#EF4444', formatter: formatLatencyMs },
+      { label: 'P95', dataKey: 'p95Ms', color: '#F59E0B', formatter: formatLatencyMs },
+      { label: 'P50', dataKey: 'p50Ms', color: '#3B82F6', formatter: formatLatencyMs },
       {
         label: t('admin:ops_perf_avg_label'),
         dataKey: 'avgMs',
         color: '#10B981',
-        formatter: formatMs
+        formatter: formatLatencyMs
       },
       { label: t('admin:ops_perf_reason_error'), dataKey: 'errorCount', color: '#EF4444' }
     ],
@@ -340,30 +340,30 @@ export default function DatasetSearchPerf(): JSX.Element {
       {
         label: t('admin:ops_perf_kpi_search_avg'),
         tip: t('admin:ops_perf_kpi_search_avg_tip'),
-        value: s ? formatMs(s.avgMs) : '-',
-        sub: s ? `P99 ${formatMs(s.p99Ms)} · P95 ${formatMs(s.p95Ms)}` : '-',
+        value: s ? formatLatencyMs(s.avgMs) : '-',
+        sub: s ? `P99 ${formatLatencyMs(s.p99Ms)} · P95 ${formatLatencyMs(s.p95Ms)}` : '-',
         color: 'primary.600'
       },
       // Row 2: 数据库平均耗时、搜索结果重排平均耗时、问题优化平均耗时
       {
         label: t('admin:ops_perf_kpi_db_avg'),
-        value: s ? formatMs(s.dbAvgMs) : '-',
+        value: s ? formatLatencyMs(s.dbAvgMs) : '-',
         sub: t('admin:ops_perf_kpi_db_avg_sub'),
         color: 'blue.600'
       },
       {
         label: t('admin:ops_perf_kpi_rerank_avg'),
-        value: s ? formatMs(s.rerankAvgMs) : '-',
+        value: s ? formatLatencyMs(s.rerankAvgMs) : '-',
         sub: s
-          ? `P95 ${formatMs(s.rerankP95Ms)} · ${t('admin:ops_perf_trigger_short')} ${formatPct(s.rerankTriggerRate)} · ${t('admin:ops_perf_fallback_short')} ${formatPct(s.rerankFallbackRate)}`
+          ? `P95 ${formatLatencyMs(s.rerankP95Ms)} · ${t('admin:ops_perf_trigger_short')} ${formatPct(s.rerankTriggerRate)} · ${t('admin:ops_perf_fallback_short')} ${formatPct(s.rerankFallbackRate)}`
           : '-',
         color: 'teal.600'
       },
       {
         label: t('admin:ops_perf_kpi_query_ext_avg'),
-        value: s ? formatMs(s.queryExtAvgMs) : '-',
+        value: s ? formatLatencyMs(s.queryExtAvgMs) : '-',
         sub: s
-          ? `P95 ${formatMs(s.queryExtP95Ms)} · ${t('admin:ops_perf_trigger_short')} ${formatPct(s.queryExtTriggerRate)} · ${t('admin:ops_perf_fail_short')} ${formatPct(s.queryExtFailRate)}`
+          ? `P95 ${formatLatencyMs(s.queryExtP95Ms)} · ${t('admin:ops_perf_trigger_short')} ${formatPct(s.queryExtTriggerRate)} · ${t('admin:ops_perf_fail_short')} ${formatPct(s.queryExtFailRate)}`
           : '-',
         color: 'purple.600'
       }
@@ -573,15 +573,10 @@ export default function DatasetSearchPerf(): JSX.Element {
 
             {/* Right: Index Scale Latency Comparison */}
             <MyBox {...CardBoxStyle} minW={0} isLoading={overviewLoading && !overview}>
-              <Flex justify={'space-between'} align={'flex-start'} mb={3} gap={2}>
-                <Box>
-                  <Text fontSize={'sm'} fontWeight={'bold'} color={'myGray.900'}>
-                    {t('admin:ops_perf_scale_chart_title')}
-                  </Text>
-                  <Text fontSize={'xs'} color={'myGray.500'}>
-                    {t('admin:ops_perf_scale_chart_sub')}
-                  </Text>
-                </Box>
+              <Flex justify={'space-between'} align={'center'} mb={3} gap={2}>
+                <Text fontSize={'sm'} fontWeight={'bold'} color={'myGray.900'}>
+                  {t('admin:ops_perf_scale_chart_title')}
+                </Text>
                 {indexScale !== 'all' && (
                   <Button size={'xs'} variant={'grayGhost'} onClick={() => setIndexScale('all')}>
                     {t('admin:ops_perf_reset_filter')}
@@ -610,32 +605,19 @@ export default function DatasetSearchPerf(): JSX.Element {
                         setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale))
                       }
                     >
-                      <Flex
-                        justify={'space-between'}
-                        align={'center'}
-                        fontSize={'xs'}
-                        mb={1}
-                        gap={2}
-                      >
-                        <HStack spacing={1.5} minW={0} flexWrap={'nowrap'}>
-                          <Text fontWeight={'semibold'} color={'myGray.800'} whiteSpace={'nowrap'}>
+                      <Flex justify={'space-between'} align={'center'} fontSize={'xs'} gap={3}>
+                        <MyTooltip label={scaleLabelMap[row.scale]} showOnlyWhenOverflow>
+                          <Text
+                            fontWeight={'semibold'}
+                            color={'myGray.800'}
+                            whiteSpace={'nowrap'}
+                            minW={0}
+                            overflow={'hidden'}
+                            textOverflow={'ellipsis'}
+                          >
                             {scaleLabelMap[row.scale]}
                           </Text>
-                          <Text color={'myGray.500'} whiteSpace={'nowrap'}>
-                            ({row.count.toLocaleString()} · {formatPct(row.ratio)})
-                          </Text>
-                          {row.pgHnswRate !== null && (
-                            <MyTag
-                              type={'borderFill'}
-                              colorSchema={row.pgHnswRate >= 0.9 ? 'green' : 'yellow'}
-                              fontSize={'10px'}
-                              px={1.5}
-                              py={0.5}
-                            >
-                              HNSW {formatPct(row.pgHnswRate)}
-                            </MyTag>
-                          )}
-                        </HStack>
+                        </MyTooltip>
                         <Text
                           fontFamily={'mono'}
                           fontSize={'xs'}
@@ -643,15 +625,39 @@ export default function DatasetSearchPerf(): JSX.Element {
                           flexShrink={0}
                         >
                           <Text as={'span'} color={'blue.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p50Ms)}
+                            {formatLatencyMs(row.p50Ms)}
                           </Text>
                           {' / '}
                           <Text as={'span'} color={'orange.600'} fontWeight={'semibold'}>
-                            {Math.round(row.p95Ms)} ms
+                            {formatLatencyMs(row.p95Ms)}
                           </Text>
                         </Text>
                       </Flex>
-                      <Box h={'8px'} bg={'myGray.100'} borderRadius={'full'} position={'relative'}>
+
+                      <Flex align={'center'} flexWrap={'wrap'} gap={1.5} mt={1}>
+                        <Text fontSize={'11px'} color={'myGray.500'} fontFamily={'mono'}>
+                          {formatPct(row.ratio)}
+                        </Text>
+                        {row.pgHnswRate !== null && (
+                          <MyTag
+                            type={'borderFill'}
+                            colorSchema={row.pgHnswRate >= 0.9 ? 'green' : 'yellow'}
+                            fontSize={'10px'}
+                            px={1.5}
+                            py={0.5}
+                          >
+                            HNSW {formatPct(row.pgHnswRate)}
+                          </MyTag>
+                        )}
+                      </Flex>
+
+                      <Box
+                        h={'8px'}
+                        mt={1.5}
+                        bg={'myGray.100'}
+                        borderRadius={'full'}
+                        position={'relative'}
+                      >
                         <Box
                           position={'absolute'}
                           left={0}
@@ -691,22 +697,22 @@ export default function DatasetSearchPerf(): JSX.Element {
               const metricCells = [
                 {
                   label: t('admin:ops_perf_avg_label'),
-                  value: hasData && stats ? formatMs(stats.avgMs) : '-',
+                  value: hasData && stats ? formatLatencyMs(stats.avgMs) : '-',
                   color: card.accentColor
                 },
                 {
                   label: 'P99',
-                  value: hasData && stats ? formatMs(stats.p99Ms) : '-',
+                  value: hasData && stats ? formatLatencyMs(stats.p99Ms) : '-',
                   color: 'myGray.900'
                 },
                 {
                   label: 'P95',
-                  value: hasData && stats ? formatMs(stats.p95Ms) : '-',
+                  value: hasData && stats ? formatLatencyMs(stats.p95Ms) : '-',
                   color: 'myGray.900'
                 },
                 {
                   label: 'P50',
-                  value: hasData && stats ? formatMs(stats.p50Ms) : '-',
+                  value: hasData && stats ? formatLatencyMs(stats.p50Ms) : '-',
                   color: 'myGray.900'
                 }
               ];
@@ -742,17 +748,19 @@ export default function DatasetSearchPerf(): JSX.Element {
                         <Text fontSize={'xs'} color={'myGray.500'} noOfLines={1}>
                           {cell.label}
                         </Text>
-                        <Text
-                          fontSize={'lg'}
-                          fontWeight={'bold'}
-                          fontFamily={'mono'}
-                          color={cell.color}
-                          mt={1}
-                          whiteSpace={'nowrap'}
-                          isTruncated
-                        >
-                          {cell.value}
-                        </Text>
+                        <MyTooltip label={cell.value} showOnlyWhenOverflow>
+                          <Text
+                            fontSize={'lg'}
+                            fontWeight={'bold'}
+                            fontFamily={'mono'}
+                            color={cell.color}
+                            mt={1}
+                            whiteSpace={'nowrap'}
+                            isTruncated
+                          >
+                            {cell.value}
+                          </Text>
+                        </MyTooltip>
                       </Box>
                     ))}
                   </Grid>
@@ -805,12 +813,12 @@ export default function DatasetSearchPerf(): JSX.Element {
                         {row.count.toLocaleString()}
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
-                        {formatMs(row.avgMs)}
+                        {formatLatencyMs(row.avgMs)}
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
-                        {Math.round(row.p50Ms).toLocaleString()} /{' '}
+                        {formatLatencyMs(row.p50Ms)} /{' '}
                         <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
-                          {Math.round(row.p95Ms).toLocaleString()} ms
+                          {formatLatencyMs(row.p95Ms)}
                         </Text>
                       </Td>
                       <Td
@@ -897,9 +905,9 @@ export default function DatasetSearchPerf(): JSX.Element {
                         {Math.round(row.avgCandidates)}
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
-                        {Math.round(row.p50Ms)} /{' '}
+                        {formatLatencyMs(row.p50Ms)} /{' '}
                         <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
-                          {Math.round(row.p95Ms)} ms
+                          {formatLatencyMs(row.p95Ms)}
                         </Text>
                       </Td>
                       <Td
@@ -967,12 +975,12 @@ export default function DatasetSearchPerf(): JSX.Element {
                         {row.count.toLocaleString()}
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
-                        {formatMs(row.avgMs)}
+                        {formatLatencyMs(row.avgMs)}
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
-                        {Math.round(row.p50Ms)} /{' '}
+                        {formatLatencyMs(row.p50Ms)} /{' '}
                         <Text as={'span'} color={row.p95Ms >= 5000 ? 'red.600' : 'primary.600'}>
-                          {Math.round(row.p95Ms)} ms
+                          {formatLatencyMs(row.p95Ms)}
                         </Text>
                       </Td>
                       <Td
@@ -1122,11 +1130,11 @@ export default function DatasetSearchPerf(): JSX.Element {
                           ) : (
                             <>
                               <Text as={'span'} fontWeight={'semibold'} color={'myGray.900'}>
-                                {Math.round(st.avgMs)}ms
+                                {formatLatencyMs(st.avgMs)}
                               </Text>
                               <Text as={'span'} color={'myGray.500'}>
                                 {' '}
-                                / {Math.round(st.p95Ms)}ms
+                                / {formatLatencyMs(st.p95Ms)}
                               </Text>
                             </>
                           )}
@@ -1161,7 +1169,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                               fontFamily={'mono'}
                               fontWeight={'semibold'}
                             >
-                              {Math.round(st.globalContributionMs).toLocaleString()}ms
+                              {formatLatencyMs(st.globalContributionMs)}
                             </Text>
                           </Flex>
                         </Td>
@@ -1365,7 +1373,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                                 : 'myGray.900'
                           }
                         >
-                          {formatMs(item.totalMs)}
+                          {formatLatencyMs(item.totalMs)}
                         </Td>
                         <Td>
                           <HStack spacing={1.5}>
