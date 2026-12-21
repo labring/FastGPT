@@ -1,4 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AIModelDataSchema,
+  type EmbeddingModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { MAX_SEARCH_EMBEDDING_MODEL_GROUPS } from '@fastgpt/global/core/dataset/search/utils';
 
 const {
   getForbidCollectionIdListMock,
@@ -24,17 +30,30 @@ vi.mock('@fastgpt/service/core/dataset/search/defaultRecall/fullTextRecall', () 
 }));
 
 import {
+  MAX_RECALL_GROUP_CONCURRENCY,
   buildNativeRecallGroupSpecs,
   multiQueryRecall
 } from '@fastgpt/service/core/dataset/search/defaultRecall/multiQueryRecall';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { MAX_SEARCH_EMBEDDING_MODEL_GROUPS } from '@fastgpt/global/core/dataset/search/utils';
+
+const makeEmbeddingModel = (id: string, name = id): EmbeddingModelDataType =>
+  AIModelDataSchema.parse({
+    scope: 'system',
+    isActive: true,
+    modelId: id,
+    model: name,
+    name,
+    provider: 'OpenAI',
+    type: 'embedding',
+    config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+  }) as EmbeddingModelDataType;
+
+const defaultModel = makeEmbeddingModel('507f1f77bcf86cd799439000', 'embedding');
 
 const baseParams = {
   metadataFilterEnabled: true,
   teamId: 'team',
   datasetIds: ['dataset'],
-  model: { model: 'embedding' } as any,
+  groups: [{ model: defaultModel, datasetIds: ['dataset'] }],
   imageQueries: [],
   collectionFilterMatch: '{}',
   embeddingLimit: 10,
@@ -140,18 +159,62 @@ describe('multiQueryRecall collection filter routing', () => {
     );
   });
 
-  it('passes stopSignal to embeddingRecall and fullTextRecall', async () => {
+  it('forwards stopSignal directly for single-task recall and links external abort across parallel branches', async () => {
     filterCollectionByMetadataMock.mockResolvedValue(undefined);
-    const stopController = new AbortController();
 
-    await multiQueryRecall({ ...baseParams, stopSignal: stopController.signal });
-
+    // 单任务（仅向量）直通外部 stopSignal，零额外控制器开销
+    const singleTaskController = new AbortController();
+    await multiQueryRecall({
+      ...baseParams,
+      fullTextLimit: 0,
+      stopSignal: singleTaskController.signal
+    });
     expect(embeddingRecallMock).toHaveBeenCalledWith(
-      expect.objectContaining({ stopSignal: stopController.signal })
+      expect.objectContaining({ stopSignal: singleTaskController.signal })
     );
-    expect(fullTextRecallMock).toHaveBeenCalledWith(
-      expect.objectContaining({ stopSignal: stopController.signal })
+
+    // 单模型混合检索（向量 + 全文并行）在途期间联动外部 stopSignal
+    let embeddingSignal: AbortSignal | undefined;
+    let fullTextSignal: AbortSignal | undefined;
+    let releaseEmbedding!: () => void;
+    let releaseFullText!: () => void;
+    embeddingRecallMock.mockImplementationOnce(
+      async ({ stopSignal }: { stopSignal?: AbortSignal }) => {
+        embeddingSignal = stopSignal;
+        await new Promise<void>((resolve) => {
+          releaseEmbedding = resolve;
+        });
+        return {
+          tokens: 0,
+          textEmbeddingRecallResults: [],
+          imageCaptionEmbeddingRecallResults: [],
+          imageVectorRecallResults: []
+        };
+      }
     );
+    fullTextRecallMock.mockImplementationOnce(
+      async ({ stopSignal }: { stopSignal?: AbortSignal }) => {
+        fullTextSignal = stopSignal;
+        await new Promise<void>((resolve) => {
+          releaseFullText = resolve;
+        });
+        return { textFullTextRecallResults: [], imageCaptionFullTextRecallResults: [] };
+      }
+    );
+    const mixedController = new AbortController();
+    const mixedPromise = multiQueryRecall({ ...baseParams, stopSignal: mixedController.signal });
+    await vi.waitFor(() => {
+      expect(embeddingSignal).toBeDefined();
+      expect(fullTextSignal).toBeDefined();
+    });
+    expect(embeddingSignal?.aborted).toBe(false);
+    expect(fullTextSignal?.aborted).toBe(false);
+    mixedController.abort();
+    expect(embeddingSignal?.aborted).toBe(true);
+    expect(fullTextSignal?.aborted).toBe(true);
+    releaseEmbedding();
+    releaseFullText();
+    await mixedPromise;
   });
 
   it('skips filter queries and recall engines when stopSignal is already aborted', async () => {
@@ -175,9 +238,62 @@ describe('multiQueryRecall collection filter routing', () => {
     expect(fullTextRecallMock).not.toHaveBeenCalled();
   });
 
+  it.each(['vectorFirst', 'fullTextFirst'] as const)(
+    'aborts the sibling branch immediately in single-model mixedRecall when one branch fails (%s)',
+    async (firstFailBranch) => {
+      filterCollectionByMetadataMock.mockResolvedValue(undefined);
+      const primaryError = new Error(`${firstFailBranch} failed`);
+      let siblingSignal: AbortSignal | undefined;
+      let siblingAbortedBeforeFinish = false;
+
+      embeddingRecallMock.mockImplementationOnce(
+        async ({ stopSignal }: { stopSignal?: AbortSignal }) => {
+          if (firstFailBranch === 'vectorFirst') {
+            throw primaryError;
+          }
+          siblingSignal = stopSignal;
+          return await new Promise((resolve) => {
+            const finish = () => {
+              siblingAbortedBeforeFinish = Boolean(stopSignal?.aborted);
+              resolve({
+                tokens: 0,
+                textEmbeddingRecallResults: [],
+                imageCaptionEmbeddingRecallResults: [],
+                imageVectorRecallResults: []
+              });
+            };
+            if (stopSignal?.aborted) return finish();
+            stopSignal?.addEventListener('abort', finish, { once: true });
+          });
+        }
+      );
+
+      fullTextRecallMock.mockImplementationOnce(
+        async ({ stopSignal }: { stopSignal?: AbortSignal }) => {
+          if (firstFailBranch === 'fullTextFirst') {
+            throw primaryError;
+          }
+          siblingSignal = stopSignal;
+          return await new Promise((resolve) => {
+            const finish = () => {
+              siblingAbortedBeforeFinish = Boolean(stopSignal?.aborted);
+              resolve({ textFullTextRecallResults: [], imageCaptionFullTextRecallResults: [] });
+            };
+            if (stopSignal?.aborted) return finish();
+            stopSignal?.addEventListener('abort', finish, { once: true });
+          });
+        }
+      );
+
+      await expect(multiQueryRecall({ ...baseParams })).rejects.toBe(primaryError);
+      expect(siblingSignal?.aborted).toBe(true);
+      expect(siblingAbortedBeforeFinish).toBe(true);
+    }
+  );
+
   it('groups datasets by embedding model, keeps fullTextRecall single-group, and enforces group limit', () => {
-    const modelA = { modelId: 'm-a', model: 'emb-a' } as any;
-    const modelB = { modelId: 'm-b', model: 'emb-b' } as any;
+    const modelA = makeEmbeddingModel('507f1f77bcf86cd7994390a1', 'emb-a');
+    const modelB = makeEmbeddingModel('507f1f77bcf86cd7994390a2', 'emb-b');
 
     const specs = buildNativeRecallGroupSpecs({
       searchMode: DatasetSearchModeEnum.embedding,
@@ -212,7 +328,7 @@ describe('multiQueryRecall collection filter routing', () => {
 
     const tooManyModels = Array.from({ length: MAX_SEARCH_EMBEDDING_MODEL_GROUPS + 1 }, (_, i) => ({
       datasetId: `ds-${i}`,
-      model: { modelId: `m-${i}`, model: `emb-${i}` } as any
+      model: makeEmbeddingModel(`507f1f77bcf86cd7994390${String(i).padStart(2, '0')}`, `emb-${i}`)
     }));
     expect(() =>
       buildNativeRecallGroupSpecs({
@@ -224,16 +340,21 @@ describe('multiQueryRecall collection filter routing', () => {
     ).toThrow('At most 10 distinct embedding models');
   });
 
-  it('bounds multi-group concurrency, aborts siblings on first error, and preserves completed usages on external abort', async () => {
+  it('bounds multi-group concurrency to production limit 4, aborts siblings on first error, and preserves completed usages on external abort', async () => {
     filterCollectionByMetadataMock.mockResolvedValue(undefined);
-    const makeModel = (id: string) => ({ modelId: id, model: id }) as any;
 
     let active = 0;
     let maxActive = 0;
+    const resolvers: Array<() => void> = [];
     embeddingRecallMock.mockImplementation(async () => {
       active += 1;
       maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 5));
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+        if (resolvers.length >= MAX_RECALL_GROUP_CONCURRENCY) {
+          resolvers.shift()?.();
+        }
+      });
       active -= 1;
       return {
         tokens: 10,
@@ -242,18 +363,25 @@ describe('multiQueryRecall collection filter routing', () => {
         imageVectorRecallResults: []
       };
     });
-    const groups = Array.from({ length: 5 }, (_, i) => ({
-      model: makeModel(`m-${i}`),
+    const groups = Array.from({ length: MAX_RECALL_GROUP_CONCURRENCY + 1 }, (_, i) => ({
+      model: makeEmbeddingModel(`507f1f77bcf86cd7994391${String(i).padStart(2, '0')}`, `m-${i}`),
       datasetIds: [`ds-${i}`]
     }));
-    const concRes = await multiQueryRecall({
+    const concPromise = multiQueryRecall({
       ...baseParams,
       datasetIds: groups.flatMap((g) => g.datasetIds),
       groups,
-      fullTextLimit: 0,
-      concurrency: 2
+      fullTextLimit: 0
     });
-    expect(maxActive).toBe(2);
+    await vi.waitFor(() => {
+      expect(maxActive).toBe(MAX_RECALL_GROUP_CONCURRENCY);
+    });
+    while (resolvers.length > 0) {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    }
+    const concRes = await concPromise;
+    expect(maxActive).toBe(MAX_RECALL_GROUP_CONCURRENCY);
     expect(concRes.tokens).toBe(50);
     expect(concRes.embeddingUsages).toHaveLength(5);
 
@@ -295,8 +423,14 @@ describe('multiQueryRecall collection filter routing', () => {
         ...baseParams,
         datasetIds: ['ds-fail', 'ds-slow'],
         groups: [
-          { model: makeModel('m-fail'), datasetIds: ['ds-fail'] },
-          { model: makeModel('m-slow'), datasetIds: ['ds-slow'] }
+          {
+            model: makeEmbeddingModel('507f1f77bcf86cd799439201', 'm-fail'),
+            datasetIds: ['ds-fail']
+          },
+          {
+            model: makeEmbeddingModel('507f1f77bcf86cd799439202', 'm-slow'),
+            datasetIds: ['ds-slow']
+          }
         ]
       })
     ).rejects.toThrow('embedding provider down');
@@ -304,6 +438,8 @@ describe('multiQueryRecall collection filter routing', () => {
     expect(fullTextAborted).toBe(true);
 
     const externalController = new AbortController();
+    const doneModel = makeEmbeddingModel('507f1f77bcf86cd799439301', 'm-done');
+    const cancelledModel = makeEmbeddingModel('507f1f77bcf86cd799439302', 'm-cancelled');
     embeddingRecallMock.mockImplementation(
       async ({ datasetIds, stopSignal }: { datasetIds: string[]; stopSignal?: AbortSignal }) => {
         if (datasetIds[0] === 'ds-done') {
@@ -325,13 +461,13 @@ describe('multiQueryRecall collection filter routing', () => {
       ...baseParams,
       datasetIds: ['ds-done', 'ds-cancelled'],
       groups: [
-        { model: makeModel('m-done'), datasetIds: ['ds-done'] },
-        { model: makeModel('m-cancelled'), datasetIds: ['ds-cancelled'] }
+        { model: doneModel, datasetIds: ['ds-done'] },
+        { model: cancelledModel, datasetIds: ['ds-cancelled'] }
       ],
       fullTextLimit: 0,
       stopSignal: externalController.signal
     });
     expect(partialRes.tokens).toBe(18);
-    expect(partialRes.embeddingUsages).toEqual([{ model: makeModel('m-done'), inputTokens: 18 }]);
+    expect(partialRes.embeddingUsages).toEqual([{ model: doneModel, inputTokens: 18 }]);
   });
 });

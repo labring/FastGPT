@@ -108,6 +108,7 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 3. **插件/系统工具反向调用收口**（`packages/service/support/invoke/{type,invoke}.ts`、`dispatch/child/runTool.ts`、`dispatch/ai/agent/sub/tool/index.ts`、`projects/app/src/service/core/dataset/invokeSearch.ts`）：
    - `InvokeSessionSchema` 新增专用字段 `autoRerankAuthorization: { modelId, datasetGroups }`；异步 `prepareSystemToolInvoke` 仅在工具拥有 `dataset:read` 权限、存在静态已授权多库组且全局默认 Rerank 命中同团队应用发布快照时签发该受限授权，绝不混入通用 `authorizedModelIds`。
    - `createInvokeDatasetSearchRuntime` 仅在请求库全属于已授权静态库组且命中 `autoRerankAuthorization.modelId` 时放行自动重排；低权限成员与匿名外链均可继承已发布工具的自动重排授权，且无法扩大显式模型调用权限。
+   - **跨仓兼容窗口**：配套 `labring/fastgpt-plugin#629` 已将 `InvokeDatasetSearchInputSchema.shape.rerank` 由 `.default({ enabled: false })` 改为 `.optional()`，确保插件省略 `rerank` 时不再被 SDK / 宿主补写成显式关闭；跨模型自动重排需升级插件宿主并用新版 `@fastgpt-plugin/sdk-factory` 重新打包工具，旧版工具包在升级前省略 `rerank` 仍会按显式关闭被主仓拒绝。
 
 ### 2.5 前端 UI、文档与全语言 i18n
 

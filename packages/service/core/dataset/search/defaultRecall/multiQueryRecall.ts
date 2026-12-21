@@ -192,7 +192,6 @@ const resolveCollectionFilterScope = async ({
 export const multiQueryRecall = async ({
   teamId,
   datasetIds,
-  model,
   groups,
   imageQueries,
   collectionFilterMatch,
@@ -202,13 +201,11 @@ export const multiQueryRecall = async ({
   fullTextLimit,
   textQueries,
   imageCaptionQueries,
-  stopSignal,
-  concurrency = MAX_RECALL_GROUP_CONCURRENCY
+  stopSignal
 }: {
   teamId: string;
   datasetIds: string[];
-  model?: EmbeddingModelDataType;
-  groups?: readonly NativeRecallGroupSpec[];
+  groups: readonly NativeRecallGroupSpec[];
   imageQueries: string[];
   collectionFilterMatch?: string;
   metadataFilterEnabled: boolean;
@@ -218,12 +215,8 @@ export const multiQueryRecall = async ({
   textQueries: string[];
   imageCaptionQueries: string[];
   stopSignal?: AbortSignal;
-  concurrency?: number;
 }) => {
-  const resolvedGroups: readonly NativeRecallGroupSpec[] =
-    groups ?? (model && datasetIds.length > 0 ? [{ model, datasetIds }] : []);
-
-  if (resolvedGroups.length === 0 || datasetIds.length === 0 || stopSignal?.aborted) {
+  if (groups.length === 0 || datasetIds.length === 0 || stopSignal?.aborted) {
     return emptyMultiQueryRecallResult();
   }
 
@@ -243,7 +236,7 @@ export const multiQueryRecall = async ({
   }
 
   // Step 2: 多组且存在集合过滤时，按库维度切分集合，提前短路无可读集合的分组。
-  const isMultiGroup = resolvedGroups.length >= 2;
+  const isMultiGroup = groups.length >= 2;
   let collectionsByDatasetId: Map<string, string[]> | undefined;
   if (isMultiGroup && embeddingLimit > 0 && filterCollectionIdList?.length) {
     const collectionDatasetPairs = await injectRepo(
@@ -268,8 +261,10 @@ export const multiQueryRecall = async ({
     }
   }
 
-  // Step 3: 单层共享取消域，并行执行有界向量分组与全局全文召回。
-  const stageAbortController = isMultiGroup ? new AbortController() : undefined;
+  // Step 3: 只要存在多个并行任务（含单模型混合检索的向量 + 全文，或多模型分组），就共享同一层取消域；
+  // 任一分支出现首个非取消错误立即中止全部兄弟分支，外部 stopSignal 中止时保留已完成分组的已消耗用量。
+  const parallelTaskCount = (embeddingLimit > 0 ? groups.length : 0) + (fullTextLimit > 0 ? 1 : 0);
+  const stageAbortController = parallelTaskCount > 1 ? new AbortController() : undefined;
   const effectiveSignal = stageAbortController?.signal ?? stopSignal;
   const onExternalAbort = () => stageAbortController?.abort(stopSignal?.reason);
   if (stageAbortController && stopSignal) {
@@ -293,24 +288,22 @@ export const multiQueryRecall = async ({
     }
   };
 
-  const groupOutputs: Array<GroupEmbeddingRecallOutput | undefined> = new Array(
-    resolvedGroups.length
-  );
+  const groupOutputs: Array<GroupEmbeddingRecallOutput | undefined> = new Array(groups.length);
   let textFullTextRecallResults: SearchDataResponseItemType[] = [];
   let imageCaptionFullTextRecallResults: SearchDataResponseItemType[] = [];
 
   const tasks: Promise<void>[] = [];
 
   if (embeddingLimit > 0) {
-    const workerCount = Math.min(Math.max(1, concurrency), resolvedGroups.length);
+    const workerCount = Math.min(MAX_RECALL_GROUP_CONCURRENCY, groups.length);
     let nextIndex = 0;
 
     const runEmbeddingWorker = async () => {
       while (!hasError && !effectiveSignal?.aborted) {
         const currentIndex = nextIndex++;
-        if (currentIndex >= resolvedGroups.length) return;
+        if (currentIndex >= groups.length) return;
 
-        const spec = resolvedGroups[currentIndex];
+        const spec = groups[currentIndex];
         const groupFilterCollectionIdList =
           isMultiGroup && filterCollectionIdList
             ? Array.from(
