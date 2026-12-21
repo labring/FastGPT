@@ -712,4 +712,113 @@ describe('MySelect menu width', () => {
       offsetWidthSpy.mockRestore();
     }
   });
+
+  it('measures trigger width when opened via ref.focus() on first open', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const selectRef = React.createRef<HTMLSelectElement>();
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 360 : 0;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              ref: selectRef,
+              placeholder: 'Select provider',
+              list: [
+                { label: 'OpenAI', value: 'openai' },
+                { label: 'Anthropic', value: 'anthropic' }
+              ]
+            })
+          )
+        );
+      });
+
+      await act(async () => {
+        selectRef.current?.focus();
+      });
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const menuStyles = getComputedStyle(menuList);
+      expect(menuStyles.minWidth).toBe('min(360px, calc(100vw - 24px))');
+      expect(menuStyles.maxWidth).toBe('calc(100vw - 24px)');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+    }
+  });
+
+  it('converts viewport maxWidth into local canvas coordinates and updates on zoom changes', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 240 : 0;
+      });
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(
+              'div',
+              { className: 'react-flow__viewport', style: { transform: 'scale(2)' } },
+              React.createElement(MySelect, {
+                value: 'long',
+                list: [
+                  {
+                    label: 'Option',
+                    value: 'long',
+                    description: 'A'.repeat(60)
+                  }
+                ]
+              })
+            )
+          )
+        );
+      });
+
+      const trigger = host.querySelector('button')!;
+      await act(async () => trigger.click());
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      expect(getComputedStyle(menuList).maxWidth).toBe('500px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 500px)');
+
+      const viewport = host.querySelector<HTMLElement>('.react-flow__viewport')!;
+      await act(async () => {
+        viewport.style.transform = 'scale(1)';
+        await Promise.resolve();
+      });
+
+      expect(getComputedStyle(menuList).maxWidth).toBe('1000px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 1000px)');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth
+      });
+    }
+  });
 });

@@ -3,6 +3,7 @@ import React, {
   forwardRef,
   useMemo,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   type ForwardedRef,
   useState,
@@ -21,7 +22,7 @@ import EmptyTip from '../EmptyTip';
 import MyTooltip from '../MyTooltip';
 import FilterSearchInput, { filterSelectOptionsBySearch } from '../TagFilter/FilterSearchInput';
 import { useMenuListPresence } from './useMenuListPresence';
-import { CanvasMenuList, useCanvasMenuModifiers } from './CanvasMenuList';
+import { CanvasMenuList, useCanvasMenuMaxWidth, useCanvasMenuModifiers } from './CanvasMenuList';
 
 /** 选择组件 Props 类型
  * value: 选中的值
@@ -244,6 +245,7 @@ const SelectMenu = React.memo(function SelectMenu({
   const [menuWidth, setMenuWidth] = useState<number>();
   const { isMounted, mount, onAnimationComplete, modifiers } = useMenuListPresence(isOpen);
   const canvasModifiers = useCanvasMenuModifiers({ isOpen, triggerRef: ButtonRef, modifiers });
+  const menuMaxWidth = useCanvasMenuMaxWidth({ isOpen, triggerRef: ButtonRef });
   const menuListAnimationProps = { onAnimationComplete } as {
     onAnimationComplete: () => void;
   };
@@ -266,19 +268,28 @@ const SelectMenu = React.memo(function SelectMenu({
     [onSearchChange]
   );
 
-  const handleOpen = useCallback(() => {
-    setSearch('');
-    closingRef.current = false;
+  const syncMenuWidth = useCallback(() => {
     const width =
       ButtonRef.current?.offsetWidth ||
       ButtonRef.current?.clientWidth ||
       ButtonRef.current?.getBoundingClientRect().width;
     if (width) {
-      setMenuWidth(width);
+      setMenuWidth((prev) => (prev === width ? prev : width));
     }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    syncMenuWidth();
+  }, [isOpen, syncMenuWidth]);
+
+  const handleOpen = useCallback(() => {
+    setSearch('');
+    closingRef.current = false;
+    syncMenuWidth();
     mount();
     onOpen();
-  }, [mount, onOpen]);
+  }, [mount, onOpen, syncMenuWidth]);
 
   const handleClose = useCallback(() => {
     if (closingRef.current) return;
@@ -442,8 +453,8 @@ const SelectMenu = React.memo(function SelectMenu({
             ref={MenuListRef}
             className={props.className}
             w="max-content"
-            minW={menuWidth ? `min(${menuWidth}px, calc(100vw - 24px))` : undefined}
-            maxW="calc(100vw - 24px)"
+            minW={menuWidth ? `min(${menuWidth}px, ${menuMaxWidth})` : undefined}
+            maxW={menuMaxWidth}
             px="6px"
             py="6px"
             border="1px solid #fff"
