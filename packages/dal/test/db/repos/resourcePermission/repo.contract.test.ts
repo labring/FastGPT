@@ -1514,11 +1514,11 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
         client: harness.client,
         collection: resourcePermissionMongoCollection,
         legacyIndexes: legacyResourcePermissionIndexes,
-        expectedCreatedIndexNames: ['fg_rp_team_group', 'fg_rp_team_org']
+        expectedCreatedIndexNames: ['fg_rp_dataset_page', 'fg_rp_team_group', 'fg_rp_team_org']
       });
 
-      // _id_ + 15 条存量冻结索引 + 2 条协作主体团队级部分索引 = 18
-      expect(liveIndexes).toHaveLength(18);
+      // _id_ + 15 条存量冻结索引 + 2 条协作主体索引 + 1 条知识库授权分页索引
+      expect(liveIndexes).toHaveLength(19);
     } finally {
       await harness.close();
     }
@@ -1675,6 +1675,40 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
       );
       expect(byCollaboratorTeams.hasStage('IXSCAN')).toBe(true);
       expect(byCollaboratorTeams.hasCollscan).toBe(false);
+
+      // 文档权限切换按知识库读取上级授权。混入其他库，避免小表按 _id 全索引扫描也能满足排序。
+      const resourceType = PerResourceTypeEnum.dataset;
+      await repo.insertResources({
+        teamId,
+        resourceType,
+        resources: [
+          {
+            resourceId,
+            collaborators: [tmbId, createEntityId(), createEntityId()].map((memberId) => ({
+              tmbId: memberId,
+              permission: ReadRoleVal
+            }))
+          },
+          ...Array.from({ length: 64 }, () => ({
+            resourceId: createEntityId(),
+            collaborators: [{ tmbId, permission: OwnerRoleVal }]
+          }))
+        ]
+      });
+      const scope = { teamId, resourceType, resourceId, limit: 2 };
+      const first = await repo.listResourcePage(scope);
+      expect(first.nextCursor).toBeDefined();
+      for (const afterId of [undefined, first.nextCursor]) {
+        const page = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listResourcePage({ ...scope, afterId })
+        });
+        expect(page.sort).toEqual({ _id: 1 });
+        expect(page.explain.hasCollscan).toBe(false);
+        expect(page.explain.hasSort).toBe(false);
+        expect(page.explain.usesIndex('fg_rp_dataset_page')).toBe(true);
+      }
     } finally {
       await harness.close();
     }
