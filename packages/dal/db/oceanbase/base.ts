@@ -48,6 +48,13 @@ export const sqlOceanBaseUtf8Bin = (value: string): RawBuilder<string> =>
 export const sqlOceanBaseBinary = (value: string): RawBuilder<Buffer> =>
   sql<Buffer>`CAST(${Buffer.from(value, 'utf8')} AS BINARY)`;
 
+/**
+ * 将 JSON 文本按 UTF-8 字节绑定（`mysql2` 文本协议输出十六进制字面量 `X'...'`）并显式转为 `utf8mb4` 后 `CAST AS JSON`，
+ * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时引号转义反斜杠触发 `ERROR 3140 Invalid JSON text`。
+ */
+export const sqlOceanBaseJsonLiteral = (jsonText: string): RawBuilder<string> =>
+  sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
+
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
     !Number.isInteger(chunkSize) ||

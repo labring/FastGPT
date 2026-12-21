@@ -251,7 +251,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               avatar: null,
               role: 'legacy_member',
               status: 'unknown_future_status',
-              name_sort_key: '0:z:legacy'
+              name_sort_key: Buffer.from('0:z:legacy', 'utf8')
             }
           }
     );
@@ -279,7 +279,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               name: null,
               role: 'legacy_member',
               status: 'unknown_future_status',
-              name_sort_key: '0:m:1:member'
+              name_sort_key: Buffer.from('0:m:1:member', 'utf8')
             }
           }
     );
@@ -458,7 +458,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               name: null,
               avatar: null,
               status: TeamMemberStatusEnum.pendingLeave,
-              name_sort_key: '0:b:bad'
+              name_sort_key: Buffer.from('0:b:bad', 'utf8')
             }
           }
     );
@@ -841,7 +841,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               team_id: teamId,
               user_id: waitingUser,
               name: 'Waiting Five',
-              name_sort_key: '0:w:waiting',
+              name_sort_key: Buffer.from('0:w:waiting', 'utf8'),
               status: LEGACY_TEAM_MEMBER_WAITING_STATUS
             }
           }
@@ -967,7 +967,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               user_id: createEntityId(),
               name: null,
               avatar: null,
-              name_sort_key: '0:m:malformed',
+              name_sort_key: Buffer.from('0:m:malformed', 'utf8'),
               status: TeamMemberStatusEnum.active
             }
           }
@@ -1298,7 +1298,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               team_id: teamId,
               user_id: missingUserId,
               name: 'Missing Status Member',
-              name_sort_key: '0:m:missing',
+              name_sort_key: Buffer.from('0:m:missing', 'utf8'),
               status: null,
               status_is_null: 0
             }
@@ -1324,7 +1324,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
               team_id: teamId,
               user_id: nullUserId,
               name: 'Explicit Null Status Member',
-              name_sort_key: '0:e:null',
+              name_sort_key: Buffer.from('0:e:null', 'utf8'),
               status: null,
               status_is_null: 1
             }
@@ -1565,6 +1565,156 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       await repo.listIdsByTeamAndNameOrUsers({ teamId, searchKey: 'i\u0307stanbul', userIds: [] })
     ).toEqual([]);
   });
+  it('preserves NO-PAD UTF-8 trailing-space ordering (and NULL-first + 607B keys) across normal and cross-chunk findPage', async () => {
+    const teamId = createEntityId();
+    const idPrefix = createEntityId().slice(0, 22);
+    const shortId02 = `${idPrefix}02`;
+    const longId01 = `${idPrefix}01`;
+    const nullKeyId = createEntityId();
+    const longUtf8KeyId = createEntityId();
+
+    const shortName = 'a'.repeat(119);
+    const longName = `${shortName} b`;
+    // 复刻 buildPinyinNameSortKey 规范化与 120 位截断输出：长名恰好多出尾字节 0x20
+    const shortSortKey = `0:a:1:${shortName}`;
+    const longSortKey = `0:a:1:${shortName} `;
+    // 复刻 buildPinyinNameSortKey 最坏 UTF-8 字节长度：6 + 120*3 + 1 + 80*3 = 607B（超过 VARCHAR(512)）
+    const maxUtf8SortKey = `0:a:0:${'あ'.repeat(120)}\x1f${'あ'.repeat(80)}`;
+
+    await repo.create({
+      data: {
+        _id: longId01,
+        teamId,
+        userId: createEntityId(),
+        name: longName,
+        nameSortKey: longSortKey,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    await repo.create({
+      data: {
+        _id: shortId02,
+        teamId,
+        userId: createEntityId(),
+        name: shortName,
+        nameSortKey: shortSortKey,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+
+    // 1. 普通分页（全桶与单状态路径）均按原始 UTF-8 字节序返回 02 -> 01
+    for (const status of [undefined, TeamMemberStatusEnum.active] as const) {
+      const p0 = await repo.findPage({
+        teamId,
+        status,
+        offset: 0,
+        pageSize: 1
+      });
+      const p1 = await repo.findPage({
+        teamId,
+        status,
+        offset: 1,
+        pageSize: 1
+      });
+      expect(p0.total).toBe(2);
+      expect(p1.total).toBe(2);
+      expect(p0.members.map((m) => m._id)).toEqual([shortId02]);
+      expect(p1.members.map((m) => m._id)).toEqual([longId01]);
+    }
+
+    // 2. 跨分片归并（401 个合法候选 ID，longId01 在第 1 片、shortId02 在第 2 片）返回 02 -> 01
+    const fillerIds = Array.from({ length: 399 }, () => createEntityId());
+    const matchedTmbIds = [longId01, ...fillerIds, shortId02];
+    expect(matchedTmbIds).toHaveLength(401);
+
+    const chunkP0 = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      matchedTmbIds,
+      offset: 0,
+      pageSize: 1
+    });
+    const chunkP1 = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      matchedTmbIds,
+      offset: 1,
+      pageSize: 1
+    });
+    expect(chunkP0.total).toBe(2);
+    expect(chunkP1.total).toBe(2);
+    expect(chunkP0.members.map((m) => m._id)).toEqual([shortId02]);
+    expect(chunkP1.members.map((m) => m._id)).toEqual([longId01]);
+
+    // 3. NULL 排序键排在最前，607B UTF-8 排序键无损落库并排在 '0:a:0:' 区间（早于 '0:a:1:'）
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: TeamMemberCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullKeyId),
+              teamId: new Types.ObjectId(teamId),
+              userId: new Types.ObjectId(),
+              name: 'Null Sort Key',
+              nameSortKey: null,
+              status: TeamMemberStatusEnum.active
+            }
+          }
+        : {
+            table: TeamMemberTableName,
+            row: {
+              _id: nullKeyId,
+              team_id: teamId,
+              user_id: createEntityId(),
+              name: 'Null Sort Key',
+              name_sort_key: null,
+              status: TeamMemberStatusEnum.active
+            }
+          }
+    );
+    await repo.create({
+      data: {
+        _id: longUtf8KeyId,
+        teamId,
+        userId: createEntityId(),
+        name: 'Wide UTF-8 Key',
+        nameSortKey: maxUtf8SortKey,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    expect(Buffer.byteLength(maxUtf8SortKey, 'utf8')).toBe(607);
+
+    const normalAll = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(normalAll.total).toBe(4);
+    expect(normalAll.members.map((m) => m._id)).toEqual([
+      nullKeyId,
+      longUtf8KeyId,
+      shortId02,
+      longId01
+    ]);
+
+    const chunkAllIds = [longId01, longUtf8KeyId, ...fillerIds.slice(0, 397), shortId02, nullKeyId];
+    expect(chunkAllIds).toHaveLength(401);
+    const chunkAll = await repo.findPage({
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      matchedTmbIds: chunkAllIds,
+      offset: 0,
+      pageSize: 10
+    });
+    expect(chunkAll.total).toBe(4);
+    expect(chunkAll.members.map((m) => m._id)).toEqual([
+      nullKeyId,
+      longUtf8KeyId,
+      shortId02,
+      longId01
+    ]);
+  });
   it('uses OceanBase indexes without TABLE FULL SCAN for core team member queries, updates, continuation, and deletes', async () => {
     if (backend.name !== 'oceanbase') return;
 
@@ -1581,7 +1731,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       user_id: i === 0 ? targetUserId : createEntityId(),
       avatar: null,
       name: `member-${i}`,
-      name_sort_key: `0:member-${String(i).padStart(4, '0')}`,
+      name_sort_key: Buffer.from(`0:member-${String(i).padStart(4, '0')}`, 'utf8'),
       is_set_member_name: 1,
       status: i % 4 === 0 ? TeamMemberStatusEnum.active : TeamMemberStatusEnum.forbidden,
       status_is_null: 0,
@@ -1639,6 +1789,18 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         'findPage',
         /fg_tmb_team_status_sort|fg_tmb_team_id/i,
         await captureNonTx(() => repo.findPage({ teamId: targetTeamId, offset: 0, pageSize: 20 }))
+      ],
+      [
+        'findPage_singleStatus_varbinarySort',
+        /fg_tmb_team_status_sort/i,
+        await captureNonTx(() =>
+          repo.findPage({
+            teamId: targetTeamId,
+            status: TeamMemberStatusEnum.active,
+            offset: 0,
+            pageSize: 20
+          })
+        )
       ],
       [
         'findPage_nameContinuation',
@@ -1828,7 +1990,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           .where('_id', '=', singleId)
           .executeTakeFirstOrThrow();
         expect(singleRow.name).toBe(`${specialName}-renamed`);
-        expect(singleRow.name_sort_key).toBe(`${specialSortKey}-renamed`);
+        expect(singleRow.name_sort_key).toEqual(Buffer.from(`${specialSortKey}-renamed`, 'utf8'));
         expect(singleRow.avatar).toBe(`${specialAvatar}-renamed`);
 
         const batchRow = await obDb
@@ -1837,7 +1999,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           .where('_id', '=', batchId)
           .executeTakeFirstOrThrow();
         expect(batchRow.name).toBe(`${specialName}-team-upd`);
-        expect(batchRow.name_sort_key).toBe(`${specialSortKey}-team-upd`);
+        expect(batchRow.name_sort_key).toEqual(Buffer.from(`${specialSortKey}-team-upd`, 'utf8'));
         expect(batchRow.avatar).toBe(`${specialAvatar}-b`);
 
         const invitedRow = await obDb
@@ -1846,7 +2008,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           .where('_id', '=', invitedId)
           .executeTakeFirstOrThrow();
         expect(invitedRow.name).toBe(`${specialName}-invite`);
-        expect(invitedRow.name_sort_key).toBe(`${specialSortKey}-invite`);
+        expect(invitedRow.name_sort_key).toEqual(Buffer.from(`${specialSortKey}-invite`, 'utf8'));
 
         const rootRow = await obDb
           .selectFrom(TeamMemberTableName)
@@ -1854,7 +2016,7 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
           .where('_id', '=', rootId)
           .executeTakeFirstOrThrow();
         expect(rootRow.name).toBe('root');
-        expect(rootRow.name_sort_key).toBe(`${specialSortKey}-root`);
+        expect(rootRow.name_sort_key).toEqual(Buffer.from(`${specialSortKey}-root`, 'utf8'));
         expect(rootRow.avatar).toBe(`${specialAvatar}-root`);
       },
       { repos: [TeamMemberRepoToken] }

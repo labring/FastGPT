@@ -667,7 +667,7 @@ describe.each(backends)(
         user_id: i < 12 ? targetUserId : createEntityId(),
         avatar: null,
         name: `member-${i}`,
-        name_sort_key: `0:member-${i}`,
+        name_sort_key: Buffer.from(`0:member-${i}`, 'utf8'),
         is_set_member_name: 1,
         status: TeamMemberStatusEnum.active,
         status_is_null: 0,

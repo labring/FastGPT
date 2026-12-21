@@ -11,6 +11,7 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlCaseInsensitiveContains,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
@@ -94,10 +95,6 @@ const toNullableFiniteNumber = (raw: number | string | null): number | undefined
   const num = Number(raw);
   return Number.isFinite(num) ? num : undefined;
 };
-
-/** 按 Buffer 十六进制绑定 JSON 文本，避免 NO_BACKSLASH_ESCAPES 会话下引号反斜杠触发 ERROR 3140。 */
-const encodeJsonParam = (jsonText: string) =>
-  sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
 
 /** `teams` 领域仓储的 OceanBase（Kysely + mysql2）实现。 */
 export class OceanBaseTeamRepository
@@ -293,15 +290,15 @@ export class OceanBaseTeamRepository
       avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
       openai_account:
         typeof row.openai_account === 'string'
-          ? encodeJsonParam(row.openai_account)
+          ? sqlOceanBaseJsonLiteral(row.openai_account)
           : row.openai_account,
       external_workflow_variables:
         typeof row.external_workflow_variables === 'string'
-          ? encodeJsonParam(row.external_workflow_variables)
+          ? sqlOceanBaseJsonLiteral(row.external_workflow_variables)
           : row.external_workflow_variables,
       notification_account:
         row.notification_account !== null ? sqlOceanBaseUtf8Bin(row.notification_account) : null,
-      meta: typeof row.meta === 'string' ? encodeJsonParam(row.meta) : row.meta,
+      meta: typeof row.meta === 'string' ? sqlOceanBaseJsonLiteral(row.meta) : row.meta,
       wecom_corp_id: row.wecom_corp_id !== null ? sqlOceanBaseUtf8Bin(row.wecom_corp_id) : null,
       wecom_permanent_code:
         row.wecom_permanent_code !== null ? sqlOceanBaseUtf8Bin(row.wecom_permanent_code) : null
@@ -1301,7 +1298,7 @@ export class OceanBaseTeamRepository
         if (parsed.openaiAccount.key === '') {
           updateValues.openai_account = null;
         } else if (parsed.openaiAccount.key.length > 0 && baseUrl.length > 0) {
-          updateValues.openai_account = encodeJsonParam(
+          updateValues.openai_account = sqlOceanBaseJsonLiteral(
             JSON.stringify({
               key: parsed.openaiAccount.key,
               baseUrl
@@ -1321,7 +1318,9 @@ export class OceanBaseTeamRepository
         } else {
           nextVars[key] = value;
         }
-        updateValues.external_workflow_variables = encodeJsonParam(JSON.stringify(nextVars));
+        updateValues.external_workflow_variables = sqlOceanBaseJsonLiteral(
+          JSON.stringify(nextVars)
+        );
       }
 
       if (Object.keys(updateValues).length > 0) {

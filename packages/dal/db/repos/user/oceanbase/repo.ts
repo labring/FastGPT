@@ -27,6 +27,7 @@ import {
   sqlCaseInsensitiveContains,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
@@ -98,10 +99,6 @@ import {
 const hashUsername = (username: string): string =>
   createHash('sha256').update(username, 'utf8').digest('hex');
 
-// 按 Buffer 十六进制绑定 JSON 文本，避免 NO_BACKSLASH_ESCAPES 会话下引号反斜杠触发 ERROR 3140。
-const encodeJsonParam = (jsonText: string) =>
-  sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
-
 // 写库时以 Buffer 十六进制绑定自由文本与 JSON 列，保证任意 sql_mode 下无损落库且保留 plain row 供 mapFullRow 复用。
 const toUserInsertValues = (
   row: UserInsertRow
@@ -113,9 +110,11 @@ const toUserInsertValues = (
   contact: row.contact !== null ? sqlOceanBaseUtf8Bin(row.contact) : null,
   avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
   fastgpt_sem:
-    typeof row.fastgpt_sem === 'string' ? encodeJsonParam(row.fastgpt_sem) : row.fastgpt_sem,
-  tags: typeof row.tags === 'string' ? encodeJsonParam(row.tags) : row.tags,
-  meta: typeof row.meta === 'string' ? encodeJsonParam(row.meta) : row.meta
+    typeof row.fastgpt_sem === 'string'
+      ? sqlOceanBaseJsonLiteral(row.fastgpt_sem)
+      : row.fastgpt_sem,
+  tags: typeof row.tags === 'string' ? sqlOceanBaseJsonLiteral(row.tags) : row.tags,
+  meta: typeof row.meta === 'string' ? sqlOceanBaseJsonLiteral(row.meta) : row.meta
 });
 
 // 先命中 STORED SHA-256 哈希唯一索引，再按 BINARY 字节精确比对，规避 utf8mb4_bin PAD SPACE 尾空格误撞与哈希碰撞。
@@ -1538,7 +1537,6 @@ export class OceanBaseUserRepository
     if (items.length === 0) {
       return [];
     }
-    void executor;
 
     const rows = items.map((item) => this.buildCreateRow(item));
     try {
@@ -1691,7 +1689,7 @@ export class OceanBaseUserRepository
       updateValues.contact_is_null = parsed.contact === null ? 1 : 0;
     }
     if (parsed.fastgpt_sem !== undefined) {
-      updateValues.fastgpt_sem = encodeJsonParam(
+      updateValues.fastgpt_sem = sqlOceanBaseJsonLiteral(
         JSON.stringify(omitUndefinedFields(parsed.fastgpt_sem))
       );
     }
@@ -1779,7 +1777,7 @@ export class OceanBaseUserRepository
         .updateTable(UserTableName)
         .set({
           wecom_license_activated: activated ? 1 : 0,
-          meta: encodeJsonParam(JSON.stringify(nextMeta))
+          meta: sqlOceanBaseJsonLiteral(JSON.stringify(nextMeta))
         })
         .where('_id', '=', existing._id)
         .execute();

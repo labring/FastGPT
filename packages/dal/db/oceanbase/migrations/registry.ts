@@ -539,7 +539,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`user_id\` VARCHAR(24) NOT NULL,
   \`avatar\` VARCHAR(1024) NULL,
   \`name\` MEDIUMTEXT NULL,
-  \`name_sort_key\` VARCHAR(512) NULL,
+  \`name_sort_key\` VARBINARY(1024) NULL,
   \`is_set_member_name\` TINYINT(1) NULL,
   \`status\` VARCHAR(32) NULL,
   \`status_is_null\` TINYINT(1) NOT NULL DEFAULT 0,

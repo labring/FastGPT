@@ -104,28 +104,40 @@ const USAGE_FILTER_STATUS_ORDER = [
   TeamMemberStatusEnum.forbidden
 ] as const;
 
-/** 对齐 MySQL/OceanBase `utf8mb4_bin`（NULL 最前 + PAD SPACE 尾空格判等）。 */
-const compareNullablePadSpaceUtf8 = (left: string | null, right: string | null): number => {
-  if (left === right) {
-    return 0;
+/** 解码 `VARBINARY` 排序键并原样保留尾随空格（适配 `Buffer` 与测试 mock 字符串）。 */
+const decodeSortKey = (raw: Buffer | string | null): string | null => {
+  if (raw === null) {
+    return null;
   }
-  if (left === null) {
-    return -1;
-  }
-  if (right === null) {
-    return 1;
-  }
-  return compareOceanBaseUtf8(left.replace(/ +$/, ''), right.replace(/ +$/, ''));
+  return Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
 };
 
-/** 写库时按 Buffer 十六进制绑定自由文本列，免疫 `NO_BACKSLASH_ESCAPES` 会话反斜杠翻倍并保留原行映射 DTO。 */
+/** 对齐 `VARBINARY` 与 MongoDB 的 NO-PAD UTF-8 字节序（NULL 最前，不剥离尾随空格）。 */
+const compareNullableUtf8 = (
+  left: Buffer | string | null,
+  right: Buffer | string | null
+): number => {
+  const leftStr = decodeSortKey(left);
+  const rightStr = decodeSortKey(right);
+  if (leftStr === rightStr) {
+    return 0;
+  }
+  if (leftStr === null) {
+    return -1;
+  }
+  if (rightStr === null) {
+    return 1;
+  }
+  return compareOceanBaseUtf8(leftStr, rightStr);
+};
+
+/** 写库时按 Buffer 十六进制绑定自由文本列（`name_sort_key` 已是 `Buffer | null`），免疫 `NO_BACKSLASH_ESCAPES` 并保留原行映射 DTO。 */
 const toTeamMemberInsertValues = (
   row: TeamMemberOceanBaseRow
 ): InsertObject<TeamMemberDatabase, typeof TeamMemberTableName> => ({
   ...row,
   avatar: row.avatar !== null ? sqlOceanBaseUtf8Bin(row.avatar) : null,
-  name: row.name !== null ? sqlOceanBaseUtf8Bin(row.name) : null,
-  name_sort_key: row.name_sort_key !== null ? sqlOceanBaseUtf8Bin(row.name_sort_key) : null
+  name: row.name !== null ? sqlOceanBaseUtf8Bin(row.name) : null
 });
 
 /** `team_members` 领域仓储的 OceanBase（Kysely + mysql2）实现。 */
@@ -216,7 +228,7 @@ export class OceanBaseTeamMemberRepository
       user_id: normalizeEntityId(parsed.userId),
       avatar: parsed.avatar ?? getRandomUserAvatar(),
       name: normalizedName,
-      name_sort_key: parsed.nameSortKey ?? '0:m:1:member',
+      name_sort_key: Buffer.from(parsed.nameSortKey ?? '0:m:1:member', 'utf8'),
       is_set_member_name: (parsed.isSetMemberName ?? false) ? 1 : 0,
       status: parsed.status ?? null,
       status_is_null: parsed.status === null ? 1 : 0,
@@ -2578,7 +2590,7 @@ export class OceanBaseTeamMemberRepository
       type PageCandidate = {
         _id: string;
         status: string | null;
-        name_sort_key: string | null;
+        name_sort_key: Buffer | null;
       };
       const rankOrderList =
         effectiveStatuses !== undefined ? effectiveStatuses : ORDERED_TEAM_MEMBER_STATUSES;
@@ -2594,7 +2606,7 @@ export class OceanBaseTeamMemberRepository
         if (rankDiff !== 0) {
           return rankDiff;
         }
-        const sortKeyDiff = compareNullablePadSpaceUtf8(a.name_sort_key, b.name_sort_key);
+        const sortKeyDiff = compareNullableUtf8(a.name_sort_key, b.name_sort_key);
         if (sortKeyDiff !== 0) {
           return sortKeyDiff;
         }
@@ -3022,7 +3034,7 @@ export class OceanBaseTeamMemberRepository
             team_id: normalizedTeamId,
             user_id: normalizedUserId,
             name: sqlOceanBaseUtf8Bin('root'),
-            name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+            name_sort_key: Buffer.from(nameSortKey, 'utf8'),
             avatar: sqlOceanBaseUtf8Bin(avatar),
             is_set_member_name: 1,
             status: TeamMemberStatusEnum.active,
@@ -3090,7 +3102,7 @@ export class OceanBaseTeamMemberRepository
             status: TeamMemberStatusEnum.active,
             status_is_null: 0,
             name: sqlOceanBaseUtf8Bin(name),
-            name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+            name_sort_key: Buffer.from(nameSortKey, 'utf8'),
             is_set_member_name: isSetMemberName ? 1 : 0
           })
           .where('_id', '=', existing._id)
@@ -3108,7 +3120,7 @@ export class OceanBaseTeamMemberRepository
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
           name: sqlOceanBaseUtf8Bin(name),
-          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+          name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0,
           create_time: new Date(),
           role_is_null: 0
@@ -3117,7 +3129,7 @@ export class OceanBaseTeamMemberRepository
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
           name: sqlOceanBaseUtf8Bin(name),
-          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+          name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0
         }
       });
@@ -3170,7 +3182,7 @@ export class OceanBaseTeamMemberRepository
         .updateTable(TeamMemberTableName)
         .set({
           name: sqlOceanBaseUtf8Bin(name),
-          name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+          name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0
         })
         .where('_id', '=', normalizedId)
@@ -3212,7 +3224,7 @@ export class OceanBaseTeamMemberRepository
       .updateTable(TeamMemberTableName)
       .set({
         name: sqlOceanBaseUtf8Bin(name),
-        name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+        name_sort_key: Buffer.from(nameSortKey, 'utf8'),
         is_set_member_name: isSetMemberName ? 1 : 0
       })
       .where('team_id', '=', normalizedTeamId)
@@ -3247,7 +3259,7 @@ export class OceanBaseTeamMemberRepository
       .updateTable(TeamMemberTableName)
       .set({
         name: sqlOceanBaseUtf8Bin(name),
-        name_sort_key: sqlOceanBaseUtf8Bin(nameSortKey),
+        name_sort_key: Buffer.from(nameSortKey, 'utf8'),
         is_set_member_name: isSetMemberName ? 1 : 0,
         update_time: validUpdateTime
       })
