@@ -44,6 +44,54 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
+  it('重建锁兼容历史模型 ID，拒绝换模、重建中和已删除的库，坏断点不能当作任务结束', async () => {
+    const teamId = createEntityId();
+    const vectorModelId = '507f1f77bcf86cd799439021';
+    const next = {
+      kind: 'embedding' as const,
+      runId: createEntityId(),
+      step: 0,
+      affectedDataCount: 0,
+      vectorModelId,
+      tmbId: createEntityId(),
+      disableImageIndex: false
+    };
+    for (const stored of [new Types.ObjectId(vectorModelId), vectorModelId.toUpperCase()]) {
+      const _id = new Types.ObjectId();
+      const scope = { teamId, datasetId: _id.toHexString() };
+      await ctx.insertRawRow({
+        table: DatasetCollectionName,
+        row: { _id, teamId: new Types.ObjectId(teamId), vectorModelId: stored }
+      });
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId })).toBe(true);
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId: createEntityId() })).toBe(
+        false
+      );
+      expect(await repo.advanceRebuildTask({ ...scope, next })).toBe(true);
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId })).toBe(false);
+      expect(await repo.findRebuildTask(scope)).toEqual({ ...next, updatedAt: expect.any(Date) });
+    }
+    for (const deleteTime of [new Date(), null]) {
+      const _id = new Types.ObjectId();
+      const scope = { teamId, datasetId: _id.toHexString() };
+      await ctx.insertRawRow({
+        table: DatasetCollectionName,
+        row: {
+          _id,
+          teamId: new Types.ObjectId(teamId),
+          deleteTime,
+          rebuildTask: { ...next, updatedAt: 'invalid' }
+        }
+      });
+      if (deleteTime) {
+        expect(await repo.findRebuildTask(scope)).toBeUndefined();
+        expect(await repo.advanceRebuildTask({ ...scope, expected: next })).toBe(false);
+      } else {
+        await expect(repo.findRebuildTask(scope)).rejects.toBeInstanceOf(DbRecordCorruptedError);
+      }
+    }
+  });
+
   it('权限任务只接受本库当前批次，普通查询仅返回切换方向', async () => {
     const teamId = createEntityId();
     const { _id: datasetId } = await repo.create({
@@ -1316,6 +1364,13 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
       });
       expect(tasks.explain.usesIndex('fg_dataset_permission_task')).toBe(true);
 
+      const rebuilds = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => Array.fromAsync(repo.iterateRebuildTasks(600000))
+      });
+      expect(rebuilds.explain.usesIndex('fg_dataset_rebuild_task')).toBe(true);
+
       const explainAncestor = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1364,6 +1419,10 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         );
         expect(created.name).toBe('Hybrid Dataset');
 
+        const scope = { teamId, datasetId: 'invalid' };
+        await assertRejectsOceanBaseTx((tx) => repo.findRebuildTask({ ...scope, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.lockForIndexWrite({ ...scope, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.advanceRebuildTask({ ...scope, tx }));
         await assertRejectsOceanBaseTx((tx) =>
           repo.advancePermissionTask({ teamId: 'invalid', datasetId: 'invalid', tx })
         );

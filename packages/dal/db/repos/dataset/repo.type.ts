@@ -730,24 +730,28 @@ export type DatasetRebuildTask = z.infer<typeof DatasetRebuildTaskSchema>;
 export const DatasetRebuildRowSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  rebuildTask: DatasetRebuildTaskSchema
+  rebuildTask: DatasetRebuildTaskSchema.and(z.object({ updatedAt: z.date() }))
 });
 type RebuildScope = { teamId: string; datasetId: string };
 
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
+  /** 主库扫描未删除且停滞至少指定毫秒数的任务，无序、无事务。 */
   iterateRebuildTasks: (
     staleAfterMs: number
   ) => AsyncGenerator<z.infer<typeof DatasetRebuildRowSchema>>;
+  /** 主库读取，可传事务。无任务或已软删返回 undefined，非法 ID 和损坏的断点抛错。 */
   findRebuildTask: (
-    params: RebuildScope & DbReadOptions
+    params: RebuildScope & Pick<DbReadOptions, 'tx'>
   ) => Promise<(DatasetRebuildTask & { updatedAt: Date }) | undefined>;
+  /** 业务写入与进度在同一事务。无操作、已软删或版本不符返回 false，非法作用域 ID 抛错。 */
   advanceRebuildTask: (
     params: RebuildScope & {
       expected?: DatasetRebuildTask;
       next?: DatasetRebuildTask;
     } & DbWriteOptions
   ) => Promise<boolean>;
+  /** 与索引写入同事务。非法作用域 ID 抛错，已软删、重建中或向量模型已变返回 false。 */
   lockForIndexWrite: (
     params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
   ) => Promise<boolean>;

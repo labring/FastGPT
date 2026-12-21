@@ -354,6 +354,8 @@ const buildRebuildableDataMatch = (synonymVersion?: number): FilterQuery<Dataset
 
 /* ===== Aggregation Output Parsers ===== */
 
+const RebuildPageRowSchema = z.object({ _id: EntityIdSchema, collectionId: EntityIdSchema });
+
 const DatasetDataDatasetCountAggRowSchema = z.object({
   _id: EntityIdSchema,
   total: nullishToDefault(z.number(), 0)
@@ -1749,6 +1751,7 @@ export class MongoDatasetDataRepository
     limit,
     tx
   }: Parameters<DatasetDataRepository['listRebuildPage']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
     const read = (ids: readonly string[], size: number, dataId?: string) =>
       this.model
         .find(
@@ -1760,7 +1763,7 @@ export class MongoDatasetDataRepository
             ...buildRebuildableDataMatch(synonymVersion)
           },
           { _id: 1, collectionId: 1 },
-          this.readOpts({ tx, forcePrimary: true })
+          opts
         )
         .sort({ collectionId: 1, _id: 1 })
         .limit(size)
@@ -1771,10 +1774,7 @@ export class MongoDatasetDataRepository
     const rows = continuing ? await read([after.collectionId], limit, after.dataId) : [];
     const rest = after ? collectionIds.filter((id) => id > after.collectionId) : collectionIds;
     if (rows.length < limit && rest.length) rows.push(...(await read(rest, limit - rows.length)));
-    return rows.map((row) => ({
-      _id: EntityIdSchema.parse(row._id),
-      collectionId: EntityIdSchema.parse(row.collectionId)
-    }));
+    return rows.map((row) => this.parseRow(row, RebuildPageRowSchema));
   }
 
   async listRunnableIndexWork({

@@ -12,6 +12,7 @@ import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/re
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -248,7 +249,9 @@ export async function recoverDatasetRebuilds(assertValid: () => void) {
       if (!dataset) continue;
       // 接管时只信当前配置，避免按已经失效的模型或词表版本继续准备。
       if (
-        (dataset.vectorModelId && dataset.vectorModelId !== rebuildTask.vectorModelId) ||
+        (dataset.vectorModelId &&
+          normalizeEntityId(dataset.vectorModelId) !==
+            normalizeEntityId(rebuildTask.vectorModelId)) ||
         (rebuildTask.kind === 'synonym' &&
           (await datasetSynonymService.getConfig({ ...scope, useReadReplica: false }))?.version !==
             rebuildTask.synonymVersion)

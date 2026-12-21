@@ -5,6 +5,7 @@ import {
 } from '@/service/core/ai/model/references/impact';
 import replacePersonal from '@/pages/api/core/ai/model/references/replace/personal';
 import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
+import * as rebuild from '@fastgpt/service/core/dataset/training/rebuild';
 import * as rebuildDatasetEmbeddingModule from '@/service/core/dataset/training/rebuildDatasetEmbedding';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -976,6 +977,34 @@ describe('replace team model references', () => {
     await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: disabledLlm.modelId,
       vlmModelId: disabledLlm.modelId
+    });
+  });
+
+  it('audits the committed embedding replacement when preparing the first page fails', async () => {
+    const { disabledEmbedding: source, activeEmbedding: target } = createModels();
+    const { _id } = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: 'partial rebuild',
+        vectorModelId: source.modelId
+      }
+    });
+    vi.spyOn(rebuild, 'runRebuild').mockRejectedValueOnce(new Error('prepare failed'));
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: source.modelId, targetModelId: target.modelId }]
+      })
+    ).resolves.toMatchObject({ completed: false });
+    expect((await datasetRepo.findById({ id: _id }))?.vectorModelId).toBe(target.modelId);
+    await expect(
+      findOneTeamAuditDoc({ teamId: actor.teamId, event: AuditEventEnum.REPLACE_MODEL_REFERENCES })
+    ).resolves.toMatchObject({
+      metadata: {
+        result: 'partial',
+        replacements: [`${source.name} (${source.modelId}) → ${target.name} (${target.modelId})`]
+      }
     });
   });
 

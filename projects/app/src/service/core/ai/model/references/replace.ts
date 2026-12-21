@@ -558,11 +558,12 @@ export const replaceDatasetIndexModel = async ({
         datasetId: String(current._id),
         vectorModel: target,
         modelHandle: handle,
-        expectedModelId
-      });
-      recordReplacement({
-        source: { modelId: getDatasetReferenceId(current.vectorModelId) },
-        target
+        expectedModelId,
+        onRegistered: () =>
+          recordReplacement({
+            source: { modelId: getDatasetReferenceId(current.vectorModelId) },
+            target
+          })
       });
       return true;
     }

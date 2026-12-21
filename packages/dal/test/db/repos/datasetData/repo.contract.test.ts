@@ -1492,7 +1492,8 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
               after
             })
         });
-        expect(explain.hasCollscan).toBe(false);
+        expect(explain.usesIndex('fg_dataset_data_rebuild_page')).toBe(true);
+        expect(explain.hasStage('SORT')).toBe(false);
       }
       for (const aggExplain of aggExplains) {
         expect(aggExplain.hasCollscan).toBe(false);
@@ -1621,6 +1622,9 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.countByDatasets({ scopes: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listRebuildPage({ teamId, datasetId, collectionIds: [], limit: 1, tx })
         );
         await assertRejectsOceanBaseTx((obTx) => repoInstance.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>

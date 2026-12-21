@@ -1844,6 +1844,22 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         ]
       });
 
+      const scope = { teamId, datasetId };
+      const page = { ...scope, inclusive: false, limit: 1 };
+      const [first] = await repo.listRebuildCollections(page);
+      const cursor = { ...page, collectionId: first._id };
+      expect(await repo.listRebuildCollections({ ...cursor, inclusive: true })).toEqual([first]);
+      const [second] = await repo.listRebuildCollections(cursor);
+      expect(second._id).not.toBe(first._id);
+      for (const params of [page, cursor]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listRebuildCollections(params)
+        });
+        expect(explain.usesIndex('fg_dataset_col_rebuild_page')).toBe(true);
+      }
+
       // 1. 名称排序分页命中 fg_dataset_col_parent_name_sort，无 COLLSCAN
       const explainNameSort = await captureAndExplainMongoQuery({
         model,
@@ -1965,7 +1981,6 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
           nameSortKey: String(i)
         }))
       });
-      const scope = { teamId, datasetId };
       const writes = vi.spyOn(model, 'updateMany');
       try {
         await expect(
@@ -1977,6 +1992,7 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
                   batch.length
                 );
               }
+              expect(await repo.listRebuildCollections({ ...page, tx })).toEqual([]);
               throw new Error('rollback marks');
             },
             { repos: [DatasetCollectionRepoToken] }
@@ -2043,6 +2059,24 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         expect(created.name).toBe('Hybrid Collection');
 
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.listRebuildCollections({
+            teamId: 'invalid',
+            datasetId,
+            inclusive: false,
+            limit: 1,
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.prepareRebuildCollections({
+            teamId,
+            datasetId,
+            ids: [],
+            disableImageIndex: true,
+            tx
+          })
+        );
         await assertRejectsOceanBaseTx((tx) =>
           repo.listDatasetDeletionBatch({ teamId: 'invalid', datasetId, tx })
         );

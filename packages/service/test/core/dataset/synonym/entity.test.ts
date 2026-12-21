@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -16,11 +18,11 @@ const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
 describe('dataset synonym feature switch', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = false;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
   });
 
   afterAll(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: originalDatasetSynonymEnabled });
   });
 
   it('returns no-op runtime values without querying MongoDB when disabled', async () => {
@@ -48,7 +50,7 @@ describe('dataset synonym feature switch', () => {
   });
 
   it('reads the latest synonym config for writes with a stale local cache', async () => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     const scope = { teamId: createEntityId(), datasetId: createEntityId() };
     await expect(getCachedDatasetSynonymConfig(scope)).resolves.toBeNull();
 
@@ -77,14 +79,17 @@ describe('dataset synonym feature switch', () => {
     expect(context.transformText('如何退钱')).toBe('如何退款');
     await expect(context.isCurrent()).resolves.toBe(true);
 
-    await datasetSynonymService.disableVersion({
-      data: {
-        id: config._id,
-        ...scope,
-        expectedVersion: 1,
-        version: 2
-      }
-    });
+    await runInTransaction(
+      async (tx) => {
+        await datasetSynonymService.disableVersion({
+          data: { id: config._id, ...scope, expectedVersion: 1, version: 2 },
+          tx
+        });
+        // 只有同一会话能看到尚未提交的版本变化。
+        await expect(context.isCurrent(tx)).resolves.toBe(false);
+      },
+      { repos: [DatasetSynonymRepoToken] }
+    );
     await expect(context.isCurrent()).resolves.toBe(false);
     const disabled = await getDatasetSynonymTransformContext(scope);
     expect(disabled.version).toBe(2);
@@ -95,7 +100,7 @@ describe('dataset synonym feature switch', () => {
   it.each(['null', 'missing'] as const)(
     'treats legacy synonym records with %s enabled as disabled during retrieval and transform',
     async (variant) => {
-      serviceEnv.DATASET_SYNONYM_ENABLED = true;
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
       const teamId = createEntityId();
       const datasetId = createEntityId();
       const synonymId = createEntityId();
@@ -140,7 +145,7 @@ describe('dataset synonym feature switch', () => {
   );
 
   it('normalizes 24-hex entity ID case across matcher/config caches and invalidation', async () => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     const teamIdLower = createEntityId();
     const datasetIdLower = createEntityId();
     const teamIdUpper = teamIdLower.toUpperCase();

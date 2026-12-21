@@ -1046,6 +1046,7 @@ export type DatasetCollectionRepository = {
       syncChildren: boolean;
     } & DbWriteOptions
   ) => Promise<void>;
+  /** 首批内撤销活跃文档的旧执行权，跳过软删。空列表不写入，非空时非法 ID 抛错。 */
   prepareRebuildCollections: (
     params: {
       teamId: string;
@@ -1247,6 +1248,7 @@ export type DatasetCollectionRepository = {
   findTrainingAdmissionById: (
     params: { id: string; teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetCollectionTrainingAdmissionDTO | null>;
+  /** 批次事务内按 ID 升序读取活跃文档。仅跨批文档包含游标，非法 ID 或坏行抛错。 */
   listRebuildCollections: (
     params: {
       teamId: string;
@@ -1254,7 +1256,7 @@ export type DatasetCollectionRepository = {
       collectionId?: string;
       inclusive: boolean;
       limit: number;
-    } & DbReadOptions
+    } & Pick<DbReadOptions, 'tx'>
   ) => Promise<DatasetCollectionTrainingAdmissionDTO[]>;
   findActiveTrainingForReconcile: (
     params: { collectionId: string } & DbReadOptions

@@ -810,7 +810,7 @@ export class DatasetDataIndexOperation {
           collectionId: String(sourceData.collectionId),
           tx
         });
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
 

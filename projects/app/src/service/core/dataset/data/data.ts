@@ -240,11 +240,6 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
 
-    const assertSynonymContextCurrent = async () => {
-      if (!synonymContext) return;
-      if (await synonymContext.isCurrent()) return;
-      throw new Error('同义词配置已变化，请重试数据写入');
-    };
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const hasCreateS3Ttl =
       getChunkImageReferences([{ q: dataQ, a, imageId, indexes: results }]).size > 0 ||
@@ -304,7 +299,9 @@ export class DatasetDataOperation {
         });
         insertId = created._id;
 
-        await assertSynonymContextCurrent();
+        if (synonymContext && !(await synonymContext.isCurrent(activeTx))) {
+          throw new Error('同义词配置已变化，请重试数据写入');
+        }
         await persistChunkImageReferences({
           teamId: String(teamId),
           datasetId: String(datasetId),
@@ -452,7 +449,7 @@ export class DatasetDataOperation {
             tx
           });
         }
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         const documentTraining =
@@ -637,7 +634,7 @@ export class DatasetDataOperation {
         ...(synonymContext ? [DatasetSynonymRepoToken] : [])
       ],
       fn: async (tx) => {
-        if (synonymContext && !(await synonymContext.isCurrent())) {
+        if (synonymContext && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
 
@@ -812,7 +809,7 @@ export class DatasetDataOperation {
           collectionId,
           tx
         });
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         // 手工新增会前插索引并更新分块时间。事务重试时也重新读取，只允许合并这类变化。

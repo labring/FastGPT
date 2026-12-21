@@ -567,7 +567,12 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     expect(await pending()).toBe(1000);
     await getDatasetRawCollection().updateOne(
       { _id: new Types.ObjectId(dataset._id) },
-      { $set: { 'rebuildTask.updatedAt': new Date(Date.now() - 11 * 60 * 1000) } }
+      {
+        $set: {
+          vectorModelId: target.vectorModelId.toUpperCase(),
+          'rebuildTask.updatedAt': new Date(Date.now() - 11 * 60 * 1000)
+        }
+      }
     );
     await recoverDatasetRebuilds(() => {});
     await recoverDatasetRebuilds(() => {});

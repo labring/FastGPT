@@ -291,11 +291,13 @@ const MODEL_REPLACEMENT_PROJECTION = {
   type: 1
 } as const;
 
+const modelIdVariants = (modelIds: readonly string[]) => [
+  ...modelIds,
+  ...modelIds.filter(isValidEntityId).map((id) => new Types.ObjectId(id))
+];
+
 const buildDatasetModelReferenceFilter = (modelIds: readonly string[]) => {
-  const ids = [
-    ...modelIds,
-    ...modelIds.filter(isValidEntityId).map((id) => new Types.ObjectId(id))
-  ];
+  const ids = modelIdVariants(modelIds);
   return { $or: Object.values(datasetModelSlots).map((field) => ({ [field]: { $in: ids } })) };
 };
 const MONGO_ENTITY_ID_KEYS = new Set(['_id', 'parentId', 'userId', 'teamId', 'tmbId']);
@@ -449,12 +451,13 @@ export class MongoDatasetRepository
   }
 
   async *iterateRebuildTasks(staleAfterMs: number) {
+    const opts = this.readOpts({ forcePrimary: true });
     const before = new Date((await this.getServerTime()).getTime() - staleAfterMs);
     const cursor = this.model
       .find(
         { deleteTime: null, 'rebuildTask.updatedAt': { $lte: before } },
         { _id: 1, teamId: 1, rebuildTask: 1 },
-        this.readOpts({ forcePrimary: true })
+        opts
       )
       .lean()
       .cursor({ batchSize: 50 });
@@ -466,19 +469,17 @@ export class MongoDatasetRepository
     datasetId,
     tx
   }: Parameters<DatasetRepository['findRebuildTask']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
     const row = await this.model
       .findOne(
         { _id: this.oid(datasetId), teamId: this.oid(teamId), deleteTime: null },
-        { rebuildTask: 1 },
-        this.readOpts({ tx, forcePrimary: true })
+        { _id: 1, teamId: 1, rebuildTask: 1 },
+        opts
       )
       .lean();
-    return (
-      row?.rebuildTask && {
-        ...DatasetRebuildTaskSchema.parse(row.rebuildTask),
-        updatedAt: row.rebuildTask.updatedAt
-      }
-    );
+    return row?.rebuildTask === undefined
+      ? undefined
+      : this.parseRow(row, DatasetRebuildRowSchema).rebuildTask;
   }
 
   /** 与重建登记写同一库，阻止请求在旧配置上生成向量后跨过整个准备窗口。 */
@@ -488,16 +489,23 @@ export class MongoDatasetRepository
     vectorModelId,
     tx
   }: Parameters<DatasetRepository['lockForIndexWrite']>[0]) {
-    const res = await this.model.updateOne(
+    const opts = this.txOpts(tx);
+    // 原生写保留历史 BSON ObjectId，只有实体 ID 忽略大小写。
+    const res = await this.model.collection.updateOne(
       {
         _id: this.oid(datasetId),
         teamId: this.oid(teamId),
         deleteTime: null,
         rebuildTask: { $exists: false },
-        ...(vectorModelId ? { $or: [{ vectorModelId: null }, { vectorModelId }] } : {})
+        ...(vectorModelId && {
+          vectorModelId: { $in: [null, ...modelIdVariants([vectorModelId])] }
+        })
       },
       { $inc: { collectionPermissionVersion: 1 } },
-      this.txOpts(tx)
+      {
+        ...opts,
+        ...(isValidEntityId(vectorModelId) && { collation: { locale: 'en', strength: 2 } })
+      }
     );
     return res.matchedCount === 1;
   }
@@ -510,6 +518,7 @@ export class MongoDatasetRepository
     next,
     tx
   }: Parameters<DatasetRepository['advanceRebuildTask']>[0]) {
+    const opts = this.txOpts(tx);
     if (!expected && !next) return false;
     const result = await this.model.updateOne(
       {
@@ -535,7 +544,7 @@ export class MongoDatasetRepository
             }
           ]
         : { $unset: { rebuildTask: 1 } },
-      this.txOpts(tx)
+      opts
     );
     return result.matchedCount === 1;
   }

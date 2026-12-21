@@ -906,6 +906,7 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
+  /** 批次事务内仅读取调用方给出的活跃文档，按文档、分块 ID 升序排除断点。空列表返回空，非法查询 ID 或坏行抛错。 */
   listRebuildPage: (
     params: {
       teamId: string;
@@ -914,7 +915,7 @@ export type DatasetDataRepository = {
       after?: { collectionId: string; dataId: string };
       synonymVersion?: number;
       limit: number;
-    } & DbReadOptions
+    } & Pick<DbReadOptions, 'tx'>
   ) => Promise<{ _id: string; collectionId: string }[]>;
 
   listRunnableIndexWork: (

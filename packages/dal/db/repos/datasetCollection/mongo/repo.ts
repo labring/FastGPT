@@ -1999,6 +1999,7 @@ export class MongoDatasetCollectionRepository
     disableImageIndex,
     tx
   }: Parameters<DatasetCollectionRepository['prepareRebuildCollections']>[0]) {
+    const opts = this.txOpts(tx);
     if (!ids.length) return;
     await this.model.updateMany(
       {
@@ -2011,7 +2012,7 @@ export class MongoDatasetCollectionRepository
         $unset: { 'training.runId': '', 'training.runningItems': '' },
         ...(disableImageIndex ? { $set: { imageIndex: false } } : {})
       },
-      this.txOpts(tx)
+      opts
     );
   }
 
@@ -3449,6 +3450,7 @@ export class MongoDatasetCollectionRepository
     limit,
     tx
   }: Parameters<DatasetCollectionRepository['listRebuildCollections']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
     const rows = await this.model
       .find(
         {
@@ -3462,12 +3464,12 @@ export class MongoDatasetCollectionRepository
             : {})
         },
         TRAINING_ADMISSION_PROJECTION,
-        this.readOpts({ tx, forcePrimary: true })
+        opts
       )
       .sort({ _id: 1 })
       .limit(limit)
       .lean();
-    return rows.map((row) => DatasetCollectionTrainingAdmissionReadSchema.parse(row));
+    return rows.map((row) => this.parseRow(row, DatasetCollectionTrainingAdmissionReadSchema));
   }
 
   async findActiveTrainingForReconcile({

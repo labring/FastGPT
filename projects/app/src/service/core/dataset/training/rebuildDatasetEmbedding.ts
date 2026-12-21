@@ -19,7 +19,8 @@ export const rebuildDatasetEmbedding = async ({
   datasetId,
   vectorModel,
   modelHandle,
-  expectedModelId
+  expectedModelId,
+  onRegistered
 }: {
   teamId: string;
   tmbId: string;
@@ -27,6 +28,8 @@ export const rebuildDatasetEmbedding = async ({
   vectorModel: EmbeddingModelDataType;
   modelHandle: Pick<ModelHandle, 'findModelData' | 'getAllModels'>;
   expectedModelId?: string;
+  /** 仅在换模登记确认提交后记录批量映射，后续准备失败仍能审计已生效的变更。 */
+  onRegistered?: () => void;
 }) => {
   const lookup = createReferenceModelLookup(modelHandle.getAllModels());
   const { dataset, oldModelReference, task, scope } = await registerDatasetEmbeddingSwitch({
@@ -38,6 +41,8 @@ export const rebuildDatasetEmbedding = async ({
     expectedModelId,
     computeModelIssues: (dataset) => computeDatasetModelIssues(dataset, lookup)
   });
+
+  onRegistered?.();
 
   // 沿用入口鉴权时的目录，旧模型删除后仍可使用持久化的引用展示。
   const oldModel = getTrainingAuditModelLabel({
