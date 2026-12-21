@@ -47,6 +47,8 @@ const TMP_DATA_DATA_ID_ONLY_PROJECTION = {
   dataId: 1
 } as const;
 
+const TMP_DATA_DELETE_PREFIX_PAGE_SIZE = 500;
+
 const TmpDataDataIdRowSchema = z.object({
   dataId: z.string()
 });
@@ -448,7 +450,23 @@ export class MongoTmpDataRepository
       }
       return deletedCount;
     }
-    return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+    if (tx !== undefined) {
+      return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+    }
+
+    // 事务外回收全队前缀缓存时复用 deleteManyPage 固定页大小逐批删除（与 OceanBase 默认批大小 500 对齐），避免单条无上限 deleteMany。
+    let totalDeleted = 0;
+    for (;;) {
+      const deleted = await this.deleteManyPage({
+        filter: { dataId: { $regex: prefixRegex } },
+        limit: TMP_DATA_DELETE_PREFIX_PAGE_SIZE,
+        txOpts
+      });
+      if (deleted === 0) {
+        return totalDeleted;
+      }
+      totalDeleted += deleted;
+    }
   }
 
   async incrementActiveAttempts({

@@ -1553,14 +1553,29 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         expect(findManyPlan.hasCollscan).toBe(false);
         expect(findManyPlan.usesIndex('dataId_1')).toBe(true);
 
-        // Verify left-anchored prefix query (used by deleteByDataIdPrefix) hits dataId_1 IXSCAN
-        const { explain: prefixExplain } = await captureAndExplainMongoQuery({
+        // Verify non-tx deleteByDataIdPrefix pages via dataId_1 IXSCAN and deletes by _id_ hint (no COLLSCAN)
+        const { explain: prefixFindExplain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--' })
+        });
+        expect(prefixFindExplain.hasCollscan).toBe(false);
+        expect(prefixFindExplain.usesIndex('dataId_1')).toBe(true);
+
+        await repo.upsert({
+          data: {
+            dataId: 'my_models--team-a--delete-explain',
+            data: { teamId: 'team-a', tmbId: 'delete-explain' },
+            ttlMs: 60_000
+          }
+        });
+        const { explain: prefixDeleteExplain } = await captureAndExplainMongoQuery({
           model,
           method: 'deleteMany',
           run: () => repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--' })
         });
-        expect(prefixExplain.hasCollscan).toBe(false);
-        expect(prefixExplain.usesIndex('dataId_1')).toBe(true);
+        expect(prefixDeleteExplain.hasCollscan).toBe(false);
+        expect(prefixDeleteExplain.usesIndex('_id_')).toBe(true);
 
         // Verify TTL index expireAt_-1 supports range scans
         const ttlPlan = inspectMongoExplainResult(
@@ -1740,6 +1755,73 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           expect(await repo.findActiveByDataId({ dataId })).toBeNull();
         }
       });
+
+      if (backend.dialect === 'mongo') {
+        it('bounds non-tx deleteByDataIdPrefix to 500 _id rows per batch after in-tx budget rollback and keeps sibling prefixes intact', async () => {
+          const model = getDbRuntime('mongo').bindMongoModel<
+            TmpDataMongoDoc,
+            Model<TmpDataMongoDoc>
+          >(tmpDataMongoCollection);
+          const futureExpireAt = new Date((await getBackendServerNow(ctx)).getTime() + 600_000);
+          const prefixA = 'mongo-bounded-prefix--team-a--';
+          const prefixB = 'mongo-bounded-prefix--team-b--';
+          const targetRows = Array.from({ length: 1_201 }, (_, i) => ({
+            _id: new Types.ObjectId(),
+            dataId: `${prefixA}member-${i}`,
+            data: { i },
+            expireAt: futureExpireAt
+          }));
+          const siblingRows = Array.from({ length: 2 }, (_, i) => ({
+            _id: new Types.ObjectId(),
+            dataId: `${prefixB}member-${i}`,
+            data: { i },
+            expireAt: futureExpireAt
+          }));
+          for (let offset = 0; offset < targetRows.length; offset += 500) {
+            await model.insertMany(targetRows.slice(offset, offset + 500));
+          }
+          await model.insertMany(siblingRows);
+
+          const countPrefix = (prefix: string) =>
+            model.countDocuments({ dataId: { $regex: new RegExp(`^${prefix}`) } });
+
+          // In-tx maxRows overflow must roll back cleanly without deleting any row.
+          await expect(
+            runInTransaction(
+              (tx) => repo.deleteByDataIdPrefix({ prefix: prefixA, maxRows: 1_000, tx }),
+              { repos: [TmpDataRepoToken] }
+            )
+          ).rejects.toSatisfy(
+            (error: unknown) =>
+              error instanceof DbBoundedDeleteBudgetError && error.maxRows === 1_000
+          );
+          expect(await countPrefix(prefixA)).toBe(1_201);
+          expect(await countPrefix(prefixB)).toBe(2);
+
+          const batchSizes: number[] = [];
+          const deleteManySpy = vi.spyOn(model, 'deleteMany');
+          try {
+            expect(await repo.deleteByDataIdPrefix({ prefix: prefixA })).toBe(1_201);
+            for (const [filter] of deleteManySpy.mock.calls) {
+              const idCond = (filter as { _id?: { $in?: unknown[] } })._id;
+              expect(Array.isArray(idCond?.$in)).toBe(true);
+              const size = idCond!.$in!.length;
+              expect(size).toBeGreaterThan(0);
+              expect(size).toBeLessThanOrEqual(500);
+              expect((filter as { dataId?: { $regex?: unknown } }).dataId?.$regex).toBeInstanceOf(
+                RegExp
+              );
+              batchSizes.push(size);
+            }
+          } finally {
+            deleteManySpy.mockRestore();
+          }
+
+          expect(batchSizes).toEqual([500, 500, 201]);
+          expect(await countPrefix(prefixA)).toBe(0);
+          expect(await countPrefix(prefixB)).toBe(2);
+        }, 60_000);
+      }
 
       if (backend.dialect === 'oceanbase') {
         it('round-trips JSON quotes/backslashes and dataId backslashes across all writes/reads/deletes under NO_BACKSLASH_ESCAPES', async () => {

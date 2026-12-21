@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DbConfigurationError, DbError } from '@fastgpt/dal/db/errors';
@@ -352,10 +353,11 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     expect(deleteLimits).toEqual([500, 500, 500]);
   });
 
-  it('fails closed before callback for mixed transactions spanning OB-1 and Mongo-only repos', async () => {
-    const { obQueries, mongoTxEvents } = configureMixedRuntime();
+  it('routes updatePassword to OceanBase without commit timeoutScope and fails closed before callback for genuinely mixed transactions', async () => {
+    const { obQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime();
     const callback = vi.fn(async () => undefined);
 
+    // UserRepoToken 与 TmpDataRepoToken 均已支持 OceanBase，updatePassword 直接进入 OceanBase 事务并因缺失授权返回业务错误。
     await expect(
       updatePassword({
         sessionId: 'sess-1',
@@ -363,7 +365,14 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
         loginSessionId: 'login-1',
         newPassword: 'new-password'
       })
-    ).rejects.toBeInstanceOf(DbConfigurationError);
+    ).rejects.toThrow(UserErrEnum.passwordChangeAuthorizationInvalid);
+    expect(obTxOptions).toHaveLength(1);
+    expect(obTxOptions[0]?.timeoutScope).toBeUndefined();
+    expect(obQueries.some((sqlText) => sqlText.includes('`tmp_datas`'))).toBe(true);
+    expect(mongoTxEvents).toHaveLength(0);
+
+    obQueries.length = 0;
+    obTxOptions.length = 0;
 
     await expect(
       runInTransaction(callback, {
@@ -384,6 +393,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
     expect(callback).not.toHaveBeenCalled();
+    expect(obTxOptions).toHaveLength(0);
     expect(obQueries).toHaveLength(0);
     expect(mongoTxEvents).toHaveLength(0);
   });
