@@ -1567,11 +1567,17 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
   });
   it('preserves NO-PAD UTF-8 trailing-space ordering (and NULL-first + 607B keys) across normal and cross-chunk findPage', async () => {
     const teamId = createEntityId();
-    const idPrefix = createEntityId().slice(0, 22);
-    const shortId02 = `${idPrefix}02`;
-    const longId01 = `${idPrefix}01`;
-    const nullKeyId = createEntityId();
-    const longUtf8KeyId = createEntityId();
+    // 统一从同一组互异 24 位十六进制值分配成员与填充 ID，避免与 createEntityId() 自增计数器撞号
+    const ids = Array.from({ length: 403 }, (_, index) =>
+      (index + 1).toString(16).padStart(24, '0')
+    );
+    const longId01 = ids[0]!;
+    const shortId02 = ids[1]!;
+    const nullKeyId = ids[2]!;
+    const longUtf8KeyId = ids[3]!;
+    const fillerIds = ids.slice(4);
+    expect(new Set(ids).size).toBe(403);
+    expect(longId01 < shortId02).toBe(true);
 
     const shortName = 'a'.repeat(119);
     const longName = `${shortName} b`;
@@ -1623,7 +1629,6 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     }
 
     // 2. 跨分片归并（401 个合法候选 ID，longId01 在第 1 片、shortId02 在第 2 片）返回 02 -> 01
-    const fillerIds = Array.from({ length: 399 }, () => createEntityId());
     const matchedTmbIds = [longId01, ...fillerIds, shortId02];
     expect(matchedTmbIds).toHaveLength(401);
 
