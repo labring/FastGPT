@@ -280,7 +280,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
+
+      # 复用 setup-node 的 pnpm key，只读恢复，避免分片结束后重复打包和争抢保存。
+      - name: Resolve pnpm store
+        id: pnpm-store
+        run: |
+          set -euo pipefail
+          STORE_PATH="$(pnpm store path --silent)"
+          echo "path=${STORE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Generate local-only incremental test plan
         if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
