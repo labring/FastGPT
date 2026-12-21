@@ -1,11 +1,18 @@
 import { Readable } from 'node:stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
-const { mockPost } = vi.hoisted(() => ({
-  mockPost: vi.fn()
+const { mockPost, mockLogger } = vi.hoisted(() => ({
+  mockPost: vi.fn(),
+  mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
 
 vi.mock('../../common/api/axios', () => ({ axiosWithoutSSRF: { post: mockPost } }));
+// 只替换 getLogger；LogCategories 沿用真实模块，避免间接依赖在加载期读枚举时报错。
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return { ...actual, getLogger: () => mockLogger };
+});
 
 import { chunkByIultmzh } from '@fastgpt/service/thirdProvider/sangfor/chunk';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -36,9 +43,16 @@ const successFrames = [
 ];
 
 describe('chunkByIultmzh', () => {
+  const originalResponseLimit = getTestInstanceConfig().resource.serviceAxiosMaxContentLength;
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockStreamResponse(ndjsonBody(successFrames), 'application/x-ndjson');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    getTestInstanceConfig().resource.serviceAxiosMaxContentLength = originalResponseLimit;
   });
 
   it('streams markdown as a JSON body and maps ndjson chunk events into dataset chunks', async () => {
@@ -189,16 +203,20 @@ describe('chunkByIultmzh', () => {
   });
 
   it('rejects with the failed code when the stream emits an error event', async () => {
+    const marker = 'SENSITIVE-STREAM-DETAIL';
     mockStreamResponse(
       ndjsonBody([
         { event: 'chunk', text: 'chunk one' },
-        { event: 'error', request_id: 'chunk-err', status: 'failed', detail: 'Chunking failed' }
+        { event: 'error', request_id: 'chunk-err', status: 'failed', detail: marker }
       ]),
       'application/x-ndjson'
     );
     await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs })).rejects.toBe(
       DatasetErrEnum.externalChunkFailed
     );
+    const logged = JSON.stringify(mockLogger.error.mock.calls);
+    expect(logged).not.toContain(marker);
+    expect(logged).not.toContain('"detail"');
   });
 
   it('rejects with the invalid response code and destroys the stream on an empty chunk text', async () => {
@@ -282,26 +300,116 @@ describe('chunkByIultmzh', () => {
   });
 
   it('aborts the request when the overall timeout elapses', async () => {
+    vi.useFakeTimers();
     mockPost.mockImplementation(
       (_url: string, _body: unknown, config: { signal: AbortSignal }) =>
         new Promise((_resolve, reject) => {
           config.signal.addEventListener('abort', () => reject(new Error('canceled')));
         })
     );
-    await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs: 20 })).rejects.toBe(
-      DatasetErrEnum.externalChunkFailed
-    );
+    const promise = chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs: 20 });
+    const assertion = expect(promise).rejects.toBe(DatasetErrEnum.externalChunkFailed);
+    await vi.advanceTimersByTimeAsync(20);
+    await assertion;
   });
 
-  it('reads and destroys the error response body before failing on 422', async () => {
-    const errorBody = createStream([
-      '{"detail":[{"loc":["body","markdown"],"msg":"Field required"}]}'
-    ]);
-    mockPost.mockRejectedValue({ response: { status: 422, data: errorBody } });
+  it('destroys an unfinished response stream when the overall timeout elapses', async () => {
+    vi.useFakeTimers();
+    const responseStream = new Readable({ read() {} });
+    mockPost.mockResolvedValue({
+      data: responseStream,
+      headers: { 'content-type': 'application/x-ndjson' }
+    });
+
+    const promise = chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs: 20 });
+    const assertion = expect(promise).rejects.toBe(DatasetErrEnum.externalChunkFailed);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(20);
+    await assertion;
+    expect(responseStream.destroyed).toBe(true);
+  });
+
+  it('destroys a never-ending error stream immediately without logging its body', async () => {
+    vi.useFakeTimers();
+    const marker = 'SENSITIVE-422-BODY';
+    const errorBody = new Readable({ read() {} });
+    mockPost.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 422, data: errorBody }
+    });
 
     await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs })).rejects.toBe(
       DatasetErrEnum.externalChunkFailed
     );
     expect(errorBody.destroyed).toBe(true);
+    const logged = JSON.stringify(mockLogger.error.mock.calls);
+    expect(logged).not.toContain(marker);
+    expect(logged).not.toContain('"detail"');
+  });
+
+  it('keeps the legacy json quota for utf-8 and unicode-escaped responses', async () => {
+    const chunkText = '中'.repeat(512);
+    const chunks = Array.from({ length: 3000 }, () => ({ text: chunkText }));
+    const utf8Body = JSON.stringify({ chunks, count: chunks.length });
+    const escapedBody = utf8Body.replace(
+      /[\u0080-\uffff]/g,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+    );
+    // 转义后超过 NDJSON 的 8 MiB 下限，但仍在默认 20 MiB 配额内。
+    expect(Buffer.byteLength(utf8Body)).toBeLessThan(8 * 1024 * 1024);
+    expect(Buffer.byteLength(escapedBody)).toBeGreaterThan(8 * 1024 * 1024);
+    expect(Buffer.byteLength(escapedBody)).toBeLessThan(
+      getTestInstanceConfig().resource.serviceAxiosMaxContentLength * 1024 * 1024
+    );
+
+    mockStreamResponse(utf8Body, 'application/json');
+    const utf8Result = await chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs });
+    mockStreamResponse(escapedBody, 'application/json');
+    const escapedResult = await chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs });
+
+    expect(utf8Result).toHaveLength(3000);
+    expect(escapedResult).toHaveLength(3000);
+    expect(escapedResult[0].q).toBe(chunkText);
+  });
+
+  it('bounds legacy json by the configured service content limit including the sniff path', async () => {
+    getTestInstanceConfig().resource.serviceAxiosMaxContentLength = 1;
+    const oversizeBody = JSON.stringify({
+      chunks: [{ text: 'a'.repeat(1024 * 1024) }],
+      count: 1
+    });
+    expect(Buffer.byteLength(oversizeBody)).toBeGreaterThan(1024 * 1024);
+
+    mockStreamResponse(oversizeBody, 'application/json');
+    await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs })).rejects.toBe(
+      DatasetErrEnum.externalChunkInvalidResponse
+    );
+
+    mockStreamResponse(oversizeBody);
+    await expect(chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs })).rejects.toBe(
+      DatasetErrEnum.externalChunkInvalidResponse
+    );
+  });
+
+  it('keeps the ndjson stream quota independent of the configured legacy json limit', async () => {
+    getTestInstanceConfig().resource.serviceAxiosMaxContentLength = 1;
+    const frameText = 'b'.repeat(8 * 1024);
+    const frameCount = 200;
+    const frames: unknown[] = Array.from({ length: frameCount }, () => ({
+      event: 'chunk',
+      text: frameText
+    }));
+    frames.push({ event: 'done', count: frameCount });
+    // 每行一个请求片：首行远小于旧 JSON 上限，嗅探判定为 NDJSON 后按流式配额继续读取。
+    const pieces = ndjsonBody(frames)
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => Buffer.from(`${line}\n`, 'utf8'));
+    const totalBytes = pieces.reduce((sum, piece) => sum + piece.length, 0);
+    expect(totalBytes).toBeGreaterThan(1024 * 1024);
+    mockStreamResponse(pieces);
+
+    const result = await chunkByIultmzh({ text: 'content', url, chunkSize, timeoutMs });
+    expect(result).toHaveLength(frameCount);
   });
 });

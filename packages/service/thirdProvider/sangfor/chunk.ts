@@ -1,8 +1,10 @@
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
+import { isAxiosError } from 'axios';
 import { axiosWithoutSSRF } from '../../common/api/axios';
 import { getLogger, LogCategories } from '../../common/logger';
+import { getServiceAxiosMaxContentLength } from '../../common/system/constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAxiosContentType } from '@fastgpt/global/common/axios/utils';
@@ -24,10 +26,9 @@ type ChunkResponseResult = {
 
 // 请求体按片转义，避免在内存里再构造一份完整 JSON 字符串和 Buffer。
 const REQUEST_JSON_SLICE_CHARS = 64 * 1024;
-// 流式响应不缓存原文，只按输入规模放宽上限，防止异常服务端无界输出。
-const MAX_RESPONSE_BYTES_BASE = 8 * 1024 * 1024;
-const MAX_RESPONSE_BYTES_PER_INPUT_CHAR = 4;
-const MAX_ERROR_DETAIL_BYTES = 4096;
+// NDJSON 流不缓存原文，按输入规模放宽上限，防止异常服务端无界输出。
+const MAX_NDJSON_RESPONSE_BYTES_BASE = 8 * 1024 * 1024;
+const MAX_NDJSON_RESPONSE_BYTES_PER_INPUT_CHAR = 4;
 
 const isChunkServiceError = (err: unknown) =>
   err === DatasetErrEnum.externalChunkFailed ||
@@ -60,25 +61,6 @@ const toReadable = (data: unknown): Readable => {
   if (typeof data === 'string') return Readable.from([Buffer.from(data)]);
   throw DatasetErrEnum.externalChunkInvalidResponse;
 };
-
-/** 把响应流按 UTF-8 解码成文本片，同时限制累计字节数。 */
-async function* decodeResponseStream(stream: Readable, maxBytes: number): AsyncGenerator<string> {
-  const decoder = new StringDecoder('utf8');
-  let totalBytes = 0;
-
-  for await (const raw of stream) {
-    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-    totalBytes += buf.length;
-    if (totalBytes > maxBytes) {
-      throw DatasetErrEnum.externalChunkInvalidResponse;
-    }
-    const text = decoder.write(buf);
-    if (text) yield text;
-  }
-
-  const tail = decoder.end();
-  if (tail) yield tail;
-}
 
 /** 按行切分文本片，处理一行跨多个网络块的情况。 */
 async function* splitLines(pieces: AsyncGenerator<string>): AsyncGenerator<string> {
@@ -147,10 +129,14 @@ class NdjsonChunkParser {
     }
 
     if (record.event === 'error') {
+      // detail 可能回显上游收到的文档原文，不落日志，只记录校验过的标识与状态。
       logger.error('Iultmzh chunking stream error event', {
         requestId: typeof record.request_id === 'string' ? record.request_id : undefined,
-        status: record.status,
-        detail: typeof record.detail === 'string' ? record.detail : undefined
+        status:
+          typeof record.status === 'number' || typeof record.status === 'string'
+            ? record.status
+            : undefined,
+        errorCode: 'stream_error_event'
       });
       throw DatasetErrEnum.externalChunkFailed;
     }
@@ -229,31 +215,61 @@ const collectPieces = async (pieces: AsyncIterable<string>): Promise<string> => 
 /**
  * 按 Content-Type 分流响应:新服务返回 NDJSON 流,旧服务返回整包 JSON。
  * Content-Type 缺失/未知时读首行嗅探:NDJSON 首行是带 event 字段的 JSON 对象。
+ * 旧 JSON 与共享 axios 的非流式响应共用 getServiceAxiosMaxContentLength() 配额；
+ * NDJSON 按输入规模放宽上限，消费时限制累计字节数。
  */
 const readChunkResponse = async ({
   stream,
   contentType,
   startedAt,
-  maxResponseBytes
+  jsonLimit,
+  ndjsonLimit
 }: {
   stream: Readable;
   contentType?: string;
   startedAt: number;
-  maxResponseBytes: number;
+  jsonLimit: number;
+  ndjsonLimit: number;
 }): Promise<ChunkResponseResult> => {
-  const pieces = decodeResponseStream(stream, maxResponseBytes);
+  const decoder = new StringDecoder('utf8');
+  let totalBytes = 0;
+  let maxBytes = jsonLimit;
+
+  const setLimit = (limit: number) => {
+    maxBytes = limit;
+    // 嗅探后再切换上限时，已读入的字节也要按新上限校验一次。
+    if (totalBytes > maxBytes) throw DatasetErrEnum.externalChunkInvalidResponse;
+  };
+
+  async function* decodeResponse(): AsyncGenerator<string> {
+    for await (const raw of stream) {
+      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        throw DatasetErrEnum.externalChunkInvalidResponse;
+      }
+      const text = decoder.write(buf);
+      if (text) yield text;
+    }
+
+    const tail = decoder.end();
+    if (tail) yield tail;
+  }
+
   const normalizedType = contentType?.toLowerCase() ?? '';
 
   if (normalizedType.includes('application/x-ndjson')) {
-    const parsed = await parseNdjsonResponse({ lines: splitLines(pieces), startedAt });
+    setLimit(ndjsonLimit);
+    const parsed = await parseNdjsonResponse({ lines: splitLines(decodeResponse()), startedAt });
     return { mode: 'ndjson', ...parsed };
   }
   if (normalizedType.includes('json')) {
-    const raw = await collectPieces(pieces);
+    const raw = await collectPieces(decodeResponse());
     return { mode: 'json', ...parseLegacyResponse(raw) };
   }
 
-  const lines = splitLines(pieces);
+  // 嗅探阶段按旧 JSON 配额约束（初始 maxBytes），判定为 NDJSON 后再切换到流式配额。
+  const lines = splitLines(decodeResponse());
   let firstLine: string | undefined;
   while (firstLine === undefined) {
     const { value, done } = await lines.next();
@@ -264,6 +280,7 @@ const readChunkResponse = async ({
 
   if (typeof parseJsonObject(firstLine)?.event === 'string') {
     logger.info('Iultmzh chunking sniffed response mode', { mode: 'ndjson' });
+    setLimit(ndjsonLimit);
     const parsed = await parseNdjsonResponse({ lines, firstLine, startedAt });
     return { mode: 'ndjson', ...parsed };
   }
@@ -275,33 +292,20 @@ const readChunkResponse = async ({
 };
 
 const getHttpStatus = (err: unknown): number | undefined => {
-  if (!err || typeof err !== 'object') return;
-  const status = (err as { response?: { status?: unknown } }).response?.status;
+  if (!isAxiosError(err)) return;
+  const status = err.response?.status ?? err.status;
   return typeof status === 'number' ? status : undefined;
 };
 
-/** 非 2xx 时错误响应体在 response.data 流里，限长读取用于日志（如 422 的 detail）。 */
-const readErrorDetail = async (err: unknown): Promise<string | undefined> => {
-  if (!err || typeof err !== 'object') return;
-  const data = (err as { response?: { data?: unknown } }).response?.data;
-  if (!data || typeof data !== 'object' || typeof (data as Readable).on !== 'function') return;
+const getErrorCode = (err: unknown): string => {
+  if (!isAxiosError(err)) return 'unknown_error';
+  return typeof err.code === 'string' && err.code ? err.code : 'axios_error';
+};
 
-  const stream = data as Readable;
-  try {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const raw of stream) {
-      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-      chunks.push(buf);
-      size += buf.length;
-      if (size >= MAX_ERROR_DETAIL_BYTES) break;
-    }
-    return Buffer.concat(chunks).subarray(0, MAX_ERROR_DETAIL_BYTES).toString('utf8');
-  } catch {
-    return;
-  } finally {
-    stream.destroy();
-  }
+const getErrorStream = (err: unknown): Readable | undefined => {
+  if (!isAxiosError(err)) return;
+  const data = err.response?.data;
+  return data instanceof Readable ? data : undefined;
 };
 
 /**
@@ -345,9 +349,11 @@ export const chunkByIultmzh = async ({
   }
 
   const startedAt = Date.now();
-  const maxResponseBytes = Math.max(
-    MAX_RESPONSE_BYTES_BASE,
-    markdown.length * MAX_RESPONSE_BYTES_PER_INPUT_CHAR
+  // 旧服务整包 JSON 与共享 axios 的非流式响应保持同一配额；NDJSON 按输入规模放宽。
+  const jsonLimit = getServiceAxiosMaxContentLength();
+  const ndjsonLimit = Math.max(
+    MAX_NDJSON_RESPONSE_BYTES_BASE,
+    markdown.length * MAX_NDJSON_RESPONSE_BYTES_PER_INPUT_CHAR
   );
 
   logger.info('Iultmzh chunking: routing text-to-chunk to external service', {
@@ -359,9 +365,15 @@ export const chunkByIultmzh = async ({
   });
 
   const abortController = new AbortController();
-  // axios 的 timeout 只覆盖 socket 空闲,整体时长另用 AbortController 兜底。
-  const deadlineTimer = setTimeout(() => abortController.abort(), timeoutMs);
   let responseStream: Readable | undefined;
+  let timedOut = false;
+  // axios 的 timeout 只覆盖 socket 空闲,整体时长另用 AbortController 兜底。
+  const deadlineTimer = setTimeout(() => {
+    timedOut = true;
+    abortController.abort();
+    // 请求 settle 后 axios 已移除 abort 监听，直接销毁已拿到的响应流兜底。
+    responseStream?.destroy(new Error('Iultmzh chunking timeout'));
+  }, timeoutMs);
   let parsed: ChunkResponseResult;
 
   try {
@@ -386,7 +398,8 @@ export const chunkByIultmzh = async ({
         stream: responseStream,
         contentType: getAxiosContentType(response.headers?.['content-type']),
         startedAt,
-        maxResponseBytes
+        jsonLimit,
+        ndjsonLimit
       });
     } catch (err) {
       if (isChunkServiceError(err)) {
@@ -400,6 +413,8 @@ export const chunkByIultmzh = async ({
         });
         throw err;
       }
+      // 非 2xx 的错误响应体仍是流，但 axios 此时已移除取消监听：不读取、立即销毁释放连接。
+      getErrorStream(err)?.destroy();
       logger.error('Iultmzh chunking request failed', {
         url,
         textLength: markdown.length,
@@ -407,8 +422,7 @@ export const chunkByIultmzh = async ({
         timeoutMs,
         durationMs: Date.now() - startedAt,
         httpStatus: getHttpStatus(err),
-        error: getErrText(err),
-        detail: await readErrorDetail(err)
+        errorCode: timedOut ? 'timeout' : getErrorCode(err)
       });
       throw DatasetErrEnum.externalChunkFailed;
     }
