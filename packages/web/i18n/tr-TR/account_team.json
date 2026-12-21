@@ -97,6 +97,8 @@
   "dataset_config_item_vlmModel": "Görsel anlama modeli",
   "dataset_config_item_websiteConfig": "Web sitesi tarama yapılandırması",
   "dataset_config_item_externalReadUrl": "Harici önizleme adresi",
+  "dataset_config_item_collectionPermissionEnabled": "Belge izinleri",
+  "dataset_config_item_collectionPermissionCleanup": "Belge izinleri temizlendi",
   "dataset_config_item_apiDatasetServer": "Üçüncü taraf kaynak yapılandırması",
   "dataset_config_item_autoSync": "Otomatik eşitleme",
   "dataset_config_item_syncAll": "Tam eşitleme",

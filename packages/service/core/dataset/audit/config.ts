@@ -1,3 +1,6 @@
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { addAuditLogs } from '../../../support/user/audit/util';
+import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   DatasetConfigAuditItemEnum,
@@ -189,3 +192,25 @@ export const buildDatasetUpdateAuditLogs = ({
     })
   ];
 };
+
+/** 普通配置和后台发布共用相同的变更格式，调用方在事务提交成功后写日志。 */
+export async function writeDatasetConfigAuditLogs({
+  tmbId,
+  dataset,
+  changes
+}: {
+  tmbId: string;
+  dataset: Pick<DatasetEntityType, '_id' | 'name' | 'teamId' | 'avatar' | 'type'>;
+  changes: ReturnType<typeof buildDatasetConfigAuditChanges>;
+}) {
+  if (!changes.length) return;
+  await addAuditLogs(
+    changes.map((change) => ({
+      tmbId,
+      teamId: String(dataset.teamId),
+      event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
+      resources: [buildDatasetAuditResource(dataset)],
+      params: { datasetName: dataset.name, ...change }
+    }))
+  );
+}

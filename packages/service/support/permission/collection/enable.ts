@@ -8,8 +8,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { randomUUID } from 'node:crypto';
-import { hashStr } from '@fastgpt/global/common/string/tools';
+import { createHash, randomUUID } from 'node:crypto';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import type { CollectionPermissionTask } from '@fastgpt/dal/db/repos/dataset/repo.type';
@@ -17,6 +16,10 @@ import type { DatasetCollectionPermissionItemDTO } from '@fastgpt/dal/db/repos/d
 import type { ResourcePermissionUpsertEntryWriteInput } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { toInheritedCollaborators, toInheritedPermissionValue } from '../resourcePermissionPolicy';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
+import { writeDatasetConfigAuditLogs } from '../../../core/dataset/audit/config';
+import { buildDatasetConfigAuditChanges } from '../../../core/dataset/audit/utils';
+import { buildDatasetConfigUpdatePatch } from '../../../core/dataset/audit/patch';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 const logger = getLogger(LogCategories.MODULE.PERMISSION.INHERIT);
@@ -127,57 +130,108 @@ const nodeLimit = 500;
 const rowLimit = 1000;
 const resourceType = PerResourceTypeEnum.collection;
 
+// 首次构建只保留一份共享的继承权限，发布事务只逐页复核摘要。顺序与断点都以 ACL 主键为准。
 async function readSource({ teamId, datasetId }: Scope, tx?: DbSession) {
-  const collaborators = await injectRepo(ResourcePermissionRepoToken).findByResource({
-    resourceType: PerResourceTypeEnum.dataset,
-    teamId,
-    resourceId: datasetId,
-    tx,
-    useReadReplica: false
-  });
-  const inherited = toInheritedCollaborators(collaborators).sort((a, b) =>
-    getCollaboratorId(a).localeCompare(getCollaboratorId(b))
-  );
-  return {
-    inherited,
-    source: hashStr(JSON.stringify(inherited.map((c) => [getCollaboratorId(c), c.permission])))
-  };
+  const acl = injectRepo(ResourcePermissionRepoToken);
+  const digest = createHash('sha256');
+  const inherited: CollaboratorItemType[] = [];
+  let afterId: string | undefined;
+  do {
+    const page = await acl.listResourcePage({
+      teamId,
+      resourceType: PerResourceTypeEnum.dataset,
+      resourceId: datasetId,
+      afterId,
+      limit: rowLimit,
+      tx,
+      useReadReplica: false
+    });
+    for (const c of toInheritedCollaborators(page.items)) {
+      digest.update(JSON.stringify([getCollaboratorId(c), c.permission]));
+      if (!tx) inherited.push(c);
+    }
+    afterId = page.nextCursor;
+  } while (afterId);
+  return { inherited, source: digest.digest('hex') };
 }
 
-/** 开关关闭时只有 owner 基线。按原 syncRootCollections 的差异传播规则计算一篇，
- * 不保留整库的文档 × 协作者矩阵。根目录自身的 owner 没有发生变化，不向下传播该项。 */
-function permissionsFor(
+/** offset=0 从文档 owner 开始，后续偏移按共享来源的位置推进，跳过的角色也占一个位置。 */
+function* permissionsFor(
   node: PermissionNode,
   nodes: Map<string, PermissionNode>,
-  inherited: CollaboratorItemType[]
+  inherited: CollaboratorItemType[],
+  offset: number
 ) {
-  const owner = { tmbId: node.tmbId, permission: OwnerRoleVal };
-  if (node.inheritPermission === false) return [owner];
+  if (!offset) yield { collaborator: { tmbId: node.tmbId }, permission: OwnerRoleVal, offset: 1 };
+  if (node.inheritPermission === false) return;
   const folderOwners = new Set<string>();
   let root = node;
   while (root.parentId) {
     const parent = nodes.get(root.parentId);
     if (!parent) throw new Error('Missing permission parent');
-    if (parent.inheritPermission === false) return [owner];
+    if (parent.inheritPermission === false) return;
     folderOwners.add(parent.tmbId);
     root = parent;
   }
-  const result: CollaboratorItemType[] = [owner];
-  for (const c of inherited) {
-    if (!c.permission || c.tmbId === node.tmbId || c.tmbId === root.tmbId) continue;
-    result.push(
-      c.tmbId && folderOwners.has(c.tmbId)
-        ? { tmbId: c.tmbId, permission: toInheritedPermissionValue(OwnerRoleVal) }
-        : c
+  // 根目录自己的 owner 保持不变，不向下传播该项。
+  for (let i = Math.max(offset - 1, 0); i < inherited.length; i++) {
+    const { permission, ...collaborator } = inherited[i];
+    const { tmbId } = collaborator;
+    if (!permission || tmbId === node.tmbId || tmbId === root.tmbId) continue;
+    yield {
+      collaborator,
+      permission:
+        tmbId && folderOwners.has(tmbId) ? toInheritedPermissionValue(OwnerRoleVal) : permission,
+      offset: i + 2
+    };
+  }
+}
+
+// 只在开关或清理结果生效的事务登记回调。断点被其他执行者抢先推进时，回滚不会留下日志。
+async function auditPermissionSwitch(
+  { teamId, datasetId }: Scope,
+  { actorTmbId, managed }: Progress,
+  action: 'enable' | 'disable' | 'cleanup',
+  tx: DbSession
+) {
+  if (!actorTmbId) return;
+  const dataset = await injectRepo(DatasetRepoToken).findById({ id: datasetId, teamId, tx });
+  if (!dataset) throw DatasetErrEnum.unExist;
+  const changes = buildDatasetConfigAuditChanges({
+    item:
+      action === 'cleanup'
+        ? DatasetConfigAuditItemEnum.COLLECTION_PERMISSION_CLEANUP
+        : DatasetConfigAuditItemEnum.COLLECTION_PERMISSION,
+    oldValue: action === 'disable',
+    newValue: action !== 'disable'
+  });
+  if (managed) {
+    const oldValue = dataset.apiDatasetServer;
+    const { effectiveValue } = buildDatasetConfigUpdatePatch({
+      currentValue: oldValue,
+      patchValue: managed.patch,
+      rootPath: 'apiDatasetServer'
+    });
+    changes.push(
+      ...buildDatasetConfigAuditChanges({
+        item: DatasetConfigAuditItemEnum.API_DATASET_SERVER,
+        oldValue,
+        newValue: effectiveValue
+      })
     );
   }
-  return result;
+  tx.afterCommit(() => writeDatasetConfigAuditLogs({ tmbId: actorTmbId, dataset, changes }));
 }
 
 /** 在业务配置事务中登记，关闭时立即改读知识库权限。校验错误不会留下锁。 */
 export async function beginPermissionSwitch(
   scope: Scope,
-  { enable, tx, managed }: { enable: boolean; tx: DbSession; managed?: Progress['managed'] }
+  {
+    enable,
+    tx,
+    managed,
+    actorTmbId
+  }: { enable: boolean; tx: DbSession; managed?: Progress['managed']; actorTmbId?: string }
 ) {
   const repo = injectRepo(DatasetRepoToken);
   const dataset = await repo.findCollectionPermissionFlag({ ...scope, tx });
@@ -203,10 +257,12 @@ export async function beginPermissionSwitch(
   if (items) assertValidCollectionTree(items, scope.datasetId);
   const task: CollectionPermissionTask = {
     enable,
-    progress: { runId: randomUUID(), step: 0, managed }
+    progress: { runId: randomUUID(), step: 0, managed, actorTmbId }
   };
   if (!(await repo.advancePermissionTask({ ...scope, next: task, tx })))
     throw DatasetErrEnum.collectionPermissionBusy;
+  if (!enable && dataset.collectionPermissionEnabled)
+    await auditPermissionSwitch(scope, task.progress, 'disable', tx);
   return { collectionCount, task, items };
 }
 
@@ -267,6 +323,7 @@ export async function runPermissionSwitch(
                   runId: p.runId,
                   step: p.step + 1,
                   managed: p.managed,
+                  actorTmbId: p.actorTmbId,
                   ...progress
                 }
               }
@@ -285,6 +342,7 @@ export async function runPermissionSwitch(
             // 组织变动等也能影响上级 ACL。旧来源不可发布，清掉本轮继承行后自动按新来源重建。
             const latest = await readSource(scope, tx);
             if (latest.source !== p.source) return advance({});
+            await auditPermissionSwitch(scope, p, 'enable', tx);
             if (p.managed?.patch) {
               await repo.updateConfigById({
                 id: datasetId,
@@ -292,6 +350,8 @@ export async function runPermissionSwitch(
                 tx
               });
             }
+          } else {
+            await auditPermissionSwitch(scope, p, 'cleanup', tx);
           }
           return advance();
         }
@@ -329,13 +389,18 @@ export async function runPermissionSwitch(
           cursor = id;
           const node = nodes.get(id);
           if (!node || !live.has(id)) continue;
-          const rows = permissionsFor(node, nodes, source?.inherited ?? []);
-          let i = id === p.cursor ? (p.offset ?? 0) : 0;
-          for (; i < rows.length && entries.length < rowLimit; i++) {
-            const { permission, ...collaborator } = rows[i];
-            entries.push({ resourceId: id, collaborator, permission });
+          const start = id === p.cursor ? (p.offset ?? 0) : 0;
+          for (const row of permissionsFor(node, nodes, source?.inherited ?? [], start)) {
+            entries.push({
+              resourceId: id,
+              collaborator: row.collaborator,
+              permission: row.permission
+            });
+            if (entries.length === rowLimit) {
+              offset = row.offset;
+              break;
+            }
           }
-          if (i < rows.length) offset = i;
           if (entries.length === rowLimit) break;
         }
         if (entries.length)
@@ -353,21 +418,25 @@ export async function runPermissionSwitch(
   }
 }
 
-async function switchPermissions(scope: Scope, enable: boolean) {
-  const result = await runInTransaction((tx) => beginPermissionSwitch(scope, { enable, tx }), {
-    repos,
-    timeoutScope: 'commit'
-  });
+type SwitchRequest = Scope & { actorTmbId?: string };
+async function switchPermissions({ actorTmbId, ...scope }: SwitchRequest, enable: boolean) {
+  const result = await runInTransaction(
+    (tx) => beginPermissionSwitch(scope, { enable, tx, actorTmbId }),
+    {
+      repos,
+      timeoutScope: 'commit'
+    }
+  );
   if (result.task) await runPermissionSwitch(scope, { task: result.task, items: result.items });
   return { collectionCount: result.collectionCount };
 }
 
 export const enableDatasetCollectionPermissions = (
-  scope: Scope
+  scope: SwitchRequest
 ): Promise<EnableDatasetCollectionResult> => switchPermissions(scope, true);
 export type DisableDatasetCollectionResult = EnableDatasetCollectionResult;
 export const disableDatasetCollectionPermissions = (
-  scope: Scope
+  scope: SwitchRequest
 ): Promise<DisableDatasetCollectionResult> => switchPermissions(scope, false);
 
 /** 复用应用补偿轮次。任务异常不影响其他库，提交结果未知时留待下轮按持久状态判断。 */

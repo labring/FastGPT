@@ -1,7 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   UpdateDatasetBodySchema,
@@ -35,10 +34,11 @@ import {
   runPermissionSwitch
 } from '@fastgpt/service/support/permission/collection/enable';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
-import { addAuditLogs } from '@fastgpt/service/support/user/audit/util';
-import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { buildDatasetConfigUpdatePatch } from '@fastgpt/service/core/dataset/audit/patch';
-import { buildDatasetUpdateAuditLogs } from '@fastgpt/service/core/dataset/audit/config';
+import {
+  buildDatasetUpdateAuditLogs,
+  writeDatasetConfigAuditLogs
+} from '@fastgpt/service/core/dataset/audit/config';
 import { ZodError } from 'zod';
 
 import { moveDataset } from '@/service/core/dataset/move';
@@ -203,34 +203,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       { inputSource: 'body' }
     );
   }
-  const configAuditLogs = buildDatasetUpdateAuditLogs({
-    dataset,
-    modelHandle,
-    update: {
-      name,
-      intro,
-      avatar,
-      agentModelId,
-      agentModel,
-      agentModelData,
-      vlmModelId,
-      vlmModel,
-      vlmModelData,
-      clearVlmModel,
-      websiteConfig,
-      externalReadUrl,
-      apiDatasetServer: {
-        enabled: apiDatasetServer !== undefined,
-        value: apiDatasetServerPatch?.effectiveValue
-      },
-      autoSync,
-      syncAll,
-      chunkSettings,
-      chunkSettingsEnabled: rawChunkSettings !== undefined,
-      fileParseConfig: sangforFileParseConfig
-    }
-  });
-
   const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (tx: DbSession) => {
     // 资源范围以 dataset 归属为准：root 可以跨团队，用 header 的 teamId 锁不到目标库。
@@ -276,7 +248,12 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     const pending = needsEnableCollectionPermission
       ? await beginPermissionSwitch(
           { teamId: datasetTeamId, datasetId: String(id) },
-          { enable: true, tx, managed: { patch: apiDatasetServer ?? { permissionSync: true } } }
+          {
+            enable: true,
+            tx,
+            actorTmbId: tmbId,
+            managed: { patch: apiDatasetServer ?? { permissionSync: true } }
+          }
         )
       : undefined;
 
@@ -366,6 +343,48 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     }
 
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
+    // 普通配置在登记事务提交时就已生效。托管配置等到权限快照发布后才写入审计。
+    const configAuditLogs = buildDatasetUpdateAuditLogs({
+      dataset: { ...dataset, apiDatasetServer: lockedDataset.apiDatasetServer },
+      modelHandle,
+      update: {
+        name,
+        intro,
+        avatar,
+        agentModelId,
+        agentModel,
+        agentModelData,
+        vlmModelId,
+        vlmModel,
+        vlmModelData,
+        clearVlmModel,
+        websiteConfig,
+        externalReadUrl,
+        apiDatasetServer: {
+          enabled: hasApiDatasetServerUpdate && !pending?.task,
+          value: lockedApiDatasetServer
+        },
+        autoSync,
+        syncAll,
+        chunkSettings,
+        chunkSettingsEnabled: rawChunkSettings !== undefined,
+        fileParseConfig: sangforFileParseConfig
+      }
+    });
+
+    tx.afterCommit(() =>
+      writeDatasetConfigAuditLogs({
+        tmbId,
+        dataset: {
+          _id: dataset._id,
+          type: dataset.type,
+          teamId: dataset.teamId,
+          name: name ?? dataset.name,
+          avatar: avatar ?? dataset.avatar
+        },
+        changes: configAuditLogs
+      })
+    );
     return { pending, shouldEnqueueFullSync };
   };
 
@@ -390,34 +409,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   // 入队在提交后执行，避免事务回滚却把任务发出去。
   if (shouldEnqueueFullSync) {
     await enqueueDatasetPermissionSync({ datasetId: String(id) });
-  }
-
-  // 事务提交成功后才写审计：失败回滚的更新不应该出现在操作日志里。
-  // 每个实际变化的配置项写一条日志，保留单项追溯能力，而不是把多个字段拼成一行。
-  if (configAuditLogs.length > 0) {
-    void addAuditLogs(
-      configAuditLogs.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
-        tmbId,
-        teamId: datasetTeamId,
-        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
-        resources: [
-          buildDatasetAuditResource({
-            _id: dataset._id,
-            name: name ?? dataset.name,
-            avatar: avatar ?? dataset.avatar,
-            type: dataset.type
-          })
-        ],
-        params: {
-          datasetName: name ?? dataset.name,
-          changeItem,
-          ...(oldValue !== undefined && { oldValue }),
-          ...(newValue !== undefined && { newValue }),
-          ...(oldValueSource !== undefined && { oldValueSource }),
-          ...(newValueSource !== undefined && { newValueSource })
-        }
-      }))
-    );
   }
 }
 export default NextAPI(handler);

@@ -381,6 +381,35 @@ export class MongoResourcePermissionRepository
     return this.parseList(docs.map(normalizePermissionDoc));
   }
 
+  async listResourcePage({
+    teamId,
+    resourceType,
+    resourceId,
+    afterId,
+    limit,
+    tx,
+    useReadReplica
+  }: Parameters<ResourcePermissionRepository['listResourcePage']>[0]) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const team = this.tryOid(teamId);
+    const resource = this.tryOid(resourceId);
+    if (!team || !resource) return { items: [] };
+    return this.findKeysetPage({
+      filter: applyKeysetCursor({
+        filter: { teamId: team, resourceType, resourceId: resource },
+        ...(afterId !== undefined ? { cursor: { id: afterId } } : {})
+      }),
+      projection: RESOURCE_PERMISSION_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_COLLABORATOR_PAGE_LIMIT,
+      maxLimit: MAX_COLLABORATOR_PAGE_LIMIT,
+      cursorSchema: CollaboratorResourceCursorSchema,
+      transformRaw: normalizePermissionDoc,
+      readOpts
+    });
+  }
+
   async findByResourceIds({
     teamId,
     resourceType,
@@ -1606,7 +1635,10 @@ export class MongoResourcePermissionRepository
       const rows = await this.model
         .aggregate<{
           _id: unknown;
-        }>([{ $match: filter }, { $project: { _id: 0, teamId: 1 } }, { $group: { _id: '$teamId' } }], readOpts)
+        }>(
+          [{ $match: filter }, { $project: { _id: 0, teamId: 1 } }, { $group: { _id: '$teamId' } }],
+          readOpts
+        )
         .exec();
       return toUniqueEntityIds(
         rows.map((row) => (row._id !== null && row._id !== undefined ? String(row._id) : undefined))

@@ -34,6 +34,7 @@ import {
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { describe, expect, it, vi } from 'vitest';
@@ -726,7 +727,7 @@ describe.sequential('文档权限切换的中断恢复', () => {
     });
     for (const enable of [true, false]) {
       const { task, items } = await runInTransaction((tx) =>
-        beginPermissionSwitch(scope, { enable, tx })
+        beginPermissionSwitch(scope, { enable, tx, actorTmbId: String(owner.tmbId) })
       );
       if (!task) throw new Error('expected task');
       expect(await datasetSwitchState(dataset._id)).toBe(false);
@@ -742,10 +743,22 @@ describe.sequential('文档权限切换的中断恢复', () => {
       ).rejects.toThrow('interrupted');
       const count = () => countCollectionAclRows(scope.teamId, [file._id]);
       expect(await count()).toBe(enable ? 1000 : 3);
+      const audit = () =>
+        findTeamAuditDocs(
+          { teamId: scope.teamId, tmbId: String(owner.tmbId) },
+          { sort: { _id: 1 } }
+        );
+      expect(await audit()).toHaveLength(enable ? 0 : 2);
       await ageTask(dataset._id);
       await recoverPermissionSwitches(() => {}, vi.fn());
       expect(await datasetSwitchState(dataset._id)).toBe(enable);
       expect(await count()).toBe(enable ? 1003 : 0);
+      const toggle = 'account_team:dataset_config_item_collectionPermissionEnabled';
+      expect((await audit()).map((log) => log.metadata?.changeItem)).toEqual(
+        enable
+          ? [toggle]
+          : [toggle, toggle, 'account_team:dataset_config_item_collectionPermissionCleanup']
+      );
       expect(
         (await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.collectionPermissionTask
       ).toBeUndefined();
@@ -797,9 +810,17 @@ describe.sequential('文档权限切换的中断恢复', () => {
     const { owner } = await getFakeUsers(1);
     const dataset = await createDataset({ user: owner });
     const scope = { teamId: String(owner.teamId), datasetId: dataset._id };
-    const patch = { apiServer: { baseUrl: 'https://example.com' }, permissionSync: true };
+    const patch = {
+      apiServer: { baseUrl: 'https://example.com', authorization: 'private-key' },
+      permissionSync: true
+    };
     await runInTransaction((tx) =>
-      beginPermissionSwitch(scope, { enable: true, tx, managed: { patch } })
+      beginPermissionSwitch(scope, {
+        enable: true,
+        tx,
+        actorTmbId: String(owner.tmbId),
+        managed: { patch }
+      })
     );
     const read = () => injectRepo(DatasetRepoToken).findById({ id: dataset._id });
     expect((await read())?.collectionPermissionTask).toEqual({ enable: true });
@@ -813,5 +834,13 @@ describe.sequential('文档权限切换的中断恢复', () => {
       apiDatasetServer: patch
     });
     expect(sync).toHaveBeenCalledExactlyOnceWith({ datasetId: scope.datasetId });
+    const logs = await findTeamAuditDocs({ teamId: scope.teamId, tmbId: String(owner.tmbId) });
+    expect(logs.map((log) => log.metadata?.changeItem).sort()).toEqual([
+      'account_team:dataset_config_item_apiDatasetServer · apiServer.authorization',
+      'account_team:dataset_config_item_apiDatasetServer · apiServer.baseUrl',
+      'account_team:dataset_config_item_apiDatasetServer · permissionSync',
+      'account_team:dataset_config_item_collectionPermissionEnabled'
+    ]);
+    expect(JSON.stringify(logs)).not.toContain('private-key');
   });
 });

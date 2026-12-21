@@ -97,6 +97,8 @@
   "dataset_config_item_vlmModel": "Vision model",
   "dataset_config_item_websiteConfig": "Website crawl configuration",
   "dataset_config_item_externalReadUrl": "External preview URL",
+  "dataset_config_item_collectionPermissionEnabled": "Document permissions",
+  "dataset_config_item_collectionPermissionCleanup": "Document permissions cleared",
   "dataset_config_item_apiDatasetServer": "Third-party source configuration",
   "dataset_config_item_autoSync": "Auto sync",
   "dataset_config_item_syncAll": "Full sync",

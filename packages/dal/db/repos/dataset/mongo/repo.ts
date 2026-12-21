@@ -236,12 +236,10 @@ const PERMISSION_UPDATE_LOCK_PROJECTION = {
   apiDatasetServer: 1
 } as const;
 const COLLECTION_PERMISSION_STATE_PROJECTION = {
-  'collectionPermissionTask.enable': 1,
   _id: 1,
   parentId: 1,
   type: 1,
   inheritPermission: 1,
-  collectionPermissionEnabled: 1,
   'apiDatasetServer.permissionSync': 1
 } as const;
 const SYNC_SCOPE_PROJECTION = { _id: 1, syncAll: 1 } as const;
@@ -2029,37 +2027,6 @@ export class MongoDatasetRepository
         parentId: parentFilter
       })
     });
-  }
-
-  async findPermissionSyncManagedIds({
-    teamId,
-    datasetIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; datasetIds: readonly string[] } & DbReadOptions): Promise<Set<string>> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return new Set();
-    }
-    const oids = this.validUniqueOids(datasetIds);
-    if (oids.length === 0) {
-      return new Set();
-    }
-
-    const rows = await this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: ID_PROJECTION,
-      readSchema: DatasetIdReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        teamId: teamOid,
-        _id: idFilter,
-        'apiDatasetServer.permissionSync': true
-      })
-    });
-    return new Set(rows.map((row) => row._id));
   }
 
   async *iterateAutoSyncSchedules(ids?: readonly string[]) {

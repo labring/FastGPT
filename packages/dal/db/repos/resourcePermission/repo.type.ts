@@ -277,6 +277,17 @@ export type ResourcePermissionRepository = {
     } & DbReadOptions
   ) => Promise<ResourcePermissionDTO[]>;
 
+  /** 按 ACL 主键升序分批读取指定资源，供权限快照构建及发布前复核。 */
+  listResourcePage: (
+    params: {
+      teamId: string;
+      resourceType: PerResourceTypeEnum;
+      resourceId: string;
+      afterId?: string;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<{ items: ResourcePermissionDTO[]; nextCursor?: string }>;
+
   /** 批量读取同一团队同类型多个资源的全部 ACL 行（自动分片防超限）。 */
   findByResourceIds: (
     params: {

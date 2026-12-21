@@ -1848,6 +1848,48 @@ describe.sequential('syncDatasetToCollections', () => {
     ).resolves.toEqual(new Map([[ownerTmbId, OwnerRoleVal]]));
   });
 
+  it('父目录授权读完关闭态子库后，子库开启先提交，级联必须重试并同步文件', async () => {
+    const { owner, members } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const repo = injectRepo(DatasetRepoToken);
+    const folder = await repo.create({
+      data: { teamId, tmbId, type: DatasetTypeEnum.folder, name: 'folder' }
+    });
+    const child = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        parentId: folder._id,
+        name: 'child',
+        inheritPermission: true
+      }
+    });
+    const file = await createCollection({ user: owner, datasetId: child._id, name: 'file' });
+    let switched = false;
+    datasetRepoOverrides.listCollectionPermissionStatesByParents = async (args) => {
+      const rows = await realDatasetRepo.current!.listCollectionPermissionStatesByParents(args);
+      if (!switched && rows.some((row) => row._id === child._id)) {
+        switched = true;
+        await enableDatasetCollectionPermissions({ teamId, datasetId: child._id });
+      }
+      return rows;
+    };
+    const memberId = String(members[0].tmbId);
+    await runInTransaction((tx) =>
+      syncDatasetToCollections({
+        teamId,
+        datasetId: folder._id,
+        oldEffectiveClbs: [],
+        newEffectiveClbs: [{ tmbId: memberId, permission: ReadRoleVal }],
+        tx
+      })
+    );
+    expect(switched).toBe(true);
+    expect(toPermissionMap(await collectionClbs(teamId, file._id)).get(memberId)).toBe(ReadRoleVal);
+  });
+
   it('收集阶段剪掉独立权限子树：不查询其后代，也不加载其 ACL', async () => {
     const users = await getFakeUsers(1);
     const teamId = String(users.owner.teamId);

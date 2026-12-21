@@ -31,6 +31,7 @@ import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catal
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
+import * as permissionSwitch from '@fastgpt/service/support/permission/collection/enable';
 import {
   disableDatasetCollectionPermissions,
   enableDatasetCollectionPermissions
@@ -1035,6 +1036,41 @@ describe('dataset permission sync switch', () => {
     expect(enqueueDatasetPermissionSync).toHaveBeenCalledWith({
       datasetId: String(dataset._id)
     });
+  });
+
+  it('托管任务登记后请求中断，只记录已经提交的普通配置', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const dataset = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId: String(owner.tmbId),
+      name: 'before',
+      type: DatasetTypeEnum.dataset
+    });
+    const run = vi
+      .spyOn(permissionSwitch, 'runPermissionSwitch')
+      .mockRejectedValueOnce(new Error('interrupted'));
+    try {
+      const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+        auth: owner,
+        body: { id: dataset._id, name: 'after', ...permissionSyncBody }
+      });
+      expect(res.code).not.toBe(200);
+      expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).toMatchObject({
+        name: 'after',
+        collectionPermissionTask: { enable: true }
+      });
+      const logs = await findTeamAuditDocs({
+        teamId,
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+      });
+      expect(logs.map((log) => log.metadata?.changeItem)).toEqual([
+        'account_team:dataset_config_item_name'
+      ]);
+      expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it('repairs an enabled-permission-sync dataset whose collection flag is still off', async () => {

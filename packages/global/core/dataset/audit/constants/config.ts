@@ -14,6 +14,8 @@ export enum DatasetConfigAuditItemEnum {
   WEBSITE_CONFIG = 'websiteConfig',
   EXTERNAL_READ_URL = 'externalReadUrl',
   API_DATASET_SERVER = 'apiDatasetServer',
+  COLLECTION_PERMISSION = 'collectionPermissionEnabled',
+  COLLECTION_PERMISSION_CLEANUP = 'collectionPermissionCleanup',
   AUTO_SYNC = 'autoSync',
   SYNC_ALL = 'syncAll',
   CHUNK_SETTINGS = 'chunkSettings',
@@ -52,6 +54,12 @@ export const datasetConfigAuditItemLabelMap: Record<DatasetConfigAuditItem, stri
   ),
   [DatasetConfigAuditItemEnum.API_DATASET_SERVER]: i18nT(
     'account_team:dataset_config_item_apiDatasetServer'
+  ),
+  [DatasetConfigAuditItemEnum.COLLECTION_PERMISSION]: i18nT(
+    'account_team:dataset_config_item_collectionPermissionEnabled'
+  ),
+  [DatasetConfigAuditItemEnum.COLLECTION_PERMISSION_CLEANUP]: i18nT(
+    'account_team:dataset_config_item_collectionPermissionCleanup'
   ),
   [DatasetConfigAuditItemEnum.AUTO_SYNC]: i18nT('account_team:dataset_config_item_autoSync'),
   [DatasetConfigAuditItemEnum.SYNC_ALL]: i18nT('account_team:dataset_config_item_syncAll'),

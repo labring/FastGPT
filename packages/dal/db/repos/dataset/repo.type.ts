@@ -484,12 +484,10 @@ export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpd
 
 /** 跨树权限同步按层展开子节点专用的窄 Read Schema（仅消费托管标志，避免目录残留非对象 `apiDatasetServer` 阻断 ACL 级联）。 */
 export const DatasetCollectionPermissionStateReadSchema = DatasetReadSchema.pick({
-  collectionPermissionTask: true,
   _id: true,
   parentId: true,
   type: true,
-  inheritPermission: true,
-  collectionPermissionEnabled: true
+  inheritPermission: true
 }).extend({
   apiDatasetServer: DatasetPermissionSyncFlagServerReadSchema
 });
@@ -696,6 +694,7 @@ export const CollectionPermissionTaskSchema = z.object({
   enable: z.boolean(),
   progress: z.object({
     runId: z.string().min(1),
+    actorTmbId: EntityIdStringSchema.optional(),
     step: z.number().int().nonnegative(),
     cursor: EntityIdStringSchema.optional(),
     offset: z.number().int().nonnegative().optional(),
@@ -983,15 +982,10 @@ export type DatasetRepository = {
     params: { datasetId: string; teamId: string } & DbWriteOptions
   ) => Promise<DatasetPermissionUpdateLockDTO | null>;
 
-  /** 按团队与父级列表批量读取直接子知识库的集合权限开关与托管状态（供跨树同步按层展开）。 */
+  /** 按团队与父级列表批量读取直接子知识库的继承与托管状态（供跨树同步按层展开）。 */
   listCollectionPermissionStatesByParents: (
     params: { teamId: string; parentIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionPermissionStateDTO[]>;
-
-  /** 筛出指定团队与 ID 集合中开启了外部文件权限同步托管的知识库 ID 集合。 */
-  findPermissionSyncManagedIds: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
-  ) => Promise<Set<string>>;
 
   /** 主库中启用自动同步的有效计划；给定 ID 时只核对这批调度。 */
   iterateAutoSyncSchedules: (ids?: readonly string[]) => AsyncGenerator<DatasetSyncSchedule>;

@@ -25,7 +25,7 @@ async function handler(
     bodySchema: DisableCollectionPermissionBodySchema
   }).body;
 
-  const { teamId } = await authDataset({
+  const { teamId, tmbId } = await authDataset({
     req,
     authToken: true,
     datasetId,
@@ -34,6 +34,7 @@ async function handler(
 
   const { collectionCount } = await disableDatasetCollectionPermissions({
     teamId: String(teamId),
+    actorTmbId: tmbId,
     datasetId: String(datasetId)
   });
 

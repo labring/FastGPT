@@ -232,6 +232,7 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
             type: new Schema(
               {
                 runId: { type: String, required: true },
+                actorTmbId: String,
                 step: { type: Number, required: true },
                 cursor: String,
                 offset: Number,

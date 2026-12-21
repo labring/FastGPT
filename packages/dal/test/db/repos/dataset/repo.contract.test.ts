@@ -57,6 +57,12 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(
       await repo.advancePermissionTask({ ...scope, teamId: createEntityId(), next: task })
     ).toBe(false);
+    expect(await repo.advancePermissionTask({ ...scope, datasetId: 'bad-id', next: task })).toBe(
+      false
+    );
+    expect(await repo.advancePermissionTask({ ...scope, teamId: 'bad-id', next: task })).toBe(
+      false
+    );
     expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(true);
     expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
     expect((await repo.findById({ id: datasetId }))?.collectionPermissionTask).toEqual({
@@ -82,6 +88,8 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       _id: datasetId,
       collectionPermissionEnabled: true
     });
+    await repo.markDeleted({ teamId, datasetIds: [datasetId], deleteTime: new Date() });
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
   });
 
   it('creates datasets preserving optional avatar/ancestorIds invariants, updates partial config/apiDatasetServer, and clears VLM', async () => {
@@ -1356,6 +1364,9 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         );
         expect(created.name).toBe('Hybrid Dataset');
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.advancePermissionTask({ teamId: 'invalid', datasetId: 'invalid', tx })
+        );
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
         await assertRejectsOceanBaseTx((tx) =>
           repo.consumeWebsiteRebuild({ teamId, datasetId: 'invalid', updateTime: new Date(), tx })
