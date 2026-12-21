@@ -22,6 +22,8 @@ Before upgrading integrations that manage chat feedback, check the permissions o
 
 If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
 
+If you use scripts to manage models in bulk, pace requests according to the groups in item 13 under **Improvements**. If you receive HTTP 429, wait one second before retrying. Model calls in regular chats do not count toward these limits.
+
 If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. Website sync in Pro requires the matching version of the core HTML parser. You can upgrade without migrating data or rebuilding Dataset indexes.
 
 The upgrade leaves existing Dataset content unchanged. When you sync a website again or reimport a file, links with spaces in their URLs and tables with invalid column spans may produce different Markdown.
@@ -46,6 +48,7 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 10. **[Workflows & Agents]** Each Workflow request can run up to 10 tasks at a time by default. Nested parallel branches, loops, sub-apps, and Agents share this limit within a request. Raising **Parallel Node Concurrency Limit** above 10 also raises the limit per request. If you set it to 3, each Parallel node can run up to 3 branches at a time while the request limit stays at 10. Agent model and tool timings exclude queue time.
 11. **[Datasets & files]** During continuous indexing, each chunking Worker now restarts after 10,000 tasks instead of 100. This reduces how often Workers reload the tokenizer vocabulary. Chunking rules and concurrency limits stay the same.
 12. **[Datasets & files]** Web content extraction now processes links and media URLs in a single pass. Pro website sync parses each page once and discovers links before cleaning up the content, so it still finds pages linked only through icons.
+13. **[Models & billing]** Model management requests now have separate rate limits for each team member, including system administrators. Import previews, provider log lists, log details, and monitoring queries share a limit of 2 requests per second. Bulk model imports and bulk replacements of team model references share a separate limit of 2 requests per second. Connectivity tests for draft and installed models share a limit of 5 requests per second. The batch test dialog queues tests automatically, including retries for individual models.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
