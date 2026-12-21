@@ -35,6 +35,7 @@ If you deploy from source, build the main application and Workers from the same 
 5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
 6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
 7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
+8. **[System & operations]** The Dataset search performance dashboard and waterfall chart now show durations of one second or more in seconds, with up to two decimal places. P50 and P95 each include a unit, such as `452 ms / 1.76 s`. The latency card for different Dataset sizes shows the share of requests and HNSW usage on a second line to keep the timings visible.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
