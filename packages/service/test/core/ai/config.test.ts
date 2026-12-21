@@ -152,4 +152,23 @@ describe('AI config user OpenAI account', () => {
       getModelRequestClient({ scope: 'system', requestUrl: 'https://api.example.com/v1' })
     ).toBe(axiosModule.axiosWithoutSSRF);
   });
+
+  it('sets OpenAI SDK default maxRetries to 0 for system, team, custom endpoint, and userKey clients', async () => {
+    const { getAIApi } = await importConfig();
+
+    expect(getAIApi().ai.maxRetries).toBe(0);
+    expect(getAIApi({ model: { scope: 'system' } }).ai.maxRetries).toBe(0);
+    expect(getAIApi({ model: { scope: 'team', tmbId: 'tmb-1' } }).ai.maxRetries).toBe(0);
+    expect(
+      getAIApi({
+        model: { scope: 'team', tmbId: 'tmb-1', requestUrl: 'https://custom.example.com/v1' }
+      }).ai.maxRetries
+    ).toBe(0);
+    expect(
+      getAIApi({
+        model: { scope: 'system' },
+        userKey: { key: 'user-key', baseUrl: 'https://user.example.com/v1' }
+      }).ai.maxRetries
+    ).toBe(0);
+  });
 });
