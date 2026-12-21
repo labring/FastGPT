@@ -508,9 +508,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       await expect(
         runInTransaction(
           async (tx) => {
-            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-              Parameters<typeof model.create>[1]
-            >['session'];
+            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
             await new Promise((resolve) => setTimeout(resolve, 260));
             await model.create([{ key: 'slow-before-commit' }], { session });
           },
@@ -652,7 +650,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     });
     const harness = await createMongoTestHarness({ collections: [col] });
     try {
-      const model = harness.client.model(col.modelName, col.schema, col.name);
+      const model = harness.client.model(col.modelName ?? col.name, col.schema, col.name);
       await model.insertMany(
         Array.from({ length: 250 }, (_, idx) => ({ key: `item-${idx}`, seq: idx }))
       );
@@ -660,9 +658,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       // 默认初始批大小为 101，250 条文档必然触发 FindCursor.getMore；验证事务内读写与提交完整生效
       const countInTx = await runInTransaction(
         async (tx) => {
-          const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-            Parameters<typeof model.create>[1]
-          >['session'];
+          const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
           const rows = await model
             .find({}, { _id: 1, key: 1 }, { session })
             .sort({ _id: 1 })
@@ -745,9 +741,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           runInTransaction(
             async (tx) => {
               slowWriteAttempts += 1;
-              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-                Parameters<typeof model.create>[1]
-              >['session'];
+              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
               await model.create([{ key: 'slow-insert-aborted' }], { session });
             },
             { timeoutMs: 300 }
@@ -780,9 +774,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           runInTransaction(
             async (tx) => {
               commitRetryAttempts += 1;
-              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-                Parameters<typeof model.create>[1]
-              >['session'];
+              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
               await model.create([{ key: 'commit-retry-timeout' }], { session });
             },
             { timeoutMs: 300 }
