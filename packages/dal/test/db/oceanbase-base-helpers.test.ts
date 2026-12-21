@@ -2595,7 +2595,15 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(decodeOceanBaseThreeStateJson({ a: 1 }, 'OBJECT')).toEqual({ a: 1 });
     expect(decodeOceanBaseThreeStateJson(0, 'INTEGER')).toBe(0);
     expect(decodeOceanBaseThreeStateJson(false, 'BOOLEAN')).toBe(false);
-    expect(decodeOceanBaseThreeStateJson('""', 'STRING')).toBe('');
+    expect(decodeOceanBaseThreeStateJson('', 'STRING')).toBe('');
+    expect(decodeOceanBaseThreeStateJson('null', 'STRING')).toBe('null');
+    expect(decodeOceanBaseThreeStateJson('false', 'STRING')).toBe('false');
+    expect(decodeOceanBaseThreeStateJson('123', 'STRING')).toBe('123');
+    expect(decodeOceanBaseThreeStateJson('{}', 'STRING')).toBe('{}');
+    expect(decodeOceanBaseThreeStateJson('[]', 'STRING')).toBe('[]');
+    expect(decodeOceanBaseThreeStateJson('{"a":1}', 'STRING')).toBe('{"a":1}');
+    expect(decodeOceanBaseThreeStateJson('"abc"', 'STRING')).toBe('"abc"');
+    expect(decodeOceanBaseThreeStateJson('plain', 'STRING')).toBe('plain');
 
     expect(sqlOceanBaseVarbinaryIn('code', []).compile(db)).toMatchObject({
       sql: '1 = 0',

@@ -142,6 +142,7 @@ export const decodeOceanBaseThreeStateString = (
  * 按 `JSON_TYPE(col)` 还原 OceanBase 可空 JSON 列的三态语义：
  * - SQL `NULL`（或未选出 `JSON_TYPE`）返回 `undefined`；
  * - 原生 JSON `null`（`JSON_TYPE = 'NULL'`）返回 `null`；
+ * - 原生 JSON 字符串（`JSON_TYPE = 'STRING'`）且驱动已解码为 `string` 时原样返回，避免二次 `JSON.parse` 改变类型；
  * - 其余 JSON 值交由 `parseOceanBaseJsonColumn` 解码（`rawValue` 为 `null`/`undefined` 时仍返回 `undefined`）。
  */
 export const decodeOceanBaseThreeStateJson = (rawValue: unknown, rawJsonType: unknown): unknown => {
@@ -149,11 +150,16 @@ export const decodeOceanBaseThreeStateJson = (rawValue: unknown, rawJsonType: un
     return undefined;
   }
   const jsonType = parseOceanBaseUtf8Binary(rawJsonType);
-  if (typeof jsonType === 'string' && jsonType.toUpperCase() === 'NULL') {
+  const normalizedType = typeof jsonType === 'string' ? jsonType.toUpperCase() : undefined;
+  if (normalizedType === 'NULL') {
     return null;
   }
   if (rawValue === null || rawValue === undefined) {
     return undefined;
+  }
+  if (normalizedType === 'STRING' && typeof rawValue === 'string') {
+    // mysql2 默认按 MYSQL_TYPE_JSON 解码字符串；再次 JSON.parse 会将 'null'/'false'/'123'/'{}' 等改型。
+    return rawValue;
   }
   return parseOceanBaseJsonColumn(rawValue);
 };

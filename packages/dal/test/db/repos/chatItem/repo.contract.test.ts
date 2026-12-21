@@ -2180,6 +2180,113 @@ describe('ChatItemRepository behavioral contract suite', () => {
             }
           ]
         });
+
+        const shapeCases = [
+          {
+            dataId: 'ai-inline-missing',
+            hasResponseData: false,
+            expectedFullHasKey: false,
+            expectedQuoteAuthHasKey: false
+          },
+          {
+            dataId: 'ai-inline-null',
+            hasResponseData: true,
+            rawResponseData: null as unknown,
+            expectedFullHasKey: true,
+            expectedFullValue: null as unknown,
+            expectedQuoteAuthHasKey: false
+          },
+          {
+            dataId: 'ai-inline-empty-arr',
+            hasResponseData: true,
+            rawResponseData: [] as unknown,
+            expectedFullHasKey: true,
+            expectedFullValue: [] as unknown,
+            expectedQuoteAuthHasKey: true,
+            expectedQuoteAuthValue: [] as unknown
+          },
+          {
+            dataId: 'ai-inline-json-str-arr',
+            hasResponseData: true,
+            rawResponseData: '[]' as unknown,
+            expectedFullHasKey: false,
+            expectedQuoteAuthHasKey: false
+          }
+        ];
+
+        const obDb =
+          backend.dialect === 'oceanbase'
+            ? (getDbRuntime().getOceanBaseExecutorResolver()({
+                datasource: 'main',
+                useReadReplica: false
+              }) as import('kysely').Kysely<ChatItemDatabase>)
+            : undefined;
+        for (const item of shapeCases) {
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                chatId: chatScope.chatId,
+                dataId: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: [],
+                ...(item.hasResponseData ? { responseData: item.rawResponseData } : {}),
+                time: new Date()
+              }
+            });
+          } else {
+            await obDb!
+              .insertInto(ChatItemTableName)
+              .values({
+                _id: createEntityId(),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: appId,
+                chat_id: Buffer.from(chatScope.chatId, 'utf8'),
+                data_id: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: sqlOceanBaseJson([]),
+                response_data: item.hasResponseData ? sqlOceanBaseJson(item.rawResponseData) : null,
+                user_good_feedback_is_null: 0,
+                user_bad_feedback_is_null: 0,
+                has_context_checkpoint: 0,
+                has_plan: 0,
+                has_workflow_builder_version: 0,
+                time: new Date()
+              })
+              .execute();
+          }
+
+          const fullShapeDoc = await repo.findAiInlineResponseByDataId({
+            ...chatScope,
+            dataId: item.dataId,
+            mode: 'full'
+          });
+          expect(fullShapeDoc).not.toBeNull();
+          expect(Object.hasOwn(fullShapeDoc!, 'responseData')).toBe(item.expectedFullHasKey);
+          if (item.expectedFullHasKey) {
+            expect(fullShapeDoc!.responseData).toEqual(item.expectedFullValue);
+          }
+
+          const quoteAuthShapeDoc = await repo.findAiInlineResponseByDataId({
+            ...chatScope,
+            dataId: item.dataId,
+            mode: 'quoteAuth'
+          });
+          expect(quoteAuthShapeDoc).not.toBeNull();
+          expect(Object.hasOwn(quoteAuthShapeDoc!, 'responseData')).toBe(
+            item.expectedQuoteAuthHasKey
+          );
+          if (item.expectedQuoteAuthHasKey) {
+            expect(quoteAuthShapeDoc!.responseData).toEqual(item.expectedQuoteAuthValue);
+          }
+        }
       });
 
       it('supports active transaction commit and rollback', async () => {
@@ -2899,19 +3006,109 @@ describe('ChatItemRepository behavioral contract suite', () => {
           q: 'question',
           a: 'answer'
         };
-        const cases = [
-          { key: 'missing', dataId: 'fb-missing', value: [{ text: { content: 'missing' } }] },
+        const cases: ReadonlyArray<{
+          key: string;
+          dataId: string;
+          value: readonly Record<string, unknown>[];
+          adminFeedback?: unknown;
+          expectInMarkItems: boolean;
+        }> = [
+          {
+            key: 'missing',
+            dataId: 'fb-missing',
+            value: [{ text: { content: 'missing' } }],
+            expectInMarkItems: false
+          },
           {
             key: 'null',
             dataId: 'fb-null',
             value: [{ text: { content: 'null' } }],
-            adminFeedback: null
+            adminFeedback: null,
+            expectInMarkItems: false
+          },
+          {
+            key: 'bool-false',
+            dataId: 'fb-bool-false',
+            value: [{ text: { content: 'bool-false' } }],
+            adminFeedback: false,
+            expectInMarkItems: false
+          },
+          {
+            key: 'num-zero',
+            dataId: 'fb-num-zero',
+            value: [{ text: { content: 'num-zero' } }],
+            adminFeedback: 0,
+            expectInMarkItems: false
+          },
+          {
+            key: 'str-null',
+            dataId: 'fb-str-null',
+            value: [{ text: { content: 'str-null' } }],
+            adminFeedback: 'null',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-false',
+            dataId: 'fb-str-false',
+            value: [{ text: { content: 'str-false' } }],
+            adminFeedback: 'false',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-123',
+            dataId: 'fb-str-123',
+            value: [{ text: { content: 'str-123' } }],
+            adminFeedback: '123',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty-obj',
+            dataId: 'fb-str-empty-obj',
+            value: [{ text: { content: 'str-empty-obj' } }],
+            adminFeedback: '{}',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty-arr',
+            dataId: 'fb-str-empty-arr',
+            value: [{ text: { content: 'str-empty-arr' } }],
+            adminFeedback: '[]',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-obj',
+            dataId: 'fb-str-obj',
+            value: [{ text: { content: 'str-obj' } }],
+            adminFeedback: '{"a":1}',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-quoted',
+            dataId: 'fb-str-quoted',
+            value: [{ text: { content: 'str-quoted' } }],
+            adminFeedback: '"abc"',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty',
+            dataId: 'fb-str-empty',
+            value: [{ text: { content: 'str-empty' } }],
+            adminFeedback: '',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-plain',
+            dataId: 'fb-str-plain',
+            value: [{ text: { content: 'str-plain' } }],
+            adminFeedback: 'plain feedback',
+            expectInMarkItems: true
           },
           {
             key: 'empty',
             dataId: 'fb-empty',
             value: [{ text: { content: 'empty' } }],
-            adminFeedback: {}
+            adminFeedback: {},
+            expectInMarkItems: true
           },
           {
             key: 'valid',
@@ -2926,15 +3123,20 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 ]
               }
             ],
-            adminFeedback: validFeedback
+            adminFeedback: validFeedback,
+            expectInMarkItems: true
           }
-        ] as const;
+        ];
 
+        const insertedIdToDataId = new Map<string, string>();
         if (backend.dialect === 'mongo') {
           for (const item of cases) {
+            const id = createEntityId();
+            insertedIdToDataId.set(id, item.dataId);
             await ctx.insertRawRow({
               table: ChatItemCollectionName,
               row: {
+                _id: new Types.ObjectId(id),
                 teamId: new Types.ObjectId(teamId),
                 tmbId: new Types.ObjectId(tmbId),
                 sourceType: ChatSourceTypeEnum.app,
@@ -2954,10 +3156,12 @@ describe('ChatItemRepository behavioral contract suite', () => {
             useReadReplica: false
           }) as import('kysely').Kysely<ChatItemDatabase>;
           for (const item of cases) {
+            const id = createEntityId();
+            insertedIdToDataId.set(id, item.dataId);
             await obDb
               .insertInto(ChatItemTableName)
               .values({
-                _id: createEntityId(),
+                _id: id,
                 team_id: teamId,
                 tmb_id: tmbId,
                 source_type: ChatSourceTypeEnum.app,
@@ -2988,7 +3192,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
 
         const assertFourState = (rows: readonly Record<string, unknown>[], requested: boolean) => {
           const byDataId = new Map(rows.map((row) => [String(row.dataId), row]));
-          expect(byDataId.size).toBe(4);
+          expect(byDataId.size).toBe(cases.length);
           for (const item of cases) {
             const row = byDataId.get(item.dataId)!;
             if (!requested) {
@@ -2997,7 +3201,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
               expect(Object.prototype.hasOwnProperty.call(row, 'adminFeedback')).toBe(false);
             } else {
               expect(Object.prototype.hasOwnProperty.call(row, 'adminFeedback')).toBe(true);
-              expect(row.adminFeedback).toEqual(item.adminFeedback);
+              expect(row.adminFeedback).toStrictEqual(item.adminFeedback);
             }
           }
         };
@@ -3056,12 +3260,15 @@ describe('ChatItemRepository behavioral contract suite', () => {
         );
 
         // 4. listWorkflowBuilderTaskReferenceItems (referenceDataIds + toolFunctionNames/taskId hits)
+        const referenceDataIds = cases
+          .filter((item) => item.dataId !== 'fb-valid')
+          .map((item) => item.dataId);
         assertFourState(
           await repo.listWorkflowBuilderTaskReferenceItems({
             ...scope,
             teamId,
             tmbId,
-            referenceDataIds: ['fb-missing', 'fb-null', 'fb-empty'],
+            referenceDataIds,
             toolFunctionNames: ['workflow_cli_commit'],
             taskId,
             fields: ['dataId', 'adminFeedback']
@@ -3073,13 +3280,37 @@ describe('ChatItemRepository behavioral contract suite', () => {
             ...scope,
             teamId,
             tmbId,
-            referenceDataIds: ['fb-missing', 'fb-null', 'fb-empty'],
+            referenceDataIds,
             toolFunctionNames: ['workflow_cli_commit'],
             taskId,
             fields: ['dataId', 'obj']
           }),
           false
         );
+
+        // 5. aggregateAppLogExportStats markItems preserves raw JSON types without double parsing
+        const exportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: [chatId],
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: false,
+          needCustomFeedback: false,
+          needAnnotated: true
+        });
+        const actualMarkItems = new Map(
+          (exportStats.get(chatId)?.markItems ?? []).map((entry) => [
+            insertedIdToDataId.get(entry._id) ?? entry._id,
+            entry.adminFeedback
+          ])
+        );
+        const expectedMarkItems = new Map(
+          cases
+            .filter((item) => item.expectInMarkItems)
+            .map((item) => [item.dataId, item.adminFeedback])
+        );
+        expect(actualMarkItems).toStrictEqual(expectedMarkItems);
       });
 
       if (backend.dialect === 'oceanbase') {

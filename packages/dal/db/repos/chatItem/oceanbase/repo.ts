@@ -349,8 +349,8 @@ const mapProjectedRow = (
   return mapped;
 };
 
-const sumFiniteResponseDataPoints = (rawResponseData: unknown): number => {
-  const parsed = parseOceanBaseJsonColumn(rawResponseData);
+const sumFiniteResponseDataPoints = (rawResponseData: unknown, jsonType: unknown): number => {
+  const parsed = decodeOceanBaseThreeStateJson(rawResponseData, jsonType);
   if (!Array.isArray(parsed)) return 0;
   let total = 0;
   for (const node of parsed) {
@@ -884,8 +884,10 @@ export class OceanBaseChatItemRepository
 
     const decoded = decodeThreeStateResponseData(row.response_data, row.response_data_json_type);
     const responseData =
-      resolvedMode === 'quoteAuth' && Array.isArray(decoded)
-        ? decoded.map(projectQuoteAuthResponseNode)
+      resolvedMode === 'quoteAuth'
+        ? Array.isArray(decoded)
+          ? decoded.map(projectQuoteAuthResponseNode)
+          : undefined
         : decoded;
 
     return this.parseRow(
@@ -2621,19 +2623,28 @@ export class OceanBaseChatItemRepository
         .groupBy(['chat_id'])
         .execute();
 
-      const legacyRows = await executor
+      const legacyRows = (await executor
         .selectFrom(ChatItemTableName)
-        .select(['chat_id', 'response_data'])
+        .select(
+          appendProjectedJsonTypeSelects(['chat_id', 'response_data'], {
+            includeResponseDataType: true,
+            includeAdminFeedbackType: false
+          })
+        )
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
         .where('response_data', 'is not', null)
         .where(chatIdInExpr)
-        .execute();
+        .execute()) as Array<{
+        chat_id: Buffer | string;
+        response_data: unknown;
+        response_data_json_type?: string | null;
+      }>;
 
       const legacyPointsByChat = new Map<string, number>();
       for (const row of legacyRows) {
         const chatIdStr = String(parseOceanBaseUtf8Binary(row.chat_id));
-        const pts = sumFiniteResponseDataPoints(row.response_data);
+        const pts = sumFiniteResponseDataPoints(row.response_data, row.response_data_json_type);
         if (pts !== 0) {
           legacyPointsByChat.set(chatIdStr, (legacyPointsByChat.get(chatIdStr) ?? 0) + pts);
         }
@@ -2716,11 +2727,16 @@ export class OceanBaseChatItemRepository
       cols.push('admin_feedback');
     }
 
+    const selectList = appendProjectedJsonTypeSelects(cols, {
+      includeResponseDataType: needPoints,
+      includeAdminFeedbackType: needAnnotated
+    });
+
     const statsMap = new Map<string, ChatItemAppLogExportStatsDTO>();
     for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_CHUNK_SIZE)) {
       const rows = (await executor
         .selectFrom(ChatItemTableName)
-        .select(cols)
+        .select(selectList)
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
         .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
@@ -2771,7 +2787,10 @@ export class OceanBaseChatItemRepository
               : 0;
         }
         if (needPoints && row.response_data !== null && row.response_data !== undefined) {
-          bucket.totalPointsFromChatItem += sumFiniteResponseDataPoints(row.response_data);
+          bucket.totalPointsFromChatItem += sumFiniteResponseDataPoints(
+            row.response_data,
+            row.response_data_json_type
+          );
         }
         if (needFeedback) {
           const good = decodeOceanBaseThreeStateString(
@@ -2795,9 +2814,13 @@ export class OceanBaseChatItemRepository
             bucket.customFeedbackItems.push({ _id: itemId, customFeedbacks: cf });
           }
         }
-        if (needAnnotated && row.admin_feedback !== null && row.admin_feedback !== undefined) {
-          const af = parseOceanBaseJsonColumn(row.admin_feedback);
-          if (af) {
+        if (needAnnotated) {
+          const af = decodeOceanBaseThreeStateJson(
+            row.admin_feedback,
+            row.admin_feedback_json_type
+          );
+          // 对齐 Mongo `$filter` + `$ifNull`：仅排除缺失/null/false/0，保留空串与 JSON 语法字符串。
+          if (af !== null && af !== undefined && af !== false && af !== 0 && !Number.isNaN(af)) {
             bucket.markItems.push({ _id: itemId, adminFeedback: af });
           }
         }
