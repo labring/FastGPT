@@ -8,7 +8,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { AIModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -23,6 +23,7 @@ import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { getAppVersionById } from '../../app/version/controller';
+import { resolveAutoRerankModel } from '../../dataset/search/autoRerank';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
 
@@ -175,25 +176,67 @@ export const loadWorkflowModelResource = async <
 };
 
 /**
- * 读取工作流使用的知识库。
+ * 跨 Embedding 模型知识库联合检索时，按「发布快照优先 → 运行人个人 ACL 回退 → 优雅降级 RRF」解析可选系统默认 Rerank：
+ * 1. 先查应用目录默认 Rerank，命中当前 WorkflowResourceContext 快照且团队归属合法时直接放行（不依赖 userInfo.tmbId）；
+ * 2. 未命中快照时（如动态引用变量传多库、老版本快照），若无运行人成员身份且非 root，直接返回 undefined 降级 RRF；
+ * 3. 否则回退查运行人有权使用的默认 Rerank；成员失效/无权限（UserError / unAuthTeam / unAuthModel）降级为 undefined，基础设施异常继续上抛。
+ */
+export const loadWorkflowAutoRerankModelResource = async ({
+  appTeamId,
+  userInfo,
+  modelHandle
+}: {
+  appTeamId: string;
+  userInfo: WorkflowResourceUserInfo;
+  modelHandle?: ModelHandle;
+}): Promise<RerankModelDataType | undefined> => {
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const context = getWorkflowResourceContext();
+
+  return resolveAutoRerankModel({
+    modelHandle: appHandle,
+    teamBoundaryId: context?.teamId,
+    isSnapshotAuthorized: (normalizedModelId) =>
+      hasWorkflowResource({
+        context,
+        type: 'model',
+        id: normalizedModelId
+      }),
+    loadMemberAuth:
+      userInfo.tmbId || context?.isRoot
+        ? async () => ({
+            actor: {
+              teamId: userInfo.teamId || appTeamId,
+              tmbId: userInfo.tmbId,
+              isRoot: context?.isRoot ?? false
+            },
+            handle:
+              !userInfo.teamId || userInfo.teamId === appTeamId
+                ? appHandle
+                : await getTeamModelHandle({ teamId: userInfo.teamId })
+          })
+        : undefined
+  });
+};
+
+/**
+ * 批量读取工作流使用的全部知识库，按输入去重顺序返回全部已鉴权实体。
  * 全部知识库都核对团队归属，快照只跳过 ACL；未命中快照时按运行人 tmbId 鉴权。
  */
-export const loadWorkflowDatasetResource = async ({
-  datasetId,
-  datasetIds = [datasetId],
+export const loadWorkflowDatasetResources = async ({
+  datasetIds,
   tmbId
 }: {
-  datasetId: string;
-  /** 工作流可能一次使用多个知识库，加载首个实体前需要完整校验未命中快照的知识库权限。 */
-  datasetIds?: string[];
+  datasetIds: string[];
   tmbId?: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const normalizedFirstDatasetId = normalizeEntityId(datasetId);
   const allDatasetIds = Array.from(
-    new Set([normalizedFirstDatasetId, ...datasetIds.map(normalizeEntityId)])
-  );
-  // 先检查全部未命中项的权限；只需要首个实体来确定检索使用的向量模型。
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id).trim())))
+  ).filter(Boolean);
+  if (allDatasetIds.length === 0) {
+    return [];
+  }
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
   );
@@ -229,15 +272,17 @@ export const loadWorkflowDatasetResource = async ({
           ids: snapshotIds.map(String),
           ...(context?.teamId ? { teamId: String(context.teamId) } : {})
         });
-  const snapshotDatasets = new Map(
-    datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset])
-  );
-  if (snapshotIds.some((id) => !snapshotDatasets.has(normalizeEntityId(id))))
-    throw DatasetErrEnum.unExist;
-  const firstIndex = uncheckedDatasetIds.indexOf(normalizedFirstDatasetId);
-  return firstIndex !== -1
-    ? authorizedDatasets[firstIndex]
-    : snapshotDatasets.get(normalizedFirstDatasetId)!;
+  const datasetMap = new Map<
+    string,
+    (typeof datasets)[number] | (typeof authorizedDatasets)[number]
+  >(datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset]));
+  if (snapshotIds.some((id) => !datasetMap.has(id))) throw DatasetErrEnum.unExist;
+
+  uncheckedDatasetIds.forEach((id, index) => {
+    datasetMap.set(id, authorizedDatasets[index]);
+  });
+
+  return allDatasetIds.map((id) => datasetMap.get(id)!);
 };
 
 /**

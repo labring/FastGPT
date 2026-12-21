@@ -12,6 +12,7 @@ import {
   type OpsPerfErrorCode,
   type SearchEngineMetricValue
 } from '@fastgpt/global/common/opsPerf/constants';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getVectorType } from '../vectorDB/constants';
 import {
@@ -22,6 +23,7 @@ import {
   recordPerfStageSpan,
   tagPerfError,
   trackPerfStage,
+  updatePerfContext,
   withPerfContext
 } from './context';
 import { scheduleVectorCountsForPerf } from './vectorCountScheduler';
@@ -65,7 +67,9 @@ export const withDatasetSearchPerf = <T extends DatasetSearchPerfResultShape>(
   fn: () => Promise<T>
 ): Promise<T> =>
   withPerfContext(() => {
-    const uniqueDatasetIds = [...new Set((params.datasetIds ?? []).map(String))].filter(Boolean);
+    const uniqueDatasetIds = [
+      ...new Set((params.datasetIds ?? []).map((id) => normalizeEntityId(String(id))))
+    ].filter(Boolean);
     const initialMode = (params.searchMode ??
       DatasetSearchModeEnum.embedding) as DatasetSearchModeMetricValue;
     const searchEngine = (getVectorType() ?? 'unknown') as SearchEngineMetricValue;
@@ -150,20 +154,32 @@ export const trackDatasetSearchStage = <T>(
   fn: () => Promise<T> | T
 ): Promise<T> => trackPerfStage({ domain: 'dataset.search', stage }, () => fn());
 
-/** 记录集合过滤阶段诊断特征（元数据过滤 / 权限过滤 / 集合数）。 */
+/** 记录集合过滤阶段诊断特征（元数据过滤 / 权限过滤 / 集合数）；多组并发调用时采用累加合并而非覆写。 */
 export const recordDatasetSearchFilterPerf = (detail: {
   hasMetadataFilter: boolean;
   hasPermissionFilter: boolean;
   filterCollectionCount?: number;
   forbidCollectionCount: number;
 }) => {
-  patchPerfContext({
-    domain: 'dataset.search',
-    detail
+  updatePerfContext('dataset.search', (state) => {
+    state.detail.hasMetadataFilter =
+      Boolean(state.detail.hasMetadataFilter) || detail.hasMetadataFilter;
+    state.detail.hasPermissionFilter =
+      Boolean(state.detail.hasPermissionFilter) || detail.hasPermissionFilter;
+    if (detail.filterCollectionCount !== undefined) {
+      state.detail.filterCollectionCount =
+        (typeof state.detail.filterCollectionCount === 'number'
+          ? state.detail.filterCollectionCount
+          : 0) + detail.filterCollectionCount;
+    }
+    state.detail.forbidCollectionCount =
+      (typeof state.detail.forbidCollectionCount === 'number'
+        ? state.detail.forbidCollectionCount
+        : 0) + detail.forbidCollectionCount;
   });
 };
 
-/** 记录向量路由快照汇总的索引规模与 HNSW 搜索宽度，无活跃上下文时跳过汇总计算。 */
+/** 记录向量路由快照汇总的索引规模与 HNSW 搜索宽度，多模型分组并发时跨组求和并重算规模分桶。 */
 export const recordDatasetVectorRoutePerf = ({
   datasetVectorData,
   hnswEfSearch
@@ -172,32 +188,37 @@ export const recordDatasetVectorRoutePerf = ({
   hnswEfSearch: number;
 }) => {
   if (!hasPerfContext('dataset.search')) return;
-  if (datasetVectorData && datasetVectorData.length > 0) {
-    const totalIndexCount = datasetVectorData.reduce((sum, item) => sum + (item.rows ?? 0), 0);
-    const maxDatasetIndexCount = datasetVectorData.reduce(
-      (max, item) => Math.max(max, item.rows ?? 0),
-      0
-    );
-    patchPerfContext({
-      domain: 'dataset.search',
-      dims: {
-        indexScale: resolveDatasetIndexScale(totalIndexCount)
-      },
-      detail: {
-        totalIndexCount,
-        maxDatasetIndexCount,
-        hnswEfSearch
-      }
-    });
-    return;
-  }
-  patchPerfContext({
-    domain: 'dataset.search',
-    detail: { hnswEfSearch }
+  updatePerfContext('dataset.search', (state) => {
+    state.detail.hnswEfSearch =
+      typeof state.detail.hnswEfSearch === 'number'
+        ? Math.max(state.detail.hnswEfSearch, hnswEfSearch)
+        : hnswEfSearch;
+    if (datasetVectorData && datasetVectorData.length > 0) {
+      const groupTotalIndexCount = datasetVectorData.reduce(
+        (sum, item) => sum + (item.rows ?? 0),
+        0
+      );
+      const groupMaxDatasetIndexCount = datasetVectorData.reduce(
+        (max, item) => Math.max(max, item.rows ?? 0),
+        0
+      );
+      const nextTotalIndexCount =
+        (typeof state.detail.totalIndexCount === 'number' ? state.detail.totalIndexCount : 0) +
+        groupTotalIndexCount;
+      const nextMaxDatasetIndexCount = Math.max(
+        typeof state.detail.maxDatasetIndexCount === 'number'
+          ? state.detail.maxDatasetIndexCount
+          : 0,
+        groupMaxDatasetIndexCount
+      );
+      state.detail.totalIndexCount = nextTotalIndexCount;
+      state.detail.maxDatasetIndexCount = nextMaxDatasetIndexCount;
+      state.dims.indexScale = resolveDatasetIndexScale(nextTotalIndexCount);
+    }
   });
 };
 
-/** 记录 PG 向量召回命中 HNSW 或精确扫描的路由详情。 */
+/** 记录 PG 向量召回命中 HNSW 或精确扫描的路由详情，多组并发时取 HNSW 优先与扫描行数最大值。 */
 export const recordDatasetPgRoutePerf = ({
   usesHnsw,
   maxScanTuples
@@ -205,12 +226,15 @@ export const recordDatasetPgRoutePerf = ({
   usesHnsw: boolean;
   maxScanTuples: number;
 }) => {
-  patchPerfContext({
-    domain: 'dataset.search',
-    detail: {
-      pgUsesHnsw: usesHnsw,
-      pgMaxRows: maxScanTuples
-    }
+  updatePerfContext('dataset.search', (state) => {
+    state.detail.pgUsesHnsw =
+      state.detail.pgUsesHnsw === undefined
+        ? usesHnsw
+        : Boolean(state.detail.pgUsesHnsw) || usesHnsw;
+    state.detail.pgMaxRows =
+      typeof state.detail.pgMaxRows === 'number'
+        ? Math.max(state.detail.pgMaxRows, maxScanTuples)
+        : maxScanTuples;
   });
 };
 
@@ -349,9 +373,20 @@ export const trackDatasetEmbeddingPerf = async <T extends { tokens: number }>(
         ...(tokens !== undefined && tokens > 0 ? { totalTokens: tokens } : {})
       }
     });
-    patchPerfContext({
-      domain: 'dataset.search',
-      detail: { embeddingModel: modelLabel }
+    updatePerfContext('dataset.search', (state) => {
+      const current =
+        typeof state.detail.embeddingModel === 'string' ? state.detail.embeddingModel.trim() : '';
+      if (!current) {
+        state.detail.embeddingModel = modelLabel;
+        return;
+      }
+      const existingModels = current
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (!existingModels.includes(modelLabel)) {
+        state.detail.embeddingModel = [...existingModels, modelLabel].join(',');
+      }
     });
   };
 

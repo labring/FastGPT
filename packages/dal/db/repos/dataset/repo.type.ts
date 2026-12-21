@@ -510,14 +510,6 @@ export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetIndexModelRefDTO = z.infer<typeof DatasetIndexModelRefReadSchema>;
 
-/** 检索视觉模型引用窄 Read Schema。 */
-export const DatasetVlmModelRefReadSchema = DatasetReadSchema.pick({
-  _id: true,
-  vlmModelId: true,
-  vlmModel: true
-});
-export type DatasetVlmModelRefDTO = z.infer<typeof DatasetVlmModelRefReadSchema>;
-
 /** 切换向量模型窄 Read Schema。 */
 export const DatasetEmbeddingSwitchReadSchema = DatasetReadSchema.pick({
   _id: true,
@@ -1007,11 +999,6 @@ export type DatasetRepository = {
   listActiveIndexModelRefsByIds: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetIndexModelRefDTO[]>;
-
-  /** 批量查询指定团队内知识库的视觉模型引用（不附加软删除过滤，与历史语义一致）。 */
-  listVlmModelRefsByIds: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetVlmModelRefDTO[]>;
 
   /** 读取切换向量模型所需的知识库窄快照（支持按批量替换模式控制是否投影历史模型名字段）。 */
   findActiveForEmbeddingSwitch: (

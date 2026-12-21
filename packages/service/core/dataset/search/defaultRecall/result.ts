@@ -94,17 +94,25 @@ export const removeDuplicateSearchResults = (data: SearchDataResponseItemType[])
 export const filterSearchResultsByScore = ({
   data,
   usingReRank,
+  isAutoReRank = false,
   searchMode,
-  similarity
+  similarity,
+  disableEmbeddingSimilarityFilter = false
 }: {
   data: SearchDataResponseItemType[];
   usingReRank: boolean;
+  /** 自动触发默认重排时一律跳过原向量余弦 similarity 阈值过滤，仅用户显式开启重排时按重排分过滤。 */
+  isAutoReRank?: boolean;
   searchMode: DatasetSearchModeEnum;
   similarity: number;
+  /** 跨模型/跨源融合且未成功执行重排时，不同源的裸向量分数尺度不可比，禁止按 embedding 分数做阈值过滤。 */
+  disableEmbeddingSimilarityFilter?: boolean;
 }) => {
   const scoreType = usingReRank
-    ? SearchScoreTypeEnum.reRank
-    : searchMode === DatasetSearchModeEnum.embedding
+    ? isAutoReRank
+      ? undefined
+      : SearchScoreTypeEnum.reRank
+    : !disableEmbeddingSimilarityFilter && searchMode === DatasetSearchModeEnum.embedding
       ? SearchScoreTypeEnum.embedding
       : undefined;
 

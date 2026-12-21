@@ -47,7 +47,7 @@ const getEntityId = (value: unknown, specificKey?: string) =>
   (specificKey ? getStringValue(getObjectValue(value, specificKey)) : undefined) ??
   getStringValue(getObjectValue(value, 'id'));
 
-/** 资源快照统一按 type + 规范化 id 去重。 */
+/** 资源快照统一按 type + 规范化后的实体 id 去重与查表（兼容历史大写 Hex ObjectId，保留非 Hex 字符串原样大小写）。 */
 export const getAppResourceKey = (resource: AppResource) =>
   `${resource.type}:${normalizeEntityId(resource.id)}`;
 
@@ -202,7 +202,8 @@ const isFlowNodeType = (value: unknown): value is FlowNodeTypeEnum =>
 const isFlowNodeInputType = (value: unknown): value is FlowNodeInputTypeEnum =>
   typeof value === 'string' && flowNodeInputTypeSet.has(value);
 
-const toExtractableInput = (raw: unknown): FlowNodeInputItemType | undefined => {
+/** 将未校验的节点输入归一化为可用于资源提取与引用判定的 `FlowNodeInputItemType`。 */
+export const toExtractableInput = (raw: unknown): FlowNodeInputItemType | undefined => {
   if (!isRecord(raw) || typeof raw.key !== 'string') return undefined;
   const renderTypeList = Array.isArray(raw.renderTypeList)
     ? raw.renderTypeList.filter(isFlowNodeInputType)

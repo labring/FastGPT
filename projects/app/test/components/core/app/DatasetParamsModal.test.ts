@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   llmModels: [] as { modelId: string; model: string; name: string }[],
   defaultModelId: undefined as string | undefined,
   defaultRerankId: undefined as string | undefined,
+  getUserModelCatalog: vi.fn(),
   rerankToggle: undefined as ((event: { target: { checked: boolean } }) => void) | undefined,
   tab: 'searchMode',
   setTab: vi.fn(),
@@ -48,14 +49,33 @@ vi.mock('react-hook-form', async (importOriginal) => {
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
 }));
-vi.mock('@/web/core/ai/model/modelData', () => ({
-  getModelDefault: vi.fn(async ({ modelType }) => {
-    if (modelType === 'rerank') return { modelId: mocks.defaultRerankId ?? 'rerank-id' };
-    return (
-      mocks.llmModels.find((model) => model.modelId === mocks.defaultModelId) ?? mocks.llmModels[0]
-    );
-  })
+vi.mock('@/web/support/user/useUserStore', () => {
+  const userState = { userInfo: { team: { teamId: 'team-1', tmbId: 'member-1' } } };
+  return {
+    useUserStore: Object.assign(
+      (selector?: (state: typeof userState) => unknown) =>
+        selector ? selector(userState) : userState,
+      { getState: () => userState }
+    )
+  };
+});
+vi.mock('@/web/core/ai/model/catalogApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/web/core/ai/model/catalogApi')>()),
+  getUserModelCatalog: mocks.getUserModelCatalog
 }));
+vi.mock('@/web/core/ai/model/modelData', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/web/core/ai/model/modelData')>();
+  return {
+    ...actual,
+    getModelDefault: vi.fn(async ({ modelType }) => {
+      if (modelType === 'rerank') return { modelId: mocks.defaultRerankId ?? 'rerank-id' };
+      return (
+        mocks.llmModels.find((model) => model.modelId === mocks.defaultModelId) ??
+        mocks.llmModels[0]
+      );
+    })
+  };
+});
 vi.mock('@/components/Select/AIModelSelector', () => ({
   default: (props: unknown) => {
     mocks.selectAiModel(props);
@@ -120,15 +140,64 @@ import DatasetParamsModal, {
   formatDatasetParamsForSubmit,
   type DatasetParamsModalFormType
 } from '@/components/core/app/DatasetParamsModal';
+import { ensureModelCatalog } from '@/web/core/ai/model/modelData';
+import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
+
+const loadRerankCatalog = async ({
+  version,
+  rerankModelIds,
+  defaultRerankId,
+  autoRerankAvailable
+}: {
+  version: string;
+  rerankModelIds: string[];
+  defaultRerankId?: string;
+  autoRerankAvailable: boolean;
+}) => {
+  mocks.getUserModelCatalog.mockResolvedValueOnce({
+    version,
+    data: {
+      models: rerankModelIds.map((modelId) => ({
+        modelId,
+        model: modelId,
+        name: modelId,
+        provider: 'provider',
+        type: ModelTypeEnum.rerank,
+        scope: 'system' as const,
+        isActive: true,
+        config: {}
+      })),
+      providers: [],
+      defaultModelIds: defaultRerankId ? { rerank: defaultRerankId } : {},
+      autoRerankAvailable
+    }
+  });
+  await ensureModelCatalog({ refresh: true });
+};
 
 describe('DatasetParamsModal', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubGlobal('localStorage', {
+      length: 0,
+      setItem: vi.fn(),
+      getItem: () => null,
+      removeItem: vi.fn(),
+      key: () => null
+    });
     mocks.selectAiModel.mockClear();
     mocks.modalProps = undefined;
     mocks.tagFilterRowsProps = undefined;
     mocks.llmModels = [];
     mocks.defaultModelId = undefined;
     mocks.defaultRerankId = undefined;
+    mocks.getUserModelCatalog.mockReset();
+    useUserModelStore.getState().clearAllPersistedCaches();
+    await loadRerankCatalog({
+      version: 'v-default-rerank',
+      rerankModelIds: ['rerank-id'],
+      defaultRerankId: 'rerank-id',
+      autoRerankAvailable: true
+    });
     mocks.rerankToggle = undefined;
     mocks.complete = undefined;
     mocks.completeDisabled = undefined;
@@ -469,5 +538,84 @@ describe('DatasetParamsModal', () => {
         rerankCandidateNum: 20
       } as DatasetParamsModalFormType)
     ).toMatchObject({ rerankCandidateNum: 20 });
+  });
+
+  it('shows automatic rerank description for multi-embedding non-fullText mode when rerank switch is off', async () => {
+    const autoHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(autoHtml).toContain('common:core.dataset.search.auto_rerank_label');
+    expect(autoHtml).toContain('common:core.dataset.search.multi_embedding_auto_rerank_desc');
+
+    const fullTextHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(fullTextHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+
+    // 未部署重排模型（usingReRank 为 undefined，即 !showReRank）时不展示矛盾的“自动使用默认重排模型融合”提示
+    const noRerankDeployedHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: undefined,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(noRerankDeployedHtml).toContain('common:core.ai.Not deploy rerank model');
+    expect(noRerankDeployedHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(noRerankDeployedHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+
+    // 成员无全局默认 R1 权限、仅有次选 R2 权限（defaultModelIds.rerank=R2，但 autoRerankAvailable=false）+ usingReRank=false：
+    // 不展示“自动”和自动重排提示，但跨模型降级 RRF 仍保持隐藏无效的最低相关度阈值。
+    await loadRerankCatalog({
+      version: 'v-r2-only',
+      rerankModelIds: ['rerank-r2'],
+      defaultRerankId: 'rerank-r2',
+      autoRerankAvailable: false
+    });
+    const r2OnlySearchTabHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        similarity: 0.6,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(r2OnlySearchTabHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(r2OnlySearchTabHtml).not.toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+
+    mocks.tab = 'limit';
+    const r2OnlyLimitTabHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        similarity: 0.6,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(r2OnlyLimitTabHtml).toContain('common:core.dataset.search.No support similarity');
   });
 });

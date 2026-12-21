@@ -2733,7 +2733,7 @@ class DatasetsSearchReqScopeFilter(FastGPTRequestModel):
 
 class DatasetsSearchReqScope(FastGPTRequestModel):
     """搜索范围"""
-    dataset_ids: list[str] = Field(validation_alias=AliasChoices("dataset_ids", "datasetIds"), serialization_alias="datasetIds", description="目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限")
+    dataset_ids: list[str] = Field(validation_alias=AliasChoices("dataset_ids", "datasetIds"), serialization_alias="datasetIds", description="目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型")
     filter: DatasetsSearchReqScopeFilter | None = Field(default=None, description="集合与标签筛选，需要服务端提供筛选能力")
 
 
@@ -2754,7 +2754,7 @@ class DatasetsSearchReqRetrieval(FastGPTRequestModel):
 
 
 class DatasetsSearchReqRerankVariant1(FastGPTRequestModel):
-    enabled: Literal[False] = Field(description="关闭重排")
+    enabled: Literal[False] = Field(description="显式关闭重排（跨多索引模型联合检索时也会关闭自动重排，仅走 RRF 融合且不扣重排费）")
 
 
 class DatasetsSearchReqRerankVariant2(FastGPTRequestModel):
@@ -2776,12 +2776,12 @@ class DatasetsSearchReqQueryExtensionVariant2(FastGPTRequestModel):
 
 class DatasetsSearchReqResultVariant1(FastGPTRequestModel):
     max_tokens: int = Field(validation_alias=AliasChoices("max_tokens", "maxTokens"), serialization_alias="maxTokens", description="结果总 token 预算，无业务上限；保留完整数据块，最后一块可能使预算超出")
-    similarity: float | None = Field(default=None, description="沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准")
+    similarity: float | None = Field(default=None, description="沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准")
 
 
 class DatasetsSearchReqResultVariant2(FastGPTRequestModel):
     topk: int | None = Field(default=None, description="返回排序后的前 k 条，范围 1–100；未传两种预算时默认 20，不做 token 过滤")
-    similarity: float | None = Field(default=None, description="沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准")
+    similarity: float | None = Field(default=None, description="沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排或 RRF 降级时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准")
 
 
 class DatasetsSearchReq(FastGPTRequestModel):
@@ -2789,7 +2789,7 @@ class DatasetsSearchReq(FastGPTRequestModel):
     scope: DatasetsSearchReqScope = Field(description="搜索范围")
     query: DatasetsSearchReqQueryVariant1 | DatasetsSearchReqQueryVariant2 = Field(description="搜索内容")
     retrieval: DatasetsSearchReqRetrieval | None = Field(default=None, description="召回配置")
-    rerank: DatasetsSearchReqRerankVariant1 | DatasetsSearchReqRerankVariant2 | None = Field(default=None, description="重排配置；关闭时不能传模型或权重")
+    rerank: DatasetsSearchReqRerankVariant1 | DatasetsSearchReqRerankVariant2 | None = Field(default=None, description="重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用有权调用的默认重排模型融合；显式传入 enabled=false 时一律关闭重排（包括自动重排），仅走 RRF 融合且不产生重排计费；关闭时不能传模型或权重")
     query_extension: DatasetsSearchReqQueryExtensionVariant1 | DatasetsSearchReqQueryExtensionVariant2 | None = Field(default=None, validation_alias=AliasChoices("query_extension", "queryExtension"), serialization_alias="queryExtension", description="查询扩展配置")
     result: DatasetsSearchReqResultVariant1 | DatasetsSearchReqResultVariant2 | None = Field(default=None, description="条数和 token 预算二选一；未指定时默认 topk=20，不设置 token 预算")
     usage_scene: Literal["search", "searchTest"] | None = Field(default=None, validation_alias=AliasChoices("usage_scene", "usageScene"), serialization_alias="usageScene", description="账单用途：search 显示知识库搜索，searchTest 显示搜索测试；不影响检索和权限")
@@ -3072,6 +3072,7 @@ class ModelsCatalogResData(FastGPTResponseModel):
     models: list[ModelsCatalogResDataModelsItem]
     providers: list[ModelsCatalogResDataProvidersItem]
     default_model_ids: ModelsCatalogResDataDefaultModelIds = Field(validation_alias=AliasChoices("default_model_ids", "defaultModelIds"), serialization_alias="defaultModelIds")
+    auto_rerank_available: bool | None = Field(default=None, validation_alias=AliasChoices("auto_rerank_available", "autoRerankAvailable"), serialization_alias="autoRerankAvailable", description="当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）")
 
 
 class ModelsCatalogRes(FastGPTResponseModel):

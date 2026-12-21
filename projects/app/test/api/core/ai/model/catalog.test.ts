@@ -1,8 +1,9 @@
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { LLMModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { setModelTestSnapshot } from '@test/modelCache';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()),
@@ -40,7 +41,7 @@ const model = {
   requestAuth: 'secret',
   config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
 } satisfies LLMModelDataType;
-const version = `4:catalog-version:${hashStr(['catalog-version', model.modelId].join('\n'))}`;
+const version = `5:catalog-version:${hashStr(['catalog-version', model.modelId].join('\n'))}`;
 
 describe('GET /api/core/ai/model/catalog', () => {
   beforeEach(() => {
@@ -271,5 +272,47 @@ describe('GET /api/core/ai/model/catalog', () => {
         }
       })
     );
+  });
+
+  it('reports autoRerankAvailable=false when member only has secondary rerank R2 while keeping R2 as explicit default fallback', async () => {
+    const rerankR1: RerankModelDataType = {
+      modelId: 'rerank-r1',
+      model: 'bge-reranker-r1',
+      name: 'Rerank R1',
+      provider: 'provider',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const rerankR2: RerankModelDataType = {
+      modelId: 'rerank-r2',
+      model: 'bge-reranker-r2',
+      name: 'Rerank R2',
+      provider: 'provider',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    setModelTestSnapshot({
+      version: 'rerank-acl-version',
+      models: [model, rerankR1, rerankR2],
+      configuredDefaultModelIds: { llm: model.modelId, rerank: rerankR1.modelId }
+    });
+
+    // 1. 成员无全局默认 R1 权限、仅有次选 R2 权限：显式选模默认回退到 R2，但自动重排不可用（服务端会降级 RRF）。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([model.modelId, rerankR2.modelId]));
+    const memberResult = await handler(createNextHttpContext({ method: 'GET', query: {} }).req);
+    expect(memberResult.data?.defaultModelIds.rerank).toBe(rerankR2.modelId);
+    expect(memberResult.data?.autoRerankAvailable).toBe(false);
+
+    // 2. 成员拥有全局默认 R1 权限：默认重排与自动重排均为可用。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(
+      new Set([model.modelId, rerankR1.modelId, rerankR2.modelId])
+    );
+    const authorizedResult = await handler(createNextHttpContext({ method: 'GET', query: {} }).req);
+    expect(authorizedResult.data?.defaultModelIds.rerank).toBe(rerankR1.modelId);
+    expect(authorizedResult.data?.autoRerankAvailable).toBe(true);
   });
 });

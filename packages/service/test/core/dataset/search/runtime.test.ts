@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelHandle } from '../../../../core/ai/model/catalog/handle';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createModelHandle } from '../../../../core/ai/model/catalog/handle';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
@@ -347,5 +349,182 @@ describe('createDatasetSearchRuntime', () => {
     });
     expect(mocks.authorized).toHaveBeenCalledExactlyOnceWith({ actor: root, handle });
     expect(mocks.getTmbInfo).not.toHaveBeenCalled();
+  });
+
+  it('auto-resolves optional default rerank for multi-embedding search and degrades cleanly when unavailable', async () => {
+    const dataset2 = { ...dataset, _id: 'dataset-2', vectorModelId: 'embedding-2' };
+    const modelHandle = createModelHandle({
+      models: [
+        {
+          modelId: 'embedding',
+          model: 'embedding',
+          name: 'Embedding 1',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'embedding-2',
+          model: 'embedding-2',
+          name: 'Embedding 2',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'default-rerank',
+          model: 'default-rerank',
+          name: 'Default Rerank',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        }
+      ],
+      configuredDefaultModelIds: { rerank: 'default-rerank' },
+      revision: 0,
+      version: 'test'
+    });
+    mocks.indexModels.mockResolvedValue([dataset, dataset2]);
+
+    // 成员有权使用默认重排 → 自动返回默认重排模型
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    const withDefault = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(withDefault.rerank?.modelId).toBe('default-rerank');
+
+    // 成员无权使用默认重排 → 优雅降级返回 undefined（不抛错）
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2']));
+    const degraded = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degraded.rerank).toBeUndefined();
+
+    // assertAuthModels 抛出 { statusText } 权限错误对象 → 统一通过 isAutoRerankAuthFallbackError 降级为 undefined
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ statusText: ModelErrEnum.unAuthModel });
+    const degradedStatusText = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degradedStatusText.rerank).toBeUndefined();
+
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ statusText: TeamErrEnum.unAuthTeam });
+    const degradedTeamStatusText = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(degradedTeamStatusText.rerank).toBeUndefined();
+
+    // 基础设施异常继续上抛
+    const infraErr = new Error('redis timeout');
+    mocks.authorized.mockResolvedValueOnce(new Set(['embedding', 'embedding-2', 'default-rerank']));
+    mocks.assertModels.mockResolvedValueOnce(undefined).mockRejectedValueOnce(infraErr);
+    await expect(
+      createDatasetSearchRuntime({ modelHandle }).resolveModels({
+        actor,
+        datasets: [dataset, dataset2],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toBe(infraErr);
+  });
+
+  it('does not fall back to a secondary rerank model when the member lacks permission for the global system default', async () => {
+    const dataset2 = { ...dataset, _id: 'dataset-2', vectorModelId: 'embedding-2' };
+    const modelHandle = createModelHandle({
+      models: [
+        {
+          modelId: 'embedding',
+          model: 'embedding',
+          name: 'Embedding 1',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'embedding-2',
+          model: 'embedding-2',
+          name: 'Embedding 2',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.embedding,
+          isActive: true,
+          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+        },
+        {
+          modelId: 'rerank-default-a',
+          model: 'rerank-default-a',
+          name: 'Global Default Rerank A',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        },
+        {
+          modelId: 'rerank-secondary-b',
+          model: 'rerank-secondary-b',
+          name: 'Secondary Rerank B',
+          provider: 'test',
+          scope: ModelScopeEnum.system,
+          type: ModelTypeEnum.rerank,
+          isActive: true,
+          config: {}
+        }
+      ],
+      configuredDefaultModelIds: { rerank: 'rerank-default-a' },
+      revision: 1,
+      version: 'test-multi-rerank'
+    });
+    mocks.indexModels.mockResolvedValue([dataset, dataset2]);
+    // 成员仅有次选模型 B 权限，无全局系统默认 A 权限 -> 必须降级为 undefined，绝不选中 B。
+    mocks.authorized.mockResolvedValueOnce(
+      new Set(['embedding', 'embedding-2', 'rerank-secondary-b'])
+    );
+
+    const resolved = await createDatasetSearchRuntime({ modelHandle }).resolveModels({
+      actor,
+      datasets: [dataset, dataset2],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+
+    expect(resolved.rerank).toBeUndefined();
+    expect(mocks.assertModels).toHaveBeenCalledExactlyOnceWith({
+      actor: { ...actor, teamPermission: tmbInfo.permission },
+      handle: modelHandle,
+      modelIds: [],
+      action: 'use'
+    });
   });
 });

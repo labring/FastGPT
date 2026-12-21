@@ -1,7 +1,9 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
+import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
+import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
@@ -18,6 +20,7 @@ const SearchParamsTip = ({
   limit = 5000,
   responseEmptyText,
   usingReRank = false,
+  hasMultiEmbeddingModels = false,
   usingExtensionQuery,
   queryExtensionModel,
   showTagFilter = false,
@@ -28,6 +31,7 @@ const SearchParamsTip = ({
   limit?: number;
   responseEmptyText?: string;
   usingReRank?: boolean;
+  hasMultiEmbeddingModels?: boolean;
   usingExtensionQuery?: boolean;
   queryExtensionModel?: string;
   showTagFilter?: boolean;
@@ -40,7 +44,13 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const hasSimilarityMode = usingReRank || searchMode === DatasetSearchModeEnum.embedding;
+  const { isAutoReRank } = useAutoRerankAvailability({
+    hasMultiEmbeddingModels,
+    searchMode,
+    usingReRank
+  });
+  const hasSimilarityMode =
+    usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);
   const searchModeLabel = {
     [DatasetSearchModeEnum.embedding]: t('common:core.dataset.search.mode.embedding'),
@@ -94,9 +104,19 @@ const SearchParamsTip = ({
             </Td>
             {hasReRankModel && (
               <Td pt={0} pb={2}>
-                {usingReRank
-                  ? t('common:core.app.whisper.Open')
-                  : t('common:core.app.whisper.Close')}
+                {usingReRank ? (
+                  t('common:core.app.whisper.Open')
+                ) : isAutoReRank ? (
+                  <Flex alignItems={'center'}>
+                    {t('common:core.dataset.search.auto_rerank_label')}
+                    <QuestionTip
+                      ml={1}
+                      label={t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}
+                    />
+                  </Flex>
+                ) : (
+                  t('common:core.app.whisper.Close')
+                )}
               </Td>
             )}
             <Td pt={0} pb={2}>

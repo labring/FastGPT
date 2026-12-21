@@ -856,7 +856,7 @@ export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
 /* ============= search =============== */
 export const DatasetSearchModeWriteSchema = strictEnum(DatasetSearchModeEnum, {
-  reason: '知识库检索模式入参决定召回链路与多库向量模型一致性校验，非法值须返回 400'
+  reason: '知识库检索模式入参决定召回链路与自动重排策略，非法值须返回 400'
 });
 export const DatasetSearchModeReadSchema = fallbackEnum(DatasetSearchModeEnum);
 

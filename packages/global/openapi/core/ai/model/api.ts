@@ -150,7 +150,12 @@ export const GetModelCatalogResponseSchema = z.object({
     .object({
       models: z.array(MyModelItemSchema),
       providers: z.array(ModelProviderSchema),
-      defaultModelIds: ModelDefaultIdsSchema
+      defaultModelIds: ModelDefaultIdsSchema,
+      autoRerankAvailable: z.boolean().optional().meta({
+        example: true,
+        description:
+          '当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）'
+      })
     })
     .optional()
     .meta({ description: '版本变化或成员显式请求创建人资料时返回完整目录；否则版本一致时省略' })

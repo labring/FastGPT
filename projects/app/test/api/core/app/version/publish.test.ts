@@ -71,7 +71,7 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import {
-  loadWorkflowDatasetResource,
+  loadWorkflowDatasetResources,
   loadWorkflowModelResource
 } from '@fastgpt/service/core/workflow/resource/service';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
@@ -1028,7 +1028,7 @@ describe('publish manually selected datasets', () => {
     expect(result.code, JSON.stringify(result)).toBe(200);
     const version = await getAppLatestVersion(String(app._id));
     expect(version.resources).toEqual([{ type: 'dataset', id: String(dataset._id) }]);
-    const loadedDataset = await runWithContext(
+    const loadedDatasets = await runWithContext(
       {
         mcpClientMemory: {},
         checkIsStopping: () => false,
@@ -1038,9 +1038,9 @@ describe('publish manually selected datasets', () => {
           teamId: owner.teamId
         })
       },
-      () => loadWorkflowDatasetResource({ datasetId: String(dataset._id), tmbId: owner.tmbId })
+      () => loadWorkflowDatasetResources({ datasetIds: [String(dataset._id)], tmbId: owner.tmbId })
     );
-    expect(String(loadedDataset._id)).toBe(String(dataset._id));
+    expect(loadedDatasets.map((item) => String(item._id))).toEqual([String(dataset._id)]);
   });
 
   it.each([false, true])(

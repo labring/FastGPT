@@ -18,39 +18,34 @@ const emptyMultiQueryRecallResult = () => ({
 });
 
 /**
- * 默认召回的并行调度层。
- * 这里先统一计算 forbid collection 与 metadata filter，再把同一份 collection 约束
- * 下发给 embedding/full-text 两条召回链路，保证两种召回方式看到的集合范围一致。
+ * 统一计算本轮召回的禁用集合与有效过滤集合（权限可读集合 ∩ metadata 过滤集合），并上报集合过滤性能埋点。
+ * 单模型分组由 `multiQueryRecall` 调用；多模型分组由外层管道共享执行 1 次，避免按模型重复查库。
  */
-export const multiQueryRecall = async ({
+export const resolveCollectionFilterScope = async ({
   teamId,
   datasetIds,
-  model,
-  imageQueries,
   collectionFilterMatch,
   metadataFilterEnabled,
   readableCollectionIdList,
-  embeddingLimit,
-  fullTextLimit,
-  textQueries,
-  imageCaptionQueries,
   stopSignal
 }: {
   teamId: string;
   datasetIds: string[];
-  model: EmbeddingModelDataType;
-  imageQueries: string[];
   collectionFilterMatch?: string;
   metadataFilterEnabled: boolean;
   readableCollectionIdList?: string[];
-  embeddingLimit: number;
-  fullTextLimit: number;
-  textQueries: string[];
-  imageCaptionQueries: string[];
   stopSignal?: AbortSignal;
-}) => {
+}): Promise<{
+  forbidCollectionIdList: string[];
+  filterCollectionIdList?: string[];
+  aborted: boolean;
+}> => {
   if (stopSignal?.aborted) {
-    return emptyMultiQueryRecallResult();
+    return {
+      forbidCollectionIdList: [],
+      filterCollectionIdList: undefined,
+      aborted: true
+    };
   }
 
   const [forbidCollectionIdList, metadataFilterCollectionIdList] = await trackDatasetSearchStage(
@@ -71,7 +66,11 @@ export const multiQueryRecall = async ({
   );
 
   if (stopSignal?.aborted) {
-    return emptyMultiQueryRecallResult();
+    return {
+      forbidCollectionIdList: [],
+      filterCollectionIdList: undefined,
+      aborted: true
+    };
   }
 
   const normalizedForbidCollectionIdList = toUniqueNormalizedIds(forbidCollectionIdList);
@@ -104,7 +103,56 @@ export const multiQueryRecall = async ({
     forbidCollectionCount: normalizedForbidCollectionIdList.length
   });
 
-  if (filterCollectionIdList && filterCollectionIdList.length === 0) {
+  return {
+    forbidCollectionIdList: normalizedForbidCollectionIdList,
+    filterCollectionIdList,
+    aborted: false
+  };
+};
+
+/**
+ * 默认召回的并行调度层。
+ * 这里先统一计算 forbid collection 与 metadata filter，再把同一份 collection 约束
+ * 下发给 embedding/full-text 两条召回链路，保证两种召回方式看到的集合范围一致。
+ */
+export const multiQueryRecall = async ({
+  teamId,
+  datasetIds,
+  model,
+  imageQueries,
+  collectionFilterMatch,
+  metadataFilterEnabled,
+  readableCollectionIdList,
+  embeddingLimit,
+  fullTextLimit,
+  textQueries,
+  imageCaptionQueries,
+  stopSignal
+}: {
+  teamId: string;
+  datasetIds: string[];
+  model: EmbeddingModelDataType;
+  imageQueries: string[];
+  collectionFilterMatch?: string;
+  metadataFilterEnabled: boolean;
+  readableCollectionIdList?: string[];
+  embeddingLimit: number;
+  fullTextLimit: number;
+  textQueries: string[];
+  imageCaptionQueries: string[];
+  stopSignal?: AbortSignal;
+}) => {
+  const { forbidCollectionIdList, filterCollectionIdList, aborted } =
+    await resolveCollectionFilterScope({
+      teamId,
+      datasetIds,
+      collectionFilterMatch,
+      metadataFilterEnabled,
+      readableCollectionIdList,
+      stopSignal
+    });
+
+  if (aborted || (filterCollectionIdList && filterCollectionIdList.length === 0)) {
     return emptyMultiQueryRecallResult();
   }
 
@@ -125,7 +173,7 @@ export const multiQueryRecall = async ({
       textQueries,
       imageCaptionQueries,
       limit: embeddingLimit,
-      forbidCollectionIdList: normalizedForbidCollectionIdList,
+      forbidCollectionIdList,
       filterCollectionIdList,
       stopSignal
     }),
@@ -138,7 +186,7 @@ export const multiQueryRecall = async ({
       ],
       limit: fullTextLimit,
       filterCollectionIdList,
-      forbidCollectionIdList: normalizedForbidCollectionIdList,
+      forbidCollectionIdList,
       stopSignal
     })
   ]);

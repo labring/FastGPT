@@ -3,7 +3,7 @@ import { Box, Button, Grid, Switch, useDisclosure } from '@chakra-ui/react';
 import dynamic from 'next/dynamic';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
-import { parseSelectedDatasetSnapshots } from '@fastgpt/global/common/workflow/input';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -39,16 +39,7 @@ const DatasetPickerInput = ({
 
   const selectedDatasets = useMemo<SelectedDatasetType[]>(() => {
     if (!Array.isArray(value)) return [];
-    return parseSelectedDatasetSnapshots(value).map((snapshot) => ({
-      datasetId: snapshot.datasetId,
-      name: snapshot.name ?? snapshot.datasetId,
-      avatar: snapshot.avatar ?? '',
-      vectorModel: {
-        modelId: snapshot.vectorModel?.modelId,
-        model: snapshot.vectorModel?.model ?? ''
-      },
-      ...(snapshot.error !== undefined ? { error: snapshot.error } : {})
-    }));
+    return normalizeSelectedDatasets(value);
   }, [value]);
 
   const onDelete = (datasetId: string) => {

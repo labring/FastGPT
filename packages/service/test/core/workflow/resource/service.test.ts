@@ -2,15 +2,20 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type { RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { insertAppDoc } from '@test/utils/appFixture';
 import {
+  loadWorkflowAutoRerankModelResource,
   loadWorkflowSkillResources,
   loadWorkflowAppResource,
-  loadWorkflowDatasetResource,
+  loadWorkflowDatasetResources,
   loadWorkflowModelResource,
   isWorkflowResourceError,
   WorkflowResourceError
@@ -187,7 +192,7 @@ describe('workflow resource context', () => {
 
     // root 身份继续传递，但读取快照仍按子工作流团队过滤。
     await runWithResourceContext(childContext, () =>
-      loadWorkflowDatasetResource({ datasetId: 'dataset-2' })
+      loadWorkflowDatasetResources({ datasetIds: ['dataset-2'] })
     );
 
     expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
@@ -238,9 +243,9 @@ describe('workflow resource context', () => {
     });
     mocks.listActiveDatasetsByIds.mockResolvedValueOnce([{ _id: 'local' }]);
     await runWithResourceContext(context, () =>
-      expect(
-        loadWorkflowDatasetResource({ datasetId: 'local', datasetIds: ['local', 'foreign'] })
-      ).rejects.toBe(DatasetErrEnum.unExist)
+      expect(loadWorkflowDatasetResources({ datasetIds: ['local', 'foreign'] })).rejects.toBe(
+        DatasetErrEnum.unExist
+      )
     );
     expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
       ids: ['local', 'foreign'],
@@ -284,15 +289,37 @@ describe('workflow resource context', () => {
     });
     await runWithResourceContext(context, async () => {
       await expect(
-        loadWorkflowDatasetResource({ datasetId: 'local', tmbId: 'root' })
-      ).resolves.toMatchObject({ _id: 'local' });
+        loadWorkflowDatasetResources({ datasetIds: ['local'], tmbId: 'root' })
+      ).resolves.toEqual([expect.objectContaining({ _id: 'local' })]);
       await expect(
-        loadWorkflowDatasetResource({ datasetId: 'foreign', tmbId: 'root' })
+        loadWorkflowDatasetResources({ datasetIds: ['foreign'], tmbId: 'root' })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset);
     });
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(
       expect.objectContaining({ isRoot: true })
     );
+  });
+
+  it('loads all authorized and snapshot datasets in input deduplicated order via loadWorkflowDatasetResources', async () => {
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: 'snap-ds' }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([
+      { _id: 'snap-ds', teamId: 'current-team', vectorModelId: 'embed-1' }
+    ]);
+    mocks.authDatasetByTmbId.mockResolvedValueOnce({
+      dataset: { _id: 'dyn-ds', teamId: 'current-team', vectorModelId: 'embed-2' }
+    });
+
+    const datasets = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResources({
+        datasetIds: ['dyn-ds', 'snap-ds', 'dyn-ds'],
+        tmbId: 'tmb-1'
+      })
+    );
+
+    expect(datasets.map((item) => String(item._id))).toEqual(['dyn-ds', 'snap-ds']);
   });
 
   it('rejects a foreign team model from a snapshot without falling back, while system tools keep static access', async () => {
@@ -521,7 +548,7 @@ describe('workflow resource context', () => {
       expect(mocks.assertAuthModels).not.toHaveBeenCalled();
 
       // 命中静态快照的知识库按 ID 直接读取，且因无 teamId 跳过团队限制。
-      await loadWorkflowDatasetResource({ datasetId: 'dataset-2' });
+      await loadWorkflowDatasetResources({ datasetIds: ['dataset-2'] });
       expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledWith({
         ids: ['dataset-2']
       });
@@ -546,18 +573,17 @@ describe('workflow resource context', () => {
     });
   });
 
-  it('authorizes only missing dataset IDs and reuses the first loaded entity', async () => {
+  it('authorizes only missing dataset IDs and returns all datasets in order', async () => {
     const context = createWorkflowResourceContext({
       resources: [{ type: 'dataset', id: 'snapshot' }]
     });
     await runWithResourceContext(context, async () => {
       await expect(
-        loadWorkflowDatasetResource({
-          datasetId: 'member',
+        loadWorkflowDatasetResources({
           datasetIds: ['member', 'snapshot'],
           tmbId: 'member'
         })
-      ).resolves.toEqual({ _id: 'member' });
+      ).resolves.toEqual([{ _id: 'member' }, { _id: 'snapshot', teamId: undefined }]);
     });
     expect(mocks.authDatasetByTmbId).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ datasetId: 'member' })
@@ -573,8 +599,7 @@ describe('workflow resource context', () => {
     });
     await runWithResourceContext(context, () =>
       expect(
-        loadWorkflowDatasetResource({
-          datasetId: 'snapshot',
+        loadWorkflowDatasetResources({
           datasetIds: ['snapshot', 'forbidden'],
           tmbId: 'member'
         })
@@ -596,7 +621,7 @@ describe('workflow resource context', () => {
     appRepoOverrides.findActiveById = vi.fn().mockRejectedValueOnce(error);
     try {
       await runWithResourceContext(context, async () => {
-        await expect(loadWorkflowDatasetResource({ datasetId: 'dataset' })).rejects.toBe(error);
+        await expect(loadWorkflowDatasetResources({ datasetIds: ['dataset'] })).rejects.toBe(error);
         await expect(
           loadWorkflowAppResource({ appId: 'tool', type: 'tool', tmbId: 'member' })
         ).rejects.toBe(error);
@@ -643,19 +668,18 @@ describe('workflow resource context', () => {
     });
     await runWithResourceContext(context, async () => {
       await expect(
-        loadWorkflowDatasetResource({
-          datasetId: datasetId.toUpperCase(),
+        loadWorkflowDatasetResources({
           datasetIds: [datasetId.toUpperCase(), datasetId.toLowerCase()],
           tmbId: 'member'
         })
-      ).resolves.toEqual({ _id: datasetId, teamId });
+      ).resolves.toEqual([{ _id: datasetId, teamId }]);
 
       expect(mocks.authDatasetByTmbId).toHaveBeenCalledTimes(1);
       expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
 
       await expect(
-        loadWorkflowDatasetResource({
-          datasetId: foreignDatasetId.toUpperCase(),
+        loadWorkflowDatasetResources({
+          datasetIds: [foreignDatasetId.toUpperCase()],
           tmbId: 'member'
         })
       ).rejects.toBe(DatasetErrEnum.unAuthDataset);
@@ -752,6 +776,235 @@ describe('workflow resource context', () => {
         })
       ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
     });
+  });
+
+  it('P1 #6: loadWorkflowDatasetResources normalizes uppercase hex datasetIds against lowercase snapshot entries', async () => {
+    const lowerId = '507f1f77bcf86cd799439011';
+    const upperId = '507F1F77BCF86CD799439011';
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([{ _id: lowerId, vectorModelId: 'emb-a' }]);
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: lowerId }],
+      teamId: 'team-1'
+    });
+
+    const datasets = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResources({
+        datasetIds: [upperId, lowerId]
+      })
+    );
+
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+    expect(mocks.listActiveDatasetsByIds).toHaveBeenCalledExactlyOnceWith({
+      ids: [lowerId],
+      teamId: 'team-1'
+    });
+    expect(datasets).toEqual([{ _id: lowerId, vectorModelId: 'emb-a' }]);
+  });
+
+  it('A1: loadWorkflowAutoRerankModelResource prefers snapshot for anonymous/member callers, degrades on unAuthTeam/unAuthModel, and propagates DB errors', async () => {
+    const defaultRerank: RerankModelDataType = {
+      modelId: '507f1f77bcf86cd7994390aa',
+      model: 'bge-reranker',
+      name: 'BGE Reranker',
+      provider: 'BAAI',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const modelHandle = createModelHandle({
+      models: [defaultRerank],
+      configuredDefaultModelIds: { rerank: defaultRerank.modelId },
+      revision: 1,
+      version: 'auto-rerank-a1-v1'
+    });
+
+    // 1. 匿名外链（tmbId 为空）且默认 Rerank 命中快照 -> 直接放行，不查成员权限
+    const snapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: defaultRerank.modelId }],
+      teamId: 'team-1'
+    });
+    const fromSnapshot = await runWithResourceContext(snapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    expect(fromSnapshot).toEqual(defaultRerank);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+    // 2. 未命中快照且无 tmbId（非 root）-> 优雅降级 undefined
+    const emptyContext = createWorkflowResourceContext({
+      resources: [],
+      teamId: 'team-1'
+    });
+    const anonMiss = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    expect(anonMiss).toBeUndefined();
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+
+    // 3. 未命中快照且 tmbId 失效（抛 TeamErrEnum.unAuthTeam）-> 优雅降级 undefined 不崩溃
+    mocks.getAuthorizedModelIds.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
+    const unAuthTeamDegraded = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb' },
+        modelHandle
+      })
+    );
+    expect(unAuthTeamDegraded).toBeUndefined();
+
+    // 4. 未命中快照且 assertAuthModels 抛 ModelErrEnum.unAuthModel -> 优雅降级 undefined
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([defaultRerank.modelId]));
+    mocks.assertAuthModels.mockRejectedValueOnce(ModelErrEnum.unAuthModel);
+    const unAuthModelDegraded = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+        modelHandle
+      })
+    );
+    expect(unAuthModelDegraded).toBeUndefined();
+
+    // 5. 基础设施异常（如 DB/Redis 连接中断）继续上抛
+    const dbErr = new Error('Redis connection lost');
+    mocks.getAuthorizedModelIds.mockRejectedValueOnce(dbErr);
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          modelHandle
+        })
+      )
+    ).rejects.toBe(dbErr);
+
+    // 6. 已发布快照含大写 Hex modelId，运行期匿名外链与无个人 ACL 成员均可命中快照
+    const upperModelSnapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: defaultRerank.modelId.toUpperCase() }],
+      teamId: 'team-1'
+    });
+    mocks.getAuthorizedModelIds.mockClear();
+    mocks.assertAuthModels.mockClear();
+    const upperAnonHit = await runWithResourceContext(upperModelSnapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: '' },
+        modelHandle
+      })
+    );
+    const upperMemberHit = await runWithResourceContext(upperModelSnapshotContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-without-acl' },
+        modelHandle
+      })
+    );
+    expect(upperAnonHit).toEqual(defaultRerank);
+    expect(upperMemberHit).toEqual(defaultRerank);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+  });
+
+  it('only checks global system default rerank A on member fallback and never selects secondary rerank B', async () => {
+    const defaultRerankA: RerankModelDataType = {
+      modelId: '507f1f77bcf86cd7994390a1',
+      model: 'rerank-default-a',
+      name: 'Default Rerank A',
+      provider: 'test',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const secondaryRerankB: RerankModelDataType = {
+      modelId: '507f1f77bcf86cd7994390b2',
+      model: 'rerank-secondary-b',
+      name: 'Secondary Rerank B',
+      provider: 'test',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const realHandle = createModelHandle({
+      models: [defaultRerankA, secondaryRerankB],
+      configuredDefaultModelIds: { rerank: defaultRerankA.modelId },
+      revision: 1,
+      version: 'test-multi-rerank'
+    });
+    const emptyContext = createWorkflowResourceContext({
+      resources: [],
+      teamId: 'team-1'
+    });
+
+    // 成员仅有次选模型 B 权限，无全局默认 A 权限 -> 返回 undefined，且不触发 assertAuthModels。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([secondaryRerankB.modelId]));
+    mocks.assertAuthModels.mockClear();
+    const denied = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-only-b' },
+        modelHandle: realHandle
+      })
+    );
+    expect(denied).toBeUndefined();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+
+    // 成员有全局默认 A 权限 -> 仅校验 A 并返回 A。
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(
+      new Set([defaultRerankA.modelId, secondaryRerankB.modelId])
+    );
+    const allowed = await runWithResourceContext(emptyContext, () =>
+      loadWorkflowAutoRerankModelResource({
+        appTeamId: 'team-1',
+        userInfo: { teamId: 'team-1', tmbId: 'member-with-a' },
+        modelHandle: realHandle
+      })
+    );
+    expect(allowed?.modelId).toBe(defaultRerankA.modelId);
+    expect(mocks.assertAuthModels).toHaveBeenCalledExactlyOnceWith({
+      actor: { teamId: 'team-1', tmbId: 'member-with-a', isRoot: false },
+      handle: realHandle,
+      modelIds: [defaultRerankA.modelId],
+      action: 'use'
+    });
+  });
+
+  it('matches uppercase hex datasetId stored in published snapshots for both anonymous outlinks and members without personal ACL', async () => {
+    const lowerDatasetId = '507f1f77bcf86cd799439011';
+    const upperDatasetId = lowerDatasetId.toUpperCase();
+    const snapshotContext = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: upperDatasetId }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValue([
+      { _id: lowerDatasetId, teamId: 'current-team', vectorModelId: 'embed-1' }
+    ]);
+
+    // 匿名外链（无 tmbId）分别传大写与小写 datasetId 均命中快照
+    for (const inputId of [upperDatasetId, lowerDatasetId]) {
+      const anonymousDatasets = await runWithResourceContext(snapshotContext, () =>
+        loadWorkflowDatasetResources({ datasetIds: [inputId] })
+      );
+      expect(anonymousDatasets.map((item) => String(item._id))).toEqual([lowerDatasetId]);
+    }
+
+    // 无个人 ACL 成员分别传大写与小写 datasetId 均命中快照，不触发 authDatasetByTmbId
+    for (const inputId of [upperDatasetId, lowerDatasetId]) {
+      const memberDatasets = await runWithResourceContext(snapshotContext, () =>
+        loadWorkflowDatasetResources({ datasetIds: [inputId], tmbId: 'member-no-acl' })
+      );
+      expect(memberDatasets.map((item) => String(item._id))).toEqual([lowerDatasetId]);
+    }
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
   });
 });
 

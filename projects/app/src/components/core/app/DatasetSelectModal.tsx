@@ -23,7 +23,9 @@ import type {
 } from '@fastgpt/global/common/parentFolder/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useTranslation } from 'next-i18next';
 import MyModal from '@fastgpt/web/components/common/MyModal';
@@ -35,6 +37,7 @@ import QuickCreateDatasetModal from '@/pageComponents/app/detail/components/Quic
 import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
+import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 
 type SelectableDatasetListItem = DatasetListItemType & {
   vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
@@ -48,10 +51,12 @@ const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatas
 // Dataset selection modal component
 export const DatasetSelectModal = ({
   defaultSelectedDatasets = [],
+  searchMode,
   onChange,
   onClose
 }: {
   defaultSelectedDatasets: SelectedDatasetType[];
+  searchMode?: `${DatasetSearchModeEnum}`;
   onChange: (e: SelectedDatasetType[]) => void;
   onClose: () => void;
 }) => {
@@ -71,6 +76,9 @@ export const DatasetSelectModal = ({
 
   const [parentId, setParentId] = useState<ParentIdType>('');
   const [searchKey, setSearchKey] = useState('');
+  const [cachedDatasetMap, setCachedDatasetMap] = useState<Map<string, DatasetListItemType>>(
+    () => new Map()
+  );
   const {
     data = {
       datasets: [],
@@ -93,13 +101,63 @@ export const DatasetSelectModal = ({
     },
     {
       manual: false,
-      refreshDeps: [parentId, searchKey]
+      refreshDeps: [parentId, searchKey],
+      onSuccess: ({ datasets: loaded }) => {
+        if (loaded.length === 0) return;
+        setCachedDatasetMap((prev) => {
+          let changed = false;
+          const next = new Map(prev);
+          for (const item of loaded) {
+            if (!item.vectorModel) continue;
+            const existing = next.get(item._id);
+            if (
+              !existing ||
+              existing.vectorModel?.modelId !== item.vectorModel.modelId ||
+              existing.vectorModel?.model !== item.vectorModel.model ||
+              existing.vectorModel?.name !== item.vectorModel.name
+            ) {
+              next.set(item._id, item);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     }
   );
   const { datasets, paths } = data;
 
-  // The vector model of the first selected dataset
-  const activeVectorModelId = availableSelectedDatasets[0]?.vectorModel?.modelId;
+  // 合并历史目录/搜索缓存与当前列表，切换目录或搜索后仍保留已选知识库的 vectorModel 回填信息。
+  const loadedDatasetMap = useMemo(() => {
+    const merged = new Map(cachedDatasetMap);
+    datasets.forEach((item) => {
+      if (item.vectorModel) {
+        merged.set(item._id, item);
+      }
+    });
+    return merged;
+  }, [cachedDatasetMap, datasets]);
+  // 从已加载缓存中按 _id 回填缺失的 vectorModel，兼容历史未存 modelId 或旧入口只存基本字段的已选知识库。
+  const enrichedSelectedDatasets = useMemo(
+    () =>
+      availableSelectedDatasets.map((selected) => {
+        const loaded = loadedDatasetMap.get(selected.datasetId);
+        if (!loaded?.vectorModel) return selected;
+        if (selected.vectorModel?.modelId && selected.vectorModel?.model) {
+          return selected;
+        }
+        return {
+          ...selected,
+          vectorModel: loaded.vectorModel
+        };
+      }),
+    [availableSelectedDatasets, loadedDatasetMap]
+  );
+
+  const hasMultiEmbeddingModels = useMemo(
+    () => hasMultipleDatasetEmbeddingModels(enrichedSelectedDatasets),
+    [enrichedSelectedDatasets]
+  );
 
   // Check if a dataset is selected
   const isDatasetSelected = useCallback(
@@ -109,37 +167,25 @@ export const DatasetSelectModal = ({
     [availableSelectedDatasets]
   );
 
-  // Check if a dataset is disabled (vector model mismatch)
-  const isDatasetDisabled = (item: DatasetListItemType) => {
-    if (!isSelectableDataset(item)) return true;
-    return !!activeVectorModelId && activeVectorModelId !== item.vectorModel.modelId;
-  };
+  // 仅禁用文件夹、未知类型或索引模型缺失/停用的知识库，允许自由多选不同 Embedding 模型的原生知识库。
+  const isDatasetDisabled = (item: DatasetListItemType) => !isSelectableDataset(item);
 
-  // Cache compatible datasets by vector model to avoid repeated filtering
-  const compatibleDatasetsByModel = useMemo(() => {
-    const visibleDatasets = datasets.filter(isSelectableDataset);
+  // 当前列表内全部可选知识库（不再按首个选中库的向量模型过滤）。
+  const selectableDatasets = useMemo(() => datasets.filter(isSelectableDataset), [datasets]);
 
-    const targetModelId = activeVectorModelId ?? visibleDatasets[0]?.vectorModel?.modelId;
-    if (!targetModelId) {
-      return [];
-    }
-
-    return visibleDatasets.filter((item) => item.vectorModel.modelId === targetModelId);
-  }, [datasets, activeVectorModelId]);
-
-  // Check if all compatible datasets are selected
+  // Check if all selectable datasets in current view are selected
   const isAllSelected = useMemo(() => {
-    if (compatibleDatasetsByModel.length === 0) {
+    if (selectableDatasets.length === 0) {
       return false;
     }
 
     const selectedDatasetIds = new Set(
       availableSelectedDatasets.map((dataset) => dataset.datasetId)
     );
-    return compatibleDatasetsByModel.every((item: DatasetListItemType) =>
+    return selectableDatasets.every((item: DatasetListItemType) =>
       selectedDatasetIds.has(item._id)
     );
-  }, [availableSelectedDatasets, compatibleDatasetsByModel]);
+  }, [availableSelectedDatasets, selectableDatasets]);
 
   const onSelect = (item: DatasetListItemType, checked: boolean) => {
     if (item.type === UNKNOWN_ENUM_VALUE) {
@@ -150,12 +196,6 @@ export const DatasetSelectModal = ({
         return toast({
           status: 'error',
           title: t('app:dataset.Missing_index_model_select_tip')
-        });
-      }
-      if (isDatasetDisabled(item)) {
-        return toast({
-          status: 'warning',
-          title: t('app:dataset.Select_dataset_model_tip')
         });
       }
       setSelectedDatasets((prev) => [
@@ -180,6 +220,11 @@ export const DatasetSelectModal = ({
   const isRootEmpty = useMemo(() => {
     return datasets.length === 0 && paths.length === 0 && !searchKey && !isFetching;
   }, [datasets.length, isFetching, paths.length, searchKey]);
+  const { isAutoReRank: showAutoRerankTip } = useAutoRerankAvailability({
+    hasMultiEmbeddingModels,
+    searchMode,
+    enabled: !isRootEmpty
+  });
 
   // Render component
   return (
@@ -418,12 +463,13 @@ export const DatasetSelectModal = ({
                     <Flex mt={3} px={4} justify="space-between" align="center">
                       <Checkbox
                         isChecked={isAllSelected}
+                        isDisabled={selectableDatasets.length === 0}
                         onChange={(e) => {
                           if (e.target.checked) {
-                            const compatibleDatasets = compatibleDatasetsByModel.filter(
+                            const unselectedDatasets = selectableDatasets.filter(
                               (dataset) => !isDatasetSelected(dataset._id)
                             );
-                            const newSelections = compatibleDatasets.map((item) => ({
+                            const newSelections = unselectedDatasets.map((item) => ({
                               datasetId: item._id,
                               avatar: item.avatar,
                               name: item.name,
@@ -431,9 +477,7 @@ export const DatasetSelectModal = ({
                             }));
                             setSelectedDatasets((prev) => [...prev, ...newSelections]);
                           } else {
-                            const datasetIdsToRemove = compatibleDatasetsByModel.map(
-                              (item) => item._id
-                            );
+                            const datasetIdsToRemove = selectableDatasets.map((item) => item._id);
                             setSelectedDatasets((prev) =>
                               prev.filter(
                                 (dataset) => !datasetIdsToRemove.includes(dataset.datasetId)
@@ -471,47 +515,73 @@ export const DatasetSelectModal = ({
                         {availableSelectedDatasets.length === 0 && !isFetching && (
                           <EmptyTip text={t('app:No_selected_dataset')} />
                         )}
-                        {availableSelectedDatasets.map((item) => (
-                          <Flex
-                            key={item.datasetId}
-                            px={2}
-                            py={1.5}
-                            borderRadius="md"
-                            _hover={{ bg: 'myGray.50' }}
-                            cursor="pointer"
-                            alignItems="center"
-                          >
-                            <Avatar
-                              src={item.avatar}
-                              w={6}
-                              h={6}
-                              borderRadius="sm"
-                              mr={3}
-                              flexShrink={0}
-                            />
-                            <Box flex={1} minW={0} mr={2}>
-                              <MyTooltip label={item.name} showOnlyWhenOverflow>
-                                <Box fontSize="sm" className="textEllipsis" lineHeight={1.2}>
-                                  {item.name}
-                                </Box>
-                              </MyTooltip>
-                            </Box>
-                            <IconButton
-                              aria-label="Remove"
-                              icon={<CloseIcon w={2.5} h={2.5} />}
-                              size="xs"
-                              variant="ghost"
-                              color="black"
-                              flexShrink={0}
-                              _hover={{ bg: 'myGray.200' }}
-                              onClick={() =>
-                                setSelectedDatasets((prev) =>
-                                  prev.filter((dataset) => dataset.datasetId !== item.datasetId)
-                                )
-                              }
-                            />
-                          </Flex>
-                        ))}
+                        {enrichedSelectedDatasets.map((item) => {
+                          const loadedVectorModel = loadedDatasetMap.get(
+                            item.datasetId
+                          )?.vectorModel;
+                          const vectorModelLabel =
+                            loadedVectorModel?.name ||
+                            (item.vectorModel &&
+                            'name' in item.vectorModel &&
+                            typeof item.vectorModel.name === 'string'
+                              ? item.vectorModel.name
+                              : undefined) ||
+                            item.vectorModel?.model;
+                          return (
+                            <Flex
+                              key={item.datasetId}
+                              px={2}
+                              py={1.5}
+                              borderRadius="md"
+                              _hover={{ bg: 'myGray.50' }}
+                              cursor="pointer"
+                              alignItems="center"
+                            >
+                              <Avatar
+                                src={item.avatar}
+                                w={6}
+                                h={6}
+                                borderRadius="sm"
+                                mr={3}
+                                flexShrink={0}
+                              />
+                              <Box flex={1} minW={0} mr={2}>
+                                <MyTooltip label={item.name} showOnlyWhenOverflow>
+                                  <Box fontSize="sm" className="textEllipsis" lineHeight={1.2}>
+                                    {item.name}
+                                  </Box>
+                                </MyTooltip>
+                                {vectorModelLabel && (
+                                  <MyTooltip label={vectorModelLabel} showOnlyWhenOverflow>
+                                    <Box
+                                      fontSize="xs"
+                                      color="myGray.500"
+                                      className="textEllipsis"
+                                      lineHeight={1.2}
+                                      mt={0.5}
+                                    >
+                                      {t('app:Index')}: {vectorModelLabel}
+                                    </Box>
+                                  </MyTooltip>
+                                )}
+                              </Box>
+                              <IconButton
+                                aria-label="Remove"
+                                icon={<CloseIcon w={2.5} h={2.5} />}
+                                size="xs"
+                                variant="ghost"
+                                color="black"
+                                flexShrink={0}
+                                _hover={{ bg: 'myGray.200' }}
+                                onClick={() =>
+                                  setSelectedDatasets((prev) =>
+                                    prev.filter((dataset) => dataset.datasetId !== item.datasetId)
+                                  )
+                                }
+                              />
+                            </Flex>
+                          );
+                        })}
                       </VStack>
                     </>
                   )}
@@ -550,7 +620,7 @@ export const DatasetSelectModal = ({
               </Button>
             ) : (
               <HStack spacing={3} align="center">
-                {!isRootEmpty && (
+                {showAutoRerankTip && (
                   <Flex
                     px={3}
                     py={1.5}
@@ -561,18 +631,19 @@ export const DatasetSelectModal = ({
                     color={'primary.600'}
                     gap={1}
                   >
-                    <MyIcon name={'common/info'} w={3.5} />
-                    {t('app:dataset.Select_dataset_model_tip')}
+                    <MyIcon name={'common/info'} w={3.5} flexShrink={0} />
+                    {t('common:core.dataset.search.multi_embedding_auto_rerank_tip')}
                   </Flex>
                 )}
                 <Button
                   px={3.5}
                   maxH={8}
+                  flexShrink={0}
                   fontSize={'mini'}
                   onClick={() => {
                     // Close modal and return selected datasets
                     onClose();
-                    onChange(availableSelectedDatasets);
+                    onChange(enrichedSelectedDatasets);
                   }}
                 >
                   {t('common:Confirm')}

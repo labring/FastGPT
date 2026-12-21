@@ -1,12 +1,18 @@
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type {
+  EmbeddingModelDataType,
+  RerankModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetSearchInput } from '@fastgpt/global/core/dataset/search/type';
 import {
   DatasetSearchParamsSchema,
   DatasetSearchResultSchema
 } from '@fastgpt/global/core/dataset/search/type';
+import { createModelHandle } from '../../../../core/ai/model/catalog/handle';
+import { resolveAutoRerankModel } from '../../../../core/dataset/search/autoRerank';
 import type { DatasetSearchProps } from '../../../../core/dataset/search/type';
 import { search } from '../../../../core/dataset/search/service';
 
@@ -230,22 +236,202 @@ describe('member knowledge search orchestration', () => {
     expect(mocks.recall).not.toHaveBeenCalled();
   });
 
-  it('rejects incompatible vector models while allowing full-text joint retrieval', async () => {
+  it('supports multi-embedding joint search with auto default rerank and per-model embedding billing', async () => {
+    const embedding2 = { ...embedding, modelId: 'different-model', name: 'Embedding 2' };
     mocks.models.mockResolvedValue({
-      embeddings: [embedding, { ...embedding, modelId: 'different-model' }]
+      embeddings: [embedding, embedding2],
+      rerank
     });
-    await expect(run().promise).rejects.toMatchObject({
-      name: 'UserConfigError',
-      message: 'Multi-dataset vector search requires all datasets to use the same embedding model',
-      displayMessage: 'dataset:search_embedding_models_must_match'
+    mocks.recall.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 35,
+      embeddingUsages: [
+        { model: embedding, inputTokens: 15 },
+        { model: embedding2, inputTokens: 20 }
+      ],
+      reRankInputTokens: 25,
+      searchMode: 'embedding',
+      limit: Infinity,
+      similarity: 0,
+      usingReRank: true,
+      usingSimilarityFilter: true
     });
-    expect(mocks.recall).not.toHaveBeenCalled();
+
+    const { deps, promise } = run();
+    const result = await promise;
+
+    expect(mocks.models).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowAutoRerank: true
+      })
+    );
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetModels: [
+          { datasetId: ids[0], model: embedding },
+          { datasetId: ids[1], model: embedding2 }
+        ],
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankModel: rerank,
+        rerankWeight: 1
+      })
+    );
+    expect(deps.onUsage).toHaveBeenCalledExactlyOnceWith({
+      items: [
+        {
+          phase: 'embedding',
+          model: embedding,
+          inputTokens: 15,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        },
+        {
+          phase: 'embedding',
+          model: embedding2,
+          inputTokens: 20,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        },
+        {
+          phase: 'rerank',
+          model: rerank,
+          inputTokens: 25,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        }
+      ]
+    });
+    expect(result.meta).toMatchObject({
+      usingReRank: true,
+      usingSimilarityFilter: true
+    });
+  });
+
+  it('gracefully degrades to RRF when multi-embedding search has no default rerank model and skips auto-rerank in fullTextRecall', async () => {
+    const embedding2 = { ...embedding, modelId: 'different-model', name: 'Embedding 2' };
+    mocks.models.mockResolvedValue({
+      embeddings: [embedding, embedding2],
+      rerank: undefined
+    });
+    mocks.recall.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 18,
+      embeddingUsages: [
+        { model: embedding, inputTokens: 8 },
+        { model: embedding2, inputTokens: 10 }
+      ],
+      reRankInputTokens: 0,
+      searchMode: 'embedding',
+      limit: Infinity,
+      similarity: 0.6,
+      usingReRank: false,
+      usingSimilarityFilter: false
+    });
+
+    const { deps, promise } = run();
+    const result = await promise;
+
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usingReRank: false,
+        isAutoReRank: false,
+        rerankModel: undefined,
+        rerankWeight: undefined
+      })
+    );
+    expect(result.meta).toMatchObject({
+      usingReRank: false,
+      usingSimilarityFilter: false
+    });
+    expect(deps.onUsage).toHaveBeenCalledWith({
+      items: [
+        expect.objectContaining({ phase: 'embedding', model: embedding, inputTokens: 8 }),
+        expect.objectContaining({ phase: 'embedding', model: embedding2, inputTokens: 10 })
+      ]
+    });
+
+    mocks.models.mockClear();
     await run({
       scope: { datasetIds: ids },
       query: { text: 'question' },
       retrieval: { mode: DatasetSearchModeEnum.fullTextRecall }
     }).promise;
-    expect(mocks.recall).toHaveBeenCalledTimes(1);
+    expect(mocks.models).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowAutoRerank: false
+      })
+    );
+  });
+
+  it('marks isAutoReRank accurately across mixedRecall auto-rerank vs explicit rerank', async () => {
+    const embedding2 = { ...embedding, modelId: 'different-model', name: 'Embedding 2' };
+    mocks.models.mockResolvedValue({
+      embeddings: [embedding, embedding2],
+      rerank
+    });
+    mocks.recall.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 20,
+      reRankInputTokens: 15,
+      searchMode: 'mixedRecall',
+      limit: Infinity,
+      similarity: 0.99,
+      usingReRank: true,
+      usingSimilarityFilter: false
+    });
+
+    const autoResult = await run({
+      scope: { datasetIds: ids },
+      query: { text: 'question' },
+      retrieval: { mode: DatasetSearchModeEnum.mixedRecall },
+      result: { similarity: 0.99 }
+    }).promise;
+
+    expect(mocks.recall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankWeight: 1
+      })
+    );
+    expect(autoResult.meta).toMatchObject({
+      usingReRank: true,
+      usingSimilarityFilter: false
+    });
+
+    mocks.recall.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 20,
+      reRankInputTokens: 15,
+      searchMode: 'mixedRecall',
+      limit: Infinity,
+      similarity: 0.5,
+      usingReRank: true,
+      usingSimilarityFilter: true
+    });
+
+    const explicitResult = await run({
+      scope: { datasetIds: ids },
+      query: { text: 'question' },
+      retrieval: { mode: DatasetSearchModeEnum.mixedRecall },
+      rerank: { enabled: true, weight: 0.6 },
+      result: { similarity: 0.5 }
+    }).promise;
+
+    expect(mocks.recall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        usingReRank: true,
+        isAutoReRank: false,
+        rerankWeight: 0.6
+      })
+    );
+    expect(explicitResult.meta).toMatchObject({
+      usingReRank: true,
+      usingSimilarityFilter: true
+    });
   });
 
   it('rejects foreign image keys before signing and supports image-only searches', async () => {
@@ -474,5 +660,250 @@ describe('member knowledge search orchestration', () => {
         datasetIds: [hexDatasetId]
       })
     );
+  });
+
+  it('3A: distinguishes omitted rerank (triggers auto-rerank) from explicit rerank: { enabled: false } (pure RRF, zero rerank billing)', async () => {
+    const embeddingB = { ...embedding, modelId: 'embedding-model-b', model: 'embed-b' };
+    mocks.models.mockImplementation(
+      async ({ datasets, rerank: rerankConfig, allowAutoRerank }) => ({
+        embeddings: datasets.map((_: unknown, index: number) =>
+          index === 0 ? embedding : embeddingB
+        ),
+        rerank: rerankConfig.enabled || allowAutoRerank ? rerank : undefined
+      })
+    );
+    mocks.recall.mockImplementation(async (params) => ({
+      searchRes: [],
+      embeddingTokens: 20,
+      embeddingUsages: [
+        { model: embedding, inputTokens: 8 },
+        { model: embeddingB, inputTokens: 12 }
+      ],
+      reRankInputTokens: params.usingReRank ? 15 : 0,
+      searchMode: params.searchMode,
+      limit: params.limit,
+      similarity: params.similarity,
+      usingReRank: Boolean(params.usingReRank),
+      usingSimilarityFilter: false
+    }));
+
+    // 1. 省略 rerank -> 跨模型非全文触发自动重排并计入 rerank 用量
+    const omittedRun = run({
+      scope: { datasetIds: ids },
+      query: { text: 'multi model question' },
+      retrieval: { mode: DatasetSearchModeEnum.embedding }
+    });
+    const omittedRes = await omittedRun.promise;
+    expect(mocks.models).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        rerank: { enabled: false },
+        allowAutoRerank: true
+      })
+    );
+    expect(mocks.recall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankModel: rerank,
+        rerankWeight: 1
+      })
+    );
+    expect(omittedRes.meta.usingReRank).toBe(true);
+    expect(omittedRun.deps.onUsage).toHaveBeenCalledWith({
+      items: expect.arrayContaining([
+        expect.objectContaining({ phase: 'embedding', model: embedding, inputTokens: 8 }),
+        expect.objectContaining({ phase: 'embedding', model: embeddingB, inputTokens: 12 }),
+        expect.objectContaining({ phase: 'rerank', model: rerank, inputTokens: 15 })
+      ])
+    });
+
+    // 2. 显式 rerank: { enabled: false } -> 关闭自动重排，走纯 RRF 且不扣重排费
+    const explicitOffRun = run({
+      scope: { datasetIds: ids },
+      query: { text: 'multi model question' },
+      retrieval: { mode: DatasetSearchModeEnum.embedding },
+      rerank: { enabled: false }
+    });
+    const explicitOffRes = await explicitOffRun.promise;
+    expect(mocks.models).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        rerank: { enabled: false },
+        allowAutoRerank: false
+      })
+    );
+    expect(mocks.recall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        usingReRank: false,
+        isAutoReRank: false,
+        rerankModel: undefined
+      })
+    );
+    expect(explicitOffRes.meta.usingReRank).toBe(false);
+    const explicitOffUsage = vi.mocked(explicitOffRun.deps.onUsage).mock.calls[0]?.[0];
+    expect(explicitOffUsage?.items.some((item) => item.phase === 'rerank')).toBe(false);
+  });
+
+  it('5A: rejects searches with more than 10 distinct embedding models before beforeSearch and recall', async () => {
+    const elevenIds = Array.from(
+      { length: 11 },
+      (_, index) => `507f1f77bcf86cd7994391${String(index).padStart(2, '0')}`
+    );
+    mocks.models.mockResolvedValueOnce({
+      embeddings: elevenIds.map((_, index) => ({
+        ...embedding,
+        modelId: `embed-${index}`,
+        model: `embed-${index}`
+      }))
+    });
+    const beforeSearch = vi.fn(async () => {});
+
+    await expect(
+      run(
+        {
+          scope: { datasetIds: elevenIds },
+          query: { text: 'too many models' }
+        },
+        { deps: { beforeSearch } }
+      ).promise
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_embedding_models_exceed_limit'
+    });
+    expect(beforeSearch).not.toHaveBeenCalled();
+    expect(mocks.recall).not.toHaveBeenCalled();
+  });
+
+  it('P1 #6: normalizes uppercase hex datasetIds and passes authoritative entity IDs to collection auth and recall', async () => {
+    const upperId = '507F1F77BCF86CD799439011';
+    const lowerId = '507f1f77bcf86cd799439011';
+    mocks.auth.mockResolvedValueOnce({
+      _id: lowerId,
+      teamId: actor.teamId,
+      name: 'KB 1',
+      type: 'dataset',
+      vectorModelId: embedding.modelId
+    });
+
+    await run({
+      scope: { datasetIds: [upperId, lowerId] },
+      query: { text: 'hex id test' }
+    }).promise;
+
+    expect(mocks.auth).toHaveBeenCalledTimes(1);
+    expect(mocks.auth).toHaveBeenCalledWith({ actor, datasetId: lowerId });
+    expect(mocks.readable).toHaveBeenCalledWith({ actor, datasetIds: [lowerId] });
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [lowerId],
+        datasetModels: [{ datasetId: lowerId, model: embedding }]
+      })
+    );
+  });
+
+  it('degrades to RRF with zero rerank billing when omitting rerank and member only has secondary rerank B', async () => {
+    const embeddingA: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-a',
+      model: 'embed-a',
+      type: ModelTypeEnum.embedding,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const embeddingB: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-b',
+      model: 'embed-b',
+      type: ModelTypeEnum.embedding,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const defaultRerankA: RerankModelDataType = {
+      ...rerank,
+      modelId: 'rerank-default-a',
+      model: 'rerank-default-a',
+      name: 'Global Default Rerank A',
+      type: ModelTypeEnum.rerank,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const secondaryRerankB: RerankModelDataType = {
+      ...rerank,
+      modelId: 'rerank-secondary-b',
+      model: 'rerank-secondary-b',
+      name: 'Secondary Rerank B',
+      type: ModelTypeEnum.rerank,
+      isActive: true,
+      scope: ModelScopeEnum.system
+    };
+    const modelHandle = createModelHandle({
+      models: [embeddingA, embeddingB, defaultRerankA, secondaryRerankB],
+      configuredDefaultModelIds: { rerank: defaultRerankA.modelId },
+      revision: 1,
+      version: 'test-multi-rerank'
+    });
+    const memberAuthorizedIds = new Set([
+      embeddingA.modelId,
+      embeddingB.modelId,
+      secondaryRerankB.modelId
+    ]);
+
+    mocks.models.mockImplementationOnce(
+      async ({ datasets, rerank: rerankConfig, allowAutoRerank }) => {
+        const embeddings = datasets.map((_: unknown, index: number) =>
+          index === 0 ? embeddingA : embeddingB
+        );
+        const autoRerank =
+          !rerankConfig.enabled && allowAutoRerank
+            ? await resolveAutoRerankModel({
+                modelHandle,
+                loadMemberAuth: () => ({
+                  actor,
+                  authorizedIds: memberAuthorizedIds,
+                  verifyWithAssert: false
+                })
+              })
+            : undefined;
+        return {
+          embeddings,
+          rerank: autoRerank
+        };
+      }
+    );
+    mocks.recall.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 20,
+      embeddingUsages: [
+        { model: embeddingA, inputTokens: 8 },
+        { model: embeddingB, inputTokens: 12 }
+      ],
+      reRankInputTokens: 0,
+      searchMode: DatasetSearchModeEnum.embedding,
+      limit: 5000,
+      similarity: 0,
+      usingReRank: false,
+      usingSimilarityFilter: false
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: ids },
+      query: { text: 'multi model without default rerank permission' },
+      retrieval: { mode: DatasetSearchModeEnum.embedding }
+    });
+    const res = await promise;
+
+    expect(mocks.recall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usingReRank: false,
+        isAutoReRank: false,
+        rerankModel: undefined
+      })
+    );
+    expect(res.meta.usingReRank).toBe(false);
+    const usage = vi.mocked(deps.onUsage).mock.calls[0]?.[0];
+    expect(usage?.items.some((item) => item.phase === 'rerank')).toBe(false);
+    expect(usage?.items).toEqual([
+      expect.objectContaining({ phase: 'embedding', model: embeddingA, inputTokens: 8 }),
+      expect.objectContaining({ phase: 'embedding', model: embeddingB, inputTokens: 12 })
+    ]);
   });
 });
