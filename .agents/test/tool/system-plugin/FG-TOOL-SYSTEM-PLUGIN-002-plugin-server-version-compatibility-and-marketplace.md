@@ -87,7 +87,7 @@ baseline: "3aea6428cc94f71c218f54ae366586d57dc1b823"
   - 对象存储：核对 S3/MinIO 中已发布 manifest 对象包含对应 `engines` 字段（若当前执行方无对象存储只读访问权限，可通过 `GET /api/admin/plugin/detail` 返回的 `manifest` 佐证并说明）。
 - 关联标识：记录本轮 `RUN_ID`、全部测试插件 `pluginId`、`version`、`etag` 清单及请求时间窗。
 - 清理方式：测试结束后先在 FastGPT 后台卸载本轮安装的 `P_multi`、`P_upgradable` 等插件，再通过 Marketplace `POST /api/admin/pkg/delete` 逐一删除本轮上传的全部测试插件版本，确认 `marketplace_tools` 中无 `RUN_ID` 残留，不清空共享开发库。
-- 阻塞项：无（正式合入 `FastGPT` 主分支前需待 `fastgpt-plugin#621` 发布新版 `@fastgpt-plugin/sdk-client` 并在 `pnpm-workspace.yaml` 同步升级；本地联调执行时由本地构建的 `fastgpt-plugin/sdk/client` 产物提供 `PluginEnginesSchema`、`normalizePluginServerVersion`、`isValidPluginServerVersionRange` 与 `isPluginServerVersionCompatible`）。
+- 阻塞项：无（`pnpm-workspace.yaml` 已同步至 `@fastgpt-plugin/sdk-client@1.3.0-alpha.2`，正式版发布后再切换至正式版本号）。
 
 ## 测试步骤
 
