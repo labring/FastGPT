@@ -198,7 +198,7 @@ describe('worker/function', () => {
       expect(runArg.bufferSize).toBe(original.length);
       expect(runArg.buffer).toBe(sourceArrayBuffer);
       expect(runArg.sharedBuffer).toBeUndefined();
-      expect(poolCfg.resourcePolicy.getTaskResourceBytes(runArg)).toBe(32 * 1024 * 1024 + 17);
+      expect(poolCfg.resourcePolicy.getTaskResourceBytes(runArg)).toBe(32 * 1024 * 1024 + 55);
       const resourceSnapshot = poolCfg.resourcePolicy.getResourceSnapshot();
       assert.isDefined(resourceSnapshot.memoryDetails);
       expect(resourceSnapshot.availableResourceBytes).toBe(
@@ -456,7 +456,7 @@ describe('worker/function', () => {
         extension: 'txt',
         bufferSize: 10,
         sourceKind: 's3',
-        initialResourceBytes: 32 * 1024 * 1024 + 20
+        initialResourceBytes: 32 * 1024 * 1024 + 50
       });
       expect(runArg.buffer).toBeUndefined();
       expect(runArg.sharedBuffer).toBeUndefined();

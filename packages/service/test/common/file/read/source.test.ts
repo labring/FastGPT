@@ -38,11 +38,26 @@ describe('common/file/read/source', () => {
     expect(getStream).not.toHaveBeenCalled();
 
     const controller = new AbortController();
-    await expect(materializeFileSource(source, { signal: controller.signal })).resolves.toEqual({
+    const materialized = await materializeFileSource(source, { signal: controller.signal });
+    expect(materialized).toEqual({
       buffer: Buffer.from('hello'),
       metadata: { filename: 'hello.txt', contentType: 'text/plain' }
     });
+    expect(materialized.buffer.byteOffset).toBe(0);
+    expect(materialized.buffer.byteLength).toBe(materialized.buffer.buffer.byteLength);
     expect(getStream).toHaveBeenCalledWith(controller.signal);
+  });
+
+  it('S3 source 物化拒绝与 HEAD 声明大小不一致的流', async () => {
+    const source = createS3FileSource({
+      sizeBytes: 5,
+      metadata: { filename: 'hello.txt' },
+      getStream: async () => Readable.from([Buffer.from('hello!')])
+    });
+
+    await expect(
+      source.materialize({ signal: new AbortController().signal })
+    ).rejects.toThrow('File stream exceeded expected size (6 > 5 bytes)');
   });
 
   it('External source 入队时不下载，物化时透传业务字节上限和读取进度', async () => {
@@ -155,6 +170,7 @@ describe('common/file/read/source', () => {
       expect(resolveFileSourceEncoding({ metadata, buffer })).toBe(encoding);
 
       const { rawText } = await readFileRawText({
+        extension: 'txt',
         buffer,
         encoding: resolveFileSourceEncoding({ metadata, buffer })
       });

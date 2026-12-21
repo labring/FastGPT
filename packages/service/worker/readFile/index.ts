@@ -1,5 +1,9 @@
 import { parentPort } from 'worker_threads';
-import { readFileRawText } from './extension/rawText';
+import {
+  decodeRawTextBuffer,
+  parseRawTextContent,
+  readFileRawText
+} from './extension/rawText';
 import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
@@ -139,8 +143,6 @@ parentPort?.on('message', async (props: IncomingMessage) => {
 
   const {
     id,
-    buffer: transferredBuffer,
-    sharedBuffer,
     bufferSize,
     extension,
     encoding,
@@ -151,16 +153,30 @@ parentPort?.on('message', async (props: IncomingMessage) => {
 
   await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
     let processingStartedAt: number | undefined;
+    // 消息对象会保留到当前异步回调结束，提前清掉 Buffer 引用，便于解码后释放。
+    let transferredBuffer = props.buffer;
+    let sharedBuffer = props.sharedBuffer;
+    props.buffer = undefined;
+    props.sharedBuffer = undefined;
     try {
-      const loadedFile =
+      let loadedFile =
         transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
-      const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
+      let rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
       if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
       // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-      const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
-      const finalExtension = loadedFile?.metadata?.extension ?? extension;
-      const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
+      let buffer: Buffer | undefined = Buffer.from(
+        rawBuffer,
+        0,
+        loadedFile?.bufferSize ?? bufferSize
+      );
+      const sourceMetadata = loadedFile?.metadata;
+      const finalExtension = sourceMetadata?.extension ?? extension;
+      const finalEncoding = sourceMetadata?.encoding ?? encoding;
+      transferredBuffer = undefined;
+      sharedBuffer = undefined;
+      rawBuffer = undefined;
+      loadedFile = undefined;
 
       const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
         taskId: id,
@@ -171,16 +187,29 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       try {
         // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
         processingStartedAt = performance.now();
-        const data = await read(
-          { extension: finalExtension, encoding: finalEncoding, buffer },
-          { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows, getFormatText }
-        );
+        let data: Awaited<ReturnType<typeof read>>;
+        if (!sparseXlsxRows && (finalExtension === 'txt' || finalExtension === 'md') && buffer) {
+          const content = decodeRawTextBuffer({
+            extension: finalExtension,
+            encoding: finalEncoding,
+            buffer
+          });
+          buffer = undefined;
+          data = await parseRawTextContent(content, {
+            uploadFile: uploadFileHandler.uploadFile
+          });
+        } else {
+          data = await read(
+            { extension: finalExtension, encoding: finalEncoding, buffer: buffer! },
+            { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows, getFormatText }
+          );
+        }
 
         parentPort?.postMessage({
           id,
           type: 'success',
           processingDurationMs: performance.now() - processingStartedAt,
-          data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
+          data: sourceMetadata ? { ...data, sourceMetadata } : data
         });
       } finally {
         uploadFileHandler.cleanup();

@@ -266,6 +266,11 @@ export type WorkerPoolOptions<Props = Record<string, any>> = {
   maxReservedThreads: number; // 池内线程数量上限，达到上限且没有空闲线程时排队
   taskTimeoutMs?: number; // 单任务执行超时（毫秒），默认 60000，从派发时计时，超时终止线程
   maxTasksPerWorker?: number; // 单线程完成任务数上限，默认 1000，达到后回收线程
+  shouldRecycleWorkerAfterTask?: (task: {
+    taskType: string;
+    resourceBytes: number;
+    processingDurationMs?: number;
+  }) => boolean; // 任务完成后按需立即回收线程（例如大文件解析后释放隔离堆）
   resourceLimits?: ResourceLimits; // 单 Worker 线程 Node 原生内存上限，默认按容器一半内存兜底
   resourcePolicy?: WorkerPoolResourcePolicy<Props>; // 资源准入和排队超时策略，未配置时仅按线程容量调度
   idleWorkerTimeoutMs?: number; // 空闲回收等待时间（毫秒），未配置或为 0 时不按空闲时长回收
@@ -404,6 +409,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
   maxReservedThreads: number;
   taskTimeoutMs: number;
   maxTasksPerWorker: number;
+  shouldRecycleWorkerAfterTask?: (task: {
+    taskType: string;
+    resourceBytes: number;
+    processingDurationMs?: number;
+  }) => boolean;
   resourceLimits?: ResourceLimits;
   resourcePolicy?: WorkerPoolResourcePolicy<Props>;
   idleWorkerTimeoutMs?: number;
@@ -415,6 +425,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
   logger: WorkerPoolLogger;
   workerEnvVersion?: string;
   reservedResourceBytes = 0;
+  private terminatingWorkerCount = 0;
   queuePollTimeoutId?: NodeJS.Timeout;
   workerQueue: WorkerQueueItem<Props>[] = [];
   waitQueue: WorkerRunTaskType<Props>[] = [];
@@ -427,6 +438,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     maxReservedThreads,
     taskTimeoutMs = 60000,
     maxTasksPerWorker = 1000,
+    shouldRecycleWorkerAfterTask,
     resourceLimits = getWorkerResourceLimits(),
     resourcePolicy,
     idleWorkerTimeoutMs,
@@ -441,6 +453,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     this.maxReservedThreads = maxReservedThreads;
     this.taskTimeoutMs = taskTimeoutMs;
     this.maxTasksPerWorker = maxTasksPerWorker;
+    this.shouldRecycleWorkerAfterTask = shouldRecycleWorkerAfterTask;
     this.resourceLimits = normalizeWorkerResourceLimits(resourceLimits);
     this.resourcePolicy = resourcePolicy;
     this.idleWorkerTimeoutMs = idleWorkerTimeoutMs;
@@ -662,7 +675,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     return (
       this.workerQueue.some((item) => item.status === 'idle') ||
-      this.workerQueue.length < this.maxReservedThreads
+      this.workerQueue.length + this.terminatingWorkerCount < this.maxReservedThreads
     );
   }
 
@@ -674,7 +687,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     return (
       this.workerQueue.find((item) => item.status === 'idle') ??
-      (this.workerQueue.length < this.maxReservedThreads ? this.createWorker() : undefined)
+      (this.workerQueue.length + this.terminatingWorkerCount < this.maxReservedThreads
+        ? this.createWorker()
+        : undefined)
     );
   }
 
@@ -1135,9 +1150,23 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     item.handlers = undefined;
     item.tasksCompleted += 1;
     item.status = 'idle';
-    this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
     const durationMs = performance.now() - (task.startedAt ?? item.taskTime);
     const resourceSnapshot = this.resourcePolicy?.getResourceSnapshot();
+    const deleteReason =
+      item.envVersion !== this.workerEnvVersion
+        ? 'config_change'
+        : item.tasksCompleted >= this.maxTasksPerWorker
+          ? 'max_tasks'
+          : this.shouldRecycleWorkerAfterTask?.({
+                taskType: task.taskType,
+                resourceBytes: task.resourceBytes,
+                processingDurationMs: result.processingDurationMs
+              })
+            ? 'resource_recycle'
+            : undefined;
+    if (!deleteReason) {
+      this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
+    }
 
     if (result.type === 'error') {
       // 使用主线程在失败处判定的结果，而不是在这里猜测跨线程克隆后的错误形态
@@ -1174,13 +1203,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       task.reject(result.data);
     }
 
-    if (item.envVersion !== this.workerEnvVersion) {
-      this.deleteWorker(item.id, undefined, 'config_change');
-      return;
-    }
-
-    if (item.tasksCompleted >= this.maxTasksPerWorker) {
-      this.deleteWorker(item.id, undefined, 'max_tasks');
+    if (deleteReason) {
+      // 线程回收是异步的，预留保留到 terminate 完成后再释放，避免新任务与旧线程内存重叠。
+      this.deleteWorker(item.id, undefined, deleteReason, task.resourceBytes);
     } else {
       item.worker.unref();
       this.scheduleIdleWorkerCleanup(item);
@@ -1418,48 +1443,81 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       | WorkerTaskOutcome
       | 'idle_timeout'
       | 'max_tasks'
+      | 'resource_recycle'
       | 'config_change'
-      | 'terminated' = 'terminated'
+      | 'terminated' = 'terminated',
+    heldResourceBytes = 0
   ) {
     const item = this.workerQueue.find((item) => item.id === workerId);
     this.workerQueue = this.workerQueue.filter((item) => item.id !== workerId);
-    if (item) {
-      clearTimeout(item.timeoutId);
-      clearTimeout(item.idleTimeoutId);
-      const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
-      if (task) {
-        task.abortController?.abort();
-        item.currentTask = undefined;
-        this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
-        const outcome: WorkerTaskOutcome =
-          reason === 'idle_timeout' ||
-          reason === 'max_tasks' ||
-          reason === 'config_change' ||
-          reason === 'terminated'
-            ? 'worker_error'
-            : reason;
-        const durationMs = performance.now() - (task.startedAt ?? item.taskTime);
-        this.logTaskFinished({
-          task,
-          outcome,
-          workerId: item.id,
-          executionDurationMs: durationMs
-        });
-        task.reject(error);
+    if (!item) {
+      if (heldResourceBytes > 0) {
+        this.reservedResourceBytes = Math.max(
+          0,
+          this.reservedResourceBytes - heldResourceBytes
+        );
       }
-      item.handlers = undefined;
-      item.worker.removeAllListeners();
-      void item.worker.terminate();
-      this.logger.debug('Worker thread deleted', {
-        eventName: 'worker.instance.deleted',
-        workerName: this.name,
-        workerId,
-        reason,
-        ...this.getPoolSnapshot()
-      });
+      this.dispatchTasks();
+      return;
     }
 
-    this.dispatchTasks();
+    clearTimeout(item.timeoutId);
+    clearTimeout(item.idleTimeoutId);
+    const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
+    if (task) {
+      task.abortController?.abort();
+      item.currentTask = undefined;
+      this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
+      const outcome: WorkerTaskOutcome =
+        reason === 'idle_timeout' ||
+        reason === 'max_tasks' ||
+        reason === 'resource_recycle' ||
+        reason === 'config_change' ||
+        reason === 'terminated'
+          ? 'worker_error'
+          : reason;
+      const durationMs = performance.now() - (task.startedAt ?? item.taskTime);
+      this.logTaskFinished({
+        task,
+        outcome,
+        workerId: item.id,
+        executionDurationMs: durationMs
+      });
+      task.reject(error);
+    }
+    item.handlers = undefined;
+    item.worker.removeAllListeners();
+    let termination: Promise<number>;
+    try {
+      termination = Promise.resolve(item.worker.terminate());
+    } catch {
+      termination = Promise.resolve(0);
+    }
+    const deferDispatch = heldResourceBytes > 0;
+    if (deferDispatch) {
+      this.terminatingWorkerCount += 1;
+      void termination
+        .catch(() => undefined)
+        .finally(() => {
+          this.terminatingWorkerCount -= 1;
+          this.reservedResourceBytes = Math.max(
+            0,
+            this.reservedResourceBytes - heldResourceBytes
+          );
+          // 旧线程完全退出后再派发，避免终止中的线程与新解析任务内存重叠。
+          this.dispatchTasks();
+        });
+    } else {
+      void termination.catch(() => undefined);
+    }
+    this.logger.debug('Worker thread deleted', {
+      eventName: 'worker.instance.deleted',
+      workerName: this.name,
+      workerId,
+      reason,
+      ...this.getPoolSnapshot()
+    });
+    if (!deferDispatch) this.dispatchTasks();
   }
 }
 

@@ -257,6 +257,97 @@ describe('worker/utils WorkerPool', () => {
     expect(pool.workerQueue).toHaveLength(0);
   });
 
+  it('大资源任务完成后立即回收线程，小任务继续复用', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const logger = createLogger();
+    const pool = createPool<
+      { simple: true; payload: string; resourceBytes: number },
+      { payload: string }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      logger,
+      resourcePolicy: {
+        getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
+        getResourceSnapshot: () => ({
+          availableResourceBytes: Number.MAX_SAFE_INTEGER,
+          maximumTaskResourceBytes: Number.MAX_SAFE_INTEGER
+        }),
+        queueTimeoutMs: 1000
+      },
+      shouldRecycleWorkerAfterTask: ({ resourceBytes }) => resourceBytes >= 100
+    });
+
+    await expect(pool.run({ simple: true, payload: 'small', resourceBytes: 50 })).resolves.toEqual(
+      { payload: 'small' }
+    );
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].status).toBe('idle');
+
+    await expect(pool.run({ simple: true, payload: 'large', resourceBytes: 200 })).resolves.toEqual(
+      { payload: 'large' }
+    );
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({ reason: 'resource_recycle' })
+    );
+  });
+
+  it('回收资源线程时等待终止完成后再派发等待任务并释放预留', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const pool = createPool<
+      { simple: true; payload: string; delayMs?: number; resourceBytes: number },
+      { payload: string }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      logger: createLogger(),
+      resourcePolicy: {
+        getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
+        getResourceSnapshot: () => ({
+          availableResourceBytes: Number.MAX_SAFE_INTEGER,
+          maximumTaskResourceBytes: Number.MAX_SAFE_INTEGER
+        }),
+        queueTimeoutMs: 1000
+      },
+      shouldRecycleWorkerAfterTask: ({ resourceBytes }) => resourceBytes >= 100
+    });
+
+    const large = pool.run({
+      simple: true,
+      payload: 'large',
+      delayMs: 30,
+      resourceBytes: 200
+    });
+    const worker = pool.workerQueue[0]?.worker;
+    expect(worker).toBeDefined();
+    const originalTerminate = worker!.terminate.bind(worker!);
+    let releaseTerminate!: () => void;
+    const terminate = vi.spyOn(worker!, 'terminate').mockImplementation(
+      () =>
+        new Promise<number>((resolve) => {
+          releaseTerminate = () => {
+            void originalTerminate().then(resolve);
+          };
+        })
+    );
+
+    await expect(large).resolves.toEqual({ payload: 'large' });
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.reservedResourceBytes).toBe(200);
+
+    const next = pool.run({ simple: true, payload: 'next', resourceBytes: 10 });
+    expect(pool.waitQueue).toHaveLength(1);
+    expect(pool.workerQueue).toHaveLength(0);
+
+    releaseTerminate();
+    await expect(next).resolves.toEqual({ payload: 'next' });
+    expect(pool.reservedResourceBytes).toBe(0);
+    expect(pool.workerQueue).toHaveLength(1);
+    terminate.mockRestore();
+  });
+
   it('处理 worker 单向 log 中间事件并经由主线程 logger 输出，不提前结束任务', async () => {
     const logger = createLogger();
     const pool = createPool<{ simple: true; emitLog: true; payload: string }, { payload: string }>({

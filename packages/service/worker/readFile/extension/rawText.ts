@@ -25,13 +25,8 @@ const rawEncodingList = [
   'hex'
 ];
 
-// 加载源文件内容
-export const readFileRawText = async (
-  { buffer, encoding }: ReadRawTextByBuffer,
-  options: {
-    uploadFile?: UploadFileHandler;
-  } = {}
-): Promise<ReadFileResponse> => {
+/** 仅完成字节到字符串的解码，便于调用方在图片处理前释放原始 Buffer。 */
+export const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) => {
   const content = (() => {
     try {
       const normalizedEncoding = encoding?.toLowerCase?.() || '';
@@ -55,6 +50,16 @@ export const readFileRawText = async (
     }
   })();
 
+  return content;
+};
+
+/** 对已解码文本执行图片转存与 Markdown 清理。 */
+export const parseRawTextContent = async (
+  content: string,
+  options: {
+    uploadFile?: UploadFileHandler;
+  } = {}
+): Promise<ReadFileResponse> => {
   const rawText = await parseMarkdownBase64Images(content, {
     controller: (image) => {
       if (image.type !== 'base64') return Promise.resolve({ key: '' });
@@ -71,3 +76,11 @@ export const readFileRawText = async (
     rawText
   };
 };
+
+// 加载源文件内容
+export const readFileRawText = async (
+  params: ReadRawTextByBuffer,
+  options: {
+    uploadFile?: UploadFileHandler;
+  } = {}
+): Promise<ReadFileResponse> => parseRawTextContent(decodeRawTextBuffer(params), options);

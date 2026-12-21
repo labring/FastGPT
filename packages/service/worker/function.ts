@@ -61,6 +61,8 @@ type ReadFileWorkerProps = {
   };
 };
 
+const READ_FILE_WORKER_RECYCLE_RESOURCE_BYTES = 512 * 1024 * 1024;
+
 const getReadFileWorker = () => {
   const parse = getSystemInstanceConfig().performance.parse;
   // 单任务超时与 worker 内的 XLSX/HTML 限制都来自实例配置 performance.parse（唯一来源）。
@@ -82,6 +84,9 @@ const getReadFileWorker = () => {
     // mammoth/xlsx/pdf-parse 历史上有 module 级缓存与潜在内存泄漏，定期回收 worker；
     // resourceLimits 复用 WorkerPool 构造器默认值（容器一半内存），避免每次获取池时重复探测系统内存。
     maxTasksPerWorker: 100,
+    // 大文件解析会在 worker 堆中留下明显的临时字符串与原生内存，任务结束后回收线程释放整块隔离堆。
+    shouldRecycleWorkerAfterTask: ({ resourceBytes }) =>
+      resourceBytes >= READ_FILE_WORKER_RECYCLE_RESOURCE_BYTES,
     resourcePolicy: {
       getTaskResourceBytes: ({ extension, bufferSize, initialResourceBytes }) =>
         initialResourceBytes ??

@@ -1,40 +1,983 @@
 import { batchRun } from '../system/utils';
-import { simpleText } from './tools';
+
+type SimpleMarkdownStage = {
+  write: (piece: string) => void;
+  finish: () => void;
+};
+
+type SimpleMarkdownTransformPlan = {
+  start: number;
+  end: number;
+  normalizeLineEndings: boolean;
+  collapseNewlines: boolean;
+  collapseWhitespace: boolean;
+  controlChars: boolean;
+  cleanLinks: boolean;
+  unescape: boolean;
+  collapseBackslashN: boolean;
+  trimHeadings: boolean;
+};
+
+/** JS `\s` 覆盖的空白字符（均位于 BMP）。 */
+const isSimpleTextWhitespaceCode = (code: number) =>
+  code === 32 ||
+  (code >= 9 && code <= 13) ||
+  code === 0xa0 ||
+  code === 0x1680 ||
+  (code >= 0x2000 && code <= 0x200a) ||
+  code === 0x2028 ||
+  code === 0x2029 ||
+  code === 0x202f ||
+  code === 0x205f ||
+  code === 0x3000 ||
+  code === 0xfeff;
+
+const SIMPLE_MARKDOWN_ESCAPED_CHAR_CODES = new Set([
+  35, // #
+  96, // `
+  33, // !
+  42, // *
+  40, // (
+  41, // )
+  43, // +
+  95, // _
+  91, // [
+  93, // ]
+  123, // {
+  125, // }
+  92, // \
+  46, // .
+  45 // -
+]);
+
+const SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE = 64 * 1024;
+
+/** 流式拼接输出分片：大块原样保留，小块合并，避免大量 cons 节点。 */
+const createSimpleMarkdownOutputCollector = () => {
+  const chunks: string[] = [];
+  let pending: string[] = [];
+  let pendingLength = 0;
+
+  const flushPending = () => {
+    if (!pendingLength) return;
+    chunks.push(pending.length === 1 ? pending[0] : pending.join(''));
+    pending = [];
+    pendingLength = 0;
+  };
+
+  return {
+    push(piece: string) {
+      if (!piece) return;
+      if (piece.length >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) {
+        flushPending();
+        chunks.push(piece);
+        return;
+      }
+      pending.push(piece);
+      pendingLength += piece.length;
+      if (pendingLength >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) flushPending();
+    },
+    finish() {
+      flushPending();
+      if (chunks.length === 0) return '';
+      if (chunks.length === 1) return chunks[0];
+      return chunks.join('');
+    }
+  };
+};
+
+/**
+ * 判断原文中是否存在可能是 Markdown 链接的 `](`。
+ * 返回 true 时交给流式链接阶段按正则语义精确匹配，避免重复模拟回溯。
+ */
+const hasSimpleMarkdownLinkTextChange = (text: string, start: number, end: number) => {
+  const closeParen = text.indexOf('](', start);
+  return closeParen !== -1 && closeParen + 2 < end;
+};
+
+/** 单次扫描原文，记录需要执行的变换与首尾 trim 边界。 */
+const scanSimpleMarkdownTransforms = (rawText: string): SimpleMarkdownTransformPlan => {
+  const length = rawText.length;
+  let start = 0;
+  while (start < length && isSimpleTextWhitespaceCode(rawText.charCodeAt(start))) start++;
+  let end = length;
+  while (end > start && isSimpleTextWhitespaceCode(rawText.charCodeAt(end - 1))) end--;
+
+  const plan: SimpleMarkdownTransformPlan = {
+    start,
+    end,
+    normalizeLineEndings: false,
+    collapseNewlines: false,
+    collapseWhitespace: false,
+    controlChars: false,
+    cleanLinks: false,
+    unescape: false,
+    collapseBackslashN: false,
+    trimHeadings: false
+  };
+  if (start >= end) return plan;
+
+  let prevNonWhitespace = false;
+  let lineState = 0; // 0 普通, 1 行首, 2 行首空格, 3 引用/代码块前缀候选
+  let quoteCode = 0;
+  let quoteCount = 0;
+  let potentialEscapedHeading = false;
+  let i = start;
+
+  while (i < end) {
+    const code = rawText.charCodeAt(i);
+
+    if (code === 13 || code === 10) {
+      let count = 0;
+      while (i < end) {
+        const current = rawText.charCodeAt(i);
+        if (current === 13) {
+          plan.normalizeLineEndings = true;
+          count++;
+          i++;
+          if (i < end && rawText.charCodeAt(i) === 10) i++;
+        } else if (current === 10) {
+          count++;
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (count >= 3) plan.collapseNewlines = true;
+      prevNonWhitespace = false;
+      lineState = 1;
+      quoteCode = 0;
+      quoteCount = 0;
+      continue;
+    }
+
+    if (isSimpleTextWhitespaceCode(code)) {
+      let j = i;
+      while (j < end) {
+        const current = rawText.charCodeAt(j);
+        if (current !== 13 && current !== 10 && isSimpleTextWhitespaceCode(current)) {
+          j++;
+        } else {
+          break;
+        }
+      }
+      const runLength = j - i;
+      const nextCode = j < end ? rawText.charCodeAt(j) : -1;
+      if (
+        runLength >= 2 &&
+        prevNonWhitespace &&
+        nextCode !== -1 &&
+        !isSimpleTextWhitespaceCode(nextCode)
+      ) {
+        plan.collapseWhitespace = true;
+      }
+      if (lineState === 1 || lineState === 2) {
+        // 非 ASCII 空白可能被 T4 折叠为空格，标题清理交给执行阶段精确判定。
+        lineState = 2;
+      } else if (lineState === 3) {
+        lineState = 0;
+      }
+      prevNonWhitespace = false;
+      i = j;
+      continue;
+    }
+
+    if (code <= 8) plan.controlChars = true;
+
+    if (code <= 8 && (lineState === 1 || lineState === 2)) {
+      // 控制字符随后会替换为空格，可能成为标题前的空格。
+      lineState = 2;
+    } else if (lineState === 1 || lineState === 2) {
+      if (code === 35) {
+        plan.trimHeadings = true;
+        lineState = 0;
+      } else if (code === 96 || code === 126) {
+        lineState = 3;
+        quoteCode = code;
+        quoteCount = 1;
+      } else {
+        if (code === 92 && i + 1 < end) {
+          const nextCode = rawText.charCodeAt(i + 1);
+          if (nextCode === 35 || nextCode === 96) potentialEscapedHeading = true;
+        }
+        lineState = 0;
+      }
+    } else if (lineState === 3) {
+      if (code === quoteCode) {
+        quoteCount++;
+        if (quoteCount === 3) {
+          plan.trimHeadings = true;
+          lineState = 0;
+        }
+      } else {
+        if (
+          quoteCode === 96 &&
+          code === 92 &&
+          i + 1 < end &&
+          rawText.charCodeAt(i + 1) === 96
+        ) {
+          // 反转义移除反斜杠后，三个反引号可能因此连续。
+          plan.trimHeadings = true;
+        }
+        lineState = 0;
+      }
+    }
+
+    if (code === 92 && i + 1 < end) {
+      const nextCode = rawText.charCodeAt(i + 1);
+      if (SIMPLE_MARKDOWN_ESCAPED_CHAR_CODES.has(nextCode)) plan.unescape = true;
+      if (
+        nextCode === 92 &&
+        i + 2 < end &&
+        rawText.charCodeAt(i + 2) === 110
+      ) {
+        plan.collapseBackslashN = true;
+      }
+    }
+
+    prevNonWhitespace = true;
+    i++;
+  }
+
+  const firstOpenBracket = rawText.indexOf('[', start);
+  plan.cleanLinks =
+    firstOpenBracket !== -1 &&
+    firstOpenBracket < end &&
+    hasSimpleMarkdownLinkTextChange(rawText, start, end);
+  // 链接文本 trim 可能把行尾反斜杠暴露到 `]` 前。
+  if (plan.cleanLinks && rawText.includes('\\')) plan.unescape = true;
+  if (plan.unescape && potentialEscapedHeading) plan.trimHeadings = true;
+  return plan;
+};
+
+/** 单遍执行 simpleText 的 trim、换行归一/折叠、空白压缩与控制字符替换。 */
+const writeSimpleTextNormalized = (
+  rawText: string,
+  plan: SimpleMarkdownTransformPlan,
+  emit: (piece: string) => void
+) => {
+  let i = plan.start;
+  let segmentStart = i;
+  let prevNonWhitespace = false;
+
+  const flushSegment = (end: number) => {
+    if (end > segmentStart) emit(rawText.slice(segmentStart, end));
+  };
+
+  while (i < plan.end) {
+    const code = rawText.charCodeAt(i);
+
+    if (code === 13 || code === 10) {
+      flushSegment(i);
+      let count = 0;
+      while (i < plan.end) {
+        const current = rawText.charCodeAt(i);
+        if (current === 13) {
+          count++;
+          i++;
+          if (i < plan.end && rawText.charCodeAt(i) === 10) i++;
+        } else if (current === 10) {
+          count++;
+          i++;
+        } else {
+          break;
+        }
+      }
+      emit(count === 1 ? '\n' : '\n\n');
+      prevNonWhitespace = false;
+      segmentStart = i;
+      continue;
+    }
+
+    if (isSimpleTextWhitespaceCode(code)) {
+      flushSegment(i);
+      const runStart = i;
+      let j = i;
+      while (j < plan.end) {
+        const current = rawText.charCodeAt(j);
+        if (
+          current !== 13 &&
+          current !== 10 &&
+          isSimpleTextWhitespaceCode(current)
+        ) {
+          j++;
+        } else {
+          break;
+        }
+      }
+      const runLength = j - runStart;
+      const nextCode = j < plan.end ? rawText.charCodeAt(j) : -1;
+      if (
+        runLength >= 2 &&
+        prevNonWhitespace &&
+        nextCode !== -1 &&
+        !isSimpleTextWhitespaceCode(nextCode)
+      ) {
+        emit(' ');
+      } else {
+        emit(rawText.slice(runStart, j));
+      }
+      prevNonWhitespace = false;
+      i = j;
+      segmentStart = i;
+      continue;
+    }
+
+    if (code <= 8) {
+      flushSegment(i);
+      emit(' ');
+      // 原规则先压缩空白再替换控制字符，因此控制字符对空白压缩仍视为非空白。
+      prevNonWhitespace = true;
+      i++;
+      segmentStart = i;
+      continue;
+    }
+
+    prevNonWhitespace = true;
+    i++;
+  }
+  flushSegment(plan.end);
+};
+
+/** 流式复现 `/\[([^\]]+)\]\((.+?)\)/g` 的回调替换。 */
+const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMarkdownStage => {
+  const lineTerminatorRegex = /[\n\r\u2028\u2029]/g;
+  const queue: string[] = [];
+  const queueStarts: number[] = [];
+  let head = 0;
+  let streamStart = 0;
+  let streamEnd = 0;
+  let state = 0; // 0 扫描, 1 已找到 `[`, 2 已找到 `]`, 3 解析 URL
+  let closeSearchFrom = 0;
+  let closePos = -1;
+
+  const cleanupHead = () => {
+    while (head < queue.length && queueStarts[head] + queue[head].length <= streamStart) {
+      queue[head] = '';
+      head++;
+    }
+    if (head > 64) {
+      queue.splice(0, head);
+      queueStarts.splice(0, head);
+      head = 0;
+    }
+    if (streamStart === streamEnd) {
+      queue.length = 0;
+      queueStarts.length = 0;
+      head = 0;
+    }
+  };
+
+  const drop = (count: number) => {
+    streamStart += count;
+    cleanupHead();
+  };
+
+  const locate = (absolute: number) => {
+    let left = head;
+    let right = queue.length - 1;
+    while (left < right) {
+      const middle = (left + right) >> 1;
+      if (queueStarts[middle] + queue[middle].length <= absolute) {
+        left = middle + 1;
+      } else {
+        right = middle;
+      }
+    }
+    return left;
+  };
+
+  const charCodeAt = (relative: number) => {
+    const absolute = streamStart + relative;
+    const chunkIndex = locate(absolute);
+    return queue[chunkIndex].charCodeAt(absolute - queueStarts[chunkIndex]);
+  };
+
+  const indexOfChar = (char: string, from: number) => {
+    const relativeLength = streamEnd - streamStart;
+    if (from >= relativeLength) return -1;
+    const absolute = streamStart + from;
+    let chunkIndex = locate(absolute);
+    let offset = absolute - queueStarts[chunkIndex];
+    while (chunkIndex < queue.length) {
+      const chunk = queue[chunkIndex];
+      const found = chunk.indexOf(char, offset);
+      if (found !== -1) return queueStarts[chunkIndex] + found - streamStart;
+      chunkIndex++;
+      offset = 0;
+    }
+    return -1;
+  };
+
+  const indexOfLineTerminator = (from: number) => {
+    const relativeLength = streamEnd - streamStart;
+    if (from >= relativeLength) return -1;
+    const absolute = streamStart + from;
+    let chunkIndex = locate(absolute);
+    let offset = absolute - queueStarts[chunkIndex];
+    while (chunkIndex < queue.length) {
+      const chunk = queue[chunkIndex];
+      lineTerminatorRegex.lastIndex = offset;
+      const match = lineTerminatorRegex.exec(chunk);
+      if (match) return queueStarts[chunkIndex] + match.index - streamStart;
+      chunkIndex++;
+      offset = 0;
+    }
+    return -1;
+  };
+
+  /** 缓存已扫描过的区间，避免失败候选回溯时重复扫描同一段 URL。 */
+  const createNextAbsQuery = (findRelative: (from: number) => number) => {
+    let foundAbs = -1;
+    let noFindFromAbs = -1;
+    let noFindUntilAbs = -1;
+    return (fromAbs: number): number => {
+      if (foundAbs !== -1) {
+        if (foundAbs >= streamStart && fromAbs <= foundAbs) return foundAbs;
+        foundAbs = -1;
+        noFindFromAbs = -1;
+        noFindUntilAbs = -1;
+      }
+      let searchFromAbs = fromAbs;
+      if (
+        noFindUntilAbs !== -1 &&
+        fromAbs >= noFindFromAbs &&
+        fromAbs <= noFindUntilAbs
+      ) {
+        searchFromAbs = noFindUntilAbs;
+      } else {
+        noFindFromAbs = fromAbs;
+        noFindUntilAbs = -1;
+      }
+      if (searchFromAbs < streamStart) searchFromAbs = streamStart;
+      const foundRelative = findRelative(searchFromAbs - streamStart);
+      if (foundRelative !== -1) {
+        foundAbs = streamStart + foundRelative;
+        return foundAbs;
+      }
+      noFindFromAbs = fromAbs;
+      noFindUntilAbs = streamEnd;
+      return -1;
+    };
+  };
+
+  const nextLineAbs = createNextAbsQuery(indexOfLineTerminator);
+  const nextParenAbs = createNextAbsQuery((from) => indexOfChar(')', from));
+
+  const slice = (from: number, to: number) => {
+    if (from >= to) return '';
+    const absolute = streamStart + from;
+    let chunkIndex = locate(absolute);
+    let offset = absolute - queueStarts[chunkIndex];
+    let remaining = to - from;
+    const pieces: string[] = [];
+    while (remaining > 0) {
+      const chunk = queue[chunkIndex];
+      const take = Math.min(remaining, chunk.length - offset);
+      pieces.push(chunk.slice(offset, offset + take));
+      remaining -= take;
+      chunkIndex++;
+      offset = 0;
+    }
+    return pieces.length === 1 ? pieces[0] : pieces.join('');
+  };
+
+  const drain = (count: number) => {
+    let remaining = Math.min(count, streamEnd - streamStart);
+    while (remaining > 0) {
+      const chunk = queue[head];
+      const offset = streamStart - queueStarts[head];
+      const take = Math.min(remaining, chunk.length - offset);
+      emit(offset === 0 && take === chunk.length ? chunk : chunk.slice(offset, offset + take));
+      drop(take);
+      remaining -= take;
+    }
+  };
+
+  const finishLink = (urlEnd: number) => {
+    const linkText = slice(1, closePos).replace(/\n/g, ' ').trim();
+    const url = slice(closePos + 2, urlEnd);
+    drop(urlEnd + 1);
+    emit('[');
+    emit(linkText);
+    emit('](');
+    emit(url);
+    emit(')');
+    state = 0;
+    closePos = -1;
+  };
+
+  const process = (isFinal: boolean) => {
+    while (true) {
+      if (state === 0) {
+        const open = indexOfChar('[', 0);
+        if (open === -1) {
+          const available = streamEnd - streamStart;
+          if (available > 0) drain(available);
+          return;
+        }
+        if (open > 0) drain(open);
+        state = 1;
+        closeSearchFrom = 1;
+        closePos = -1;
+        continue;
+      }
+
+      if (state === 1) {
+        const close = indexOfChar(']', closeSearchFrom);
+        if (close === -1) {
+          if (isFinal) {
+            const available = streamEnd - streamStart;
+            if (available > 0) drain(available);
+            state = 0;
+            return;
+          }
+          closeSearchFrom = streamEnd - streamStart;
+          return;
+        }
+        if (close === 1) {
+          drain(2);
+          state = 0;
+          continue;
+        }
+        closePos = close;
+        state = 2;
+        continue;
+      }
+
+      if (state === 2) {
+        const available = streamEnd - streamStart;
+        if (available <= closePos + 1) {
+          if (isFinal) {
+            if (available > 0) drain(available);
+            state = 0;
+            closePos = -1;
+            return;
+          }
+          return;
+        }
+        if (charCodeAt(closePos + 1) !== 40) {
+          drain(closePos + 1);
+          state = 0;
+          closePos = -1;
+          continue;
+        }
+        if (available <= closePos + 2) {
+          if (isFinal) {
+            if (available > 0) drain(available);
+            state = 0;
+            closePos = -1;
+            return;
+          }
+          return;
+        }
+        state = 3;
+        continue;
+      }
+
+      const available = streamEnd - streamStart;
+      const urlStart = closePos + 2;
+      const lineAbs = nextLineAbs(streamStart + urlStart);
+      const parenAbs = nextParenAbs(streamStart + urlStart + 1);
+      if (lineAbs !== -1) {
+        if (parenAbs !== -1 && parenAbs < lineAbs) {
+          finishLink(parenAbs - streamStart);
+          continue;
+        }
+        // URL 跨行失败时只输出候选到 `]`，保留 URL 内的 `[` 交给下一轮扫描。
+        drain(closePos + 1);
+        state = 0;
+        closePos = -1;
+        continue;
+      }
+      if (parenAbs !== -1) {
+        finishLink(parenAbs - streamStart);
+        continue;
+      }
+      if (isFinal) {
+        if (available > 0) drain(available);
+        state = 0;
+        closePos = -1;
+        return;
+      }
+      return;
+    }
+  };
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      queue.push(piece);
+      queueStarts.push(streamEnd);
+      streamEnd += piece.length;
+      process(false);
+    },
+    finish() {
+      process(true);
+    }
+  };
+};
+
+/** `\\([#`!*()+_\[\]{}\\.-])` -> `$1`。 */
+const createSimpleMarkdownUnescapeStage = (emit: (piece: string) => void): SimpleMarkdownStage => {
+  let pendingBackslash = false;
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      let pos = 0;
+      const length = piece.length;
+      if (pendingBackslash) {
+        pendingBackslash = false;
+        if (SIMPLE_MARKDOWN_ESCAPED_CHAR_CODES.has(piece.charCodeAt(0))) {
+          emit(piece.slice(0, 1));
+          pos = 1;
+        } else {
+          emit('\\');
+        }
+      }
+      while (pos < length) {
+        const slash = piece.indexOf('\\', pos);
+        if (slash === -1) {
+          emit(piece.slice(pos));
+          break;
+        }
+        if (slash > pos) emit(piece.slice(pos, slash));
+        if (slash + 1 >= length) {
+          pendingBackslash = true;
+          break;
+        }
+        if (SIMPLE_MARKDOWN_ESCAPED_CHAR_CODES.has(piece.charCodeAt(slash + 1))) {
+          emit(piece.slice(slash + 1, slash + 2));
+          pos = slash + 2;
+        } else {
+          emit('\\');
+          pos = slash + 1;
+        }
+      }
+    },
+    finish() {
+      if (pendingBackslash) {
+        emit('\\');
+        pendingBackslash = false;
+      }
+    }
+  };
+};
+
+/** `\\\\n` -> `\\n`。 */
+const createSimpleMarkdownDoubleBackslashNStage = (
+  emit: (piece: string) => void
+): SimpleMarkdownStage => {
+  let pendingCount = 0;
+
+  const emitBackslashes = (count: number) => {
+    if (count > 0) emit('\\'.repeat(count));
+  };
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      const length = piece.length;
+      let pos = 0;
+
+      if (pendingCount > 0) {
+        let leadEnd = 0;
+        while (leadEnd < length && piece.charCodeAt(leadEnd) === 92) leadEnd++;
+        const totalRun = pendingCount + leadEnd;
+        if (leadEnd === length) {
+          if (totalRun <= 2) {
+            pendingCount = totalRun;
+            return;
+          }
+          const emitCount = totalRun - 2;
+          const fromPending = Math.min(pendingCount, emitCount);
+          emitBackslashes(fromPending);
+          const fromPiece = emitCount - fromPending;
+          if (fromPiece > 0) emit(piece.slice(0, fromPiece));
+          pendingCount = 2;
+          return;
+        }
+
+        const nextCode = piece.charCodeAt(leadEnd);
+        const isN = nextCode === 110;
+        const keep = isN && totalRun >= 2 ? totalRun - 1 : totalRun;
+        if (leadEnd === 0) {
+          emitBackslashes(keep);
+        } else if (isN && totalRun >= 2) {
+          emitBackslashes(pendingCount);
+          if (leadEnd > 1) emit(piece.slice(0, leadEnd - 1));
+        } else {
+          emitBackslashes(pendingCount);
+          emit(piece.slice(0, leadEnd));
+        }
+        emit(isN && totalRun >= 2 ? 'n' : piece.slice(leadEnd, leadEnd + 1));
+        pendingCount = 0;
+        pos = leadEnd + 1;
+      }
+
+      while (pos < length) {
+        const slash = piece.indexOf('\\', pos);
+        if (slash === -1) {
+          emit(piece.slice(pos));
+          break;
+        }
+        if (slash > pos) emit(piece.slice(pos, slash));
+        let runEnd = slash;
+        while (runEnd < length && piece.charCodeAt(runEnd) === 92) runEnd++;
+        const runLength = runEnd - slash;
+        if (runEnd === length) {
+          if (runLength > 2) {
+            emit(piece.slice(slash, runEnd - 2));
+            pendingCount = 2;
+          } else {
+            pendingCount = runLength;
+          }
+          break;
+        }
+        const nextCode = piece.charCodeAt(runEnd);
+        if (nextCode === 110 && runLength >= 2) {
+          if (runLength > 1) emit(piece.slice(slash, slash + runLength - 1));
+          emit('n');
+        } else {
+          emit(piece.slice(slash, runEnd + 1));
+        }
+        pos = runEnd + 1;
+      }
+    },
+    finish() {
+      if (pendingCount > 0) {
+        emitBackslashes(pendingCount);
+        pendingCount = 0;
+      }
+    }
+  };
+};
+
+/** 删除行首空格后 `#` / 三反引号 / 三波浪号前的空格。 */
+const createSimpleMarkdownHeadingStage = (
+  emit: (piece: string) => void
+): SimpleMarkdownStage => {
+  let state = 0; // 0 普通, 1 行首收集空格, 2 引用/代码块前缀候选
+  let pendingSpaces: string[] = [];
+  let quoteCharCode = 0;
+  let quoteChars = '';
+
+  const flushSpaces = () => {
+    if (!pendingSpaces.length) return;
+    for (const value of pendingSpaces) emit(value);
+    pendingSpaces = [];
+  };
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      let pos = 0;
+      const length = piece.length;
+      while (pos < length) {
+        if (state === 0) {
+          const newline = piece.indexOf('\n', pos);
+          if (newline === -1) {
+            emit(piece.slice(pos));
+            break;
+          }
+          emit(piece.slice(pos, newline + 1));
+          pos = newline + 1;
+          state = 1;
+          pendingSpaces = [];
+          continue;
+        }
+
+        if (state === 1) {
+          const start = pos;
+          while (pos < length && piece.charCodeAt(pos) === 32) pos++;
+          if (pos > start) pendingSpaces.push(piece.slice(start, pos));
+          if (pos === length) break;
+          const code = piece.charCodeAt(pos);
+          if (code === 35) {
+            pendingSpaces = [];
+            emit('#');
+            pos++;
+            state = 0;
+            continue;
+          }
+          if (code === 96 || code === 126) {
+            quoteCharCode = code;
+            quoteChars = piece.slice(pos, pos + 1);
+            pos++;
+            state = 2;
+            continue;
+          }
+          flushSpaces();
+          if (code === 10) {
+            emit('\n');
+            pos++;
+            state = 1;
+            pendingSpaces = [];
+            continue;
+          }
+          state = 0;
+          continue;
+        }
+
+        const code = piece.charCodeAt(pos);
+        if (code === quoteCharCode) {
+          quoteChars += piece.slice(pos, pos + 1);
+          pos++;
+          if (quoteChars.length === 3) {
+            pendingSpaces = [];
+            emit(quoteChars);
+            quoteChars = '';
+            state = 0;
+          }
+          continue;
+        }
+        flushSpaces();
+        if (quoteChars) {
+          emit(quoteChars);
+          quoteChars = '';
+        }
+        if (code === 10) {
+          emit('\n');
+          pos++;
+          state = 1;
+          pendingSpaces = [];
+          continue;
+        }
+        state = 0;
+      }
+    },
+    finish() {
+      flushSpaces();
+      if (quoteChars) {
+        emit(quoteChars);
+        quoteChars = '';
+      }
+    }
+  };
+};
+
+/** 最终 trim：丢弃前导空白，暂存尾部空白直到确认后面还有非空白。 */
+const createSimpleMarkdownTrimStage = (emit: (piece: string) => void): SimpleMarkdownStage => {
+  let started = false;
+  let pendingTrailing: string[] = [];
+
+  const flushTrailing = () => {
+    if (!pendingTrailing.length) return;
+    for (const value of pendingTrailing) emit(value);
+    pendingTrailing = [];
+  };
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      let start = 0;
+      if (!started) {
+        while (
+          start < piece.length &&
+          isSimpleTextWhitespaceCode(piece.charCodeAt(start))
+        ) {
+          start++;
+        }
+        if (start === piece.length) return;
+        started = true;
+      }
+      let end = piece.length;
+      while (end > start && isSimpleTextWhitespaceCode(piece.charCodeAt(end - 1))) end--;
+      if (end === start) {
+        if (start === 0) pendingTrailing.push(piece);
+        else pendingTrailing.push(piece.slice(start));
+        return;
+      }
+      flushTrailing();
+      emit(start === 0 && end === piece.length ? piece : piece.slice(start, end));
+      if (end < piece.length) pendingTrailing.push(piece.slice(end));
+    },
+    finish() {
+      pendingTrailing = [];
+    }
+  };
+};
+
+const createSimpleMarkdownTransformer = (plan: SimpleMarkdownTransformPlan) => {
+  const collector = createSimpleMarkdownOutputCollector();
+  let stage: SimpleMarkdownStage = createSimpleMarkdownTrimStage((piece) => collector.push(piece));
+
+  if (plan.trimHeadings) {
+    const next = stage;
+    const heading = createSimpleMarkdownHeadingStage((piece) => next.write(piece));
+    stage = {
+      write: heading.write,
+      finish() {
+        heading.finish();
+        next.finish();
+      }
+    };
+  }
+
+  if (plan.unescape || plan.collapseBackslashN) {
+    const next = stage;
+    const doubleBackslash = createSimpleMarkdownDoubleBackslashNStage((piece) =>
+      next.write(piece)
+    );
+    stage = {
+      write: doubleBackslash.write,
+      finish() {
+        doubleBackslash.finish();
+        next.finish();
+      }
+    };
+  }
+
+  if (plan.unescape) {
+    const next = stage;
+    const unescape = createSimpleMarkdownUnescapeStage((piece) => next.write(piece));
+    stage = {
+      write: unescape.write,
+      finish() {
+        unescape.finish();
+        next.finish();
+      }
+    };
+  }
+
+  if (plan.cleanLinks) {
+    const next = stage;
+    const links = createSimpleMarkdownLinkStage((piece) => next.write(piece));
+    stage = {
+      write: links.write,
+      finish() {
+        links.finish();
+        next.finish();
+      }
+    };
+  }
+
+  return { stage, collector };
+};
 
 /** 清理 Markdown 冗余格式，仅移除指定特殊字符前的转义，保留普通文本中的反斜杠。 */
 export const simpleMarkdownText = (rawText: string) => {
-  rawText = simpleText(rawText);
+  const plan = scanSimpleMarkdownTransforms(rawText);
+  const trimmed = plan.start > 0 || plan.end < rawText.length;
+  const hasContentTransform =
+    plan.normalizeLineEndings ||
+    plan.collapseNewlines ||
+    plan.collapseWhitespace ||
+    plan.controlChars ||
+    plan.cleanLinks ||
+    plan.unescape ||
+    plan.collapseBackslashN ||
+    plan.trimHeadings;
 
-  // Remove a line feed from a hyperlink or picture
-  rawText = rawText.replace(/\[([^\]]+)\]\((.+?)\)/g, (match, linkText, url) => {
-    const cleanedLinkText = linkText.replace(/\n/g, ' ').trim();
-
-    if (!url) {
-      return '';
-    }
-
-    return `[${cleanedLinkText}](${url})`;
-  });
-
-  // replace special #\.* ……
-  // 连字符放在字符组末尾，避免形成包含数字和大写字母的 +-_ 范围。
-  const reg1 = /\\([#`!*()+_\[\]{}\\.-])/g;
-  if (reg1.test(rawText)) {
-    rawText = rawText.replace(reg1, '$1');
+  if (!hasContentTransform) {
+    return trimmed ? rawText.slice(plan.start, plan.end) : rawText;
   }
 
-  // replace \\n
-  rawText = rawText.replace(/\\\\n/g, '\\n');
-
-  // Remove headings and code blocks front spaces
-  ['####', '###', '##', '#', '```', '~~~'].forEach((item) => {
-    const reg = new RegExp(`\\n\\s*${item}`, 'g');
-    if (reg.test(rawText)) {
-      rawText = rawText.replace(new RegExp(`(\\n)( *)(${item})`, 'g'), '$1$3');
-    }
-  });
-
-  return rawText.trim();
+  const { stage, collector } = createSimpleMarkdownTransformer(plan);
+  writeSimpleTextNormalized(rawText, plan, stage.write);
+  stage.finish();
+  return collector.finish();
 };
 
 /**

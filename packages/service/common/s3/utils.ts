@@ -30,12 +30,13 @@ import { assertStorageObjectKey } from '@fastgpt-sdk/storage';
 export async function readStreamToBuffer(params: {
   stream: Readable;
   maxBytes?: number;
+  expectedSize?: number;
   exceededMessage?: string;
   signal?: AbortSignal;
   /** 在当前累计字节写入 chunks 前同步执行，用于流式资源记账或硬限制。 */
   onReadBytes?: (readBytes: number) => void;
 }): Promise<Buffer> {
-  const { stream, maxBytes, exceededMessage, signal, onReadBytes } = params;
+  const { stream, maxBytes, expectedSize, exceededMessage, signal, onReadBytes } = params;
 
   const createAbortError = () => {
     const error = new Error('File stream reading was aborted');
@@ -50,6 +51,58 @@ export async function readStreamToBuffer(params: {
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    if (expectedSize !== undefined) {
+      if (!Number.isSafeInteger(expectedSize) || expectedSize < 0) {
+        stream.destroy();
+        throw new RangeError(`Invalid expectedSize for readStreamToBuffer: ${expectedSize}`);
+      }
+      if (maxBytes !== undefined && expectedSize > maxBytes) {
+        stream.destroy();
+        throw new Error(
+          exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`
+        );
+      }
+      // 独占 ArrayBuffer 可直接 transfer 给 worker，且避免 chunks 与 concat 结果同时驻留。
+      const targetBuffer = Buffer.from(new ArrayBuffer(expectedSize));
+      let writtenBytes = 0;
+
+      for await (const chunk of stream) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const nextTotalSize = writtenBytes + buffer.length;
+
+        if (maxBytes !== undefined && nextTotalSize > maxBytes) {
+          stream.destroy();
+          throw new Error(
+            exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`
+          );
+        }
+        if (nextTotalSize > expectedSize) {
+          stream.destroy();
+          throw new Error(
+            `File stream exceeded expected size (${nextTotalSize} > ${expectedSize} bytes)`
+          );
+        }
+
+        try {
+          onReadBytes?.(nextTotalSize);
+        } catch (error) {
+          stream.destroy(error instanceof Error ? error : undefined);
+          throw error;
+        }
+
+        buffer.copy(targetBuffer, writtenBytes);
+        writtenBytes = nextTotalSize;
+      }
+
+      if (writtenBytes !== expectedSize) {
+        throw new Error(
+          `File stream ended before expected size (${writtenBytes} < ${expectedSize} bytes)`
+        );
+      }
+
+      return targetBuffer;
+    }
+
     if (maxBytes === undefined && !onReadBytes) {
       return await consumeStreamToBuffer(stream);
     }

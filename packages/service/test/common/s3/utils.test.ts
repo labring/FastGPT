@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Readable } from 'node:stream';
 import { addHours } from 'date-fns';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -37,11 +38,19 @@ vi.mock('@fastgpt/service/common/s3/buckets/private', () => ({
 
 vi.resetModules();
 
-const [stringTools, { encodeS3ObjectKey, isS3ObjectKey, getFileS3Key, uploadImage2S3Bucket }] =
-  await Promise.all([
-    import('@fastgpt/global/common/string/tools'),
-    import('@fastgpt/service/common/s3/utils')
-  ]);
+const [
+  stringTools,
+  {
+    encodeS3ObjectKey,
+    isS3ObjectKey,
+    getFileS3Key,
+    readStreamToBuffer,
+    uploadImage2S3Bucket
+  }
+] = await Promise.all([
+  import('@fastgpt/global/common/string/tools'),
+  import('@fastgpt/service/common/s3/utils')
+]);
 
 describe('uploadImage2S3Bucket', () => {
   afterEach(() => {
@@ -592,6 +601,77 @@ describe('getFileS3Key', () => {
       assertOpaqueFileKey(result, 'chat/app123/user789/chat456', 'jpg');
       expect(result.fileKey).not.toContain('image_old123');
     });
+  });
+});
+
+describe('readStreamToBuffer', () => {
+  it('preallocates an exact exclusive ArrayBuffer when expectedSize is known', async () => {
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([Buffer.from('he'), Buffer.from('llo')]),
+      expectedSize: 5
+    });
+
+    expect(buffer.toString()).toBe('hello');
+    expect(buffer.byteOffset).toBe(0);
+    expect(buffer.byteLength).toBe(5);
+    expect(buffer.buffer).toBeInstanceOf(ArrayBuffer);
+    expect(buffer.buffer.byteLength).toBe(5);
+  });
+
+  it('supports an empty stream when expectedSize is zero', async () => {
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([]),
+      expectedSize: 0
+    });
+
+    expect(buffer.length).toBe(0);
+    expect(buffer.byteOffset).toBe(0);
+    expect(buffer.buffer.byteLength).toBe(0);
+  });
+
+  it('reports cumulative read bytes and enforces maxBytes in the preallocated path', async () => {
+    const onReadBytes = vi.fn();
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([Buffer.from('he'), Buffer.from('llo')]),
+      expectedSize: 5,
+      maxBytes: 5,
+      onReadBytes
+    });
+
+    expect(buffer.toString()).toBe('hello');
+    expect(onReadBytes.mock.calls).toEqual([[2], [5]]);
+
+    const oversized = Readable.from([Buffer.from('hello'), Buffer.from('!')]);
+    await expect(
+      readStreamToBuffer({
+        stream: oversized,
+        expectedSize: 5,
+        maxBytes: 4,
+        exceededMessage: 'too large'
+      })
+    ).rejects.toThrow('too large');
+    expect(oversized.destroyed).toBe(true);
+  });
+
+  it('rejects and destroys the stream when bytes exceed expectedSize', async () => {
+    const stream = Readable.from([Buffer.from('hello'), Buffer.from('!')]);
+
+    await expect(
+      readStreamToBuffer({
+        stream,
+        expectedSize: 5
+      })
+    ).rejects.toThrow('File stream exceeded expected size (6 > 5 bytes)');
+    expect(stream.destroyed).toBe(true);
+  });
+
+  it('rejects when the stream ends before expectedSize', async () => {
+    await expect(
+      readStreamToBuffer({
+        stream: Readable.from([Buffer.from('hel')]),
+        expectedSize: 5
+      })
+    ).rejects.toThrow('File stream ended before expected size (3 < 5 bytes)');
   });
 });
 

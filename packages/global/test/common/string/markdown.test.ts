@@ -8,6 +8,27 @@ import {
   replaceMarkdownImageAltText,
   unescapeMarkdownImageUrl
 } from '@fastgpt/global/common/string/markdown';
+import { simpleText } from '@fastgpt/global/common/string/tools';
+
+/** 冻结的原始 main 实现，作为 simpleMarkdownText 的行为 oracle。 */
+const originalSimpleMarkdownText = (rawText: string) => {
+  rawText = simpleText(rawText);
+  rawText = rawText.replace(/\[([^\]]+)\]\((.+?)\)/g, (match, linkText, url) => {
+    const cleanedLinkText = linkText.replace(/\n/g, ' ').trim();
+    if (!url) return '';
+    return `[${cleanedLinkText}](${url})`;
+  });
+  const reg1 = /\\([#`!*()+_\[\]{}\\.-])/g;
+  if (reg1.test(rawText)) rawText = rawText.replace(reg1, '$1');
+  rawText = rawText.replace(/\\\\n/g, '\\n');
+  ['####', '###', '##', '#', '```', '~~~'].forEach((item) => {
+    const reg = new RegExp(`\\n\\s*${item}`, 'g');
+    if (reg.test(rawText)) {
+      rawText = rawText.replace(new RegExp(`(\\n)( *)(${item})`, 'g'), '$1$3');
+    }
+  });
+  return rawText.trim();
+};
 
 describe('markdown 字符串处理函数测试', () => {
   describe('simpleMarkdownText', () => {
@@ -90,6 +111,207 @@ describe('markdown 字符串处理函数测试', () => {
 
       // simpleText 不会移除所有空白,只是 trim
       expect(result).toBe('');
+    });
+
+    it('与 main 原实现的固定边界用例保持一致', () => {
+      const cases = [
+        '  hello  ',
+        'a\r\nb\rc\n\n\n\nd',
+        'a  b\t\t c',
+        'a \x01  b',
+        '\x01abc',
+        'abc\x01',
+        '  \n  # h\n  ## h2',
+        'a\r  # h\r  ```js\r  ~~~',
+        '\n  \\# h',
+        '\n  \\```\n  \\~~~',
+        '\\\\n \\\\\\n \\\\# \\#',
+        '[Hello\nWorld](https://example.com)',
+        '[  text  ](url)',
+        '[\x01text](url)',
+        '[a\r\nb](url)',
+        '[a](u) [b](v\nw)',
+        '[Text]()',
+        '[a](u)x[b](v)',
+        '[a](u\n[b](v)',
+        '[a](u[b](v)',
+        '[a]b(v)[c](w)',
+        '[a](u)[b\nc](v)',
+        '[a](u)(v)',
+        '[[a]](u)',
+        '[a]((u))',
+        '[a](x)y)',
+        '[a]( ) [b](c)',
+        '[a](u)\n\n\n[b](v)',
+        'Line  \nNext',
+        'x\\\\n y',
+        'x\\\\\\\\ny',
+        'x\\\\\\ny',
+        '\u2028a  b\u2028',
+        '\u3000 a \u3000',
+        '[' + 'a'.repeat(10000),
+        '[a](' + 'b'.repeat(10000),
+        'before ' + '[a](u'.repeat(100)
+      ];
+      for (const input of cases) {
+        expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+          originalSimpleMarkdownText(input)
+        );
+      }
+    });
+
+    it('U+1680 空白与普通空白一致参与 trim 和压缩', () => {
+      expect(simpleMarkdownText('\u1680abc')).toBe('abc');
+      expect(simpleMarkdownText('a\u1680\u1680b')).toBe('a b');
+    });
+
+    it('失败链接回溯时保留 URL 内的下一个候选', () => {
+      expect(simpleMarkdownText('[(]([\r](\\)')).toBe('[(]([]()');
+    });
+
+    it('链接文本 trim 暴露的反斜杠仍按转义规则处理', () => {
+      expect(simpleMarkdownText('[\\\t](n)')).toBe('[](n)');
+      expect(simpleMarkdownText('[\\\n](n)')).toBe('[](n)');
+    });
+
+    it('反斜杠、控制字符与行首标记组合与 main 原实现一致', () => {
+      const markers = ['#', '##', '####', '```', '~~~', '`', '~', ''];
+      const prefixes = ['', 'x', '\n', '\n  ', '\n\t', '\n \t ', '\n\x01', '\n\u3000'];
+      const tails = ['n', 'ny', '#', '`', '', '\\', '\\n', '\\#', 'n#'];
+      for (let count = 0; count <= 8; count++) {
+        const slashes = '\\'.repeat(count);
+        for (const prefix of prefixes) {
+          for (const marker of markers) {
+            const input = `${prefix}${slashes}${marker}`;
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+          for (const tail of tails) {
+            const input = `${prefix}${slashes}${tail}y`;
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+        }
+      }
+
+      const headingBodies = [
+        '  # h',
+        '  ## h',
+        '  #### h',
+        '  ```js',
+        '  ~~~',
+        '\t# h',
+        ' \t# h',
+        '\x01\x00 # h',
+        '\x01\u3000 # h',
+        ' \u3000 # h',
+        ' \u2028 # h',
+        '  \\# h',
+        '  \\```js',
+        '  \\~~~',
+        '  \\\\# h',
+        '  \x01\\# h',
+        [' ', '`', '\\', '`', '`', '~~~'].join(''),
+        [' ', '`', '\\', '`', '`', '```js'].join('')
+      ];
+      for (const body of headingBodies) {
+        for (const end of ['', '\ny', '\n  ']) {
+          const input = `x\n${body}${end}`;
+          expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+            originalSimpleMarkdownText(input)
+          );
+        }
+      }
+    });
+
+    it('链接文本与 URL 边界组合与 main 原实现一致', () => {
+      const texts = [
+        'a',
+        ' a',
+        'a ',
+        '\x01a',
+        'a\x01',
+        'a\nb',
+        'a\rb',
+        'a\r\nb',
+        'a\n\n\nb',
+        'a\u2028b',
+        'a\u3000 b',
+        ' ',
+        '\x01'
+      ];
+      const urls = ['u', 'u)', 'u)v)', 'u\nv', 'u\rv', 'u\u2028v', 'u\u2028 v', 'u\u3000 v', ' '];
+      const wraps = [
+        (text: string, url: string) => `[${text}](${url})`,
+        (text: string, url: string) => `x [${text}](${url}) y`,
+        (text: string, url: string) => `[\n${text}](${url})`,
+        (text: string, url: string) => `x\n  [#${text}](${url})\n\n`
+      ];
+      for (const text of texts) {
+        for (const url of urls) {
+          for (const wrap of wraps) {
+            const input = wrap(text, url);
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+        }
+      }
+    });
+
+    it('随机语料下与 main 原实现输出一致', () => {
+      const alphabet = [
+        'a',
+        'b',
+        'n',
+        ' ',
+        '\u00a0',
+        '\t',
+        '\n',
+        '\r',
+        '\r\n',
+        '#',
+        '`',
+        '~',
+        '[',
+        ']',
+        '(',
+        ')',
+        '\\',
+        '*',
+        '-',
+        '!',
+        '.',
+        '_',
+        '+',
+        '{',
+        '}',
+        '\x00',
+        '\x01',
+        '\u3000',
+        '\u2028',
+        '```',
+        '~~~',
+        '\\n',
+        '\\#'
+      ];
+      let seed = 0x12345678;
+      const random = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      for (let round = 0; round < 5000; round++) {
+        const length = Math.floor(random() * 250);
+        let input = '';
+        for (let i = 0; i < length; i++) {
+          input += alphabet[Math.floor(random() * alphabet.length)];
+        }
+        expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+          originalSimpleMarkdownText(input)
+        );
+      }
     });
   });
 
