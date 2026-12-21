@@ -68,10 +68,16 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`update_time` DATETIME(3) NULL');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('`delete_time` DATETIME(3) NULL');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain(
+      '`is_deleted` TINYINT(1) GENERATED ALWAYS AS (IF(`delete_time` IS NOT NULL, 1, 0)) STORED NOT NULL'
+    );
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_team_parent_del`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_ctime`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_utime`');
-    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_del_time`');
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain(
+      'KEY `fg_as_del_src_id` (`is_deleted`, `source`, `_id`)'
+    );
+    expect(AGENT_SKILL_OCEANBASE_DDL).not.toContain('fg_as_del_time');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_pending_create`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
@@ -1076,6 +1082,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           expect(rawRow?.team_id).toBe(teamId1);
           expect(rawRow?.tmb_id).toBe(tmbId1);
           expect(rawRow?.delete_time).toBeNull();
+          expect(rawRow?.is_deleted).toBe(0);
           const catRows = await obExecutor
             .selectFrom(AgentSkillCategoryTableName)
             .select(['category', 'position'])
@@ -4041,7 +4048,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           'fg_as_team_parent_del',
           'fg_as_src_team_ctime',
           'fg_as_src_team_utime',
-          'fg_as_del_time',
+          'fg_as_del_src_id',
           'fg_as_pending_create'
         ])
       );
@@ -4198,7 +4205,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         )
         .execute();
 
-      // 写入 505 条真实带分类的待物理删除技能（delete_time 置 null 避免拉高全局软删占比干扰 fg_as_del_time 选择率；覆盖 500 + 5 两批锁定与主子表真实 DELETE）。
+      // 写入 505 条真实带分类的待物理删除技能（delete_time 置 null 避免拉高全局软删占比干扰 fg_as_del_src_id 选择率；覆盖 500 + 5 两批锁定与主子表真实 DELETE）。
       const deletePlanTeam = createEntityId();
       const lockIds = Array.from({ length: 505 }, () => createEntityId()).sort();
       for (let offset = 0; offset < lockIds.length; offset += 500) {
@@ -4914,23 +4921,108 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: 'r', index: 'fg_as_del_time' },
-              { table: 'p', index: ['fg_as_del_time', 'PRIMARY'] }
+              { table: 'r', index: 'fg_as_del_src_id' },
+              { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
             ],
-            sqlIncludes: /delete_time/i,
+            sqlIncludes: /is_deleted/i,
             label: 'iterateDeletionRoots(page1)'
           },
           {
             sqlPrefix: 'select',
             scans: [
-              { table: 'r', index: ['fg_as_del_time', 'PRIMARY'] },
-              { table: 'p', index: ['fg_as_del_time', 'PRIMARY'] }
+              { table: 'r', index: 'fg_as_del_src_id' },
+              { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
             ],
             sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
             label: 'iterateDeletionRoots(page2)'
           }
         ]
       });
+
+      // 验证「老记录软删 + 大量新记录存活」时，第 2 页游标跨越新活跃行仍命中 fg_as_del_src_id 而非退化扫 PRIMARY。
+      const oldDelTeam = createEntityId();
+      const oldDelIds = Array.from({ length: 105 }, (_, i) =>
+        (i + 1).toString(16).padStart(24, '0')
+      );
+      const oldDelTime = new Date(Date.UTC(2020, 0, 1));
+      try {
+        await executor
+          .insertInto(AgentSkillTableName)
+          .values(
+            oldDelIds.map((skillId, i) => ({
+              _id: skillId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `old-deleted-root-${i}`,
+              description: '',
+              avatar: null,
+              team_id: oldDelTeam,
+              tmb_id: tmbId,
+              create_time: oldDelTime,
+              update_time: oldDelTime,
+              delete_time: oldDelTime,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }))
+          )
+          .execute();
+        const generatedFlagRows = await executor
+          .selectFrom(AgentSkillTableName)
+          .select(['_id', 'is_deleted'])
+          .where('_id', 'in', [oldDelIds[0], noiseSkillIds[0]])
+          .execute();
+        expect(generatedFlagRows).toEqual(
+          expect.arrayContaining([
+            { _id: oldDelIds[0], is_deleted: 1 },
+            { _id: noiseSkillIds[0], is_deleted: 0 }
+          ])
+        );
+        await sql`ANALYZE TABLE agent_skills`.execute(executor);
+
+        const skewedGlobalDelRootsCaptured = await captureNonTx(async () => {
+          const rows = await Array.fromAsync(repo.iterateDeletionRoots());
+          expect(rows).toHaveLength(210);
+        });
+        await assertExplainEntries({
+          captured: skewedGlobalDelRootsCaptured,
+          label: 'iterateDeletionRoots(oldDeleted+newActive)',
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: 'r', index: 'fg_as_del_src_id' },
+                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+              ],
+              sqlIncludes: /is_deleted/i,
+              label: 'iterateDeletionRoots(oldDeleted+newActive,page1)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: 'r', index: 'fg_as_del_src_id' },
+                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+              ],
+              sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
+              label: 'iterateDeletionRoots(oldDeleted+newActive,page2)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: 'r', index: 'fg_as_del_src_id' },
+                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+              ],
+              sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
+              label: 'iterateDeletionRoots(oldDeleted+newActive,page3)'
+            }
+          ]
+        });
+      } finally {
+        await executor.deleteFrom(AgentSkillTableName).where('_id', 'in', oldDelIds).execute();
+      }
 
       const teamDelRootsCaptured = await captureNonTx(async () => {
         const rows = await Array.fromAsync(repo.iterateDeletionRoots({ teamId: delPlanTeam }));

@@ -1,4 +1,10 @@
-import { sql, type Kysely, type RawBuilder, type SelectQueryBuilder } from 'kysely';
+import {
+  sql,
+  type Kysely,
+  type RawBuilder,
+  type Selectable,
+  type SelectQueryBuilder
+} from 'kysely';
 import z from 'zod';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import {
@@ -230,7 +236,7 @@ const dedupeStrings = (values: readonly string[]): string[] => Array.from(new Se
 
 const pickObFieldValue = (
   field: Exclude<AgentSkillField, '_id' | 'category'>,
-  row: Partial<AgentSkillOceanBaseRow>
+  row: Partial<Selectable<AgentSkillOceanBaseRow>>
 ): unknown => {
   switch (field) {
     case 'parentId':
@@ -440,26 +446,31 @@ export class OceanBaseAgentSkillRepository
     for (;;) {
       let query = executor
         .selectFrom(`${AgentSkillTableName} as r`)
-        .select(['r._id', 'r.team_id', 'r.parent_id'])
-        .where('r.delete_time', 'is not', null);
+        .select(['r._id', 'r.team_id', 'r.parent_id']);
       if (hasTeamScope && normalizedTeamId !== undefined) {
-        query = query.where('r.team_id', '=', normalizedTeamId);
+        query = query
+          .where('r.team_id', '=', normalizedTeamId)
+          .where('r.delete_time', 'is not', null);
       } else {
         query = query
-          .where('r.team_id', 'is not', null)
-          .where('r.source', '=', AgentSkillSourceEnum.personal);
+          .where('r.is_deleted', '=', 1)
+          .where('r.source', '=', AgentSkillSourceEnum.personal)
+          .where('r.team_id', 'is not', null);
       }
       query = query.where((eb) => {
         let existsQuery = eb
           .selectFrom(`${AgentSkillTableName} as p`)
           .select('p._id')
           .whereRef('p._id', '=', 'r.parent_id')
-          .whereRef('p.team_id', '=', 'r.team_id')
-          .where('p.delete_time', 'is not', null);
+          .whereRef('p.team_id', '=', 'r.team_id');
         if (hasTeamScope && normalizedTeamId !== undefined) {
-          existsQuery = existsQuery.where('p.team_id', '=', normalizedTeamId);
+          existsQuery = existsQuery
+            .where('p.team_id', '=', normalizedTeamId)
+            .where('p.delete_time', 'is not', null);
         } else {
-          existsQuery = existsQuery.where('p.source', '=', AgentSkillSourceEnum.personal);
+          existsQuery = existsQuery
+            .where('p.is_deleted', '=', 1)
+            .where('p.source', '=', AgentSkillSourceEnum.personal);
         }
         return eb.not(eb.exists(existsQuery));
       });
@@ -1129,7 +1140,10 @@ export class OceanBaseAgentSkillRepository
     const { needsCategory, requestedNonCategoryFields, selectColumns, rowSchema } =
       this.resolveSubtreeSpec(fields);
 
-    const mapNodePayload = (row: Partial<AgentSkillOceanBaseRow>, categories: string[]) => {
+    const mapNodePayload = (
+      row: Partial<Selectable<AgentSkillOceanBaseRow>>,
+      categories: string[]
+    ) => {
       const mapped: { [key: string]: unknown; _id: unknown } = {
         _id: row._id
       };
@@ -1148,7 +1162,8 @@ export class OceanBaseAgentSkillRepository
 
     // 需要 category 时在根节点与各层批次查询中直接 LEFT JOIN 分类子表，避免并发 updateMetadataById 造成主表与分类跨版本撕裂。
     const fetchRootEntry = async (): Promise<
-      { row: Partial<AgentSkillOceanBaseRow> & { _id: string }; categories: string[] } | undefined
+      | { row: Partial<Selectable<AgentSkillOceanBaseRow>> & { _id: string }; categories: string[] }
+      | undefined
     > => {
       if (!needsCategory) {
         const rootRow = await executor
@@ -1186,7 +1201,10 @@ export class OceanBaseAgentSkillRepository
     const fetchChildEntries = async (
       chunk: string[]
     ): Promise<
-      Array<{ row: Partial<AgentSkillOceanBaseRow> & { _id: string }; categories: string[] }>
+      Array<{
+        row: Partial<Selectable<AgentSkillOceanBaseRow>> & { _id: string };
+        categories: string[];
+      }>
     > => {
       if (!needsCategory) {
         const childRows = await executor

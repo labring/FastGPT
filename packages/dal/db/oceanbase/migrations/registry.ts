@@ -604,6 +604,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`create_time\` DATETIME(3) NULL,
   \`update_time\` DATETIME(3) NULL,
   \`delete_time\` DATETIME(3) NULL,
+  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (IF(\`delete_time\` IS NOT NULL, 1, 0)) STORED NOT NULL,
   \`current_version_id\` VARCHAR(24) NULL,
   \`current_runtime_skills_json\` JSON NULL,
   \`creation_status\` VARCHAR(64) NULL,
@@ -612,7 +613,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_as_team_parent_del\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_as_src_team_ctime\` (\`source\`, \`team_id\`, \`create_time\`, \`_id\`),
   KEY \`fg_as_src_team_utime\` (\`source\`, \`team_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_as_del_time\` (\`delete_time\`, \`_id\`),
+  KEY \`fg_as_del_src_id\` (\`is_deleted\`, \`source\`, \`_id\`),
   KEY \`fg_as_pending_create\` (\`creation_status\`, \`source\`, \`delete_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`agent_skill_categories\` (

@@ -1,3 +1,5 @@
+import type { GeneratedAlways } from 'kysely';
+
 export const AgentSkillTableName = 'agent_skills' as const;
 export const AgentSkillCategoryTableName = 'agent_skill_categories' as const;
 
@@ -15,6 +17,7 @@ export type AgentSkillOceanBaseRow = {
   create_time: Date | null;
   update_time: Date | null;
   delete_time: Date | null;
+  is_deleted: GeneratedAlways<number>;
   current_version_id: string | null;
   current_runtime_skills_json: unknown | null;
   creation_status: string | null;
@@ -38,6 +41,7 @@ export type AgentSkillDatabase = {
  * - 显式声明 `utf8mb4_bin` 保持与 MongoDB 一致的区分大小写等值语义，`DATETIME(3)` 保留毫秒精度；
  * - `type`/`creation_status`/`inherit_permission` 等列允许 `NULL` 以精确区分离散历史空值与显式枚举值
  *   （如 `listActive({ type: 'skill' })` 不命中 `NULL`，而后台待创建扫描显式匹配 `IS NULL`）；
+ * - `is_deleted` 生成列将可空 `delete_time` 映射为非空 `0/1`，供 SeekDB 在全局软删清理扫表中稳定抽取 `fg_as_del_src_id` 索引范围；
  * - 托管索引均以 `fg_` 命名且控制在 63 ASCII 字节以内，覆盖目录树遍历、列表排序、软删清理与创建恢复扫表。
  */
 export const AGENT_SKILL_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_skills\` (
@@ -54,6 +58,7 @@ export const AGENT_SKILL_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_ski
   \`create_time\` DATETIME(3) NULL,
   \`update_time\` DATETIME(3) NULL,
   \`delete_time\` DATETIME(3) NULL,
+  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (IF(\`delete_time\` IS NOT NULL, 1, 0)) STORED NOT NULL,
   \`current_version_id\` VARCHAR(24) NULL,
   \`current_runtime_skills_json\` JSON NULL,
   \`creation_status\` VARCHAR(64) NULL,
@@ -62,7 +67,7 @@ export const AGENT_SKILL_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_ski
   KEY \`fg_as_team_parent_del\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_as_src_team_ctime\` (\`source\`, \`team_id\`, \`create_time\`, \`_id\`),
   KEY \`fg_as_src_team_utime\` (\`source\`, \`team_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_as_del_time\` (\`delete_time\`, \`_id\`),
+  KEY \`fg_as_del_src_id\` (\`is_deleted\`, \`source\`, \`_id\`),
   KEY \`fg_as_pending_create\` (\`creation_status\`, \`source\`, \`delete_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
