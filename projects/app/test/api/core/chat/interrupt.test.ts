@@ -5,10 +5,12 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatGenerateStatusEnum,
+  ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
@@ -18,6 +20,9 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 const mocks = vi.hoisted(() => ({
   authChatTargetCrud: vi.fn(),
   cancelChatActiveInterrupts: vi.fn(),
+  realCancelChatActiveInterrupts: undefined as
+    | typeof import('@fastgpt/service/core/chat/interrupt/service').cancelChatActiveInterrupts
+    | undefined,
   authChatCompletionHeaderRequest: vi.fn(),
   authShareChatRequest: vi.fn(),
   teamFrequencyLimit: vi.fn(),
@@ -27,12 +32,22 @@ const mocks = vi.hoisted(() => ({
   getWorkflowFileLimits: vi.fn(),
   prepareWorkflowFileQuery: vi.fn(),
   preChatRound: vi.fn(),
+  sealLegacyTailInteractiveInTx: vi.fn(),
+  updateChatItemInteractiveCardStatus: vi.fn(),
   enqueue: vi.fn(),
   shouldFallbackToLocal: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
+  tryStartChatGenerationLease: vi.fn(),
+  setAgentRuntimeStop: vi.fn(),
   checkEntryModeration: vi.fn(),
   findActiveRunByChat: vi.fn(),
   enqueueActiveRunAnswers: vi.fn(),
+  clearActiveRun: vi.fn(),
+  findCheckpointByChat: vi.fn(),
+  deleteCheckpointByChat: vi.fn(),
+  findChatItemByDataId: vi.fn(),
+  findLatestActiveInteractiveTail: vi.fn(),
+  runInTransaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ mockTx: true })),
   notifyWorkflowCommandWake: vi.fn()
 }));
 
@@ -42,9 +57,28 @@ vi.mock('@/service/middleware/entry', () => ({
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: mocks.authChatTargetCrud
 }));
-vi.mock('@fastgpt/service/core/chat/interrupt/service', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/chat/interrupt/service')>()),
-  cancelChatActiveInterrupts: mocks.cancelChatActiveInterrupts
+vi.mock('@fastgpt/service/core/chat/interrupt/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/chat/interrupt/service')>();
+  mocks.realCancelChatActiveInterrupts = actual.cancelChatActiveInterrupts;
+  return {
+    ...actual,
+    cancelChatActiveInterrupts: mocks.cancelChatActiveInterrupts
+  };
+});
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/dal/db/transaction')>()),
+  runInTransaction: mocks.runInTransaction
+}));
+vi.mock('@fastgpt/service/core/workflow/checkpoint/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/checkpoint/service')>()),
+  chatCheckpointService: {
+    findByChat: mocks.findCheckpointByChat,
+    deleteByChat: mocks.deleteCheckpointByChat
+  }
+}));
+vi.mock('@fastgpt/service/core/chat/stop', () => ({
+  setAgentRuntimeStop: mocks.setAgentRuntimeStop
 }));
 vi.mock('@/service/support/permission/auth/chatCompletion', () => ({
   authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest,
@@ -74,7 +108,14 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token === ChatCheckpointRepoToken) {
         return {
           findActiveRunByChat: mocks.findActiveRunByChat,
-          enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers
+          enqueueActiveRunAnswers: mocks.enqueueActiveRunAnswers,
+          clearActiveRun: mocks.clearActiveRun
+        };
+      }
+      if (token === ChatItemRepoToken) {
+        return {
+          findByDataId: mocks.findChatItemByDataId,
+          findLatestActiveInteractiveTail: mocks.findLatestActiveInteractiveTail
         };
       }
       return actual.injectRepo(token);
@@ -86,11 +127,14 @@ vi.mock('@fastgpt/service/core/workflow/utils/fileLimits', () => ({
   prepareWorkflowFileQuery: mocks.prepareWorkflowFileQuery
 }));
 vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
-  preChatRound: mocks.preChatRound
+  preChatRound: mocks.preChatRound,
+  sealLegacyTailInteractiveInTx: mocks.sealLegacyTailInteractiveInTx,
+  updateChatItemInteractiveCardStatus: mocks.updateChatItemInteractiveCardStatus
 }));
 vi.mock('@fastgpt/service/core/chat/generationLease', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/chat/generationLease')>()),
-  getChatGenerationLeaseState: mocks.getChatGenerationLeaseState
+  getChatGenerationLeaseState: mocks.getChatGenerationLeaseState,
+  tryStartChatGenerationLease: mocks.tryStartChatGenerationLease
 }));
 vi.mock('@fastgpt/service/core/plugin/moderation/entry', () => ({
   checkEntryModeration: mocks.checkEntryModeration
@@ -220,6 +264,18 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
     mocks.findActiveRunByChat.mockResolvedValue(null);
     mocks.checkEntryModeration.mockResolvedValue(undefined);
     mocks.enqueueActiveRunAnswers.mockResolvedValue({ status: 'not_running' });
+    mocks.clearActiveRun.mockResolvedValue(undefined);
+    mocks.findCheckpointByChat.mockResolvedValue(null);
+    mocks.deleteCheckpointByChat.mockResolvedValue(0);
+    mocks.findChatItemByDataId.mockResolvedValue(null);
+    mocks.findLatestActiveInteractiveTail.mockResolvedValue(null);
+    mocks.sealLegacyTailInteractiveInTx.mockResolvedValue([]);
+    mocks.tryStartChatGenerationLease.mockResolvedValue({
+      releaseIfOwned: vi.fn(async () => true),
+      getLeaseValue: () => 'cancel-lease-token',
+      leaseLostSignal: new AbortController().signal
+    });
+    mocks.setAgentRuntimeStop.mockResolvedValue(undefined);
     mocks.notifyWorkflowCommandWake.mockResolvedValue(undefined);
   });
 
@@ -244,6 +300,130 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       chatId: 'chat-1',
       teamId
     });
+  });
+
+  it('returns hot-running expired interrupt IDs through real cancelChatActiveInterrupts when worker self-finalizes and deletes checkpoint, excluding historical expired and submitted cards', async () => {
+    vi.useFakeTimers();
+    try {
+      const aiItemId = createEntityId();
+      mocks.authChatTargetCrud.mockResolvedValue({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        teamId,
+        tmbId,
+        chat: { chatId: 'chat-hot-api-cancel' }
+      });
+      mocks.cancelChatActiveInterrupts.mockImplementation((params) =>
+        mocks.realCancelChatActiveInterrupts!(params)
+      );
+
+      // 首次热取消：快分支已早推 hot_fast_id，慢分支运行中；等待释租期间 Worker 自行落库并删除 chat_checkpoints
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-hot-api-1'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        })
+        // 第二次重复取消：空闲态幂等
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+
+      mocks.findCheckpointByChat
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chat-hot-api-cancel',
+          aiChatItemDataId: 'ai-hot-api-1',
+          scopes: {},
+          pendingInterrupts: [],
+          activeRun: {
+            runId: 'run-hot-api-1',
+            activeInterrupts: [makeSelectEntry('hot_fast_id', 'fast1', 'Fast Card')],
+            consumedInterruptIds: ['card_submitted'],
+            queuedAnswers: []
+          },
+          createdAt: new Date(),
+          updatedAt: new Date()
+        })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+
+      mocks.findChatItemByDataId
+        // 停止前该复用 AI 消息上已存在旧轮过期卡 old_expired
+        .mockResolvedValueOnce({
+          _id: aiItemId,
+          dataId: 'ai-hot-api-1',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'old_expired',
+                status: 'expired',
+                params: { description: 'Old', userSelectOptions: [] }
+              }
+            }
+          ]
+        })
+        // 停机后 Worker 写回终态：old_expired 保留，card_submitted 已提交，hot_fast_id 置为 expired
+        .mockResolvedValueOnce({
+          _id: aiItemId,
+          dataId: 'ai-hot-api-1',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'old_expired',
+                status: 'expired',
+                params: { description: 'Old', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'card_submitted',
+                status: 'submitted',
+                params: { description: 'Submitted', userSelectOptions: [], userSelectedVal: 'Yes' }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'hot_fast_id',
+                status: 'expired',
+                params: { description: 'Fast Card', userSelectOptions: [] }
+              }
+            }
+          ]
+        });
+
+      const firstPending = cancelHandler(
+        createReq({ appId, chatId: 'chat-hot-api-cancel' }),
+        createRes()
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await firstPending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: ['hot_fast_id']
+      });
+
+      const secondResult = await cancelHandler(
+        createReq({ appId, chatId: 'chat-hot-api-cancel' }),
+        createRes()
+      );
+      expect(secondResult).toEqual({
+        cancelled: false,
+        expiredInterruptIds: []
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('submits multi-card interrupt answers via cold resume, hands off lease, and returns streamMode=attach', async () => {

@@ -26,6 +26,7 @@ import {
   prepareChatRound,
   preChatRound,
   rollbackUnstartedQueryInteractiveRound,
+  sealLegacyTailInteractiveInTx,
   stripUserContentFileUrls,
   type PrepareChatRoundParams,
   type PreChatRoundParams
@@ -76,6 +77,7 @@ import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR
 } from '@fastgpt/service/core/workflow/checkpoint/service';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 const chatItemRepoOverrides = vi.hoisted<Partial<ChatItemRepository>>(() => ({}));
@@ -1843,5 +1845,83 @@ describe('prepare chat round', () => {
     } finally {
       moderationSpy.mockRestore();
     }
+  });
+
+  it('sealLegacyTailInteractiveInTx returns only newly expired non-displayOnly pending interrupt IDs and is idempotent on repeat calls', async () => {
+    const chatId = `chat-seal-return-${createEntityId()}`;
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      source: ChatSourceEnum.online
+    });
+    await insertChatItemDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      appId: testAppId,
+      chatId,
+      dataId: 'ai-seal-tail',
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'old-expired-id',
+            status: 'expired',
+            params: { description: 'Already expired', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'already-submitted-id',
+            status: 'submitted',
+            params: { description: 'Submitted', userSelectOptions: [], userSelectedVal: 'Yes' }
+          }
+        },
+        {
+          displayOnly: true,
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'display-only-pending-id',
+            status: 'pending',
+            params: { description: 'DisplayOnly', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userSelect',
+            interruptId: 'pending-tail-1',
+            status: 'pending',
+            params: { description: 'Pending 1', userSelectOptions: [] }
+          }
+        },
+        {
+          interactive: {
+            type: 'userInput',
+            interruptId: 'pending-tail-2',
+            status: 'pending',
+            params: { description: 'Pending 2', inputForm: [] }
+          }
+        }
+      ]
+    });
+
+    const firstSealed = await sealLegacyTailInteractiveInTx({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      expirePendingCards: true
+    });
+    expect(firstSealed).toEqual(['pending-tail-1', 'pending-tail-2']);
+
+    const secondSealed = await sealLegacyTailInteractiveInTx({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: testAppId,
+      chatId,
+      expirePendingCards: true
+    });
+    expect(secondSealed).toEqual([]);
   });
 });
