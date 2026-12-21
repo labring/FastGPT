@@ -122,10 +122,10 @@ export const useCanvasMenuModifiers = ({
           const { scale, docWidth } = getCanvasViewportMetrics(viewport);
           if (docWidth <= 0) return;
 
-          const viewportRect = viewport.getBoundingClientRect();
+          // 节点的独立 transform 会成为 Popper 的定位父容器；用按钮屏幕坐标加局部偏移，兼容任意层级 transform。
           const visualLeft =
-            viewportRect.left +
-            (viewport.clientLeft + popperOffsets.x - viewport.scrollLeft) * scale;
+            reference.getBoundingClientRect().left +
+            (popperOffsets.x - state.rects.reference.x) * scale;
           const visualWidth = state.rects.popper.width * scale;
           const minVisualLeft = VIEWPORT_SIDE_MARGIN;
           const maxVisualRight = docWidth - VIEWPORT_SIDE_MARGIN;
