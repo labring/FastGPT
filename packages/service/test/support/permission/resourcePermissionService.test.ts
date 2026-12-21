@@ -3,6 +3,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
@@ -903,7 +904,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     }
   });
 
-  it('declares only ResourcePermissionRepoToken in self-started transactions (cache clear adapts via afterCommit cross-dialect)', async () => {
+  it('declares TmpDataRepoToken only in model-touching self-started transactions', async () => {
     const localTeamId = createEntityId();
     const tmbId = createEntityId();
     const modelId = createEntityId();
@@ -918,7 +919,10 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         collaborator: { tmbId },
         permission: ReadRoleVal
       });
-      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
 
       await resourcePermissionService.deleteCollaboratorPermissions({
         teamId: localTeamId,
@@ -926,19 +930,28 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         resourceType: PerResourceTypeEnum.model,
         resourceIds: [modelId]
       });
-      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
 
       await resourcePermissionService.deleteCollaboratorPermissions({
         teamId: localTeamId,
         collaborator: { tmbId }
       });
-      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
 
       await resourcePermissionService.migrateOrgPermissions({
         teamId: localTeamId,
         orgIdMap: new Map()
       });
-      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
 
       await resourcePermissionService.grantCollaboratorOnResources({
         teamId: localTeamId,

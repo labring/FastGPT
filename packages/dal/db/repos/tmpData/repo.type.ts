@@ -98,7 +98,15 @@ export type TmpDataRepository = {
     match?: TmpDataDataMatch;
     tx?: DbSession;
   }) => Promise<number>;
-  deleteByDataIdPrefix: (params: { prefix: string; tx?: DbSession }) => Promise<number>;
+  /**
+   * 按字面量前缀批量删除临时数据，返回实际删除条数；`prefix` 为空时安全返回 `0`。
+   * 传入正安全整数 `maxRows` 时限制累计删除行数：超过预算即抛出 `DbError('DB_OPERATION_FAILED')`（事务内由外层整体回滚、无部分提交），避免单笔事务持锁或回滚量无界增长。
+   */
+  deleteByDataIdPrefix: (params: {
+    prefix: string;
+    maxRows?: number;
+    tx?: DbSession;
+  }) => Promise<number>;
   incrementActiveAttempts: (params: {
     data: IncrementTmpDataAttemptsWriteInput;
     tx?: DbSession;

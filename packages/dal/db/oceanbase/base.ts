@@ -1340,16 +1340,18 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 按 `LIMIT batchSize` 循环执行批量删除，直至单批实际删除行数 `< batchSize`：
+   * 按 `LIMIT batchSize` 循环执行批量删除，直至单批实际删除行数 `< limit`：
    * - 无外部事务时每批自动提交，避免单笔超长删除事务，失败重试可从剩余行继续；
    * - 外部事务内全部批次复用调用方事务连接，绝不擅自提交、完整保留回滚原子性，同时借助 `LIMIT` 防止 SeekDB 优化器在中低选择性删除上退化为全表扫描；
-   * - 总提交量仍由业务编排层负责约束（如精确单键失效或外层分批任务）。
+   * - 传入正安全整数 `maxRows` 时限制累计删除行数（末批收窄至 `remaining + 1` 做精确越界探测）；一旦累计删除行数超过 `maxRows` 即抛出 `DbError('DB_OPERATION_FAILED')`，交由外层事务整体回滚（零部分提交）并由调用方改走事务外分批清理后重试。
    */
   protected async deleteInBoundedBatches({
     batchSize = DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
+    maxRows,
     executeBatch
   }: {
     batchSize?: number;
+    maxRows?: number;
     executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     if (
@@ -1361,12 +1363,30 @@ export abstract class OceanBaseRepositoryBase<
         `deleteInBoundedBatches batchSize must be an integer between 1 and ${MAX_OCEANBASE_DELETE_BATCH_LIMIT}, got ${batchSize}`
       );
     }
+    if (maxRows !== undefined && (!Number.isSafeInteger(maxRows) || maxRows < 1)) {
+      throw new RangeError(
+        `deleteInBoundedBatches maxRows must be a positive safe integer, got ${maxRows}`
+      );
+    }
     let totalDeleted = 0;
     for (;;) {
-      const result = await executeBatch(batchSize);
+      const limit = (() => {
+        if (maxRows === undefined) {
+          return batchSize;
+        }
+        const remaining = maxRows - totalDeleted;
+        return remaining >= batchSize ? batchSize : remaining + 1;
+      })();
+      const result = await executeBatch(limit);
       const affected = Number(result.numDeletedRows ?? 0n);
       totalDeleted += affected;
-      if (affected < batchSize) {
+      if (maxRows !== undefined && totalDeleted > maxRows) {
+        throw new DbError({
+          code: 'DB_OPERATION_FAILED',
+          message: `Bounded delete on "${this.tableName}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`
+        });
+      }
+      if (affected < limit) {
         return totalDeleted;
       }
     }

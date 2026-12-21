@@ -2,7 +2,7 @@ import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
+import { DbError, DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import {
@@ -402,14 +402,47 @@ export class MongoTmpDataRepository
     );
   }
 
-  async deleteByDataIdPrefix({ prefix, tx }: { prefix: string; tx?: DbSession }): Promise<number> {
+  async deleteByDataIdPrefix({
+    prefix,
+    maxRows,
+    tx
+  }: {
+    prefix: string;
+    maxRows?: number;
+    tx?: DbSession;
+  }): Promise<number> {
     const txOpts = this.txOpts(tx);
+    if (maxRows !== undefined && (!Number.isSafeInteger(maxRows) || maxRows < 1)) {
+      throw new RangeError(
+        `deleteByDataIdPrefix maxRows must be a positive safe integer, got ${maxRows}`
+      );
+    }
     if (prefix.length === 0) {
       return 0;
     }
 
     // 使用左锚定转义正则确保命中 dataId_1 唯一索引 IXSCAN，同时防止元字符注入。
     const prefixRegex = new RegExp(`^${replaceRegChars(prefix)}`);
+    if (maxRows !== undefined) {
+      const exceededMessage = `Bounded delete on "${this.collection.name}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`;
+      const matched = await this.model
+        .find({ dataId: { $regex: prefixRegex } }, { _id: 1 }, { ...txOpts, limit: maxRows + 1 })
+        .lean();
+      if (matched.length > maxRows) {
+        throw new DbError({
+          code: 'DB_OPERATION_FAILED',
+          message: exceededMessage
+        });
+      }
+      const deletedCount = await this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+      if (deletedCount > maxRows) {
+        throw new DbError({
+          code: 'DB_OPERATION_FAILED',
+          message: exceededMessage
+        });
+      }
+      return deletedCount;
+    }
     return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
   }
 

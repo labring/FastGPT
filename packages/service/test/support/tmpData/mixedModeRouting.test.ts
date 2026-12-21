@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbConfigurationError, DbError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
+import {
+  clearMemberModelsCache,
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS
+} from '@fastgpt/service/support/permission/model/cache';
 import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
 import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
 import { consumeLoginVerification } from '@fastgpt/service/support/user/account/login/verification/service';
@@ -282,7 +286,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     ).rejects.toThrow('rollback-trigger');
     expect(events).toEqual(['mongo-write']);
 
-    // ResourcePermissionRepoToken 已支持 OceanBase；同方言事务中缓存删除应在事务提交前执行以保持原子回滚语义。
+    // ResourcePermissionRepoToken 与 TmpDataRepoToken 均已支持 OceanBase；同方言事务中缓存删除应在提交前执行以保持原子回滚语义。
     events.length = 0;
     await runInTransaction(
       async (tx) => {
@@ -290,7 +294,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
         await clearMemberModelsCache({ teamId, tx });
         events.push('before-commit');
       },
-      { repos: [ResourcePermissionRepoToken] }
+      { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
     );
     expect(events).toEqual(['ob-write', 'cache-deleted', 'before-commit']);
 
@@ -302,10 +306,44 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           await clearMemberModelsCache({ teamId, tx });
           throw new Error('ob-rollback-trigger');
         },
-        { repos: [ResourcePermissionRepoToken] }
+        { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
       )
     ).rejects.toThrow('ob-rollback-trigger');
     expect(events).toEqual(['ob-write', 'cache-deleted']);
+  });
+
+  it('bounds same-dialect whole-team clearMemberModelsCache in-tx to MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS and leaves out-of-tx cleanup unbounded', async () => {
+    const teamId = createEntityId();
+    const deleteLimits: unknown[] = [];
+    const responses = [500n, 500n, 1n];
+    const { db } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('delete from `tmp_datas`')) {
+        deleteLimits.push(q.parameters.at(-1));
+        return { rows: [], numAffectedRows: responses.shift() ?? 0n };
+      }
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+
+    expect(MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS).toBe(1_000);
+    await expect(
+      runInTransaction((tx) => clearMemberModelsCache({ teamId, tx }), {
+        repos: [ResourcePermissionRepoToken, TmpDataRepoToken]
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+    );
+    expect(deleteLimits).toEqual([500, 500, 1]);
+
+    deleteLimits.length = 0;
+    responses.push(500n, 500n, 201n);
+    expect(await clearMemberModelsCache({ teamId })).toEqual({ deletedCount: 1_201 });
+    expect(deleteLimits).toEqual([500, 500, 500]);
   });
 
   it('fails closed before callback for mixed transactions spanning OB-1 and Mongo-only repos', async () => {

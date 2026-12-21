@@ -15,10 +15,14 @@ const canExecuteInMainTx = (tx?: DbSession): boolean =>
   tx.datasource === 'main' &&
   tx.dialect === resolveTransactionDialect([TmpDataRepoToken]);
 
+/** 单笔主库事务内全队模型权限缓存删除的累计行数上限；超限整体回滚，需先在事务外分批调用 `clearMemberModelsCache({ teamId })` 再重试。 */
+export const MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS = 1_000;
+
 /**
  * 删除团队下全部成员（或指定 `tmbId` 单成员）的模型使用权缓存，下一次鉴权惰性重建。
  * 模型 ACL、用户组、组织、成员变更时调用；模型目录变化由 catalogVersion 自动失效，无需调用。
- * 同库事务内与权限写入原子提交/回滚；跨方言事务延后到提交后执行。
+ * 同库事务内与权限写入原子提交/回滚（全队删除受 `MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS` 预算约束，超限整体回滚，
+ * 调用方可先在事务外调用 `clearMemberModelsCache({ teamId })` 分批清理再重试）；跨方言事务延后到提交后执行。
  */
 export const clearMemberModelsCache = async ({
   teamId,
@@ -40,7 +44,11 @@ export const clearMemberModelsCache = async ({
       const deletedCount =
         targetDataId !== undefined
           ? await tmpDataRepo.deleteActiveByDataId({ dataId: targetDataId, tx })
-          : await tmpDataRepo.deleteByDataIdPrefix({ prefix, tx });
+          : await tmpDataRepo.deleteByDataIdPrefix({
+              prefix,
+              maxRows: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+              tx
+            });
       return { deletedCount };
     }
 

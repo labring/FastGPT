@@ -5,7 +5,8 @@ import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbError, DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import {
@@ -25,6 +26,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { TmpDataReadSchema } from '@fastgpt/dal/db/repos/tmpData/repo.type';
 import {
@@ -32,6 +34,10 @@ import {
   tmpDataMongoCollection,
   type TmpDataMongoDoc
 } from '../../../../db/repos/tmpData/mongo/schema';
+import {
+  RESOURCE_PERMISSION_OCEANBASE_DDL,
+  ResourcePermissionTableName
+} from '../../../../db/repos/resourcePermission/oceanbase/table';
 import {
   TMP_DATA_OCEANBASE_DDL,
   TmpDataTableName,
@@ -1073,6 +1079,77 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         expect(await repo.findActiveByDataId({ dataId: `other:${targetPrefix}u4` })).not.toBeNull();
       });
 
+      it('fails closed when deleteByDataIdPrefix exceeds maxRows, rolls back sibling writes, and allows out-of-tx cleanup', async () => {
+        for (const invalidMaxRows of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+          await expect(
+            repo.deleteByDataIdPrefix({ prefix: '', maxRows: invalidMaxRows })
+          ).rejects.toBeInstanceOf(RangeError);
+        }
+
+        const prefixA = 'budget--team-a--';
+        const prefixB = 'budget--team-b--';
+        const sentinelKey = 'budget--sentinel';
+        for (let i = 0; i < 12; i += 1) {
+          await repo.upsert({
+            data: { dataId: `${prefixA}${i}`, data: { i }, ttlMs: 600_000 }
+          });
+        }
+        for (let i = 0; i < 2; i += 1) {
+          await repo.upsert({
+            data: { dataId: `${prefixB}${i}`, data: { i }, ttlMs: 600_000 }
+          });
+        }
+
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              await repo.upsert({
+                data: { dataId: sentinelKey, data: { written: true }, ttlMs: 600_000 },
+                tx
+              });
+              await repo.deleteByDataIdPrefix({ prefix: prefixA, maxRows: 10, tx });
+            },
+            { repos: [TmpDataRepoToken] }
+          )
+        ).rejects.toSatisfy(
+          (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+        );
+
+        expect(await repo.findActiveByDataId({ dataId: sentinelKey })).toBeNull();
+        expect(
+          (
+            await repo.findActiveDataIds({
+              dataIds: Array.from({ length: 12 }, (_, i) => `${prefixA}${i}`)
+            })
+          ).length
+        ).toBe(12);
+        expect(
+          (
+            await repo.findActiveDataIds({
+              dataIds: [`${prefixB}0`, `${prefixB}1`]
+            })
+          ).length
+        ).toBe(2);
+
+        expect(await repo.deleteByDataIdPrefix({ prefix: prefixA })).toBe(12);
+        expect(await repo.findActiveByDataId({ dataId: `${prefixA}0` })).toBeNull();
+        expect(await repo.findActiveByDataId({ dataId: `${prefixB}0` })).not.toBeNull();
+
+        for (let i = 0; i < 12; i += 1) {
+          await repo.upsert({
+            data: { dataId: `${prefixA}${i}`, data: { i }, ttlMs: 600_000 }
+          });
+        }
+        expect(
+          await runInTransaction(
+            (tx) => repo.deleteByDataIdPrefix({ prefix: prefixA, maxRows: 12, tx }),
+            { repos: [TmpDataRepoToken] }
+          )
+        ).toBe(12);
+        expect(await repo.findActiveByDataId({ dataId: `${prefixA}0` })).toBeNull();
+        expect(await repo.findActiveByDataId({ dataId: `${prefixB}0` })).not.toBeNull();
+      });
+
       it('atomically enforces maxAttempts in incrementActiveAttempts under concurrency', async () => {
         const serverNow = await getBackendServerNow(ctx);
         const expired = new Date(serverNow.getTime() - 10_000);
@@ -1747,6 +1824,161 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           }
           expect(await repo.findActiveByDataId({ dataId: `${siblingPrefix}0` })).not.toBeNull();
           expect(await repo.findActiveByDataId({ dataId: `${prefix}0` })).toBeNull();
+        }, 60_000);
+
+        it('rolls back permission write and all 1,201 cached rows when in-tx deleteByDataIdPrefix exceeds budget, then clears and retries cleanly', async () => {
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const futureExpireAt = new Date(now.getTime() + 600_000);
+          const teamA = createEntityId();
+          const teamB = createEntityId();
+          const memberId = createEntityId();
+          const modelId = createEntityId();
+          const prefixA = `my_models--${teamA}--`;
+          const prefixB = `my_models--${teamB}--`;
+          const budget = 1_000;
+
+          await sql.raw(RESOURCE_PERMISSION_OCEANBASE_DDL).execute(obDb);
+          try {
+            const resourcePermissionRepo = injectRepo(ResourcePermissionRepoToken);
+            await runInTransaction(
+              (tx) =>
+                resourcePermissionRepo.replaceResource({
+                  teamId: teamA,
+                  resourceType: PerResourceTypeEnum.model,
+                  resourceId: modelId,
+                  collaborators: [{ tmbId: memberId, permission: ReadRoleVal }],
+                  tx
+                }),
+              { repos: [ResourcePermissionRepoToken] }
+            );
+
+            const rows = [
+              ...Array.from({ length: 1_201 }, (_, i) => ({
+                _id: createEntityId(),
+                data_id: Buffer.from(`${prefixA}member-${i}`, 'utf8'),
+                data: JSON.stringify({ modelIds: [modelId] }),
+                expire_at: futureExpireAt
+              })),
+              ...Array.from({ length: 5 }, (_, i) => ({
+                _id: createEntityId(),
+                data_id: Buffer.from(`${prefixB}member-${i}`, 'utf8'),
+                data: JSON.stringify({ modelIds: [modelId] }),
+                expire_at: futureExpireAt
+              }))
+            ];
+            for (let offset = 0; offset < rows.length; offset += 250) {
+              await obDb
+                .insertInto(TmpDataTableName)
+                .values(rows.slice(offset, offset + 250))
+                .execute();
+            }
+
+            const countByPrefix = async (prefix: string) => {
+              const escaped = prefix.replace(/!/g, '!!').replace(/%/g, '!%').replace(/_/g, '!_');
+              const res = await sql<{ cnt: string }>`SELECT COUNT(*) AS cnt FROM ${sql.table(
+                TmpDataTableName
+              )} WHERE \`data_id\` LIKE ${Buffer.from(`${escaped}%`, 'utf8')} ESCAPE '!'`.execute(
+                obDb
+              );
+              return Number(res.rows[0]?.cnt ?? 0);
+            };
+
+            const explainCapture = createOceanBaseExplainCapture<TmpDataDatabase>({
+              executor: obDb,
+              repoToken: TmpDataRepoToken
+            });
+            let captured: CompiledQuery[] = [];
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  const txDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main', tx });
+                  const executeSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+                  captured = [];
+                  try {
+                    await resourcePermissionRepo.replaceResource({
+                      teamId: teamA,
+                      resourceType: PerResourceTypeEnum.model,
+                      resourceId: modelId,
+                      collaborators: [],
+                      tx
+                    });
+                    await repo.deleteByDataIdPrefix({ prefix: prefixA, maxRows: budget, tx });
+                  } finally {
+                    for (const call of executeSpy.mock.calls) {
+                      if (call[0] !== undefined) {
+                        captured.push(call[0]);
+                      }
+                    }
+                    executeSpy.mockRestore();
+                  }
+                },
+                { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
+              )
+            ).rejects.toSatisfy(
+              (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+            );
+
+            const deleteQueries = captured.filter((q) =>
+              q.sql.startsWith('delete from `tmp_datas`')
+            );
+            expect(deleteQueries.map((q) => q.parameters.at(-1))).toEqual([500, 500, 1]);
+
+            const plans = await explainCapture.explainQueries(deleteQueries);
+            for (const entry of plans) {
+              expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+              expect(entry.plan).toContain('fg_tmp_datas_data_id_prefix');
+            }
+
+            // 超限后权限写入与 1,001 条已删缓存必须共同回滚，另一团队 5 条缓存保持不变。
+            expect(await countByPrefix(prefixA)).toBe(1_201);
+            expect(await countByPrefix(prefixB)).toBe(5);
+            expect(
+              await resourcePermissionRepo.findByResource({
+                teamId: teamA,
+                resourceType: PerResourceTypeEnum.model,
+                resourceId: modelId
+              })
+            ).toEqual([
+              expect.objectContaining({
+                teamId: teamA,
+                resourceType: PerResourceTypeEnum.model,
+                resourceId: modelId,
+                tmbId: memberId,
+                permission: ReadRoleVal
+              })
+            ]);
+
+            // 事务外分批清理完成后重试，权限变更与缓存清理原子成功。
+            expect(await repo.deleteByDataIdPrefix({ prefix: prefixA })).toBe(1_201);
+            expect(await countByPrefix(prefixA)).toBe(0);
+            expect(await countByPrefix(prefixB)).toBe(5);
+
+            await runInTransaction(
+              async (tx) => {
+                await resourcePermissionRepo.replaceResource({
+                  teamId: teamA,
+                  resourceType: PerResourceTypeEnum.model,
+                  resourceId: modelId,
+                  collaborators: [],
+                  tx
+                });
+                await repo.deleteByDataIdPrefix({ prefix: prefixA, maxRows: budget, tx });
+              },
+              { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
+            );
+            expect(
+              await resourcePermissionRepo.findByResource({
+                teamId: teamA,
+                resourceType: PerResourceTypeEnum.model,
+                resourceId: modelId
+              })
+            ).toEqual([]);
+            expect(await countByPrefix(prefixA)).toBe(0);
+            expect(await countByPrefix(prefixB)).toBe(5);
+          } finally {
+            await sql`DROP TABLE IF EXISTS ${sql.table(ResourcePermissionTableName)}`.execute(obDb);
+          }
         }, 60_000);
       }
     });

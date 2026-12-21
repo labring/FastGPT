@@ -331,6 +331,7 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
 
   deleteBounded(params: {
     batchSize?: number;
+    maxRows?: number;
     executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     return this.deleteInBoundedBatches(params);
@@ -2060,5 +2061,65 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       })
     ).rejects.toThrow('mid-batch failure');
     expect(calls).toBe(2);
+
+    for (const invalidMaxRows of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        repo.deleteBounded({
+          maxRows: invalidMaxRows,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const exactLimits: number[] = [];
+    const exactSeq = [500n, 500n, 0n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exactLimits.push(limit);
+          return { numDeletedRows: exactSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(1_000);
+    expect(exactLimits).toEqual([500, 500, 1]);
+
+    const partialLimits: number[] = [];
+    const partialSeq = [500n, 250n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 750,
+        executeBatch: async (limit) => {
+          partialLimits.push(limit);
+          return { numDeletedRows: partialSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(750);
+    expect(partialLimits).toEqual([500, 251]);
+
+    const exceededLimits: number[] = [];
+    const exceededSeq = [500n, 500n, 1n];
+    await expect(
+      repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exceededLimits.push(limit);
+          return { numDeletedRows: exceededSeq.shift() ?? 0n };
+        }
+      })
+    ).rejects.toMatchObject({
+      code: 'DB_OPERATION_FAILED'
+    });
+    expect(exceededLimits).toEqual([500, 500, 1]);
+
+    expect(
+      await repo.deleteBounded({
+        maxRows: Number.MAX_SAFE_INTEGER,
+        executeBatch: async (limit) => {
+          expect(limit).toBe(500);
+          return { numDeletedRows: 12n };
+        }
+      })
+    ).toBe(12);
   });
 });

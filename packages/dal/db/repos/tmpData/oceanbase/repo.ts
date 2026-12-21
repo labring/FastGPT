@@ -497,14 +497,28 @@ export class OceanBaseTmpDataRepository
     return Number(result.numDeletedRows ?? 0n);
   }
 
-  async deleteByDataIdPrefix({ prefix, tx }: { prefix: string; tx?: DbSession }): Promise<number> {
+  async deleteByDataIdPrefix({
+    prefix,
+    maxRows,
+    tx
+  }: {
+    prefix: string;
+    maxRows?: number;
+    tx?: DbSession;
+  }): Promise<number> {
     const executor = this.db(tx);
+    if (maxRows !== undefined && (!Number.isSafeInteger(maxRows) || maxRows < 1)) {
+      throw new RangeError(
+        `deleteByDataIdPrefix maxRows must be a positive safe integer, got ${maxRows}`
+      );
+    }
     if (prefix.length === 0) {
       return 0;
     }
 
     const pattern = `${escapeOceanBaseLikePattern(prefix)}%`;
     return this.deleteInBoundedBatches({
+      maxRows,
       executeBatch: (limit) =>
         executor
           .deleteFrom(TmpDataTableName)
