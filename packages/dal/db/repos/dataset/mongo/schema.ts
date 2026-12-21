@@ -1,3 +1,4 @@
+import type { CollectionPermissionTask } from '../repo.type';
 import { Schema } from 'mongoose';
 import {
   datasetModelSlotValues,
@@ -99,6 +100,7 @@ export type DatasetMongoDoc = {
   inheritPermission?: boolean | null;
   collectionPermissionEnabled?: boolean | null;
   collectionPermissionVersion?: number | null;
+  collectionPermissionTask?: CollectionPermissionTask & { updatedAt: Date };
   syncScopeVersion?: number | null;
   vectorData?: DatasetVectorData | null;
   apiDatasetServer?: ApiDatasetServerType | null;
@@ -222,6 +224,34 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
       type: Boolean,
       default: false
     },
+    collectionPermissionTask: {
+      type: new Schema(
+        {
+          enable: { type: Boolean, required: true },
+          progress: {
+            type: new Schema(
+              {
+                runId: { type: String, required: true },
+                step: { type: Number, required: true },
+                cursor: String,
+                offset: Number,
+                building: Boolean,
+                source: String,
+                managed: {
+                  type: new Schema({ patch: { type: Object, required: true } }, { _id: false }),
+                  default: undefined
+                }
+              },
+              { _id: false }
+            ),
+            required: true
+          },
+          updatedAt: { type: Date, required: true }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
     // 内部事务版本：创建 ACL 与权限启停写同一 dataset，避免关闭态新集合漏入启用快照。
     collectionPermissionVersion: {
       type: Number,
@@ -289,6 +319,13 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
   datasource: 'main',
   schema: DatasetMongoSchema,
   indexes: [
+    {
+      key: { 'collectionPermissionTask.updatedAt': 1 },
+      options: {
+        name: 'fg_dataset_permission_task',
+        partialFilterExpression: { 'collectionPermissionTask.updatedAt': { $exists: true } }
+      }
+    },
     { key: { teamId: 1, createTime: 1 } },
     { key: { teamId: 1, updateTime: -1 } },
     {

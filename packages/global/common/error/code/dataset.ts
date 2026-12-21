@@ -34,6 +34,7 @@ export enum DatasetErrEnum {
 
   // 外部文件权限同步
   permissionSyncManaged = 'permissionSyncManaged',
+  collectionPermissionBusy = 'collectionPermissionBusy',
 
   archiveNoDownloadableFile = 'archiveNoDownloadableFile',
   archiveLimitExceeded = 'archiveLimitExceeded',
@@ -217,6 +218,11 @@ const datasetErr: Array<{
     statusText: DatasetErrEnum.permissionSyncManaged,
     message: i18nT('common:core.dataset.error.permissionSyncManaged'),
     httpStatus: 403
+  },
+  {
+    statusText: DatasetErrEnum.collectionPermissionBusy,
+    message: i18nT('common:core.dataset.error.collectionPermissionBusy'),
+    httpStatus: 409
   }
 ];
 export default datasetErr.reduce((acc, cur, index) => {

@@ -227,6 +227,14 @@ export const DatasetSchema = z
     createTime: z.coerce.date().meta({ description: '创建时间' }),
     updateTime: z.coerce.date().meta({ description: '更新时间' }),
     inheritPermission: z.boolean().meta({ description: '继承权限' }),
+    collectionPermissionTask: z
+      .object({
+        enable: z
+          .boolean()
+          .meta({ description: '正在开启文档权限，false 表示正在清理', example: true })
+      })
+      .optional()
+      .meta({ description: '文档权限切换中，仅公开方向', example: { enable: true } }),
     collectionPermissionEnabled: z
       .boolean()
       .optional()

@@ -1404,11 +1404,13 @@ export class MongoResourcePermissionRepository
     teamId,
     resourceType,
     resourceIds,
+    limit,
     tx
   }: {
     teamId: string;
     resourceType: PerResourceTypeEnum;
     resourceIds: readonly string[];
+    limit?: number;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
@@ -1417,6 +1419,15 @@ export class MongoResourcePermissionRepository
       return 0;
     }
 
+    if (limit !== undefined) {
+      if (resourceOids.length > RESOURCE_PERMISSION_CHUNK_SIZE)
+        throw new RangeError('Too many resources for one deletion page');
+      return this.deleteManyPage({
+        filter: { teamId: teamOid, resourceType, resourceId: { $in: resourceOids } },
+        limit,
+        txOpts
+      });
+    }
     return this.deleteManyByInChunks({
       values: resourceOids,
       chunkSize: RESOURCE_PERMISSION_CHUNK_SIZE,
@@ -1593,14 +1604,9 @@ export class MongoResourcePermissionRepository
     const collectTeamIds = async (filter: FilterQuery<ResourcePermissionMongoDoc>) => {
       // 使用聚合 $group 替代 distinct()，兼容 MongoDB 多文档事务并避免单结果集 16MB 限制。
       const rows = await this.model
-        .aggregate<{ _id: unknown }>(
-          [
-            { $match: filter },
-            { $project: { _id: 0, teamId: 1 } },
-            { $group: { _id: '$teamId' } }
-          ],
-          readOpts
-        )
+        .aggregate<{
+          _id: unknown;
+        }>([{ $match: filter }, { $project: { _id: 0, teamId: 1 } }, { $group: { _id: '$teamId' } }], readOpts)
         .exec();
       return toUniqueEntityIds(
         rows.map((row) => (row._id !== null && row._id !== undefined ? String(row._id) : undefined))

@@ -24,6 +24,7 @@ import {
   ParagraphChunkAIModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetSchema,
   ChunkSettingsSchema,
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
@@ -196,6 +197,7 @@ export const DatasetReadSchema = z.object({
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
   sangforFileParseConfig: optionalNullToUndefined(DatasetSangforFileParseConfigReadSchema),
   inheritPermission: nullishToDefault(z.boolean(), true),
+  collectionPermissionTask: DatasetSchema.shape.collectionPermissionTask,
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
   apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
@@ -235,6 +237,7 @@ export type DatasetModelIssueCandidateDTO = z.infer<typeof DatasetModelIssueCand
 
 /** 写权限同步加锁后返回的知识库配置窄 Read Schema。 */
 export const DatasetPermissionLockReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   apiDatasetServer: true
 });
 /** 写权限同步加锁后返回的知识库配置窄 DTO。 */
@@ -418,8 +421,9 @@ export const DatasetTransferItemReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTransferItemDTO = z.infer<typeof DatasetTransferItemReadSchema>;
 
-/** Collection 权限开关最小窄 Read Schema（仅投影 `_id`/`collectionPermissionEnabled`，隔离无关脏字段）。 */
+/** Collection 权限开关最小窄 Read Schema（仅投影开关与切换方向，隔离无关脏字段）。 */
 export const DatasetCollectionPermissionFlagReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   collectionPermissionEnabled: true
 });
@@ -429,6 +433,7 @@ export type DatasetCollectionPermissionFlagDTO = z.infer<
 
 /** 仅读取外部来源配置的窄 Read Schema（仅投影 `_id`/`apiDatasetServer`）。 */
 export const DatasetApiServerReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   apiDatasetServer: true
 });
@@ -444,6 +449,7 @@ export type DatasetPermissionSyncTargetDTO = z.infer<typeof DatasetPermissionSyn
 
 /** 成员离职交接与锁库所需的集合权限元信息窄 Read Schema（仅消费托管标志，隔离无关外部配置脏字段）。 */
 export const DatasetCollectionPermissionMetaReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   collectionPermissionEnabled: true
 }).extend({
@@ -464,6 +470,7 @@ export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSch
 
 /** 配置更新事务锁后决策所需的权限、模型及分块配置。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   chunkSettings: true,
   _id: true,
   type: true,
@@ -477,6 +484,7 @@ export type DatasetPermissionUpdateLockDTO = z.infer<typeof DatasetPermissionUpd
 
 /** 跨树权限同步按层展开子节点专用的窄 Read Schema（仅消费托管标志，避免目录残留非对象 `apiDatasetServer` 阻断 ACL 级联）。 */
 export const DatasetCollectionPermissionStateReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   parentId: true,
   type: true,
@@ -683,8 +691,40 @@ export const UpdateDatasetConfigWriteSchema = z.object({
 });
 export type UpdateDatasetConfigWriteInput = z.input<typeof UpdateDatasetConfigWriteSchema>;
 
+/** 仅供权限切换内部使用。普通详情和列表只解析 enable，绝不暴露待生效的外部配置。 */
+export const CollectionPermissionTaskSchema = z.object({
+  enable: z.boolean(),
+  progress: z.object({
+    runId: z.string().min(1),
+    step: z.number().int().nonnegative(),
+    cursor: EntityIdStringSchema.optional(),
+    offset: z.number().int().nonnegative().optional(),
+    building: z.boolean().optional(),
+    source: z.string().optional(),
+    managed: z.object({ patch: ApiDatasetServerPatchSchema }).optional()
+  })
+});
+export type CollectionPermissionTask = z.infer<typeof CollectionPermissionTaskSchema>;
+export const CollectionPermissionTaskRowSchema = DatasetReadSchema.pick({ _id: true }).extend({
+  teamId: EntityIdSchema,
+  collectionPermissionTask: CollectionPermissionTaskSchema
+});
+export type CollectionPermissionTaskRow = z.infer<typeof CollectionPermissionTaskRowSchema>;
+
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
+  /** 只扫描长期没有推进的任务，事务提交时仍需校验任务编号和步数。 */
+  iteratePermissionTasks: (staleAfterMs: number) => AsyncGenerator<CollectionPermissionTaskRow>;
+  /** 创建、推进、完成共用一次条件写。expected 缺失只允许创建，next 缺失表示完成。 */
+  advancePermissionTask: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      expected?: CollectionPermissionTask;
+      next?: CollectionPermissionTask;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
   /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
   iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   /** 按主键查询完整知识库；支持可选团队限定与仅未软删除筛选。 */

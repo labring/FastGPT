@@ -1460,11 +1460,13 @@ export class MongoDatasetCollectionRepository
   async resetInheritPermissionByDataset({
     teamId,
     datasetId,
+    ids,
     onlyInheriting = false,
     tx
   }: {
     teamId: string;
     datasetId: string;
+    ids?: readonly string[];
     onlyInheriting?: boolean;
   } & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
@@ -1478,6 +1480,7 @@ export class MongoDatasetCollectionRepository
       {
         teamId: teamOid,
         datasetId: datasetOid,
+        ...(ids ? { _id: { $in: this.validUniqueOids(ids) } } : {}),
         ...(onlyInheriting ? { inheritPermission: { $ne: false } } : {})
       },
       { $set: { inheritPermission: true } },
