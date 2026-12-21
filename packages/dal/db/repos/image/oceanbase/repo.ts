@@ -224,28 +224,32 @@ export class OceanBaseImageRepository
 
     let deletedCount = 0;
     for (const chunk of this.chunkBatch(indexedIds)) {
-      const result = await executor
-        .deleteFrom(ImageTableName)
-        .where('team_id', '=', normalizedTeamId)
-        .where(
-          'related_id',
-          'in',
-          chunk.map((item) => Buffer.from(item, 'utf8'))
-        )
-        .executeTakeFirst();
-      deletedCount += Number(result.numDeletedRows ?? 0n);
+      const encodedChunk = chunk.map((item) => Buffer.from(item, 'utf8'));
+      deletedCount += await this.deleteInBoundedBatches({
+        tx,
+        executeBatch: (limit) => {
+          const query = executor
+            .deleteFrom(ImageTableName)
+            .where('team_id', '=', normalizedTeamId)
+            .where('related_id', 'in', encodedChunk);
+          return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+        }
+      });
     }
 
     for (const overflowId of overflowIds) {
-      const result = await executor
-        .deleteFrom(ImageTableName)
-        .where('team_id', '=', normalizedTeamId)
-        .where('related_id', 'is', null)
-        .where(
-          sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = ${sqlOceanBaseJsonLiteral(overflowId)}`
-        )
-        .executeTakeFirst();
-      deletedCount += Number(result.numDeletedRows ?? 0n);
+      const encodedOverflowId = sqlOceanBaseJsonLiteral(overflowId);
+      deletedCount += await this.deleteInBoundedBatches({
+        tx,
+        executeBatch: (limit) => {
+          const query = executor
+            .deleteFrom(ImageTableName)
+            .where('team_id', '=', normalizedTeamId)
+            .where('related_id', 'is', null)
+            .where(sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = ${encodedOverflowId}`);
+          return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+        }
+      });
     }
 
     return deletedCount;
@@ -258,11 +262,12 @@ export class OceanBaseImageRepository
       return 0;
     }
 
-    const result = await executor
-      .deleteFrom(ImageTableName)
-      .where('team_id', '=', normalizedTeamId)
-      .executeTakeFirst();
-
-    return Number(result.numDeletedRows ?? 0n);
+    return this.deleteInBoundedBatches({
+      tx,
+      executeBatch: (limit) => {
+        const query = executor.deleteFrom(ImageTableName).where('team_id', '=', normalizedTeamId);
+        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+      }
+    });
   }
 }

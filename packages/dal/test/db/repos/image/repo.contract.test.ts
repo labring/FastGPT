@@ -161,10 +161,12 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
 
     expect(await repo.deleteByRelatedIds({ teamId, relatedIds: ['rel-1', 'rel-2'] })).toBe(2);
     const inDeleteQuery = queries.find((q) => q.sql.includes('`related_id` in ('));
+    expect(inDeleteQuery?.sql).toContain('limit ?');
     expect(inDeleteQuery?.parameters).toEqual([
       teamId,
       Buffer.from('rel-1', 'utf8'),
-      Buffer.from('rel-2', 'utf8')
+      Buffer.from('rel-2', 'utf8'),
+      500
     ]);
 
     let dupErr: unknown;
@@ -479,6 +481,205 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
             }
           });
         });
+
+        it('bounds non-tx deleteByTeam and deleteByRelatedIds to 500 rows per statement, resumes after mid-batch failure, and keeps external tx atomic', async () => {
+          const obDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const teamA = createEntityId();
+          const teamB = createEntityId();
+          const teamC = createEntityId();
+          const heavyRelatedId = 'heavy-single-related-id';
+          const overflowRelatedId = `heavy-overflow-${'o'.repeat(520)}`;
+
+          const insertBatch = async (
+            rows: Array<{
+              _id: string;
+              team_id: string;
+              related_id: Buffer | null;
+              create_time: Date;
+              expired_time: Date | null;
+              binary: Buffer;
+              metadata: string;
+            }>
+          ) => {
+            for (let offset = 0; offset < rows.length; offset += 250) {
+              await obDb
+                .insertInto(ImageTableName)
+                .values(rows.slice(offset, offset + 250))
+                .execute();
+            }
+          };
+
+          const countTeamRows = async (teamId: string): Promise<number> => {
+            const res = await sql<{
+              cnt: string | number;
+            }>`SELECT COUNT(*) AS cnt FROM \`images\` WHERE \`team_id\` = ${teamId}`.execute(obDb);
+            return Number(res.rows[0]?.cnt ?? 0);
+          };
+
+          const makeRows = (teamId: string, count: number, relatedId: string, isOverflow = false) =>
+            Array.from({ length: count }, () => ({
+              _id: createEntityId(),
+              team_id: teamId,
+              related_id: isOverflow ? null : Buffer.from(relatedId, 'utf8'),
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('b'),
+              metadata: JSON.stringify({ relatedId })
+            }));
+
+          const otherTeamKeep = makeRows(teamB, 3, heavyRelatedId);
+          const siblingRelatedKeep = makeRows(teamA, 2, 'keep-rel-in-team-a');
+          await insertBatch([
+            ...makeRows(teamA, 1050, heavyRelatedId),
+            ...otherTeamKeep,
+            ...siblingRelatedKeep
+          ]);
+
+          const executor = obDb.getExecutor();
+          const capturedLimits: Array<number | undefined> = [];
+          const deleteCounts: number[] = [];
+          const origExecuteQuery = executor.executeQuery.bind(executor);
+          const spy = vi.spyOn(executor, 'executeQuery').mockImplementation(async (query, id) => {
+            const result = await origExecuteQuery(query, id);
+            if (query.sql.startsWith('delete from `images`')) {
+              const limitMatch = query.sql.match(/limit \?$/i);
+              capturedLimits.push(limitMatch ? Number(query.parameters.at(-1)) : undefined);
+              deleteCounts.push(Number(result.numAffectedRows ?? 0n));
+            }
+            return result;
+          });
+
+          try {
+            // 1. 单 relatedId 1,050 行：必须拆分为 3 条 <= 500 行的有界 DELETE，他队与同队其他 relatedId 不受影响
+            expect(
+              await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: [heavyRelatedId] })
+            ).toBe(1050);
+            expect(capturedLimits).toEqual([500, 500, 500]);
+            expect(deleteCounts).toEqual([500, 500, 50]);
+            expect(await countTeamRows(teamA)).toBe(2);
+            expect(await countTeamRows(teamB)).toBe(3);
+
+            // 2. 单 overflow relatedId（>512 字符）550 行：同样分批删除
+            await insertBatch(makeRows(teamA, 550, overflowRelatedId, true));
+            capturedLimits.length = 0;
+            deleteCounts.length = 0;
+            expect(
+              await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: [overflowRelatedId] })
+            ).toBe(550);
+            expect(capturedLimits).toEqual([500, 500]);
+            expect(deleteCounts).toEqual([500, 50]);
+            expect(await countTeamRows(teamA)).toBe(2);
+            expect(await countTeamRows(teamB)).toBe(3);
+
+            // 3. 单 teamId 1,050 行：批 1 提交后注入失败，确认仅剩 550 行，重试后清零剩余且他队不受影响
+            await insertBatch(makeRows(teamA, 1048, 'team-bulk'));
+            expect(await countTeamRows(teamA)).toBe(1050);
+            capturedLimits.length = 0;
+            deleteCounts.length = 0;
+            let deleteAttempts = 0;
+            spy.mockImplementation(async (query, id) => {
+              if (query.sql.startsWith('delete from `images`')) {
+                deleteAttempts += 1;
+                if (deleteAttempts === 2) {
+                  throw new Error('injected mid-batch failure');
+                }
+              }
+              const result = await origExecuteQuery(query, id);
+              if (query.sql.startsWith('delete from `images`')) {
+                const limitMatch = query.sql.match(/limit \?$/i);
+                capturedLimits.push(limitMatch ? Number(query.parameters.at(-1)) : undefined);
+                deleteCounts.push(Number(result.numAffectedRows ?? 0n));
+              }
+              return result;
+            });
+
+            await expect(repo.deleteByTeam({ teamId: teamA })).rejects.toThrow(
+              'injected mid-batch failure'
+            );
+            expect(capturedLimits).toEqual([500]);
+            expect(deleteCounts).toEqual([500]);
+            expect(await countTeamRows(teamA)).toBe(550);
+            expect(await countTeamRows(teamB)).toBe(3);
+
+            capturedLimits.length = 0;
+            deleteCounts.length = 0;
+            spy.mockImplementation(async (query, id) => {
+              const result = await origExecuteQuery(query, id);
+              if (query.sql.startsWith('delete from `images`')) {
+                const limitMatch = query.sql.match(/limit \?$/i);
+                capturedLimits.push(limitMatch ? Number(query.parameters.at(-1)) : undefined);
+                deleteCounts.push(Number(result.numAffectedRows ?? 0n));
+              }
+              return result;
+            });
+            expect(await repo.deleteByTeam({ teamId: teamA })).toBe(550);
+            expect(capturedLimits).toEqual([500, 500]);
+            expect(deleteCounts).toEqual([500, 50]);
+            expect(await countTeamRows(teamA)).toBe(0);
+            expect(await countTeamRows(teamB)).toBe(3);
+          } finally {
+            spy.mockRestore();
+          }
+
+          // 4. 外部事务内保留单语句原子性（无 LIMIT），抛错回滚后全部 550 行完整保留
+          await insertBatch(makeRows(teamC, 550, 'tx-atomic-rel'));
+          const txSqls: string[] = [];
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                const txDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main', tx });
+                const txSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+                try {
+                  expect(await repo.deleteByTeam({ teamId: teamC, tx })).toBe(550);
+                  for (const call of txSpy.mock.calls) {
+                    if (call[0]?.sql.startsWith('delete from `images`')) {
+                      txSqls.push(call[0].sql);
+                    }
+                  }
+                } finally {
+                  txSpy.mockRestore();
+                }
+                throw new Error('rollback team delete');
+              },
+              { repos: [ImageRepoToken] }
+            )
+          ).rejects.toThrow('rollback team delete');
+          expect(txSqls).toHaveLength(1);
+          expect(txSqls[0]).not.toMatch(/limit \?/i);
+          expect(await countTeamRows(teamC)).toBe(550);
+
+          txSqls.length = 0;
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                const txDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main', tx });
+                const txSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+                try {
+                  expect(
+                    await repo.deleteByRelatedIds({
+                      teamId: teamC,
+                      relatedIds: ['tx-atomic-rel'],
+                      tx
+                    })
+                  ).toBe(550);
+                  for (const call of txSpy.mock.calls) {
+                    if (call[0]?.sql.startsWith('delete from `images`')) {
+                      txSqls.push(call[0].sql);
+                    }
+                  }
+                } finally {
+                  txSpy.mockRestore();
+                }
+                throw new Error('rollback related delete');
+              },
+              { repos: [ImageRepoToken] }
+            )
+          ).rejects.toThrow('rollback related delete');
+          expect(txSqls).toHaveLength(1);
+          expect(txSqls[0]).not.toMatch(/limit \?/i);
+          expect(await countTeamRows(teamC)).toBe(550);
+        }, 60_000);
       }
 
       it('normalizes IDs, binary subarrays (no slab leak), BSON Binary reads, optional Dates, and legacy metadata nulls', async () => {

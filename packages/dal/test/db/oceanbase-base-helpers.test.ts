@@ -15,10 +15,12 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
@@ -325,6 +327,14 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
 
   checkIsInActiveTransaction(tx?: DbSession): boolean {
     return this.isInActiveTransaction(tx);
+  }
+
+  deleteBounded(params: {
+    tx?: DbSession;
+    batchSize?: number;
+    executeBatch: (limit: number | undefined) => Promise<{ numDeletedRows?: bigint }>;
+  }): Promise<number> {
+    return this.deleteInBoundedBatches(params);
   }
 }
 
@@ -1992,5 +2002,73 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('bounds non-tx deletes in deleteInBoundedBatches while preserving external tx atomicity and fail-closed batchSize', async () => {
+    const mock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    const repo = new TestHelperOceanBaseRepository();
+
+    expect(DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE).toBe(500);
+    for (const invalidSize of [0, -5, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(
+        repo.deleteBounded({
+          batchSize: invalidSize,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const nonTxLimits: Array<number | undefined> = [];
+    const sequence = [500n, 500n, 50n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          nonTxLimits.push(limit);
+          return { numDeletedRows: sequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1050);
+    expect(nonTxLimits).toEqual([500, 500, 500]);
+
+    const txLimits: Array<number | undefined> = [];
+    const activeTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: mock.db
+    });
+    try {
+      expect(
+        await repo.deleteBounded({
+          tx: activeTx.session,
+          executeBatch: async (limit) => {
+            txLimits.push(limit);
+            return { numDeletedRows: 1200n };
+          }
+        })
+      ).toBe(1200);
+    } finally {
+      activeTx.dispose('committed');
+    }
+    expect(txLimits).toEqual([undefined]);
+
+    let calls = 0;
+    await expect(
+      repo.deleteBounded({
+        batchSize: 500,
+        executeBatch: async () => {
+          calls += 1;
+          if (calls === 2) {
+            throw new Error('mid-batch failure');
+          }
+          return { numDeletedRows: 500n };
+        }
+      })
+    ).rejects.toThrow('mid-batch failure');
+    expect(calls).toBe(2);
   });
 });

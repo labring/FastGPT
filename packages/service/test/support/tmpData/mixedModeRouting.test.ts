@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
@@ -21,8 +22,25 @@ import * as accountVerificationRateLimit from '@fastgpt/service/common/rateLimit
 import * as userLock from '@fastgpt/service/support/user/lock';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
 
-const configureMixedRuntime = (onOceanBaseQuery: (sql: string) => void = () => undefined) => {
+type SeededTmpData = {
+  dataId: string;
+  data: unknown;
+};
+
+type CapturedOceanBaseQuery = {
+  sql: string;
+  parameters: readonly unknown[];
+};
+
+const configureMixedRuntime = ({
+  onOceanBaseQuery = () => undefined,
+  seededDataByHash = new Map<string, SeededTmpData>()
+}: {
+  onOceanBaseQuery?: (sql: string) => void;
+  seededDataByHash?: ReadonlyMap<string, SeededTmpData>;
+} = {}) => {
   const obQueries: string[] = [];
+  const obExecutedQueries: CapturedOceanBaseQuery[] = [];
   const obTxOptions: Array<Record<string, unknown>> = [];
   const mongoTxEvents: string[] = [];
   const id = createEntityId();
@@ -30,14 +48,25 @@ const configureMixedRuntime = (onOceanBaseQuery: (sql: string) => void = () => u
 
   const { db } = createMockOceanBaseKysely((q) => {
     obQueries.push(q.sql);
+    obExecutedQueries.push({ sql: q.sql, parameters: q.parameters });
     onOceanBaseQuery(q.sql);
     if (q.sql.startsWith('select ')) {
+      const hashParam = q.parameters[0];
+      const rawDataIdParam = q.parameters[1];
+      const seeded = typeof hashParam === 'string' ? seededDataByHash.get(hashParam) : undefined;
+      if (
+        seeded === undefined ||
+        !Buffer.isBuffer(rawDataIdParam) ||
+        !rawDataIdParam.equals(Buffer.from(seeded.dataId, 'utf8'))
+      ) {
+        return { rows: [] };
+      }
       return {
         rows: [
           {
             _id: id,
-            data_id: String(q.parameters[0] ?? ''),
-            data: JSON.stringify({ code: '123456' }),
+            data_id: Buffer.from(seeded.dataId, 'utf8'),
+            data: JSON.stringify(seeded.data),
             data_is_null: 0,
             expire_at: futureExpireAt
           }
@@ -75,7 +104,7 @@ const configureMixedRuntime = (onOceanBaseQuery: (sql: string) => void = () => u
     }
   });
 
-  return { obQueries, obTxOptions, mongoTxEvents };
+  return { obQueries, obExecutedQueries, obTxOptions, mongoTxEvents };
 };
 
 describe('OB-1 mixed-mode transaction routing & cache invalidation regressions', () => {
@@ -89,9 +118,12 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
   });
 
   it('routes verification.consumeInTransaction with empty callback to OceanBase without commit timeoutScope', async () => {
-    const { obQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime();
     const key = 'login-captcha-key';
     const dataId = getDataId({ scene: 'login', type: 'captcha', key });
+    const expectedHash = hashStr(dataId);
+    const { obQueries, obExecutedQueries, obTxOptions, mongoTxEvents } = configureMixedRuntime({
+      seededDataByHash: new Map([[expectedHash, { dataId, data: { code: '123456' } }]])
+    });
 
     const res = await verification.consumeInTransaction(
       {
@@ -107,7 +139,14 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     expect(obTxOptions).toHaveLength(1);
     expect(obTxOptions[0]?.timeoutScope).toBeUndefined();
     expect(mongoTxEvents).toHaveLength(0);
-    expect(obQueries.some((q) => q.includes('from `tmp_datas`'))).toBe(true);
+    const selectQuery = obExecutedQueries.find(
+      (q) => q.sql.startsWith('select ') && q.sql.includes('from `tmp_datas`')
+    );
+    expect(selectQuery?.sql).toContain('`data_id_hash` = ?');
+    expect(selectQuery?.sql).toContain('`data_id` = ?');
+    expect(selectQuery?.parameters[0]).toBe(expectedHash);
+    expect(Buffer.isBuffer(selectQuery?.parameters[1])).toBe(true);
+    expect((selectQuery?.parameters[1] as Buffer).equals(Buffer.from(dataId, 'utf8'))).toBe(true);
     expect(obQueries.some((q) => q.startsWith('delete from `tmp_datas`'))).toBe(true);
     expect(dataId).toContain('verification:v1:login:captcha:');
   });
@@ -211,9 +250,11 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
   it('defers clearMemberModelsCache to afterCommit on Mongo transactions in mixed mode and skips on rollback', async () => {
     const teamId = createEntityId();
     const events: string[] = [];
-    configureMixedRuntime((sqlText) => {
-      if (sqlText.startsWith('delete from `tmp_datas`')) {
-        events.push('cache-deleted');
+    configureMixedRuntime({
+      onOceanBaseQuery: (sqlText) => {
+        if (sqlText.startsWith('delete from `tmp_datas`')) {
+          events.push('cache-deleted');
+        }
       }
     });
 

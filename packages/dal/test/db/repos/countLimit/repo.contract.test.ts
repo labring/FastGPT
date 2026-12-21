@@ -371,6 +371,52 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
       });
 
       if (backend.dialect === 'oceanbase') {
+        it('bounds non-tx deleteByKey to 500 rows per statement while keeping sibling keys intact', async () => {
+          const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const targetKey = 'bounded-count-key-a';
+          const siblingKey = 'bounded-count-key-b';
+          const rows = [
+            ...Array.from({ length: 550 }, (_, i) => ({
+              _id: createEntityId(),
+              type: Buffer.from(`type-${i}`, 'utf8'),
+              key: Buffer.from(targetKey, 'utf8'),
+              count: 1,
+              create_time: now
+            })),
+            ...Array.from({ length: 3 }, (_, i) => ({
+              _id: createEntityId(),
+              type: Buffer.from(`type-${i}`, 'utf8'),
+              key: Buffer.from(siblingKey, 'utf8'),
+              count: 1,
+              create_time: now
+            }))
+          ];
+          for (let offset = 0; offset < rows.length; offset += 250) {
+            await obDb
+              .insertInto(CountLimitTableName)
+              .values(rows.slice(offset, offset + 250))
+              .execute();
+          }
+
+          const captured = await createOceanBaseExplainCapture<CountLimitDatabase>({
+            executor: obDb,
+            repoToken: CountLimitRepoToken
+          }).captureNonTx(async () => {
+            expect(await repo.deleteByKey({ key: targetKey })).toBe(550);
+          });
+          const deleteQueries = captured.filter((q) =>
+            q.sql.startsWith(`delete from \`${CountLimitTableName}\``)
+          );
+          expect(deleteQueries).toHaveLength(2);
+          for (const q of deleteQueries) {
+            expect(q.sql).toMatch(/limit \?$/i);
+            expect(q.parameters.at(-1)).toBe(500);
+          }
+          expect(await repo.findByKey({ key: siblingKey })).toHaveLength(3);
+          expect(await repo.findByKey({ key: targetKey })).toHaveLength(0);
+        }, 60_000);
+
         it('uses indexed EXPLAIN plans for OceanBase countLimit queries and cleanup', async () => {
           const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
           const now = await getBackendServerNow(ctx);

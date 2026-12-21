@@ -264,13 +264,18 @@ export class OceanBaseTimerLockRepository
       return 0;
     }
 
-    const result = await executor
-      .deleteFrom(TimerLockTableName)
-      .where(sqlBinaryLikeWithEscape('timer_id_rev', buildReversedSuffixLikePattern(suffix)))
-      .where(sqlBinaryLikeWithEscape('timer_id', `%${escapeOceanBaseLikePattern(suffix)}`))
-      .executeTakeFirst();
-
-    return Number(result.numDeletedRows ?? 0n);
+    const reversedPattern = buildReversedSuffixLikePattern(suffix);
+    const rawPattern = `%${escapeOceanBaseLikePattern(suffix)}`;
+    return this.deleteInBoundedBatches({
+      tx,
+      executeBatch: (limit) => {
+        const query = executor
+          .deleteFrom(TimerLockTableName)
+          .where(sqlBinaryLikeWithEscape('timer_id_rev', reversedPattern))
+          .where(sqlBinaryLikeWithEscape('timer_id', rawPattern));
+        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+      }
+    });
   }
 
   async deleteExpiredBefore({

@@ -238,10 +238,12 @@ describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
     const likeQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
     expect(likeQuery?.sql).toContain("`timer_id_rev` LIKE ? ESCAPE '!'");
     expect(likeQuery?.sql).toContain("`timer_id` LIKE ? ESCAPE '!'");
+    expect(likeQuery?.sql).toContain('limit ?');
     expect(likeQuery?.sql).not.toContain('CONVERT(');
     expect(likeQuery?.parameters).toEqual([
       Buffer.from('a\\!!!%1!_maet--%', 'utf8'),
-      Buffer.from('%--team!_1!%!!\\a', 'utf8')
+      Buffer.from('%--team!_1!%!!\\a', 'utf8'),
+      500
     ]);
 
     expect(await repo.deleteExpiredBefore()).toBe(2);
@@ -390,6 +392,50 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
       });
 
       if (backend.dialect === 'oceanbase') {
+        it('bounds non-tx deleteByTimerIdSuffix to 500 rows per statement while keeping sibling suffixes intact', async () => {
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const futureExpireAt = new Date(Date.now() + 600_000);
+          const suffix = '--bounded-suffix-team-a';
+          const siblingSuffix = '--bounded-suffix-team-b';
+          const rows = [
+            ...Array.from({ length: 550 }, (_, i) => ({
+              _id: createEntityId(),
+              timer_id: Buffer.from(`lock-${i}${suffix}`, 'utf8'),
+              expired_time: futureExpireAt,
+              owner_token: Buffer.from(`tok-${i}`, 'utf8')
+            })),
+            ...Array.from({ length: 3 }, (_, i) => ({
+              _id: createEntityId(),
+              timer_id: Buffer.from(`lock-${i}${siblingSuffix}`, 'utf8'),
+              expired_time: futureExpireAt,
+              owner_token: Buffer.from(`tok-b-${i}`, 'utf8')
+            }))
+          ];
+          for (let offset = 0; offset < rows.length; offset += 250) {
+            await obDb
+              .insertInto(TimerLockTableName)
+              .values(rows.slice(offset, offset + 250))
+              .execute();
+          }
+
+          const captured = await createOceanBaseExplainCapture<TimerLockDatabase>({
+            executor: obDb,
+            repoToken: TimerLockRepoToken
+          }).captureNonTx(async () => {
+            expect(await repo.deleteByTimerIdSuffix({ suffix })).toBe(550);
+          });
+          const deleteQueries = captured.filter((q) =>
+            q.sql.startsWith(`delete from \`${TimerLockTableName}\``)
+          );
+          expect(deleteQueries).toHaveLength(2);
+          for (const q of deleteQueries) {
+            expect(q.sql).toMatch(/limit \?$/i);
+            expect(q.parameters.at(-1)).toBe(500);
+          }
+          expect(await repo.findByTimerId({ timerId: `lock-0${siblingSuffix}` })).not.toBeNull();
+          expect(await repo.findByTimerId({ timerId: `lock-0${suffix}` })).toBeNull();
+        }, 60_000);
+
         it('executes bounded deleteExpiredBefore batching and indexed EXPLAIN plans on OceanBase/SeekDB', async () => {
           const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
           const base = createLogicalNow();

@@ -31,6 +31,7 @@ import type { DbDatasource, DbSession } from '../types';
 
 export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
+export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
 export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
@@ -1336,6 +1337,45 @@ export abstract class OceanBaseRepositoryBase<
     );
 
     return Number(result?.numInsertedOrUpdatedRows ?? 0n);
+  }
+
+  /**
+   * 按实际删除行数执行有界删除：
+   * - 外部事务（`tx !== undefined`）内不拆分提交、不追加 `LIMIT`，完整保留调用方事务原子性与回滚语义；
+   * - 无外部事务时循环执行 `LIMIT batchSize` 自动提交删除，直至单批实际删除行数 `< batchSize`，
+   *   避免单团队/长前缀/单键展开形成单笔超长删除事务，失败重试时可从剩余行继续。
+   */
+  protected async deleteInBoundedBatches({
+    tx,
+    batchSize = DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
+    executeBatch
+  }: {
+    tx?: DbSession;
+    batchSize?: number;
+    executeBatch: (limit: number | undefined) => Promise<{ numDeletedRows?: bigint }>;
+  }): Promise<number> {
+    if (
+      !Number.isInteger(batchSize) ||
+      batchSize < 1 ||
+      batchSize > MAX_OCEANBASE_DELETE_BATCH_LIMIT
+    ) {
+      throw new RangeError(
+        `deleteInBoundedBatches batchSize must be an integer between 1 and ${MAX_OCEANBASE_DELETE_BATCH_LIMIT}, got ${batchSize}`
+      );
+    }
+    if (tx !== undefined) {
+      const result = await executeBatch(undefined);
+      return Number(result.numDeletedRows ?? 0n);
+    }
+    let totalDeleted = 0;
+    for (;;) {
+      const result = await executeBatch(batchSize);
+      const affected = Number(result.numDeletedRows ?? 0n);
+      totalDeleted += affected;
+      if (affected < batchSize) {
+        return totalDeleted;
+      }
+    }
   }
 
   /**

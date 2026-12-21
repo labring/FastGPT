@@ -297,13 +297,18 @@ export class OceanBaseCountLimitRepository
       return 0;
     }
 
-    const result = await executor
-      .deleteFrom(CountLimitTableName)
-      .where('key_hash', '=', hashStr(key))
-      .where('key', '=', Buffer.from(key, 'utf8'))
-      .executeTakeFirst();
-
-    return Number(result.numDeletedRows ?? 0n);
+    const keyHash = hashStr(key);
+    const keyBytes = Buffer.from(key, 'utf8');
+    return this.deleteInBoundedBatches({
+      tx,
+      executeBatch: (limit) => {
+        const query = executor
+          .deleteFrom(CountLimitTableName)
+          .where('key_hash', '=', keyHash)
+          .where('key', '=', keyBytes);
+        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+      }
+    });
   }
 
   async deleteExpiredBefore({

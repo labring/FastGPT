@@ -503,12 +503,16 @@ export class OceanBaseTmpDataRepository
       return 0;
     }
 
-    const result = await executor
-      .deleteFrom(TmpDataTableName)
-      .where(sqlBinaryLikeWithEscape('data_id', `${escapeOceanBaseLikePattern(prefix)}%`))
-      .executeTakeFirst();
-
-    return Number(result.numDeletedRows ?? 0n);
+    const pattern = `${escapeOceanBaseLikePattern(prefix)}%`;
+    return this.deleteInBoundedBatches({
+      tx,
+      executeBatch: (limit) => {
+        const query = executor
+          .deleteFrom(TmpDataTableName)
+          .where(sqlBinaryLikeWithEscape('data_id', pattern));
+        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
+      }
+    });
   }
 
   async incrementActiveAttempts({

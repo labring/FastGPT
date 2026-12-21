@@ -234,8 +234,9 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(await repo.deleteByDataIdPrefix({ prefix: 'team_1%!_\\a' })).toBe(4);
     const delPrefixQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
     expect(delPrefixQuery?.sql).toContain("`data_id` LIKE ? ESCAPE '!'");
+    expect(delPrefixQuery?.sql).toContain('limit ?');
     expect(delPrefixQuery?.sql).not.toContain('CONVERT(');
-    expect(delPrefixQuery?.parameters).toEqual([Buffer.from('team!_1!%!!!_\\a%', 'utf8')]);
+    expect(delPrefixQuery?.parameters).toEqual([Buffer.from('team!_1!%!!!_\\a%', 'utf8'), 500]);
   });
 });
 
@@ -1691,6 +1692,49 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
             }
           });
         });
+
+        it('bounds non-tx deleteByDataIdPrefix to 500 rows per statement while keeping sibling prefixes intact', async () => {
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const futureExpireAt = new Date(now.getTime() + 600_000);
+          const prefix = 'bounded-prefix--team-a--';
+          const siblingPrefix = 'bounded-prefix--team-b--';
+          const rows = [
+            ...Array.from({ length: 550 }, (_, i) => ({
+              _id: createEntityId(),
+              data_id: Buffer.from(`${prefix}${i}`, 'utf8'),
+              data: JSON.stringify({ i }),
+              expire_at: futureExpireAt
+            })),
+            ...Array.from({ length: 3 }, (_, i) => ({
+              _id: createEntityId(),
+              data_id: Buffer.from(`${siblingPrefix}${i}`, 'utf8'),
+              data: JSON.stringify({ i }),
+              expire_at: futureExpireAt
+            }))
+          ];
+          for (let offset = 0; offset < rows.length; offset += 250) {
+            await obDb
+              .insertInto(TmpDataTableName)
+              .values(rows.slice(offset, offset + 250))
+              .execute();
+          }
+
+          const captured = await createOceanBaseExplainCapture<TmpDataDatabase>({
+            executor: obDb,
+            repoToken: TmpDataRepoToken
+          }).captureNonTx(async () => {
+            expect(await repo.deleteByDataIdPrefix({ prefix })).toBe(550);
+          });
+          const deleteQueries = captured.filter((q) => q.sql.startsWith('delete from `tmp_datas`'));
+          expect(deleteQueries).toHaveLength(2);
+          for (const q of deleteQueries) {
+            expect(q.sql).toMatch(/limit \?$/i);
+            expect(q.parameters.at(-1)).toBe(500);
+          }
+          expect(await repo.findActiveByDataId({ dataId: `${siblingPrefix}0` })).not.toBeNull();
+          expect(await repo.findActiveByDataId({ dataId: `${prefix}0` })).toBeNull();
+        }, 60_000);
       }
     });
   }
