@@ -9,7 +9,6 @@ import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
-import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
@@ -168,7 +167,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           match: { preLoginCode: '123456' }
         },
         handler,
-        { repos: [UserRepoToken] }
+        { repos: [DatasetRepoToken] }
       )
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
@@ -200,7 +199,10 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     const handler = vi.fn(async () => 'should-not-run');
 
     await expect(
-      consumeLoginVerification({ challenge: 'challenge-token', code: '123456' }, handler)
+      consumeLoginVerification(
+        { challenge: 'challenge-token', code: '123456', repos: [DatasetRepoToken] },
+        handler
+      )
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
     expect(handler).not.toHaveBeenCalled();
@@ -262,14 +264,14 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
       }
     });
 
-    // UserRepoToken 仍为 Mongo 专属；跨方言事务中缓存失效必须延后到 commit 之后执行。
+    // DatasetRepoToken 仍为 Mongo 专属；跨方言事务中缓存失效必须延后到 commit 之后执行。
     await runInTransaction(
       async (tx) => {
         events.push('mongo-write');
         await clearMemberModelsCache({ teamId, tx });
         events.push('before-commit');
       },
-      { repos: [UserRepoToken] }
+      { repos: [DatasetRepoToken] }
     );
     expect(events).toEqual(['mongo-write', 'before-commit', 'cache-deleted']);
 
@@ -281,7 +283,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           await clearMemberModelsCache({ teamId, tx });
           throw new Error('rollback-trigger');
         },
-        { repos: [UserRepoToken] }
+        { repos: [DatasetRepoToken] }
       )
     ).rejects.toThrow('rollback-trigger');
     expect(events).toEqual(['mongo-write']);

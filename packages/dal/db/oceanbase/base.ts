@@ -14,6 +14,7 @@ import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/strin
 import { hashStr, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
+  DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
   DbUniqueConflictError,
@@ -746,14 +747,14 @@ export const sqlExactOceanBaseStringEq = (column: string, value: string): RawBui
 };
 
 /**
- * 将 JS 值序列化为兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式。
+ * 将 JS 值序列化为兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式（委托给 `sqlOceanBaseJsonLiteral`）。
  * - `undefined` 或无法被 `JSON.stringify` 序列化的值（如函数、symbol）返回 SQL `null`；
  * - JSON `null` 编码为 `'null'`，字符串标量编码为带引号的 JSON 字符串，保持 SQL `NULL` / JSON `null` / JSON 字符串语义分离；
- * - 通过 `Buffer` + `CONVERT(? USING utf8mb4)` 避免文本协议在 `NO_BACKSLASH_ESCAPES` 下翻倍 JSON 字符串内的 `\` 或触发 `ERROR 3140`。
+ * - 已序列化的 JSON 文本请直接调用 `sqlOceanBaseJsonLiteral(jsonText)`，避免双重 JSON 编码。
  */
-export function sqlOceanBaseJsonLiteral(value: string): RawBuilder<unknown>;
-export function sqlOceanBaseJsonLiteral(value: unknown): RawBuilder<unknown> | null;
-export function sqlOceanBaseJsonLiteral(value: unknown): RawBuilder<unknown> | null {
+export function sqlOceanBaseJsonValue(value: string): RawBuilder<string>;
+export function sqlOceanBaseJsonValue(value: unknown): RawBuilder<string> | null;
+export function sqlOceanBaseJsonValue(value: unknown): RawBuilder<string> | null {
   if (value === undefined) {
     return null;
   }
@@ -761,7 +762,7 @@ export function sqlOceanBaseJsonLiteral(value: unknown): RawBuilder<unknown> | n
   if (encoded === undefined) {
     return null;
   }
-  return sql`CAST(CONVERT(${Buffer.from(encoded, 'utf8')} USING utf8mb4) AS JSON)`;
+  return sqlOceanBaseJsonLiteral(encoded);
 }
 
 /**
@@ -1343,7 +1344,7 @@ export abstract class OceanBaseRepositoryBase<
    * 按 `LIMIT batchSize` 循环执行批量删除，直至单批实际删除行数 `< limit`：
    * - 无外部事务时每批自动提交，避免单笔超长删除事务，失败重试可从剩余行继续；
    * - 外部事务内全部批次复用调用方事务连接，绝不擅自提交、完整保留回滚原子性，同时借助 `LIMIT` 防止 SeekDB 优化器在中低选择性删除上退化为全表扫描；
-   * - 传入正安全整数 `maxRows` 时限制累计删除行数（末批收窄至 `remaining + 1` 做精确越界探测）；一旦累计删除行数超过 `maxRows` 即抛出 `DbError('DB_OPERATION_FAILED')`，交由外层事务整体回滚（零部分提交）并由调用方改走事务外分批清理后重试。
+   * - 传入正安全整数 `maxRows` 时限制累计删除行数（末批收窄至 `remaining + 1` 做精确越界探测）；一旦累计删除行数超过 `maxRows` 即抛出 `DbBoundedDeleteBudgetError`（`code: 'DB_OPERATION_FAILED'`），交由外层事务整体回滚（零部分提交）并由调用方改走事务外分批清理后重试。
    */
   protected async deleteInBoundedBatches({
     batchSize = DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
@@ -1381,9 +1382,9 @@ export abstract class OceanBaseRepositoryBase<
       const affected = Number(result.numDeletedRows ?? 0n);
       totalDeleted += affected;
       if (maxRows !== undefined && totalDeleted > maxRows) {
-        throw new DbError({
-          code: 'DB_OPERATION_FAILED',
-          message: `Bounded delete on "${this.tableName}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`
+        throw new DbBoundedDeleteBudgetError({
+          table: this.tableName,
+          maxRows
         });
       }
       if (affected < limit) {

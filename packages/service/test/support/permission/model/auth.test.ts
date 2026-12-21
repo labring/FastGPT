@@ -1,5 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbError } from '@fastgpt/dal/db/errors';
+import { DbError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -23,7 +23,9 @@ import {
 } from '@fastgpt/service/support/permission/model/auth';
 import {
   clearMemberModelsCache,
-  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError,
+  runWithMemberModelsCacheBudgetRecovery
 } from '@fastgpt/service/support/permission/model/cache';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { clearAIModelCollections } from '@test/utils/aiModelFixture';
@@ -814,7 +816,12 @@ describe('getAuthorizedModelIds', () => {
         await clearMemberModelsCache({ teamId, tx });
       })
     ).rejects.toSatisfy(
-      (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+      (error: unknown) =>
+        error instanceof DbError &&
+        error instanceof MemberModelsCacheDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.teamIds.length === 1 &&
+        error.teamIds[0] === normalizeEntityId(teamId)
     );
     expect(await getTmpDataCollection().countDocuments({ dataId: /^my_models--/ })).toBe(
       MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS + 1
@@ -838,5 +845,20 @@ describe('getAuthorizedModelIds', () => {
     expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
       created.modelId
     ]);
+  });
+
+  it('never replays DbTransactionOutcomeUnknownError or non-budget DbError in runWithMemberModelsCacheBudgetRecovery', async () => {
+    const unknownError = new DbTransactionOutcomeUnknownError(new Error('commit socket lost'));
+    const unknownFn = vi.fn().mockRejectedValue(unknownError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(unknownFn)).rejects.toBe(unknownError);
+    expect(unknownFn).toHaveBeenCalledTimes(1);
+
+    const genericDbError = new DbError({
+      code: 'DB_OPERATION_FAILED',
+      message: 'other operation failure'
+    });
+    const genericFn = vi.fn().mockRejectedValue(genericDbError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(genericFn)).rejects.toBe(genericDbError);
+    expect(genericFn).toHaveBeenCalledTimes(1);
   });
 });

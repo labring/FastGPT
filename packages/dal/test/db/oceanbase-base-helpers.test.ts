@@ -5,7 +5,12 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbBoundedDeleteBudgetError,
+  DbConfigurationError,
+  DbError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
@@ -41,6 +46,7 @@ import {
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
+  sqlOceanBaseJsonValue,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -447,19 +453,22 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
 
-    // sqlOceanBaseJsonLiteral 区分 SQL NULL（undefined / 不可序列化值）、JSON null、JSON 字符串标量与对象
-    expect(sqlOceanBaseJsonLiteral(undefined)).toBeNull();
-    expect(sqlOceanBaseJsonLiteral(() => undefined)).toBeNull();
-    expect(sqlOceanBaseJsonLiteral(Symbol('skip'))).toBeNull();
-    const jsonNullCompiled = sqlOceanBaseJsonLiteral(null)?.compile(codecMock.db);
+    // sqlOceanBaseJsonLiteral 接收已序列化 JSON 文本，避免对 OB-15 等调用方双重编码
+    const preEncodedCompiled = sqlOceanBaseJsonLiteral('{"k":"a\\\\b"}').compile(codecMock.db);
+    expect(preEncodedCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(preEncodedCompiled.parameters).toEqual([Buffer.from('{"k":"a\\\\b"}', 'utf8')]);
+
+    // sqlOceanBaseJsonValue 区分 SQL NULL（undefined / 不可序列化值）、JSON null、JSON 字符串标量与对象
+    expect(sqlOceanBaseJsonValue(undefined)).toBeNull();
+    expect(sqlOceanBaseJsonValue(() => undefined)).toBeNull();
+    expect(sqlOceanBaseJsonValue(Symbol('skip'))).toBeNull();
+    const jsonNullCompiled = sqlOceanBaseJsonValue(null)?.compile(codecMock.db);
     expect(jsonNullCompiled?.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
     expect(jsonNullCompiled?.parameters).toEqual([Buffer.from('null', 'utf8')]);
-    const jsonStringCompiled = sqlOceanBaseJsonLiteral('a\\b"c').compile(codecMock.db);
+    const jsonStringCompiled = sqlOceanBaseJsonValue('a\\b"c').compile(codecMock.db);
     expect(jsonStringCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
     expect(jsonStringCompiled.parameters).toEqual([Buffer.from(JSON.stringify('a\\b"c'), 'utf8')]);
-    const jsonObjCompiled = sqlOceanBaseJsonLiteral({ path: 'x\\y', q: '"' })?.compile(
-      codecMock.db
-    );
+    const jsonObjCompiled = sqlOceanBaseJsonValue({ path: 'x\\y', q: '"' })?.compile(codecMock.db);
     expect(jsonObjCompiled?.parameters).toEqual([
       Buffer.from(JSON.stringify({ path: 'x\\y', q: '"' }), 'utf8')
     ]);
@@ -2107,9 +2116,12 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
           return { numDeletedRows: exceededSeq.shift() ?? 0n };
         }
       })
-    ).rejects.toMatchObject({
-      code: 'DB_OPERATION_FAILED'
-    });
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DbBoundedDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.maxRows === 1_000
+    );
     expect(exceededLimits).toEqual([500, 500, 1]);
 
     expect(

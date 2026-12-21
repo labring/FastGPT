@@ -1,6 +1,7 @@
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
@@ -333,7 +334,8 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
             purpose: 'login'
           },
           handler,
-          { repos: [UserAccountRepoToken] }
+          // UserRepoToken / UserAccountRepoToken / TmpDataRepoToken 均已支持 OceanBase；混入 Mongo 专属仓储验证混合模式回调前拒绝。
+          { repos: [DatasetRepoToken] }
         );
         await expect(attempt).rejects.toThrow(DbConfigurationError);
         await expect(attempt).rejects.toThrow(

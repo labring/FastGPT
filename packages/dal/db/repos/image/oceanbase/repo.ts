@@ -3,7 +3,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlOceanBaseJsonLiteral
+  sqlOceanBaseJsonValue
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -165,7 +165,7 @@ export class OceanBaseImageRepository
           create_time: createTime,
           expired_time: parsed.expiredTime ?? null,
           binary: parsed.binary,
-          metadata: sqlOceanBaseJsonLiteral(sanitizedMetadata)
+          metadata: sqlOceanBaseJsonValue(sanitizedMetadata)
         })
         .execute()
     );
@@ -237,7 +237,7 @@ export class OceanBaseImageRepository
     }
 
     for (const overflowId of overflowIds) {
-      const encodedOverflowId = sqlOceanBaseJsonLiteral(overflowId);
+      const encodedOverflowId = sqlOceanBaseJsonValue(overflowId);
       deletedCount += await this.deleteInBoundedBatches({
         executeBatch: (limit) =>
           executor

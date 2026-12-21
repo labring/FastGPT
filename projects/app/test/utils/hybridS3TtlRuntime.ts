@@ -2,8 +2,7 @@ import {
   HYBRID_AUTH_OCEANBASE_TABLES,
   restoreMongoRuntime,
   selectCoreOceanBaseDdls,
-  withHybridOceanBaseMongoRuntime as withBaseHybridOceanBaseMongoRuntime,
-  type SeededPermissionRow
+  withHybridOceanBaseMongoRuntime as withBaseHybridOceanBaseMongoRuntime
 } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { vi } from 'vitest';
 import type { TmpDataDTO } from '@fastgpt/dal/db/repos/tmpData/repo.type';
@@ -66,10 +65,10 @@ export const createHybridS3TtlRuntime = () => {
 
   const withHybridOceanBaseMongoRuntime = async (
     fn: () => Promise<void>,
-    options?: {
-      authTeamId?: string;
-      seededPermissionRows?: SeededPermissionRow[];
-    }
+    options?: Omit<
+      NonNullable<Parameters<typeof withBaseHybridOceanBaseMongoRuntime>[1]>,
+      'oceanBaseUrl'
+    >
   ) => {
     const restoreSpies: Array<() => void> = [];
     try {
@@ -123,9 +122,8 @@ export const createHybridS3TtlRuntime = () => {
         );
       }
       await withBaseHybridOceanBaseMongoRuntime(fn, {
-        oceanBaseUrl: sharedObUrl,
-        authTeamId: options?.authTeamId,
-        seededPermissionRows: options?.seededPermissionRows
+        ...options,
+        oceanBaseUrl: sharedObUrl
       });
     } finally {
       for (const restore of restoreSpies) {

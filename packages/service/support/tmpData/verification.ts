@@ -178,8 +178,8 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
   params: { [K in keyof Types]: VerificationConsumeParams<Types[K]> },
   handler: (context: VerificationConsumeManyContextFor<Types>) => Promise<R>,
   options?: VerificationConsumeOptions
-): Promise<R> =>
-  runInTransaction(
+): Promise<R> => {
+  return runInTransaction(
     async (tx) => {
       // 同一事务会话内按材料顺序串行读取，兼容 MongoDB 禁并行约束并保持确定性错误顺序。
       const records: (VerificationRecord | null)[] = [];

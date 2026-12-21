@@ -33,23 +33,6 @@ import { parseSessionDeviceInfo } from '../../session/device';
 import { isWecomExternalAccount } from '../password/service';
 
 /**
- * 密码登录与登录二次验证回调共同触及的仓储 Token 清单。
- * 由登录编排入口统一传给验证码消费事务，确保混合模式下在开启事务与进入回调前 fail-closed。
- */
-export const PASSWORD_LOGIN_TX_REPOS = [
-  UserRepoToken,
-  UserAccountRepoToken,
-  TeamRepoToken,
-  TeamMemberRepoToken,
-  MemberGroupRepoToken,
-  GroupMemberRepoToken,
-  OrgRepoToken,
-  OrgMemberRepoToken,
-  ResourcePermissionRepoToken,
-  TeamSubscriptionRepoToken
-] as const;
-
-/**
  * 登录流程内部传递的用户文档类型。
  * 密码比对只发生在 passwordVerificationService 内部（由 Mongo 查询直接匹配散列），
  * 登录策略校验、团队加载和 Session 创建都不需要密码，因此显式排除 password，

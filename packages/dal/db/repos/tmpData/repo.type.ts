@@ -69,6 +69,18 @@ export type TmpDataUpdateIfActiveResult = {
   modifiedCount: number;
 };
 
+export type DeleteTmpDataByPrefixParams =
+  | {
+      prefix: string;
+      maxRows?: undefined;
+      tx?: DbSession;
+    }
+  | {
+      prefix: string;
+      maxRows: number;
+      tx: DbSession;
+    };
+
 export type TmpDataRepository = {
   create: (params: { data: CreateTmpDataWriteInput; tx?: DbSession }) => Promise<TmpDataDTO>;
   /** 若 `dataId` 无活跃记录则创建或覆盖已过期记录并返回落库记录；仍处于有效期内返回 `null`。 */
@@ -100,13 +112,11 @@ export type TmpDataRepository = {
   }) => Promise<number>;
   /**
    * 按字面量前缀批量删除临时数据，返回实际删除条数；`prefix` 为空时安全返回 `0`。
-   * 传入正安全整数 `maxRows` 时限制累计删除行数：超过预算即抛出 `DbError('DB_OPERATION_FAILED')`（事务内由外层整体回滚、无部分提交），避免单笔事务持锁或回滚量无界增长。
+   * 传入正安全整数 `maxRows` 时必须同时传入活跃 `tx`（否则在任何读写及空前缀短路前抛 `RangeError`）：
+   * 累计删除行数超过预算时抛出 `DbBoundedDeleteBudgetError`（`code: 'DB_OPERATION_FAILED'`），
+   * 交由外层事务整体回滚（零部分提交），避免单笔事务持锁或回滚量无界增长。
    */
-  deleteByDataIdPrefix: (params: {
-    prefix: string;
-    maxRows?: number;
-    tx?: DbSession;
-  }) => Promise<number>;
+  deleteByDataIdPrefix: (params: DeleteTmpDataByPrefixParams) => Promise<number>;
   incrementActiveAttempts: (params: {
     data: IncrementTmpDataAttemptsWriteInput;
     tx?: DbSession;

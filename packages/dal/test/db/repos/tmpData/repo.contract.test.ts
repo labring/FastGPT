@@ -5,7 +5,12 @@ import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbError, DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbBoundedDeleteBudgetError,
+  DbError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -1079,10 +1084,13 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         expect(await repo.findActiveByDataId({ dataId: `other:${targetPrefix}u4` })).not.toBeNull();
       });
 
-      it('fails closed when deleteByDataIdPrefix exceeds maxRows, rolls back sibling writes, and allows out-of-tx cleanup', async () => {
+      it('fails closed when deleteByDataIdPrefix omits tx with maxRows or exceeds maxRows, rolls back sibling writes, and allows out-of-tx cleanup', async () => {
         for (const invalidMaxRows of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
           await expect(
-            repo.deleteByDataIdPrefix({ prefix: '', maxRows: invalidMaxRows })
+            runInTransaction(
+              (tx) => repo.deleteByDataIdPrefix({ prefix: '', maxRows: invalidMaxRows, tx }),
+              { repos: [TmpDataRepoToken] }
+            )
           ).rejects.toBeInstanceOf(RangeError);
         }
 
@@ -1100,6 +1108,28 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           });
         }
 
+        // 运行期绕过编译期判别联合校验：无 tx 传 maxRows（含空前缀早退路径）必须在任何写入前抛 RangeError，且 12 条与异队 2 条全部原样保留。
+        await expect(
+          Reflect.apply(repo.deleteByDataIdPrefix, repo, [{ prefix: '', maxRows: 10 }])
+        ).rejects.toBeInstanceOf(RangeError);
+        await expect(
+          Reflect.apply(repo.deleteByDataIdPrefix, repo, [{ prefix: prefixA, maxRows: 10 }])
+        ).rejects.toBeInstanceOf(RangeError);
+        expect(
+          (
+            await repo.findActiveDataIds({
+              dataIds: Array.from({ length: 12 }, (_, i) => `${prefixA}${i}`)
+            })
+          ).length
+        ).toBe(12);
+        expect(
+          (
+            await repo.findActiveDataIds({
+              dataIds: [`${prefixB}0`, `${prefixB}1`]
+            })
+          ).length
+        ).toBe(2);
+
         await expect(
           runInTransaction(
             async (tx) => {
@@ -1112,7 +1142,12 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
             { repos: [TmpDataRepoToken] }
           )
         ).rejects.toSatisfy(
-          (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+          (error: unknown) =>
+            error instanceof DbBoundedDeleteBudgetError &&
+            error instanceof DbError &&
+            error.code === 'DB_OPERATION_FAILED' &&
+            error.maxRows === 10 &&
+            error.table.length > 0
         );
 
         expect(await repo.findActiveByDataId({ dataId: sentinelKey })).toBeNull();
@@ -1916,7 +1951,11 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
                 { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
               )
             ).rejects.toSatisfy(
-              (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+              (error: unknown) =>
+                error instanceof DbBoundedDeleteBudgetError &&
+                error instanceof DbError &&
+                error.code === 'DB_OPERATION_FAILED' &&
+                error.maxRows === budget
             );
 
             const deleteQueries = captured.filter((q) =>
