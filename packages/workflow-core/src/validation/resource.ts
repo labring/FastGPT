@@ -144,6 +144,86 @@ export const checkAgentResourceIssues = ({
   return issues;
 };
 
+/** 收集节点内静态绑定多 Embedding 知识库且未显式开启重排（非全文）的输入键。 */
+export const collectMultiEmbeddingAutoRerankInputKeys = (
+  data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
+): string[] => {
+  const inputKeys: string[] = [];
+  const inputs = new Map(data.inputs.map((input) => [input.key, input]));
+  const isAgentNode = data.flowNodeType === FlowNodeTypeEnum.agent;
+  const isDatasetSearchOrAgent =
+    data.flowNodeType === FlowNodeTypeEnum.datasetSearchNode || isAgentNode;
+
+  if (isDatasetSearchOrAgent) {
+    const datasetsInput = inputs.get(NodeInputKeyEnum.datasetSelectList);
+    const searchModeInput = inputs.get(NodeInputKeyEnum.datasetSearchMode);
+    const usingReRankInput = inputs.get(NodeInputKeyEnum.datasetSearchUsingReRank);
+    const searchMode =
+      searchModeInput && !nodeInputIsReference(searchModeInput)
+        ? (searchModeInput.value ?? searchModeInput.defaultValue)
+        : undefined;
+    const usingReRank =
+      usingReRankInput && !nodeInputIsReference(usingReRankInput)
+        ? (usingReRankInput.value ?? usingReRankInput.defaultValue)
+        : undefined;
+    if (
+      datasetsInput &&
+      !nodeInputIsReference(datasetsInput) &&
+      Array.isArray(datasetsInput.value) &&
+      searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+      usingReRank !== true &&
+      hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
+    ) {
+      inputKeys.push(NodeInputKeyEnum.datasetSelectList);
+    }
+  }
+
+  const datasetParamsInput = inputs.get(NodeInputKeyEnum.datasetParams);
+  if (
+    datasetParamsInput &&
+    !nodeInputIsReference(datasetParamsInput) &&
+    typeof datasetParamsInput.value === 'object' &&
+    datasetParamsInput.value !== null &&
+    !Array.isArray(datasetParamsInput.value)
+  ) {
+    const params = datasetParamsInput.value as {
+      datasets?: unknown;
+      searchMode?: unknown;
+      usingReRank?: unknown;
+    };
+    if (
+      Array.isArray(params.datasets) &&
+      params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+      params.usingReRank !== true &&
+      hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(params.datasets))
+    ) {
+      inputKeys.push(NodeInputKeyEnum.datasetParams);
+    }
+  }
+
+  for (const input of data.inputs) {
+    if (
+      nodeInputIsReference(input) ||
+      getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset ||
+      (isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList) ||
+      input.key === NodeInputKeyEnum.datasetParams ||
+      !Array.isArray(input.value)
+    ) {
+      continue;
+    }
+    if (hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(input.value))) {
+      inputKeys.push(input.key);
+    }
+  }
+
+  return inputKeys;
+};
+
+/** 判断节点是否依赖系统默认重排模型（用于按需读取模型目录中的 `autoRerankStatus`）。 */
+export const hasMultiEmbeddingAutoRerankRequirement = (
+  data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
+): boolean => collectMultiEmbeddingAutoRerankInputKeys(data).length > 0;
+
 /** 仅根据当前环境和资源快照补充诊断，静态配置由 Core 检查。 */
 export const checkWorkflowNodeResourceRules = ({
   data,
@@ -239,77 +319,11 @@ export const checkWorkflowNodeResourceRules = ({
 
   // 系统未配置默认重排模型时，静态绑定多 Embedding 知识库且未显式开启重排的非全文节点直接在前端标红阻断。
   if (autoRerankStatus === 'unconfigured') {
-    const isDatasetSearchOrAgent =
-      data.flowNodeType === FlowNodeTypeEnum.datasetSearchNode || isAgentNode;
-    if (isDatasetSearchOrAgent) {
-      const datasetsInput = inputs.get(NodeInputKeyEnum.datasetSelectList);
-      const searchModeInput = inputs.get(NodeInputKeyEnum.datasetSearchMode);
-      const usingReRankInput = inputs.get(NodeInputKeyEnum.datasetSearchUsingReRank);
-      const searchMode =
-        searchModeInput && !nodeInputIsReference(searchModeInput)
-          ? (searchModeInput.value ?? searchModeInput.defaultValue)
-          : undefined;
-      const usingReRank =
-        usingReRankInput && !nodeInputIsReference(usingReRankInput)
-          ? (usingReRankInput.value ?? usingReRankInput.defaultValue)
-          : undefined;
-      if (
-        datasetsInput &&
-        !nodeInputIsReference(datasetsInput) &&
-        Array.isArray(datasetsInput.value) &&
-        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-        usingReRank !== true &&
-        hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
-      ) {
-        issues.push({
-          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
-          inputKey: NodeInputKeyEnum.datasetSelectList
-        });
-      }
-    }
-
-    const datasetParamsInput = inputs.get(NodeInputKeyEnum.datasetParams);
-    if (
-      datasetParamsInput &&
-      !nodeInputIsReference(datasetParamsInput) &&
-      typeof datasetParamsInput.value === 'object' &&
-      datasetParamsInput.value !== null &&
-      !Array.isArray(datasetParamsInput.value)
-    ) {
-      const params = datasetParamsInput.value as {
-        datasets?: unknown;
-        searchMode?: unknown;
-        usingReRank?: unknown;
-      };
-      if (
-        Array.isArray(params.datasets) &&
-        params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-        params.usingReRank !== true &&
-        hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(params.datasets))
-      ) {
-        issues.push({
-          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
-          inputKey: NodeInputKeyEnum.datasetParams
-        });
-      }
-    }
-
-    for (const input of data.inputs) {
-      if (
-        nodeInputIsReference(input) ||
-        getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset ||
-        (isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList) ||
-        input.key === NodeInputKeyEnum.datasetParams ||
-        !Array.isArray(input.value)
-      ) {
-        continue;
-      }
-      if (hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(input.value))) {
-        issues.push({
-          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
-          inputKey: input.key
-        });
-      }
+    for (const inputKey of collectMultiEmbeddingAutoRerankInputKeys(data)) {
+      issues.push({
+        code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+        inputKey
+      });
     }
   }
 
