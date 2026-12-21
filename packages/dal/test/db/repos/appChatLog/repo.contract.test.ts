@@ -1205,7 +1205,24 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             .executeTakeFirst();
           expect(Number(countAfterRollback?.cnt ?? 0)).toBe(targetCount);
 
-          // 无外部 tx 时按 LIMIT 500 分两批自动提交删除 505 行，并保留他应用/他团队记录
+          // 注入多租户噪声行并收集统计信息，避免小表或空表影响 DELETE LIMIT 500 的执行计划判断。
+          const noiseRows = Array.from({ length: 600 }, (_, idx) => ({
+            ...targetRows[0]!,
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            app_id: createEntityId(),
+            chat_id: `noise-chat-${idx}`,
+            user_id: `noise-user-${idx}`
+          }));
+          for (let i = 0; i < noiseRows.length; i += 500) {
+            await obLogDb
+              .insertInto(AppChatLogTableName)
+              .values(noiseRows.slice(i, i + 500))
+              .execute();
+          }
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obLogDb);
+
+          // 无外部 tx 时按 LIMIT 500 分两批自动提交删除 505 行，并保留他应用/他团队及噪声记录
           const explainCapture = createOceanBaseExplainCapture<AppChatLogsDatabase>({
             executor: obLogDb,
             repoToken: AppChatLogRepoToken,
@@ -1217,15 +1234,56 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           });
           expect(deletedCount).toBe(targetCount);
           expect(capturedQueries).toHaveLength(2);
-          expect(capturedQueries.every((q) => q.sql.toLowerCase().includes('limit'))).toBe(true);
-          const plans = await explainCapture.explainQueries(capturedQueries);
-          for (const plan of plans) {
-            expect(plan.plan).not.toMatch(/TABLE FULL SCAN/i);
+          for (const q of capturedQueries) {
+            const hasBoundLimit500 =
+              /\blimit\s+\?/i.test(q.sql) && Number(q.parameters.at(-1)) === 500;
+            const hasLiteralLimit500 = /\blimit\s+500\b/i.test(q.sql);
+            expect(
+              hasBoundLimit500 || hasLiteralLimit500,
+              `expected explicit LIMIT 500 in SQL: ${q.sql} params=${JSON.stringify(q.parameters)}`
+            ).toBe(true);
           }
+
+          // 重灌 505 条目标行后按真实剩余行数逐批 EXPLAIN（505 行首页批 + 执行首批后剩余 5 行尾批），
+          // 防止在目标行已被删空后再执行 EXPLAIN 导致索引断言失真。
+          for (let i = 0; i < targetRows.length; i += 500) {
+            await obLogDb
+              .insertInto(AppChatLogTableName)
+              .values(targetRows.slice(i, i + 500))
+              .execute();
+          }
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obLogDb);
+          const batch1Plans = await explainCapture.explainQueries([capturedQueries[0]!]);
+          expect(batch1Plans).toHaveLength(1);
+          expect(batch1Plans[0]!.plan).toContain('fg_acl_team_app_ut_usr');
+          expect(batch1Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          await obLogDb.executeQuery(capturedQueries[0]!);
+          const remainingAfterBatch1 = await obLogDb
+            .selectFrom(AppChatLogTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .where('app_id', '=', appId)
+            .executeTakeFirst();
+          expect(Number(remainingAfterBatch1?.cnt ?? 0)).toBe(5);
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obLogDb);
+          const batch2Plans = await explainCapture.explainQueries([capturedQueries[1]!]);
+          expect(batch2Plans).toHaveLength(1);
+          expect(batch2Plans[0]!.plan).toContain('fg_acl_team_app_ut_usr');
+          expect(batch2Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          await obLogDb.executeQuery(capturedQueries[1]!);
 
           const remaining = await obLogDb
             .selectFrom(AppChatLogTableName)
             .select(['team_id', 'app_id'])
+            .where((eb) =>
+              eb.or([
+                eb.and([eb('team_id', '=', teamId), eb('app_id', '=', appId)]),
+                eb.and([eb('team_id', '=', teamId), eb('app_id', '=', otherAppId)]),
+                eb.and([eb('team_id', '=', otherTeamId), eb('app_id', '=', appId)])
+              ])
+            )
             .execute();
           expect(remaining).toHaveLength(2);
           expect(remaining.some((row) => row.team_id === teamId && row.app_id === otherAppId)).toBe(
@@ -1234,6 +1292,11 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           expect(remaining.some((row) => row.team_id === otherTeamId && row.app_id === appId)).toBe(
             true
           );
+          const totalAfterCleanup = await obLogDb
+            .selectFrom(AppChatLogTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .executeTakeFirst();
+          expect(Number(totalAfterCleanup?.cnt ?? 0)).toBe(noiseRows.length + 2);
         } else {
           const model = getDbRuntime().bindMongoModel<
             AppChatLogMongoDoc,

@@ -1891,6 +1891,25 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
             runtime: getDbRuntime('oceanbase'),
             datasource: 'log'
           });
+          // 注入多租户噪声行并收集统计信息，避免小表或空表影响 DELETE LIMIT 500 的执行计划判断。
+          const noiseRows = Array.from({ length: 600 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            scope: null,
+            timestamp: new Date(baseTime.getTime() + idx * 10),
+            event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
+            resources: null,
+            metadata: '{}'
+          }));
+          for (let i = 0; i < noiseRows.length; i += 500) {
+            await obLogDb
+              .insertInto(TeamAuditTableName)
+              .values(noiseRows.slice(i, i + 500))
+              .execute();
+          }
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+
           const explainCapture = createOceanBaseExplainCapture<TeamAuditsDatabase>({
             executor: obLogDb,
             repoToken: TeamAuditRepoToken,
@@ -1902,11 +1921,44 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           });
           expect(deletedCount).toBe(targetCount);
           expect(capturedQueries).toHaveLength(2);
-          expect(capturedQueries.every((q) => q.sql.toLowerCase().includes('limit'))).toBe(true);
-          const plans = await explainCapture.explainQueries(capturedQueries);
-          for (const plan of plans) {
-            expect(plan.plan).not.toMatch(/TABLE FULL SCAN/i);
+          for (const q of capturedQueries) {
+            const hasBoundLimit500 =
+              /\blimit\s+\?/i.test(q.sql) && Number(q.parameters.at(-1)) === 500;
+            const hasLiteralLimit500 = /\blimit\s+500\b/i.test(q.sql);
+            expect(
+              hasBoundLimit500 || hasLiteralLimit500,
+              `expected explicit LIMIT 500 in SQL: ${q.sql} params=${JSON.stringify(q.parameters)}`
+            ).toBe(true);
           }
+
+          // 重灌 505 条目标行后按真实剩余行数逐批 EXPLAIN（505 行首页批 + 执行首批后剩余 5 行尾批），
+          // 防止在目标行已被删空后再执行 EXPLAIN 导致索引断言失真。
+          await repo.insertMany({ items: targetItems });
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+          const batch1Plans = await explainCapture.explainQueries([capturedQueries[0]!]);
+          expect(batch1Plans).toHaveLength(1);
+          expect(batch1Plans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(batch1Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          await obLogDb.executeQuery(capturedQueries[0]!);
+          const remainingAfterBatch1 = await obLogDb
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .executeTakeFirst();
+          expect(Number(remainingAfterBatch1?.cnt ?? 0)).toBe(5);
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+          const batch2Plans = await explainCapture.explainQueries([capturedQueries[1]!]);
+          expect(batch2Plans).toHaveLength(1);
+          expect(batch2Plans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(batch2Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          await obLogDb.executeQuery(capturedQueries[1]!);
+          const totalAfterCleanup = await obLogDb
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .executeTakeFirst();
+          expect(Number(totalAfterCleanup?.cnt ?? 0)).toBe(noiseRows.length + 1);
         } else {
           expect(await repo.deleteByTeam({ teamId })).toBe(targetCount);
         }
@@ -2732,6 +2784,9 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       const baseTime = new Date('2026-10-10T12:00:00.000Z');
       const dateStart = new Date('2026-10-10T11:00:00.000Z');
       const dateEnd = new Date('2026-10-10T13:00:00.000Z');
+      const earlyArchiveTime = new Date('2026-10-10T09:00:00.000Z');
+      const earlyArchiveCutoff = new Date('2026-10-10T10:00:00.000Z');
+      const earlyArchiveTeamId = createEntityId();
       const targetArchiveId1 = createEntityId();
       const targetArchiveId2 = createEntityId();
       const [sortedArchiveId1, sortedArchiveId2] = [targetArchiveId1, targetArchiveId2].sort();
@@ -2739,6 +2794,16 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       await obLogDb
         .insertInto(TeamAuditTableName)
         .values([
+          {
+            _id: createEntityId(),
+            team_id: earlyArchiveTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: earlyArchiveTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
           {
             _id: sortedArchiveId1!,
             team_id: targetTeamId,
@@ -2768,23 +2833,36 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
             event: AdminAuditEventEnum.ADMIN_LOGIN,
             resources: null,
             metadata: '{}'
-          },
-          ...Array.from({ length: 120 }, (_, idx) => ({
-            _id: createEntityId(),
-            team_id: createEntityId(),
-            tmb_id: createEntityId(),
-            scope: null,
-            timestamp: new Date(baseTime.getTime() - (idx + 1) * 1_000),
-            event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
-            resources: null,
-            metadata: '{}'
-          }))
+          }
         ])
         .execute();
 
-      // 写入足量他团队同类 CREATE_APP/DELETE_APP 近期噪声行（位于归档截止 dateEnd 之后），
-      // 既保证 team_id 过滤相比 event != ADMIN_LOGIN 具备明确选择性，也体现归档截止 timestamp <= dateEnd 的选择性。
-      const noiseRows = Array.from({ length: 1_800 }, (_, idx) => ({
+      // 在查询窗口 [dateStart, dateEnd] 内写入足量他团队同类 CREATE_APP/DELETE_APP/LOGIN 噪声行，
+      // 确保 targetTeamId 与 bulkTeamId（505 行）在窗口内具备真实团队选择性，避免 SeekDB 1.0.1.0 误选低选择性的 evt/ts 索引。
+      const inWindowEvents = [
+        AuditEventEnum.CREATE_APP,
+        AuditEventEnum.DELETE_APP,
+        AuditEventEnum.LOGIN
+      ] as const;
+      const inWindowNoiseRows = Array.from({ length: 3_600 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateStart.getTime() + (idx + 1) * 1_800),
+        event: inWindowEvents[idx % inWindowEvents.length]!,
+        resources: null,
+        metadata: '{}'
+      }));
+      for (let i = 0; i < inWindowNoiseRows.length; i += 500) {
+        await obLogDb
+          .insertInto(TeamAuditTableName)
+          .values(inWindowNoiseRows.slice(i, i + 500))
+          .execute();
+      }
+
+      // 另在归档截止 dateEnd 之后保留他团队近期噪声行，体现归档截止 timestamp < dateEnd 的时间选择性。
+      const postWindowNoiseRows = Array.from({ length: 1_800 }, (_, idx) => ({
         _id: createEntityId(),
         team_id: createEntityId(),
         tmb_id: createEntityId(),
@@ -2794,10 +2872,10 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         resources: null,
         metadata: '{}'
       }));
-      for (let i = 0; i < noiseRows.length; i += 500) {
+      for (let i = 0; i < postWindowNoiseRows.length; i += 500) {
         await obLogDb
           .insertInto(TeamAuditTableName)
-          .values(noiseRows.slice(i, i + 500))
+          .values(postWindowNoiseRows.slice(i, i + 500))
           .execute();
       }
 
@@ -2914,7 +2992,7 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               limit: 1
             }),
           expectedPageIndex: /fg_op_log_team_ts_id/,
-          expectedCursorOrIndex: /fg_op_log_team_ts_id|fg_op_log_ts_team/
+          expectedCursorOrIndex: /fg_op_log_team_ts_id/
         }
       ];
 
@@ -3047,9 +3125,13 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
 
       let distinctTeams: string[] = [];
       const distinctTeamsQueries = await explainCapture.captureNonTx(async () => {
-        distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: dateEnd });
+        distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({
+          cutoffDate: earlyArchiveCutoff
+        });
       });
-      expect(distinctTeams).toContain(targetTeamId);
+      expect(distinctTeams).toContain(earlyArchiveTeamId);
+      expect(distinctTeams).not.toContain(targetTeamId);
+      expect(distinctTeams).not.toContain(bulkTeamId);
       const distinctTeamsPlans = await explainCapture.explainQueries(distinctTeamsQueries);
       expect(distinctTeamsPlans).toHaveLength(1);
       expect(distinctTeamsPlans[0]!.plan).toContain('fg_op_log_ts_team');
