@@ -9,7 +9,7 @@ import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -146,6 +146,8 @@ const cleanupRepos = [
   ChatCheckpointRepoToken,
   S3TtlRepoToken
 ];
+/** 整源聊天清理收尾事务的权威依赖列表，供上游删除任务在执行外围清理前预检方言兼容性。 */
+export const CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS = cleanupRepos;
 type ChildPage = { table: number; afterKey?: string };
 
 /** 从上次填满预算的表开始，绕回检查所有子表后才允许释放会话 ID，覆盖在途工作流的迟到写入。 */
@@ -432,6 +434,8 @@ export async function rebindChatId({
 
 /** 整源删除的父资源已标删。先在事务外逐页清消息，断点和会话分批提交，最后登记整源前缀。 */
 async function deleteWholeSource(source: ChatSourceParams) {
+  // 在事务外分批删除聊天子表前先核验收尾事务的方言兼容性，防止混合模式下删空子表却无法同库登记 S3 清理。
+  resolveTransactionDialect(cleanupRepos);
   let page = await deleteChildPage(source);
   while (page) page = await deleteChildPage(source, { page });
 

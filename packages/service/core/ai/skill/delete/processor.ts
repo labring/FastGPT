@@ -16,7 +16,10 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
-import { deleteChatResourcesBySource } from '../../../chat/delete';
+import {
+  CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS,
+  deleteChatResourcesBySource
+} from '../../../chat/delete';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
 import { addAgentSkillDeleteJob, type AgentSkillDeleteJobData } from './index';
 
@@ -146,7 +149,11 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       S3TtlRepoToken,
       ...(hasLegacyMongoAvatar ? [ImageRepoToken] : [])
     ] as const;
-    // 在销毁编辑沙箱与对话记录前先核验硬删事务方言兼容性，避免混合模式下先毁外围数据再因历史 Mongo 头像 fail-closed。
+    const hasNonFolderSkill = skills.some((skill) => skill.type !== AgentSkillTypeEnum.folder);
+    // 在销毁编辑沙箱与对话记录前先核验全部后续事务（非目录的聊天整源清理 + 最终硬删）的方言兼容性，避免混合模式下产生部分外围副作用。
+    if (hasNonFolderSkill) {
+      resolveTransactionDialect(CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS);
+    }
     resolveTransactionDialect(deleteRepos);
 
     await deleteSkillExternalData({ skills });

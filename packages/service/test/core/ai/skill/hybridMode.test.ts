@@ -6,13 +6,45 @@ import {
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { connectionMongo } from '../../../../common/mongo';
+import {
+  ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import {
+  deleteAgentSkillDocs,
+  findAgentSkillById,
+  insertAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
+import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
+import { countChatItemDocs, insertChatItemDoc } from '@test/utils/chatItemFixture';
+import {
+  countChatItemResponseDocs,
+  insertChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
+import {
+  deleteResourcePermissionDocs,
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
+import { connectionMongo, Types } from '../../../../common/mongo';
 import { configureDalRuntime } from '../../../../common/db/dalRuntime';
-import * as chatDelete from '../../../../core/chat/delete';
+import * as s3AvatarSource from '../../../../common/s3/sources/avatar';
+import * as s3ChatSource from '../../../../common/s3/sources/chat/index';
+import * as s3LifecycleDispatcher from '../../../../common/s3/lifecycle/dispatcher';
+import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
+import { buildToolOutputSpillPrefix } from '../../../../common/s3/sources/toolOutputSpill';
+import { deleteChatResourcesBySource } from '../../../../core/chat/delete';
+import { chatCheckpointService } from '../../../../core/workflow/checkpoint/service';
 import * as sandboxSourceCleanup from '../../../../core/ai/sandbox/interface/resource/sourceCleanup';
 import {
   agentSkillDeleteProcessor,
@@ -182,20 +214,168 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(skillStorage.removeSkillPackageTTL).toHaveBeenCalledTimes(1);
   });
 
-  it('deletes skills with no/S3 avatar on OceanBase and fails closed before external cleanup for legacy Mongo avatar', async () => {
-    const teamId = createEntityId();
-    const skillId = createEntityId();
+  const configureHybridRuntime = async (
+    handler: Parameters<typeof createMockOceanBaseKysely>[0]
+  ) => {
+    const { db, queries } = createMockOceanBaseKysely(handler);
+    const obTxSpy = vi.fn(async ({ execute }) => execute(db));
+    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: obTxSpy,
+      fallbackMongo: {
+        mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+        mongoModelBinder: mongoDeps.mongoModelBinder,
+        transactionRunner: mongoDeps.transactionRunner
+      }
+    });
+    return { queries, obTxSpy };
+  };
+
+  const seedSkillChatInMongo = async ({
+    teamId,
+    tmbId,
+    skillId
+  }: {
+    teamId: string;
+    tmbId: string;
+    skillId: string;
+  }) => {
+    const chatId = getNanoid();
+    const subSessionId = createEntityId();
+    const targetAppId = createEntityId();
+    const sourceType = ChatSourceTypeEnum.skillEdit;
+
+    await insertChatDoc({
+      sourceType,
+      teamId,
+      tmbId,
+      appId: skillId,
+      chatId,
+      source: ChatSourceEnum.online,
+      title: `skill-chat-${chatId}`
+    });
+    await insertChatItemDoc({
+      sourceType,
+      teamId,
+      tmbId,
+      appId: skillId,
+      chatId,
+      dataId: 'skill-msg-1',
+      obj: ChatRoleEnum.AI,
+      value: [{ text: { content: 'skill answer' } }]
+    });
+    await insertChatItemResponseDocs([
+      {
+        sourceType,
+        teamId,
+        appId: skillId,
+        chatId,
+        chatItemDataId: 'skill-msg-1',
+        data: { nodeId: 'node-1' }
+      }
+    ]);
+    await injectRepo(ChatSubagentItemRepoToken).insertRun({
+      run: {
+        teamId,
+        subSessionId,
+        targetAppId,
+        rootSourceType: sourceType,
+        rootSourceId: skillId,
+        rootChatId: chatId,
+        rootChatItemDataId: 'skill-msg-1',
+        runSeq: 1,
+        status: 'completed',
+        input: [{ text: { content: 'sub input' } }],
+        steps: [{ text: { content: 'sub answer' } }]
+      }
+    });
+    await chatCheckpointService.saveSuspendedCheckpoint({
+      teamId,
+      sourceType,
+      sourceId: skillId,
+      chatId,
+      aiChatItemDataId: 'skill-msg-1',
+      scopes: {},
+      pendingInterrupts: [
+        {
+          interruptId: 'int-skill-1',
+          scopePath: 'root',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: {
+            type: 'userSelect',
+            params: { description: 'Choose', userSelectOptions: [{ key: 'a', value: 'A' }] }
+          }
+        }
+      ]
+    });
+
+    return { chatId, subSessionId };
+  };
+
+  const readSkillChatCountsInMongo = async ({
+    teamId,
+    skillId,
+    chatId,
+    subSessionId
+  }: {
+    teamId: string;
+    skillId: string;
+    chatId: string;
+    subSessionId: string;
+  }) => {
+    const sourceType = ChatSourceTypeEnum.skillEdit;
+    const [chats, chatItems, chatItemResponses, subagentRuns, checkpoint] = await Promise.all([
+      countChatDocs({ appId: skillId, sourceType }),
+      countChatItemDocs({ appId: skillId, sourceType }),
+      countChatItemResponseDocs({ appId: skillId, sourceType }),
+      injectRepo(ChatSubagentItemRepoToken).findRunsBySubSession({
+        teamId,
+        rootSourceType: sourceType,
+        rootSourceId: skillId,
+        rootChatId: chatId,
+        subSessionId
+      }),
+      chatCheckpointService.findByChat({ sourceType, sourceId: skillId, chatId })
+    ]);
+    return {
+      chats,
+      chatItems,
+      chatItemResponses,
+      subagentRuns: subagentRuns.length,
+      hasCheckpoint: checkpoint !== null
+    };
+  };
+
+  const cleanupSkillChatInMongo = async (skillId: string) => {
+    const db = connectionMongo.connection.db!;
+    const appId = new Types.ObjectId(skillId);
+    await Promise.all([
+      clearChatCollection({ appId }),
+      db.collection('chatitems').deleteMany({ appId }),
+      db.collection('chatitemresponses').deleteMany({ appId }),
+      db.collection('chat_subagent_items').deleteMany({ rootSourceId: appId }),
+      db.collection('chat_checkpoints').deleteMany({ sourceId: appId })
+    ]);
+  };
+
+  it('deletes folder skills with no/S3 avatar on OceanBase and fails closed for legacy Mongo avatar', async () => {
     const deleteSandboxesSpy = vi
       .spyOn(sandboxSourceCleanup, 'deleteSkillEditSandboxes')
       .mockResolvedValue(undefined);
-    const deleteChatSpy = vi
-      .spyOn(chatDelete, 'deleteChatResourcesBySource')
-      .mockResolvedValue(undefined);
+    const realAvatarSource = new s3AvatarSource.S3AvatarSource();
+    vi.spyOn(s3AvatarSource, 'getS3AvatarSource').mockReturnValue(realAvatarSource);
 
-    const runCase = async (avatar: string | null) => {
+    const runFolderCase = async (avatar: string | null) => {
+      const teamId = createEntityId();
+      const skillId = createEntityId();
       deleteSandboxesSpy.mockClear();
-      deleteChatSpy.mockClear();
-      const { db, queries } = createMockOceanBaseKysely((q) => {
+      const { queries, obTxSpy } = await configureHybridRuntime((q) => {
         if (q.sql.includes('from `agent_skills`')) {
           if (q.sql.includes('where `_id` = ?')) {
             return {
@@ -203,7 +383,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
                 {
                   _id: skillId,
                   parent_id: null,
-                  type: AgentSkillTypeEnum.skill,
+                  type: AgentSkillTypeEnum.folder,
                   avatar
                 }
               ]
@@ -219,30 +399,14 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         }
         return { rows: [], numAffectedRows: 1n };
       });
-      const obTxSpy = vi.fn(async ({ execute }) => execute(db));
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
-      await closeDbRuntime();
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: () => db,
-        transactionRunner: obTxSpy,
-        fallbackMongo: {
-          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
-          mongoModelBinder: mongoDeps.mongoModelBinder,
-          transactionRunner: mongoDeps.transactionRunner
-        }
-      });
-
       const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
       return { queries, obTxSpy, run: () => agentSkillDeleteProcessor(job) };
     };
 
     for (const avatar of [null, '/api/system/img/avatar/team/my-avatar.png']) {
-      const testCase = await runCase(avatar);
+      const testCase = await runFolderCase(avatar);
       await expect(testCase.run()).resolves.toBeUndefined();
-      expect(deleteSandboxesSpy).toHaveBeenCalledTimes(1);
-      expect(deleteChatSpy).toHaveBeenCalledTimes(1);
+      expect(deleteSandboxesSpy).not.toHaveBeenCalled();
       expect(testCase.obTxSpy).toHaveBeenCalledTimes(1);
       expect(testCase.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
       expect(
@@ -252,13 +416,306 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         testCase.queries.some((q) => q.sql.includes('delete from `resource_permissions`'))
       ).toBe(true);
       expect(testCase.queries.some((q) => q.sql.includes('delete from `agent_skills`'))).toBe(true);
+      if (avatar !== null) {
+        expect(testCase.queries.some((q) => q.sql.includes('`s3_ttls`'))).toBe(true);
+      }
     }
 
     const legacyAvatarId = createEntityId();
-    const legacyCase = await runCase(`/api/system/img/${legacyAvatarId}.png`);
+    const legacyCase = await runFolderCase(`/api/system/img/${legacyAvatarId}.png`);
     await expect(legacyCase.run()).rejects.toBeInstanceOf(DbConfigurationError);
     expect(deleteSandboxesSpy).not.toHaveBeenCalled();
-    expect(deleteChatSpy).not.toHaveBeenCalled();
     expect(legacyCase.obTxSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { label: 'no avatar, empty chat', avatar: null, populated: false },
+    {
+      label: 'S3 avatar, empty chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: false
+    },
+    { label: 'no avatar, populated chat', avatar: null, populated: true },
+    {
+      label: 'S3 avatar, populated chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: true
+    }
+  ])(
+    'fails closed before sandbox, chat child, or OB tx side effects for non-folder skill in hybrid OceanBase mode ($label)',
+    async ({ avatar, populated }) => {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const skillId = createEntityId();
+      const deleteSandboxesSpy = vi
+        .spyOn(sandboxSourceCleanup, 'deleteSkillEditSandboxes')
+        .mockResolvedValue(undefined);
+      const seededChat = populated ? await seedSkillChatInMongo({ teamId, tmbId, skillId }) : null;
+
+      try {
+        const { obTxSpy } = await configureHybridRuntime((q) => {
+          if (q.sql.includes('from `agent_skills`')) {
+            if (q.sql.includes('where `_id` = ?')) {
+              return {
+                rows: [
+                  {
+                    _id: skillId,
+                    parent_id: null,
+                    type: AgentSkillTypeEnum.skill,
+                    avatar
+                  }
+                ]
+              };
+            }
+            if (q.sql.includes('`delete_time` is not null')) {
+              return { rows: [{ _id: skillId }] };
+            }
+            return { rows: [] };
+          }
+          return { rows: [], numAffectedRows: 1n };
+        });
+
+        const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+        await expect(agentSkillDeleteProcessor(job)).rejects.toThrow(
+          expect.objectContaining({
+            name: DbConfigurationError.name,
+            message: expect.stringContaining('Cannot mix oceanbase-capable and mongo-only')
+          })
+        );
+        expect(deleteSandboxesSpy).not.toHaveBeenCalled();
+        expect(obTxSpy).not.toHaveBeenCalled();
+
+        if (seededChat) {
+          await closeDbRuntime();
+          configureDalRuntime({ dialect: 'mongo' });
+          expect(
+            await readSkillChatCountsInMongo({
+              teamId,
+              skillId,
+              chatId: seededChat.chatId,
+              subSessionId: seededChat.subSessionId
+            })
+          ).toEqual({
+            chats: 1,
+            chatItems: 1,
+            chatItemResponses: 1,
+            subagentRuns: 1,
+            hasCheckpoint: true
+          });
+        }
+      } finally {
+        await closeDbRuntime();
+        configureDalRuntime({ dialect: 'mongo' });
+        if (seededChat) {
+          await cleanupSkillChatInMongo(skillId);
+        }
+      }
+    }
+  );
+
+  it('fails closed in deleteChatResourcesBySource(skillEdit) under hybrid OceanBase mode before deleting populated chat children', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const skillId = createEntityId();
+    const seededChat = await seedSkillChatInMongo({ teamId, tmbId, skillId });
+
+    try {
+      await configureHybridRuntime(() => ({ rows: [], numAffectedRows: 0n }));
+
+      await expect(
+        deleteChatResourcesBySource({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId
+        })
+      ).rejects.toThrow(
+        expect.objectContaining({
+          name: DbConfigurationError.name,
+          message: expect.stringContaining('Cannot mix oceanbase-capable and mongo-only')
+        })
+      );
+
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+      expect(
+        await readSkillChatCountsInMongo({
+          teamId,
+          skillId,
+          chatId: seededChat.chatId,
+          subSessionId: seededChat.subSessionId
+        })
+      ).toEqual({
+        chats: 1,
+        chatItems: 1,
+        chatItemResponses: 1,
+        subagentRuns: 1,
+        hasCheckpoint: true
+      });
+    } finally {
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+      await cleanupSkillChatInMongo(skillId);
+    }
+  });
+
+  it.each([
+    { label: 'no avatar, empty chat', avatar: undefined, populated: false },
+    {
+      label: 'S3 avatar, empty chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: false
+    },
+    { label: 'no avatar, populated chat', avatar: undefined, populated: true },
+    {
+      label: 'S3 avatar, populated chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: true
+    }
+  ])(
+    'completes end-to-end non-folder skill hard delete in Mongo mode with real chat cleanup and S3 TTL outbox ($label)',
+    async ({ avatar, populated }) => {
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const skillId = createEntityId();
+      const deleteSandboxesSpy = vi
+        .spyOn(sandboxSourceCleanup, 'deleteSkillEditSandboxes')
+        .mockResolvedValue(undefined);
+      const realAvatarSource = new s3AvatarSource.S3AvatarSource();
+      vi.spyOn(s3AvatarSource, 'getS3AvatarSource').mockReturnValue(realAvatarSource);
+      const baseChatSource = s3ChatSource.getS3ChatSource();
+      vi.spyOn(s3ChatSource, 'getS3ChatSource').mockReturnValue(baseChatSource);
+      const scheduleChatFilesDeletionByPrefixSpy = vi
+        .spyOn(baseChatSource, 'scheduleChatFilesDeletionByPrefix')
+        .mockResolvedValue(undefined);
+      vi.spyOn(s3LifecycleDispatcher, 'flushS3TtlRecords').mockResolvedValue(undefined);
+
+      await insertAgentSkillDoc({
+        _id: skillId,
+        teamId,
+        tmbId,
+        name: `Mongo Delete ${skillId.slice(-6)}`,
+        type: AgentSkillTypeEnum.skill,
+        source: AgentSkillSourceEnum.personal,
+        creationStatus: AgentSkillCreationStatusEnum.ready,
+        deleteTime: new Date('2026-06-01T00:00:00.000Z'),
+        ...(avatar !== undefined ? { avatar } : {})
+      });
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          skillId,
+          tmbId,
+          versionName: 'v0',
+          storageKey: `agent-skills/${teamId}/${skillId}/v0.tar.zst`,
+          runtimeSkills: []
+        }
+      });
+      await insertResourcePermissionDoc({
+        teamId,
+        resourceType: PerResourceTypeEnum.agentSkill,
+        resourceId: skillId,
+        tmbId,
+        permission: OwnerRoleVal
+      });
+      const seededChat = populated ? await seedSkillChatInMongo({ teamId, tmbId, skillId }) : null;
+
+      try {
+        const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+        await expect(agentSkillDeleteProcessor(job)).resolves.toBeUndefined();
+
+        expect(deleteSandboxesSpy).toHaveBeenCalledTimes(1);
+        expect(deleteSandboxesSpy).toHaveBeenCalledWith([skillId]);
+
+        if (seededChat) {
+          expect(
+            await readSkillChatCountsInMongo({
+              teamId,
+              skillId,
+              chatId: seededChat.chatId,
+              subSessionId: seededChat.subSessionId
+            })
+          ).toEqual({
+            chats: 0,
+            chatItems: 0,
+            chatItemResponses: 0,
+            subagentRuns: 0,
+            hasCheckpoint: false
+          });
+        }
+
+        expect(await findAgentSkillById(skillId)).toBeNull();
+        expect(
+          await injectRepo(AgentSkillsVersionRepoToken).findPageBySkillId({ skillId })
+        ).toMatchObject({ list: [], total: 0 });
+        expect(
+          await findResourcePermissionDocs({
+            teamId: new Types.ObjectId(teamId),
+            resourceType: PerResourceTypeEnum.agentSkill,
+            resourceId: new Types.ObjectId(skillId)
+          })
+        ).toEqual([]);
+
+        // 事务回调可能因 Mongo 瞬态冲突（如首次建索引）被驱动重放，因此断言至少调用一次且入参正确。
+        expect(scheduleChatFilesDeletionByPrefixSpy).toHaveBeenCalled();
+        expect(scheduleChatFilesDeletionByPrefixSpy).toHaveBeenCalledWith({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          tx: expect.anything()
+        });
+
+        const s3TtlDocs = await connectionMongo.connection
+          .db!.collection('s3_ttls')
+          .find({
+            $or: [
+              { prefixKey: getSkillPackagePrefix({ teamId, skillId }) },
+              {
+                prefixKey: buildToolOutputSpillPrefix({
+                  sourceType: ChatSourceTypeEnum.skillEdit,
+                  sourceId: skillId
+                })
+              },
+              ...(avatar ? [{ minioKey: 'avatar/team/my-avatar.png' }] : [])
+            ]
+          })
+          .toArray();
+        expect(
+          s3TtlDocs.some((doc) => doc.prefixKey === getSkillPackagePrefix({ teamId, skillId }))
+        ).toBe(true);
+        expect(
+          s3TtlDocs.some(
+            (doc) =>
+              doc.prefixKey ===
+              buildToolOutputSpillPrefix({
+                sourceType: ChatSourceTypeEnum.skillEdit,
+                sourceId: skillId
+              })
+          )
+        ).toBe(true);
+        if (avatar) {
+          expect(s3TtlDocs.some((doc) => doc.minioKey === 'avatar/team/my-avatar.png')).toBe(true);
+        }
+      } finally {
+        await Promise.all([
+          deleteAgentSkillDocs({ _id: new Types.ObjectId(skillId) }),
+          injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({ skillIds: [skillId] }),
+          deleteResourcePermissionDocs({
+            teamId: new Types.ObjectId(teamId),
+            resourceType: PerResourceTypeEnum.agentSkill,
+            resourceId: new Types.ObjectId(skillId)
+          }),
+          cleanupSkillChatInMongo(skillId),
+          connectionMongo.connection.db!.collection('s3_ttls').deleteMany({
+            $or: [
+              { prefixKey: getSkillPackagePrefix({ teamId, skillId }) },
+              {
+                prefixKey: buildToolOutputSpillPrefix({
+                  sourceType: ChatSourceTypeEnum.skillEdit,
+                  sourceId: skillId
+                })
+              },
+              ...(avatar ? [{ minioKey: 'avatar/team/my-avatar.png' }] : [])
+            ]
+          })
+        ]);
+      }
+    }
+  );
 });

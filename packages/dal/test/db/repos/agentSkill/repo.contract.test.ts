@@ -6653,6 +6653,13 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       const wideMultiFolders = Array.from({ length: 2 }, () => createEntityId()).sort();
       const wideMultiLeaves = Array.from({ length: 520 }, () => createEntityId()).sort();
       const wideMultiTailId = wideMultiLeaves[499];
+      // 全软删双父样本（510 + 25）：确保第 1 页结束在软删行上，真实命中跨父软删 OR 游标续页分支。
+      const wideDeletedRootId = createEntityId();
+      const [wideDeletedParentA, wideDeletedParentB] = Array.from({ length: 2 }, () =>
+        createEntityId()
+      ).sort();
+      const wideDeletedChildrenA = Array.from({ length: 510 }, () => createEntityId()).sort();
+      const wideDeletedChildrenB = Array.from({ length: 25 }, () => createEntityId()).sort();
       const wideNow = new Date('2026-06-12T00:00:00.000Z');
       const wideDupCats = [
         AgentSkillCategoryEnum.tool,
@@ -6701,6 +6708,34 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           type: AgentSkillTypeEnum.skill,
           deleteTime: null as Date | null,
           cats: id === wideMultiTailId ? wideDupCats : [AgentSkillCategoryEnum.tool]
+        })),
+        {
+          _id: wideDeletedRootId,
+          parentId: null as string | null,
+          type: AgentSkillTypeEnum.folder,
+          deleteTime: wideNow as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        },
+        ...[wideDeletedParentA, wideDeletedParentB].map((id) => ({
+          _id: id,
+          parentId: wideDeletedRootId,
+          type: AgentSkillTypeEnum.folder,
+          deleteTime: wideNow as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        })),
+        ...wideDeletedChildrenA.map((id) => ({
+          _id: id,
+          parentId: wideDeletedParentA,
+          type: AgentSkillTypeEnum.skill,
+          deleteTime: wideNow as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        })),
+        ...wideDeletedChildrenB.map((id) => ({
+          _id: id,
+          parentId: wideDeletedParentB,
+          type: AgentSkillTypeEnum.skill,
+          deleteTime: wideNow as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
         }))
       ];
       for (let offset = 0; offset < wideRows.length; offset += 250) {
@@ -7004,6 +7039,109 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
             label: 'findSubtree(wide multi category,depth3 chunk2)'
+          }
+        ]
+      });
+
+      const expectedDeletedChildIds = [...wideDeletedChildrenA, ...wideDeletedChildrenB].sort();
+      const wideDeletedLinksCaptured = await captureNonTx(async () => {
+        const res = await repo.findChildrenLinksByParentIds({
+          teamId: wideTeam,
+          parentIds: [wideDeletedParentA, wideDeletedParentB],
+          includeDeleted: true
+        });
+        expect(res).toHaveLength(535);
+        expect(new Set(res.map((item) => item._id)).size).toBe(535);
+        expect(res.map((item) => item._id).sort()).toEqual(expectedDeletedChildIds);
+        expect(res.slice(500).map((item) => item._id)).toEqual([
+          ...wideDeletedChildrenA.slice(500),
+          ...wideDeletedChildrenB
+        ]);
+      });
+      await assertExplainEntries({
+        captured: wideDeletedLinksCaptured,
+        label: 'findChildrenLinksByParentIds(wide full-deleted dual parent)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findChildrenLinksByParentIds(wide full-deleted,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes:
+              /`is_deleted` = \?.*`_id` > \?.*\bor\b.*`parent_id` = \?.*order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/is,
+            label: 'findChildrenLinksByParentIds(wide full-deleted,page2)'
+          }
+        ]
+      });
+
+      const expectedDeletedTreeIds = [
+        wideDeletedRootId,
+        wideDeletedParentA,
+        wideDeletedParentB,
+        ...expectedDeletedChildIds
+      ].sort();
+      const wideDeletedSubtreeCaptured = await captureNonTx(async () => {
+        const res = await repo.findSubtree({
+          teamId: wideTeam,
+          skillId: wideDeletedRootId,
+          fields: ['_id', 'type', 'avatar'],
+          includeDeleted: true,
+          maxDepth: null
+        });
+        expect(res).toHaveLength(538);
+        expect(new Set(res.map((item) => item._id)).size).toBe(538);
+        expect(res.map((item) => item._id).sort()).toEqual(expectedDeletedTreeIds);
+      });
+      await assertExplainEntries({
+        captured: wideDeletedSubtreeCaptured,
+        label: 'findSubtree(wide full-deleted narrow)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide full-deleted,root)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?|left\s+join/i,
+            label: 'findSubtree(wide full-deleted,depth1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?|left\s+join/i,
+            label: 'findSubtree(wide full-deleted,depth2 page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes:
+              /`is_deleted` = \?.*`_id` > \?.*\bor\b.*`parent_id` = \?.*order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/is,
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide full-deleted,depth2 page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?|left\s+join/i,
+            label: 'findSubtree(wide full-deleted,depth3 chunk1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?|left\s+join/i,
+            label: 'findSubtree(wide full-deleted,depth3 chunk2)'
           }
         ]
       });
