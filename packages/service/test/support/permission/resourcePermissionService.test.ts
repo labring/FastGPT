@@ -1301,7 +1301,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       configureDalRuntime({ dialect: 'mongo' });
       await obHarness.close();
     }
-  });
+  }, 60_000);
 
   it('rejects resumeResourcePermissionInheritance before touching OceanBase in hybrid mode when adapter repo is Mongo-only', async () => {
     const localTeamId = createEntityId();

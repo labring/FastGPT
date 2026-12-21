@@ -241,7 +241,14 @@ describe('POST /api/core/app/folder/create ancestorIds', () => {
           expect(movedChild?.parentId).toBe(String(parentFolder!._id));
           expect(movedChild?.ancestorIds).toEqual([String(parentFolder!._id)]);
         },
-        { oceanBaseUrl, authTeamId: String(owner.teamId) }
+        {
+          oceanBaseUrl,
+          owner: {
+            userId: String(owner.userId),
+            teamId: String(owner.teamId),
+            tmbId: String(owner.tmbId)
+          }
+        }
       );
     } finally {
       await restoreMongoRuntime();
