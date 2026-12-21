@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { sql, type CompiledQuery, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -2782,7 +2782,6 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
     }
 
     const { createOceanBaseTestHarness } = await import('@fastgpt/dal/testing');
-    const { CompiledQuery } = await import('kysely');
     const harness = await createOceanBaseTestHarness({
       uri: obUri,
       tables: [AppVersionTableName, AppVersionResourceTableName],
@@ -2898,92 +2897,154 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
     type TxStats = {
       deletedVersions: number;
       deletedResources: number;
-      queries: Array<{ sql: string; parameters: readonly unknown[] }>;
+      queries: CompiledQuery[];
     };
+
+    type DeleteHooks = {
+      failOnTxIndex?: number;
+      onAfterVersionSelect?: (selectIndex: number, rows: readonly unknown[]) => Promise<void>;
+      onAfterOrphanSelect?: (selectIndex: number, rows: readonly unknown[]) => Promise<void>;
+      zeroDeleteOn?: 'versions' | 'resources' | 'orphans';
+    };
+
+    const origGetTxRunner = obRuntime.getTransactionRunner.bind(obRuntime);
+    const nonTxExecutor = obDb.getExecutor();
+    const origNonTxExecute = nonTxExecutor.executeQuery.bind(nonTxExecutor);
+
+    // 使用单层共享 spy 分发到当前活动的 hook，避免并发 worker 嵌套 spyOn 引发递归爆栈。
+    type ActiveInstrumentation = {
+      options?: DeleteHooks;
+      txStats: TxStats[];
+      nonTxQueries: CompiledQuery[];
+      versionSelectCount: number;
+      orphanSelectCount: number;
+    };
+    let activeNonTx: ActiveInstrumentation | undefined;
+    let activeTx: ActiveInstrumentation | undefined;
+
+    const nonTxExecSpy = vi
+      .spyOn(nonTxExecutor, 'executeQuery')
+      .mockImplementation(async (compiledQuery, queryId) => {
+        const res = await origNonTxExecute(compiledQuery, queryId);
+        const target = activeNonTx;
+        if (!target) {
+          return res;
+        }
+        target.nonTxQueries.push(compiledQuery);
+        const lowerSql = compiledQuery.sql.trim().toLowerCase();
+        if (
+          target.options?.onAfterVersionSelect &&
+          /^select\b/.test(lowerSql) &&
+          /from\s+`?app_versions`?\b/.test(lowerSql) &&
+          !/left\s+join/.test(lowerSql)
+        ) {
+          target.versionSelectCount += 1;
+          await target.options.onAfterVersionSelect(target.versionSelectCount, res.rows);
+        } else if (
+          target.options?.onAfterOrphanSelect &&
+          /^select\b/.test(lowerSql) &&
+          /from\s+`?app_version_resources`?\b/.test(lowerSql) &&
+          /left\s+join\s+`?app_versions`?/.test(lowerSql)
+        ) {
+          target.orphanSelectCount += 1;
+          await target.options.onAfterOrphanSelect(target.orphanSelectCount, res.rows);
+        }
+        return res;
+      });
+    const txRunnerSpy = vi.spyOn(obRuntime, 'getTransactionRunner').mockImplementation(() => {
+      const origRunner = origGetTxRunner();
+      return async (params) => {
+        const target = activeTx;
+        return origRunner({
+          ...params,
+          execute: async (nativeTx) => {
+            if (!target) {
+              return params.execute(nativeTx);
+            }
+            const current: TxStats = { deletedVersions: 0, deletedResources: 0, queries: [] };
+            const txIndex = target.txStats.length + 1;
+            const txDb = nativeTx as Kysely<AppVersionDatabase>;
+            const origExecuteQuery = txDb.getExecutor().executeQuery.bind(txDb.getExecutor());
+            const txExecSpy = vi
+              .spyOn(txDb.getExecutor(), 'executeQuery')
+              .mockImplementation(async (compiledQuery, queryId) => {
+                const isVersionDelete = /^\s*delete\s+from\s+`?app_versions`?/i.test(
+                  compiledQuery.sql
+                );
+                const isResourceDelete = /^\s*delete\s+from\s+`?app_version_resources`?/i.test(
+                  compiledQuery.sql
+                );
+                const isOrphanDelete =
+                  isResourceDelete && /\bnot\s+exists\b/i.test(compiledQuery.sql);
+                const forceZero =
+                  (target.options?.zeroDeleteOn === 'versions' && isVersionDelete) ||
+                  (target.options?.zeroDeleteOn === 'resources' &&
+                    isResourceDelete &&
+                    !isOrphanDelete) ||
+                  (target.options?.zeroDeleteOn === 'orphans' && isOrphanDelete);
+                const res = forceZero
+                  ? { rows: [], numAffectedRows: 0n }
+                  : await origExecuteQuery(compiledQuery, queryId);
+                current.queries.push(compiledQuery);
+                const affected = Number(res.numAffectedRows ?? 0n);
+                if (isVersionDelete) {
+                  current.deletedVersions += affected;
+                } else if (isResourceDelete) {
+                  current.deletedResources += affected;
+                }
+                return res;
+              });
+            try {
+              target.txStats.push(current);
+              const result = await params.execute(nativeTx);
+              if (target.options?.failOnTxIndex === txIndex) {
+                throw new Error('simulated mid-batch delete failure');
+              }
+              return result;
+            } finally {
+              txExecSpy.mockRestore();
+            }
+          }
+        });
+      };
+    });
 
     const instrumentBackgroundDelete = async (
       run: () => Promise<number>,
-      options?: { failOnTxIndex?: number }
+      options?: DeleteHooks
     ): Promise<{
       deleted: number;
       txStats: TxStats[];
-      nonTxQueries: Array<{ sql: string; parameters: readonly unknown[] }>;
+      nonTxQueries: CompiledQuery[];
     }> => {
-      const txStats: TxStats[] = [];
-      const nonTxQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
-      const origGetTxRunner = obRuntime.getTransactionRunner.bind(obRuntime);
-      const nonTxExecSpy = vi.spyOn(obDb.getExecutor(), 'executeQuery');
-      const nonTxStartIdx = nonTxExecSpy.mock.calls.length;
-      const txRunnerSpy = vi.spyOn(obRuntime, 'getTransactionRunner').mockImplementation(() => {
-        const origRunner = origGetTxRunner();
-        return async (params) =>
-          origRunner({
-            ...params,
-            execute: async (nativeTx) => {
-              const current: TxStats = { deletedVersions: 0, deletedResources: 0, queries: [] };
-              const txIndex = txStats.length + 1;
-              const txDb = nativeTx as Kysely<AppVersionDatabase>;
-              const origExecuteQuery = txDb.getExecutor().executeQuery.bind(txDb.getExecutor());
-              const txExecSpy = vi
-                .spyOn(txDb.getExecutor(), 'executeQuery')
-                .mockImplementation(async (compiledQuery, queryId) => {
-                  const res = await origExecuteQuery(compiledQuery, queryId);
-                  current.queries.push({
-                    sql: compiledQuery.sql,
-                    parameters: compiledQuery.parameters
-                  });
-                  const affected = Number(res.numAffectedRows ?? 0n);
-                  if (/^\s*delete\s+from\s+`?app_versions`?/i.test(compiledQuery.sql)) {
-                    current.deletedVersions += affected;
-                  } else if (
-                    /^\s*delete\s+from\s+`?app_version_resources`?/i.test(compiledQuery.sql)
-                  ) {
-                    current.deletedResources += affected;
-                  }
-                  return res;
-                });
-              try {
-                txStats.push(current);
-                const result = await params.execute(nativeTx);
-                if (options?.failOnTxIndex === txIndex) {
-                  throw new Error('simulated mid-batch delete failure');
-                }
-                return result;
-              } finally {
-                txExecSpy.mockRestore();
-              }
-            }
-          });
-      });
-
+      const state: ActiveInstrumentation = {
+        options,
+        txStats: [],
+        nonTxQueries: [],
+        versionSelectCount: 0,
+        orphanSelectCount: 0
+      };
+      const prevNonTx = activeNonTx;
+      const prevTx = activeTx;
+      activeNonTx = state;
+      activeTx = state;
       try {
         const deleted = await run();
-        for (const call of nonTxExecSpy.mock.calls.slice(nonTxStartIdx)) {
-          if (call[0] !== undefined) {
-            nonTxQueries.push({ sql: call[0].sql, parameters: call[0].parameters });
-          }
-        }
-        return { deleted, txStats, nonTxQueries };
+        return { deleted, txStats: state.txStats, nonTxQueries: state.nonTxQueries };
       } finally {
-        txRunnerSpy.mockRestore();
-        nonTxExecSpy.mockRestore();
+        activeNonTx = prevNonTx;
+        activeTx = prevTx;
       }
     };
 
-    const assertNoFullScanAndCollectPlans = async (
-      queries: ReadonlyArray<{ sql: string; parameters: readonly unknown[] }>
-    ) => {
-      const plans: Array<{ sql: string; plan: string }> = [];
-      for (const query of queries) {
-        if (/^\s*insert\b/i.test(query.sql)) {
-          continue;
-        }
-        const explainRes = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-        );
-        const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
-        expect(plan, query.sql).not.toMatch(/TABLE FULL SCAN/i);
-        plans.push({ sql: query.sql, plan });
+    const { explainQueries } = createOceanBaseExplainCapture({
+      executor: obDb,
+      repoToken: AppVersionRepoToken
+    });
+    const assertNoFullScanAndCollectPlans = async (queries: readonly CompiledQuery[]) => {
+      const plans = await explainQueries(queries);
+      for (const entry of plans) {
+        expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
       }
       return plans;
     };
@@ -3068,8 +3129,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       for (const entry of multiVersionSelects) {
         expect(entry.plan, entry.sql).toContain('fg_av_app_time_id');
       }
-      const multiResSelects = multiNonTxPlans.filter((entry) =>
-        /^\s*select\b.*from\s+`?app_version_resources`?/i.test(entry.sql)
+      const multiResSelects = multiNonTxPlans.filter(
+        (entry) =>
+          /^\s*select\b.*from\s+`?app_version_resources`?/i.test(entry.sql) &&
+          !/left\s+join/i.test(entry.sql)
       );
       expect(multiResSelects.length).toBeGreaterThanOrEqual(3);
       for (const entry of multiResSelects) {
@@ -3099,12 +3162,15 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
           /PRIMARY|TABLE (?:GET|RANGE SCAN)\s*\|\s*app_version_resources(?!\()/i
         );
       }
-      const multiOrphanDeletes = multiTxPlans.filter((entry) =>
-        /^\s*delete\s+from\s+`?app_version_resources`?\s+where\s+`?app_id`?/i.test(entry.sql)
+      const multiOrphanSelects = multiNonTxPlans.filter((entry) =>
+        /^\s*select\b.*from\s+`?app_version_resources`?.*left\s+join\s+`?app_versions`?/i.test(
+          entry.sql
+        )
       );
-      expect(multiOrphanDeletes.length).toBe(1);
-      for (const entry of multiOrphanDeletes) {
+      expect(multiOrphanSelects.length).toBeGreaterThanOrEqual(1);
+      for (const entry of multiOrphanSelects) {
         expect(entry.plan, entry.sql).toContain('fg_avr_app_ver');
+        expect(entry.plan, entry.sql).toMatch(/TABLE GET\s*\|\s*v\b/i);
       }
 
       const hugeTxPlans = await assertNoFullScanAndCollectPlans(
@@ -3120,12 +3186,27 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         );
       }
 
+      const orphanNonTxPlans = await assertNoFullScanAndCollectPlans(orphanRun.nonTxQueries);
+      const orphanSelects = orphanNonTxPlans.filter((entry) =>
+        /^\s*select\b.*from\s+`?app_version_resources`?.*left\s+join\s+`?app_versions`?/i.test(
+          entry.sql
+        )
+      );
+      expect(orphanSelects.length).toBeGreaterThanOrEqual(2);
+      for (const entry of orphanSelects) {
+        expect(entry.plan, entry.sql).toContain('fg_avr_app_ver');
+        expect(entry.plan, entry.sql).toMatch(/TABLE GET\s*\|\s*v\b/i);
+      }
+
       const orphanTxPlans = await assertNoFullScanAndCollectPlans(
         orphanRun.txStats.flatMap((tx) => tx.queries)
       );
       expect(orphanTxPlans.length).toBe(2);
       for (const entry of orphanTxPlans) {
-        expect(entry.plan, entry.sql).toContain('fg_avr_app_ver');
+        expect(entry.plan, entry.sql).toMatch(
+          /PRIMARY|TABLE (?:GET|RANGE SCAN)\s*\|\s*app_version_resources(?!\()/i
+        );
+        expect(entry.plan, entry.sql).toMatch(/fg_av_app_time_id|TABLE GET\s*\|\s*v\b/i);
       }
 
       // 5. 首批提交后中断再恢复（无外部 tx）：保留首批删除进度，重试完成剩余删除且总数精确
@@ -3158,7 +3239,256 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(await countRows(AppVersionResourceTableName, txAppId)).toBe(315);
       expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
       expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      // 7. 并发交错 Case A：B 读首批 100 ID 后暂停，A 提交首批后在第二次读取前中断；B 恢复后必须续删剩余 105 版本与 315 索引。
+      const raceAppAId = createEntityId();
+      await insertVersionRows(raceAppAId, tmbId, 205, 3);
+      let workerBResumed!: () => void;
+      const workerBResumeGate = new Promise<void>((resolve) => {
+        workerBResumed = resolve;
+      });
+      let notifyWorkerBPaused!: () => void;
+      const workerBPaused = new Promise<void>((resolve) => {
+        notifyWorkerBPaused = resolve;
+      });
+      const workerBPromiseA = instrumentBackgroundDelete(
+        () => repo.deleteByAppId({ appId: raceAppAId }),
+        {
+          onAfterVersionSelect: async (idx) => {
+            if (idx === 1) {
+              notifyWorkerBPaused();
+              await workerBResumeGate;
+            }
+          }
+        }
+      );
+      await workerBPaused;
+      await expect(
+        instrumentBackgroundDelete(() => repo.deleteByAppId({ appId: raceAppAId }), {
+          onAfterVersionSelect: async (idx) => {
+            if (idx === 2) {
+              throw new Error('simulated worker A abort before second read');
+            }
+          }
+        })
+      ).rejects.toThrow('simulated worker A abort before second read');
+      expect(await countRows(AppVersionTableName, raceAppAId)).toBe(105);
+      expect(await countRows(AppVersionResourceTableName, raceAppAId)).toBe(315);
+      workerBResumed();
+      const workerBResultA = await workerBPromiseA;
+      expect(workerBResultA.deleted).toBe(105);
+      expect(await countRows(AppVersionTableName, raceAppAId)).toBe(0);
+      expect(await countRows(AppVersionResourceTableName, raceAppAId)).toBe(0);
+      expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      // 8. 并发交错 Case B：B 读首批后暂停，A 提交首批并在第二笔事务回滚；B 恢复后仍必须清空剩余 105 版本与 315 索引。
+      const raceAppBId = createEntityId();
+      await insertVersionRows(raceAppBId, tmbId, 205, 3);
+      let resumeWorkerBB!: () => void;
+      const workerBResumeGateB = new Promise<void>((resolve) => {
+        resumeWorkerBB = resolve;
+      });
+      let notifyWorkerBPausedB!: () => void;
+      const workerBPausedB = new Promise<void>((resolve) => {
+        notifyWorkerBPausedB = resolve;
+      });
+      const workerBPromiseB = instrumentBackgroundDelete(
+        () => repo.deleteByAppId({ appId: raceAppBId }),
+        {
+          onAfterVersionSelect: async (idx) => {
+            if (idx === 1) {
+              notifyWorkerBPausedB();
+              await workerBResumeGateB;
+            }
+          }
+        }
+      );
+      await workerBPausedB;
+      await expect(
+        instrumentBackgroundDelete(() => repo.deleteByAppId({ appId: raceAppBId }), {
+          failOnTxIndex: 2
+        })
+      ).rejects.toThrow('simulated mid-batch delete failure');
+      expect(await countRows(AppVersionTableName, raceAppBId)).toBe(105);
+      expect(await countRows(AppVersionResourceTableName, raceAppBId)).toBe(315);
+      resumeWorkerBB();
+      const workerBResultB = await workerBPromiseB;
+      expect(workerBResultB.deleted).toBe(105);
+      expect(await countRows(AppVersionTableName, raceAppBId)).toBe(0);
+      expect(await countRows(AppVersionResourceTableName, raceAppBId)).toBe(0);
+      expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      // 9. 孤儿清理仅删除无父版本行：版本循环结束后并发出现存活版本及其索引时，必须保留存活版本索引。
+      const mixedOrphanAppId = createEntityId();
+      const lateLiveVersionId = createEntityId();
+      let resumeOrphanGuard!: () => void;
+      const orphanGuardGate = new Promise<void>((resolve) => {
+        resumeOrphanGuard = resolve;
+      });
+      let notifyOrphanGuardPaused!: () => void;
+      const orphanGuardPaused = new Promise<void>((resolve) => {
+        notifyOrphanGuardPaused = resolve;
+      });
+      const orphanGuardPromise = instrumentBackgroundDelete(
+        () => repo.deleteByAppId({ appId: mixedOrphanAppId }),
+        {
+          onAfterVersionSelect: async (idx, rows) => {
+            if (idx === 1 && rows.length === 0) {
+              notifyOrphanGuardPaused();
+              await orphanGuardGate;
+            }
+          }
+        }
+      );
+      await orphanGuardPaused;
+      await obDb
+        .insertInto(AppVersionTableName)
+        .values({
+          _id: lateLiveVersionId,
+          tmb_id: tmbId,
+          app_id: mixedOrphanAppId,
+          time: new Date(Date.UTC(2026, 5, 3)),
+          nodes: '[]',
+          edges: '[]',
+          reference_snapshots: null,
+          chat_config: null,
+          is_publish: 0,
+          is_auto_save: null,
+          version_name: 'late-live',
+          resources: null,
+          resource_refs: null
+        })
+        .execute();
+      await obDb
+        .insertInto(AppVersionResourceTableName)
+        .values([
+          {
+            version_id: lateLiveVersionId,
+            app_id: mixedOrphanAppId,
+            seq: 0,
+            resource_type: 'model',
+            resource_id: 'live-0'
+          },
+          {
+            version_id: lateLiveVersionId,
+            app_id: mixedOrphanAppId,
+            seq: 1,
+            resource_type: 'model',
+            resource_id: 'live-1'
+          },
+          {
+            version_id: createEntityId(),
+            app_id: mixedOrphanAppId,
+            seq: 0,
+            resource_type: 'model',
+            resource_id: 'orphan-live-test-0'
+          },
+          {
+            version_id: createEntityId(),
+            app_id: mixedOrphanAppId,
+            seq: 1,
+            resource_type: 'model',
+            resource_id: 'orphan-live-test-1'
+          }
+        ])
+        .execute();
+      resumeOrphanGuard();
+      await orphanGuardPromise;
+      expect(await countRows(AppVersionTableName, mixedOrphanAppId)).toBe(1);
+      expect(await countRows(AppVersionResourceTableName, mixedOrphanAppId)).toBe(2);
+
+      // 10. 并发孤儿清理部分命中（400 < 500）不得提前退出，必须继续清空第二批剩余 50 行。
+      const partialOrphanAppId = createEntityId();
+      const partialOrphanRows = Array.from({ length: 550 }, (_, seq) => ({
+        version_id: createEntityId(),
+        app_id: partialOrphanAppId,
+        seq,
+        resource_type: 'model',
+        resource_id: `partial-orphan-${seq}`
+      }));
+      for (let i = 0; i < partialOrphanRows.length; i += 300) {
+        await obDb
+          .insertInto(AppVersionResourceTableName)
+          .values(partialOrphanRows.slice(i, i + 300))
+          .execute();
+      }
+      let resumePartialOrphan!: () => void;
+      const partialOrphanGate = new Promise<void>((resolve) => {
+        resumePartialOrphan = resolve;
+      });
+      let notifyPartialOrphanPaused!: () => void;
+      const partialOrphanPaused = new Promise<void>((resolve) => {
+        notifyPartialOrphanPaused = resolve;
+      });
+      const partialOrphanPromise = instrumentBackgroundDelete(
+        () => repo.deleteByAppId({ appId: partialOrphanAppId }),
+        {
+          onAfterOrphanSelect: async (idx) => {
+            if (idx === 1) {
+              notifyPartialOrphanPaused();
+              await partialOrphanGate;
+            }
+          }
+        }
+      );
+      await partialOrphanPaused;
+      const sortedPartialOrphanVersionIds = partialOrphanRows
+        .map((row) => row.version_id)
+        .sort()
+        .slice(0, 100);
+      await obDb
+        .deleteFrom(AppVersionResourceTableName)
+        .where('version_id', 'in', sortedPartialOrphanVersionIds)
+        .execute();
+      resumePartialOrphan();
+      const partialOrphanRun = await partialOrphanPromise;
+      expect(partialOrphanRun.deleted).toBe(0);
+      expect(partialOrphanRun.txStats.map((tx) => tx.deletedResources)).toEqual([400, 50]);
+      expect(await countRows(AppVersionResourceTableName, partialOrphanAppId)).toBe(0);
+
+      // 11. 持续零进展故障必须显式抛错，严禁误报成功完成（分别覆盖版本批、资源分片与孤儿清理三处循环）。
+      const stalledVersionAppId = createEntityId();
+      await insertVersionRows(stalledVersionAppId, tmbId, 2, 1);
+      await expect(
+        instrumentBackgroundDelete(() => repo.deleteByAppId({ appId: stalledVersionAppId }), {
+          zeroDeleteOn: 'versions'
+        })
+      ).rejects.toThrow(/made no progress deleting versions/);
+      expect(await countRows(AppVersionTableName, stalledVersionAppId)).toBe(2);
+
+      const stalledResourceAppId = createEntityId();
+      await insertVersionRows(stalledResourceAppId, tmbId, 1, 505);
+      await expect(
+        instrumentBackgroundDelete(() => repo.deleteByAppId({ appId: stalledResourceAppId }), {
+          zeroDeleteOn: 'resources'
+        })
+      ).rejects.toThrow(/made no progress deleting resources/);
+      expect(await countRows(AppVersionResourceTableName, stalledResourceAppId)).toBe(505);
+
+      const stalledOrphanAppId = createEntityId();
+      await obDb
+        .insertInto(AppVersionResourceTableName)
+        .values(
+          Array.from({ length: 3 }, (_, seq) => ({
+            version_id: createEntityId(),
+            app_id: stalledOrphanAppId,
+            seq,
+            resource_type: 'model',
+            resource_id: `stalled-orphan-${seq}`
+          }))
+        )
+        .execute();
+      await expect(
+        instrumentBackgroundDelete(() => repo.deleteByAppId({ appId: stalledOrphanAppId }), {
+          zeroDeleteOn: 'orphans'
+        })
+      ).rejects.toThrow(/made no progress deleting orphan resources/);
+      expect(await countRows(AppVersionResourceTableName, stalledOrphanAppId)).toBe(3);
     } finally {
+      txRunnerSpy.mockRestore();
+      nonTxExecSpy.mockRestore();
       await harness.close();
     }
   }, 120_000);

@@ -19,11 +19,7 @@ import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
-import {
-  createMockOceanBaseKysely,
-  createOceanBaseTestHarness,
-  type OceanBaseTestHarness
-} from '@fastgpt/dal/testing';
+import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -74,8 +70,6 @@ const s3TtlHybridTables = [
 const s3TtlHybridDdls = selectCoreOceanBaseDdls(s3TtlHybridTables);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
-
-
 
 describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
   beforeAll(async () => {
@@ -412,6 +406,28 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           expect(mockObAppUpdates[0]?.parameters).toContain(hybridObAppId);
         }
         expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
+
+        // app/create 文件夹分支（无旧头像复制）仅依赖 [AppRepoToken, ResourcePermissionRepoToken]，移除 timeoutScope: 'commit' 后必须在 OB 事务中成功提交。
+        const folderCallIndex = txCalls.length;
+        const folderCreateOk = await Call(appCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'hybrid-ob-folder',
+            type: AppTypeEnum.folder,
+            nodes: []
+          }
+        });
+        expect(folderCreateOk.code).toBe(200);
+        const folderTx = txCalls.slice(folderCallIndex);
+        expect(folderTx).toHaveLength(1);
+        expect(folderTx[0]?.repos).toEqual([AppRepoToken, ResourcePermissionRepoToken]);
+        expect(folderTx[0]?.callbackRan).toBe(true);
+        if (sharedObUrl) {
+          const createdFolder = await injectRepo(AppRepoToken).findById({
+            id: String(folderCreateOk.data)
+          });
+          expect(createdFolder?.name).toBe('hybrid-ob-folder');
+        }
       },
       {
         oceanBaseUrl: sharedObUrl,

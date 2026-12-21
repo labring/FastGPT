@@ -1,4 +1,4 @@
-import { sql, type Kysely, type RawBuilder } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely, type RawBuilder } from 'kysely';
 import {
   createEntityId,
   EntityIdSchema,
@@ -1497,13 +1497,10 @@ export class OceanBaseAppVersionRepository
       });
     }
 
-    const deleteResourceRowsByKeys = async (
-      exec: Kysely<AppVersionDatabase>,
+    const buildResourceKeyFilter = (
+      eb: ExpressionBuilder<AppVersionDatabase, typeof AppVersionResourceTableName>,
       rows: ReadonlyArray<{ version_id: string; seq: number }>
-    ): Promise<number> => {
-      if (rows.length === 0) {
-        return 0;
-      }
+    ) => {
       const seqsByVersion = new Map<string, number[]>();
       for (const row of rows) {
         const list = seqsByVersion.get(row.version_id);
@@ -1514,23 +1511,32 @@ export class OceanBaseAppVersionRepository
         }
       }
       const entries = [...seqsByVersion.entries()];
+      return eb.or(
+        entries.map(([versionId, seqs]) =>
+          seqs.length === 1
+            ? eb.and([eb('version_id', '=', versionId), eb('seq', '=', seqs[0])])
+            : eb.and([eb('version_id', '=', versionId), eb('seq', 'in', seqs)])
+        )
+      );
+    };
+
+    const deleteResourceRowsByKeys = async (
+      exec: Kysely<AppVersionDatabase>,
+      rows: ReadonlyArray<{ version_id: string; seq: number }>
+    ): Promise<number> => {
+      if (rows.length === 0) {
+        return 0;
+      }
       const res = await exec
         .deleteFrom(AppVersionResourceTableName)
-        .where((eb) =>
-          eb.or(
-            entries.map(([versionId, seqs]) =>
-              seqs.length === 1
-                ? eb.and([eb('version_id', '=', versionId), eb('seq', '=', seqs[0])])
-                : eb.and([eb('version_id', '=', versionId), eb('seq', 'in', seqs)])
-            )
-          )
-        )
+        .where((eb) => buildResourceKeyFilter(eb, rows))
         .executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
     };
 
     // 后台清理（无外部 tx）按批提交，限制单笔事务的版本与资源索引行数并支持中断后从剩余数据续跑。
     let totalDeleted = 0;
+    let stalledVersionKey: string | null = null;
     while (true) {
       // 1. 按 fg_av_app_time_id 稳定取剩余首批待删版本 ID，避免递增 offset 漏删。
       const versionRows = await writeTx.executor
@@ -1545,9 +1551,11 @@ export class OceanBaseAppVersionRepository
         break;
       }
       const versionIds = versionRows.map((row) => row._id);
+      const currentVersionKey = versionIds.join(',');
 
       // 2. 先分片排空本批版本的资源倒排索引，确保单个大快照版本也不会突破单事务 500 行上限。
       let pendingResourceRows: Array<{ version_id: string; seq: number }> = [];
+      let stalledResourceKey: string | null = null;
       while (true) {
         const resourceRows = await writeTx.executor
           .selectFrom(AppVersionResourceTableName)
@@ -1562,13 +1570,23 @@ export class OceanBaseAppVersionRepository
           break;
         }
         const resourceChunk = resourceRows.slice(0, APP_VERSION_RESOURCE_DELETE_BATCH_SIZE);
+        const currentResourceKey = resourceChunk
+          .map((row) => `${row.version_id}:${row.seq}`)
+          .join(',');
         const deletedResourceRows = await writeTx.run((exec) =>
           deleteResourceRowsByKeys(exec, resourceChunk)
         );
         if (deletedResourceRows === 0) {
-          // 并发删除已移除本批索引行时退出内层循环，避免无进展空转；残留行交由末尾孤儿兜底清理。
-          break;
+          // 并发任务可能已移除本片索引；重查剩余分片，同一键集连续零进展则抛错交由队列重试。
+          if (stalledResourceKey === currentResourceKey) {
+            throw new Error(
+              `appVersion.deleteByAppId made no progress deleting resources for app ${normalizedAppId}`
+            );
+          }
+          stalledResourceKey = currentResourceKey;
+          continue;
         }
+        stalledResourceKey = null;
       }
 
       // 3. 在同一笔有界事务内删除剩余（<= 500 行）资源索引与本批（<= 100 行）版本记录。
@@ -1585,24 +1603,66 @@ export class OceanBaseAppVersionRepository
       });
       totalDeleted += deletedVersions;
       if (deletedVersions === 0) {
-        // 并发删除已移走整批版本或无进展时退出循环，避免无限空转。
-        break;
+        // 并发任务可能已删走本批版本而后续批仍存在；重查剩余首批，同一键集连续零进展则抛错重试。
+        if (stalledVersionKey === currentVersionKey) {
+          throw new Error(
+            `appVersion.deleteByAppId made no progress deleting versions for app ${normalizedAppId}`
+          );
+        }
+        stalledVersionKey = currentVersionKey;
+        continue;
       }
+      stalledVersionKey = null;
     }
 
-    // 4. 兜底分片清理可能残留的历史或并发写入孤儿资源索引行（按 fg_avr_app_ver 有界删除）。
+    // 4. 仅清理确认无父版本的孤儿资源索引（LEFT JOIN 筛选 + 事务内 NOT EXISTS 守卫，防并发误删存活版本索引）。
+    let stalledOrphanKey: string | null = null;
     while (true) {
+      const orphanRows = await writeTx.executor
+        .selectFrom(`${AppVersionResourceTableName} as r`)
+        .leftJoin(`${AppVersionTableName} as v`, 'v._id', 'r.version_id')
+        .select(['r.version_id', 'r.seq'])
+        .where('r.app_id', '=', normalizedAppId)
+        .where('v._id', 'is', null)
+        .orderBy('r.version_id', 'asc')
+        .orderBy('r.seq', 'asc')
+        .limit(APP_VERSION_RESOURCE_DELETE_BATCH_SIZE)
+        .execute();
+      if (orphanRows.length === 0) {
+        break;
+      }
+      const currentOrphanKey = orphanRows.map((row) => `${row.version_id}:${row.seq}`).join(',');
       const deletedOrphans = await writeTx.run(async (exec) => {
         const res = await exec
           .deleteFrom(AppVersionResourceTableName)
           .where('app_id', '=', normalizedAppId)
-          .limit(APP_VERSION_RESOURCE_DELETE_BATCH_SIZE)
+          .where((eb) =>
+            eb.and([
+              buildResourceKeyFilter(eb, orphanRows),
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom(`${AppVersionTableName} as v`)
+                    .select(sql.lit(1).as('one'))
+                    .whereRef('v._id', '=', `${AppVersionResourceTableName}.version_id`)
+                    .where('v.app_id', '=', normalizedAppId)
+                )
+              )
+            ])
+          )
           .executeTakeFirst();
         return Number(res.numDeletedRows ?? 0n);
       });
-      if (deletedOrphans < APP_VERSION_RESOURCE_DELETE_BATCH_SIZE) {
-        break;
+      if (deletedOrphans === 0) {
+        if (stalledOrphanKey === currentOrphanKey) {
+          throw new Error(
+            `appVersion.deleteByAppId made no progress deleting orphan resources for app ${normalizedAppId}`
+          );
+        }
+        stalledOrphanKey = currentOrphanKey;
+        continue;
       }
+      stalledOrphanKey = null;
     }
 
     return totalDeleted;

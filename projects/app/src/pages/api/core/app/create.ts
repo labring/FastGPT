@@ -442,7 +442,7 @@ export const onCreateApp = async ({
 
           return { app: createdApp, resolvedAvatar: finalAvatar };
         },
-        { repos, timeoutScope: 'commit' }
+        { repos }
       );
     }
   );
