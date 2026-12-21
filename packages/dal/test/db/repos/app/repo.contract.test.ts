@@ -1426,6 +1426,129 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(spaceHits.map((item) => item._id)).toEqual([spaceTool._id]);
   });
 
+  it('breaks same-millisecond updateTime ties deterministically by _id descending in listSystemWorkflowTools', async () => {
+    const teamId = createEntityId();
+    const ownerId = createEntityId();
+    const insertTools = async (
+      items: Array<{
+        id: string;
+        name: string;
+        intro: string;
+        updateTime: Date;
+      }>
+    ) => {
+      if (items.length === 0) {
+        return;
+      }
+      if (backend.name === 'mongo') {
+        const model = getDbRuntime().bindMongoModel<AppMongoDoc, Model<AppMongoDoc>>(
+          appMongoCollection
+        );
+        await model.collection.insertMany(
+          items.map((item) => ({
+            _id: new Types.ObjectId(item.id),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(ownerId),
+            type: AppTypeEnum.workflowTool,
+            name: item.name,
+            intro: item.intro,
+            updateTime: item.updateTime,
+            deleteTime: null
+          })),
+          { ordered: true }
+        );
+        return;
+      }
+      const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+        datasource: 'main',
+        useReadReplica: false
+      }) as Kysely<AppDatabase>;
+      await obDb
+        .insertInto(AppTableName)
+        .values(
+          items.map((item) => ({
+            _id: item.id,
+            team_id: teamId,
+            tmb_id: ownerId,
+            type: AppTypeEnum.workflowTool,
+            name: item.name,
+            intro: item.intro,
+            intro_is_null: 0,
+            update_time: item.updateTime,
+            update_time_is_null: 0,
+            delete_time: null
+          }))
+        )
+        .execute();
+    };
+
+    const sameMs = new Date('2026-06-15T12:00:00.000Z');
+    const makeId = (prefix: string, seq: number) =>
+      `${prefix}${String(seq).padStart(24 - prefix.length, '0')}`;
+
+    // 1. 三条同毫秒工具（正序与倒序写入），验证有/无 searchKey 的全序与 limit: 1 截断均按 _id 降序。
+    for (const reverseInsert of [false, true]) {
+      await ctx.clearAll();
+      const ids = [
+        makeId('66730000000000000000', 101),
+        makeId('66730000000000000000', 102),
+        makeId('66730000000000000000', 103)
+      ];
+      const ordered = reverseInsert ? [...ids].reverse() : ids;
+      await insertTools(
+        ordered.map((id) => ({
+          id,
+          name: `TieTool-${id.slice(-3)}`,
+          intro: 'TieSearch marker',
+          updateTime: sameMs
+        }))
+      );
+      const expectedDesc = [ids[2]!, ids[1]!, ids[0]!];
+      for (const searchKey of [undefined, 'TieSearch']) {
+        const all = await repo.listSystemWorkflowTools({ searchKey, limit: 10 });
+        expect(all.map((item) => item._id)).toEqual(expectedDesc);
+        const topOne = await repo.listSystemWorkflowTools({ searchKey, limit: 1 });
+        expect(topOne.map((item) => item._id)).toEqual([ids[2]!]);
+      }
+    }
+
+    // 2. 边界截断（匹配实际 API 上限：有搜索 21 条取前 20 条、无搜索 101 条取前 100 条），末两位同毫秒且正反插入对照。
+    const tiedMs = new Date('2026-06-15T10:00:00.000Z');
+    for (const scenario of [
+      { totalNewer: 19, limit: 20, searchKey: 'BoundarySearch', lowId: 101, highId: 102 },
+      { totalNewer: 99, limit: 100, searchKey: undefined, lowId: 201, highId: 202 }
+    ]) {
+      for (const reverseTied of [false, true]) {
+        await ctx.clearAll();
+        const low = makeId('66750000000000000000', scenario.lowId);
+        const high = makeId('66750000000000000000', scenario.highId);
+        const tiedOrder = reverseTied ? [high, low] : [low, high];
+        await insertTools([
+          ...Array.from({ length: scenario.totalNewer }, (_, idx) => ({
+            id: makeId('66740000000000000000', idx + 1),
+            name: `NewerTool-${idx}`,
+            intro: scenario.searchKey ?? 'regular',
+            updateTime: new Date(tiedMs.getTime() + (scenario.totalNewer - idx) * 1000)
+          })),
+          ...tiedOrder.map((id) => ({
+            id,
+            name: `TiedTool-${id.slice(-3)}`,
+            intro: scenario.searchKey ?? 'regular',
+            updateTime: tiedMs
+          }))
+        ]);
+
+        const page = await repo.listSystemWorkflowTools({
+          searchKey: scenario.searchKey,
+          limit: scenario.limit
+        });
+        expect(page).toHaveLength(scenario.limit);
+        expect(page[scenario.limit - 1]!._id).toBe(high);
+        expect(page.some((item) => item._id === low)).toBe(false);
+      }
+    }
+  });
+
   it('counts apps with teamId/teamIds intersection, types filtering, and chunked teamIds', async () => {
     const teamA = createEntityId();
     const teamB = createEntityId();

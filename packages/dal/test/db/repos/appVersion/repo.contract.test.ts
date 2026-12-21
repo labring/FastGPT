@@ -928,6 +928,76 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
         expect(await repo.deleteByAppId({ appId: appId2 })).toBe(1);
       });
 
+      it('breaks same-millisecond ties deterministically by _id descending in findPageByAppId', async () => {
+        const tmbId = createEntityId();
+        const sameMs = new Date('2026-06-15T12:00:00.000Z');
+        const makeIds = (prefix: string) => [
+          `${prefix}00000000000000000101`,
+          `${prefix}00000000000000000102`,
+          `${prefix}00000000000000000103`,
+          `${prefix}00000000000000000104`
+        ];
+
+        const verifyInsertionOrder = async ({
+          prefix,
+          reverseInsert
+        }: {
+          prefix: string;
+          reverseInsert: boolean;
+        }) => {
+          const appId = createEntityId();
+          const [id1, id2, id3, id4] = makeIds(prefix);
+          // 含 3 条已发布版本与 1 条未发布版本，同毫秒写入，覆盖省略 isPublish 与 isPublish: true 两种查询。
+          const seeds = [
+            { id: id1!, isPublish: true, versionName: 'v1' },
+            { id: id2!, isPublish: false, versionName: 'v2-draft' },
+            { id: id3!, isPublish: true, versionName: 'v3' },
+            { id: id4!, isPublish: true, versionName: 'v4' }
+          ];
+          const orderedSeeds = reverseInsert ? [...seeds].reverse() : seeds;
+          for (const seed of orderedSeeds) {
+            await repo.create({
+              data: {
+                id: seed.id,
+                appId,
+                tmbId,
+                time: sameMs,
+                nodes: [makeNode(seed.versionName)],
+                edges: [],
+                isPublish: seed.isPublish,
+                versionName: seed.versionName
+              }
+            });
+          }
+
+          const allPageIds: string[] = [];
+          for (let offset = 0; offset < 4; offset += 1) {
+            const page = await repo.findPageByAppId({ appId, offset, limit: 1 });
+            expect(page.total).toBe(4);
+            expect(page.list).toHaveLength(1);
+            allPageIds.push(page.list[0]!._id);
+          }
+          expect(allPageIds).toEqual([id4!, id3!, id2!, id1!]);
+
+          const publishedPageIds: string[] = [];
+          for (let offset = 0; offset < 3; offset += 1) {
+            const page = await repo.findPageByAppId({
+              appId,
+              isPublish: true,
+              offset,
+              limit: 1
+            });
+            expect(page.total).toBe(3);
+            expect(page.list).toHaveLength(1);
+            publishedPageIds.push(page.list[0]!._id);
+          }
+          expect(publishedPageIds).toEqual([id4!, id3!, id1!]);
+        };
+
+        await verifyInsertionOrder({ prefix: '6671', reverseInsert: false });
+        await verifyInsertionOrder({ prefix: '6672', reverseInsert: true });
+      });
+
       it('chunks >500 ids across all batch read methods without truncation', async () => {
         const tmbId = createEntityId();
         const appIds = Array.from({ length: 505 }, () => createEntityId());
@@ -2033,10 +2103,17 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       expect(pagePlan.explain.hasCollscan).toBe(false);
       expect(pagePlan.explain.hasSort).toBe(false);
-      expect(
-        pagePlan.explain.usesIndex('appId_1_time_-1') ||
-          pagePlan.explain.usesIndex('fg_app_versions_latest')
-      ).toBe(true);
+      expect(pagePlan.explain.usesIndex('fg_app_versions_latest')).toBe(true);
+
+      const pagePublishedPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findPageByAppId({ appId: legacyAppId, isPublish: true, offset: 0, limit: 5 })
+      });
+      expect(pagePublishedPlan.explain.hasCollscan).toBe(false);
+      expect(pagePublishedPlan.explain.hasSort).toBe(false);
+      expect(pagePublishedPlan.explain.usesIndex('fg_app_versions_latest')).toBe(true);
 
       const latestPlan = await captureAndExplainMongoQuery({
         model,

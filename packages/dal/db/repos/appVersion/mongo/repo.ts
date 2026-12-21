@@ -443,8 +443,8 @@ export class MongoAppVersionRepository
     return this.findOffsetPage({
       filter,
       projection: APP_VERSION_LIST_PROJECTION,
-      // 保持与存量索引 `{ appId: 1, time: -1 }` 1:1 对齐，避免引入内存 SORT。
-      sort: { time: -1 },
+      // 命中存量索引 `fg_app_versions_latest`（`{ appId: 1, time: -1, _id: -1 }`）零内存 SORT，并与 OceanBase `ORDER BY time DESC, _id DESC` 对齐同毫秒稳定排序。
+      sort: { time: -1, _id: -1 },
       offset,
       limit,
       defaultLimit: DEFAULT_APP_VERSION_PAGE_LIMIT,

@@ -1577,7 +1577,8 @@ export class MongoAppRepository
     const docs = await this.model
       .find(filter, BASIC_INFO_PROJECTION, {
         ...readOpts,
-        sort: { updateTime: -1 },
+        // 与 OceanBase `ORDER BY update_time DESC, _id DESC` 对齐同毫秒稳定排序，避免截断边界选错工具。
+        sort: { updateTime: -1, _id: -1 },
         limit: safeLimit
       })
       .lean();
