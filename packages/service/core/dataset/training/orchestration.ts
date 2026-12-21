@@ -216,13 +216,10 @@ export const hasActiveDatasetTrainingTask = async (
   );
 };
 
-/** 保护文档训练的现有工作项，允许新重建处理旧版取消后遗留的失败分块。 */
-export const hasBlockingDatasetTrainingTask = (scope: DatasetTrainingScope, tx?: DbSession) =>
-  hasDatasetTrainingTaskMatching({
-    scope,
-    mode: 'documentWork',
-    tx
-  });
+/** 登记后即阻止再次重建，即使还没有待训练分块。保留旧版失败分块可被重建的语义。 */
+export const hasBlockingDatasetTrainingTask = async (scope: DatasetTrainingScope, tx?: DbSession) =>
+  Boolean(await injectRepo(DatasetRepoToken).findRebuildTask({ ...scope, tx })) ||
+  hasDatasetTrainingTaskMatching({ scope, mode: 'documentWork', tx });
 
 type DocumentTrainingAdmission = {
   teamId: string;
@@ -235,6 +232,12 @@ type DocumentTrainingAdmission = {
   vlmModelId?: string;
   teamPoints?: TeamAIPointBalance;
   hasDatasetCapacity?: boolean;
+};
+
+/** 鉴权后立即拦截重建期间的写请求，避免上传、解析或唤醒训练后才发现冲突。事务写锁仍负责并发互斥。 */
+export const assertDatasetNotRebuilding = async ({ teamId, datasetId }: DatasetTrainingScope) => {
+  if (await injectRepo(DatasetRepoToken).findRebuildTask({ teamId, datasetId }))
+    throw new ApiHttpError(409, 'Dataset index rebuild in progress');
 };
 
 /**
@@ -250,8 +253,7 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   datasetId: string;
   collectionId: string;
 }): Promise<void> => {
-  if (await injectRepo(DatasetRepoToken).findRebuildTask({ teamId, datasetId }))
-    throw new ApiHttpError(409, 'Dataset index rebuild in progress');
+  await assertDatasetNotRebuilding({ teamId, datasetId });
   const row = await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
     id: String(collectionId),
     teamId: String(teamId),

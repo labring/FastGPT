@@ -132,7 +132,11 @@ export const createDatasetSynonymMutation = async ({
         tx
       });
       if (!dataset) throw new Error('Dataset not found');
-      if (await hasBlockingDatasetTrainingTask({ teamId, datasetId }, tx)) {
+      if (await hasBlockingDatasetTrainingTask(scope, tx)) {
+        // 并发上传的另一方可能已提交词表并开始重建。仍优先提示旧快照已失效，避免用户直接重试覆盖。
+        const latest = await datasetSynonymService.getConfig({ ...scope, tx });
+        if (latest?._id !== current?._id || latest?.version !== current?.version)
+          throw new Error('同义词配置已变化，请刷新页面后重试');
         throw new Error('知识库正在训练或者重建中，请稍后再修改同义词');
       }
       // 事务内先争用/切换聚合根配置版本再写 mappings：防止双并发首传相同标准词时先撞上映射唯一索引而暴露底层错误。

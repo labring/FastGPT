@@ -235,7 +235,6 @@ export const DatasetPageContextProvider = ({
             Boolean(datasetDetail.collectionPermissionEnabled))
       ) {
         const detail = await loadDatasetDetail(datasetId);
-        preparingDataset.current = status.rebuild ? datasetId : undefined;
         if (checking) setPendingSwitch(undefined);
         if (watchedSwitch && !detail.collectionPermissionTask) {
           if (watchedSwitch.enable === Boolean(detail.collectionPermissionEnabled)) {
@@ -245,6 +244,8 @@ export const DatasetPageContextProvider = ({
           }
         }
       }
+      // 首次轮询可能先于详情返回。即使此时跳过详情刷新，也必须记住已看到的准备态。
+      preparingDataset.current = status.rebuild ? datasetId : undefined;
       return status;
     },
     {

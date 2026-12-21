@@ -317,7 +317,7 @@ describe('delete training data test', () => {
     await getDatasetCollectionsRaw().updateOne(
       { _id: new Types.ObjectId(collection._id) },
       {
-        $set: { 'training.runId': 'next-run' },
+        $set: { 'training.runId': 'next-run', updateTime: new Date(0) },
         $inc: { 'training.revision': 1 }
       }
     );
@@ -330,6 +330,7 @@ describe('delete training data test', () => {
       expect(
         await injectRepo(DatasetCollectionRepoToken).findById({ id: collection._id })
       ).toMatchObject({
+        updateTime: beforeRepeat?.updateTime,
         training: {
           ...round,
           runId: 'next-run',

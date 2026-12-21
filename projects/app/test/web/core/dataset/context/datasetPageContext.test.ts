@@ -81,6 +81,24 @@ describe('document permission switch in dataset detail', () => {
     expect(context.hasTrainingTask).toBe(false);
   });
 
+  it('进入页面时已在准备，首轮状态早于详情返回，准备结束后也刷新模型', async () => {
+    const rebuild = { affectedDataCount: 42, updatedAt: new Date() };
+    mocks.status.mockResolvedValue({ hasTrainingTask: true, rebuild });
+    const props = { key: 'reload', datasetId: 'ds', children: React.createElement(Probe) };
+    await act(async () => root.render(React.createElement(DatasetPageContextProvider, props)));
+    await act(async () => {
+      await context.loadDatasetDetail('ds');
+    });
+    expect(context.rebuild).toEqual(rebuild);
+    mocks.detail.mockClear();
+    mocks.detail.mockResolvedValue({ ...dataset, vectorModelId: 'new' });
+    mocks.status.mockResolvedValue({ hasTrainingTask: false });
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(context.rebuild).toBeUndefined();
+    expect(context.datasetDetail.vectorModelId).toBe('new');
+    expect(mocks.detail).toHaveBeenCalledOnce();
+  });
+
   it('refreshes immediately on success and releases the controls on rejection before registration', async () => {
     const denied = new Error('denied');
     await act(async () => {

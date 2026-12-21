@@ -22,7 +22,12 @@ import {
   buildDatasetAuditResource
 } from '@fastgpt/global/support/user/audit/type';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
-import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import {
+  assertDatasetCollectionWritableDuringSync,
+  assertDatasetNotRebuilding
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   findDocumentTrainingTask,
   retryDatasetDocumentTrainingWork,
@@ -85,6 +90,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
         };
       })();
 
+    await assertDatasetNotRebuilding(retryMatch);
     if (retryMatch.collectionId) {
       await retryDocumentTrainingWork({
         scope: {
@@ -130,10 +136,11 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
   }
 
   const { q, a, chunkIndex } = body;
-  // 单条重试只信任 dataId 找到的训练记录，再用记录所属 collection 做权限校验。
+  // 断点后的分块还没有训练任务。仅借其归属做鉴权和重建检查，不能把普通分块作为任务重试。
   const data = await findDocumentTrainingTask(body.dataId);
-
-  if (!data) {
+  const target =
+    data ?? (await injectRepo(DatasetDataRepoToken).findRebuildSnapshotById({ id: body.dataId }));
+  if (!target) {
     return Promise.reject('data not found');
   }
 
@@ -141,21 +148,35 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
     req,
     authToken: true,
     authApiKey: true,
-    collectionId: data.collectionId,
+    collectionId: target.collectionId,
     per: WritePermissionVal
   });
 
   if (
-    String(collection.teamId) !== String(data.teamId) ||
-    String(collection.datasetId) !== String(data.datasetId) ||
-    String(collection._id) !== String(data.collectionId)
+    String(collection.teamId) !== String(target.teamId) ||
+    String(collection.datasetId) !== String(target.datasetId) ||
+    String(collection._id) !== String(target.collectionId)
   ) {
     return Promise.reject('data not found');
   }
 
+  const scope = {
+    teamId: collection.teamId,
+    datasetId: collection.datasetId,
+    collectionId: collection._id
+  };
+  const editing = q !== undefined || a !== undefined || chunkIndex !== undefined;
+  // 编辑还须避开同步清旧窗口。仅重试解析时仍允许恢复失败的同步。
+  if (data && editing) {
+    await assertDatasetCollectionWritableDuringSync(scope);
+  } else {
+    await assertDatasetNotRebuilding(scope);
+  }
+  if (!data) return Promise.reject('data not found');
+
   if (
     [TrainingModeEnum.rebuildIndex, TrainingModeEnum.rebuildSynonym].includes(data.mode) &&
-    (q !== undefined || a !== undefined || chunkIndex !== undefined)
+    editing
   ) {
     return Promise.reject('重建任务不支持编辑正文');
   }
@@ -163,15 +184,6 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
   // 高版本未知状态的 QA 任务仅保留读容错，写/重试入口显式拒绝，避免把未知状态改写回 active。
   if (data.mode === TrainingModeEnum.qa && data.status === UNKNOWN_ENUM_VALUE) {
     throw new ApiHttpError(409, i18nT('dataset:training.unknown_status_not_editable'));
-  }
-
-  // 同步原地替换待清空窗口禁止编辑历史失败分块，入口先拦截避免多传内联图片到 S3，事务内 lockTrainingForRetry 兜底防竞态。
-  if (q !== undefined || a !== undefined || chunkIndex !== undefined) {
-    await assertDatasetCollectionWritableDuringSync({
-      teamId: String(collection.teamId),
-      datasetId: String(collection.datasetId),
-      collectionId: String(collection._id)
-    });
   }
 
   // 只转存本次提交字段；未提交的已有字段通过 existingContent 仅参与受管内联图计数，避免误上传或拒绝历史 Base64。
@@ -190,11 +202,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
   const submittedFields = normalized.data[0];
 
   await retryDocumentTrainingWork({
-    scope: {
-      teamId: collection.teamId,
-      datasetId: collection.datasetId,
-      collectionId: collection._id
-    },
+    scope,
     taskId: String(data._id),
     edit: {
       ...submittedFields,

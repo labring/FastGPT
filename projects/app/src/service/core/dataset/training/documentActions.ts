@@ -321,12 +321,6 @@ const executeCancelDocumentTrainingTask = async (
 ): Promise<boolean> => {
   const { teamId, datasetId, collectionId } = scope;
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
-  // 解析任务可在同步清旧前取消。其他任务可能删除分块，须同时与同步清旧和重建登记互斥。
-  if (cancelParse) {
-    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
-  } else {
-    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
-  }
   const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelIndex = cancelParse
     ? null
@@ -356,6 +350,12 @@ const executeCancelDocumentTrainingTask = async (
     return false;
   }
 
+  // 排除重复取消后再加锁，以免刷新文档时间。取消解析仍允许退出同步清旧窗口。
+  if (cancelParse) {
+    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
+  } else {
+    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
+  }
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const parseAdmission = cancelParse
     ? await datasetCollectionRepo.findTrainingAdmissionById({

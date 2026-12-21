@@ -1,3 +1,7 @@
+import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
+import textHandler from '@/pages/api/core/dataset/collection/create/text';
+import retrainHandler from '@/pages/api/core/dataset/collection/create/reTrainingCollection';
+import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import cancelHandler from '@/pages/api/core/dataset/training/deleteTrainingData';
 import { cancelDocumentTrainingTask } from '@/service/core/dataset/training/documentActions';
 import statusHandler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
@@ -11,7 +15,10 @@ import {
   claimDatasetTrainingRun,
   isPreparingDocument
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
-import { lockDatasetForIndexWrite } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  datasetEmbeddingRebuildInProgress,
+  lockDatasetForIndexWrite
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { getDatasetRawCollection } from '@test/utils/datasetModelIssueFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import handler from '@/pages/api/core/dataset/training/rebuildEmbedding';
@@ -528,6 +535,12 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       });
     const task = await register();
     await expect(register()).rejects.toThrow('already in progress');
+    // 仅登记了任务，尚无待训练分块时也应沿用换模的业务提示。
+    const switchAgain = await Call(handler, {
+      auth: root,
+      body: { datasetId: dataset._id, vectorModelId: visionEmbeddingModel.modelId }
+    });
+    expect(switchAgain.error).toBe(datasetEmbeddingRebuildInProgress);
     const pending = () =>
       countDatasetDataDocs({
         ...scope,
@@ -553,6 +566,25 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
     expect(await pending()).toBe(1000);
     expect(publish.mock.calls).toEqual([[[first._id]]]);
+    // 固定在第一批提交之后。最后一篇尚未标记，不能按空闲文档创建、重训或重试。
+    vi.mocked(getS3DatasetSource).mockClear();
+    const [create, retrain, retry, retryAll] = await Promise.all([
+      Call(textHandler, {
+        auth: root,
+        body: { datasetId: dataset._id, name: 'test', text: 'new' }
+      }),
+      Call(retrainHandler, { auth: root, body: { collectionId: last._id } }),
+      Call(retryHandler, { auth: root, body: { dataId: String(chunks.at(-1)!._id) } }),
+      Call(retryHandler, { auth: root, body: { datasetId: dataset._id } })
+    ]);
+    for (const response of [create, retrain, retry, retryAll]) {
+      expect(response.error).toMatchObject({
+        statusCode: 409,
+        message: 'Dataset index rebuild in progress'
+      });
+    }
+    expect(getS3DatasetSource).not.toHaveBeenCalled();
+    expect((await docs.findById({ id: last._id }))?.training).toBeUndefined();
     const firstUsage = (await docs.findById({ id: first._id }))?.training?.usageId;
     expect(firstUsage).toBeTruthy();
     expect((await docs.findById({ id: large._id }))?.training).toEqual({

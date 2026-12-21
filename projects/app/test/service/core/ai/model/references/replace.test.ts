@@ -42,6 +42,7 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
@@ -833,6 +834,22 @@ describe('replace team model references', () => {
     };
     const ready = await createDataset('完成索引');
     const busy = await createDataset('正在训练', true);
+    const preparing = await createDataset('准备首批');
+    await runInTransaction(
+      (tx) =>
+        rebuild.registerRebuild({
+          scope: { teamId: actor.teamId, datasetId: preparing.dataset._id },
+          target: {
+            kind: 'embedding',
+            tmbId: actor.tmbId,
+            vectorModelId: disabledEmbedding.modelId,
+            disableImageIndex: false
+          },
+          tx
+        }),
+      { repos: [DatasetRepoToken] }
+    );
+    const log = vi.spyOn(getLogger(LogCategories.MODULE.AI.CONFIG), 'info');
 
     await expect(
       replaceTeamModelReferences(actor, {
@@ -861,6 +878,12 @@ describe('replace team model references', () => {
     await expect(findDatasetDataDocById(ready.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
+    expect(log).toHaveBeenCalledWith(
+      'Team model replacement finished',
+      expect.objectContaining({
+        counts: expect.objectContaining({ busyDatasets: 2 })
+      })
+    );
     await expect(datasetRepo.findById({ id: busy.dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vlmModelId: activeLlm.modelId,
