@@ -69,7 +69,7 @@ describe('/api/tool/list', () => {
       createTool({ toolId: 'matched', id: 'matched', pluginId: 'matched', tags: ['search'] })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const res = createResponse();
     await handler(
       {
@@ -111,7 +111,7 @@ describe('/api/tool/list', () => {
       })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const res = createResponse();
     await handler(
       {
@@ -147,7 +147,7 @@ describe('/api/tool/list', () => {
       createTool({ toolId: 'community', id: 'community', pluginId: 'community', source: 'community' })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
     const officialRes = createResponse();
     await handler(
       {

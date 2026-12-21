@@ -402,16 +402,7 @@ describe('marketplace tool data service', () => {
           pluginId: 'toolset-a',
           version: '1.0.0',
           engines: { pluginServer: '>=1.0.0' },
-          tool: {
-            pluginId: 'toolset-a',
-            toolId: 'toolset-a',
-            name: { en: 'Toolset A' },
-            description: { en: 'v1' },
-            icon: 'icon.svg',
-            author: 'FastGPT',
-            tags: ['search'],
-            children: []
-          }
+          children: []
         });
       }
       if (index.version === '2.0.0') {
@@ -419,39 +410,21 @@ describe('marketplace tool data service', () => {
           pluginId: 'toolset-a',
           version: '2.0.0',
           engines: { pluginServer: '>=1.5.0' },
-          tool: {
-            pluginId: 'toolset-a',
-            toolId: 'toolset-a',
-            name: { en: 'Toolset A' },
-            description: { en: 'v2' },
-            icon: 'icon.svg',
-            author: 'FastGPT',
-            tags: ['search'],
-            children: [
-              {
-                id: 'only-in-v2',
-                name: { en: 'Only in v2' },
-                description: { en: 'v2 child' },
-                icon: 'icon.svg'
-              }
-            ]
-          }
+          children: [
+            {
+              id: 'only-in-v2',
+              name: { en: 'Only in v2' },
+              description: { en: 'v2 child' },
+              icon: 'icon.svg'
+            }
+          ]
         });
       }
       return createManifest({
         pluginId: 'toolset-a',
         version: '3.0.0',
         engines: { pluginServer: '>=2.0.0' },
-        tool: {
-          pluginId: 'toolset-a',
-          toolId: 'toolset-a',
-          name: { en: 'Toolset A' },
-          description: { en: 'v3' },
-          icon: 'icon.svg',
-          author: 'FastGPT',
-          tags: ['search'],
-          children: []
-        }
+        children: []
       });
     });
 

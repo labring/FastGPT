@@ -135,7 +135,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'url-1', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'ja'
       })
@@ -148,7 +148,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'other-url', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'other-url', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'en'
       })
@@ -312,7 +312,7 @@ describe('marketplace install failure helpers', () => {
     expect(
       getInstallFailureMessage({
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: '   ' } }]
+          failed: [{ url: 'url-1', reason: { en: '   ', 'zh-CN': '   ' } }]
         },
         language: 'en',
         fallback: 'Error'
