@@ -72,6 +72,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain(
       '`is_deleted` TINYINT(1) GENERATED ALWAYS AS (IF(`delete_time` IS NOT NULL, 1, 0)) STORED NOT NULL'
     );
+    expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_team_del_id`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_team_parent_del`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_ctime`');
     expect(AGENT_SKILL_OCEANBASE_DDL).toContain('KEY `fg_as_src_team_utime`');
@@ -417,7 +418,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       )
     ).toHaveLength(0);
 
-    // 深度超过 defaultSubtreeMaxDepth (20) 时必须显式失败，避免返回残缺子树。
+    // 默认 maxDepth=null 兼容存量 >20 层树；显式传 defaultSubtreeMaxDepth (20) 超限时必须显式失败，避免返回残缺子树。
     const chainIds = Array.from({ length: defaultSubtreeMaxDepth + 2 }, () => createEntityId());
     const childrenByParent = new Map<string, string[]>();
     for (let i = 0; i < chainIds.length - 1; i += 1) {
@@ -427,7 +428,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       if (q.sql.includes('where `_id` = ?')) {
         return { rows: [{ _id: chainIds[0], parent_id: null }] };
       }
-      if (q.sql.includes('`parent_id` in')) {
+      if (q.sql.includes('`parent_id` =') || q.sql.includes('`parent_id` in')) {
         const parentIds = q.parameters.slice(1).filter((p): p is string => typeof p === 'string');
         const rows = parentIds.flatMap((parentId) =>
           (childrenByParent.get(parentId) ?? []).map((id) => ({ _id: id, parent_id: parentId }))
@@ -443,13 +444,25 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       oceanBaseExecutorResolver: () => deepDb
     });
     const deepRepo = injectRepo(AgentSkillRepoToken);
+    const unlimitedResult = await deepRepo.findSubtree({
+      teamId,
+      skillId: chainIds[0],
+      fields: ['_id']
+    });
+    expect(unlimitedResult.map((node) => node._id)).toEqual(chainIds);
+    deepQueries.length = 0;
     await expect(
-      deepRepo.findSubtree({ teamId, skillId: chainIds[0], fields: ['_id'] })
+      deepRepo.findSubtree({
+        teamId,
+        skillId: chainIds[0],
+        fields: ['_id'],
+        maxDepth: defaultSubtreeMaxDepth
+      })
     ).rejects.toThrow(`exceeded maximum depth (${defaultSubtreeMaxDepth})`);
     // 按层查询次数 = 深度（1 + defaultSubtreeMaxDepth 次子节点批查）而非串行逐节点。
-    expect(deepQueries.filter((q) => q.sql.includes('`parent_id` in'))).toHaveLength(
-      defaultSubtreeMaxDepth + 1
-    );
+    expect(
+      deepQueries.filter((q) => q.sql.includes('`parent_id` =') || q.sql.includes('`parent_id` in'))
+    ).toHaveLength(defaultSubtreeMaxDepth + 1);
 
     // 合法深度（恰好 defaultSubtreeMaxDepth）与环路均正常终止。
     const exactChainIds = chainIds.slice(0, defaultSubtreeMaxDepth + 1);
@@ -461,7 +474,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
       if (q.sql.includes('where `_id` = ?')) {
         return { rows: [{ _id: exactChainIds[0], parent_id: null }] };
       }
-      if (q.sql.includes('`parent_id` in')) {
+      if (q.sql.includes('`parent_id` =') || q.sql.includes('`parent_id` in')) {
         const parentIds = q.parameters.slice(1).filter((p): p is string => typeof p === 'string');
         return {
           rows: parentIds.flatMap((parentId) =>
@@ -480,7 +493,8 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     const exactResult = await injectRepo(AgentSkillRepoToken).findSubtree({
       teamId,
       skillId: exactChainIds[0],
-      fields: ['_id']
+      fields: ['_id'],
+      maxDepth: defaultSubtreeMaxDepth
     });
     expect(exactResult.map((node) => node._id)).toEqual(exactChainIds);
     expect(Object.hasOwn(exactResult[0], 'parentId')).toBe(false);
@@ -532,9 +546,11 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     });
     expect(links).toHaveLength(501);
     expect(linkQueries).toHaveLength(2);
-    expect(linkQueries[0].sql).toMatch(/order by `_id` asc limit \?/i);
+    expect(linkQueries[0].sql).toMatch(/order by `parent_id` asc, `_id` asc limit \?/i);
     expect(linkQueries[0].parameters.at(-1)).toBe(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
-    expect(linkQueries[1].sql).toMatch(/`_id` > \?.*order by `_id` asc limit \?/is);
+    expect(linkQueries[1].sql).toMatch(
+      /`_id` > \?.*order by `parent_id` asc, `_id` asc limit \?/is
+    );
     expect(linkQueries[1].parameters).toContain(tailId);
     expect(linkQueries[1].parameters.at(-1)).toBe(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
 
@@ -754,7 +770,11 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
                   (b.row.update_time as Date).getTime() - (a.row.update_time as Date).getTime() ||
                   Buffer.compare(Buffer.from(b.row._id, 'utf8'), Buffer.from(a.row._id, 'utf8'))
               );
-            const limitParam = q.parameters.find((p): p is number => typeof p === 'number');
+            const limitParam = q.sql.includes('limit ? offset ?')
+              ? (q.parameters.at(-2) as number | undefined)
+              : q.sql.includes('limit ?')
+                ? (q.parameters.at(-1) as number | undefined)
+                : undefined;
             const limited = limitParam !== undefined ? matched.slice(0, limitParam) : matched;
             commitFlip();
             return { rows: expandJoined(limited) };
@@ -879,7 +899,7 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
             commitTreeFlip();
             return { rows: isJoined ? expandJoined([snap]) : [{ ...snap.row }] };
           }
-          if (q.sql.includes('`parent_id` in')) {
+          if (q.sql.includes('`parent_id` =') || q.sql.includes('`parent_id` in')) {
             const parentIds = new Set(
               q.parameters.filter(
                 (p): p is string => typeof p === 'string' && /^[0-9a-f]{24}$/.test(p)
@@ -1600,47 +1620,10 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           await repo.moveById({
             id: nestedSkill._id,
             teamId: teamId1,
-            parentId: folderId,
-            expectedParentId: 'bad-id'
-          })
-        ).toBe(false);
-        expect(
-          await repo.moveById({
-            id: nestedSkill._id,
-            teamId: teamId1,
-            parentId: folderId,
-            expectedParentId: createEntityId()
-          })
-        ).toBe(false);
-        expect(
-          await repo.moveById({
-            id: nestedSkill._id,
-            teamId: teamId1,
-            parentId: folderId,
-            expectedParentId: subFolder._id,
-            expectedInheritPermission: false
-          })
-        ).toBe(false);
-        expect(
-          await repo.moveById({
-            id: nestedSkill._id,
-            teamId: teamId1,
             parentId: null,
-            inheritPermission: false,
-            expectedParentId: subFolder._id,
-            expectedInheritPermission: true
+            inheritPermission: false
           })
         ).toBe(true);
-        // 反向 CAS：当前已是根节点且 inheritPermission=false，不匹配 true
-        expect(
-          await repo.moveById({
-            id: nestedSkill._id,
-            teamId: teamId1,
-            parentId: folderId,
-            expectedParentId: null,
-            expectedInheritPermission: true
-          })
-        ).toBe(false);
         expect(
           await repo.setInheritPermission({
             id: nestedSkill._id,
@@ -2024,31 +2007,26 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             }))
           );
 
-          const limitSpy = vi.spyOn(Query.prototype, 'limit');
+          // Mongo 侧使用游标分批读取且不加 .sort({ _id: 1 })，避免冻结索引引入阻塞内存 SORT。
+          const sortSpy = vi.spyOn(Query.prototype, 'sort');
+          const cursorSpy = vi.spyOn(Query.prototype, 'cursor');
           try {
             const singleLinks = await repo.findChildrenLinksByParentIds({
               teamId,
               parentIds: [wideRootId]
             });
-            expect(singleLinks.map((item) => item._id)).toEqual(singleActiveIds);
-            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-            ]);
+            expect(singleLinks.map((item) => item._id).sort()).toEqual(singleActiveIds);
+            expect(sortSpy).not.toHaveBeenCalled();
 
-            limitSpy.mockClear();
             const singleLinksWithDeleted = await repo.findChildrenLinksByParentIds({
               teamId,
               parentIds: [wideRootId],
               includeDeleted: true
             });
-            expect(singleLinksWithDeleted.map((item) => item._id)).toEqual(singleIds);
-            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-            ]);
+            expect(singleLinksWithDeleted.map((item) => item._id).sort()).toEqual(singleIds);
+            expect(sortSpy).not.toHaveBeenCalled();
 
-            limitSpy.mockClear();
+            cursorSpy.mockClear();
             const singleNarrowSubtree = await repo.findSubtree({
               teamId,
               skillId: wideRootId,
@@ -2058,14 +2036,15 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
               wideRootId,
               ...singleActiveIds
             ]);
-            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-            ]);
+            expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
+            expect(
+              cursorSpy.mock.calls.every(
+                ([opts]) => opts?.batchSize === DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+              )
+            ).toBe(true);
 
-            limitSpy.mockClear();
+            cursorSpy.mockClear();
             const singleCatSubtree = await repo.findSubtree({
               teamId,
               skillId: wideRootId,
@@ -2081,24 +2060,17 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             expect(
               singleCatSubtree.find((item) => item._id === singleActiveIds[500])?.category
             ).toEqual([AgentSkillCategoryEnum.coding]);
-            expect(
-              limitSpy.mock.calls.every(
-                ([value]) => value <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-              )
-            ).toBe(true);
+            expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
 
-            limitSpy.mockClear();
             const multiLinks = await repo.findChildrenLinksByParentIds({
               teamId,
               parentIds: multiFolderIds
             });
-            expect(multiLinks.map((item) => item._id)).toEqual(multiLeafIds);
-            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
-              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-            ]);
+            expect(multiLinks.map((item) => item._id).sort()).toEqual(multiLeafIds);
+            expect(sortSpy).not.toHaveBeenCalled();
 
-            limitSpy.mockClear();
+            cursorSpy.mockClear();
             const multiSubtree = await repo.findSubtree({
               teamId,
               skillId: multiRootId,
@@ -2108,13 +2080,11 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             expect(multiSubtree.find((item) => item._id === multiTailId)?.category).toEqual(
               duplicateCategories
             );
-            expect(
-              limitSpy.mock.calls.every(
-                ([value]) => value <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
-              )
-            ).toBe(true);
+            expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
           } finally {
-            limitSpy.mockRestore();
+            sortSpy.mockRestore();
+            cursorSpy.mockRestore();
           }
           return;
         }
@@ -2234,7 +2204,9 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           expect(
             singleCatSubtree.find((item) => item._id === singleActiveIds[500])?.category
           ).toEqual([AgentSkillCategoryEnum.coding]);
-          const singleChildSqls = captured.filter((q) => q.sql.includes('`parent_id` in'));
+          const singleChildSqls = captured.filter(
+            (q) => q.sql.includes('`parent_id` =') || q.sql.includes('`parent_id` in')
+          );
           // depth1 两页（500 + 1）+ depth2 两个父分片（500 + 1）
           expect(singleChildSqls).toHaveLength(4);
           expect(
@@ -2254,7 +2226,8 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             teamId,
             parentIds: multiFolderIds
           });
-          expect(multiLinks.map((item) => item._id)).toEqual(multiLeafIds);
+          // 多父查询按 fg_as_team_parent_del (parent_id, _id) 顺序分页返回完整集合
+          expect(multiLinks.map((item) => item._id).sort()).toEqual(multiLeafIds);
           expect(captured).toHaveLength(2);
           expect(
             captured.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
@@ -3884,7 +3857,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
         });
         expect(revSubtree.map((node) => node._id)).toEqual([revParentId, revLowId, revHighId]);
 
-        // 7. 20 / 21 层子树深度契约双端对齐：默认 20 层成功、21 层抛错；显式 maxDepth: null 支持后台清理收敛
+        // 7. 默认 maxDepth=null 兼容存量 >20 层树；显式传 defaultSubtreeMaxDepth (20) 超限抛错
         const baseTs = Date.now() + 20_000;
         const deepIds = Array.from({ length: defaultSubtreeMaxDepth + 2 }, (_, i) =>
           createEntityId(baseTs + i * 1000)
@@ -3902,22 +3875,27 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             }
           });
         }
+        const defaultDeep = await repo.findSubtree({
+          teamId,
+          skillId: deepIds[0],
+          fields: ['_id']
+        });
+        expect(defaultDeep.map((node) => node._id)).toEqual(deepIds);
         const depth20 = await repo.findSubtree({
           teamId,
           skillId: deepIds[1],
-          fields: ['_id']
+          fields: ['_id'],
+          maxDepth: defaultSubtreeMaxDepth
         });
         expect(depth20.map((node) => node._id)).toEqual(deepIds.slice(1));
         await expect(
-          repo.findSubtree({ teamId, skillId: deepIds[0], fields: ['_id'] })
+          repo.findSubtree({
+            teamId,
+            skillId: deepIds[0],
+            fields: ['_id'],
+            maxDepth: defaultSubtreeMaxDepth
+          })
         ).rejects.toThrow(`exceeded maximum depth (${defaultSubtreeMaxDepth})`);
-        const unlimitedCleanup = await repo.findSubtree({
-          teamId,
-          skillId: deepIds[0],
-          fields: ['_id'],
-          maxDepth: null
-        });
-        expect(unlimitedCleanup.map((node) => node._id)).toEqual(deepIds);
 
         // 8. iteratePendingCreationSkills 缺省 tmbId 时双端均不保留 tmbId: undefined 键
         const pendingNoTmb = await repo.create({
@@ -4252,7 +4230,18 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         run: () => repo.findChildrenLinksByParentIds({ teamId, parentIds: [folderId] })
       });
       expect(childrenPlan.explain.hasCollscan).toBe(false);
+      expect(childrenPlan.explain.hasSort).toBe(false);
       expect(childrenPlan.explain.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
+
+      const subtreePlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findSubtree({ teamId, skillId: createdByNew._id, fields: ['parentId', 'name'] })
+      });
+      expect(subtreePlan.explain.hasCollscan).toBe(false);
+      expect(subtreePlan.explain.hasSort).toBe(false);
+      expect(subtreePlan.explain.usesIndex('teamId_1_parentId_1_deleteTime_1')).toBe(true);
 
       const updateTimeListPlan = await captureAndExplainMongoQuery({
         model,
@@ -4556,6 +4545,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       expect(skillIndexNames).toEqual(
         new Set([
           'PRIMARY',
+          'fg_as_team_del_id',
           'fg_as_team_parent_del',
           'fg_as_src_team_ctime',
           'fg_as_src_team_utime',
@@ -4576,6 +4566,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       // 使用 1000 条噪声行维持 <10% 的待创建与软删选择率，确保 CBO 基于真实分布评估索引计划。
       const noiseSkillIds = Array.from({ length: 1_000 }, () => createEntityId());
       const noiseCategories = [
+        AgentSkillCategoryEnum.tool,
         AgentSkillCategoryEnum.search,
         AgentSkillCategoryEnum.coding,
         AgentSkillCategoryEnum.data,
@@ -4753,6 +4744,33 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             skill_id: skillId,
             category: AgentSkillCategoryEnum.tool,
             position: 0
+          }))
+        )
+        .execute();
+
+      // 注入系统技能样本以覆盖 Store / All / allowSystem 的 SeekDB EXPLAIN 路径
+      const systemSkillIds = Array.from({ length: 5 }, () => createEntityId());
+      await executor
+        .insertInto(AgentSkillTableName)
+        .values(
+          systemSkillIds.map((skillId, i) => ({
+            _id: skillId,
+            parent_id: null,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1,
+            source: AgentSkillSourceEnum.system,
+            name: `system-plan-${i}`,
+            description: '',
+            avatar: null,
+            team_id: null,
+            tmb_id: null,
+            create_time: now,
+            update_time: now,
+            delete_time: null,
+            current_version_id: null,
+            current_runtime_skills_json: '[]',
+            creation_status: AgentSkillCreationStatusEnum.ready,
+            creation_error: null
           }))
         )
         .execute();
@@ -4937,10 +4955,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillCategoryTableName, index: 'fg_asc_cat_skill' },
+              { table: AgentSkillCategoryTableName, index: ['fg_asc_cat_skill', 'PRIMARY'] },
               {
                 table: AgentSkillTableName,
-                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+                index: [
+                  'PRIMARY',
+                  'fg_as_team_del_id',
+                  'fg_as_src_team_utime',
+                  'fg_as_src_team_ctime'
+                ]
               }
             ],
             sqlIncludes: /count\(\*\).*exists/is,
@@ -4950,14 +4973,226 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillCategoryTableName, index: 'fg_asc_cat_skill' },
+              { table: AgentSkillCategoryTableName, index: ['fg_asc_cat_skill', 'PRIMARY'] },
               {
                 table: AgentSkillTableName,
-                index: ['PRIMARY', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+                index: [
+                  'PRIMARY',
+                  'fg_as_team_del_id',
+                  'fg_as_src_team_utime',
+                  'fg_as_src_team_ctime'
+                ]
               }
             ],
             sqlIncludes: /exists.*left\s+join/is,
             label: 'listActive(category EXISTS,list)'
+          }
+        ]
+      });
+
+      // Store / All / 目录浏览 / allowSystem 查询形态 EXPLAIN 覆盖
+      const listStoreCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          source: AgentSkillSourceEnum.system,
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThanOrEqual(5);
+        expect(res.list.length).toBeGreaterThanOrEqual(5);
+      });
+      await assertExplainEntries({
+        captured: listStoreCaptured,
+        label: 'listActive(store system)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_del_src_id', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(store,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_del_src_id', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(store,list)'
+          }
+        ]
+      });
+
+      const listAllCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          allowSystem: true,
+          source: [AgentSkillSourceEnum.personal, AgentSkillSourceEnum.system],
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThanOrEqual(6);
+        expect(res.list.length).toBeGreaterThanOrEqual(6);
+      });
+      await assertExplainEntries({
+        captured: listAllCaptured,
+        label: 'listActive(all personal+system)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_src_team_utime', 'fg_as_src_team_ctime', 'fg_as_team_del_id']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(all,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_src_team_utime', 'fg_as_src_team_ctime', 'fg_as_team_del_id']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(all,list)'
+          }
+        ]
+      });
+
+      const listAllowSystemNoSourceCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          allowSystem: true,
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThanOrEqual(6);
+      });
+      await assertExplainEntries({
+        captured: listAllowSystemNoSourceCaptured,
+        label: 'listActive(allowSystem without source)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_team_del_id' },
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'fg_as_src_team_utime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(allowSystem,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'fg_as_team_del_id' },
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_del_src_id', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(allowSystem,list)'
+          }
+        ]
+      });
+
+      const listFolderExactCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          parentScope: { mode: 'exact', parentId: folder._id },
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThanOrEqual(2);
+      });
+      await assertExplainEntries({
+        captured: listFolderExactCaptured,
+        label: 'listActive(parentScope exact)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_team_parent_del', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(parentScope exact,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_team_parent_del', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(parentScope exact,list)'
+          }
+        ]
+      });
+
+      const listFolderInRootCaptured = await captureNonTx(async () => {
+        const res = await repo.listActive({
+          teamId,
+          source: AgentSkillSourceEnum.personal,
+          parentScope: { mode: 'in', parentIds: [folder._id, delPlanRoot._id], includeRoot: true },
+          paged: true,
+          limit: 20
+        });
+        expect(res.total).toBeGreaterThanOrEqual(2);
+      });
+      await assertExplainEntries({
+        captured: listFolderInRootCaptured,
+        label: 'listActive(parentScope in+includeRoot)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_team_parent_del', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              }
+            ],
+            sqlIncludes: /count\(\*\)/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'listActive(parentScope in+includeRoot,count)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              {
+                table: AgentSkillTableName,
+                index: ['fg_as_team_parent_del', 'fg_as_src_team_utime', 'fg_as_src_team_ctime']
+              },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /order by/i,
+            label: 'listActive(parentScope in+includeRoot,list)'
           }
         ]
       });
@@ -5329,7 +5564,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           rules: [
             {
               sqlPrefix: 'select',
-              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
               label: 'listTeamTransferItems'
             }
           ]
@@ -5343,7 +5578,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           rules: [
             {
               sqlPrefix: 'select',
-              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
               label: 'listTeamIds'
             }
           ]
@@ -5356,7 +5591,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           rules: [
             {
               sqlPrefix: 'select',
-              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
               sqlIncludes: /count\(\*\)/i,
               label: 'countByTeam'
             }
@@ -5433,7 +5668,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             sqlPrefix: 'select',
             scans: [
               { table: 'r', index: 'fg_as_del_src_id' },
-              { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+              { table: 'p', index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'PRIMARY'] }
             ],
             sqlIncludes: /is_deleted/i,
             label: 'iterateDeletionRoots(page1)'
@@ -5442,7 +5677,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
             sqlPrefix: 'select',
             scans: [
               { table: 'r', index: 'fg_as_del_src_id' },
-              { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+              { table: 'p', index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'PRIMARY'] }
             ],
             sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
             label: 'iterateDeletionRoots(page2)'
@@ -5506,7 +5741,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
               sqlPrefix: 'select',
               scans: [
                 { table: 'r', index: 'fg_as_del_src_id' },
-                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+                { table: 'p', index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'PRIMARY'] }
               ],
               sqlIncludes: /is_deleted/i,
               label: 'iterateDeletionRoots(oldDeleted+newActive,page1)'
@@ -5515,7 +5750,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
               sqlPrefix: 'select',
               scans: [
                 { table: 'r', index: 'fg_as_del_src_id' },
-                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+                { table: 'p', index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'PRIMARY'] }
               ],
               sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
               label: 'iterateDeletionRoots(oldDeleted+newActive,page2)'
@@ -5524,7 +5759,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
               sqlPrefix: 'select',
               scans: [
                 { table: 'r', index: 'fg_as_del_src_id' },
-                { table: 'p', index: ['fg_as_del_src_id', 'PRIMARY'] }
+                { table: 'p', index: ['fg_as_del_src_id', 'fg_as_src_team_ctime', 'PRIMARY'] }
               ],
               sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
               label: 'iterateDeletionRoots(oldDeleted+newActive,page3)'
@@ -5546,23 +5781,155 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: 'r', index: 'fg_as_team_parent_del' },
-              { table: 'p', index: ['fg_as_team_parent_del', 'PRIMARY'] }
+              { table: 'r', index: 'fg_as_team_del_id' },
+              { table: 'p', index: ['fg_as_team_del_id', 'PRIMARY'] }
             ],
-            sqlIncludes: /delete_time/i,
+            sqlIncludes: /is_deleted/i,
             label: 'iterateDeletionRoots(teamId,page1)'
           },
           {
             sqlPrefix: 'select',
             scans: [
-              { table: 'r', index: ['fg_as_team_parent_del', 'PRIMARY'] },
-              { table: 'p', index: ['fg_as_team_parent_del', 'PRIMARY'] }
+              { table: 'r', index: 'fg_as_team_del_id' },
+              { table: 'p', index: ['fg_as_team_del_id', 'PRIMARY'] }
             ],
             sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
             label: 'iterateDeletionRoots(teamId,page2)'
           }
         ]
       });
+
+      // 老 _id 团队 + 大量新多租户活跃噪声：验证 iterateDeletionRoots({ teamId }) 与 markDeletedByTeam 严格命中 fg_as_team_del_id，绝不退回 PRIMARY
+      const oldTeamId = createEntityId();
+      const oldTeamDelIds = Array.from({ length: 105 }, (_, i) =>
+        (i + 0x1000).toString(16).padStart(24, '0')
+      );
+      const oldTeamActiveIds = Array.from({ length: 105 }, (_, i) =>
+        (i + 0x2000).toString(16).padStart(24, '0')
+      );
+      const oldTeamTime = new Date(Date.UTC(2020, 0, 1));
+      try {
+        await executor
+          .insertInto(AgentSkillTableName)
+          .values([
+            ...oldTeamDelIds.map((skillId, i) => ({
+              _id: skillId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `old-team-del-${i}`,
+              description: '',
+              avatar: null,
+              team_id: oldTeamId,
+              tmb_id: tmbId,
+              create_time: oldTeamTime,
+              update_time: oldTeamTime,
+              delete_time: oldTeamTime,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            })),
+            ...oldTeamActiveIds.map((skillId, i) => ({
+              _id: skillId,
+              parent_id: null,
+              type: AgentSkillTypeEnum.skill,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `old-team-active-${i}`,
+              description: '',
+              avatar: null,
+              team_id: oldTeamId,
+              tmb_id: tmbId,
+              create_time: oldTeamTime,
+              update_time: oldTeamTime,
+              delete_time: null,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }))
+          ])
+          .execute();
+        await sql`ANALYZE TABLE agent_skills`.execute(executor);
+
+        const oldTeamRootsCaptured = await captureNonTx(async () => {
+          const rows = await Array.fromAsync(repo.iterateDeletionRoots({ teamId: oldTeamId }));
+          expect(rows).toHaveLength(105);
+        });
+        await assertExplainEntries({
+          captured: oldTeamRootsCaptured,
+          label: 'iterateDeletionRoots(oldTeam+newNoise)',
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: 'r', index: 'fg_as_team_del_id' },
+                { table: 'p', index: ['fg_as_team_del_id', 'PRIMARY'] }
+              ],
+              sqlIncludes: /is_deleted/i,
+              label: 'iterateDeletionRoots(oldTeam,page1)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [
+                { table: 'r', index: 'fg_as_team_del_id' },
+                { table: 'p', index: ['fg_as_team_del_id', 'PRIMARY'] }
+              ],
+              sqlIncludes: /`r`\.`_id`\s*>\s*\?/,
+              label: 'iterateDeletionRoots(oldTeam,page2)'
+            }
+          ]
+        });
+
+        const oldTeamMarkCaptured = await captureRolledBackTx(async (tx) => {
+          expect(await repo.markDeletedByTeam({ teamId: oldTeamId, batchSize: 50, tx })).toBe(105);
+        });
+        await assertExplainEntries({
+          captured: oldTeamMarkCaptured,
+          label: 'markDeletedByTeam(oldTeam+newNoise)',
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
+              label: 'markDeletedByTeam(oldTeam,select,page1)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'markDeletedByTeam(oldTeam,update,page1)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
+              sqlIncludes: /`_id`\s*>\s*\?/,
+              label: 'markDeletedByTeam(oldTeam,select,page2)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'markDeletedByTeam(oldTeam,update,page2)'
+            },
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
+              sqlIncludes: /`_id`\s*>\s*\?/,
+              label: 'markDeletedByTeam(oldTeam,select,page3)'
+            },
+            {
+              sqlPrefix: 'update',
+              scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+              label: 'markDeletedByTeam(oldTeam,update,page3)'
+            }
+          ]
+        });
+      } finally {
+        await executor
+          .deleteFrom(AgentSkillTableName)
+          .where('_id', 'in', [...oldTeamDelIds, ...oldTeamActiveIds])
+          .execute();
+      }
 
       const updateMetadataCaptured = await captureRolledBackTx(async (tx) => {
         const updated = await repo.updateMetadataById({
@@ -5790,7 +6157,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
             label: 'markDeletedByTeam(select,page1)'
           },
           {
@@ -5800,7 +6167,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
             sqlIncludes: /`_id`\s*>\s*\?/,
             label: 'markDeletedByTeam(select,page2)'
           },
@@ -5811,7 +6178,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_del_id' }],
             sqlIncludes: /`_id`\s*>\s*\?/,
             label: 'markDeletedByTeam(select,page3)'
           },
@@ -6389,15 +6756,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `_id` asc limit \?/i,
             sqlExcludes: /`_id` > \?/,
             label: 'findChildrenLinksByParentIds(wide single,page1)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /`_id` > \?.*order by `parent_id` asc, `_id` asc limit \?/is,
             label: 'findChildrenLinksByParentIds(wide single,page2)'
           }
         ]
@@ -6417,15 +6784,16 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/i,
             sqlExcludes: /`_id` > \?/,
             label: 'findChildrenLinksByParentIds(wide incDel,page1)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes:
+              /`_id` > \?.*order by `parent_id` asc, `is_deleted` asc, `_id` asc limit \?/is,
             label: 'findChildrenLinksByParentIds(wide incDel,page2)'
           }
         ]
@@ -6444,15 +6812,15 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
         rules: [
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `_id` asc limit \?/i,
             sqlExcludes: /`_id` > \?/,
             label: 'findChildrenLinksByParentIds(wide multi,page1)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /`_id` > \?.*order by `parent_id` asc, `_id` asc limit \?/is,
             label: 'findChildrenLinksByParentIds(wide multi,page2)'
           }
         ]
@@ -6478,29 +6846,29 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `_id` asc limit \?/i,
             sqlExcludes: /`_id` > \?|left\s+join/i,
             label: 'findSubtree(wide narrow,depth1 page1)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /`_id` > \?.*order by `parent_id` asc, `_id` asc limit \?/is,
             sqlExcludes: /left\s+join/i,
             label: 'findSubtree(wide narrow,depth1 page2)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `_id` asc limit \?/i,
             sqlExcludes: /left\s+join/i,
             label: 'findSubtree(wide narrow,depth2 chunk1)'
           },
           {
             sqlPrefix: 'select',
-            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
-            sqlIncludes: /order by `_id` asc limit \?/i,
+            scans: [{ table: AgentSkillTableName, index: 'fg_as_team_parent_del' }],
+            sqlIncludes: /order by `parent_id` asc, `_id` asc limit \?/i,
             sqlExcludes: /left\s+join/i,
             label: 'findSubtree(wide narrow,depth2 chunk2)'
           }
@@ -6532,7 +6900,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6542,7 +6910,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /`_id` > \?[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6551,7 +6919,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6560,7 +6928,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6594,7 +6962,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6603,7 +6971,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6613,7 +6981,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /`_id` > \?[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6622,7 +6990,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
@@ -6631,7 +6999,7 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
           {
             sqlPrefix: 'select',
             scans: [
-              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillTableName, index: 'fg_as_team_parent_del' },
               { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
             ],
             sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,

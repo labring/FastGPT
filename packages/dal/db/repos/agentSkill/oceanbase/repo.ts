@@ -1,12 +1,5 @@
-import {
-  sql,
-  type Kysely,
-  type RawBuilder,
-  type Selectable,
-  type SelectQueryBuilder
-} from 'kysely';
+import { sql, type RawBuilder, type Selectable, type SelectQueryBuilder } from 'kysely';
 import z from 'zod';
-import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import {
   createEntityId,
   EntityIdSchema,
@@ -26,7 +19,7 @@ import {
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   sqlCaseInsensitiveContains,
-  sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { omitUndefinedFields, PersistedDateSchema } from '../../../parse';
@@ -233,8 +226,6 @@ const compareNullableDate = (a: Date | null, b: Date | null, dir: 1 | -1): numbe
   return dir === 1 ? aMs - bMs : bMs - aMs;
 };
 
-const dedupeStrings = (values: readonly string[]): string[] => Array.from(new Set(values));
-
 const pickObFieldValue = (
   field: Exclude<AgentSkillField, '_id' | 'category'>,
   row: Partial<Selectable<AgentSkillOceanBaseRow>>
@@ -330,14 +321,13 @@ export class OceanBaseAgentSkillRepository
   private async replaceCategories({
     skillId,
     categories,
-    tx,
-    executor
+    tx
   }: {
     skillId: string;
     categories: readonly string[];
     tx: DbSession;
-    executor: Kysely<AgentSkillDatabase>;
   }): Promise<void> {
+    const executor = this.db(tx);
     await executor
       .deleteFrom(AgentSkillCategoryTableName)
       .where('skill_id', '=', skillId)
@@ -445,19 +435,28 @@ export class OceanBaseAgentSkillRepository
 
     let lastId: string | undefined;
     for (;;) {
-      let query = executor
-        .selectFrom(`${AgentSkillTableName} as r`)
-        .select(['r._id', 'r.team_id', 'r.parent_id']);
-      if (hasTeamScope && normalizedTeamId !== undefined) {
-        query = query
-          .where('r.team_id', '=', normalizedTeamId)
-          .where('r.delete_time', 'is not', null);
-      } else {
-        query = query
-          .where('r.is_deleted', '=', 1)
-          .where('r.source', '=', AgentSkillSourceEnum.personal)
-          .where('r.team_id', 'is not', null);
-      }
+      const baseQuery = executor.selectFrom(`${AgentSkillTableName} as r`);
+      let query =
+        hasTeamScope && normalizedTeamId !== undefined
+          ? baseQuery
+              // 团队软删扫表固定 r 走 fg_as_team_del_id (team_id, is_deleted, _id)，避免活跃行远多于软删行时 CBO 误选 fg_as_team_parent_del 全扫活跃行。
+              .select([
+                sql<string>`/*+ INDEX(r fg_as_team_del_id) */ ${sql.ref('r._id')}`.as('_id'),
+                'r.team_id',
+                'r.parent_id'
+              ])
+              .where('r.team_id', '=', normalizedTeamId)
+              .where('r.is_deleted', '=', 1)
+          : baseQuery
+              // 全局软删扫表显式固定 r 走 fg_as_del_src_id (is_deleted, source, _id)，避免 fg_as_src_team_ctime 纳入 is_deleted 前缀后被 CBO 误选触发全量 TOP-N SORT。
+              .select([
+                sql<string>`/*+ INDEX(r fg_as_del_src_id) */ ${sql.ref('r._id')}`.as('_id'),
+                'r.team_id',
+                'r.parent_id'
+              ])
+              .where('r.is_deleted', '=', 1)
+              .where('r.source', '=', AgentSkillSourceEnum.personal)
+              .where('r.team_id', 'is not', null);
       query = query.where((eb) => {
         let existsQuery = eb
           .selectFrom(`${AgentSkillTableName} as p`)
@@ -467,7 +466,7 @@ export class OceanBaseAgentSkillRepository
         if (hasTeamScope && normalizedTeamId !== undefined) {
           existsQuery = existsQuery
             .where('p.team_id', '=', normalizedTeamId)
-            .where('p.delete_time', 'is not', null);
+            .where('p.is_deleted', '=', 1);
         } else {
           existsQuery = existsQuery
             .where('p.is_deleted', '=', 1)
@@ -560,7 +559,7 @@ export class OceanBaseAgentSkillRepository
       update_time: updateTime,
       delete_time: null,
       current_version_id: parsed.currentVersionId ?? null,
-      current_runtime_skills_json: sqlOceanBaseJson(currentRuntimeSkills),
+      current_runtime_skills_json: sqlOceanBaseJsonLiteral(JSON.stringify(currentRuntimeSkills)),
       creation_status: creationStatus,
       creation_error:
         parsed.creationError !== undefined ? sqlOceanBaseUtf8Bin(parsed.creationError) : null
@@ -1062,18 +1061,59 @@ export class OceanBaseAgentSkillRepository
 
     const results: AgentSkillTreeLinkDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueParentIds)) {
-      let lastScannedId: string | undefined;
+      // 按 fg_as_team_parent_del (team_id, parent_id, is_deleted, _id) 索引顺序游标翻页，避免跨父 ORDER BY _id 退回 PRIMARY 全扫。
+      const sortedChunk = [...chunk].sort(compareOceanBaseUtf8);
+      let cursor: { parentId: string; isDeleted: number; id: string } | undefined;
       for (;;) {
+        const cursorIdx = cursor !== undefined ? sortedChunk.indexOf(cursor.parentId) : 0;
+        const remaining = cursorIdx > 0 ? sortedChunk.slice(cursorIdx) : sortedChunk;
+        const tail = remaining.slice(1);
         let query = executor
           .selectFrom(AgentSkillTableName)
-          .select(['_id', 'parent_id', 'type', 'inherit_permission'])
+          .select(
+            includeDeleted
+              ? ['_id', 'parent_id', 'type', 'inherit_permission', 'is_deleted']
+              : ['_id', 'parent_id', 'type', 'inherit_permission']
+          )
           .where('team_id', '=', normalizedTeamId)
-          .where('parent_id', 'in', chunk)
-          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null));
-        if (lastScannedId !== undefined) {
-          query = query.where('_id', '>', lastScannedId);
+          .$if(!includeDeleted, (qb) => qb.where('is_deleted', '=', 0));
+        if (cursor === undefined) {
+          query =
+            remaining.length === 1
+              ? query.where('parent_id', '=', remaining[0])
+              : query.where('parent_id', 'in', remaining);
+        } else {
+          const activeCursor = cursor;
+          query = query.where((eb) => {
+            const currentParentCond = includeDeleted
+              ? activeCursor.isDeleted === 0
+                ? eb.and([
+                    eb('parent_id', '=', activeCursor.parentId),
+                    eb.or([
+                      eb.and([eb('is_deleted', '=', 0), eb('_id', '>', activeCursor.id)]),
+                      eb('is_deleted', '=', 1)
+                    ])
+                  ])
+                : eb.and([
+                    eb('parent_id', '=', activeCursor.parentId),
+                    eb('is_deleted', '=', 1),
+                    eb('_id', '>', activeCursor.id)
+                  ])
+              : eb.and([
+                  eb('parent_id', '=', activeCursor.parentId),
+                  eb('_id', '>', activeCursor.id)
+                ]);
+            if (tail.length === 0) {
+              return currentParentCond;
+            }
+            const nextParentCond =
+              tail.length === 1 ? eb('parent_id', '=', tail[0]) : eb('parent_id', 'in', tail);
+            return eb.or([currentParentCond, nextParentCond]);
+          });
         }
         const rows = await query
+          .orderBy('parent_id', 'asc')
+          .$if(includeDeleted, (qb) => qb.orderBy('is_deleted', 'asc'))
           .orderBy('_id', 'asc')
           .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
           .execute();
@@ -1095,7 +1135,15 @@ export class OceanBaseAgentSkillRepository
         if (rows.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
           break;
         }
-        lastScannedId = rows[rows.length - 1]._id;
+        const lastRow = rows[rows.length - 1];
+        if (lastRow.parent_id === null) {
+          break;
+        }
+        cursor = {
+          parentId: lastRow.parent_id,
+          isDeleted: includeDeleted && 'is_deleted' in lastRow ? Number(lastRow.is_deleted) : 0,
+          id: lastRow._id
+        };
       }
     }
 
@@ -1134,7 +1182,7 @@ export class OceanBaseAgentSkillRepository
     skillId,
     fields,
     includeDeleted = false,
-    maxDepth = defaultSubtreeMaxDepth,
+    maxDepth = null,
     tx,
     useReadReplica
   }: {
@@ -1213,28 +1261,85 @@ export class OceanBaseAgentSkillRepository
       return foldJoinedSkillRows(joinedRows)[0];
     };
 
+    const pageQueryColumns: (keyof AgentSkillOceanBaseRow)[] =
+      includeDeleted && !queryColumns.includes('is_deleted')
+        ? [...queryColumns, 'is_deleted']
+        : queryColumns;
+
     const fetchChildPage = async (
-      chunk: string[],
-      cursorId: string | undefined
+      sortedChunk: readonly string[],
+      cursor: { parentId: string; isDeleted: number; id: string } | undefined
     ): Promise<{
       entries: Array<{
         row: Partial<Selectable<AgentSkillOceanBaseRow>> & { _id: string };
         categories: string[];
       }>;
       rawCount: number;
-      lastScannedId: string | undefined;
+      nextCursor: { parentId: string; isDeleted: number; id: string } | undefined;
     }> => {
+      const cursorIdx = cursor !== undefined ? sortedChunk.indexOf(cursor.parentId) : 0;
+      const remaining = cursorIdx > 0 ? sortedChunk.slice(cursorIdx) : sortedChunk;
+      const tail = remaining.slice(1);
+
       const buildPageQuery = () => {
+        // 按 fg_as_team_parent_del (team_id, parent_id, is_deleted, _id) 索引顺序游标翻页，消除跨父 ORDER BY _id 退回 PRIMARY。
         let query = executor
           .selectFrom(AgentSkillTableName)
-          .select(queryColumns)
+          .select(pageQueryColumns)
           .where('team_id', '=', normalizedTeamId)
-          .where('parent_id', 'in', chunk)
-          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null));
-        if (cursorId !== undefined) {
-          query = query.where('_id', '>', cursorId);
+          .$if(!includeDeleted, (qb) => qb.where('is_deleted', '=', 0));
+        if (cursor === undefined) {
+          query =
+            remaining.length === 1
+              ? query.where('parent_id', '=', remaining[0])
+              : query.where('parent_id', 'in', remaining);
+        } else {
+          const activeCursor = cursor;
+          query = query.where((eb) => {
+            const currentParentCond = includeDeleted
+              ? activeCursor.isDeleted === 0
+                ? eb.and([
+                    eb('parent_id', '=', activeCursor.parentId),
+                    eb.or([
+                      eb.and([eb('is_deleted', '=', 0), eb('_id', '>', activeCursor.id)]),
+                      eb('is_deleted', '=', 1)
+                    ])
+                  ])
+                : eb.and([
+                    eb('parent_id', '=', activeCursor.parentId),
+                    eb('is_deleted', '=', 1),
+                    eb('_id', '>', activeCursor.id)
+                  ])
+              : eb.and([
+                  eb('parent_id', '=', activeCursor.parentId),
+                  eb('_id', '>', activeCursor.id)
+                ]);
+            if (tail.length === 0) {
+              return currentParentCond;
+            }
+            const nextParentCond =
+              tail.length === 1 ? eb('parent_id', '=', tail[0]) : eb('parent_id', 'in', tail);
+            return eb.or([currentParentCond, nextParentCond]);
+          });
         }
-        return query.orderBy('_id', 'asc').limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+        return query
+          .orderBy('parent_id', 'asc')
+          .$if(includeDeleted, (qb) => qb.orderBy('is_deleted', 'asc'))
+          .orderBy('_id', 'asc')
+          .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+      };
+
+      const buildNextCursor = (
+        row: Partial<Selectable<AgentSkillOceanBaseRow>> & { _id: string }
+      ): { parentId: string; isDeleted: number; id: string } | undefined => {
+        if (row.parent_id === null || row.parent_id === undefined) {
+          return undefined;
+        }
+        return {
+          parentId: row.parent_id,
+          isDeleted: includeDeleted ? Number(row.is_deleted ?? 0) : 0,
+          id: row._id
+        };
       };
 
       if (!needsCategory) {
@@ -1242,11 +1347,12 @@ export class OceanBaseAgentSkillRepository
         return {
           entries: childRows.map((row) => ({ row, categories: [] })),
           rawCount: childRows.length,
-          lastScannedId: childRows.length > 0 ? childRows[childRows.length - 1]._id : undefined
+          nextCursor:
+            childRows.length > 0 ? buildNextCursor(childRows[childRows.length - 1]) : undefined
         };
       }
 
-      // 先在派生表中按 _id 限量选出本页技能，再在外层 LEFT JOIN 分类子表，避免页尾节点的多条分类被 LIMIT 截断；
+      // 先在派生表中按索引顺序限量选出本页技能，再在外层 LEFT JOIN 分类子表，避免页尾节点的多条分类被 LIMIT 截断；
       // 派生表固定 <= 500 行，显式引导 SeekDB/OceanBase 从 s 驱动并按 PRIMARY 批量回查分类表，避免中小表误选 MERGE OUTER JOIN 全表扫分类表。
       const joinedRows = await executor
         .selectFrom(buildPageQuery().as('s'))
@@ -1256,7 +1362,7 @@ export class OceanBaseAgentSkillRepository
             '_id'
           ),
           's.parent_id',
-          ...queryColumns
+          ...pageQueryColumns
             .filter(
               (col): col is Exclude<keyof AgentSkillOceanBaseRow, '_id' | 'parent_id'> =>
                 col !== '_id' && col !== 'parent_id'
@@ -1264,6 +1370,8 @@ export class OceanBaseAgentSkillRepository
             .map((col) => `s.${col}` as const),
           `${AgentSkillCategoryTableName}.category`
         ])
+        .orderBy('s.parent_id', 'asc')
+        .$if(includeDeleted, (qb) => qb.orderBy('s.is_deleted', 'asc'))
         .orderBy('s._id', 'asc')
         .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
         .execute();
@@ -1271,7 +1379,8 @@ export class OceanBaseAgentSkillRepository
       return {
         entries,
         rawCount: entries.length,
-        lastScannedId: entries.length > 0 ? entries[entries.length - 1].row._id : undefined
+        nextCursor:
+          entries.length > 0 ? buildNextCursor(entries[entries.length - 1].row) : undefined
       };
     };
 
@@ -1287,16 +1396,17 @@ export class OceanBaseAgentSkillRepository
     const visited = new Set<string>([parsedRoot._id]);
     const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    // 按层分批 IN 并按子节点 _id 限量游标续读，防止宽目录单次拉回无界子行，同时限制深度防环。
+    // 按层分批 IN 并按索引顺序限量游标续读，防止宽目录单次拉回无界子行，同时限制深度防环。
     let frontier: string[] = [parsedRoot._id];
     let depth = 0;
     while (frontier.length > 0) {
       depth += 1;
       const nextFrontier: string[] = [];
       for (const chunk of this.chunkBatch(frontier)) {
-        let lastScannedSkillId: string | undefined;
+        const sortedChunk = [...chunk].sort(compareOceanBaseUtf8);
+        let pageCursor: { parentId: string; isDeleted: number; id: string } | undefined;
         for (;;) {
-          const page = await fetchChildPage(chunk, lastScannedSkillId);
+          const page = await fetchChildPage(sortedChunk, pageCursor);
 
           for (const { row: childRow, categories } of page.entries) {
             const parentId = childRow.parent_id;
@@ -1319,14 +1429,19 @@ export class OceanBaseAgentSkillRepository
 
           if (
             page.rawCount < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE ||
-            page.lastScannedId === undefined
+            page.nextCursor === undefined
           ) {
             break;
           }
-          lastScannedSkillId = page.lastScannedId;
+          pageCursor = page.nextCursor;
         }
       }
       frontier = nextFrontier;
+    }
+
+    // includeDeleted=true 时跨 (is_deleted, _id) 页收集的同父子节点需按 _id 升序统一归并，保持与 Mongo 对齐的稳定遍历序。
+    for (const siblings of childrenByParent.values()) {
+      siblings.sort((a, b) => compareOceanBaseUtf8(a._id, b._id));
     }
 
     return collectOrderedSubtreeNodes({ root: parsedRoot, childrenByParent });
@@ -1351,7 +1466,7 @@ export class OceanBaseAgentSkillRepository
       .where('team_id', '=', normalizedTeamId)
       .where('source', '=', AgentSkillSourceEnum.personal)
       .where('type', '=', AgentSkillTypeEnum.folder)
-      .where('delete_time', 'is', null)
+      .where('is_deleted', '=', 0)
       .execute();
 
     return this.parseList(
@@ -1535,7 +1650,7 @@ export class OceanBaseAgentSkillRepository
           .select(['_id'])
           .where('team_id', '=', normalizedTeamId)
           .where('source', '=', AgentSkillSourceEnum.personal)
-          .where('delete_time', 'is', null)
+          .where('is_deleted', '=', 0)
           .where('_id', 'in', skillChunk)
           .where('parent_id', 'in', parentChunk)
           .limit(1)
@@ -1575,7 +1690,7 @@ export class OceanBaseAgentSkillRepository
 
     let resolvedSources: readonly string[] | undefined;
     if (source !== undefined) {
-      resolvedSources = typeof source === 'string' ? [source] : dedupeStrings(source);
+      resolvedSources = typeof source === 'string' ? [source] : Array.from(new Set(source));
       if (resolvedSources.length === 0) {
         return { list: [], total: 0 };
       }
@@ -1662,24 +1777,53 @@ export class OceanBaseAgentSkillRepository
       const targetTmbIds = overrides !== undefined ? overrides.tmbIds : validTmbIds;
       const targetParentScope = overrides !== undefined ? overrides.parentScope : parentScopeMode;
 
-      let query = executor.selectFrom(AgentSkillTableName).where('delete_time', 'is', null);
+      let query = executor.selectFrom(AgentSkillTableName).where('is_deleted', '=', 0);
 
-      if (resolvedSources !== undefined) {
-        query =
-          resolvedSources.length === 1
-            ? query.where('source', '=', resolvedSources[0])
-            : query.where('source', 'in', resolvedSources);
-      }
+      if (resolvedSources !== undefined && teamScope.hasFilter && teamScope.allowSystem) {
+        const nonSystemSources = resolvedSources.filter(
+          (item) => item !== AgentSkillSourceEnum.system
+        );
+        const includesSystem = nonSystemSources.length !== resolvedSources.length;
+        if (!includesSystem) {
+          query = (
+            resolvedSources.length === 1
+              ? query.where('source', '=', resolvedSources[0])
+              : query.where('source', 'in', resolvedSources)
+          ).where('team_id', '=', teamScope.teamId);
+        } else if (nonSystemSources.length === 0) {
+          // 仅查 system：消除冗余 OR team_id = ?，直走 (is_deleted, source) 前缀。
+          query = query.where('source', '=', AgentSkillSourceEnum.system);
+        } else {
+          query = query.where((eb) =>
+            eb.or([
+              eb.and([
+                nonSystemSources.length === 1
+                  ? eb('source', '=', nonSystemSources[0])
+                  : eb('source', 'in', nonSystemSources),
+                eb('team_id', '=', teamScope.teamId)
+              ]),
+              eb('source', '=', AgentSkillSourceEnum.system)
+            ])
+          );
+        }
+      } else {
+        if (resolvedSources !== undefined) {
+          query =
+            resolvedSources.length === 1
+              ? query.where('source', '=', resolvedSources[0])
+              : query.where('source', 'in', resolvedSources);
+        }
 
-      if (teamScope.hasFilter) {
-        query = teamScope.allowSystem
-          ? query.where((eb) =>
-              eb.or([
-                eb('team_id', '=', teamScope.teamId),
-                eb('source', '=', AgentSkillSourceEnum.system)
-              ])
-            )
-          : query.where('team_id', '=', teamScope.teamId);
+        if (teamScope.hasFilter) {
+          query = teamScope.allowSystem
+            ? query.where((eb) =>
+                eb.or([
+                  eb('team_id', '=', teamScope.teamId),
+                  eb('source', '=', AgentSkillSourceEnum.system)
+                ])
+              )
+            : query.where('team_id', '=', teamScope.teamId);
+        }
       }
 
       if (targetIds !== undefined) {
@@ -1788,6 +1932,28 @@ export class OceanBaseAgentSkillRepository
       return this.parseList(mapped, AgentSkillListItemReadSchema);
     };
 
+    const shouldUseTeamOrSystemConcat = (targetIds: readonly string[] | undefined): boolean =>
+      resolvedSources === undefined &&
+      teamScope.hasFilter &&
+      teamScope.allowSystem &&
+      targetIds === undefined;
+
+    const executeCount = async (
+      overrides?: Parameters<typeof buildFilteredQuery>[0]
+    ): Promise<number> => {
+      const targetIds = overrides !== undefined ? overrides.ids : effectiveIds;
+      if (shouldUseTeamOrSystemConcat(targetIds)) {
+        const countRow = await buildFilteredQuery(overrides)
+          .select(sql<string>`/*+ USE_CONCAT */ COUNT(*)`.as('count'))
+          .executeTakeFirstOrThrow();
+        return Number(countRow.count);
+      }
+      const countRow = await buildFilteredQuery(overrides)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .executeTakeFirstOrThrow();
+      return Number(countRow.count);
+    };
+
     const executeJoinedDerivedRows = async ({
       safeOffset,
       safeLimit,
@@ -1801,31 +1967,39 @@ export class OceanBaseAgentSkillRepository
         parentScope?: typeof parentScopeMode;
       };
     }): Promise<Array<{ row: AgentSkillBaseRow | AgentSkillFullRow; categories: string[] }>> => {
-      if (includeRuntimeSkills) {
-        const joinedRows = await executor
-          .selectFrom(
-            applyRowsPagination(buildFilteredQuery(overrides).select(AGENT_SKILL_FULL_COLUMNS), {
-              safeOffset,
-              safeLimit
-            }).as('s')
-          )
-          .leftJoin(AgentSkillCategoryTableName, `${AgentSkillCategoryTableName}.skill_id`, 's._id')
-          .select([...AGENT_SKILL_FULL_DERIVED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
-          .orderBy(sql.ref(`s.${sortColumn}`), sortDirection)
-          .orderBy('s._id', 'desc')
-          .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
-          .execute();
-        return foldJoinedSkillRows(joinedRows);
-      }
+      // 与 findSubtree 一致：显式引导 SeekDB 从已限量派生表 s 驱动并按 PRIMARY 回查分类子表，避免中小表误选 MERGE/HASH 全扫分类表。
+      const derivedColumns = includeRuntimeSkills
+        ? AGENT_SKILL_FULL_DERIVED_COLUMNS
+        : AGENT_SKILL_BASE_DERIVED_COLUMNS;
+      const rawColumns = includeRuntimeSkills ? AGENT_SKILL_FULL_COLUMNS : AGENT_SKILL_BASE_COLUMNS;
+      const targetIds = overrides !== undefined ? overrides.ids : effectiveIds;
+      // allowSystem 且未限 source/ids 时，(team_id = ? OR source = 'system') 在中小表易被 CBO 估成全表扫；显式 USE_CONCAT 展开为双索引 UNION ALL。
+      const buildDerivedSubquery = () =>
+        shouldUseTeamOrSystemConcat(targetIds)
+          ? buildFilteredQuery(overrides).select([
+              sql<string>`/*+ USE_CONCAT */ ${sql.ref('_id')}`.as('_id'),
+              ...rawColumns.filter(
+                (col): col is Exclude<(typeof rawColumns)[number], '_id'> => col !== '_id'
+              )
+            ])
+          : buildFilteredQuery(overrides).select(rawColumns);
       const joinedRows = await executor
         .selectFrom(
-          applyRowsPagination(buildFilteredQuery(overrides).select(AGENT_SKILL_BASE_COLUMNS), {
+          applyRowsPagination(buildDerivedSubquery(), {
             safeOffset,
             safeLimit
           }).as('s')
         )
         .leftJoin(AgentSkillCategoryTableName, `${AgentSkillCategoryTableName}.skill_id`, 's._id')
-        .select([...AGENT_SKILL_BASE_DERIVED_COLUMNS, `${AgentSkillCategoryTableName}.category`])
+        .select([
+          sql<string>`/*+ LEADING(s agent_skill_categories) USE_NL(agent_skill_categories) */ ${sql.ref('s._id')}`.as(
+            '_id'
+          ),
+          ...derivedColumns.filter(
+            (col): col is Exclude<(typeof derivedColumns)[number], 's._id'> => col !== 's._id'
+          ),
+          `${AgentSkillCategoryTableName}.category`
+        ])
         .orderBy(sql.ref(`s.${sortColumn}`), sortDirection)
         .orderBy('s._id', 'desc')
         .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
@@ -1880,14 +2054,11 @@ export class OceanBaseAgentSkillRepository
         for (const chunkIds of idChunks) {
           for (const chunkTmbIds of tmbChunks) {
             for (const chunkParentScope of parentChunks) {
-              const countRow = await buildFilteredQuery({
+              exactCount += await executeCount({
                 ids: chunkIds,
                 tmbIds: chunkTmbIds,
                 parentScope: chunkParentScope
-              })
-                .select((eb) => eb.fn.countAll<string>().as('count'))
-                .executeTakeFirstOrThrow();
-              exactCount += Number(countRow.count);
+              });
             }
           }
         }
@@ -1913,10 +2084,7 @@ export class OceanBaseAgentSkillRepository
               parentScope: chunkParentScope
             };
             if (paged && includeTotal && fetchLimit !== undefined) {
-              const countRow = await buildFilteredQuery(overrides)
-                .select((eb) => eb.fn.countAll<string>().as('count'))
-                .executeTakeFirstOrThrow();
-              exactCount += Number(countRow.count);
+              exactCount += await executeCount(overrides);
             }
 
             // 分片同样复用过滤 + 排序 + 限量派生表与外层 LEFT JOIN 单条 SQL，
@@ -1949,14 +2117,6 @@ export class OceanBaseAgentSkillRepository
             safeLimit === undefined ? undefined : safeOffset + safeLimit
           )
         : sortedEntries;
-      if (pageEntries.length === 0) {
-        return {
-          list: [],
-          total:
-            paged && includeTotal ? (fetchLimit !== undefined ? exactCount : mergedById.size) : 0
-        };
-      }
-
       const list = await hydrateEntries(pageEntries);
       return {
         list,
@@ -1974,10 +2134,7 @@ export class OceanBaseAgentSkillRepository
         if (!includeTotal) {
           return { list: [], total: 0 };
         }
-        const countRow = await buildFilteredQuery()
-          .select((eb) => eb.fn.countAll<string>().as('count'))
-          .executeTakeFirstOrThrow();
-        return { list: [], total: Number(countRow.count) };
+        return { list: [], total: await executeCount() };
       }
       if (!includeTotal) {
         const entries = await executeJoinedDerivedRows({ safeOffset, safeLimit });
@@ -1985,19 +2142,16 @@ export class OceanBaseAgentSkillRepository
         return { list, total: list.length };
       }
 
-      const [countRow, entries] = await this.runReadPair({
+      const [total, entries] = await this.runReadPair({
         tx,
-        runFirst: () =>
-          buildFilteredQuery()
-            .select((eb) => eb.fn.countAll<string>().as('count'))
-            .executeTakeFirstOrThrow(),
+        runFirst: () => executeCount(),
         runSecond: () => executeJoinedDerivedRows({ safeOffset, safeLimit })
       });
 
       const list = await hydrateEntries(entries);
       return {
         list,
-        total: Number(countRow.count)
+        total
       };
     }
 
@@ -2080,8 +2234,7 @@ export class OceanBaseAgentSkillRepository
         await this.replaceCategories({
           skillId: normalizedId,
           categories: parsed.category,
-          tx: activeTx,
-          executor: txExecutor
+          tx: activeTx
         });
       }
 
@@ -2125,7 +2278,7 @@ export class OceanBaseAgentSkillRepository
       creation_error?: null;
     } = {
       current_version_id: this.normalizeId(parsed.currentVersionId),
-      current_runtime_skills_json: sqlOceanBaseJson(parsed.runtimeSkills),
+      current_runtime_skills_json: sqlOceanBaseJsonLiteral(JSON.stringify(parsed.runtimeSkills)),
       update_time: parsed.updateTime ?? new Date(),
       ...(parsed.markReady === true
         ? {
@@ -2223,8 +2376,6 @@ export class OceanBaseAgentSkillRepository
     teamId,
     parentId,
     inheritPermission,
-    expectedParentId,
-    expectedInheritPermission,
     updateTime,
     tx
   }: {
@@ -2232,8 +2383,6 @@ export class OceanBaseAgentSkillRepository
     teamId?: string;
     parentId: string | null;
     inheritPermission?: boolean;
-    expectedParentId?: string | null;
-    expectedInheritPermission?: boolean;
     updateTime?: Date;
   } & DbWriteOptions): Promise<boolean> {
     const executor = this.db(tx);
@@ -2246,16 +2395,6 @@ export class OceanBaseAgentSkillRepository
 
     const normalizedTeamId = teamId !== undefined ? this.tryNormalizeId(teamId) : undefined;
     if (normalizedTeamId === null) {
-      return false;
-    }
-
-    const normalizedExpectedParentId =
-      expectedParentId === undefined
-        ? undefined
-        : expectedParentId === null
-          ? null
-          : this.tryNormalizeId(expectedParentId);
-    if (normalizedExpectedParentId === null && expectedParentId !== null) {
       return false;
     }
 
@@ -2274,18 +2413,6 @@ export class OceanBaseAgentSkillRepository
       .where('_id', '=', normalizedId);
     if (normalizedTeamId !== undefined) {
       query = query.where('team_id', '=', normalizedTeamId);
-    }
-    if (normalizedExpectedParentId === null) {
-      query = query.where('parent_id', 'is', null);
-    } else if (normalizedExpectedParentId !== undefined) {
-      query = query.where('parent_id', '=', normalizedExpectedParentId);
-    }
-    if (expectedInheritPermission === true) {
-      query = query.where((eb) =>
-        eb.or([eb('inherit_permission', '=', 1), eb('inherit_permission', 'is', null)])
-      );
-    } else if (expectedInheritPermission === false) {
-      query = query.where('inherit_permission', '=', 0);
     }
     const res = await query.executeTakeFirst();
 
@@ -2543,7 +2670,7 @@ export class OceanBaseAgentSkillRepository
         .selectFrom(AgentSkillTableName)
         .select(['_id'])
         .where('team_id', '=', normalizedTeamId)
-        .where('delete_time', 'is', null);
+        .where('is_deleted', '=', 0);
       if (lastId !== undefined) {
         selectQuery = selectQuery.where('_id', '>', lastId);
       }

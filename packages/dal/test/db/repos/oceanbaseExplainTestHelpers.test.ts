@@ -300,4 +300,113 @@ describe('assertOceanBaseExplainEntries', () => {
       })
     ).rejects.toThrow(/capture 1 non-INSERT SQL statements, got 0/);
   });
+
+  it('rejects empty rules, empty table/index names, undeclared extra scans, and ignores Outputs & filters text', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const { captureNonTx } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(async () => {
+      await db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute();
+    });
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [],
+        label: 'empty rules',
+        rules: []
+      })
+    ).rejects.toThrow(/at least one EXPLAIN rule/);
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [{ sql: 'select 1', plan: '|0 |TABLE GET | agent_skills |' }],
+        label: 'empty table',
+        rules: [{ sqlPrefix: 'select', scans: [{ table: '  ', index: 'PRIMARY' }], label: 'empty' }]
+      })
+    ).rejects.toThrow(/table name to be non-empty/);
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [{ sql: 'select 1', plan: '|0 |TABLE GET | agent_skills |' }],
+        label: 'empty index',
+        rules: [
+          { sqlPrefix: 'select', scans: [{ table: 'agent_skills', index: [''] }], label: 'empty' }
+        ]
+      })
+    ).rejects.toThrow(/index name.*to be non-empty/);
+
+    // 截断 Outputs & filters 之后文本，避免注释/过滤器里的 TABLE FULL SCAN 伪造失败或伪造命中
+    await assertOceanBaseExplainEntries({
+      captured,
+      explainQueries: async () => [
+        {
+          sql: 'select 1',
+          plan: [
+            '|0 |TABLE RANGE SCAN | agent_skills(fg_as_team_del_id) |',
+            'Outputs & filters:',
+            '  comment mentions TABLE FULL SCAN and TABLE GET | fake_table |'
+          ].join('\n')
+        }
+      ],
+      label: 'outputs truncated',
+      rules: [
+        {
+          sqlPrefix: 'select',
+          scans: [{ table: 'agent_skills', index: 'fg_as_team_del_id' }],
+          label: 'outputs truncated'
+        }
+      ]
+    });
+
+    // 计划树外的非算子文本不能通过断言
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          {
+            sql: 'select 1',
+            plan: 'TABLE GET | agent_skills(PRIMARY) |'
+          }
+        ],
+        label: 'non-tree line rejected',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'non-tree line rejected'
+          }
+        ]
+      })
+    ).rejects.toThrow(/at least one scan operator/);
+
+    // 计划树出现未声明的额外扫描算子必须失败
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          {
+            sql: 'select 1',
+            plan: [
+              '|0 |NESTED-LOOP OUTER JOIN | |',
+              '|1 | TABLE GET | agent_skills |',
+              '|2 | TABLE RANGE SCAN | extra_table(PRIMARY) |'
+            ].join('\n')
+          }
+        ],
+        label: 'undeclared scan',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'undeclared scan'
+          }
+        ]
+      })
+    ).rejects.toThrow(/undeclared/);
+  });
 });

@@ -4,7 +4,7 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
@@ -179,9 +179,11 @@ export class OceanBaseAgentSkillsVersionRepository
             tmb_id: parsed.tmbId,
             version_name: sqlOceanBaseUtf8Bin(versionName),
             storage_key: sqlOceanBaseUtf8Bin(parsed.storageKey),
-            runtime_skills_json: sqlOceanBaseJson(runtimeSkills),
+            runtime_skills_json: sqlOceanBaseJsonLiteral(JSON.stringify(runtimeSkills)),
             import_source_json:
-              parsed.importSource !== undefined ? sqlOceanBaseJson(parsed.importSource) : null,
+              parsed.importSource !== undefined
+                ? sqlOceanBaseJsonLiteral(JSON.stringify(parsed.importSource))
+                : null,
             created_at: createdAt
           })
           .execute(),
@@ -330,6 +332,14 @@ export class OceanBaseAgentSkillsVersionRepository
       }
       return query;
     };
+
+    // 超出安全整数范围的 offset 必无匹配行，提前仅查总数避免 SeekDB INT64 溢出报错。
+    if (safeOffset > Number.MAX_SAFE_INTEGER) {
+      const countRow = await buildFilteredQuery()
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .executeTakeFirstOrThrow();
+      return { total: Number(countRow.count), list: [] };
+    }
 
     const [countRow, rows] = await this.runReadPair({
       tx,

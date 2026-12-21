@@ -7,12 +7,13 @@ import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermi
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { batchRun } from '@fastgpt/global/common/system/utils';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
@@ -130,6 +131,24 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       throw new Error('Agent skill delete safety check mismatch');
     }
 
+    // 与 removeImageByPath 的历史 Mongo 图片判定保持 1:1：仅文件名首段为 24-hex 实体 ID 时才访问 Mongo-only 的 ImageRepoToken。
+    const hasLegacyMongoAvatar = skills.some((skill) => {
+      if (!skill.avatar) return false;
+      const segments = skill.avatar.split('/');
+      const filename = segments[segments.length - 1];
+      const imageId = filename?.split('.')[0];
+      return Boolean(imageId && isValidEntityId(imageId));
+    });
+    const deleteRepos = [
+      AgentSkillRepoToken,
+      AgentSkillsVersionRepoToken,
+      ResourcePermissionRepoToken,
+      S3TtlRepoToken,
+      ...(hasLegacyMongoAvatar ? [ImageRepoToken] : [])
+    ] as const;
+    // 在销毁编辑沙箱与对话记录前先核验硬删事务方言兼容性，避免混合模式下先毁外围数据再因历史 Mongo 头像 fail-closed。
+    resolveTransactionDialect(deleteRepos);
+
     await deleteSkillExternalData({ skills });
 
     await runInTransaction(
@@ -170,14 +189,7 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
         });
       },
       {
-        repos: [
-          AgentSkillRepoToken,
-          AgentSkillsVersionRepoToken,
-          ResourcePermissionRepoToken,
-          S3TtlRepoToken,
-          ImageRepoToken
-        ],
-        timeoutScope: 'commit'
+        repos: deleteRepos
       }
     );
 

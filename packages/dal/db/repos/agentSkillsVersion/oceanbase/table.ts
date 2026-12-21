@@ -26,7 +26,7 @@ export const AGENT_SKILLS_VERSION_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`
   \`skill_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
   \`version_name\` MEDIUMTEXT NULL,
-  \`storage_key\` VARCHAR(1024) NOT NULL,
+  \`storage_key\` MEDIUMTEXT NOT NULL,
   \`runtime_skills_json\` JSON NULL,
   \`import_source_json\` JSON NULL,
   \`created_at\` DATETIME(3) NOT NULL,

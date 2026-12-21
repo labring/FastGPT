@@ -51,6 +51,7 @@ describe('AgentSkillsVersionRepository OceanBase DDL & L0 SQL behavior', () => {
       'CREATE TABLE IF NOT EXISTS `agent_skills_versions`'
     );
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`version_name` MEDIUMTEXT NULL');
+    expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`storage_key` MEDIUMTEXT NOT NULL');
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain('`created_at` DATETIME(3) NOT NULL');
     expect(AGENT_SKILLS_VERSION_OCEANBASE_DDL).toContain(
       'KEY `fg_asv_skill_ctime_id` (`skill_id`, `created_at`, `_id`)'
@@ -641,6 +642,21 @@ describe('AgentSkillsVersionRepository live contract (MongoDB & OceanBase)', () 
           isCurrent: false
         });
         expect(nonCurrentInvalidIdPage.total).toBe(3);
+
+        // 超出 Number.MAX_SAFE_INTEGER 的 offset 仅返回精确总数与空列表，避免 SeekDB INT64 溢出
+        const hugeOffsetPage = await repo.findPageBySkillId({
+          skillId: skillId1,
+          offset: Number.MAX_SAFE_INTEGER + 1000,
+          limit: 10
+        });
+        expect(hugeOffsetPage).toEqual({ total: 3, list: [] });
+        expect(
+          await repo.findPageBySkillId({
+            skillId: skillId1,
+            offset: 1e20,
+            limit: 10
+          })
+        ).toEqual({ total: 3, list: [] });
 
         // 5. 更新版本名称（含相同值幂等更新返回 true 与空串，跨 skill 拦截返回 false）
         expect(

@@ -55,21 +55,6 @@ export const sqlOceanBaseBinary = (value: string): RawBuilder<Buffer> =>
 export const sqlOceanBaseJsonLiteral = (jsonText: string): RawBuilder<string> =>
   sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
 
-/**
- * 将可 JSON 序列化的载荷按 UTF-8 字节绑定并转为原生 `JSON`（复用 `sqlOceanBaseJsonLiteral`），
- * 规避 `NO_BACKSLASH_ESCAPES` 会话下 `mysql2` 文本协议转义引号触发 `ERROR 3140` 与反斜杠翻倍。
- * 当 `JSON.stringify(value)` 返回 `undefined`（如顶层 `undefined`、函数或 Symbol）时 fail-closed 抛 `TypeError`。
- */
-export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
-  const serialized = JSON.stringify(value);
-  if (serialized === undefined) {
-    throw new TypeError(
-      'OceanBase JSON value must be JSON-serializable (JSON.stringify returned undefined)'
-    );
-  }
-  return sqlOceanBaseJsonLiteral(serialized);
-};
-
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
     !Number.isInteger(chunkSize) ||

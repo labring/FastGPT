@@ -1,6 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -88,40 +88,44 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
 
   // Create a visible pending skill first. The slow package generation is handled by BullMQ.
   // E11000 from concurrent duplicate creation propagates as-is (409-like conflict)
-  const createRepos = [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken] as const;
-  const skillId = await runInTransaction(async (tx) => {
-    const newSkillId = await createSkill(
-      {
-        parentId: parentId || null,
-        name: requestedName,
-        description: requestedDescription,
-        category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
-        avatar,
-        teamId,
+  const skillId = await runInTransaction(
+    async (tx) => {
+      const newSkillId = await createSkill(
+        {
+          parentId: parentId || null,
+          name: requestedName,
+          description: requestedDescription,
+          category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
+          avatar,
+          teamId,
+          tmbId,
+          inheritPermission: inheritPermissionValue,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        },
+        tx
+      );
+
+      await resourcePermissionService.createResourcePermissions({
+        resource: {
+          _id: newSkillId,
+          type: AgentSkillTypeEnum.skill,
+          teamId,
+          inheritPermission: inheritPermissionValue,
+          ...(parentId ? { parentId } : {})
+        },
         tmbId,
-        inheritPermission: inheritPermissionValue,
-        creationStatus: AgentSkillCreationStatusEnum.creating
-      },
-      tx
-    );
+        resourceType: PerResourceTypeEnum.agentSkill,
+        tx
+      });
 
-    await resourcePermissionService.createResourcePermissions({
-      resource: {
-        _id: newSkillId,
-        type: AgentSkillTypeEnum.skill,
-        teamId,
-        inheritPermission: inheritPermissionValue,
-        ...(parentId ? { parentId } : {})
-      },
-      tmbId,
-      resourceType: PerResourceTypeEnum.agentSkill,
-      tx
-    });
+      await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
 
-    await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-
-    return newSkillId;
-  }, withMongoCommitTimeout(createRepos));
+      return newSkillId;
+    },
+    {
+      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken]
+    }
+  );
 
   updateParentFoldersUpdateTime({ parentId });
 

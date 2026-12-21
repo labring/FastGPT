@@ -64,9 +64,10 @@ export const AGENT_SKILL_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`agent_ski
   \`creation_status\` VARCHAR(64) NULL,
   \`creation_error\` MEDIUMTEXT NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_as_team_parent_del\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
-  KEY \`fg_as_src_team_ctime\` (\`source\`, \`team_id\`, \`create_time\`, \`_id\`),
-  KEY \`fg_as_src_team_utime\` (\`source\`, \`team_id\`, \`update_time\`, \`_id\`),
+  KEY \`fg_as_team_del_id\` (\`team_id\`, \`is_deleted\`, \`_id\`),
+  KEY \`fg_as_team_parent_del\` (\`team_id\`, \`parent_id\`, \`is_deleted\`, \`_id\`),
+  KEY \`fg_as_src_team_ctime\` (\`is_deleted\`, \`source\`, \`team_id\`, \`create_time\`, \`_id\`),
+  KEY \`fg_as_src_team_utime\` (\`is_deleted\`, \`source\`, \`team_id\`, \`update_time\`, \`_id\`),
   KEY \`fg_as_del_src_id\` (\`is_deleted\`, \`source\`, \`_id\`),
   KEY \`fg_as_pending_create\` (\`creation_status\`, \`source\`, \`delete_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

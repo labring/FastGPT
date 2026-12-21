@@ -23,7 +23,6 @@ import {
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
@@ -147,11 +146,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
 
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
   const resolveSaveMetadata = async (tx: DbSession) => {
-    if (!hasSkillReference && extracted.some((resource) => resource.type === 'skill')) {
-      throw new DbConfigurationError(
-        'Cannot validate skill resources without declaring AgentSkillRepoToken in transaction repos'
-      );
-    }
     const draftVersion = await getAppDraftVersion(appId, tx);
     await assertNodesTeamSecretAccess({
       nodes: normalizedWorkflow.nodes,
@@ -187,11 +181,6 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       tx,
       draftVersion
     });
-    if (!hasSkillReference && resources.some((resource) => resource.type === 'skill')) {
-      throw new DbConfigurationError(
-        'Unexpected skill resource resolved without declaring AgentSkillRepoToken in transaction repos'
-      );
-    }
     const chatConfigToPersist = await resolveChatConfigTtsForSave({
       appId,
       publishedVersionId: app.publishedVersionId,

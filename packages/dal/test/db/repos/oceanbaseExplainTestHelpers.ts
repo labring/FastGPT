@@ -3,7 +3,6 @@ import { expect, vi } from 'vitest';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 
 export type OceanBaseExplainPlanEntry = {
   sql: string;
@@ -120,25 +119,54 @@ export const createOceanBaseExplainCapture = <TDatabase>({
   };
 };
 
-const matchesOceanBaseExplainScan = (plan: string, table: string, indexName: string): boolean => {
-  const escapedTable = replaceRegChars(table);
-  if (indexName === 'PRIMARY') {
-    const primaryRegex = new RegExp(
-      `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}(?:\\(PRIMARY(?:,[^)]*)?\\))?(?:\\s|\\||$)`
-    );
-    return primaryRegex.test(plan);
+const extractPlanTreeSection = (plan: string): string => {
+  const outputsIdx = plan.search(/^[ \t]*Outputs[ \t]*&[ \t]*filters[ \t]*:/im);
+  return outputsIdx === -1 ? plan : plan.slice(0, outputsIdx);
+};
+
+const extractPlanScans = (
+  planTree: string
+): { fullScans: string[]; scans: Array<{ table: string; index: string }> } => {
+  const fullScans: string[] = [];
+  const scans: Array<{ table: string; index: string }> = [];
+  for (const line of planTree.split(/\r?\n/)) {
+    // 严格锚定 SeekDB/OceanBase 计划树算子行，忽略非算子文本与 Outputs & filters。
+    if (!/^\|[ \t]*\d+[ \t]*\|/.test(line)) {
+      continue;
+    }
+    const cols = line.split('|');
+    const operator = (cols[2] ?? '').trim();
+    const name = (cols[3] ?? '').trim();
+    if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
+      fullScans.push(line.trim());
+      continue;
+    }
+    if (/\bTABLE[ \t]+(?:GET|RANGE[ \t]+SCAN|SKIP[ \t]+SCAN)\b/i.test(operator)) {
+      const match = name.match(/^([A-Za-z0-9_$]+)(?:\(([A-Za-z0-9_$]+)(?:[ \t]*,[^)]*)?\))?$/);
+      if (match !== null && match[1] !== undefined) {
+        scans.push({
+          table: match[1],
+          index: match[2] ?? 'PRIMARY'
+        });
+      }
+    }
   }
-  const escapedIndex = replaceRegChars(indexName);
-  const secondaryRegex = new RegExp(
-    `TABLE (?:GET|RANGE SCAN|SKIP SCAN)\\s*\\|\\s*${escapedTable}\\(${escapedIndex}(?:,[^)]*)?\\)`
-  );
-  return secondaryRegex.test(plan);
+  return { fullScans, scans };
+};
+
+const matchesScanRule = (
+  actual: { table: string; index: string },
+  rule: OceanBaseExplainScanRule
+): boolean => {
+  const expectedIndexes = Array.isArray(rule.index) ? rule.index : [rule.index];
+  return actual.table === rule.table && expectedIndexes.includes(actual.index);
 };
 
 /**
  * 校验捕获到的非 `INSERT` SQL 数量、语句前缀及可选正则约束，并逐条核实 SeekDB/OceanBase 执行计划：
- * - 显式拒绝 `TABLE FULL SCAN`；
- * - 按 `table`（或 SQL 别名）严格锚定预期 `PRIMARY` / `fg_*` 索引命中。
+ * - 校验 `rules.length > 0` 与非空 `table` / `index`；
+ * - 仅解析计划树算子行（截断 `Outputs & filters:`），显式拒绝 `TABLE FULL SCAN`；
+ * - 双向核对预期与实际扫描算子，严禁漏声明或放行多余表扫描。
  */
 export const assertOceanBaseExplainEntries = async ({
   captured,
@@ -151,6 +179,7 @@ export const assertOceanBaseExplainEntries = async ({
   rules: readonly OceanBaseExplainPlanRule[];
   label: string;
 }): Promise<OceanBaseExplainPlanEntry[]> => {
+  expect(rules.length, `Expected ${label} to declare at least one EXPLAIN rule`).toBeGreaterThan(0);
   const plans = await explainQueries(captured);
   expect(
     plans.length,
@@ -176,24 +205,54 @@ export const assertOceanBaseExplainEntries = async ({
       ).not.toMatch(rule.sqlExcludes);
     }
     expect(
-      entry.plan,
-      `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
-    ).not.toMatch(/TABLE FULL SCAN/i);
-    expect(
       rule.scans.length,
       `Expected ${rule.label} to declare at least one table/index scan rule`
+    ).toBeGreaterThan(0);
+    for (const scan of rule.scans) {
+      expect(
+        scan.table.trim().length,
+        `Expected ${rule.label} scan rule table name to be non-empty`
+      ).toBeGreaterThan(0);
+      const expectedIndexes = Array.isArray(scan.index) ? scan.index : [scan.index];
+      expect(
+        expectedIndexes.length,
+        `Expected ${rule.label} scan rule for ${scan.table} to declare at least one index`
+      ).toBeGreaterThan(0);
+      for (const indexName of expectedIndexes) {
+        expect(
+          indexName.trim().length,
+          `Expected ${rule.label} scan rule index name for ${scan.table} to be non-empty`
+        ).toBeGreaterThan(0);
+      }
+    }
+
+    const planTree = extractPlanTreeSection(entry.plan);
+    const { fullScans, scans: actualScans } = extractPlanScans(planTree);
+    expect(
+      fullScans,
+      `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+    ).toEqual([]);
+    expect(
+      actualScans.length,
+      `Expected ${rule.label} EXPLAIN plan tree to contain at least one scan operator, got:\n${entry.plan}`
     ).toBeGreaterThan(0);
 
     for (const scan of rule.scans) {
       const expectedIndexes = Array.isArray(scan.index) ? scan.index : [scan.index];
-      const matched = expectedIndexes.some((indexName) =>
-        matchesOceanBaseExplainScan(entry.plan, scan.table, indexName)
-      );
+      const matched = actualScans.some((actual) => matchesScanRule(actual, scan));
       expect(
         matched,
         `Expected ${rule.label} EXPLAIN to scan ${scan.table} using ${expectedIndexes.join(' | ')}, got:\n${entry.plan}`
       ).toBe(true);
     }
+
+    const undeclaredScans = actualScans.filter(
+      (actual) => !rule.scans.some((scan) => matchesScanRule(actual, scan))
+    );
+    expect(
+      undeclaredScans,
+      `Expected ${rule.label} EXPLAIN to declare all scan operators, got undeclared ${JSON.stringify(undeclaredScans)} in:\n${entry.plan}`
+    ).toEqual([]);
   }
 
   return plans;

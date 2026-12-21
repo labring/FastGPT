@@ -1,4 +1,3 @@
-import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { buildEqOrInFilter, markedDeletionRoots } from '../../../mongo/query';
 import type { FilterQuery, Types } from 'mongoose';
 import z from 'zod';
@@ -628,41 +627,17 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    const parsedRows: AgentSkillTreeLinkDTO[] = [];
-    for (const chunk of this.chunkBatch(parentOids)) {
-      let lastScannedId: unknown;
-      for (;;) {
-        const docs = await this.model
-          .find(
-            {
-              teamId: teamOid,
-              parentId: buildEqOrInFilter(chunk),
-              ...(includeDeleted ? {} : { deleteTime: null }),
-              ...(lastScannedId !== undefined ? { _id: { $gt: lastScannedId } } : {})
-            },
-            AGENT_SKILL_TREE_LINK_PROJECTION,
-            readOpts
-          )
-          .sort({ _id: 1 })
-          .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
-          .lean();
-
-        for (const doc of docs) {
-          parsedRows.push(this.parseRow(doc, AgentSkillTreeLinkReadSchema));
-        }
-
-        if (docs.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
-          break;
-        }
-        const tail = docs[docs.length - 1];
-        if (tail === undefined || tail._id === undefined || tail._id === null) {
-          break;
-        }
-        lastScannedId = tail._id;
-      }
-    }
-
-    return parsedRows;
+    return this.findManyStrictByInChunks({
+      values: parentOids,
+      buildFilter: (parentFilter) => ({
+        teamId: teamOid,
+        parentId: parentFilter,
+        ...(includeDeleted ? {} : { deleteTime: null })
+      }),
+      projection: AGENT_SKILL_TREE_LINK_PROJECTION,
+      readSchema: AgentSkillTreeLinkReadSchema,
+      readOpts
+    });
   }
 
   /** 按显式字段集构建子树 Mongo 投影与对应窄 Zod Schema（始终包含 `_id` 用于环路守卫与递归展开）。 */
@@ -694,7 +669,7 @@ export class MongoAgentSkillRepository
 
   /**
    * 按层批查并按统一顺序返回指定节点及其全部后代（直接子节点按 `_id` 升序，防环、事务串行），
-   * 并按调用方实际投影收窄解析边界；`maxDepth` 默认 `defaultSubtreeMaxDepth`（20），超限抛错不返回残缺结果。
+   * 并按调用方实际投影收窄解析边界；`maxDepth` 默认 `null`（兼容存量超深树），可显式传非负整数限深。
    */
   findSubtree<TField extends AgentSkillField>(
     params: {
@@ -728,7 +703,7 @@ export class MongoAgentSkillRepository
     skillId,
     fields,
     includeDeleted = false,
-    maxDepth = defaultSubtreeMaxDepth,
+    maxDepth = null,
     tx,
     useReadReplica
   }: {
@@ -764,31 +739,27 @@ export class MongoAgentSkillRepository
     const visited = new Set<string>([root._id]);
     const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    // 与 OceanBase 对齐：按层分批 $in 并按子节点 _id 升序限量游标续读，防宽目录无界拉取且防环超限 Fail-Fast。
+    // 冻结索引 { teamId, parentId, deleteTime } 不含 _id：用游标流式分批读取避免 Mongo 阻塞内存 SORT，再于内存按 _id 升序保持双引擎遍历序一致。
     let frontier: Types.ObjectId[] = [rootOid];
     let depth = 0;
     while (frontier.length > 0) {
       depth += 1;
       const nextFrontier: Types.ObjectId[] = [];
       for (const chunk of this.chunkBatch(frontier)) {
-        let lastScannedId: unknown;
-        for (;;) {
-          const childDocs = await this.model
-            .find(
-              {
-                teamId: teamOid,
-                parentId: buildEqOrInFilter(chunk),
-                ...deleteFilter,
-                ...(lastScannedId !== undefined ? { _id: { $gt: lastScannedId } } : {})
-              },
-              childProjection,
-              readOpts
-            )
-            .sort({ _id: 1 })
-            .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
-            .lean();
-
-          for (const doc of childDocs) {
+        const cursor = this.model
+          .find(
+            {
+              teamId: teamOid,
+              parentId: buildEqOrInFilter(chunk),
+              ...deleteFilter
+            },
+            childProjection,
+            readOpts
+          )
+          .lean()
+          .cursor({ batchSize: DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE });
+        try {
+          for await (const doc of cursor) {
             const rawParentId = doc.parentId;
             const parentId =
               rawParentId !== undefined && rawParentId !== null ? String(rawParentId) : null;
@@ -813,18 +784,15 @@ export class MongoAgentSkillRepository
             }
             nextFrontier.push(this.oid(parsed._id));
           }
-
-          if (childDocs.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
-            break;
-          }
-          const tail = childDocs[childDocs.length - 1];
-          if (tail === undefined || tail._id === undefined || tail._id === null) {
-            break;
-          }
-          lastScannedId = tail._id;
+        } finally {
+          await cursor.close();
         }
       }
       frontier = nextFrontier;
+    }
+
+    for (const siblings of childrenByParent.values()) {
+      siblings.sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
     }
 
     return collectOrderedSubtreeNodes({ root, childrenByParent });
@@ -1367,8 +1335,6 @@ export class MongoAgentSkillRepository
     teamId,
     parentId,
     inheritPermission,
-    expectedParentId,
-    expectedInheritPermission,
     updateTime,
     tx
   }: {
@@ -1376,8 +1342,6 @@ export class MongoAgentSkillRepository
     teamId?: string;
     parentId: string | null;
     inheritPermission?: boolean;
-    expectedParentId?: string | null;
-    expectedInheritPermission?: boolean;
     updateTime?: Date;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -1393,27 +1357,10 @@ export class MongoAgentSkillRepository
       return false;
     }
 
-    const expectedParentOid =
-      expectedParentId === undefined
-        ? undefined
-        : expectedParentId === null
-          ? null
-          : this.tryOid(expectedParentId);
-    if (expectedParentOid === null && expectedParentId !== null) {
-      return false;
-    }
-
     const parentOid = parentId !== null ? this.oid(EntityIdStringSchema.parse(parentId)) : null;
     const filter: FilterQuery<AgentSkillMongoDoc> = {
       _id: idOid,
-      ...(teamOid !== undefined ? { teamId: teamOid } : {}),
-      ...(expectedParentOid !== undefined ? { parentId: expectedParentOid } : {}),
-      ...(expectedInheritPermission !== undefined
-        ? {
-            // 与 nullishToDefault(z.boolean(), true) 读语义对称：缺失或 null 视为 true。
-            inheritPermission: expectedInheritPermission ? { $in: [true, null] } : false
-          }
-        : {})
+      ...(teamOid !== undefined ? { teamId: teamOid } : {})
     };
     const res = await this.model.updateOne(
       filter,
