@@ -18,6 +18,8 @@ Before upgrading or rolling back, let users finish any sessions waiting for a se
 
 Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
 
+If you deploy from source, build the main application and Workers from the same version and upgrade or roll them back together. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
+
 ### Image updates
 
 ## 🚀 New features
@@ -31,11 +33,14 @@ Before upgrading integrations that manage chat feedback, check the permissions o
 3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection.
 4. **[Datasets & files]** DOCX parsing now uploads embedded images in parallel to reduce wait times for image-heavy documents while keeping each image in its original position.
 5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
+6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
+7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
 
 ## 🔒 Security fixes
 
 1. **[Teams & permissions]** When full-text viewing is disabled, Dataset citations now show only the chunks cited in the current answer. Citation IDs match regardless of letter case.
 2. **[Teams & permissions]** The app feedback management APIs now reject requests from visitors using shared links. Members and their personal API keys need the **View chat logs** permission. Members with only write access to the app can still annotate their own chats.
+3. **[System & operations]** FastGPT now checks the database server time when reading temporary images, model request records, and S3 upload sessions. Expired records are unavailable even before background cleanup runs.
 
 ## 🐛 Bug fixes
 
@@ -48,3 +53,5 @@ Before upgrading integrations that manage chat feedback, check the permissions o
 7. **[Workflows & Agents]** Fixed AI Chat file-input validation failures when importing Workflow JSON explicitly marked `sourceVersion: "4.14.6"`: before normalization drops the original evidence, verify upload settings, start-node outputs, and same-scope visibility. Restore reference mode when uploads are enabled with a single valid static `userFiles` output, or write `[]` when uploads are disabled and `userFiles` is omitted to keep history attachment parsing active.
 8. **[Chat experience]** Fixed an issue where a `<` in streamed reasoning could cause parts of the reasoning or its closing tag to appear in the answer.
 9. **[Chat experience]** Fixed an issue where escaped quotation marks in one suggested follow-up question caused the entire list to disappear.
+10. **[Chat experience]** The Dataset citations panel hides **Open the original text** when a citation has no source file or link. Users with the appropriate permissions can still download data or open the Dataset.
+11. **[Datasets & files]** Folder searches now skip previously visited folders and descend at most 32 levels to prevent circular references or deeply nested folders from stalling retrieval.
