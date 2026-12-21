@@ -11,6 +11,7 @@ import {
   type TestModelQuery
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { MemberRateLimitPolicy } from '@fastgpt/service/common/rateLimit/interface/member';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { resolveChannelForOperation } from '@fastgpt/service/core/ai/model/channel/resolve';
 import { testModelConnection } from '@fastgpt/service/core/ai/model/test';
@@ -32,7 +33,11 @@ async function handleDraftTest(
     bodySchema: TestDraftModelBodySchema
   }).body;
 
-  const actor = await authModelScope({ req, channelType });
+  const actor = await authModelScope({
+    req,
+    channelType,
+    rateLimitPolicy: MemberRateLimitPolicy.ModelTest
+  });
   // 草稿测试契约要求显式指定渠道；在 FastGPT 侧校验归属，避免旧版 AI Proxy 忽略分组隔离头导致跨作用域路由。
   await resolveChannelForOperation({ id: channelId, channelType, tmbId: actor.tmbId });
   const draftModel = {
@@ -63,7 +68,12 @@ async function handleInstalledTest(
   const {
     actor: { teamId, tmbId },
     models: [installedModel]
-  } = await authModelConfig({ req, modelIds: [modelId], channelType });
+  } = await authModelConfig({
+    req,
+    modelIds: [modelId],
+    channelType,
+    rateLimitPolicy: MemberRateLimitPolicy.ModelTest
+  });
 
   if (channelId !== undefined) {
     await resolveChannelForOperation({ id: channelId, channelType, tmbId });
