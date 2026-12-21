@@ -469,6 +469,9 @@ const deleteBatchWithChildren = async ({
         }
       }
 
+      // 子表循环结束后统一复核取消、时间预算与租约，确保 hasMoreChildren 提前返回与删除父行两条路径都会在提交前触发回滚。
+      assertBatchCanContinue();
+
       if (hasMoreChildren) {
         return {
           parentDeleted: 0,
@@ -477,7 +480,6 @@ const deleteBatchWithChildren = async ({
         };
       }
 
-      assertBatchCanContinue();
       const parentDeleteResult = await trx
         .deleteFrom(policy.table)
         .where(idColumn, 'in', lockedIds)

@@ -3251,4 +3251,299 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       await harness.close();
     }
   }, 90_000);
+
+  it('rolls back without progress callback when aborted or lease is lost during remaining-children probe', async () => {
+    const now = new Date('2026-12-21T10:00:00.000Z');
+    const expiredAt = new Date('2026-11-01T00:00:00.000Z');
+    const parentId = createEntityId();
+    const activeParentId = createEntityId();
+
+    const createStagedRunner = (opts: {
+      initialChildren: Record<string, number>;
+      childTables: readonly string[];
+      batchSize: number;
+      onProbe?: (params: { childTable: string; probeCount: number }) => void;
+    }) => {
+      const committedChildren: Record<string, number> = { ...opts.initialChildren };
+      const activeSiblingChildren: Record<string, number> = Object.fromEntries(
+        opts.childTables.map((table) => [table, 3])
+      );
+      let committedParentAlive = true;
+      let committedActiveParentAlive = true;
+      let stagedChildren: Record<string, number> | undefined;
+      let stagedActiveChildren: Record<string, number> | undefined;
+      let stagedParentAlive: boolean | undefined;
+      let stagedActiveParentAlive: boolean | undefined;
+      let commitCount = 0;
+      let rollbackCount = 0;
+      let probeCount = 0;
+      const progressEvents: OceanBaseTtlBatchProgress[] = [];
+
+      const { db: baseDb } = createMockOceanBaseKysely((q) => {
+        if (q.sql.includes('`_ttl_id`')) {
+          return {
+            rows: committedParentAlive ? [{ _ttl_id: parentId, _ttl_time: expiredAt }] : []
+          };
+        }
+        return { rows: [] };
+      });
+      const { db: txDb } = createMockOceanBaseKysely((q) => {
+        const lower = q.sql.toLowerCase();
+        if (lower.includes('for update')) {
+          const targetsExpired = q.parameters.includes(parentId) && stagedParentAlive;
+          const targetsActive = q.parameters.includes(activeParentId) && stagedActiveParentAlive;
+          return {
+            rows: [
+              ...(targetsExpired ? [{ _id: parentId }] : []),
+              ...(targetsActive ? [{ _id: activeParentId }] : [])
+            ]
+          };
+        }
+        for (const table of opts.childTables) {
+          if (lower.startsWith(`delete from \`${table}\``)) {
+            const limit = Number(q.parameters[q.parameters.length - 1]);
+            const targetActive = q.parameters.includes(activeParentId);
+            const targetExpired = q.parameters.includes(parentId);
+            let deleted = 0;
+            if (targetExpired && stagedChildren !== undefined) {
+              const take = Math.min(limit - deleted, stagedChildren[table] ?? 0);
+              stagedChildren[table] = (stagedChildren[table] ?? 0) - take;
+              deleted += take;
+            }
+            if (targetActive && stagedActiveChildren !== undefined) {
+              const take = Math.min(limit - deleted, stagedActiveChildren[table] ?? 0);
+              stagedActiveChildren[table] = (stagedActiveChildren[table] ?? 0) - take;
+              deleted += take;
+            }
+            return { rows: [], numAffectedRows: BigInt(deleted) };
+          }
+          if (lower.includes('`_ttl_exists`') && q.sql.includes(`\`${table}\``)) {
+            probeCount += 1;
+            opts.onProbe?.({ childTable: table, probeCount });
+            const hasExpired =
+              q.parameters.includes(parentId) && (stagedChildren?.[table] ?? 0) > 0;
+            const hasActive =
+              q.parameters.includes(activeParentId) && (stagedActiveChildren?.[table] ?? 0) > 0;
+            return { rows: hasExpired || hasActive ? [{ _ttl_exists: 1 }] : [] };
+          }
+        }
+        if (lower.startsWith('delete from `parent_items`')) {
+          let deleted = 0;
+          if (q.parameters.includes(parentId) && stagedParentAlive) {
+            stagedParentAlive = false;
+            deleted += 1;
+          }
+          if (q.parameters.includes(activeParentId) && stagedActiveParentAlive) {
+            stagedActiveParentAlive = false;
+            deleted += 1;
+          }
+          return { rows: [], numAffectedRows: BigInt(deleted) };
+        }
+        return { rows: [] };
+      });
+
+      const runtime = createMockOceanBaseTtlRuntime({
+        baseDb,
+        transactionRunner: async ({ execute }) => {
+          stagedChildren = { ...committedChildren };
+          stagedActiveChildren = { ...activeSiblingChildren };
+          stagedParentAlive = committedParentAlive;
+          stagedActiveParentAlive = committedActiveParentAlive;
+          try {
+            const result = await execute(txDb);
+            Object.assign(committedChildren, stagedChildren);
+            Object.assign(activeSiblingChildren, stagedActiveChildren);
+            committedParentAlive = stagedParentAlive;
+            committedActiveParentAlive = stagedActiveParentAlive;
+            commitCount += 1;
+            return result;
+          } catch (error) {
+            rollbackCount += 1;
+            throw error;
+          } finally {
+            stagedChildren = undefined;
+            stagedActiveChildren = undefined;
+            stagedParentAlive = undefined;
+            stagedActiveParentAlive = undefined;
+          }
+        }
+      });
+
+      const policy: OceanBaseTtlPolicy = {
+        id: 'core.probe_abort_test',
+        table: 'parent_items',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' },
+        childTables: opts.childTables.map((table) => ({ table, foreignKeyColumn: 'parent_id' })),
+        batchSize: opts.batchSize,
+        maxBatchesPerRun: 5
+      };
+
+      return {
+        runtime,
+        policy,
+        progressEvents,
+        snapshot: () => ({
+          committedChildren: { ...committedChildren },
+          activeSiblingChildren: { ...activeSiblingChildren },
+          committedParentAlive,
+          activeParentAlive: committedActiveParentAlive,
+          commitCount,
+          rollbackCount,
+          probeCount
+        })
+      };
+    };
+
+    // (a) Abort during SELECT 1 remaining-children probe on batch 2 (1,001 children, batchSize=500):
+    // batch 1 stays committed (500 deleted), batch 2 rolls back with zero second progress callback.
+    const abortController = new AbortController();
+    const abortCase = createStagedRunner({
+      initialChildren: { child_items: 1_001 },
+      childTables: ['child_items'],
+      batchSize: 500,
+      onProbe: ({ probeCount }) => {
+        if (probeCount === 2) {
+          abortController.abort();
+        }
+      }
+    });
+    try {
+      const report = await runOceanBaseTtlPolicy({
+        runtime: abortCase.runtime,
+        policy: abortCase.policy,
+        physicalDatasource: 'main',
+        now,
+        signal: abortController.signal,
+        onBatchCommitted: (progress) => abortCase.progressEvents.push(progress)
+      });
+      expect(report).toMatchObject({
+        status: 'capped',
+        reachedBatchLimit: true,
+        scannedRows: 1,
+        deletedRows: 0,
+        childDeletedRows: 500,
+        batchesExecuted: 1
+      });
+      expect(abortCase.progressEvents).toEqual([
+        {
+          cutoff: now,
+          scannedRows: 1,
+          deletedRows: 0,
+          childDeletedRows: 500,
+          batchesExecuted: 1
+        }
+      ]);
+      expect(abortCase.snapshot()).toEqual({
+        committedChildren: { child_items: 501 },
+        activeSiblingChildren: { child_items: 3 },
+        committedParentAlive: true,
+        activeParentAlive: true,
+        commitCount: 1,
+        rollbackCount: 1,
+        probeCount: 2
+      });
+    } finally {
+      await abortCase.runtime.close();
+    }
+
+    // (b) Lease loss during SELECT 1 remaining-children probe on batch 2:
+    // throws RedisLeaseLostError, rolls back batch 2, preserves batch 1 and active sibling rows.
+    const leaseKey = 'ob-ttl-cleanup:core:main';
+    let leaseLost = false;
+    const leaseCase = createStagedRunner({
+      initialChildren: { child_items: 1_001 },
+      childTables: ['child_items'],
+      batchSize: 500,
+      onProbe: ({ probeCount }) => {
+        if (probeCount === 2) {
+          leaseLost = true;
+        }
+      }
+    });
+    try {
+      await expect(
+        runOceanBaseTtlPolicy({
+          runtime: leaseCase.runtime,
+          policy: leaseCase.policy,
+          physicalDatasource: 'main',
+          now,
+          lease: {
+            signal: new AbortController().signal,
+            assertValid: () => {
+              if (leaseLost) {
+                throw new RedisLeaseLostError({ key: leaseKey, label: 'test' });
+              }
+            }
+          },
+          onBatchCommitted: (progress) => leaseCase.progressEvents.push(progress)
+        })
+      ).rejects.toBeInstanceOf(RedisLeaseLostError);
+      expect(leaseCase.progressEvents).toEqual([
+        {
+          cutoff: now,
+          scannedRows: 1,
+          deletedRows: 0,
+          childDeletedRows: 500,
+          batchesExecuted: 1
+        }
+      ]);
+      expect(leaseCase.snapshot()).toEqual({
+        committedChildren: { child_items: 501 },
+        activeSiblingChildren: { child_items: 3 },
+        committedParentAlive: true,
+        activeParentAlive: true,
+        commitCount: 1,
+        rollbackCount: 1,
+        probeCount: 2
+      });
+    } finally {
+      await leaseCase.runtime.close();
+    }
+
+    // (c) Abort during secondary child SELECT 1 probe when remainingChildBudget <= 0:
+    // rolls back child_a deletes and preserves parent, child_b, and active sibling rows.
+    const secondaryController = new AbortController();
+    const secondaryCase = createStagedRunner({
+      initialChildren: { child_a: 2, child_b: 1 },
+      childTables: ['child_a', 'child_b'],
+      batchSize: 2,
+      onProbe: ({ childTable }) => {
+        if (childTable === 'child_b') {
+          secondaryController.abort();
+        }
+      }
+    });
+    try {
+      const report = await runOceanBaseTtlPolicy({
+        runtime: secondaryCase.runtime,
+        policy: secondaryCase.policy,
+        physicalDatasource: 'main',
+        now,
+        signal: secondaryController.signal,
+        onBatchCommitted: (progress) => secondaryCase.progressEvents.push(progress)
+      });
+      expect(report).toMatchObject({
+        status: 'capped',
+        reachedBatchLimit: true,
+        scannedRows: 0,
+        deletedRows: 0,
+        childDeletedRows: 0,
+        batchesExecuted: 0
+      });
+      expect(secondaryCase.progressEvents).toEqual([]);
+      expect(secondaryCase.snapshot()).toEqual({
+        committedChildren: { child_a: 2, child_b: 1 },
+        activeSiblingChildren: { child_a: 3, child_b: 3 },
+        committedParentAlive: true,
+        activeParentAlive: true,
+        commitCount: 0,
+        rollbackCount: 1,
+        probeCount: 2
+      });
+    } finally {
+      await secondaryCase.runtime.close();
+    }
+  });
 });
