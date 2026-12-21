@@ -5,7 +5,7 @@ import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVe
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import type { Processor } from '@fastgpt/dal/redis/bullmq';
+import type { Job } from '@fastgpt/dal/redis/bullmq';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -90,7 +90,9 @@ export const deleteTeamAllSkills = async (teamId: string): Promise<void> => {
  * API 只负责把主记录标记为删除；这里再清理 S3、头像、沙箱、权限并硬删除主记录与版本记录。
  * 这样业务删除事务失败时不会提前删除外部资源，S3 失败时也可以由队列重试。
  */
-export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = async (job) => {
+export const agentSkillDeleteProcessor = async (
+  job: Pick<Job<AgentSkillDeleteJobData>, 'data'>
+): Promise<void> => {
   const { teamId, skillId } = job.data;
   const startTime = Date.now();
 

@@ -64,8 +64,6 @@ import {
 import { completePendingSkillCreation } from '../../../../core/ai/skill/manage/creation';
 import { importSkill } from '../../../../core/ai/skill/manage/import';
 import * as skillStorage from '../../../../core/ai/skill/package/storage';
-import type { Job } from '@fastgpt/dal/redis/bullmq';
-import type { AgentSkillDeleteJobData } from '../../../../core/ai/skill/delete';
 
 describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
   afterEach(async () => {
@@ -659,7 +657,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         }
         return { rows: [], numAffectedRows: 1n };
       });
-      const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+      const job = { data: { teamId, skillId } };
       return { queries, obTxSpy, run: () => agentSkillDeleteProcessor(job) };
     };
 
@@ -736,7 +734,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
           return { rows: [], numAffectedRows: 1n };
         });
 
-        const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+        const job = { data: { teamId, skillId } };
         await expect(agentSkillDeleteProcessor(job)).rejects.toThrow(
           expect.objectContaining({
             name: DbConfigurationError.name,
@@ -887,7 +885,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
           populated
         });
 
-      const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+      const job = { data: { teamId, skillId } };
       await expect(agentSkillDeleteProcessor(job)).resolves.toBeUndefined();
 
       expect(deleteSandboxesSpy).toHaveBeenCalledTimes(1);
@@ -1076,7 +1074,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       const seededChat = populated ? await seedSkillChatInMongo({ teamId, tmbId, skillId }) : null;
 
       try {
-        const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+        const job = { data: { teamId, skillId } };
         await expect(agentSkillDeleteProcessor(job)).resolves.toBeUndefined();
 
         expect(deleteSandboxesSpy).toHaveBeenCalledTimes(1);
