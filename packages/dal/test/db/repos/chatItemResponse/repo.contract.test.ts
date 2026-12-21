@@ -2448,9 +2448,11 @@ describe('ChatItemResponseRepository contract suite', () => {
             data: makeNodeResponse({ id: `n-${i}`, totalPoints: 1 })
           }));
           await repo.createMany({ items: noiseRows });
+          const existingReplayId = createEntityId();
           await repo.createMany({
             items: [
               {
+                _id: existingReplayId,
                 ...base,
                 teamId,
                 chatId: 'explain-cir',
@@ -2527,14 +2529,45 @@ describe('ChatItemResponseRepository contract suite', () => {
                 limit: 1
               })
             ).toBe(1);
+            const existingReplayInserted = await repo.createMany({
+              ignoreDuplicateIds: true,
+              items: [
+                {
+                  _id: existingReplayId,
+                  ...base,
+                  teamId,
+                  chatId: 'replay-existing-c4',
+                  chatItemDataId: 'ai-existing',
+                  data: makeNodeResponse({ id: 'r-existing', totalPoints: 1 })
+                },
+                {
+                  _id: createEntityId(),
+                  ...base,
+                  teamId,
+                  chatId: 'replay-existing-c4',
+                  chatItemDataId: 'ai-existing',
+                  data: makeNodeResponse({ id: 'r-new', totalPoints: 2 })
+                }
+              ]
+            });
+            expect(existingReplayInserted).toBe(1);
           });
           const plans = await capture.explainQueries(captured);
-          expect(plans.length).toBeGreaterThanOrEqual(8);
+          expect(plans.length).toBeGreaterThanOrEqual(9);
           for (const { sql: qSql, plan } of plans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
             expect(plan, qSql).toMatch(
               /fg_cir_src_chat_data_id|PRIMARY|range_key\(\[chat_item_responses\._id\]\)/i
             );
+          }
+          const idLookupPlans = plans.filter(({ sql: qSql }) =>
+            /^\s*select\s+`_id`\s+from\s+`chat_item_responses`\s+where\s+`_id`\s+(?:in|=)/i.test(
+              qSql
+            )
+          );
+          expect(idLookupPlans.length).toBeGreaterThanOrEqual(1);
+          for (const { sql: qSql, plan } of idLookupPlans) {
+            expect(plan, qSql).toMatch(/PRIMARY|range_key\(\[chat_item_responses\._id\]\)/i);
           }
           // Duplicate _id replay inside single batch returns exact inserted count.
           const dupId = createEntityId();

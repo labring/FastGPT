@@ -1,5 +1,6 @@
-import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
+import { mongo, Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -1526,8 +1527,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
 
         // patchValueInteractiveEntries 写路径严格校验卡片 status，拒绝未知状态静默降级落盘
-        await expect(
-          repo.patchValueInteractiveEntries({
+        const invalidInteractiveErr = await repo
+          .patchValueInteractiveEntries({
             id: a2._id,
             updates: [
               {
@@ -1541,7 +1542,16 @@ describe('ChatItemRepository behavioral contract suite', () => {
               }
             ]
           })
-        ).rejects.toThrow();
+          .catch((error: unknown) => error);
+        expect(invalidInteractiveErr).toBeInstanceOf(ZodError);
+        expect((invalidInteractiveErr as ZodError).issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'invalid_value',
+              path: ['interactive', 'status']
+            })
+          ])
+        );
 
         // patchValueInteractiveEntries 按下标移除 interactive 同时保留兄弟 text 字段
         expect(
@@ -1938,14 +1948,35 @@ describe('ChatItemRepository behavioral contract suite', () => {
             }
           });
         }
-        await expect(
+        const expectLegacyPointsRejected = async (
+          promise: Promise<unknown>,
+          expected: { mongoCode: number; mongoMessage: RegExp; oceanBaseMessage: RegExp }
+        ) => {
+          const error = await promise.catch((err: unknown) => err);
+          if (backend.dialect === 'mongo') {
+            expect(error).toBeInstanceOf(mongo.MongoServerError);
+            expect((error as mongo.MongoServerError).code).toBe(expected.mongoCode);
+            expect((error as mongo.MongoServerError).message).toMatch(expected.mongoMessage);
+          } else {
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as TypeError).message).toMatch(expected.oceanBaseMessage);
+          }
+        };
+        const badTotalPointsExpected = {
+          mongoCode: 14,
+          mongoMessage: /\$add only supports numeric or date types, not string/,
+          oceanBaseMessage:
+            /Invalid legacy inline responseData\.totalPoints: expected number, got string/
+        };
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogPageStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
             chatIds: ['chat-points-bad']
-          })
-        ).rejects.toThrow();
-        await expect(
+          }),
+          badTotalPointsExpected
+        );
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogExportStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
@@ -1955,8 +1986,9 @@ describe('ChatItemRepository behavioral contract suite', () => {
             needFeedback: false,
             needCustomFeedback: false,
             needAnnotated: false
-          })
-        ).rejects.toThrow();
+          }),
+          badTotalPointsExpected
+        );
 
         // Must-Fix 2: 非数组历史内联 responseData（例如字符串 '[]'）在两类积分聚合中均与 Mongo `$reduce` 一致拒绝。
         if (backend.dialect === 'mongo') {
@@ -1993,14 +2025,20 @@ describe('ChatItemRepository behavioral contract suite', () => {
             }
           });
         }
-        await expect(
+        const badResponseDataTypeExpected = {
+          mongoCode: 40080,
+          mongoMessage: /\$reduce requires that 'input' be an array/,
+          oceanBaseMessage: /Invalid legacy inline responseData: expected array, got string/
+        };
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogPageStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
             chatIds: ['chat-points-bad-str']
-          })
-        ).rejects.toThrow();
-        await expect(
+          }),
+          badResponseDataTypeExpected
+        );
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogExportStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
@@ -2010,8 +2048,9 @@ describe('ChatItemRepository behavioral contract suite', () => {
             needFeedback: false,
             needCustomFeedback: false,
             needAnnotated: false
-          })
-        ).rejects.toThrow();
+          }),
+          badResponseDataTypeExpected
+        );
       });
 
       it('enforces atomic Workflow Builder version CAS and task reference queries', async () => {
@@ -2839,6 +2878,11 @@ describe('ChatItemRepository behavioral contract suite', () => {
             ]
           });
           const explainWbVersion = makeWorkflowBuilderVersion(3);
+          await obDb
+            .updateTable(ChatItemTableName)
+            .set({ response_data: sqlOceanBaseJson([{ totalPoints: 2.5 }]) })
+            .where('_id', '=', ciE1!._id)
+            .execute();
           await sql`ANALYZE TABLE chatitems`.execute(obDb);
           const scope = {
             sourceType: ChatSourceTypeEnum.app,
@@ -2946,8 +2990,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
                   sourceId: appId,
                   chatIds: ['explain-ci']
                 })
-              ).get('explain-ci')?.messageCount
-            ).toBe(3);
+              ).get('explain-ci')
+            ).toMatchObject({ messageCount: 3, totalPointsFromChatItem: 2.5 });
             expect(
               (
                 await repo.aggregateAppLogExportStats({
@@ -2960,8 +3004,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
                   needCustomFeedback: true,
                   needAnnotated: true
                 })
-              ).get('explain-ci')?.messageCount
-            ).toBe(3);
+              ).get('explain-ci')
+            ).toMatchObject({ messageCount: 3, totalPointsFromChatItem: 2.5 });
             expect(
               await repo.listWorkflowBuilderTaskReferenceItems({
                 ...scope,
@@ -3150,6 +3194,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
               return /fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
             })();
             expect(plan, qSql).toMatch(expectedIndex);
+          }
+          const legacyPointsPlans = plans.filter(({ sql: qSql }) =>
+            /^\s*select\b[\s\S]*`?response_data`?\s+is\s+not\s+null\b/i.test(qSql)
+          );
+          expect(legacyPointsPlans.length).toBeGreaterThanOrEqual(1);
+          for (const { sql: qSql, plan } of legacyPointsPlans) {
+            expect(plan, qSql).toMatch(/fg_ci_src_chat_data/i);
           }
         }
       });

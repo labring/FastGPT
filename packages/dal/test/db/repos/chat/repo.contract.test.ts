@@ -1,6 +1,7 @@
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
@@ -1650,28 +1651,35 @@ describe('ChatRepository live contract', () => {
           const total = await repo.countAppLogs({ filter });
           expect(total).toBe(6);
 
-          const invalidFeedbackFilter: ChatAppLogFilter = {
-            ...filter,
-            feedbackType: JSON.parse('"invalid_feedback"')
+          const expectInvalidAppLogFilter = async (
+            filterOverride: Partial<ChatAppLogFilter>,
+            expectedPath: 'feedbackType' | 'errorFilter'
+          ) => {
+            const error = await repo
+              .listAppLogsPage({
+                filter: { ...filter, ...filterOverride },
+                sort: { updateTime: -1, _id: -1 },
+                limit: 3
+              })
+              .catch((err: unknown) => err);
+            expect(error).toBeInstanceOf(ZodError);
+            expect((error as ZodError).issues).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  code: 'invalid_value',
+                  path: [expectedPath]
+                })
+              ])
+            );
           };
-          const invalidErrorFilter: ChatAppLogFilter = {
-            ...filter,
-            errorFilter: JSON.parse('"invalid_error"')
-          };
-          await expect(
-            repo.listAppLogsPage({
-              filter: invalidFeedbackFilter,
-              sort: { updateTime: -1, _id: -1 },
-              limit: 3
-            })
-          ).rejects.toThrow();
-          await expect(
-            repo.listAppLogsPage({
-              filter: invalidErrorFilter,
-              sort: { updateTime: -1, _id: -1 },
-              limit: 3
-            })
-          ).rejects.toThrow();
+          await expectInvalidAppLogFilter(
+            { feedbackType: JSON.parse('"invalid_feedback"') },
+            'feedbackType'
+          );
+          await expectInvalidAppLogFilter(
+            { errorFilter: JSON.parse('"invalid_error"') },
+            'errorFilter'
+          );
 
           const stream = repo.openAppLogExportStream({
             filter,
