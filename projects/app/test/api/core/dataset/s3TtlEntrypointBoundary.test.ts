@@ -406,7 +406,9 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           );
         } else {
           expect(mockObAppUpdates).toHaveLength(1);
-          expect(mockObAppUpdates[0]?.parameters).toContain('hybrid-ob-updated');
+          expect(mockObAppUpdates[0]?.parameters).toContainEqual(
+            Buffer.from('hybrid-ob-updated', 'utf8')
+          );
           expect(mockObAppUpdates[0]?.parameters).toContain(hybridObAppId);
         }
         expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');

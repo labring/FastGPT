@@ -1622,6 +1622,141 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       })
     ).toEqual([expect.objectContaining({ _id: expectedScanIds[0] })]);
   });
+
+  it('rejects invalid and trailing-space entity IDs consistently in model issue scan/update and folder ancestor rewrites', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const versionId = createEntityId();
+
+    const rootFolder = await repo.create({
+      data: { teamId, tmbId, name: 'Strict Root', type: AppTypeEnum.folder }
+    });
+    const childFolder = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Strict Child',
+        type: AppTypeEnum.folder,
+        parentId: rootFolder._id,
+        ancestorIds: [rootFolder._id]
+      }
+    });
+
+    // 非法外层 item.id 仍按既有契约跳过，不抛错也不破坏原路径
+    await repo.bulkUpdateFolderAncestorIds({
+      teamId,
+      type: AppTypeEnum.folder,
+      updates: [{ id: 'bad-id', ancestorIds: [rootFolder._id] }]
+    });
+    // ancestorIds 含非法或尾空格 ID 时两库均须拒绝，且主表/子表路径保持原值仍可正常回读
+    for (const badAncestorId of ['bad-id', `${rootFolder._id} `]) {
+      await expect(
+        repo.bulkUpdateFolderAncestorIds({
+          teamId,
+          type: AppTypeEnum.folder,
+          updates: [{ id: childFolder._id, ancestorIds: [rootFolder._id, badAncestorId] }]
+        })
+      ).rejects.toThrow();
+    }
+    expect((await repo.findById({ id: childFolder._id }))?.ancestorIds).toEqual([rootFolder._id]);
+    expect(
+      (
+        await repo.findActiveFolderScopeNodeById({
+          id: childFolder._id,
+          teamId,
+          types: [AppTypeEnum.folder]
+        })
+      )?.ancestorIds
+    ).toEqual([rootFolder._id]);
+
+    const publishedApp = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Strict Model Issue App',
+        type: AppTypeEnum.simple
+      }
+    });
+    await repo.updatePublishedVersionAndNodeVersion({
+      id: publishedApp._id,
+      versionId,
+      modelIssues: [{ modelId: 'm1', status: 'disabled' }]
+    });
+
+    // 缺 publishedVersionId 时保持早退 null / false 契约
+    expect(
+      await repo.findModelIssueScanRow({
+        _id: publishedApp._id,
+        teamId,
+        publishedVersionId: undefined
+      })
+    ).toBeNull();
+    expect(
+      await repo.updateModelIssuesIfCurrent({
+        expected: { _id: publishedApp._id, teamId, publishedVersionId: undefined },
+        patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
+      })
+    ).toBe(false);
+
+    // 合法大写 24-hex 规范化后可正常读取与更新
+    const upperScanRow = await repo.findModelIssueScanRow({
+      _id: publishedApp._id.toUpperCase(),
+      teamId: teamId.toUpperCase(),
+      publishedVersionId: versionId.toUpperCase()
+    });
+    expect(upperScanRow?._id).toBe(publishedApp._id);
+    expect(upperScanRow?.modelIssues).toEqual([{ modelId: 'm1', status: 'disabled' }]);
+
+    // _id / teamId / publishedVersionId 为非法或带尾空格时两库均须拒绝且不改写 m1
+    for (const badId of ['bad-id', `${publishedApp._id} `]) {
+      await expect(
+        repo.findModelIssueScanRow({ _id: badId, teamId, publishedVersionId: versionId })
+      ).rejects.toThrow();
+      await expect(
+        repo.updateModelIssuesIfCurrent({
+          expected: { _id: badId, teamId, publishedVersionId: versionId },
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
+        })
+      ).rejects.toThrow();
+    }
+    for (const badTeamId of ['bad-id', `${teamId} `]) {
+      await expect(
+        repo.findModelIssueScanRow({
+          _id: publishedApp._id,
+          teamId: badTeamId,
+          publishedVersionId: versionId
+        })
+      ).rejects.toThrow();
+      await expect(
+        repo.updateModelIssuesIfCurrent({
+          expected: { _id: publishedApp._id, teamId: badTeamId, publishedVersionId: versionId },
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
+        })
+      ).rejects.toThrow();
+    }
+    for (const badVersionId of ['bad-id', `${versionId} `]) {
+      await expect(
+        repo.findModelIssueScanRow({
+          _id: publishedApp._id,
+          teamId,
+          publishedVersionId: badVersionId
+        })
+      ).rejects.toThrow();
+      await expect(
+        repo.updateModelIssuesIfCurrent({
+          expected: { _id: publishedApp._id, teamId, publishedVersionId: badVersionId },
+          patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
+        })
+      ).rejects.toThrow();
+    }
+
+    const unchanged = await repo.findModelIssueScanRow({
+      _id: publishedApp._id,
+      teamId,
+      publishedVersionId: versionId
+    });
+    expect(unchanged?.modelIssues).toEqual([{ modelId: 'm1', status: 'disabled' }]);
+  });
 });
 
 describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid verification', () => {

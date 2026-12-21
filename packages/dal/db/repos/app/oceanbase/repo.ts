@@ -2,6 +2,7 @@ import { sql, type Kysely, type RawBuilder, type SelectQueryBuilder, type SqlBoo
 import type z from 'zod';
 import {
   createEntityId,
+  EntityIdStringSchema,
   isValidEntityId,
   normalizeEntityId,
   toUniqueEntityIds
@@ -3138,9 +3139,9 @@ export class OceanBaseAppRepository
     if (!publishedVersionId) {
       return null;
     }
-    const normalizedId = this.normalizeId(_id);
-    const normalizedTeamId = this.normalizeId(teamId);
-    const normalizedVersionId = this.normalizeId(publishedVersionId);
+    const normalizedId = EntityIdStringSchema.parse(_id);
+    const normalizedTeamId = EntityIdStringSchema.parse(teamId);
+    const normalizedVersionId = EntityIdStringSchema.parse(publishedVersionId);
     const row = await executor
       .selectFrom(AppTableName)
       .select(MODEL_ISSUE_SCAN_COLUMNS)
@@ -3172,9 +3173,9 @@ export class OceanBaseAppRepository
     if (!expected.publishedVersionId) {
       return false;
     }
-    const normalizedId = this.normalizeId(expected._id);
-    const normalizedTeamId = this.normalizeId(expected.teamId);
-    const normalizedVersionId = this.normalizeId(expected.publishedVersionId);
+    const normalizedId = EntityIdStringSchema.parse(expected._id);
+    const normalizedTeamId = EntityIdStringSchema.parse(expected.teamId);
+    const normalizedVersionId = EntityIdStringSchema.parse(expected.publishedVersionId);
 
     return writeTx.run(async (exec, activeTx) => {
       const locked = await exec
@@ -3709,7 +3710,7 @@ export class OceanBaseAppRepository
       if (normalizedId !== null) {
         normalizedMap.set(
           normalizedId,
-          item.ancestorIds.map((ancestorId) => this.normalizeId(ancestorId))
+          item.ancestorIds.map((ancestorId) => EntityIdStringSchema.parse(ancestorId))
         );
       }
     }
