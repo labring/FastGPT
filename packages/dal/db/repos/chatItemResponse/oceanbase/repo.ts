@@ -1,6 +1,7 @@
 import {
   sql,
   type Expression,
+  type ExpressionBuilder,
   type InsertObject,
   type Kysely,
   type SelectQueryBuilder,
@@ -637,6 +638,20 @@ export class OceanBaseChatItemResponseRepository
       return 0;
     }
 
+    const orderByColumns = ['chat_id', 'chat_item_data_id_hash', '_id'] as const;
+    const buildScope =
+      (chunk?: readonly string[]) =>
+      (eb: ExpressionBuilder<ChatItemResponseDatabase, typeof ChatItemResponseTableName>) => {
+        const conds: Expression<SqlBool>[] = [
+          eb('source_type', '=', validSourceType),
+          eb('app_id', '=', appId)
+        ];
+        if (chunk !== undefined) {
+          conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
+        }
+        return eb.and(conds);
+      };
+
     if (limit !== undefined) {
       const uniqueChatIds = chatIds !== undefined ? Array.from(new Set(chatIds)) : undefined;
       if (uniqueChatIds !== undefined && uniqueChatIds.length === 0) {
@@ -655,16 +670,8 @@ export class OceanBaseChatItemResponseRepository
       for (const chunk of chunks) {
         const deleted = await this.deleteManyPage({
           limit: limit - deletedTotal,
-          applyScope: (eb) => {
-            const conds: Expression<SqlBool>[] = [
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId)
-            ];
-            if (chunk !== undefined) {
-              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
-            }
-            return eb.and(conds);
-          },
+          applyScope: buildScope(chunk),
+          orderByColumns,
           tx
         });
         deletedTotal += deleted;
@@ -678,14 +685,13 @@ export class OceanBaseChatItemResponseRepository
     if (chatIds === undefined) {
       if (tx === undefined) {
         return this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([eb('source_type', '=', validSourceType), eb('app_id', '=', appId)])
+          applyScope: buildScope(),
+          orderByColumns
         });
       }
       const res = await executor
         .deleteFrom(ChatItemResponseTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId)
+        .where(buildScope())
         .executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
     }
@@ -699,20 +705,14 @@ export class OceanBaseChatItemResponseRepository
     for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE)) {
       if (tx === undefined) {
         deletedTotal += await this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId),
-              sqlOceanBaseVarbinaryIn('chat_id', chunk)
-            ])
+          applyScope: buildScope(chunk),
+          orderByColumns
         });
         continue;
       }
       const res = await executor
         .deleteFrom(ChatItemResponseTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId)
-        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
+        .where(buildScope(chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }

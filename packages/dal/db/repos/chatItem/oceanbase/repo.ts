@@ -27,6 +27,7 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
+  decodeOceanBaseThreeStateJson,
   decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -174,14 +175,29 @@ const decodeThreeStateResponseData = (
   rawValue: unknown,
   jsonType: unknown
 ): unknown[] | null | undefined => {
-  if (jsonType === null || jsonType === undefined) {
-    return undefined;
+  const parsed = decodeOceanBaseThreeStateJson(rawValue, jsonType);
+  return parsed === null || Array.isArray(parsed) ? parsed : undefined;
+};
+
+type ProjectedJsonTypeSelect =
+  | AliasedRawBuilder<string | null, 'response_data_json_type'>
+  | AliasedRawBuilder<string | null, 'admin_feedback_json_type'>;
+
+const appendProjectedJsonTypeSelects = (
+  columns: readonly (keyof ChatItemOceanBaseRow)[],
+  fieldSpec: Pick<
+    ReturnType<typeof validateSelectableFields>,
+    'includeResponseDataType' | 'includeAdminFeedbackType'
+  >
+): Array<keyof ChatItemOceanBaseRow | ProjectedJsonTypeSelect> => {
+  const selectList: Array<keyof ChatItemOceanBaseRow | ProjectedJsonTypeSelect> = [...columns];
+  if (fieldSpec.includeResponseDataType) {
+    selectList.push(sql<string | null>`JSON_TYPE(response_data)`.as('response_data_json_type'));
   }
-  if (jsonType === 'NULL') {
-    return null;
+  if (fieldSpec.includeAdminFeedbackType) {
+    selectList.push(sql<string | null>`JSON_TYPE(admin_feedback)`.as('admin_feedback_json_type'));
   }
-  const parsed = parseOceanBaseJsonColumn(rawValue);
-  return Array.isArray(parsed) ? parsed : undefined;
+  return selectList;
 };
 
 const projectQuoteAuthResponseNode = (node: unknown): unknown => {
@@ -213,6 +229,7 @@ const validateSelectableFields = (fields?: readonly ChatItemSelectableField[]) =
   const validFields: ChatItemSelectableField[] = [];
   const columnSet = new Set<keyof ChatItemOceanBaseRow>(['_id']);
   let includeResponseDataType = false;
+  let includeAdminFeedbackType = false;
   if (fields !== undefined) {
     for (const field of fields) {
       const valid = ChatItemSelectableFieldSchema.parse(field);
@@ -222,14 +239,24 @@ const validateSelectableFields = (fields?: readonly ChatItemSelectableField[]) =
       }
       if (valid === 'responseData') {
         includeResponseDataType = true;
+      } else if (valid === 'adminFeedback') {
+        includeAdminFeedbackType = true;
       }
     }
   }
-  return { validFields, columns: [...columnSet], includeResponseDataType };
+  return {
+    validFields,
+    columns: [...columnSet],
+    includeResponseDataType,
+    includeAdminFeedbackType
+  };
 };
 
 const mapProjectedRow = (
-  row: Partial<Selectable<ChatItemOceanBaseRow>> & { response_data_json_type?: string | null },
+  row: Partial<Selectable<ChatItemOceanBaseRow>> & {
+    response_data_json_type?: string | null;
+    admin_feedback_json_type?: string | null;
+  },
   validFields: readonly ChatItemSelectableField[]
 ): Record<string, unknown> => {
   const mapped: Record<string, unknown> = { _id: row._id };
@@ -251,14 +278,13 @@ const mapProjectedRow = (
           mapped.memories = parseOceanBaseJsonColumn(row.memories);
         }
         break;
-      case 'adminFeedback':
-        if (row.admin_feedback !== null && row.admin_feedback !== undefined) {
-          const parsed = parseOceanBaseJsonColumn(row.admin_feedback);
-          if (parsed !== null && parsed !== undefined) {
-            mapped.adminFeedback = parsed;
-          }
+      case 'adminFeedback': {
+        const af = decodeOceanBaseThreeStateJson(row.admin_feedback, row.admin_feedback_json_type);
+        if (af !== undefined) {
+          mapped.adminFeedback = af;
         }
         break;
+      }
       case 'userGoodFeedback': {
         const fb = decodeOceanBaseThreeStateString(
           row.user_good_feedback,
@@ -427,19 +453,20 @@ export class OceanBaseChatItemRepository
 
   private async selectProjectedRows(
     executor: Kysely<ChatItemDatabase>,
-    { validFields, columns, includeResponseDataType }: ReturnType<typeof validateSelectableFields>,
+    fieldSpec: ReturnType<typeof validateSelectableFields>,
     applyQuery: (
       qb: SelectQueryBuilder<ChatItemDatabase, typeof ChatItemTableName, Record<string, never>>
     ) => SelectQueryBuilder<ChatItemDatabase, typeof ChatItemTableName, Record<string, never>>
   ): Promise<Record<string, unknown>[]> {
     const filtered = applyQuery(executor.selectFrom(ChatItemTableName));
-    const baseSelect = filtered.select(columns);
-    const rows = includeResponseDataType
-      ? await baseSelect
-          .select(sql<string | null>`JSON_TYPE(response_data)`.as('response_data_json_type'))
-          .execute()
-      : await baseSelect.execute();
-    return rows.map((row) => mapProjectedRow(row, validFields));
+    const selectList = appendProjectedJsonTypeSelects(fieldSpec.columns, fieldSpec);
+    const rows = (await filtered.select(selectList).execute()) as Array<
+      Partial<Selectable<ChatItemOceanBaseRow>> & {
+        response_data_json_type?: string | null;
+        admin_feedback_json_type?: string | null;
+      }
+    >;
+    return rows.map((row) => mapProjectedRow(row, fieldSpec.validFields));
   }
 
   async createMany({
@@ -581,6 +608,20 @@ export class OceanBaseChatItemRepository
       return 0;
     }
 
+    const orderByColumns = ['chat_id', 'delete_time', '_id'] as const;
+    const buildScope =
+      (chunk?: readonly string[]) =>
+      (eb: ExpressionBuilder<ChatItemDatabase, typeof ChatItemTableName>) => {
+        const conds: Expression<SqlBool>[] = [
+          eb('source_type', '=', validSourceType),
+          eb('app_id', '=', appId)
+        ];
+        if (chunk !== undefined) {
+          conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
+        }
+        return eb.and(conds);
+      };
+
     if (limit !== undefined) {
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT) {
         throw new RangeError('Invalid deletion page size');
@@ -598,16 +639,8 @@ export class OceanBaseChatItemRepository
       for (const chunk of chunks) {
         const deleted = await this.deleteManyPage({
           limit: limit - deletedTotal,
-          applyScope: (eb) => {
-            const conds: Expression<SqlBool>[] = [
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId)
-            ];
-            if (chunk !== undefined) {
-              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
-            }
-            return eb.and(conds);
-          },
+          applyScope: buildScope(chunk),
+          orderByColumns,
           tx
         });
         deletedTotal += deleted;
@@ -621,14 +654,13 @@ export class OceanBaseChatItemRepository
     if (chatIds === undefined) {
       if (tx === undefined) {
         return this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([eb('source_type', '=', validSourceType), eb('app_id', '=', appId)])
+          applyScope: buildScope(),
+          orderByColumns
         });
       }
       const res = await executor
         .deleteFrom(ChatItemTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId)
+        .where(buildScope())
         .executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
     }
@@ -642,20 +674,14 @@ export class OceanBaseChatItemRepository
     for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_CHUNK_SIZE)) {
       if (tx === undefined) {
         deletedTotal += await this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId),
-              sqlOceanBaseVarbinaryIn('chat_id', chunk)
-            ])
+          applyScope: buildScope(chunk),
+          orderByColumns
         });
         continue;
       }
       const res = await executor
         .deleteFrom(ChatItemTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId)
-        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
+        .where(buildScope(chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }
@@ -1598,12 +1624,7 @@ export class OceanBaseChatItemRepository
       selectCols.add('obj');
       selectCols.add('value');
     }
-    const selectList: Array<
-      keyof ChatItemOceanBaseRow | AliasedRawBuilder<string | null, 'response_data_json_type'>
-    > = [...selectCols];
-    if (fieldSpec.includeResponseDataType) {
-      selectList.push(sql<string | null>`JSON_TYPE(response_data)`.as('response_data_json_type'));
-    }
+    const selectList = appendProjectedJsonTypeSelects([...selectCols], fieldSpec);
 
     const refIdSet = new Set(uniqueReferenceIds);
     const toolNameSet = new Set(uniqueToolNames);

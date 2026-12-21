@@ -25,6 +25,7 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
+  decodeOceanBaseThreeStateJson,
   decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -1821,6 +1822,24 @@ export class OceanBaseChatRepository
       return 0;
     }
 
+    const orderByColumns = ['chat_id', '_id'] as const;
+    const buildScope =
+      (chunk?: readonly string[]) =>
+      (eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) => {
+        const conds: Expression<SqlBool>[] = [
+          eb('source_type', '=', validSourceType),
+          eb('app_id', '=', appId)
+        ];
+        const ownerCond = this.buildOwnerPredicate(eb, owner);
+        if (ownerCond !== null) {
+          conds.push(ownerCond);
+        }
+        if (chunk !== undefined) {
+          conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
+        }
+        return eb.and(conds);
+      };
+
     if (limit !== undefined) {
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT) {
         throw new RangeError('Invalid deletion page size');
@@ -1836,20 +1855,8 @@ export class OceanBaseChatRepository
       for (const chunk of chunks) {
         const deleted = await this.deleteManyPage({
           limit: limit - deletedTotal,
-          applyScope: (eb) => {
-            const conds: Expression<SqlBool>[] = [
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId)
-            ];
-            const ownerCond = this.buildOwnerPredicate(eb, owner);
-            if (ownerCond !== null) {
-              conds.push(ownerCond);
-            }
-            if (chunk !== undefined) {
-              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
-            }
-            return eb.and(conds);
-          },
+          applyScope: buildScope(chunk),
+          orderByColumns,
           tx
         });
         deletedTotal += deleted;
@@ -1863,25 +1870,11 @@ export class OceanBaseChatRepository
     if (chatIds === undefined) {
       if (tx === undefined) {
         return this.deleteAllPages({
-          applyScope: (eb) => {
-            const conds: Expression<SqlBool>[] = [
-              eb('source_type', '=', validSourceType),
-              eb('app_id', '=', appId)
-            ];
-            const ownerCond = this.buildOwnerPredicate(eb, owner);
-            if (ownerCond !== null) {
-              conds.push(ownerCond);
-            }
-            return eb.and(conds);
-          }
+          applyScope: buildScope(),
+          orderByColumns
         });
       }
-      let query = executor
-        .deleteFrom(ChatTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId);
-      query = this.applyOwnerFilter(query, owner);
-      const res = await query.executeTakeFirst();
+      const res = await executor.deleteFrom(ChatTableName).where(buildScope()).executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
     }
 
@@ -1892,13 +1885,10 @@ export class OceanBaseChatRepository
 
     let deletedTotal = 0;
     for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_CHUNK_SIZE)) {
-      let query = executor
+      const res = await executor
         .deleteFrom(ChatTableName)
-        .where('source_type', '=', validSourceType)
-        .where('app_id', '=', appId)
-        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk));
-      query = this.applyOwnerFilter(query, owner);
-      const res = await query.executeTakeFirst();
+        .where(buildScope(chunk))
+        .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }
     return deletedTotal;
@@ -2123,15 +2113,6 @@ export class OceanBaseChatRepository
     ) => this.applyAppLogFilter(base, filter, slice);
     const parseList = (rows: readonly unknown[]) =>
       this.parseList(rows, ChatAppLogExportRowReadSchema);
-    const decodeExportVariables = (rawValue: unknown, rawJsonType: unknown) => {
-      if (rawJsonType === null || rawJsonType === undefined) {
-        return undefined;
-      }
-      if (String(rawJsonType).toUpperCase() === 'NULL') {
-        return null;
-      }
-      return parseOceanBaseJsonColumn(rawValue);
-    };
     const toExportRow = (row: Record<string, unknown>) => ({
       _id: row._id,
       chatId: parseOceanBaseUtf8Binary(row.chat_id),
@@ -2150,7 +2131,7 @@ export class OceanBaseChatRepository
       tmbId: row.tmb_id,
       ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
       ...(needVariables
-        ? { variables: decodeExportVariables(row.variables, row.variables_json_type) }
+        ? { variables: decodeOceanBaseThreeStateJson(row.variables, row.variables_json_type) }
         : {}),
       metadata: parseOceanBaseJsonColumn(row.metadata) ?? undefined
     });

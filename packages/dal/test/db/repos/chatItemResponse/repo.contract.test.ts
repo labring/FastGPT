@@ -13,6 +13,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { sql } from 'kysely';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, DbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -2745,6 +2746,136 @@ describe('ChatItemResponseRepository contract suite', () => {
         expect(byId.get(idNumStr)?.data?.toolId).toBe('true');
         expect(byId.get(idNumStr)?.data?.quoteList?.[0]).not.toHaveProperty('q');
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_cir_src_chat_data_id without sort or full scan on interleaved whole-source paged deletes', async () => {
+          const repo = injectRepo(ChatItemResponseRepoToken);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemResponseDatabase>;
+          const targetTeamId = createEntityId();
+          const targetAppId = createEntityId();
+          const sameTenantOtherAppId = createEntityId();
+          const otherTeamId = createEntityId();
+          const otherTeamAppId = createEntityId();
+          const now = new Date('2026-12-01T00:00:00.000Z');
+
+          const makeRow = (teamId: string, appId: string, chatId: string, idx: number) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            source_type: ChatSourceTypeEnum.app,
+            app_id: appId,
+            chat_id: Buffer.from(chatId, 'utf8'),
+            chat_item_data_id: `cir-d-${idx}`,
+            total_points: 1,
+            data: sqlOceanBaseJson({ id: `n-${idx}`, totalPoints: 1 }),
+            time: now
+          });
+
+          const rows: Array<ReturnType<typeof makeRow>> = [];
+          const totalTarget = 4001;
+          const totalSameTenantOther = 600;
+          const totalOtherTenant = 4005;
+          for (let i = 0; i < Math.max(totalTarget, totalOtherTenant); i++) {
+            if (i < totalTarget) {
+              rows.push(makeRow(targetTeamId, targetAppId, `ws-target-${i % 13}`, i));
+            }
+            if (i < totalSameTenantOther) {
+              rows.push(makeRow(targetTeamId, sameTenantOtherAppId, `ws-other-src-${i % 7}`, i));
+            }
+            if (i < totalOtherTenant) {
+              rows.push(makeRow(otherTeamId, otherTeamAppId, `ws-other-tenant-${i % 11}`, i));
+            }
+          }
+          for (let i = 0; i < rows.length; i += 400) {
+            await obDb
+              .insertInto(ChatItemResponseTableName)
+              .values(rows.slice(i, i + 400))
+              .execute();
+          }
+          await sql`ANALYZE TABLE chat_item_responses`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemResponseRepoToken
+          });
+          const page1 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const page2 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const selectPlans = await capture.explainQueries(
+            [...page1, ...page2].filter((q) => /^\s*select\b/i.test(q.sql))
+          );
+          expect(selectPlans).toHaveLength(2);
+          for (const { sql: qSql, plan } of selectPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_cir_src_chat_data_id/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+          }
+
+          const countByApp = async (appId: string) => {
+            const res = await obDb
+              .selectFrom(ChatItemResponseTableName)
+              .select((eb) => eb.fn.countAll<string>().as('cnt'))
+              .where('app_id', '=', appId)
+              .executeTakeFirstOrThrow();
+            return Number(res.cnt);
+          };
+          expect(await countByApp(targetAppId)).toBe(1);
+          expect(await countByApp(sameTenantOtherAppId)).toBe(totalSameTenantOther);
+          expect(await countByApp(otherTeamAppId)).toBe(totalOtherTenant);
+
+          // Single & multi chatIds deleteBySource EXPLAIN must not regress.
+          const chatIdAppId = createEntityId();
+          await obDb
+            .insertInto(ChatItemResponseTableName)
+            .values([
+              makeRow(targetTeamId, chatIdAppId, 'cid-1', 1),
+              makeRow(targetTeamId, chatIdAppId, 'cid-2', 2),
+              makeRow(targetTeamId, chatIdAppId, 'cid-3', 3)
+            ])
+            .execute();
+          const cidCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-1'],
+                limit: 10
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-2', 'cid-3'],
+                limit: 10
+              })
+            ).toBe(2);
+          });
+          const cidPlans = await capture.explainQueries(cidCaptured);
+          expect(cidPlans.length).toBeGreaterThanOrEqual(4);
+          for (const { sql: qSql, plan } of cidPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_cir_src_chat_data_id|PRIMARY|range_key/i);
+          }
+        }, 120_000);
+      }
     });
   }
 });

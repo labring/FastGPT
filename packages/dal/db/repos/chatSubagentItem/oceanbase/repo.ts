@@ -1,4 +1,4 @@
-import { type Expression, type SqlBool } from 'kysely';
+import { type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import {
@@ -153,6 +153,20 @@ export class OceanBaseChatSubagentItemRepository
       return 0;
     }
 
+    const orderByColumns = ['root_chat_id', '_id'] as const;
+    const buildScope =
+      (chunk?: readonly string[]) =>
+      (eb: ExpressionBuilder<ChatSubagentItemDatabase, typeof ChatSubagentItemTableName>) => {
+        const conds: Expression<SqlBool>[] = [
+          eb('root_source_type', '=', validSourceType),
+          eb('root_source_id', '=', rootSourceId)
+        ];
+        if (chunk !== undefined) {
+          conds.push(sqlOceanBaseVarbinaryIn('root_chat_id', chunk));
+        }
+        return eb.and(conds);
+      };
+
     if (params.limit !== undefined) {
       if (
         !Number.isInteger(params.limit) ||
@@ -174,16 +188,8 @@ export class OceanBaseChatSubagentItemRepository
       for (const chunk of chunks) {
         const deleted = await this.deleteManyPage({
           limit: params.limit - deletedTotal,
-          applyScope: (eb) => {
-            const conds: Expression<SqlBool>[] = [
-              eb('root_source_type', '=', validSourceType),
-              eb('root_source_id', '=', rootSourceId)
-            ];
-            if (chunk !== undefined) {
-              conds.push(sqlOceanBaseVarbinaryIn('root_chat_id', chunk));
-            }
-            return eb.and(conds);
-          },
+          applyScope: buildScope(chunk),
+          orderByColumns,
           tx: params.tx
         });
         deletedTotal += deleted;
@@ -197,17 +203,13 @@ export class OceanBaseChatSubagentItemRepository
     if (params.chatIds === undefined) {
       if (params.tx === undefined) {
         return this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([
-              eb('root_source_type', '=', validSourceType),
-              eb('root_source_id', '=', rootSourceId)
-            ])
+          applyScope: buildScope(),
+          orderByColumns
         });
       }
       const res = await executor
         .deleteFrom(ChatSubagentItemTableName)
-        .where('root_source_type', '=', validSourceType)
-        .where('root_source_id', '=', rootSourceId)
+        .where(buildScope())
         .executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
     }
@@ -221,20 +223,14 @@ export class OceanBaseChatSubagentItemRepository
     for (const chunk of this.chunkBatch(uniqueChatIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       if (params.tx === undefined) {
         deletedTotal += await this.deleteAllPages({
-          applyScope: (eb) =>
-            eb.and([
-              eb('root_source_type', '=', validSourceType),
-              eb('root_source_id', '=', rootSourceId),
-              sqlOceanBaseVarbinaryIn('root_chat_id', chunk)
-            ])
+          applyScope: buildScope(chunk),
+          orderByColumns
         });
         continue;
       }
       const res = await executor
         .deleteFrom(ChatSubagentItemTableName)
-        .where('root_source_type', '=', validSourceType)
-        .where('root_source_id', '=', rootSourceId)
-        .where(sqlOceanBaseVarbinaryIn('root_chat_id', chunk))
+        .where(buildScope(chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }

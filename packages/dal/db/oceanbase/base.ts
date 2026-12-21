@@ -138,6 +138,26 @@ export const decodeOceanBaseThreeStateString = (
   return parseOceanBaseTinyIntBoolean(rawIsNull) === true ? null : undefined;
 };
 
+/**
+ * 按 `JSON_TYPE(col)` 还原 OceanBase 可空 JSON 列的三态语义：
+ * - SQL `NULL`（或未选出 `JSON_TYPE`）返回 `undefined`；
+ * - 原生 JSON `null`（`JSON_TYPE = 'NULL'`）返回 `null`；
+ * - 其余 JSON 值交由 `parseOceanBaseJsonColumn` 解码（`rawValue` 为 `null`/`undefined` 时仍返回 `undefined`）。
+ */
+export const decodeOceanBaseThreeStateJson = (rawValue: unknown, rawJsonType: unknown): unknown => {
+  if (rawJsonType === null || rawJsonType === undefined) {
+    return undefined;
+  }
+  const jsonType = parseOceanBaseUtf8Binary(rawJsonType);
+  if (typeof jsonType === 'string' && jsonType.toUpperCase() === 'NULL') {
+    return null;
+  }
+  if (rawValue === null || rawValue === undefined) {
+    return undefined;
+  }
+  return parseOceanBaseJsonColumn(rawValue);
+};
+
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
     !Number.isInteger(chunkSize) ||
@@ -1578,18 +1598,21 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 按 `_id` 升序分批选页删除，并在 `DELETE` 语句上强制复用同一作用域谓词 `applyScope`
+   * 按指定排序列（默认 `['_id']`，末尾必须以 `'_id'` 作为唯一决胜副键）分批选页删除，
+   * 并在 `DELETE` 语句上强制复用同一作用域谓词 `applyScope`
    * （对齐 `MongoRepositoryBase.deleteManyPage`，防止选页与删除之间并发改绑导致按旧 `_id` 误删）。
    * 单批 `_id IN (...)` 默认按 `400` 切分，为外层 `applyScope` 预留绑定参数预算（<= 1,500）。
    */
   protected async deleteManyPage({
     limit,
     applyScope,
+    orderByColumns,
     idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE,
     tx
   }: {
     limit: number;
     applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    orderByColumns?: readonly (keyof TDatabase[TTableName] & string)[];
     idChunkSize?: number;
     tx?: DbSession;
   }): Promise<number> {
@@ -1599,15 +1622,35 @@ export abstract class OceanBaseRepositoryBase<
     }
     assertValidOceanBaseChunkSize(idChunkSize);
 
+    const resolvedOrderBy = orderByColumns ?? ['_id'];
+    if (resolvedOrderBy.length === 0) {
+      throw new RangeError('deleteManyPage orderByColumns must not be empty');
+    }
+    const validatedOrderByCols = resolvedOrderBy.map((col) => {
+      const valid = assertOceanBaseIdentifier(col, 'deleteManyPage orderBy column');
+      if (valid.includes('.')) {
+        throw new RangeError(
+          `deleteManyPage orderBy column must be an unqualified column name, got "${col}"`
+        );
+      }
+      return valid;
+    });
+    if (validatedOrderByCols.at(-1) !== '_id') {
+      throw new RangeError(
+        'deleteManyPage orderByColumns must end with "_id" as the unique tie-breaker'
+      );
+    }
+
     const tableRef = sql.table(this.tableName);
     const scopeExpr = applyScope(expressionBuilder<TDatabase, TTableName>());
+    const orderBySql = sql.join(validatedOrderByCols.map((col) => sql`${sql.ref(col)} ASC`));
 
     while (true) {
       const selectRes = await sql<{ _id: string }>`
         SELECT ${sql.ref('_id')} AS _id
         FROM ${tableRef}
         WHERE ${scopeExpr}
-        ORDER BY ${sql.ref('_id')} ASC
+        ORDER BY ${orderBySql}
         LIMIT ${limit}
       `.execute(executor);
       if (selectRes.rows.length === 0) {
@@ -1638,19 +1681,22 @@ export abstract class OceanBaseRepositoryBase<
    */
   protected async deleteAllPages({
     applyScope,
+    orderByColumns,
     batchSize = DEFAULT_OCEANBASE_DELETE_BATCH_SIZE,
     idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE
   }: {
     applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    orderByColumns?: readonly (keyof TDatabase[TTableName] & string)[];
     batchSize?: number;
     idChunkSize?: number;
   }): Promise<number> {
     let deletedTotal = 0;
     while (true) {
-      // deleteManyPage 首行执行 this.db(undefined) 并校验 batchSize / idChunkSize，确保先于任何参数错误拒绝已关闭运行时。
+      // deleteManyPage 首行执行 this.db(undefined) 并校验 batchSize / idChunkSize / orderByColumns，确保先于任何参数错误拒绝已关闭运行时。
       const deleted = await this.deleteManyPage({
         limit: batchSize,
         applyScope,
+        orderByColumns,
         idChunkSize
       });
       if (deleted === 0) {

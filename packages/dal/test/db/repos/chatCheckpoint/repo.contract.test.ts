@@ -833,6 +833,100 @@ describe('ChatCheckpointRepository contract', () => {
           }
         }
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_chat_ckpt_chat_u without sort or full scan on interleaved whole-source paged deletes', async () => {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatCheckpointDatabase>;
+          const targetTeamId = createEntityId();
+          const targetSourceId = createEntityId();
+          const sameTenantOtherSourceId = createEntityId();
+          const otherTeamId = createEntityId();
+          const otherTeamSourceId = createEntityId();
+
+          const makeRow = (teamId: string, sourceId: string, chatId: string) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            source_type: ChatSourceTypeEnum.app,
+            source_id: sourceId,
+            chat_id: Buffer.from(chatId, 'utf8'),
+            ai_chat_item_data_id: 'ai-ws',
+            scopes: sqlOceanBaseJson(sampleScopes()),
+            pending_interrupts: sqlOceanBaseJson([sampleInterrupt()]),
+            created_at: T1,
+            updated_at: T1
+          });
+
+          const rows: Array<ReturnType<typeof makeRow>> = [];
+          const totalTarget = 4001;
+          const totalSameTenantOther = 600;
+          const totalOtherTenant = 4005;
+          for (let i = 0; i < Math.max(totalTarget, totalOtherTenant); i++) {
+            if (i < totalTarget) {
+              rows.push(makeRow(targetTeamId, targetSourceId, `ws-target-${i}`));
+            }
+            if (i < totalSameTenantOther) {
+              rows.push(makeRow(targetTeamId, sameTenantOtherSourceId, `ws-other-src-${i}`));
+            }
+            if (i < totalOtherTenant) {
+              rows.push(makeRow(otherTeamId, otherTeamSourceId, `ws-other-tenant-${i}`));
+            }
+          }
+          for (let i = 0; i < rows.length; i += 400) {
+            await obDb
+              .insertInto(ChatCheckpointTableName)
+              .values(rows.slice(i, i + 400))
+              .execute();
+          }
+          await sql`ANALYZE TABLE chat_checkpoints`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatCheckpointRepoToken
+          });
+          const page1 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetSourceId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const page2 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetSourceId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const selectPlans = await capture.explainQueries(
+            [...page1, ...page2].filter((q) => /^\s*select\b/i.test(q.sql))
+          );
+          expect(selectPlans).toHaveLength(2);
+          for (const { sql: qSql, plan } of selectPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chat_ckpt_chat_u/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+          }
+
+          const countBySource = async (sourceId: string) => {
+            const res = await obDb
+              .selectFrom(ChatCheckpointTableName)
+              .select((eb) => eb.fn.countAll<string>().as('cnt'))
+              .where('source_id', '=', sourceId)
+              .executeTakeFirstOrThrow();
+            return Number(res.cnt);
+          };
+          expect(await countBySource(targetSourceId)).toBe(1);
+          expect(await countBySource(sameTenantOtherSourceId)).toBe(totalSameTenantOther);
+          expect(await countBySource(otherTeamSourceId)).toBe(totalOtherTenant);
+        }, 120_000);
+      }
     });
   }
 });

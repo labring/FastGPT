@@ -23,6 +23,7 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  decodeOceanBaseThreeStateJson,
   decodeOceanBaseThreeStateString,
   DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
@@ -359,11 +360,13 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   deletePage(params: {
     limit: number;
     status: string;
+    orderByColumns?: readonly (keyof HelperRow & string)[];
     idChunkSize?: number;
     tx?: DbSession;
   }): Promise<number> {
     return this.deleteManyPage({
       limit: params.limit,
+      orderByColumns: params.orderByColumns,
       idChunkSize: params.idChunkSize,
       applyScope: (eb) => eb('status', '=', params.status),
       tx: params.tx
@@ -2579,6 +2582,21 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(decodeOceanBaseThreeStateString(Buffer.from('', 'utf8'), 0)).toBe('');
     expect(decodeOceanBaseThreeStateString(Buffer.from('x ', 'utf8'), 0)).toBe('x ');
 
+    expect(decodeOceanBaseThreeStateJson(null, null)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(undefined, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, 'NULL')).toBeNull();
+    expect(decodeOceanBaseThreeStateJson(null, 'null')).toBeNull();
+    expect(
+      decodeOceanBaseThreeStateJson(Buffer.from('NULL', 'utf8'), Buffer.from('NULL', 'utf8'))
+    ).toBe(null);
+    expect(decodeOceanBaseThreeStateJson(null, 'OBJECT')).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson('{}', 'OBJECT')).toEqual({});
+    expect(decodeOceanBaseThreeStateJson({ a: 1 }, 'OBJECT')).toEqual({ a: 1 });
+    expect(decodeOceanBaseThreeStateJson(0, 'INTEGER')).toBe(0);
+    expect(decodeOceanBaseThreeStateJson(false, 'BOOLEAN')).toBe(false);
+    expect(decodeOceanBaseThreeStateJson('""', 'STRING')).toBe('');
+
     expect(sqlOceanBaseVarbinaryIn('code', []).compile(db)).toMatchObject({
       sql: '1 = 0',
       parameters: []
@@ -2667,5 +2685,53 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(await emptyRepo.deletePage({ limit: 2, status: 'pending' })).toBe(0);
     expect(emptyQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
     expect(emptyQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(1);
+
+    // Custom orderByColumns validates fail-closed after session check and compiles ASC order ending in _id.
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        guardRepo.deletePage({
+          limit: 2,
+          status: 'pending',
+          orderByColumns: ['status'],
+          tx: foreignMongoTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignMongoTx.dispose('aborted');
+    }
+    const callRawDeletePage = (orderByColumns: readonly string[]) => {
+      const deleteFn = Reflect.get(guardRepo, 'deleteManyPage') as (params: {
+        limit: number;
+        applyScope: (eb: any) => any;
+        orderByColumns?: readonly string[];
+      }) => Promise<number>;
+      return deleteFn.call(guardRepo, {
+        limit: 2,
+        applyScope: (eb: any) => eb('status', '=', 'pending'),
+        orderByColumns
+      });
+    };
+    for (const badOrder of [[], ['status'], ['ob_helper_items._id'], ['bad col', '_id']] as const) {
+      await expect(callRawDeletePage(badOrder)).rejects.toThrow(RangeError);
+    }
+    const { repo: orderedRepo, queries: orderedQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'ord-1' }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    expect(
+      await orderedRepo.deletePage({
+        limit: 2,
+        status: 'pending',
+        orderByColumns: ['status', '_id']
+      })
+    ).toBe(1);
+    expect(orderedQueries[0]!.sql).toMatch(/ORDER BY\s+`status`\s+ASC,\s*`_id`\s+ASC/i);
   });
 });

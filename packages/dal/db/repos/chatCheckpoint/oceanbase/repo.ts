@@ -1,4 +1,4 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql, type ExpressionBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
@@ -389,32 +389,30 @@ export class OceanBaseChatCheckpointRepository
       return 0;
     }
 
+    const orderByColumns = ['chat_id', '_id'] as const;
+    const buildScope =
+      () => (eb: ExpressionBuilder<ChatCheckpointDatabase, typeof ChatCheckpointTableName>) =>
+        eb.and([eb('source_type', '=', validSourceType), eb('source_id', '=', normalizedSourceId)]);
+
     if (limit !== undefined) {
       return this.deleteManyPage({
         limit,
-        applyScope: (eb) =>
-          eb.and([
-            eb('source_type', '=', validSourceType),
-            eb('source_id', '=', normalizedSourceId)
-          ]),
+        applyScope: buildScope(),
+        orderByColumns,
         tx
       });
     }
 
     if (tx === undefined) {
       return this.deleteAllPages({
-        applyScope: (eb) =>
-          eb.and([
-            eb('source_type', '=', validSourceType),
-            eb('source_id', '=', normalizedSourceId)
-          ])
+        applyScope: buildScope(),
+        orderByColumns
       });
     }
 
     const res = await executor
       .deleteFrom(ChatCheckpointTableName)
-      .where('source_type', '=', validSourceType)
-      .where('source_id', '=', normalizedSourceId)
+      .where(buildScope())
       .executeTakeFirst();
     return Number(res.numDeletedRows ?? 0n);
   }

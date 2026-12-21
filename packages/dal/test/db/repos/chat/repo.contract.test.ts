@@ -3424,6 +3424,148 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(trailBack!._id).not.toBe(readBack!._id);
         }
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_chats_src_app_chat_u without sort or full scan on interleaved whole-source paged deletes', async () => {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const targetTeamId = createEntityId();
+          const tmbId = createEntityId();
+          const targetAppId = createEntityId();
+          const sameTenantOtherAppId = createEntityId();
+          const otherTeamId = createEntityId();
+          const otherTeamAppId = createEntityId();
+          const now = new Date('2026-12-01T00:00:00.000Z');
+
+          const makeRow = (teamId: string, appId: string, chatId: string) => ({
+            _id: createEntityId(),
+            chat_id: Buffer.from(chatId, 'utf8'),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source_type: ChatSourceTypeEnum.app,
+            app_id: appId,
+            source: ChatSourceEnum.online,
+            title: '',
+            title_is_null: 0,
+            custom_title: null,
+            custom_title_is_null: 0,
+            source_name: null,
+            source_name_is_null: 0,
+            out_link_uid: null,
+            out_link_uid_is_null: 0,
+            top: 0,
+            create_time: now,
+            update_time: now,
+            error_count: 0,
+            summary_llm_input_tokens: 0,
+            summary_llm_output_tokens: 0
+          });
+
+          const rows: Array<ReturnType<typeof makeRow>> = [];
+          const totalTarget = 4001;
+          const totalSameTenantOther = 600;
+          const totalOtherTenant = 4005;
+          for (let i = 0; i < Math.max(totalTarget, totalOtherTenant); i++) {
+            if (i < totalTarget) {
+              rows.push(makeRow(targetTeamId, targetAppId, `ws-target-${i}`));
+            }
+            if (i < totalSameTenantOther) {
+              rows.push(makeRow(targetTeamId, sameTenantOtherAppId, `ws-other-src-${i}`));
+            }
+            if (i < totalOtherTenant) {
+              rows.push(makeRow(otherTeamId, otherTeamAppId, `ws-other-tenant-${i}`));
+            }
+          }
+          for (let i = 0; i < rows.length; i += 400) {
+            await obDb
+              .insertInto(ChatTableName)
+              .values(rows.slice(i, i + 400))
+              .execute();
+          }
+          await sql`ANALYZE TABLE chats`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatRepoToken
+          });
+          const page1 = await capture.captureNonTx(async () => {
+            expect(
+              await chatRepo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const page2 = await capture.captureNonTx(async () => {
+            expect(
+              await chatRepo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const selectPlans = await capture.explainQueries(
+            [...page1, ...page2].filter((q) => /^\s*select\b/i.test(q.sql))
+          );
+          expect(selectPlans).toHaveLength(2);
+          for (const { sql: qSql, plan } of selectPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_src_app_chat_u/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+          }
+
+          const countByApp = async (appId: string) => {
+            const res = await obDb
+              .selectFrom(ChatTableName)
+              .select((eb) => eb.fn.countAll<string>().as('cnt'))
+              .where('app_id', '=', appId)
+              .executeTakeFirstOrThrow();
+            return Number(res.cnt);
+          };
+          expect(await countByApp(targetAppId)).toBe(1);
+          expect(await countByApp(sameTenantOtherAppId)).toBe(totalSameTenantOther);
+          expect(await countByApp(otherTeamAppId)).toBe(totalOtherTenant);
+
+          // Single & multi chatIds deleteBySource EXPLAIN must not regress.
+          const chatIdAppId = createEntityId();
+          await obDb
+            .insertInto(ChatTableName)
+            .values([
+              makeRow(targetTeamId, chatIdAppId, 'cid-1'),
+              makeRow(targetTeamId, chatIdAppId, 'cid-2'),
+              makeRow(targetTeamId, chatIdAppId, 'cid-3')
+            ])
+            .execute();
+          const cidCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await chatRepo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-1'],
+                limit: 10
+              })
+            ).toBe(1);
+            expect(
+              await chatRepo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-2', 'cid-3'],
+                limit: 10
+              })
+            ).toBe(2);
+          });
+          const cidPlans = await capture.explainQueries(cidCaptured);
+          expect(cidPlans.length).toBeGreaterThanOrEqual(4);
+          for (const { sql: qSql, plan } of cidPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_src_app_chat_u|PRIMARY|range_key/i);
+          }
+        }, 120_000);
+      }
     });
   }
 });
