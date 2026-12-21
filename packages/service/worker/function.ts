@@ -41,7 +41,8 @@ export const text2Chunks = async (props: SplitProps) => {
     name: WorkerNameEnum.text2Chunks,
     ...getLightweightWorkerPoolOptions<SplitProps>(),
     taskTimeoutMs: 300000,
-    maxTasksPerWorker: 100
+    // 切块线程常驻 JS 词表，连续建索引时复用词表，空闲线程仍按轻量池策略回收。
+    maxTasksPerWorker: 10_000
   }).run(props);
 };
 
