@@ -174,6 +174,56 @@ describe('markdown 字符串处理函数测试', () => {
       expect(simpleMarkdownText('[\\\n](n)')).toBe('[](n)');
     });
 
+    it('有效链接后接半开区间候选与大量空白分片时与 main 原实现一致', () => {
+      const fragments = Array.from({ length: 2000 }, (_, index) => {
+        if (index % 3 === 0) return '[0, 1) ';
+        if (index % 3 === 1) return '  \t ';
+        return `word${index} `;
+      });
+      const input = `[intro](https://example.com) ${fragments.join('')}`;
+
+      expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+    });
+
+    it('链接及未闭合候选跨 64 KiB 分块边界时不影响结果', () => {
+      const unit = 'w ';
+      const base = unit.repeat(Math.floor(65500 / unit.length));
+      const cases = [
+        `${base}[link](https://example.com) tail`,
+        `${base}[long\nlink](https://example.com/a\nb) tail`,
+        `${base}[0, 1) ${'word '.repeat(500)} no closing bracket`,
+        `${base}x[0, 1) ${'  '.repeat(1000)}[(]([\\r](\\\\) tail`
+      ];
+
+      for (const input of cases) {
+        expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+      }
+    });
+
+    it('未闭合区间候选的处理耗时随文本规模近线性增长', () => {
+      const buildInput = (repeats: number) =>
+        `[intro](https://example.com) [0, 1) ${'word (0, 1)\t  '.repeat(repeats)}`;
+      const smallInput = buildInput(40_000);
+      const largeInput = buildInput(160_000);
+      const smallExpected = originalSimpleMarkdownText(smallInput);
+      const largeExpected = originalSimpleMarkdownText(largeInput);
+
+      const smallStartedAt = performance.now();
+      const smallResult = simpleMarkdownText(smallInput);
+      const smallDuration = performance.now() - smallStartedAt;
+
+      const largeStartedAt = performance.now();
+      const largeResult = simpleMarkdownText(largeInput);
+      const largeDuration = performance.now() - largeStartedAt;
+
+      expect(smallResult).toBe(smallExpected);
+      expect(largeResult).toBe(largeExpected);
+      expect(smallDuration).toBeLessThan(1000);
+      expect(largeDuration).toBeLessThan(2000);
+      // 输入扩大 4 倍；平方级排空会增长约 16 倍，线性处理应远低于该比例。
+      expect(largeDuration).toBeLessThan(Math.max(smallDuration * 8, 100));
+    });
+
     it('反斜杠、控制字符与行首标记组合与 main 原实现一致', () => {
       const markers = ['#', '##', '####', '```', '~~~', '`', '~', ''];
       const prefixes = ['', 'x', '\n', '\n  ', '\n\t', '\n \t ', '\n\x01', '\n\u3000'];

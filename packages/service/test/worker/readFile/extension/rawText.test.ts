@@ -16,6 +16,19 @@ describe('readFileRawText', () => {
     expect(result.rawText).toBe(text);
   });
 
+  it('should release input buffer before async markdown processing', async () => {
+    const params = {
+      extension: 'txt' as const,
+      buffer: Buffer.from('hello', 'utf8'),
+      encoding: 'utf8'
+    };
+
+    const resultPromise = readFileRawText(params);
+
+    expect(params.buffer).toBeUndefined();
+    expect((await resultPromise).rawText).toBe('hello');
+  });
+
   it('should normalize uppercase encoding name', async () => {
     const text = 'Hello ASCII 123';
     const buffer = Buffer.from(text, 'ascii');

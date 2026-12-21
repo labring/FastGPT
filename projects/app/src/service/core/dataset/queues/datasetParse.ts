@@ -167,7 +167,7 @@ export const prepareDatasetCollectionParse = async ({
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
   // 1. Parse rawtext（同步/爬虫已将预拉取正文存入临时 S3 时直接读取，避免二次抓取远端源站）
-  let sourceResult = await (async (): Promise<{
+  const sourceResult = await (async (): Promise<{
     title?: string;
     rawText: string;
     importedTable?: Awaited<ReturnType<typeof readDatasetSourceRawText>>['importedTable'];
@@ -239,10 +239,7 @@ export const prepareDatasetCollectionParse = async ({
   })();
 
   if (!sourceResult) return null;
-  const title = sourceResult.title;
-  const importedTable = sourceResult.importedTable;
-  let rawText = sourceResult.rawText;
-  sourceResult = null;
+  const { title, rawText, importedTable } = sourceResult;
 
   // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
   // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
@@ -265,7 +262,7 @@ export const prepareDatasetCollectionParse = async ({
   }
 
   // 3. LLM Pargraph
-  let paragraphResult: Awaited<ReturnType<typeof requestLLMPargraph>> | null =
+  const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
     await requestLLMPargraph({
       rawText,
       modelId: agentModelData?.modelId ?? dataset.agentModelId,
@@ -273,10 +270,6 @@ export const prepareDatasetCollectionParse = async ({
       billId: usageId,
       paragraphChunkAIMode: importedTable ? undefined : collection.paragraphChunkAIMode
     });
-  const { totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
-    paragraphResult;
-  let resultText = paragraphResult.resultText;
-  paragraphResult = null;
   // 跳过 AI 分段时没有用量，不要求文本模型存在；实际消耗不能在缺少计费元数据时静默漏记。
   let paragraphUsage: Parameters<typeof pushLLMTrainingUsage>[0] | undefined;
   if (
@@ -317,12 +310,6 @@ export const prepareDatasetCollectionParse = async ({
       backupParse: structured
     }));
 
-  // 分块完成后不再需要整串引用，尽早释放，避免与配额查询、入库准备阶段叠加。
-  const rawTextLength = importedTable?.rawTextLength ?? resultText.length;
-  const hashRawText = importedTable ? undefined : hashStr(rawText);
-  rawText = '';
-  resultText = '';
-
   // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估；
   // 同步原地更新将在转正前清空原集合旧向量，按净增量校验容量（与 checkDatasetIndexLimit 同用向量口径）避免满额时缩小/等量同步被误拒。）
   const predictedLen = predictDataLimitLength(trainingMode, chunks);
@@ -351,9 +338,9 @@ export const prepareDatasetCollectionParse = async ({
   return {
     collectionUpdate: {
       ...(title && { name: title }),
-      rawTextLength,
+      rawTextLength: importedTable?.rawTextLength ?? resultText.length,
       // 始终按源正文 rawText 计算哈希，确保 AI 分段加标题后 syncCollection 对比同一源文返回 sameRaw 而非重复重建。
-      ...(hashRawText === undefined ? {} : { hashRawText }),
+      ...(importedTable ? {} : { hashRawText: hashStr(rawText) }),
       ...(clearBeforePromote ? { updateTime: new Date() } : {})
     },
     trainingMode,

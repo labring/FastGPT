@@ -348,6 +348,62 @@ describe('worker/utils WorkerPool', () => {
     terminate.mockRestore();
   });
 
+  it('回收中线程仍持有预留时，双槽位池不会绕过内存预算提前派发', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const pool = createPool<
+      { simple: true; payload: string; delayMs?: number; resourceBytes: number },
+      { payload: string }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 2,
+      logger: createLogger(),
+      getTaskType: ({ payload }) => payload,
+      resourcePolicy: {
+        getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
+        getResourceSnapshot: () => ({
+          availableResourceBytes: 100,
+          maximumTaskResourceBytes: 100
+        }),
+        queueTimeoutMs: 1000
+      },
+      shouldRecycleWorkerAfterTask: ({ taskType }) => taskType === 'recycle'
+    });
+
+    const first = pool.run({
+      simple: true,
+      payload: 'recycle',
+      delayMs: 30,
+      resourceBytes: 80
+    });
+    const worker = pool.workerQueue[0]?.worker;
+    expect(worker).toBeDefined();
+    const originalTerminate = worker!.terminate.bind(worker!);
+    let releaseTerminate!: () => void;
+    const terminate = vi.spyOn(worker!, 'terminate').mockImplementation(
+      () =>
+        new Promise<number>((resolve) => {
+          releaseTerminate = () => {
+            void originalTerminate().then(resolve);
+          };
+        })
+    );
+
+    await expect(first).resolves.toEqual({ payload: 'recycle' });
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.reservedResourceBytes).toBe(80);
+
+    const second = pool.run({ simple: true, payload: 'next', resourceBytes: 80 });
+    expect(pool.waitQueue).toHaveLength(1);
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.reservedResourceBytes).toBe(80);
+
+    releaseTerminate();
+    await expect(second).resolves.toEqual({ payload: 'next' });
+    expect(pool.reservedResourceBytes).toBe(0);
+    expect(pool.workerQueue).toHaveLength(1);
+    terminate.mockRestore();
+  });
+
   it('处理 worker 单向 log 中间事件并经由主线程 logger 输出，不提前结束任务', async () => {
     const logger = createLogger();
     const pool = createPool<{ simple: true; emitLog: true; payload: string }, { payload: string }>({

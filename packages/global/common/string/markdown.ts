@@ -339,46 +339,83 @@ const writeSimpleTextNormalized = (
   flushSegment(plan.end);
 };
 
+/** 将上游按词/空白切出的片段合并成固定大小输入块，避免链接阶段逐词暂存。 */
+const createSimpleMarkdownPieceChunker = (emit: (piece: string) => void): SimpleMarkdownStage => {
+  const pending: string[] = [];
+  let pendingLength = 0;
+
+  const flush = () => {
+    if (!pendingLength) return;
+    emit(pending.length === 1 ? pending[0] : pending.join(''));
+    pending.length = 0;
+    pendingLength = 0;
+  };
+
+  return {
+    write(piece: string) {
+      if (!piece) return;
+      if (piece.length >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) {
+        flush();
+        emit(piece);
+        return;
+      }
+      pending.push(piece);
+      pendingLength += piece.length;
+      if (pendingLength >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) flush();
+    },
+    finish() {
+      flush();
+    }
+  };
+};
+
 /** 流式复现 `/\[([^\]]+)\]\((.+?)\)/g` 的回调替换。 */
 const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMarkdownStage => {
   const lineTerminatorRegex = /[\n\r\u2028\u2029]/g;
-  const queue: string[] = [];
-  const queueStarts: number[] = [];
+  const chunks: string[] = [];
+  const chunkStarts: number[] = [];
   let head = 0;
   let streamStart = 0;
   let streamEnd = 0;
   let state = 0; // 0 扫描, 1 已找到 `[`, 2 已找到 `]`, 3 解析 URL
-  let closeSearchFrom = 0;
-  let closePos = -1;
+  let linkStartAbs = -1;
+  let closeSearchAbs = 0;
+  let closeAbs = -1;
 
-  const cleanupHead = () => {
-    while (head < queue.length && queueStarts[head] + queue[head].length <= streamStart) {
-      queue[head] = '';
+  const resetQueue = () => {
+    chunks.length = 0;
+    chunkStarts.length = 0;
+    head = 0;
+  };
+
+  const releaseConsumed = () => {
+    while (head < chunks.length && chunkStarts[head] + chunks[head].length <= streamStart) {
+      chunks[head] = '';
       head++;
     }
-    if (head > 64) {
-      queue.splice(0, head);
-      queueStarts.splice(0, head);
-      head = 0;
+    if (head === chunks.length) {
+      resetQueue();
+      return;
     }
-    if (streamStart === streamEnd) {
-      queue.length = 0;
-      queueStarts.length = 0;
+    // 消费过半时才整体压缩，避免小步排空时反复搬移剩余元素。
+    if (head >= 64 && head * 2 >= chunks.length) {
+      chunks.splice(0, head);
+      chunkStarts.splice(0, head);
       head = 0;
     }
   };
 
-  const drop = (count: number) => {
-    streamStart += count;
-    cleanupHead();
+  const consumeTo = (absolute: number) => {
+    if (absolute > streamStart) streamStart = Math.min(absolute, streamEnd);
+    releaseConsumed();
   };
 
   const locate = (absolute: number) => {
     let left = head;
-    let right = queue.length - 1;
+    let right = chunks.length - 1;
     while (left < right) {
       const middle = (left + right) >> 1;
-      if (queueStarts[middle] + queue[middle].length <= absolute) {
+      if (chunkStarts[middle] + chunks[middle].length <= absolute) {
         left = middle + 1;
       } else {
         right = middle;
@@ -387,39 +424,36 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
     return left;
   };
 
-  const charCodeAt = (relative: number) => {
-    const absolute = streamStart + relative;
+  const charCodeAtAbs = (absolute: number) => {
     const chunkIndex = locate(absolute);
-    return queue[chunkIndex].charCodeAt(absolute - queueStarts[chunkIndex]);
+    return chunks[chunkIndex].charCodeAt(absolute - chunkStarts[chunkIndex]);
   };
 
-  const indexOfChar = (char: string, from: number) => {
-    const relativeLength = streamEnd - streamStart;
-    if (from >= relativeLength) return -1;
-    const absolute = streamStart + from;
-    let chunkIndex = locate(absolute);
-    let offset = absolute - queueStarts[chunkIndex];
-    while (chunkIndex < queue.length) {
-      const chunk = queue[chunkIndex];
+  const indexOfChar = (char: string, fromAbs: number) => {
+    const start = Math.max(fromAbs, streamStart);
+    if (start >= streamEnd) return -1;
+    let chunkIndex = locate(start);
+    let offset = start - chunkStarts[chunkIndex];
+    while (chunkIndex < chunks.length) {
+      const chunk = chunks[chunkIndex];
       const found = chunk.indexOf(char, offset);
-      if (found !== -1) return queueStarts[chunkIndex] + found - streamStart;
+      if (found !== -1) return chunkStarts[chunkIndex] + found;
       chunkIndex++;
       offset = 0;
     }
     return -1;
   };
 
-  const indexOfLineTerminator = (from: number) => {
-    const relativeLength = streamEnd - streamStart;
-    if (from >= relativeLength) return -1;
-    const absolute = streamStart + from;
-    let chunkIndex = locate(absolute);
-    let offset = absolute - queueStarts[chunkIndex];
-    while (chunkIndex < queue.length) {
-      const chunk = queue[chunkIndex];
+  const indexOfLineTerminator = (fromAbs: number) => {
+    const start = Math.max(fromAbs, streamStart);
+    if (start >= streamEnd) return -1;
+    let chunkIndex = locate(start);
+    let offset = start - chunkStarts[chunkIndex];
+    while (chunkIndex < chunks.length) {
+      const chunk = chunks[chunkIndex];
       lineTerminatorRegex.lastIndex = offset;
       const match = lineTerminatorRegex.exec(chunk);
-      if (match) return queueStarts[chunkIndex] + match.index - streamStart;
+      if (match) return chunkStarts[chunkIndex] + match.index;
       chunkIndex++;
       offset = 0;
     }
@@ -427,7 +461,7 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
   };
 
   /** 缓存已扫描过的区间，避免失败候选回溯时重复扫描同一段 URL。 */
-  const createNextAbsQuery = (findRelative: (from: number) => number) => {
+  const createNextAbsQuery = (findFrom: (fromAbs: number) => number) => {
     let foundAbs = -1;
     let noFindFromAbs = -1;
     let noFindUntilAbs = -1;
@@ -439,21 +473,17 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
         noFindUntilAbs = -1;
       }
       let searchFromAbs = fromAbs;
-      if (
-        noFindUntilAbs !== -1 &&
-        fromAbs >= noFindFromAbs &&
-        fromAbs <= noFindUntilAbs
-      ) {
+      if (noFindUntilAbs !== -1 && fromAbs >= noFindFromAbs && fromAbs <= noFindUntilAbs) {
         searchFromAbs = noFindUntilAbs;
       } else {
         noFindFromAbs = fromAbs;
         noFindUntilAbs = -1;
       }
       if (searchFromAbs < streamStart) searchFromAbs = streamStart;
-      const foundRelative = findRelative(searchFromAbs - streamStart);
-      if (foundRelative !== -1) {
-        foundAbs = streamStart + foundRelative;
-        return foundAbs;
+      const found = findFrom(searchFromAbs);
+      if (found !== -1) {
+        foundAbs = found;
+        return found;
       }
       noFindFromAbs = fromAbs;
       noFindUntilAbs = streamEnd;
@@ -462,17 +492,41 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
   };
 
   const nextLineAbs = createNextAbsQuery(indexOfLineTerminator);
-  const nextParenAbs = createNextAbsQuery((from) => indexOfChar(')', from));
+  const nextParenAbs = createNextAbsQuery((fromAbs) => indexOfChar(')', fromAbs));
 
-  const slice = (from: number, to: number) => {
-    if (from >= to) return '';
-    const absolute = streamStart + from;
-    let chunkIndex = locate(absolute);
-    let offset = absolute - queueStarts[chunkIndex];
-    let remaining = to - from;
+  const emitRange = (fromAbs: number, toAbs: number) => {
+    const start = Math.max(fromAbs, streamStart);
+    const end = Math.min(toAbs, streamEnd);
+    if (end <= start) return;
+    let chunkIndex = locate(start);
+    let offset = start - chunkStarts[chunkIndex];
+    let remaining = end - start;
+    while (remaining > 0) {
+      const chunk = chunks[chunkIndex];
+      const take = Math.min(remaining, chunk.length - offset);
+      emit(offset === 0 && take === chunk.length ? chunk : chunk.slice(offset, offset + take));
+      remaining -= take;
+      chunkIndex++;
+      offset = 0;
+    }
+  };
+
+  const emitTo = (toAbs: number) => {
+    if (toAbs <= streamStart) return;
+    emitRange(streamStart, toAbs);
+    consumeTo(toAbs);
+  };
+
+  const sliceRange = (fromAbs: number, toAbs: number) => {
+    const start = Math.max(fromAbs, streamStart);
+    const end = Math.min(toAbs, streamEnd);
+    if (end <= start) return '';
+    let chunkIndex = locate(start);
+    let offset = start - chunkStarts[chunkIndex];
+    let remaining = end - start;
     const pieces: string[] = [];
     while (remaining > 0) {
-      const chunk = queue[chunkIndex];
+      const chunk = chunks[chunkIndex];
       const take = Math.min(remaining, chunk.length - offset);
       pieces.push(chunk.slice(offset, offset + take));
       remaining -= take;
@@ -482,91 +536,85 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
     return pieces.length === 1 ? pieces[0] : pieces.join('');
   };
 
-  const drain = (count: number) => {
-    let remaining = Math.min(count, streamEnd - streamStart);
-    while (remaining > 0) {
-      const chunk = queue[head];
-      const offset = streamStart - queueStarts[head];
-      const take = Math.min(remaining, chunk.length - offset);
-      emit(offset === 0 && take === chunk.length ? chunk : chunk.slice(offset, offset + take));
-      drop(take);
-      remaining -= take;
-    }
-  };
-
-  const finishLink = (urlEnd: number) => {
-    const linkText = slice(1, closePos).replace(/\n/g, ' ').trim();
-    const url = slice(closePos + 2, urlEnd);
-    drop(urlEnd + 1);
+  const finishLink = (parenAbs: number) => {
+    const urlStartAbs = closeAbs + 2;
+    const linkText = sliceRange(linkStartAbs + 1, closeAbs).replace(/\n/g, ' ').trim();
+    const url = sliceRange(urlStartAbs, parenAbs);
+    consumeTo(parenAbs + 1);
     emit('[');
     emit(linkText);
     emit('](');
     emit(url);
     emit(')');
     state = 0;
-    closePos = -1;
+    linkStartAbs = -1;
+    closeAbs = -1;
   };
 
   const process = (isFinal: boolean) => {
     while (true) {
       if (state === 0) {
-        const open = indexOfChar('[', 0);
-        if (open === -1) {
-          const available = streamEnd - streamStart;
-          if (available > 0) drain(available);
+        const openAbs = indexOfChar('[', streamStart);
+        if (openAbs === -1) {
+          emitTo(streamEnd);
           return;
         }
-        if (open > 0) drain(open);
+        if (openAbs > streamStart) emitTo(openAbs);
+        linkStartAbs = streamStart;
+        closeSearchAbs = linkStartAbs + 1;
+        closeAbs = -1;
         state = 1;
-        closeSearchFrom = 1;
-        closePos = -1;
         continue;
       }
 
       if (state === 1) {
-        const close = indexOfChar(']', closeSearchFrom);
+        const close = indexOfChar(']', closeSearchAbs);
         if (close === -1) {
           if (isFinal) {
-            const available = streamEnd - streamStart;
-            if (available > 0) drain(available);
+            emitTo(streamEnd);
             state = 0;
+            linkStartAbs = -1;
             return;
           }
-          closeSearchFrom = streamEnd - streamStart;
+          closeSearchAbs = streamEnd;
           return;
         }
-        if (close === 1) {
-          drain(2);
+        if (close === linkStartAbs + 1) {
+          emitTo(close + 1);
           state = 0;
+          linkStartAbs = -1;
+          closeAbs = -1;
           continue;
         }
-        closePos = close;
+        closeAbs = close;
         state = 2;
         continue;
       }
 
       if (state === 2) {
-        const available = streamEnd - streamStart;
-        if (available <= closePos + 1) {
+        if (streamEnd <= closeAbs + 1) {
           if (isFinal) {
-            if (available > 0) drain(available);
+            emitTo(streamEnd);
             state = 0;
-            closePos = -1;
+            linkStartAbs = -1;
+            closeAbs = -1;
             return;
           }
           return;
         }
-        if (charCodeAt(closePos + 1) !== 40) {
-          drain(closePos + 1);
+        if (charCodeAtAbs(closeAbs + 1) !== 40) {
+          emitTo(closeAbs + 1);
           state = 0;
-          closePos = -1;
+          linkStartAbs = -1;
+          closeAbs = -1;
           continue;
         }
-        if (available <= closePos + 2) {
+        if (streamEnd <= closeAbs + 2) {
           if (isFinal) {
-            if (available > 0) drain(available);
+            emitTo(streamEnd);
             state = 0;
-            closePos = -1;
+            linkStartAbs = -1;
+            closeAbs = -1;
             return;
           }
           return;
@@ -575,29 +623,30 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
         continue;
       }
 
-      const available = streamEnd - streamStart;
-      const urlStart = closePos + 2;
-      const lineAbs = nextLineAbs(streamStart + urlStart);
-      const parenAbs = nextParenAbs(streamStart + urlStart + 1);
+      const urlStartAbs = closeAbs + 2;
+      const lineAbs = nextLineAbs(urlStartAbs);
+      const parenAbs = nextParenAbs(urlStartAbs + 1);
       if (lineAbs !== -1) {
         if (parenAbs !== -1 && parenAbs < lineAbs) {
-          finishLink(parenAbs - streamStart);
+          finishLink(parenAbs);
           continue;
         }
         // URL 跨行失败时只输出候选到 `]`，保留 URL 内的 `[` 交给下一轮扫描。
-        drain(closePos + 1);
+        emitTo(closeAbs + 1);
         state = 0;
-        closePos = -1;
+        linkStartAbs = -1;
+        closeAbs = -1;
         continue;
       }
       if (parenAbs !== -1) {
-        finishLink(parenAbs - streamStart);
+        finishLink(parenAbs);
         continue;
       }
       if (isFinal) {
-        if (available > 0) drain(available);
+        emitTo(streamEnd);
         state = 0;
-        closePos = -1;
+        linkStartAbs = -1;
+        closeAbs = -1;
         return;
       }
       return;
@@ -607,8 +656,8 @@ const createSimpleMarkdownLinkStage = (emit: (piece: string) => void): SimpleMar
   return {
     write(piece: string) {
       if (!piece) return;
-      queue.push(piece);
-      queueStarts.push(streamEnd);
+      chunks.push(piece);
+      chunkStarts.push(streamEnd);
       streamEnd += piece.length;
       process(false);
     },
@@ -944,9 +993,11 @@ const createSimpleMarkdownTransformer = (plan: SimpleMarkdownTransformPlan) => {
   if (plan.cleanLinks) {
     const next = stage;
     const links = createSimpleMarkdownLinkStage((piece) => next.write(piece));
+    const chunker = createSimpleMarkdownPieceChunker((piece) => links.write(piece));
     stage = {
-      write: links.write,
+      write: chunker.write,
       finish() {
+        chunker.finish();
         links.finish();
         next.finish();
       }

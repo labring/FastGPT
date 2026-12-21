@@ -710,8 +710,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       return false;
     }
 
-    // 无在途任务时保底放行 1 个兜底槽位，避免小内存/高常驻容器因可用余量扣减后归零而长期饿死。
-    if (!this.hasRunningWorkers()) {
+    // 无运行或在途回收线程时保底放行 1 个兜底槽位，避免小内存/高常驻容器因可用余量扣减后归零而长期饿死。
+    // 回收中的线程仍持有旧任务预留，必须继续校验剩余额度。
+    if (!this.hasRunningWorkers() && this.terminatingWorkerCount === 0) {
       return true;
     }
 

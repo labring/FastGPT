@@ -26,7 +26,7 @@ const rawEncodingList = [
 ];
 
 /** 仅完成字节到字符串的解码，便于调用方在图片处理前释放原始 Buffer。 */
-export const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) => {
+const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) => {
   const content = (() => {
     try {
       const normalizedEncoding = encoding?.toLowerCase?.() || '';
@@ -53,8 +53,16 @@ export const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) =
   return content;
 };
 
+/** 解码并消费原始 Buffer，图片/Markdown 解析期间不再持有输入 Buffer。 */
+const consumeRawTextBuffer = (params: ReadRawTextByBuffer) => {
+  const content = decodeRawTextBuffer(params);
+  const releasable: { buffer?: Buffer } = params;
+  releasable.buffer = undefined;
+  return content;
+};
+
 /** 对已解码文本执行图片转存与 Markdown 清理。 */
-export const parseRawTextContent = async (
+const parseRawTextContent = async (
   content: string,
   options: {
     uploadFile?: UploadFileHandler;
@@ -78,9 +86,12 @@ export const parseRawTextContent = async (
 };
 
 // 加载源文件内容
-export const readFileRawText = async (
+export const readFileRawText = (
   params: ReadRawTextByBuffer,
   options: {
     uploadFile?: UploadFileHandler;
   } = {}
-): Promise<ReadFileResponse> => parseRawTextContent(decodeRawTextBuffer(params), options);
+): Promise<ReadFileResponse> => {
+  const content = consumeRawTextBuffer(params);
+  return parseRawTextContent(content, options);
+};

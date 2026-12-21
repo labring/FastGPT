@@ -1,9 +1,5 @@
 import { parentPort } from 'worker_threads';
-import {
-  decodeRawTextBuffer,
-  parseRawTextContent,
-  readFileRawText
-} from './extension/rawText';
+import { readFileRawText } from './extension/rawText';
 import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
@@ -164,15 +160,15 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       let rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
       if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
-      // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-      let buffer: Buffer | undefined = Buffer.from(
-        rawBuffer,
-        0,
-        loadedFile?.bufferSize ?? bufferSize
-      );
       const sourceMetadata = loadedFile?.metadata;
       const finalExtension = sourceMetadata?.extension ?? extension;
       const finalEncoding = sourceMetadata?.encoding ?? encoding;
+      // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
+      const readParams: ReadRawTextByBuffer = {
+        extension: finalExtension,
+        encoding: finalEncoding,
+        buffer: Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize)
+      };
       transferredBuffer = undefined;
       sharedBuffer = undefined;
       rawBuffer = undefined;
@@ -187,23 +183,11 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       try {
         // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
         processingStartedAt = performance.now();
-        let data: Awaited<ReturnType<typeof read>>;
-        if (!sparseXlsxRows && (finalExtension === 'txt' || finalExtension === 'md') && buffer) {
-          const content = decodeRawTextBuffer({
-            extension: finalExtension,
-            encoding: finalEncoding,
-            buffer
-          });
-          buffer = undefined;
-          data = await parseRawTextContent(content, {
-            uploadFile: uploadFileHandler.uploadFile
-          });
-        } else {
-          data = await read(
-            { extension: finalExtension, encoding: finalEncoding, buffer: buffer! },
-            { uploadFile: uploadFileHandler.uploadFile, sparseXlsxRows, getFormatText }
-          );
-        }
+        const data = await read(readParams, {
+          uploadFile: uploadFileHandler.uploadFile,
+          sparseXlsxRows,
+          getFormatText
+        });
 
         parentPort?.postMessage({
           id,
