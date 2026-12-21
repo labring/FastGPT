@@ -22,7 +22,7 @@ Before upgrading integrations that manage chat feedback, check the permissions o
 
 If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
 
-If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
+If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. Website sync in Pro requires the matching version of the core HTML parser. You can upgrade without migrating data or rebuilding Dataset indexes.
 
 The upgrade leaves existing Dataset content unchanged. When you sync a website again or reimport a file, links with spaces in their URLs and tables with invalid column spans may produce different Markdown.
 
@@ -44,6 +44,8 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 8. **[System & operations]** The Dataset search performance dashboard and waterfall chart now show durations of one second or more in seconds, with up to two decimal places. P50 and P95 each include a unit, such as `452 ms / 1.76 s`. The latency card for different Dataset sizes shows the share of requests and HNSW usage on a second line to keep the timings visible.
 9. **[Datasets & files]** FastGPT converts large, simple tables to Markdown faster when syncing websites or importing HTML and DOCX files. If a table has invalid column spans or expands beyond the limit, FastGPT keeps its text and continues converting the rest of the page. In Pro, website sync allows up to 5 minutes per page. On timeout, it cancels the queued or running conversion and discards late results.
 10. **[Workflows & Agents]** Each Workflow request can run up to 10 tasks at a time by default. Nested parallel branches, loops, sub-apps, and Agents share this limit within a request. Raising **Parallel Node Concurrency Limit** above 10 also raises the limit per request. If you set it to 3, each Parallel node can run up to 3 branches at a time while the request limit stays at 10. Agent model and tool timings exclude queue time.
+11. **[Datasets & files]** During continuous indexing, each chunking Worker now restarts after 10,000 tasks instead of 100. This reduces how often Workers reload the tokenizer vocabulary. Chunking rules and concurrency limits stay the same.
+12. **[Datasets & files]** Web content extraction now processes links and media URLs in a single pass. Pro website sync parses each page once and discovers links before cleaning up the content, so it still finds pages linked only through icons.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
@@ -56,6 +58,11 @@ The table shows median times for improvements 6 and 7 in a local development env
 | Read a 5-page PDF with Chinese and English text                | 22.6 ms | 22.4 ms | Nearly unchanged |
 
 For item 9, converting a 500-row, 6-column HTML table with plain text took 1.3 ms, down from 3.89 s. These are medians from five local runs after warm-up. They cover HTML-to-Markdown conversion only, excluding page downloads, queue time, and database writes.
+
+We tested improvements 11 and 12 in a Node.js 24 container with 2 CPU cores and 1.5 GiB of memory.
+
+- In the **text chunking test**, a single Worker processed 10,001 consecutive tasks with long passages in English and Chinese, tables, and code. Median batch time across three runs fell from 33.67 s to 9.32 s, with identical chunks. In a separate test with little word repetition, peak process memory rose by about 29 MiB and P95 latency per task increased from 1.37 ms to 2.47 ms.
+- For the **web page parsing test**, we replayed six page snapshots five times and took the median of the per-page averages. DOM processing fell from 73.3 ms to 66.1 ms for direct URL fetches and from 56.0 ms to 36.8 ms for Pro website sync. These times exclude downloads, Markdown conversion, and database writes.
 
 ## 🔒 Security fixes
 
