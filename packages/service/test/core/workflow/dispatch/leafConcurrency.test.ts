@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/core/ai/constants';
 import type {
   ChatCompletionMessageParam,
+  ChatCompletionMessageToolCall,
   ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -74,7 +75,9 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', async (importOriginal) 
   countPromptTokensBatch: vi.fn(async (prompts: unknown[]) => prompts.map(() => 20))
 }));
 
-const createTestModel = (): LLMModelDataType => ({
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const TEST_MODEL: LLMModelDataType = {
   modelId: '68ad85a7463006c963799a66',
   model: 'gpt-test',
   name: 'GPT Test',
@@ -91,7 +94,7 @@ const createTestModel = (): LLMModelDataType => ({
     vision: false,
     reasoning: false
   }
-});
+};
 
 const createProps = (nodes: RunWorkflowProps['runtimeNodes']): RunWorkflowProps => ({
   runningAppInfo: {
@@ -126,14 +129,114 @@ const createToolSchema = (name: string): ChatCompletionTool => ({
   function: {
     name,
     description: `${name} tool`,
-    parameters: {
-      type: 'object',
-      properties: {}
-    }
+    parameters: { type: 'object', properties: {} }
   }
 });
 
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const createUserInput = (content: string): { messages: ChatCompletionMessageParam[] } => ({
+  messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content }]
+});
+
+const createToolResult = (response: string) => ({
+  response,
+  usages: [],
+  nodeResponse: undefined,
+  interactive: undefined,
+  stop: false,
+  nodeSummary: undefined
+});
+
+const createLLMResult = ({
+  requestId,
+  completeMessages = [],
+  answerText = '',
+  toolCalls,
+  error
+}: {
+  requestId: string;
+  completeMessages?: unknown[];
+  answerText?: string;
+  toolCalls?: ChatCompletionMessageToolCall[];
+  error?: Error;
+}) => ({
+  completeMessages,
+  ...(error
+    ? {}
+    : {
+        assistantMessage: {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          content: toolCalls ? null : answerText,
+          ...(toolCalls ? { tool_calls: toolCalls } : {})
+        }
+      }),
+  answerText,
+  finish_reason: toolCalls ? 'tool_calls' : 'stop',
+  requestId,
+  ...(toolCalls ? { toolCalls } : {}),
+  ...(error ? { error } : {}),
+  usage: { inputTokens: 10, outputTokens: error ? 0 : 10, usedUserOpenAIKey: false }
+});
+
+const createAgentRuntimeForTest = ({
+  nodeId,
+  prompt,
+  toolNames = [],
+  executeTool
+}: {
+  nodeId: string;
+  prompt: string;
+  toolNames?: string[];
+  executeTool?: (params: {
+    callId: string;
+    toolId: string;
+    args: string;
+  }) => Promise<ReturnType<typeof createToolResult>>;
+}) => {
+  const baseProps = createProps([]);
+  const agentNode = createNode(nodeId, FlowNodeTypeEnum.agent);
+  return createWorkflowAgentLoopRuntime({
+    context: {
+      ...baseProps,
+      runtimeNodesMap: new Map([[agentNode.nodeId, agentNode]]),
+      node: { nodeId: agentNode.nodeId, flowNodeType: FlowNodeTypeEnum.agent },
+      params: {
+        modelId: TEST_MODEL.modelId,
+        userChatInput: prompt,
+        [NodeInputKeyEnum.aiSystemPrompt]: ''
+      },
+      modelData: TEST_MODEL,
+      completionTools: toolNames.map(createToolSchema),
+      getSubAppInfo: (name) => ({ name, avatar: '' }),
+      getSubApp: () => undefined,
+      currentFiles: []
+    },
+    usagePush: vi.fn(),
+    ...(executeTool ? { executeToolFactory: () => executeTool } : {})
+  }).runtime;
+};
+
+const runInConcurrencyContext = async <T>(
+  options: { maxLeafConcurrency: number; stopController?: AbortController },
+  fn: (limiter: ReturnType<typeof getWorkflowLeafConcurrencyLimiter>) => Promise<T>
+) => {
+  const fileContext = await createTestWorkflowFileContext();
+  const runtimeControl = createTestRuntimeControl({
+    mode: 'chat',
+    maxRunTimes: 100,
+    maxLeafConcurrency: options.maxLeafConcurrency
+  });
+  const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
+  return runWithTestWorkflowContext(
+    {
+      fileContext,
+      runtimeControl,
+      stopSignal: options.stopController?.signal,
+      checkIsStopping: () => Boolean(options.stopController?.signal.aborted),
+      mcpClientMemory: {}
+    },
+    () => fn(limiter)
+  );
+};
 
 describe('workflow request-level leaf concurrency limit', () => {
   beforeEach(() => {
@@ -159,14 +262,6 @@ describe('workflow request-level leaf concurrency limit', () => {
 
   it('跨多层嵌套子工作流全局限制叶子节点并发数，且父容器占满名额时不发生死锁', async () => {
     const maxLeafConcurrency = 3;
-    const fileContext = await createTestWorkflowFileContext();
-    const runtimeControl = createTestRuntimeControl({
-      mode: 'chat',
-      maxRunTimes: 100,
-      maxLeafConcurrency
-    });
-
-    // 根图同时扇出 4 个容器节点（超过 maxLeafConcurrency=3），每个容器内部再并行运行 4 个叶子节点（共 16 个叶子）
     const start = createNode('start', FlowNodeTypeEnum.textEditor);
     start.isEntry = true;
     const containers = Array.from({ length: 4 }, (_, i) =>
@@ -184,13 +279,10 @@ describe('workflow request-level leaf concurrency limit', () => {
     const callback = vi
       .spyOn(callbackMap, FlowNodeTypeEnum.textEditor)
       .mockImplementation(async ({ node }) => {
-        if (node.nodeId === 'start') {
-          return {};
-        }
-
+        if (node.nodeId === 'start') return {};
         if (node.nodeId.startsWith('container-')) {
           const branchId = node.nodeId.slice('container-'.length);
-          const context = getWorkflowContext();
+          const ctx = getWorkflowContext();
           const childStart = createNode(`sub-start-${branchId}`, FlowNodeTypeEnum.textEditor);
           childStart.isEntry = true;
           const childLeaves = Array.from({ length: 4 }, (_, j) =>
@@ -200,22 +292,19 @@ describe('workflow request-level leaf concurrency limit', () => {
           childProps.runtimeEdges = childLeaves.map((leaf) =>
             createEdge({ source: childStart.nodeId, target: leaf.nodeId })
           );
-
-          const childContext = context.getChildContext({
+          const childCtx = ctx.getChildContext({
             runtimeControl: {
-              callStack: pushWorkflowCallFrame(context.runtimeControl, { kind: 'container' })
+              callStack: pushWorkflowCallFrame(ctx.runtimeControl, { kind: 'container' })
             },
-            nodeResponseSink: context.nodeResponseSink.getChildContext({
+            nodeResponseSink: ctx.nodeResponseSink.getChildContext({
               workflowRuntimeSummary: createWorkflowRuntimeSummary()
             })
           });
-          await runWithContext(childContext, () => runWorkflow(childProps));
+          await runWithContext(childCtx, () => runWorkflow(childProps));
           return {};
         }
-
         if (node.nodeId.startsWith('leaf-')) {
-          activeLeaves += 1;
-          peakLeaves = Math.max(peakLeaves, activeLeaves);
+          peakLeaves = Math.max(peakLeaves, ++activeLeaves);
           try {
             await delay(20);
             completedLeaves += 1;
@@ -227,37 +316,20 @@ describe('workflow request-level leaf concurrency limit', () => {
       });
 
     try {
-      await runWithTestWorkflowContext(
-        {
-          fileContext,
-          runtimeControl,
-          checkIsStopping: () => false,
-          mcpClientMemory: {}
-        },
-        async () => {
-          await runWorkflow(props);
-        }
-      );
-
-      expect(completedLeaves).toBe(16);
-      expect(peakLeaves).toBe(maxLeafConcurrency);
-      const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
-      expect(limiter.activeCount).toBe(0);
-      expect(limiter.pendingCount).toBe(0);
+      await runInConcurrencyContext({ maxLeafConcurrency }, async (limiter) => {
+        await runWorkflow(props);
+        expect(completedLeaves).toBe(16);
+        expect(peakLeaves).toBe(maxLeafConcurrency);
+        expect(limiter.activeCount).toBe(0);
+        expect(limiter.pendingCount).toBe(0);
+      });
     } finally {
       callback.mockRestore();
     }
   });
 
   it('排队等待并发名额的节点在收到 stopSignal 后立即退出，不执行节点回调且不泄漏名额', async () => {
-    const fileContext = await createTestWorkflowFileContext();
-    const runtimeControl = createTestRuntimeControl({
-      mode: 'chat',
-      maxRunTimes: 100,
-      maxLeafConcurrency: 1
-    });
     const stopController = new AbortController();
-
     const start = createNode('start', FlowNodeTypeEnum.textEditor);
     start.isEntry = true;
     const leaves = Array.from({ length: 4 }, (_, i) =>
@@ -278,23 +350,12 @@ describe('workflow request-level leaf concurrency limit', () => {
       });
 
     try {
-      await runWithTestWorkflowContext(
-        {
-          fileContext,
-          runtimeControl,
-          stopSignal: stopController.signal,
-          checkIsStopping: () => stopController.signal.aborted,
-          mcpClientMemory: {}
-        },
-        async () => {
-          await runWorkflow(props);
-        }
-      );
-
-      expect(startedLeaves).toHaveLength(1);
-      const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
-      expect(limiter.activeCount).toBe(0);
-      expect(limiter.pendingCount).toBe(0);
+      await runInConcurrencyContext({ maxLeafConcurrency: 1, stopController }, async (limiter) => {
+        await runWorkflow(props);
+        expect(startedLeaves).toHaveLength(1);
+        expect(limiter.activeCount).toBe(0);
+        expect(limiter.pendingCount).toBe(0);
+      });
     } finally {
       callback.mockRestore();
     }
@@ -302,14 +363,6 @@ describe('workflow request-level leaf concurrency limit', () => {
 
   it('真实 Agent 与 ToolCall 适配器共享同一请求预算：约束模型与工具总峰值，子工作流工具提前让卡不死锁', async () => {
     const maxLeafConcurrency = 2;
-    const fileContext = await createTestWorkflowFileContext();
-    const runtimeControl = createTestRuntimeControl({
-      mode: 'chat',
-      maxRunTimes: 100,
-      maxLeafConcurrency
-    });
-    const model = createTestModel();
-
     let activeLeafOps = 0;
     let peakLeafOps = 0;
     let completedSubLeaves = 0;
@@ -317,8 +370,7 @@ describe('workflow request-level leaf concurrency limit', () => {
     let toolCallTurn = 0;
 
     const trackLeaf = async <T>(fn: () => Promise<T>): Promise<T> => {
-      activeLeafOps += 1;
-      peakLeafOps = Math.max(peakLeafOps, activeLeafOps);
+      peakLeafOps = Math.max(peakLeafOps, ++activeLeafOps);
       try {
         return await fn();
       } finally {
@@ -334,93 +386,60 @@ describe('workflow request-level leaf concurrency limit', () => {
       }) =>
         trackLeaf(async () => {
           await delay(20);
-          const promptText = JSON.stringify(body.messages);
-          if (promptText.includes('AGENT_ROUTE')) {
-            agentTurn += 1;
-            if (agentTurn === 1) {
-              const toolCalls = [
-                {
-                  id: 'agent-call-sub',
-                  type: 'function' as const,
-                  function: { name: 'sub_workflow_tool', arguments: '{}' }
-                },
-                {
-                  id: 'agent-call-leaf-1',
-                  type: 'function' as const,
-                  function: { name: 'leaf_tool', arguments: '{}' }
-                },
-                {
-                  id: 'agent-call-leaf-2',
-                  type: 'function' as const,
-                  function: { name: 'leaf_tool', arguments: '{}' }
-                }
-              ];
-              return {
-                completeMessages: body.messages,
-                assistantMessage: {
-                  role: ChatCompletionRequestMessageRoleEnum.Assistant,
-                  content: null,
-                  tool_calls: toolCalls
-                },
-                answerText: '',
-                finish_reason: 'tool_calls',
+          if (JSON.stringify(body.messages).includes('AGENT_ROUTE')) {
+            if (++agentTurn === 1) {
+              return createLLMResult({
                 requestId: 'agent-llm-1',
-                toolCalls,
-                usage: { inputTokens: 10, outputTokens: 10, usedUserOpenAIKey: false }
-              };
+                completeMessages: body.messages,
+                toolCalls: [
+                  {
+                    id: 'agent-call-sub',
+                    type: 'function',
+                    function: { name: 'sub_workflow_tool', arguments: '{}' }
+                  },
+                  {
+                    id: 'agent-call-leaf-1',
+                    type: 'function',
+                    function: { name: 'leaf_tool', arguments: '{}' }
+                  },
+                  {
+                    id: 'agent-call-leaf-2',
+                    type: 'function',
+                    function: { name: 'leaf_tool', arguments: '{}' }
+                  }
+                ]
+              });
             }
-            return {
-              completeMessages: body.messages,
-              assistantMessage: {
-                role: ChatCompletionRequestMessageRoleEnum.Assistant,
-                content: 'agent-done'
-              },
-              answerText: 'agent-done',
-              finish_reason: 'stop',
+            return createLLMResult({
               requestId: 'agent-llm-2',
-              usage: { inputTokens: 10, outputTokens: 5, usedUserOpenAIKey: false }
-            };
+              completeMessages: body.messages,
+              answerText: 'agent-done'
+            });
           }
 
-          toolCallTurn += 1;
-          if (toolCallTurn === 1) {
+          if (++toolCallTurn === 1) {
             const wfToolSchema = body.tools?.find((t) => t.function.name === 'wf_tool_node');
             expect(wfToolSchema).toBeDefined();
-            const toolCalls = [
-              {
-                id: 'tc-call-wf',
-                type: 'function' as const,
-                function: {
-                  name: wfToolSchema!.function.name,
-                  arguments: JSON.stringify({ [NodeInputKeyEnum.textareaInput]: 'hi' })
-                }
-              }
-            ];
-            return {
-              completeMessages: body.messages,
-              assistantMessage: {
-                role: ChatCompletionRequestMessageRoleEnum.Assistant,
-                content: null,
-                tool_calls: toolCalls
-              },
-              answerText: '',
-              finish_reason: 'tool_calls',
+            return createLLMResult({
               requestId: 'tc-llm-1',
-              toolCalls,
-              usage: { inputTokens: 10, outputTokens: 8, usedUserOpenAIKey: false }
-            };
+              completeMessages: body.messages,
+              toolCalls: [
+                {
+                  id: 'tc-call-wf',
+                  type: 'function',
+                  function: {
+                    name: wfToolSchema!.function.name,
+                    arguments: JSON.stringify({ [NodeInputKeyEnum.textareaInput]: 'hi' })
+                  }
+                }
+              ]
+            });
           }
-          return {
-            completeMessages: body.messages,
-            assistantMessage: {
-              role: ChatCompletionRequestMessageRoleEnum.Assistant,
-              content: 'toolcall-done'
-            },
-            answerText: 'toolcall-done',
-            finish_reason: 'stop',
+          return createLLMResult({
             requestId: 'tc-llm-2',
-            usage: { inputTokens: 10, outputTokens: 5, usedUserOpenAIKey: false }
-          };
+            completeMessages: body.messages,
+            answerText: 'toolcall-done'
+          });
         })
     );
 
@@ -436,345 +455,180 @@ describe('workflow request-level leaf concurrency limit', () => {
       });
 
     try {
-      await runWithTestWorkflowContext(
-        {
-          fileContext,
-          runtimeControl,
-          checkIsStopping: () => false,
-          mcpClientMemory: {}
-        },
-        async () => {
-          const baseProps = createProps([]);
-          const agentNode = createNode('agent_node', FlowNodeTypeEnum.agent);
+      await runInConcurrencyContext({ maxLeafConcurrency }, async (limiter) => {
+        const agentRuntime = createAgentRuntimeForTest({
+          nodeId: 'agent_node',
+          prompt: 'AGENT_ROUTE',
+          toolNames: ['sub_workflow_tool', 'leaf_tool'],
+          executeTool: async ({ toolId }) => {
+            if (toolId === 'sub_workflow_tool') {
+              const ctx = getWorkflowContext();
+              const childStart = createNode('sub-start-agent', FlowNodeTypeEnum.textEditor);
+              childStart.isEntry = true;
+              const childLeaves = [
+                createNode('agent-sub-leaf-1', FlowNodeTypeEnum.textEditor),
+                createNode('agent-sub-leaf-2', FlowNodeTypeEnum.textEditor)
+              ];
+              const childProps = createProps([childStart, ...childLeaves]);
+              childProps.runtimeEdges = childLeaves.map((leaf) =>
+                createEdge({ source: childStart.nodeId, target: leaf.nodeId })
+              );
+              const childCtx = ctx.getChildContext({
+                runtimeControl: {
+                  callStack: pushWorkflowCallFrame(ctx.runtimeControl, { kind: 'tool' })
+                },
+                nodeResponseSink: ctx.nodeResponseSink.getChildContext({
+                  workflowRuntimeSummary: createWorkflowRuntimeSummary()
+                })
+              });
+              await runWithContext(childCtx, () => runWorkflow(childProps));
+              return createToolResult('sub-workflow-ok');
+            }
+            await trackLeaf(() => delay(20));
+            return createToolResult('leaf-tool-ok');
+          }
+        });
 
-          // 1) 真实 Agent 适配器链路（含并行叶子工具 + 调用真实 runWorkflow 的子工作流工具）
-          const { runtime: agentRuntime } = createWorkflowAgentLoopRuntime({
-            context: {
-              ...baseProps,
-              runtimeNodesMap: new Map([[agentNode.nodeId, agentNode]]),
-              node: {
-                nodeId: agentNode.nodeId,
-                flowNodeType: FlowNodeTypeEnum.agent
-              },
-              params: {
-                modelId: model.modelId,
-                userChatInput: 'AGENT_ROUTE',
-                [NodeInputKeyEnum.aiSystemPrompt]: ''
-              },
-              modelData: model,
-              completionTools: [
-                createToolSchema('sub_workflow_tool'),
-                createToolSchema('leaf_tool')
-              ],
-              getSubAppInfo: (name) => ({ name, avatar: '' }),
-              getSubApp: () => undefined,
-              currentFiles: []
-            },
-            usagePush: vi.fn(),
-            executeToolFactory:
-              () =>
-              async ({ toolId }) => {
-                if (toolId === 'sub_workflow_tool') {
-                  const currentCtx = getWorkflowContext();
-                  const childStart = createNode('sub-start-agent', FlowNodeTypeEnum.textEditor);
-                  childStart.isEntry = true;
-                  const childLeaves = [
-                    createNode('agent-sub-leaf-1', FlowNodeTypeEnum.textEditor),
-                    createNode('agent-sub-leaf-2', FlowNodeTypeEnum.textEditor)
-                  ];
-                  const childProps = createProps([childStart, ...childLeaves]);
-                  childProps.runtimeEdges = childLeaves.map((leaf) =>
-                    createEdge({ source: childStart.nodeId, target: leaf.nodeId })
-                  );
-                  const childCtx = currentCtx.getChildContext({
-                    runtimeControl: {
-                      callStack: pushWorkflowCallFrame(currentCtx.runtimeControl, { kind: 'tool' })
-                    },
-                    nodeResponseSink: currentCtx.nodeResponseSink.getChildContext({
-                      workflowRuntimeSummary: createWorkflowRuntimeSummary()
-                    })
-                  });
-                  await runWithContext(childCtx, () => runWorkflow(childProps));
-                  return {
-                    response: 'sub-workflow-ok',
-                    usages: [],
-                    nodeResponse: undefined,
-                    interactive: undefined,
-                    stop: false,
-                    nodeSummary: undefined
-                  };
-                }
-                await trackLeaf(() => delay(20));
-                return {
-                  response: 'leaf-tool-ok',
-                  usages: [],
-                  nodeResponse: undefined,
-                  interactive: undefined,
-                  stop: false,
-                  nodeSummary: undefined
-                };
-              }
-          });
-
-          // 2) 真实 ToolCall 适配器链路（触发真实 runWorkflow 子工作流工具节点）
-          const tcNode = createNode('toolcall_node', FlowNodeTypeEnum.toolCall);
-          const wfToolNode = createNode('wf_tool_node', FlowNodeTypeEnum.textEditor);
-          wfToolNode.intro = 'workflow leaf tool';
-          wfToolNode.inputs = [
+        const tcNode = createNode('toolcall_node', FlowNodeTypeEnum.toolCall);
+        const wfToolNode = createNode('wf_tool_node', FlowNodeTypeEnum.textEditor);
+        wfToolNode.intro = 'workflow leaf tool';
+        wfToolNode.inputs = [
+          {
+            key: NodeInputKeyEnum.textareaInput,
+            label: 'text',
+            renderTypeList: [FlowNodeInputTypeEnum.input],
+            valueType: WorkflowIOValueTypeEnum.string,
+            value: 'hi',
+            toolDescription: 'input text'
+          }
+        ];
+        const tcProps: DispatchToolModuleProps = {
+          ...createProps([tcNode, wfToolNode]),
+          runtimeNodesMap: new Map([
+            [tcNode.nodeId, tcNode],
+            [wfToolNode.nodeId, wfToolNode]
+          ]),
+          runtimeEdges: [
             {
-              key: NodeInputKeyEnum.textareaInput,
-              label: 'text',
-              renderTypeList: [FlowNodeInputTypeEnum.input],
-              valueType: WorkflowIOValueTypeEnum.string,
-              value: 'hi',
-              toolDescription: 'input text'
+              source: tcNode.nodeId,
+              target: wfToolNode.nodeId,
+              sourceHandle: 'selectedTools',
+              targetHandle: 'selectedTools',
+              status: 'waiting'
             }
-          ];
-          const tcProps: DispatchToolModuleProps = {
-            ...baseProps,
-            runtimeNodes: [tcNode, wfToolNode],
-            runtimeNodesMap: new Map([
-              [tcNode.nodeId, tcNode],
-              [wfToolNode.nodeId, wfToolNode]
-            ]),
-            runtimeEdges: [
-              {
-                source: tcNode.nodeId,
-                target: wfToolNode.nodeId,
-                sourceHandle: 'selectedTools',
-                targetHandle: 'selectedTools',
-                status: 'waiting'
-              }
-            ],
-            node: tcNode,
-            nodeSummary: createNodeSummary(),
-            usagePush: vi.fn(),
-            messages: [
-              {
-                role: ChatCompletionRequestMessageRoleEnum.User,
-                content: 'TOOLCALL_ROUTE'
-              }
-            ],
-            toolNodes: [wfToolNode],
-            toolModel: model,
-            currentInputFiles: [],
-            params: {
-              modelId: model.modelId,
-              [NodeInputKeyEnum.userChatInput]: 'TOOLCALL_ROUTE',
-              [NodeInputKeyEnum.aiSystemPrompt]: '',
-              [NodeInputKeyEnum.aiChatTemperature]: 0,
-              [NodeInputKeyEnum.aiChatMaxToken]: 4096
-            }
-          };
+          ],
+          node: tcNode,
+          nodeSummary: createNodeSummary(),
+          usagePush: vi.fn(),
+          messages: createUserInput('TOOLCALL_ROUTE').messages,
+          toolNodes: [wfToolNode],
+          toolModel: TEST_MODEL,
+          currentInputFiles: [],
+          params: {
+            modelId: TEST_MODEL.modelId,
+            [NodeInputKeyEnum.userChatInput]: 'TOOLCALL_ROUTE',
+            [NodeInputKeyEnum.aiSystemPrompt]: '',
+            [NodeInputKeyEnum.aiChatTemperature]: 0,
+            [NodeInputKeyEnum.aiChatMaxToken]: 4096
+          }
+        };
 
-          const [agentResult, toolCallResult] = await Promise.all([
-            runAgentLoop({
-              input: {
-                messages: [
-                  {
-                    role: ChatCompletionRequestMessageRoleEnum.User,
-                    content: 'AGENT_ROUTE'
-                  }
-                ]
-              },
-              runtime: agentRuntime
-            }),
-            runToolCall(tcProps)
-          ]);
+        const [agentResult, toolCallResult] = await Promise.all([
+          runAgentLoop({ input: createUserInput('AGENT_ROUTE'), runtime: agentRuntime }),
+          runToolCall(tcProps)
+        ]);
 
-          expect(agentResult.error).toBeUndefined();
-          expect(agentResult.status).toBe('done');
-          expect(toolCallResult.error).toBeUndefined();
-          expect(toolCallResult.finish_reason).toBe('stop');
-          expect(completedSubLeaves).toBe(3); // Agent 子图 2 叶子 + ToolCall 子图 1 叶子
-          expect(peakLeafOps).toBe(maxLeafConcurrency);
-          const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
-          expect(limiter.activeCount).toBe(0);
-          expect(limiter.pendingCount).toBe(0);
-        }
-      );
+        expect(agentResult.error).toBeUndefined();
+        expect(agentResult.status).toBe('done');
+        expect(toolCallResult.error).toBeUndefined();
+        expect(toolCallResult.finish_reason).toBe('stop');
+        expect(completedSubLeaves).toBe(3); // Agent 子图 2 叶子 + ToolCall 子图 1 叶子
+        expect(peakLeafOps).toBe(maxLeafConcurrency);
+        expect(limiter.activeCount).toBe(0);
+        expect(limiter.pendingCount).toBe(0);
+      });
     } finally {
       callbackSpy.mockRestore();
     }
   });
 
   it('真实 FastAgent 循环：名额移交后同步触发停止时不进入模型调用且计数归零', async () => {
-    const fileContext = await createTestWorkflowFileContext();
-    const runtimeControl = createTestRuntimeControl({
-      mode: 'chat',
-      maxRunTimes: 100,
-      maxLeafConcurrency: 1
-    });
-    const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
     const stopController = new AbortController();
-    const model = createTestModel();
 
-    let heldLeasePromise: ReturnType<typeof limiter.acquire> | undefined;
-    const l3Started = Promise.withResolvers<void>();
-    compressRequestMessagesMock.mockImplementationOnce(
-      async ({ messages }: { messages: ChatCompletionMessageParam[] }) => {
-        // L3 检查已持有唯一槽位，在其返回前排入外部占位申请，确保 L3 结束归还名额后立刻由外部占位接手，
-        // 从而让紧随其后的模型请求真正进入并发信号量排队。
-        heldLeasePromise = limiter.acquire();
-        l3Started.resolve();
-        return {
-          messages,
-          messageTokens: 20
-        };
-      }
-    );
-
-    await runWithTestWorkflowContext(
-      {
-        fileContext,
-        runtimeControl,
-        stopSignal: stopController.signal,
-        checkIsStopping: () => stopController.signal.aborted,
-        mcpClientMemory: {}
-      },
-      async () => {
-        const baseProps = createProps([]);
-        const agentNode = createNode('agent_stop_race', FlowNodeTypeEnum.agent);
-        const { runtime } = createWorkflowAgentLoopRuntime({
-          context: {
-            ...baseProps,
-            runtimeNodesMap: new Map([[agentNode.nodeId, agentNode]]),
-            node: {
-              nodeId: agentNode.nodeId,
-              flowNodeType: FlowNodeTypeEnum.agent
-            },
-            params: {
-              modelId: model.modelId,
-              userChatInput: 'stop race',
-              [NodeInputKeyEnum.aiSystemPrompt]: ''
-            },
-            modelData: model,
-            completionTools: [],
-            getSubAppInfo: (name) => ({ name, avatar: '' }),
-            getSubApp: () => undefined,
-            currentFiles: []
-          },
-          usagePush: vi.fn()
-        });
-
-        const loopPromise = runAgentLoop({
-          input: {
-            messages: [
-              {
-                role: ChatCompletionRequestMessageRoleEnum.User,
-                content: 'stop race'
-              }
-            ]
-          },
-          runtime
-        });
-
-        await l3Started.promise;
-        const heldLease = await heldLeasePromise;
-        expect(heldLease).toBeDefined();
-
-        // 等待 FastAgent 模型调用真正进入信号量排队
-        for (let i = 0; i < 20 && limiter.pendingCount === 0; i++) {
-          await Promise.resolve();
+    await runInConcurrencyContext({ maxLeafConcurrency: 1, stopController }, async (limiter) => {
+      let heldLeasePromise: ReturnType<typeof limiter.acquire> | undefined;
+      const l3Started = Promise.withResolvers<void>();
+      compressRequestMessagesMock.mockImplementationOnce(
+        async ({ messages }: { messages: ChatCompletionMessageParam[] }) => {
+          // L3 持槽期间排入外部占位，使 L3 归还名额后立刻被外部接手，确保后续模型调用真正进入排队。
+          heldLeasePromise = limiter.acquire();
+          l3Started.resolve();
+          return { messages, messageTokens: 20 };
         }
-        expect(limiter.pendingCount).toBe(1);
+      );
 
-        // 同步先移交名额，再立即触发停止信号
-        heldLease!.release();
-        stopController.abort();
+      const runtime = createAgentRuntimeForTest({ nodeId: 'agent_stop_race', prompt: 'stop race' });
+      const loopPromise = runAgentLoop({ input: createUserInput('stop race'), runtime });
 
-        const res = await loopPromise;
-        expect(res.status).toBe('aborted');
-        expect(compressRequestMessagesMock).toHaveBeenCalledTimes(1);
-        expect(createLLMResponseMock).not.toHaveBeenCalled();
-        expect(limiter.activeCount).toBe(0);
-        expect(limiter.pendingCount).toBe(0);
+      await l3Started.promise;
+      const heldLease = await heldLeasePromise;
+      expect(heldLease).toBeDefined();
+
+      for (let i = 0; i < 20 && limiter.pendingCount === 0; i++) {
+        await Promise.resolve();
       }
-    );
+      expect(limiter.pendingCount).toBe(1);
+
+      heldLease!.release();
+      stopController.abort();
+
+      const res = await loopPromise;
+      expect(res.status).toBe('aborted');
+      expect(compressRequestMessagesMock).toHaveBeenCalledTimes(1);
+      expect(createLLMResponseMock).not.toHaveBeenCalled();
+      expect(limiter.activeCount).toBe(0);
+      expect(limiter.pendingCount).toBe(0);
+    });
   });
 
   it('真实 FastAgent 循环：模型/L4重试/工具/L1压缩耗时扣除并发排队时间，开始事件在获准时触发且 L4 仅发一次', async () => {
     vi.useFakeTimers();
-    const fileContext = await createTestWorkflowFileContext();
-    const runtimeControl = createTestRuntimeControl({
-      mode: 'chat',
-      maxRunTimes: 100,
-      maxLeafConcurrency: 1
-    });
-    const limiter = getWorkflowLeafConcurrencyLimiter(runtimeControl);
-    const model = createTestModel();
     const events: AgentLoopEvent[] = [];
-
     let llmAttempt = 0;
     let l3Checked = false;
     let l4CompressDone = false;
     let toolExecDone = false;
-    let injectedAttempt1Block = false;
-    let injectedRetry2Block = false;
-    let injectedToolBlock = false;
-    let injectedL1Block = false;
-    const attempt1Queued = Promise.withResolvers<void>();
-    const attempt2Queued = Promise.withResolvers<void>();
-    const toolQueued = Promise.withResolvers<void>();
-    const l1Queued = Promise.withResolvers<void>();
 
     createLLMResponseMock.mockImplementation(
       async ({ onStreaming }: { onStreaming?: (e: { text: string }) => void }) => {
         llmAttempt += 1;
         if (llmAttempt === 1) {
-          // 尝试 1：实际运行 400ms 后触发上下文溢出，触发 L4 重试
           await delay(400);
-          return {
-            completeMessages: [],
-            answerText: '',
-            finish_reason: 'stop',
+          return createLLMResult({
             requestId: 'llm-overflow-1',
             error: new Error(
               'This model maximum context length is 8192 tokens, however your messages resulted in 12000 tokens.'
-            ),
-            usage: { inputTokens: 10, outputTokens: 0, usedUserOpenAIKey: false }
-          };
+            )
+          });
         }
         if (llmAttempt === 2) {
-          // 尝试 2（L4 重试）：获准后 100ms 吐出首字，600ms 返回工具调用
           await delay(100);
           onStreaming?.({ text: 't' });
           await delay(500);
-          const toolCalls = [
-            {
-              id: 'call-timed-1',
-              type: 'function' as const,
-              function: { name: 'timed_tool', arguments: '{}' }
-            }
-          ];
-          return {
-            completeMessages: [],
-            assistantMessage: {
-              role: ChatCompletionRequestMessageRoleEnum.Assistant,
-              content: null,
-              tool_calls: toolCalls
-            },
-            answerText: '',
-            finish_reason: 'tool_calls',
+          return createLLMResult({
             requestId: 'llm-retry-2',
-            toolCalls,
-            usage: { inputTokens: 10, outputTokens: 10, usedUserOpenAIKey: false }
-          };
+            toolCalls: [
+              {
+                id: 'call-timed-1',
+                type: 'function',
+                function: { name: 'timed_tool', arguments: '{}' }
+              }
+            ]
+          });
         }
-        // 第 2 轮最终回复
         await delay(50);
         onStreaming?.({ text: 'ok' });
-        return {
-          completeMessages: [],
-          assistantMessage: {
-            role: ChatCompletionRequestMessageRoleEnum.Assistant,
-            content: 'ok'
-          },
-          answerText: 'ok',
-          finish_reason: 'stop',
-          requestId: 'llm-final-3',
-          usage: { inputTokens: 10, outputTokens: 5, usedUserOpenAIKey: false }
-        };
+        return createLLMResult({ requestId: 'llm-final-3', answerText: 'ok' });
       }
     );
 
@@ -782,27 +636,14 @@ describe('workflow request-level leaf concurrency limit', () => {
       async ({ messages, force }: { messages: ChatCompletionMessageParam[]; force?: boolean }) => {
         if (!force) {
           l3Checked = true;
-          return {
-            messages,
-            hasCompressed: false,
-            messageTokens: 20
-          };
+          return { messages, hasCompressed: false, messageTokens: 20 };
         }
         await delay(100);
         l4CompressDone = true;
         return {
-          messages: [
-            {
-              role: ChatCompletionRequestMessageRoleEnum.User,
-              content: 'compressed'
-            }
-          ],
+          messages: createUserInput('compressed').messages,
           hasCompressed: true,
-          usage: {
-            inputTokens: 5,
-            outputTokens: 5,
-            totalPoints: 0
-          },
+          usage: { inputTokens: 5, outputTokens: 5, totalPoints: 0 },
           requestIds: ['l4-compress-1']
         };
       }
@@ -816,7 +657,7 @@ describe('workflow request-level leaf concurrency limit', () => {
         requestIds: ['l1-compress-1'],
         usage: {
           moduleName: AgentUsageModuleName.toolResponseCompress,
-          model: model.model,
+          model: TEST_MODEL.model,
           inputTokens: 5,
           outputTokens: 5,
           totalPoints: 0
@@ -824,169 +665,115 @@ describe('workflow request-level leaf concurrency limit', () => {
       };
     });
 
-    await runWithTestWorkflowContext(
-      {
-        fileContext,
-        runtimeControl,
-        checkIsStopping: () => false,
-        mcpClientMemory: {}
-      },
-      async () => {
-        const baseProps = createProps([]);
-        const agentNode = createNode('agent_timing', FlowNodeTypeEnum.agent);
-        const { runtime } = createWorkflowAgentLoopRuntime({
-          context: {
-            ...baseProps,
-            runtimeNodesMap: new Map([[agentNode.nodeId, agentNode]]),
-            node: {
-              nodeId: agentNode.nodeId,
-              flowNodeType: FlowNodeTypeEnum.agent
-            },
-            params: {
-              modelId: model.modelId,
-              userChatInput: 'timing check',
-              [NodeInputKeyEnum.aiSystemPrompt]: ''
-            },
-            modelData: model,
-            completionTools: [createToolSchema('timed_tool')],
-            getSubAppInfo: (name) => ({ name, avatar: '' }),
-            getSubApp: () => undefined,
-            currentFiles: []
-          },
-          usagePush: vi.fn(),
-          executeToolFactory: () => async () => {
-            await delay(200);
-            toolExecDone = true;
-            return {
-              response: 'raw-tool-res',
-              usages: [],
-              nodeResponse: undefined,
-              interactive: undefined,
-              stop: false,
-              nodeSummary: undefined
-            };
-          }
-        });
+    await runInConcurrencyContext({ maxLeafConcurrency: 1 }, async (limiter) => {
+      const runtime = createAgentRuntimeForTest({
+        nodeId: 'agent_timing',
+        prompt: 'timing check',
+        toolNames: ['timed_tool'],
+        executeTool: async () => {
+          await delay(200);
+          toolExecDone = true;
+          return createToolResult('raw-tool-res');
+        }
+      });
 
-        const baseRunWithLeafConcurrency = runtime.runWithLeafConcurrency!;
-        let attempt1Lease: Awaited<ReturnType<typeof limiter.acquire>>;
-        let retry2Lease: Awaited<ReturnType<typeof limiter.acquire>>;
-        let toolLease: Awaited<ReturnType<typeof limiter.acquire>>;
-        let l1Lease: Awaited<ReturnType<typeof limiter.acquire>>;
+      const baseRun = runtime.runWithLeafConcurrency!;
+      const stageGates = {
+        attempt1: Promise.withResolvers<Awaited<ReturnType<typeof limiter.acquire>>>(),
+        retry2: Promise.withResolvers<Awaited<ReturnType<typeof limiter.acquire>>>(),
+        tool: Promise.withResolvers<Awaited<ReturnType<typeof limiter.acquire>>>(),
+        l1: Promise.withResolvers<Awaited<ReturnType<typeof limiter.acquire>>>()
+      };
+      const blockedStages = new Set<keyof typeof stageGates>();
+      const blockStageOnce = async (stage: keyof typeof stageGates) => {
+        blockedStages.add(stage);
+        stageGates[stage].resolve(await limiter.acquire());
+      };
 
-        const wrappedRuntime = {
+      const loopPromise = runAgentLoop({
+        input: createUserInput('timing check'),
+        runtime: {
           ...runtime,
           emitEvent: (event: AgentLoopEvent) => {
             events.push(event);
             runtime.emitEvent?.(event);
           },
-          runWithLeafConcurrency: async <T>(params: {
-            task: () => Promise<T>;
-            childTracker?: Parameters<typeof baseRunWithLeafConcurrency>[0]['childTracker'];
-          }) => {
-            // 仅在真正进入目标阶段前抢占单槽，制造可复现的并发排队等待
-            if (l3Checked && !injectedAttempt1Block && llmAttempt === 0) {
-              injectedAttempt1Block = true;
-              attempt1Lease = await limiter.acquire();
-              attempt1Queued.resolve();
-            } else if (l4CompressDone && !injectedRetry2Block && llmAttempt === 1) {
-              injectedRetry2Block = true;
-              retry2Lease = await limiter.acquire();
-              attempt2Queued.resolve();
-            } else if (llmAttempt === 2 && !injectedToolBlock && params.childTracker) {
-              injectedToolBlock = true;
-              toolLease = await limiter.acquire();
-              toolQueued.resolve();
-            } else if (toolExecDone && !injectedL1Block && !params.childTracker) {
-              injectedL1Block = true;
-              l1Lease = await limiter.acquire();
-              l1Queued.resolve();
+          runWithLeafConcurrency: async (params) => {
+            if (l3Checked && !blockedStages.has('attempt1') && llmAttempt === 0) {
+              await blockStageOnce('attempt1');
+            } else if (l4CompressDone && !blockedStages.has('retry2') && llmAttempt === 1) {
+              await blockStageOnce('retry2');
+            } else if (llmAttempt === 2 && !blockedStages.has('tool') && params.childTracker) {
+              await blockStageOnce('tool');
+            } else if (toolExecDone && !blockedStages.has('l1') && !params.childTracker) {
+              await blockStageOnce('l1');
             }
-            return baseRunWithLeafConcurrency(params);
+            return baseRun(params);
           }
-        };
+        }
+      });
 
-        const loopPromise = runAgentLoop({
-          input: {
-            messages: [
-              {
-                role: ChatCompletionRequestMessageRoleEnum.User,
-                content: 'timing check'
-              }
-            ]
-          },
-          runtime: wrappedRuntime
-        });
+      // 1) 尝试 1 排队 5s 期间不发 llm_request_start
+      const attempt1Lease = await stageGates.attempt1.promise;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(events.filter((e) => e.type === 'llm_request_start')).toHaveLength(0);
 
-        // 1) 尝试 1 排队 5 秒期间不应发出 llm_request_start
-        await attempt1Queued.promise;
-        await vi.advanceTimersByTimeAsync(5000);
-        expect(events.filter((e) => e.type === 'llm_request_start')).toHaveLength(0);
+      // 放行尝试 1（400ms 溢出）+ L4 压缩（100ms）
+      attempt1Lease!.release();
+      await vi.advanceTimersByTimeAsync(400);
+      await vi.advanceTimersByTimeAsync(100);
 
-        // 放行尝试 1（400ms 溢出）+ L4 压缩（100ms），随后尝试 2 在单槽前排队
-        attempt1Lease!.release();
-        await vi.advanceTimersByTimeAsync(400);
-        await vi.advanceTimersByTimeAsync(100);
-        await attempt2Queued.promise;
+      // 2) L4 重试再排队 5s；同轮仅发过 1 次 llm_request_start
+      const retry2Lease = await stageGates.retry2.promise;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(
+        events.filter((e) => e.type === 'llm_request_start' && e.requestIndex === 1)
+      ).toHaveLength(1);
 
-        // 2) L4 重试（尝试 2）再排队 5 秒；同一轮只发过 1 次 llm_request_start
-        await vi.advanceTimersByTimeAsync(5000);
-        const firstRoundStarts = events.filter(
-          (e) => e.type === 'llm_request_start' && e.requestIndex === 1
-        );
-        expect(firstRoundStarts).toHaveLength(1);
+      // 放行尝试 2（100ms 首字 + 500ms 工具调用）
+      retry2Lease!.release();
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(500);
 
-        // 放行尝试 2（100ms 首字 + 500ms 完成并产生工具调用）
-        retry2Lease!.release();
-        await vi.advanceTimersByTimeAsync(100);
-        await vi.advanceTimersByTimeAsync(500);
-        await toolQueued.promise;
+      // 3) 工具排队 4s 期间不发 tool_run_start，再放行执行 200ms
+      const toolLease = await stageGates.tool.promise;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(events.filter((e) => e.type === 'tool_run_start')).toHaveLength(0);
+      toolLease!.release();
+      await vi.advanceTimersByTimeAsync(200);
 
-        // 3) 工具排队 4 秒期间不应发出 tool_run_start
-        await vi.advanceTimersByTimeAsync(4000);
-        expect(events.filter((e) => e.type === 'tool_run_start')).toHaveLength(0);
+      // 4) L1 压缩排队 3s，再放行完成（150ms）与最终 LLM 回复（50ms）
+      const l1Lease = await stageGates.l1.promise;
+      await vi.advanceTimersByTimeAsync(3000);
+      l1Lease!.release();
+      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(100);
 
-        // 放行工具（200ms 执行完成），随后 L1 压缩排队
-        toolLease!.release();
-        await vi.advanceTimersByTimeAsync(200);
-        await l1Queued.promise;
+      expect((await loopPromise).status).toBe('done');
 
-        // 4) L1 压缩排队 3 秒，再放行完成（150ms）与最终 LLM 回复（50ms）
-        await vi.advanceTimersByTimeAsync(3000);
-        l1Lease!.release();
-        await vi.advanceTimersByTimeAsync(150);
-        await vi.advanceTimersByTimeAsync(100);
+      const round1Starts = events.filter(
+        (e): e is Extract<AgentLoopEvent, { type: 'llm_request_start' }> =>
+          e.type === 'llm_request_start' && e.requestIndex === 1
+      );
+      const round1Ends = events.filter(
+        (e): e is Extract<AgentLoopEvent, { type: 'llm_request_end' }> =>
+          e.type === 'llm_request_end' && e.requestIndex === 1
+      );
+      expect(round1Starts).toHaveLength(1);
+      expect(round1Ends).toHaveLength(1);
+      expect(round1Ends[0].responseId).toBe(round1Starts[0].responseId);
+      expect(round1Ends[0].firstTokenTime).toBe(0.5);
+      expect(round1Ends[0].seconds).toBe(1);
 
-        const res = await loopPromise;
-        expect(res.status).toBe('done');
+      const toolEnds = events.filter(
+        (e): e is Extract<AgentLoopEvent, { type: 'tool_run_end' }> => e.type === 'tool_run_end'
+      );
+      expect(toolEnds).toHaveLength(1);
+      expect(toolEnds[0].toolResponseCompress?.seconds).toBe(0.15);
+      expect(toolEnds[0].seconds).toBe(0.35);
 
-        // 校验第 1 轮 LLM（含 L4 重试）：仅 1 次 llm_request_start，responseId 与 llm_request_end 一致，
-        // 且 seconds = 0.4 + 0.6 = 1s、firstTokenTime = 0.4 + 0.1 = 0.5s（彻底扣除两段 5s 排队）
-        const round1Starts = events.filter(
-          (e): e is Extract<AgentLoopEvent, { type: 'llm_request_start' }> =>
-            e.type === 'llm_request_start' && e.requestIndex === 1
-        );
-        const round1Ends = events.filter(
-          (e): e is Extract<AgentLoopEvent, { type: 'llm_request_end' }> =>
-            e.type === 'llm_request_end' && e.requestIndex === 1
-        );
-        expect(round1Starts).toHaveLength(1);
-        expect(round1Ends).toHaveLength(1);
-        expect(round1Ends[0].responseId).toBe(round1Starts[0].responseId);
-        expect(round1Ends[0].firstTokenTime).toBe(0.5);
-        expect(round1Ends[0].seconds).toBe(1);
-
-        // 校验工具与 L1 压缩：分别扣除 4s 工具排队与 3s L1 压缩排队
-        const toolEnds = events.filter(
-          (e): e is Extract<AgentLoopEvent, { type: 'tool_run_end' }> => e.type === 'tool_run_end'
-        );
-        expect(toolEnds).toHaveLength(1);
-        expect(toolEnds[0].toolResponseCompress?.seconds).toBe(0.15);
-        expect(toolEnds[0].seconds).toBe(0.35);
-
-        expect(limiter.activeCount).toBe(0);
-        expect(limiter.pendingCount).toBe(0);
-      }
-    );
+      expect(limiter.activeCount).toBe(0);
+      expect(limiter.pendingCount).toBe(0);
+    });
   });
 });

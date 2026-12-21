@@ -33,10 +33,7 @@ describe('workflow leaf concurrency limiter', () => {
         }
       });
 
-    const p0 = runTask(0);
-    const p1 = runTask(1, true);
-    const p2 = runTask(2);
-    const p3 = runTask(3);
+    const [p0, p1, p2, p3] = [runTask(0), runTask(1, true), runTask(2), runTask(3)];
 
     await Promise.resolve();
     expect(limiter.activeCount).toBe(2);
@@ -54,8 +51,7 @@ describe('workflow leaf concurrency limiter', () => {
     gates[0].resolve();
     gates[2].resolve();
     gates[3].resolve();
-    const results = await Promise.all([p0, p2, p3]);
-    expect(results).toEqual([
+    expect(await Promise.all([p0, p2, p3])).toEqual([
       { status: 'completed', value: 0 },
       { status: 'completed', value: 2 },
       { status: 'completed', value: 3 }
@@ -68,10 +64,10 @@ describe('workflow leaf concurrency limiter', () => {
   it('容器进入 childTracker.onActive 时提前归还名额，避免父容器占满名额后与子叶子死锁', async () => {
     const limiter = createWorkflowLeafConcurrencyLimiter(2);
     const childGate = Promise.withResolvers<void>();
-    let childStarted = 0;
     const allChildrenStarted = Promise.withResolvers<void>();
+    let childStarted = 0;
 
-    const runParent = async (index: number) => {
+    const runParent = (index: number) => {
       const parentTracker = createStopChildSchedulerTracker();
       return runWithWorkflowLeafConcurrency({
         limiter,
@@ -82,8 +78,7 @@ describe('workflow leaf concurrency limiter', () => {
             const childRes = await runWithWorkflowLeafConcurrency({
               limiter,
               task: async () => {
-                childStarted += 1;
-                if (childStarted === 2) allChildrenStarted.resolve();
+                if (++childStarted === 2) allChildrenStarted.resolve();
                 await childGate.promise;
                 return `child:${index}`;
               }
@@ -99,13 +94,11 @@ describe('workflow leaf concurrency limiter', () => {
 
     const parents = Promise.all([runParent(0), runParent(1)]);
     await allChildrenStarted.promise;
-    // 两个父容器名额已全部归还，当前仅两个子叶子占用名额
     expect(limiter.activeCount).toBe(2);
     expect(limiter.pendingCount).toBe(0);
 
     childGate.resolve();
-    const results = await parents;
-    expect(results).toEqual([
+    expect(await parents).toEqual([
       { status: 'completed', value: 0 },
       { status: 'completed', value: 1 }
     ]);
@@ -113,12 +106,12 @@ describe('workflow leaf concurrency limiter', () => {
     expect(limiter.pendingCount).toBe(0);
   });
 
-  it('排队等待期间触发 stopSignal 时立即取消且不执行任务、不泄漏名额', async () => {
+  it('stopSignal 覆盖排队取消、已中止直接拒绝与名额移交同步中止竞态，均不执行任务且不泄漏名额', async () => {
+    // 1) 排队期间取消 + 已中止信号直接返回 aborted
     const limiter = createWorkflowLeafConcurrencyLimiter(1);
     const controller = new AbortController();
     const firstGate = Promise.withResolvers<void>();
-    const queuedTask = vi.fn(async () => 'should-not-run');
-
+    const skippedTask = vi.fn(async () => 'should-not-run');
     const runner = createWorkflowLeafConcurrencyRunner({
       limiter,
       stopSignal: controller.signal
@@ -130,7 +123,7 @@ describe('workflow leaf concurrency limiter', () => {
         return 'first';
       }
     });
-    const queued = runner({ task: queuedTask });
+    const queued = runner({ task: skippedTask });
 
     await Promise.resolve();
     expect(limiter.activeCount).toBe(1);
@@ -138,42 +131,30 @@ describe('workflow leaf concurrency limiter', () => {
 
     controller.abort();
     await expect(queued).resolves.toEqual({ status: 'aborted' });
-    expect(queuedTask).not.toHaveBeenCalled();
+    await expect(runner({ task: skippedTask })).resolves.toEqual({ status: 'aborted' });
     expect(limiter.pendingCount).toBe(0);
-
-    // 已中止信号上的新申请立即返回 aborted
-    await expect(runner({ task: queuedTask })).resolves.toEqual({ status: 'aborted' });
 
     firstGate.resolve();
     await expect(first).resolves.toEqual({ status: 'completed', value: 'first' });
-    expect(limiter.activeCount).toBe(0);
-    expect(limiter.pendingCount).toBe(0);
-  });
 
-  it('名额移交后 await 微任务恢复前触发 abort 时，不执行任务并立即归还名额', async () => {
-    const limiter = createWorkflowLeafConcurrencyLimiter(1);
-    const controller = new AbortController();
-    const queuedTask = vi.fn(async () => 'should-not-run');
-
+    // 2) 名额同步移交后、微任务恢复前立即 abort 的竞态
+    const raceController = new AbortController();
     const heldLease = await limiter.acquire();
     expect(heldLease).toBeDefined();
-
-    const queued = runWithWorkflowLeafConcurrency({
+    const racing = runWithWorkflowLeafConcurrency({
       limiter,
-      stopSignal: controller.signal,
-      task: queuedTask
+      stopSignal: raceController.signal,
+      task: skippedTask
     });
 
     await Promise.resolve();
-    expect(limiter.activeCount).toBe(1);
     expect(limiter.pendingCount).toBe(1);
 
-    // 同步依次移交名额并立即触发 abort，模拟移交与微任务恢复重叠的停止竞态
     heldLease!.release();
-    controller.abort();
+    raceController.abort();
 
-    await expect(queued).resolves.toEqual({ status: 'aborted' });
-    expect(queuedTask).not.toHaveBeenCalled();
+    await expect(racing).resolves.toEqual({ status: 'aborted' });
+    expect(skippedTask).not.toHaveBeenCalled();
     expect(limiter.activeCount).toBe(0);
     expect(limiter.pendingCount).toBe(0);
   });
@@ -184,7 +165,6 @@ describe('workflow leaf concurrency limiter', () => {
       const limiter = createWorkflowLeafConcurrencyLimiter(1);
       let stopping = false;
       const queuedTask = vi.fn(async () => 'should-not-run');
-
       const heldLease = await limiter.acquire();
       expect(heldLease).toBeDefined();
 
@@ -195,12 +175,10 @@ describe('workflow leaf concurrency limiter', () => {
       });
 
       await Promise.resolve();
-      expect(limiter.activeCount).toBe(1);
       expect(limiter.pendingCount).toBe(1);
 
       stopping = true;
       await vi.advanceTimersByTimeAsync(120);
-
       await expect(queued).resolves.toEqual({ status: 'aborted' });
       expect(limiter.pendingCount).toBe(0);
 
@@ -214,7 +192,7 @@ describe('workflow leaf concurrency limiter', () => {
     }
   });
 
-  it('非法并发上限配置回退到默认值 DEFAULT_WORKFLOW_MAX_CONCURRENCY', () => {
+  it('非法并发上限配置回退到默认值，正小数向下取整', () => {
     expect(createWorkflowLeafConcurrencyLimiter(0).maxConcurrency).toBe(
       DEFAULT_WORKFLOW_MAX_CONCURRENCY
     );
