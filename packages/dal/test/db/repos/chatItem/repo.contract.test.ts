@@ -2607,6 +2607,24 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 chatId: 'explain-ci-del',
                 dataId: 'ci-del-1',
                 obj: ChatRoleEnum.AI
+              },
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci-multi',
+                dataId: 'ci-m1',
+                obj: ChatRoleEnum.Human
+              },
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci-multi',
+                dataId: 'ci-m2',
+                obj: ChatRoleEnum.AI
               }
             ]
           });
@@ -2615,6 +2633,11 @@ describe('ChatItemRepository behavioral contract suite', () => {
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
             chatId: 'explain-ci'
+          };
+          const multiScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'explain-ci-multi'
           };
           const capture = createOceanBaseExplainCapture({
             executor: obDb,
@@ -2686,6 +2709,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 feedbackType: 'good'
               })
             ).toMatchObject({ total: 1 });
+            expect(
+              await repo.listByDataIds({
+                ...multiScope,
+                dataIds: ['ci-m1', 'ci-m2'],
+                fields: ['dataId']
+              })
+            ).toHaveLength(2);
           });
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
             expect(
@@ -2696,6 +2726,13 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 tx
               })
             ).toBe(true);
+            expect(
+              await repo.softDeleteByDataIds({
+                ...multiScope,
+                dataIds: ['ci-m1', 'ci-m2'],
+                tx
+              })
+            ).toBe(2);
             expect(
               await repo.reassignChatId({
                 sourceType: ChatSourceTypeEnum.app,
@@ -2716,10 +2753,32 @@ describe('ChatItemRepository behavioral contract suite', () => {
             ).toBe(1);
           });
           const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
-          expect(plans.length).toBeGreaterThanOrEqual(15);
+          expect(plans.length).toBeGreaterThanOrEqual(17);
           for (const { sql: qSql, plan } of plans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, qSql).toMatch(/fg_ci_|PRIMARY|range_key\(\[chatitems\._id\]\)/i);
+            const expectedIndex = (() => {
+              if (/has_context_checkpoint/i.test(qSql)) return /fg_ci_src_chat_ckpt_id/i;
+              if (/has_plan/i.test(qSql)) return /fg_ci_src_chat_plan_id/i;
+              if (/has_workflow_builder_version/i.test(qSql)) {
+                return /fg_ci_src_chat_wbv_id|fg_ci_src_chat_del_id/i;
+              }
+              if (/data_id_hash/i.test(qSql)) {
+                return /delete_time.*is\s+null/i.test(qSql)
+                  ? /fg_ci_src_chat_data|fg_ci_src_chat_del_id/i
+                  : /fg_ci_src_chat_data/i;
+              }
+              if (/^\s*update\s+`?chatitems`?.*where\s+`_id`\s*=/i.test(qSql)) {
+                return /PRIMARY|range_key\(\[chatitems\._id\]\)/i;
+              }
+              if (/^\s*delete\s+from\s+`?chatitems`?/i.test(qSql)) {
+                return /PRIMARY|range_key\(\[chatitems\._id\]\)|fg_ci_src_chat_data|fg_ci_src_chat_del_id/i;
+              }
+              if (/delete_time.*is\s+null/i.test(qSql)) {
+                return /fg_ci_src_chat_del_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_data/i;
+              }
+              return /fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
+            })();
+            expect(plan, qSql).toMatch(expectedIndex);
           }
         }
       });

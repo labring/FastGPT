@@ -37,6 +37,7 @@ export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
 export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
 export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
+export const DEFAULT_OCEANBASE_DELETE_BATCH_SIZE = 2_000;
 export const DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE = 400;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
@@ -1628,6 +1629,34 @@ export abstract class OceanBaseRepositoryBase<
       if (deleted > 0) {
         return deleted;
       }
+    }
+  }
+
+  /**
+   * 仅用于无外层事务（`tx === undefined`）的全范围删除：循环复用 `deleteManyPage` 按有界批次物理删除，
+   * 避免单条无 `LIMIT` 的 `DELETE` 锁住大范围记录或放大单笔隐式事务日志。
+   */
+  protected async deleteAllPages({
+    applyScope,
+    batchSize = DEFAULT_OCEANBASE_DELETE_BATCH_SIZE,
+    idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE
+  }: {
+    applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    batchSize?: number;
+    idChunkSize?: number;
+  }): Promise<number> {
+    let deletedTotal = 0;
+    while (true) {
+      // deleteManyPage 首行执行 this.db(undefined) 并校验 batchSize / idChunkSize，确保先于任何参数错误拒绝已关闭运行时。
+      const deleted = await this.deleteManyPage({
+        limit: batchSize,
+        applyScope,
+        idChunkSize
+      });
+      if (deleted === 0) {
+        return deletedTotal;
+      }
+      deletedTotal += deleted;
     }
   }
 

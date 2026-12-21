@@ -688,6 +688,8 @@ describe('ChatCheckpointRepository contract', () => {
           ).toBe(1);
 
           const explainSource = createEntityId();
+          const explainDeleteSource = createEntityId();
+          const explainDeleteAllSource = createEntityId();
           const noiseRows = Array.from({ length: 80 }, (_, i) => ({
             _id: createEntityId(),
             team_id: createEntityId(),
@@ -701,9 +703,27 @@ describe('ChatCheckpointRepository contract', () => {
             updated_at: T1
           }));
           await obDb.insertInto(ChatCheckpointTableName).values(noiseRows).execute();
-          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob' });
-          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob-2' });
-          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob-3' });
+          // Isolate delete samples from explain-ob-update so upsertByChat genuinely hits the UPDATE branch.
+          const seededUpdate = await seedCheckpoint({
+            teamId,
+            sourceId: explainSource,
+            chatId: 'explain-ob-update'
+          });
+          await seedCheckpoint({
+            teamId,
+            sourceId: explainSource,
+            chatId: 'explain-ob-del-chats'
+          });
+          await seedCheckpoint({
+            teamId,
+            sourceId: explainDeleteSource,
+            chatId: 'explain-ob-del-source'
+          });
+          await seedCheckpoint({
+            teamId,
+            sourceId: explainDeleteAllSource,
+            chatId: 'explain-ob-del-all'
+          });
           await sql`ANALYZE TABLE chat_checkpoints`.execute(obDb);
 
           const capture = createOceanBaseExplainCapture({
@@ -715,14 +735,14 @@ describe('ChatCheckpointRepository contract', () => {
               await repo.findByChat({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatId: 'explain-ob'
+                chatId: 'explain-ob-update'
               })
             ).not.toBeNull();
             expect(
               await repo.findByChat({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatId: 'explain-ob',
+                chatId: 'explain-ob-update',
                 teamId
               })
             ).not.toBeNull();
@@ -730,24 +750,30 @@ describe('ChatCheckpointRepository contract', () => {
               await repo.deleteByChats({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatIds: ['explain-ob-2']
+                chatIds: ['explain-ob-del-chats']
               })
             ).toBe(1);
             expect(
               await repo.deleteBySource({
                 sourceType: ChatSourceTypeEnum.app,
-                sourceId: explainSource,
+                sourceId: explainDeleteSource,
                 limit: 1
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainDeleteAllSource
               })
             ).toBe(1);
           });
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
-            await repo.upsertByChat({
+            const updated = await repo.upsertByChat({
               data: {
                 teamId,
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatId: 'explain-ob',
+                chatId: 'explain-ob-update',
                 aiChatItemDataId: 'ai-updated',
                 scopes: sampleScopes(),
                 pendingInterrupts: [sampleInterrupt({ interruptId: 'int-updated' })]
@@ -755,7 +781,8 @@ describe('ChatCheckpointRepository contract', () => {
               now: T1,
               tx
             });
-            await repo.upsertByChat({
+            expect(updated._id).toBe(seededUpdate._id);
+            const inserted = await repo.upsertByChat({
               data: {
                 teamId,
                 sourceType: ChatSourceTypeEnum.app,
@@ -768,11 +795,12 @@ describe('ChatCheckpointRepository contract', () => {
               now: T1,
               tx
             });
+            expect(inserted._id).not.toBe(seededUpdate._id);
             expect(
               await repo.deleteByChat({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatId: 'explain-ob',
+                chatId: 'explain-ob-update',
                 aiChatItemDataId: 'ai-updated',
                 interruptId: 'int-updated',
                 tx
@@ -780,12 +808,28 @@ describe('ChatCheckpointRepository contract', () => {
             ).toBe(1);
           });
           const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
-          expect(plans.length).toBeGreaterThanOrEqual(8);
+          const updatePlans = plans.filter(({ sql: qSql }) =>
+            /^\s*update\s+`?chat_checkpoints`?/i.test(qSql)
+          );
+          expect(updatePlans.length).toBeGreaterThanOrEqual(1);
+          for (const { sql: qSql, plan } of updatePlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/PRIMARY|range_key\(\[chat_checkpoints\._id\]\)/i);
+          }
+          expect(plans.length).toBeGreaterThanOrEqual(11);
           for (const { sql: qSql, plan } of plans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, qSql).toMatch(
-              /fg_chat_ckpt_chat_u|PRIMARY|range_key\(\[chat_checkpoints\._id\]\)/i
-            );
+            if (/^\s*update\s+`?chat_checkpoints`?/i.test(qSql)) {
+              expect(plan, qSql).toMatch(/PRIMARY|range_key\(\[chat_checkpoints\._id\]\)/i);
+            } else if (/^\s*delete\s+from\s+`?chat_checkpoints`?.*`_id`\s*=/is.test(qSql)) {
+              expect(plan, qSql).toMatch(/PRIMARY|range_key\(\[chat_checkpoints\._id\]\)/i);
+            } else if (/^\s*delete\s+from\s+`?chat_checkpoints`?.*`_id`\s+IN\s*\(/is.test(qSql)) {
+              expect(plan, qSql).toMatch(
+                /PRIMARY|range_key\(\[chat_checkpoints\._id\]\)|fg_chat_ckpt_chat_u/i
+              );
+            } else {
+              expect(plan, qSql).toMatch(/fg_chat_ckpt_chat_u/i);
+            }
           }
         }
       });

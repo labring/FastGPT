@@ -195,6 +195,15 @@ export class OceanBaseChatSubagentItemRepository
     }
 
     if (params.chatIds === undefined) {
+      if (params.tx === undefined) {
+        return this.deleteAllPages({
+          applyScope: (eb) =>
+            eb.and([
+              eb('root_source_type', '=', validSourceType),
+              eb('root_source_id', '=', rootSourceId)
+            ])
+        });
+      }
       const res = await executor
         .deleteFrom(ChatSubagentItemTableName)
         .where('root_source_type', '=', validSourceType)
@@ -210,6 +219,17 @@ export class OceanBaseChatSubagentItemRepository
 
     let deletedTotal = 0;
     for (const chunk of this.chunkBatch(uniqueChatIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
+      if (params.tx === undefined) {
+        deletedTotal += await this.deleteAllPages({
+          applyScope: (eb) =>
+            eb.and([
+              eb('root_source_type', '=', validSourceType),
+              eb('root_source_id', '=', rootSourceId),
+              sqlOceanBaseVarbinaryIn('root_chat_id', chunk)
+            ])
+        });
+        continue;
+      }
       const res = await executor
         .deleteFrom(ChatSubagentItemTableName)
         .where('root_source_type', '=', validSourceType)

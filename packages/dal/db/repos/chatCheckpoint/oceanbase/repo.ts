@@ -401,6 +401,16 @@ export class OceanBaseChatCheckpointRepository
       });
     }
 
+    if (tx === undefined) {
+      return this.deleteAllPages({
+        applyScope: (eb) =>
+          eb.and([
+            eb('source_type', '=', validSourceType),
+            eb('source_id', '=', normalizedSourceId)
+          ])
+      });
+    }
+
     const res = await executor
       .deleteFrom(ChatCheckpointTableName)
       .where('source_type', '=', validSourceType)

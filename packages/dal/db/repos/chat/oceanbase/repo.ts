@@ -1861,6 +1861,21 @@ export class OceanBaseChatRepository
     }
 
     if (chatIds === undefined) {
+      if (tx === undefined) {
+        return this.deleteAllPages({
+          applyScope: (eb) => {
+            const conds: Expression<SqlBool>[] = [
+              eb('source_type', '=', validSourceType),
+              eb('app_id', '=', appId)
+            ];
+            const ownerCond = this.buildOwnerPredicate(eb, owner);
+            if (ownerCond !== null) {
+              conds.push(ownerCond);
+            }
+            return eb.and(conds);
+          }
+        });
+      }
       let query = executor
         .deleteFrom(ChatTableName)
         .where('source_type', '=', validSourceType)
@@ -2089,7 +2104,12 @@ export class OceanBaseChatRepository
       'out_link_uid_is_null',
       'tmb_id',
       'metadata',
-      ...(needVariables ? (['variables'] as const) : []),
+      ...(needVariables
+        ? ([
+            'variables',
+            sql<string | null>`JSON_TYPE(variables)`.as('variables_json_type')
+          ] as const)
+        : []),
       ...(needVersionName ? (['app_version_id'] as const) : [])
     ] as const;
 
@@ -2103,6 +2123,15 @@ export class OceanBaseChatRepository
     ) => this.applyAppLogFilter(base, filter, slice);
     const parseList = (rows: readonly unknown[]) =>
       this.parseList(rows, ChatAppLogExportRowReadSchema);
+    const decodeExportVariables = (rawValue: unknown, rawJsonType: unknown) => {
+      if (rawJsonType === null || rawJsonType === undefined) {
+        return undefined;
+      }
+      if (String(rawJsonType).toUpperCase() === 'NULL') {
+        return null;
+      }
+      return parseOceanBaseJsonColumn(rawValue);
+    };
     const toExportRow = (row: Record<string, unknown>) => ({
       _id: row._id,
       chatId: parseOceanBaseUtf8Binary(row.chat_id),
@@ -2120,7 +2149,9 @@ export class OceanBaseChatRepository
       outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
       tmbId: row.tmb_id,
       ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
-      ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) ?? undefined } : {}),
+      ...(needVariables
+        ? { variables: decodeExportVariables(row.variables, row.variables_json_type) }
+        : {}),
       metadata: parseOceanBaseJsonColumn(row.metadata) ?? undefined
     });
 

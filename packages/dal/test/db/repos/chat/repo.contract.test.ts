@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import type { MongoCollectionIndexDef } from '@fastgpt/dal/db/mongo/collection';
+import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -1825,6 +1826,7 @@ describe('ChatRepository live contract', () => {
             executor: obDb,
             repoToken: ChatRepoToken
           });
+          let expiredBatch: Awaited<ReturnType<typeof repo.listExpiredForCleanup>> = [];
           const nonTxCaptured = await capture.captureNonTx(async () => {
             expect(
               await repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 2 })
@@ -1859,6 +1861,7 @@ describe('ChatRepository live contract', () => {
             });
             const exp1 = await repo.listExpiredForCleanup({ teamId, before: now, limit: 1 });
             expect(exp1).toHaveLength(1);
+            expiredBatch = exp1;
             const exp2 = await repo.listExpiredForCleanup({
               teamId,
               before: now,
@@ -1884,6 +1887,42 @@ describe('ChatRepository live contract', () => {
             ).toHaveLength(1);
           });
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(
+              await repo.confirmExpiredForCleanup({
+                sourceType: expiredBatch[0]!.sourceType,
+                sourceId: expiredBatch[0]!.sourceId,
+                teamId,
+                before: now,
+                candidates: expiredBatch,
+                tx
+              })
+            ).toHaveLength(1);
+            expect(
+              await repo.lockForFeedbackUpdate({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.finalizeRound({
+                data: {
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'log-chat-0',
+                  teamId,
+                  tmbId,
+                  variables: { k: 'v-explain' },
+                  metadata: { originIp: '10.0.0.1' },
+                  updateTime: now,
+                  llmInputTokensDelta: 1,
+                  llmOutputTokensDelta: 2,
+                  errorCountDelta: 0
+                },
+                tx
+              })
+            ).toBe(true);
             expect(
               await repo.markAsRead({
                 sourceType: ChatSourceTypeEnum.app,
@@ -1915,10 +1954,47 @@ describe('ChatRepository live contract', () => {
           const tablePlans = plans.filter(
             ({ sql: qSql }) => !/^\s*select\s+utc_timestamp\(/i.test(qSql)
           );
-          expect(tablePlans.length).toBeGreaterThanOrEqual(16);
+          expect(tablePlans.length).toBeGreaterThanOrEqual(19);
           for (const { sql: qSql, plan } of tablePlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, qSql).toMatch(/fg_chats_|PRIMARY|range_key\(\[chats\._id\]\)/i);
+            const whereIdx = qSql.search(/\bwhere\b/i);
+            const whereClause = whereIdx >= 0 ? qSql.slice(whereIdx) : '';
+            const expectedIndex = (() => {
+              if (/^\s*select\s+`cleanup_id`/i.test(qSql)) return /fg_chats_pending_cleanup/i;
+              if (/^\s*select\s+distinct\s+`team_id`/i.test(qSql)) return /fg_chats_utime_team/i;
+              if (/`team_id`\s*=\s*\?\s+and\s+`update_time`\s*<\s*\?/i.test(whereClause)) {
+                return /fg_chats_retention_cursor/i;
+              }
+              if (
+                /`delete_time`\s+is\s+null/i.test(whereClause) &&
+                /`tmb_id`\s*=\s*\?/i.test(whereClause)
+              ) {
+                return /`chat_id`\s*=\s*\?/i.test(whereClause)
+                  ? /fg_chats_src_app_chat_u/i
+                  : /fg_chats_tmb_app_del_top_utime/i;
+              }
+              if (
+                /`app_id`\s*=\s*\?/i.test(whereClause) &&
+                /`tmb_id`\s+(?:=\s*\?|in\s*\()/i.test(whereClause) &&
+                /`update_time`/i.test(whereClause)
+              ) {
+                return /fg_chats_app_tmb_utime/i;
+              }
+              if (/`update_time`\s+is\s+not\s+null/i.test(whereClause)) {
+                return /fg_chats_app_utime_id/i;
+              }
+              if (/^\s*delete\s+from\s+`?chats`?/i.test(qSql)) {
+                return /PRIMARY|range_key\(\[chats\._id\]\)|fg_chats_src_app_chat_u/i;
+              }
+              if (
+                /`app_id`\s*=\s*\?/i.test(whereClause) &&
+                /`source_type`\s*=\s*\?/i.test(whereClause)
+              ) {
+                return /fg_chats_src_app_chat_u/i;
+              }
+              return /fg_chats_app_utime_id/i;
+            })();
+            expect(plan, qSql).toMatch(expectedIndex);
           }
         }
       });
@@ -2845,6 +2921,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               customTitle: null,
               sourceName: null,
               outLinkUid: null,
+              variables: null,
               errorCount: 0,
               createTime: sameTime,
               updateTime: sameTime
@@ -2879,6 +2956,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               customTitle: '',
               sourceName: '',
               outLinkUid: '',
+              variables: {},
               errorCount: 0,
               createTime: sameTime,
               updateTime: sameTime
@@ -2898,6 +2976,8 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               customTitle: 'ct-ok',
               sourceName: 'sn-ok',
               outLinkUid: 'uid-ok',
+              variables: { k: 'v' },
+              metadata: { originIp: '1.2.3.4' },
               errorCount: 0,
               createTime: sameTime,
               updateTime: sameTime
@@ -2922,6 +3002,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               source_name_is_null: 1,
               out_link_uid: null,
               out_link_uid_is_null: 1,
+              variables: sqlOceanBaseJson(null),
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -2947,6 +3028,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               source_name_is_null: 0,
               out_link_uid: null,
               out_link_uid_is_null: 0,
+              variables: null,
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -2972,6 +3054,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               source_name_is_null: 0,
               out_link_uid: Buffer.alloc(0),
               out_link_uid_is_null: 0,
+              variables: sqlOceanBaseJson({}),
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -2997,6 +3080,8 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               source_name_is_null: 0,
               out_link_uid: Buffer.from('uid-ok', 'utf8'),
               out_link_uid_is_null: 0,
+              variables: sqlOceanBaseJson({ k: 'v' }),
+              metadata: sqlOceanBaseJson({ originIp: '1.2.3.4' }),
               error_count: 0,
               summary_llm_input_tokens: 0,
               summary_llm_output_tokens: 0,
@@ -3020,7 +3105,19 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             batchSize: 10
           })
         );
-        for (const rows of [listRows, exportRows]) {
+        const multiSliceExportRows = await Array.fromAsync(
+          chatRepo.openAppLogExportStream({
+            filter: {
+              ...filter,
+              tmbIds: [tmbId, ...Array.from({ length: 500 }, () => createEntityId())],
+              outLinkUids: ['uid-ok']
+            },
+            needVersionName: false,
+            needVariables: true,
+            batchSize: 10
+          })
+        );
+        for (const rows of [listRows, exportRows, multiSliceExportRows]) {
           const byChatId = new Map(rows.map((row) => [row.chatId, row]));
           for (const field of ['title', 'customTitle', 'sourceName', 'outLinkUid'] as const) {
             expect(Object.hasOwn(byChatId.get('three-null')!, field)).toBe(true);
@@ -3032,6 +3129,19 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           }
           expect(byChatId.get('three-valid')?.sourceName).toBe('sn-ok');
           expect(byChatId.get('three-valid')?.outLinkUid).toBe('uid-ok');
+        }
+        // Must-Fix 1 (Review #6437109627): preserve 4-value variables semantics in both single-slice and multi-slice exports.
+        for (const rows of [exportRows, multiSliceExportRows]) {
+          const byChatId = new Map(rows.map((row) => [row.chatId, row]));
+          expect(Object.hasOwn(byChatId.get('three-missing')!, 'variables')).toBe(false);
+          expect(Object.hasOwn(byChatId.get('three-null')!, 'variables')).toBe(true);
+          expect(byChatId.get('three-null')!.variables).toBeNull();
+          expect(Object.hasOwn(byChatId.get('three-empty')!, 'variables')).toBe(true);
+          expect(byChatId.get('three-empty')!.variables).toEqual({});
+          expect(Object.hasOwn(byChatId.get('three-valid')!, 'variables')).toBe(true);
+          expect(byChatId.get('three-valid')!.variables).toEqual({ k: 'v' });
+          expect(byChatId.get('three-valid')!.metadata).toEqual({ originIp: '1.2.3.4' });
+          expect(Object.hasOwn(byChatId.get('three-missing')!, 'metadata')).toBe(false);
         }
 
         // 2. Must-Fix 3: same-millisecond log ordering with out-of-order _id inserts (2,5,1,4,3,6).
