@@ -3,6 +3,7 @@ import React, {
   forwardRef,
   useMemo,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   type ForwardedRef,
   useState,
@@ -21,7 +22,11 @@ import EmptyTip from '../EmptyTip';
 import MyTooltip from '../MyTooltip';
 import FilterSearchInput, { filterSelectOptionsBySearch } from '../TagFilter/FilterSearchInput';
 import { useMenuListPresence } from './useMenuListPresence';
-import { CanvasMenuList, useCanvasMenuModifiers } from './CanvasMenuList';
+import {
+  CanvasMenuList,
+  resolveCanvasMenuMaxWidth,
+  useCanvasMenuModifiers
+} from './CanvasMenuList';
 
 /** 选择组件 Props 类型
  * value: 选中的值
@@ -242,8 +247,15 @@ const SelectMenu = React.memo(function SelectMenu({
   const closingRef = useRef(false);
   const blurCloseFrame = useRef<number>();
   const [menuWidth, setMenuWidth] = useState<number>();
+  const [menuMaxWidth, setMenuMaxWidth] = useState('calc(100vw - 24px)');
   const { isMounted, mount, onAnimationComplete, modifiers } = useMenuListPresence(isOpen);
-  const canvasModifiers = useCanvasMenuModifiers({ isOpen, triggerRef: ButtonRef, modifiers });
+  const canvasModifiers = useCanvasMenuModifiers({
+    isOpen,
+    triggerRef: ButtonRef,
+    modifiers,
+    placement: menuPlacement,
+    clampHorizontalInCanvas: true
+  });
   const menuListAnimationProps = { onAnimationComplete } as {
     onAnimationComplete: () => void;
   };
@@ -266,19 +278,34 @@ const SelectMenu = React.memo(function SelectMenu({
     [onSearchChange]
   );
 
-  const handleOpen = useCallback(() => {
-    setSearch('');
-    closingRef.current = false;
+  const syncMenuLayout = useCallback(() => {
     const width =
       ButtonRef.current?.offsetWidth ||
       ButtonRef.current?.clientWidth ||
       ButtonRef.current?.getBoundingClientRect().width;
     if (width) {
-      setMenuWidth(width);
+      setMenuWidth((prev) => (prev === width ? prev : width));
     }
+    const nextMaxWidth = resolveCanvasMenuMaxWidth(ButtonRef.current);
+    setMenuMaxWidth((prev) => (prev === nextMaxWidth ? prev : nextMaxWidth));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    syncMenuLayout();
+  }, [isOpen, syncMenuLayout]);
+
+  const handleOpen = useCallback(() => {
+    setSearch('');
+    closingRef.current = false;
+    syncMenuLayout();
     mount();
     onOpen();
-  }, [mount, onOpen]);
+  }, [mount, onOpen, syncMenuLayout]);
+
+  const handleCanvasViewportChange = useCallback((nextMaxWidth: string) => {
+    setMenuMaxWidth((prev) => (prev === nextMaxWidth ? prev : nextMaxWidth));
+  }, []);
 
   const handleClose = useCallback(() => {
     if (closingRef.current) return;
@@ -432,7 +459,6 @@ const SelectMenu = React.memo(function SelectMenu({
         strategy="fixed"
         placement={menuPlacement}
         modifiers={canvasModifiers}
-        matchWidth
       >
         <MenuButton {...selectButtonProps} as={SelectButton}>
           {buttonContent}
@@ -442,8 +468,10 @@ const SelectMenu = React.memo(function SelectMenu({
           <CanvasMenuList
             ref={MenuListRef}
             className={props.className}
-            w="100%"
-            minW={menuWidth ? `${menuWidth}px` : undefined}
+            w="max-content"
+            minW={menuWidth ? `min(${menuWidth}px, ${menuMaxWidth})` : undefined}
+            maxW={menuMaxWidth}
+            onCanvasViewportChange={handleCanvasViewportChange}
             px="6px"
             py="6px"
             border="1px solid #fff"
@@ -458,7 +486,6 @@ const SelectMenu = React.memo(function SelectMenu({
               {
                 'data-preserve-width': true,
                 style: {
-                  width: menuWidth ? `${menuWidth}px` : undefined,
                   visibility: 'visible',
                   pointerEvents: isOpen ? undefined : 'none'
                 }
