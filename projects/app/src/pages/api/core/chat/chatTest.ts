@@ -36,7 +36,10 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatTestPropsSchema } from '@fastgpt/global/openapi/core/chat/completion/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
-import { exportAuthorizedManifest } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import {
+  exportAuthorizedManifest,
+  stripPrivateFileUrlsForTransport
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
   createWorkflowStreamResponseContext,
   type WorkflowStreamResponseContext
@@ -61,6 +64,7 @@ import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow'
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import { ensureAppWorkflowLoopbackRegistered } from '@/service/core/workflow/realtimeWorker';
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
@@ -80,7 +84,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     appId,
     chatConfig,
     chatId,
-    interruptId
+    interruptId,
+    interruptAnswers
   } = chatTestProps;
   const roundState = {
     preparedRound: undefined as PreChatRoundResult | undefined,
@@ -156,11 +161,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         };
       }
 
-      const latestHumanChat = chatMessages.pop() as UserChatItemType;
-      if (!latestHumanChat) {
-        throw new UserError('User question is empty');
+      const latestHumanChat = chatMessages.pop() as UserChatItemType | undefined;
+      if (latestHumanChat) {
+        return latestHumanChat;
       }
-      return latestHumanChat;
+      if (interruptAnswers && interruptAnswers.length > 0) {
+        return formatInterruptAnswersAsUserContent(interruptAnswers);
+      }
+      throw new UserError('User question is empty');
     })();
 
     // 获取历史记录
@@ -237,6 +245,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined,
       responseChatItemId: roundState.responseChatItemId,
       interruptId,
+      ...(interruptAnswers && interruptAnswers.length > 0 ? { interruptAnswers } : {}),
       fixedTitle: pluginFixedTitle,
       appSandboxEnabled,
       locale: getLocale(req)
@@ -266,11 +275,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const epoch = preparedRound.epoch ?? 1;
     const leaseValue = preparedRound.getGenerationLeaseValue?.();
     const leaseRecovery = preparedRound.getGenerationLeaseRecovery?.();
+    const hasStructuredInterruptAnswers = Boolean(
+      preparedRound.answeringInterrupts?.some((item) => item.isStructuredAnswer)
+    );
+    const interruptAnswersPayload = hasStructuredInterruptAnswers
+      ? preparedRound.answeringInterrupts!.map((item) => ({
+          interruptId: item.entry.interruptId,
+          ...(item.payload !== undefined ? { payload: item.payload } : {})
+        }))
+      : undefined;
     const authorizedFiles = exportAuthorizedManifest({
       query: workflowQuery,
       histories: newHistories,
       variables: entryVariables,
       checkpoint: preparedRound.activeCheckpoint,
+      interruptAnswers: interruptAnswersPayload,
       scope: {
         sourceType: ChatSourceTypeEnum.app,
         sourceId: runningSourceId,
@@ -278,6 +297,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         chatId: runningChatId
       }
     });
+    const authorizedObjectKeys = new Set(
+      authorizedFiles
+        .filter((item) => item.sourceType === 'chatObject')
+        .map((item) => item.objectKey)
+    );
+    const sanitizedInterruptAnswers = interruptAnswersPayload
+      ? stripPrivateFileUrlsForTransport(interruptAnswersPayload, authorizedObjectKeys)
+      : undefined;
+    const effectiveTransportUserQuestion =
+      sanitizedInterruptAnswers && !preparedRound.shouldFinalizePreparedRound
+        ? formatInterruptAnswersAsUserContent(sanitizedInterruptAnswers)
+        : workflowUserQuestion;
 
     const traceCarrier = extractCurrentTraceCarrier();
     const runInput: WorkflowAppTestRunInput = {
@@ -304,6 +335,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ...(preparedRound.answeringInterrupt
         ? { answeringInterrupt: preparedRound.answeringInterrupt }
         : {}),
+      ...(sanitizedInterruptAnswers ? { interruptAnswers: sanitizedInterruptAnswers } : {}),
       requestContext: {
         ...traceCarrier,
         lang: getLocale(req),
@@ -331,7 +363,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       authorizedFiles,
       maxFileAmount,
       maxBytesPerFile,
-      userContent: toTransportUserContent(workflowUserQuestion, isPlugin),
+      userContent: toTransportUserContent(effectiveTransportUserQuestion, isPlugin),
       ...(chatMessages.length > 0 ? { extraMessages: chatMessages } : {}),
       historyLimit: limit,
       appId: runningSourceId,

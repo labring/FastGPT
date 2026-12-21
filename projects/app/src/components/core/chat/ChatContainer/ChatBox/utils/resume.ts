@@ -108,6 +108,51 @@ export const shouldCheckChatResumeStatus = ({
   chatBoxChatId === chatId;
 
 /**
+ * 根据流结束态收敛待同步的交互中断 ID 集合，将「按钮解锁」与「终态 DB 回读」解耦：
+ * - `finalStatus === generating`（中途断流/传输异常）：仅返回待解锁 ID，保留待同步集合供重连终态消费；
+ * - 终态（`done`/`error`）：消费并清空对应会话的待同步集合；若无服务端权威 `completedRecords` 则要求回读记录。
+ */
+export const settlePendingInterruptSync = ({
+  targetKey,
+  finalStatus,
+  fromResume,
+  hasAuthoritativeRecords = false,
+  pendingAttachIds,
+  pendingHotIds
+}: {
+  targetKey: string;
+  finalStatus: ChatGenerateStatusEnum;
+  fromResume: boolean;
+  hasAuthoritativeRecords?: boolean;
+  pendingAttachIds: Map<string, Set<string>>;
+  pendingHotIds: Map<string, Set<string>>;
+}): {
+  unlockIds: string[];
+  shouldRefreshRecords: boolean;
+} => {
+  const attachIds = fromResume ? pendingAttachIds.get(targetKey) : undefined;
+  const hotIds = pendingHotIds.get(targetKey);
+  const unlockIds = Array.from(new Set([...(attachIds ?? []), ...(hotIds ?? [])]));
+  if (unlockIds.length === 0) {
+    return { unlockIds: [], shouldRefreshRecords: false };
+  }
+
+  if (finalStatus === ChatGenerateStatusEnum.generating) {
+    return { unlockIds, shouldRefreshRecords: false };
+  }
+
+  if (fromResume) {
+    pendingAttachIds.delete(targetKey);
+  }
+  pendingHotIds.delete(targetKey);
+
+  return {
+    unlockIds,
+    shouldRefreshRecords: !hasAuthoritativeRecords
+  };
+};
+
+/**
  * 一轮恢复完成后释放会话锁，使同一 chatId 的下一轮后台生成仍可自动 Resume。
  * generating 状态下不能释放，否则普通重渲染会建立重复长连接。
  */

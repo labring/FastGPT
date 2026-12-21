@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatRoleEnum,
+  ChatStatusEnum
+} from '@fastgpt/global/core/chat/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import {
   getLastAiDataId,
   hasMeaningfulAiOutput,
   mergeResumeCompletedChatRecords,
+  settlePendingInterruptSync,
   shouldCheckChatResumeStatus,
   shouldCreateResumeAiPlaceholder,
   shouldAppendResumeInteractive,
@@ -26,7 +31,9 @@ const createAiRecord = (override: Partial<ChatSiteItemType>): ChatSiteItemType =
     ...override
   }) as ChatSiteItemType;
 
-const createHumanRecord = (override: Partial<ChatSiteItemType>): ChatSiteItemType =>
+const createHumanRecord = (
+  override: Partial<Extract<ChatSiteItemType, { obj: ChatRoleEnum.Human }>>
+): ChatSiteItemType =>
   ({
     id: 'human-1',
     dataId: 'human-1',
@@ -419,10 +426,16 @@ describe('mergeResumeCompletedChatRecords', () => {
         value: [
           {
             text: { content: 'Answer' },
-            select: {
-              type,
-              questions: [{ question: 'Question', value: 'Answer' }]
-            }
+            select:
+              type === 'agentAsk'
+                ? {
+                    type,
+                    questions: [{ question: 'Question', value: 'Answer' }]
+                  }
+                : {
+                    type,
+                    action: 'confirm'
+                  }
           }
         ]
       });
@@ -518,4 +531,52 @@ describe('resume interactive compatibility', () => {
       ).toBe(true);
     }
   );
+
+  it('preserves pending sync IDs across mid-run disconnect and refreshes on reconnect live [DONE]', () => {
+    const targetKey = 'app:app-1:chat-1';
+    const pendingAttachIds = new Map<string, Set<string>>([[targetKey, new Set(['int-a'])]]);
+    const pendingHotIds = new Map<string, Set<string>>();
+    const settle = (
+      finalStatus: ChatGenerateStatusEnum,
+      fromResume: boolean,
+      hasAuthoritativeRecords = false
+    ) =>
+      settlePendingInterruptSync({
+        targetKey,
+        finalStatus,
+        fromResume,
+        hasAuthoritativeRecords,
+        pendingAttachIds,
+        pendingHotIds
+      });
+
+    // 首次 attach 断流（generating）仅解锁按钮、保留待同步 ID；非 resume 终态不误清 attach；重连实时流 [DONE] 触发回读并清空
+    expect(settle(ChatGenerateStatusEnum.generating, true)).toEqual({
+      unlockIds: ['int-a'],
+      shouldRefreshRecords: false
+    });
+    expect(settle(ChatGenerateStatusEnum.done, false)).toEqual({
+      unlockIds: [],
+      shouldRefreshRecords: false
+    });
+    expect(pendingAttachIds.get(targetKey)).toEqual(new Set(['int-a']));
+    expect(settle(ChatGenerateStatusEnum.done, true)).toEqual({
+      unlockIds: ['int-a'],
+      shouldRefreshRecords: true
+    });
+    expect(pendingAttachIds.has(targetKey)).toBe(false);
+
+    // 热提交原流断流后经重连携带权威 completedRecords 收尾：保留至终态后清空且不重复回读
+    pendingHotIds.set(targetKey, new Set(['int-hot']));
+    expect(settle(ChatGenerateStatusEnum.generating, false)).toEqual({
+      unlockIds: ['int-hot'],
+      shouldRefreshRecords: false
+    });
+    expect(pendingHotIds.get(targetKey)).toEqual(new Set(['int-hot']));
+    expect(settle(ChatGenerateStatusEnum.done, true, true)).toEqual({
+      unlockIds: ['int-hot'],
+      shouldRefreshRecords: false
+    });
+    expect(pendingHotIds.has(targetKey)).toBe(false);
+  });
 });

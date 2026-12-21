@@ -9,6 +9,8 @@ import cn.fastgpt.sdk.errors.FastGPTNetworkException;
 import cn.fastgpt.sdk.errors.FastGPTServerException;
 import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
 import cn.fastgpt.sdk.generated.models.ChatMessage;
+import cn.fastgpt.sdk.interactive.ChatInteractiveHelper;
+import cn.fastgpt.sdk.interactive.InteractivePayload;
 import cn.fastgpt.sdk.interactive.InteractiveType;
 import cn.fastgpt.sdk.sse.ChatSseEvent;
 import cn.fastgpt.sdk.sse.ChatStream;
@@ -249,6 +251,64 @@ class ChatStreamSseTest {
       assertNotNull(hookCaptured.get());
       assertInstanceOf(FastGPTConflictException.class, hookCaptured.get());
       assertTrue(hookCaptured.get().data().isEmpty());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void tracksParallelInteractiveCardsByInterruptIdAndPrioritizesPendingInExtract()
+      throws Exception {
+    String nonStreamMixed =
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":["
+            + "{\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"int_2\",\"status\":\"submitted\",\"params\":{\"userSelectOptions\":[{\"key\":\"b\",\"value\":\"B\"}],\"userSelectedVal\":\"B\"}}},"
+            + "{\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"int_1\",\"status\":\"pending\",\"params\":{\"userSelectOptions\":[{\"key\":\"a\",\"value\":\"A\"}]}}}"
+            + "]}}]}";
+    InteractivePayload extracted =
+        ChatInteractiveHelper.extract(cn.fastgpt.sdk.transport.JsonCodec.readTree(nonStreamMixed));
+    assertNotNull(extracted);
+    assertEquals("int_1", extracted.interruptId());
+    assertTrue(
+        ChatInteractiveHelper.isPending(
+            cn.fastgpt.sdk.transport.JsonCodec.readTree(nonStreamMixed)));
+
+    String ssePayload =
+        "event: interactive\n"
+            + "data: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"int_1\",\"status\":\"pending\",\"params\":{\"userSelectOptions\":[{\"key\":\"a\",\"value\":\"A\"}]}}}\n\n"
+            + "event: interactive\n"
+            + "data: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"int_2\",\"status\":\"pending\",\"params\":{\"userSelectOptions\":[{\"key\":\"b\",\"value\":\"B\"}]}}}\n\n"
+            + "event: interactive\n"
+            + "data: {\"interactive\":{\"type\":\"userSelect\",\"interruptId\":\"int_2\",\"status\":\"submitted\",\"params\":{\"userSelectOptions\":[{\"key\":\"b\",\"value\":\"B\"}],\"userSelectedVal\":\"B\"}}}\n\n"
+            + "data: [DONE]\n\n";
+
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/api/v2/chat/completions",
+        ex -> {
+          byte[] bytes = ssePayload.getBytes(StandardCharsets.UTF_8);
+          ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+          ex.sendResponseHeaders(200, bytes.length);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(bytes);
+          }
+        });
+    server.start();
+    try (FastGPTClient client =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+            .apiKey("fastgpt-parallel-sse-key-123456")
+            .build();
+        ChatStream stream =
+            client
+                .chat()
+                .completionsV2Stream(
+                    ChatCompletionsV2Params.builder()
+                        .messages(List.of(ChatMessage.user("parallel")))
+                        .build())) {
+      ChatStreamFinalResult finalResult = stream.finalResult();
+      assertNotNull(finalResult.interactive());
+      assertEquals("int_1", finalResult.interactive().interruptId());
+      assertTrue(ChatInteractiveHelper.isPending(finalResult));
     } finally {
       server.stop(0);
     }

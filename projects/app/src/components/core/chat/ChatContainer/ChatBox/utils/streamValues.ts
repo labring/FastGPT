@@ -5,6 +5,7 @@ import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/cons
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import type { generatingMessageProps } from '../../type';
 import { getChatValueTools } from '../components/AIChatBubble/utils';
+import { parseClientInteractiveCard } from './interactiveCard';
 import { shouldAppendResumeInteractive } from './resume';
 
 /**
@@ -226,6 +227,25 @@ export const applyChatStreamEvent = (
   }
 
   if (event === SseResponseEventEnum.interactive && interactive) {
+    const existingIndex = values.findIndex(
+      (value) => value.interactive?.interruptId === interactive.interruptId
+    );
+    if (existingIndex >= 0) {
+      const existingCard = parseClientInteractiveCard(values[existingIndex].interactive);
+      // 绝不把已提交/已过期的卡片降级回 pending；允许 pending -> submitted/expired 原位刷新回执。
+      if (existingCard && existingCard.status !== 'pending' && interactive.status === 'pending') {
+        return values;
+      }
+      return values.map((value, index) =>
+        index === existingIndex
+          ? {
+              ...value,
+              interactive
+            }
+          : value
+      );
+    }
+
     if (
       !shouldAppendResumeInteractive({
         existingValues: values,

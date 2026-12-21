@@ -424,6 +424,22 @@ async def aiterate_raw_sse_frames(
         yield frame
 
 
+def _raw_interactive_meta(raw: Any) -> tuple[str, bool]:
+    if isinstance(raw, FastGPTModel):
+        interrupt_id = getattr(raw, "interrupt_id", None) or ""
+        status = getattr(raw, "status", None) or ""
+    elif isinstance(raw, dict):
+        raw_id = raw["interrupt_id"] if "interrupt_id" in raw else raw.get("interruptId")
+        interrupt_id = raw_id if isinstance(raw_id, str) else ""
+        raw_status = raw.get("status")
+        status = raw_status if isinstance(raw_status, str) else ""
+    else:
+        return ("", False)
+    key = interrupt_id.strip()
+    norm_status = status.strip()
+    return (key, not norm_status or norm_status == "pending")
+
+
 class _BaseChatStreamState:
     """共享的 SSE 事件累加与终态维护基类。"""
 
@@ -448,6 +464,7 @@ class _BaseChatStreamState:
         self._chat_title: str | None = None
         self._duration_seconds: float | None = None
         self._interactive: Any = None
+        self._interactive_cards: dict[str, Any] = {}
         self._variables: dict[str, Any] | None = None
         self._node_responses: list[dict[str, Any]] = []
         self._quotes: list[Any] = []
@@ -521,6 +538,8 @@ class _BaseChatStreamState:
             return
         if isinstance(event, InteractiveSseEvent):
             self._interactive = event.interactive
+            key, _ = _raw_interactive_meta(event.interactive)
+            self._interactive_cards[key] = event.interactive
             return
         if isinstance(event, UpdateVariablesSseEvent):
             self._variables = {**(self._variables or {}), **event.variables}
@@ -539,12 +558,17 @@ class _BaseChatStreamState:
                     self._quotes.extend(quote_list)
 
     def _build_final_result_snapshot(self) -> ChatStreamFinalResult:
+        resolved_interactive = self._interactive
+        for card in self._interactive_cards.values():
+            if _raw_interactive_meta(card)[1]:
+                resolved_interactive = card
+                break
         return ChatStreamFinalResult(
             text="".join(self._text_parts),
             reasoning_text="".join(self._reasoning_parts),
             chat_title=self._chat_title,
             duration_seconds=self._duration_seconds,
-            interactive=self._interactive,
+            interactive=resolved_interactive,
             variables=dict(self._variables) if self._variables is not None else None,
             node_responses=list(self._node_responses),
             quotes=list(self._quotes),

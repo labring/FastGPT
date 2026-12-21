@@ -153,8 +153,15 @@ describe.each(['v1', 'v2'] as const)('completion response examples %s', (version
       const interactive = parseFrames(examples.sse[key].value)[0].data.interactive;
       expect(interactive.type).toBe(json.interactive.type);
       expect(interactive.params).toEqual(json.interactive.params);
-      expect(Object.keys(json.interactive).sort()).toEqual(['params', 'type']);
+      expect(ClientInteractiveCardSchema.safeParse(json.interactive).success).toBe(true);
+      expect(Object.keys(json.interactive).sort()).toEqual([
+        'interruptId',
+        'params',
+        'status',
+        'type'
+      ]);
       expect(Object.keys(interactive).sort()).toEqual(['interruptId', 'params', 'status', 'type']);
+      expect('parentToolCallId' in json.interactive).toBe(false);
       expect('type' in json).toBe(version === 'v1');
     }
   });

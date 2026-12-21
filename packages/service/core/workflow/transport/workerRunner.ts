@@ -37,6 +37,7 @@ import {
 } from '../../chat/saveChat';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import type { AnsweringInterruptInput } from '../checkpoint/type';
 import { createChatStopController } from '../../chat/stop';
 import type { DispatchFlowResponse, WorkflowRuntimeSummaryType } from '../dispatch/type';
 import { createWorkflowRuntimeSummary } from '../dispatch/utils/summary';
@@ -83,12 +84,14 @@ export const commitWorkerChatRound = async ({
   saveParams,
   activeCheckpoint,
   answeringInterrupt,
+  answeringInterrupts,
   shouldFinalizePreparedRound,
   markFinalized
 }: {
   saveParams: SaveChatProps;
   activeCheckpoint?: ChatCheckpointDomainDTO;
   answeringInterrupt?: PendingInterruptEntry;
+  answeringInterrupts?: AnsweringInterruptInput[];
   shouldFinalizePreparedRound: boolean;
   markFinalized: () => void;
 }): Promise<void> => {
@@ -96,6 +99,7 @@ export const commitWorkerChatRound = async ({
     await updateInteractiveChat({
       activeCheckpoint,
       answeringInterrupt,
+      answeringInterrupts,
       shouldFinalizePreparedRound,
       ...saveParams
     });
@@ -222,6 +226,7 @@ export const runRealtimeWorkerLifecycle = async ({
   setResult,
   execute,
   onCleanupBeforeError,
+  onAfterLeaseReleased,
   listenRunScopedStopSignal = false,
   abortSignal,
   leaseLostSignal,
@@ -239,6 +244,8 @@ export const runRealtimeWorkerLifecycle = async ({
     markFinalized: () => void;
   }) => Promise<RealtimeWorkerLifecycleResult>;
   onCleanupBeforeError?: () => void;
+  /** 可选：在释放生成租约后的 finally 中执行清理（供热中断控制面在未正常封口时按 runId 精确清理 DB activeRun）。 */
+  onAfterLeaseReleased?: () => Promise<void> | void;
   /** 为 `v1` 开启按 `runId` 隔离的断连停止信号监听，与会话级 `chatId` 主动停止解耦，防跨轮误杀。 */
   listenRunScopedStopSignal?: boolean;
   /** 可选本机直跑模式下的内存中止信号（与失租及 run 级 Redis 停止信号合并为 `externalStopSignal`）。 */
@@ -439,6 +446,7 @@ export const runRealtimeWorkerLifecycle = async ({
     } finally {
       await runStopController?.cleanup().catch(() => undefined);
       await releaseOwnedLease();
+      await Promise.resolve(onAfterLeaseReleased?.()).catch(() => undefined);
       if (!isLocalExecution) {
         await workflowRunPayloadStore.deleteInput(input.runId).catch(() => undefined);
       }

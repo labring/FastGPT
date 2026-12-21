@@ -461,6 +461,19 @@ export async function* iterateRawSseFrames(
   }
 }
 
+const getRawInteractiveMeta = (raw: unknown): { key: string; isPending: boolean } => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { key: '', isPending: false };
+  }
+  const record = raw as Record<string, unknown>;
+  const interruptId = typeof record.interruptId === 'string' ? record.interruptId.trim() : '';
+  const status = typeof record.status === 'string' ? record.status.trim() : '';
+  return {
+    key: interruptId,
+    isPending: !status || status === 'pending'
+  };
+};
+
 /**
  * 对话与流式恢复响应流封装：既支持 `for await (const ev of stream)` 逐帧消费，
  * 也支持在逐帧消费结束后（或直接不遍历）调用 `.finalText()` / `.finalResult()` 获取完整聚合结果。
@@ -491,6 +504,7 @@ export class ChatStream implements AsyncIterable<ChatSseEvent> {
   private _chatTitle: string | undefined;
   private _durationSeconds: number | undefined;
   private _interactive: unknown;
+  private readonly _interactiveCards = new Map<string, unknown>();
   private _variables: Record<string, unknown> | undefined;
   private readonly _nodeResponses: Array<Record<string, unknown>> = [];
   private readonly _quotes: unknown[] = [];
@@ -637,6 +651,8 @@ export class ChatStream implements AsyncIterable<ChatSseEvent> {
     }
     if (event.type === 'interactive') {
       this._interactive = event.interactive;
+      const { key } = getRawInteractiveMeta(event.interactive);
+      this._interactiveCards.set(key, event.interactive);
       return;
     }
     if (event.type === 'updateVariables') {
@@ -661,12 +677,19 @@ export class ChatStream implements AsyncIterable<ChatSseEvent> {
   }
 
   private _buildFinalResultSnapshot(): ChatStreamFinalResult {
+    let resolvedInteractive = this._interactive;
+    for (const card of this._interactiveCards.values()) {
+      if (getRawInteractiveMeta(card).isPending) {
+        resolvedInteractive = card;
+        break;
+      }
+    }
     return {
       text: this._text,
       reasoningText: this._reasoningText,
       ...(this._chatTitle !== undefined ? { chatTitle: this._chatTitle } : {}),
       ...(this._durationSeconds !== undefined ? { durationSeconds: this._durationSeconds } : {}),
-      ...(this._interactive !== undefined ? { interactive: this._interactive } : {}),
+      ...(resolvedInteractive !== undefined ? { interactive: resolvedInteractive } : {}),
       ...(this._variables !== undefined ? { variables: { ...this._variables } } : {}),
       nodeResponses: [...this._nodeResponses],
       quotes: [...this._quotes]

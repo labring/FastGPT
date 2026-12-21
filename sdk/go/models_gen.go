@@ -872,6 +872,40 @@ func FunctionMessage(name string, content string) ChatFunctionMessage {
 	return ChatFunctionMessage{Role: "function", Name: name, Content: String(content)}
 }
 
+// 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+type ChatCompletionsV2ParamsInterruptAnswersItemPayload interface {
+	isChatCompletionsV2ParamsInterruptAnswersItemPayload()
+}
+
+// ChatCompletionsV2ParamsInterruptAnswersItemPayloadString wraps string as ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+type ChatCompletionsV2ParamsInterruptAnswersItemPayloadString string
+
+func (ChatCompletionsV2ParamsInterruptAnswersItemPayloadString) isChatCompletionsV2ParamsInterruptAnswersItemPayload() {
+}
+
+// NewChatCompletionsV2ParamsInterruptAnswersItemPayloadString constructs a ChatCompletionsV2ParamsInterruptAnswersItemPayloadString value for ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+func NewChatCompletionsV2ParamsInterruptAnswersItemPayloadString(value string) ChatCompletionsV2ParamsInterruptAnswersItemPayloadString {
+	return ChatCompletionsV2ParamsInterruptAnswersItemPayloadString(value)
+}
+
+// ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 wraps map[string]any as ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+type ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 map[string]any
+
+func (ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2) isChatCompletionsV2ParamsInterruptAnswersItemPayload() {
+}
+
+// NewChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 constructs a ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 value for ChatCompletionsV2ParamsInterruptAnswersItemPayload.
+func NewChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2(value map[string]any) ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2 {
+	return ChatCompletionsV2ParamsInterruptAnswersItemPayloadVariant2(value)
+}
+
+type ChatCompletionsV2ParamsInterruptAnswersItem struct {
+	// 待响应的交互中断 ID
+	InterruptID string `json:"interruptId"`
+	// 交互答卷载荷（文本选择值或表单键值对对象；paymentPause 等继续类交互可省略）
+	Payload Opt[ChatCompletionsV2ParamsInterruptAnswersItemPayload] `json:"payload,omitzero"`
+}
+
 // ChatCompletionsV2Params holds parameters for chat.completionsV2 (POST /v2/chat/completions).
 type ChatCompletionsV2Params struct {
 	// 应用 ID。APP API Key 忽略该字段及 SDK 后缀，以 Key 绑定应用为准；个人密钥按 body.appId > Authorization 的 key-appId 后缀解析。后缀不写入数据库
@@ -894,6 +928,8 @@ type ChatCompletionsV2Params struct {
 	ShowSkillReferences Opt[bool] `json:"showSkillReferences,omitzero"`
 	// 交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝
 	InterruptID Opt[string] `json:"interruptId,omitzero"`
+	// 多分支并行交互续跑时按 interruptId 绑定的结构化答卷列表
+	InterruptAnswers Opt[[]ChatCompletionsV2ParamsInterruptAnswersItem] `json:"interruptAnswers,omitzero"`
 	// API Key 调用时由接入方后端提供的使用者 ID，FastGPT 4.18.0 及以上支持，最长 1024 字符；不改变鉴权成员，与 authProxy 互斥。新会话空字符串沿用默认使用者；已有会话必须与首次使用者一致，已绑定 customUid 后漏传、传空或更换均拒绝；分享链接使用 outLinkAuthData.outLinkUid，不使用此字段
 	CustomUID Opt[string]    `json:"customUid,omitzero"`
 	AuthProxy Opt[AuthProxy] `json:"authProxy,omitzero"`
@@ -912,7 +948,7 @@ type ChatCompletionsV2ResUsage struct {
 	TotalTokens int `json:"total_tokens"`
 }
 
-// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
+// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段
 type ChatCompletionsV2ResChoicesItemMessageContent struct {
 	text    string
 	parts   []map[string]any
@@ -998,7 +1034,7 @@ type ChatCompletionsV2ResChoicesItemMessage struct {
 	// 消息角色
 	// Fixed literal value: "assistant".
 	Role string `json:"role"`
-	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段
+	// 消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，返回扁平客户端交互卡片（{ type, params, interruptId, status, nodeName? }），不包含任何服务端检查点或内部关联字段
 	Content ChatCompletionsV2ResChoicesItemMessageContent `json:"content"`
 	// 思考过程内容（仅推理模型有）
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
@@ -4193,6 +4229,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractive struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -4246,6 +4284,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsUserSelect decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserSelect when it matches that variant.
@@ -4325,6 +4365,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsUserInput decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveUserInput when it matches that variant.
@@ -4361,6 +4403,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause struct
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsPaymentPause decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractivePaymentPause when it matches that variant.
@@ -4400,6 +4444,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk struct {
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsAgentAsk decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveAgentAsk when it matches that variant.
@@ -4432,6 +4478,8 @@ type ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPrev
 	// 卡片展示状态
 	// Allowed values: "pending", "submitted", "expired".
 	Status string `json:"status"`
+	// 产生该交互的来源节点名称
+	NodeName *string `json:"nodeName,omitempty"`
 }
 
 // AsWorkflowBuilderPreview decodes the payload as ChatRecordsListByAnchorResListItemAIValueItemInteractiveWorkflowBuilderPreview when it matches that variant.

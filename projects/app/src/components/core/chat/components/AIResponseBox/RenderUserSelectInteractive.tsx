@@ -1,5 +1,7 @@
-import { Box } from '@chakra-ui/react';
+import { Box, Flex } from '@chakra-ui/react';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { useTranslation } from 'next-i18next';
 import React from 'react';
 import { SelectOptionsComponent } from '../Interactive/InteractiveComponents';
 import {
@@ -8,27 +10,40 @@ import {
   useInteractiveChoiceCollapse
 } from '../Interactive/InteractiveChoiceCollapse';
 import InteractiveCard from './InteractiveCard';
-import { useChatInstanceActions } from '../../ChatContainer/context/chatInstanceActionsContext';
 
+const NOOP = () => {};
+
+/**
+ * 渲染只读的 `userSelect` 历史选择回执（待选项统一由底部 `PendingInterruptDock` 承接）。
+ */
 const RenderUserSelectInteractive = React.memo(function RenderUserSelectInteractive({
   interactive
 }: {
   interactive: Extract<ClientInteractiveCard, { type: 'userSelect' }>;
 }) {
-  const { continueInteractive } = useChatInstanceActions();
-  const [submittedAnswer, setSubmittedAnswer] = React.useState('');
-  const effectiveAnswer = interactive.params.userSelectedVal || submittedAnswer;
-  const isReadOnly = interactive.status !== 'pending' || !!effectiveAnswer;
-  const {
-    isOptionsExpanded,
-    selectedAnswerPlacement,
-    shouldShowOptions,
-    collapseOptions,
-    toggleOptionsExpanded
-  } = useInteractiveChoiceCollapse(effectiveAnswer);
+  const { t } = useTranslation();
+  const effectiveAnswer = interactive.params.userSelectedVal || '';
+  const { isOptionsExpanded, selectedAnswerPlacement, shouldShowOptions, toggleOptionsExpanded } =
+    useInteractiveChoiceCollapse(effectiveAnswer);
 
   return (
     <InteractiveCard>
+      {(interactive.nodeName || interactive.status === 'expired') && (
+        <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} mb={2}>
+          {interactive.nodeName && (
+            <MyTooltip label={interactive.nodeName} showOnlyWhenOverflow>
+              <Box fontSize={'xs'} fontWeight={'medium'} color={'myGray.600'} noOfLines={1}>
+                {interactive.nodeName}
+              </Box>
+            </MyTooltip>
+          )}
+          {interactive.status === 'expired' && (
+            <Box fontSize={'xs'} color={'myGray.500'} flexShrink={0}>
+              {t('chat:interactive.pill.expired')}
+            </Box>
+          )}
+        </Flex>
+      )}
       {selectedAnswerPlacement === 'above' && (
         <Box mb={3}>
           <SelectedAnswerText answer={effectiveAnswer} />
@@ -40,13 +55,8 @@ const RenderUserSelectInteractive = React.memo(function RenderUserSelectInteract
             ...interactive.params,
             userSelectedVal: effectiveAnswer
           }}
-          isDisabled={isReadOnly}
-          onSelect={(value) => {
-            if (isReadOnly) return;
-            setSubmittedAnswer(value);
-            collapseOptions();
-            continueInteractive({ text: value, interruptId: interactive.interruptId });
-          }}
+          isDisabled
+          onSelect={NOOP}
         />
       )}
       {selectedAnswerPlacement === 'below' && (

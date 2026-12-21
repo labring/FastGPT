@@ -792,3 +792,58 @@ func TestChatStreamManualNextOwnershipAndFinalResult(t *testing.T) {
 		t.Fatalf("ChatGeneratingConflict() = (%+v, %v), want sse-turn-9", conflict, ok)
 	}
 }
+
+func TestParallelInteractiveTrackingInStreamAndExtract(t *testing.T) {
+	int1Pending := map[string]any{
+		"type":        "userSelect",
+		"interruptId": "int_1",
+		"status":      "pending",
+		"params": map[string]any{
+			"description":       "Branch A",
+			"userSelectOptions": []any{map[string]any{"key": "a", "value": "A"}},
+		},
+	}
+	int2Submitted := map[string]any{
+		"type":        "userSelect",
+		"interruptId": "int_2",
+		"status":      "submitted",
+		"params": map[string]any{
+			"description":       "Branch B",
+			"userSelectOptions": []any{map[string]any{"key": "b", "value": "B"}},
+			"userSelectedVal":   "B",
+		},
+	}
+
+	mixed := map[string]any{
+		"choices": []any{
+			map[string]any{
+				"message": map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"interactive": int2Submitted},
+						map[string]any{"interactive": int1Pending},
+					},
+				},
+			},
+		},
+	}
+	if card := ExtractInteractive(mixed); card == nil || card.InterruptID != "int_1" || !IsInteractivePending(mixed) {
+		t.Fatalf("ExtractInteractive(mixed) = %+v, pending=%v, want int_1 pending", card, IsInteractivePending(mixed))
+	}
+
+	chunks := [][]byte{
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_1","status":"pending","params":{"userSelectOptions":[{"key":"a","value":"A"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_2","status":"pending","params":{"userSelectOptions":[{"key":"b","value":"B"}]}}}` + "\n\n"),
+		[]byte(`event: interactive` + "\n" + `data: {"interactive":{"type":"userSelect","interruptId":"int_2","status":"submitted","params":{"userSelectOptions":[{"key":"b","value":"B"}],"userSelectedVal":"B"}}}` + "\n\n"),
+		[]byte("data: [DONE]\n\n"),
+	}
+	resp, raw := mockSSEResponse(newChunkedReadCloser(chunks...))
+	stream := newChatStream(t.Context(), resp, raw, true, nil)
+	res, err := stream.FinalResult()
+	if err != nil {
+		t.Fatalf("FinalResult() err = %v", err)
+	}
+	if res.Interactive == nil || res.Interactive.InterruptID != "int_1" || !IsInteractivePending(res) {
+		t.Fatalf("FinalResult().Interactive = %+v, pending=%v, want int_1 pending", res.Interactive, IsInteractivePending(res))
+	}
+}

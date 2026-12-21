@@ -19,6 +19,7 @@ from fastgpt_sdk import (
     FastGPTHooks,
     FastGPTNetworkError,
 )
+from fastgpt_sdk.interactive import extract_interactive, is_interactive_pending
 from fastgpt_sdk.options import RawResponseInfo, ResponseHookContext
 from fastgpt_sdk.sse import (
     AgentLifecycleSseEvent,
@@ -620,3 +621,79 @@ async def test_async_stream_repeated_task_cancel_during_aclose_completes_stream_
 
         assert raw_resp.is_closed
         assert tracked_stream.closed
+
+
+def test_parallel_interactive_stream_and_extract_prioritize_pending_card() -> None:
+    int1_pending = {
+        "type": "userSelect",
+        "interruptId": "int_1",
+        "status": "pending",
+        "params": {"description": "A", "userSelectOptions": [{"key": "a", "value": "A"}]},
+    }
+    int2_pending = {
+        "type": "userSelect",
+        "interruptId": "int_2",
+        "status": "pending",
+        "params": {"description": "B", "userSelectOptions": [{"key": "b", "value": "B"}]},
+    }
+    int2_submitted = {
+        **int2_pending,
+        "status": "submitted",
+        "params": {**int2_pending["params"], "userSelectedVal": "B"},
+    }
+
+    mixed = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int2_submitted}, {"interactive": int1_pending}],
+                }
+            }
+        ]
+    }
+    extracted = extract_interactive(mixed)
+    assert extracted is not None and extracted.interrupt_id == "int_1"
+    assert is_interactive_pending(mixed) is True
+
+    closed = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"interactive": int2_submitted},
+                        {"interactive": {**int1_pending, "status": "expired"}},
+                    ],
+                }
+            }
+        ]
+    }
+    closed_extracted = extract_interactive(closed)
+    assert closed_extracted is not None and closed_extracted.interrupt_id == "int_2"
+    assert is_interactive_pending(closed) is False
+
+    sse_body = (
+        f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+        f"event: interactive\ndata: {json.dumps({'interactive': int2_pending})}\n\n"
+        f"event: interactive\ndata: {json.dumps({'interactive': int2_submitted})}\n\n"
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=sse_body,
+        )
+
+    with FastGPT(
+        base_url="https://api.example.com",
+        api_key="fastgpt-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    ) as client:
+        with client.chat.completions_v2_stream(chat_id="parallel-hot") as stream:
+            final_res = stream.final_result()
+            card = extract_interactive(final_res)
+            assert card is not None and card.interrupt_id == "int_1"
+            assert is_interactive_pending(final_res) is True

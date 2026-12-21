@@ -583,6 +583,31 @@ export const mergeResumedAssistantValues = ({
   // 使用显式循环完成全部回填后再拼接 trailing，禁止把带副作用的回调赋给单次使用的 const 并展开，
   // 防止生产 SWC minifier 将其内联为 `[...mergedExisting, ...incoming.flatMap(...)]` 导致先展开旧快照再回填。
   for (const item of incoming) {
+    // 多卡部分续跑时，未答的 carryover 卡片在 existing 中已存在：按 interruptId 原位刷新，避免重复追加。
+    const incomingInterruptId = item.interactive?.interruptId;
+    if (incomingInterruptId) {
+      const existingCardIndex = mergedExisting.findIndex(
+        (existingItem) => existingItem.interactive?.interruptId === incomingInterruptId
+      );
+      if (existingCardIndex !== -1) {
+        const { interactive: incomingCard, ...restIncoming } = item;
+        const existingCard = mergedExisting[existingCardIndex].interactive;
+        // 已有卡片已进入终态（submitted/expired）时，不被兄弟分支重发的旧 pending 副本回退。
+        const resolvedCard =
+          existingCard && existingCard.status !== 'pending' && incomingCard?.status === 'pending'
+            ? existingCard
+            : incomingCard;
+        mergedExisting[existingCardIndex] = {
+          ...mergedExisting[existingCardIndex],
+          interactive: resolvedCard
+        };
+        if (hasAIChatSemanticValue(restIncoming)) {
+          trailing.push(restIncoming);
+        }
+        continue;
+      }
+    }
+
     const hasTools = Boolean(item.tools?.length);
     const hasToolResponses = Boolean(item.toolResponses?.length);
     if (!hasTools && !hasToolResponses) {
@@ -754,17 +779,39 @@ export const chats2GPTMessages = ({
   const EXPIRED_INTERACTIVE_RESPONSE = 'Prompt expired before user replied.';
   const isClosedInteractiveCard = (status: InteractiveCardStatus) => status === 'expired';
 
-  const getLatestInteractiveCard = (
+  /**
+   * 逆序查找当前 AI 消息中最后一张直调 query 续跑卡：
+   * - 跳过末尾并行 submit 型兄弟卡；
+   * - 多张直调 query 卡并存时优先返回最后一张未过期卡，防止回答首张卡后被末尾 expired 兄弟卡遮蔽导致重复注入裸 user 消息；
+   * - 仅当全部直调 query 卡均为 expired 时回退返回最后一张 expired 卡，保证全过期后放行新话题 Human 消息。
+   */
+  const getLatestQueryInteractiveCard = (
     item?: HistoricalChatItemType
   ): PersistedInteractiveCard | undefined => {
     if (item?.obj !== ChatRoleEnum.AI) return;
-    return item.value.findLast((value) => !value.displayOnly && value.interactive)?.interactive;
+    let latestClosed: PersistedInteractiveCard | undefined;
+    for (let i = item.value.length - 1; i >= 0; i--) {
+      const value = item.value[i];
+      if (
+        value.displayOnly ||
+        !value.interactive ||
+        value.interactive.parentToolCallId ||
+        getInteractiveContinuationMode(value.interactive.type) !== 'query'
+      ) {
+        continue;
+      }
+      if (!isClosedInteractiveCard(value.interactive.status)) {
+        return value.interactive;
+      }
+      latestClosed ??= value.interactive;
+    }
+    return latestClosed;
   };
 
   /** 新 Ask 只从扁平直调 PersistedInteractiveCard 读取；带 parentToolCallId 属于父工具续跑，不伪造为父模型的 ask_user 调用。 */
   const getAsk = (item?: HistoricalChatItemType) => {
-    const interactive = getLatestInteractiveCard(item);
-    if (!interactive || interactive.parentToolCallId || interactive.type !== 'agentAsk') return;
+    const interactive = getLatestQueryInteractiveCard(item);
+    if (!interactive || interactive.type !== 'agentAsk') return;
     const parsed = AgentAskInteractiveSchema.safeParse(interactive);
     return parsed.success ? { ...parsed.data, status: interactive.status } : undefined;
   };
@@ -853,13 +900,12 @@ export const chats2GPTMessages = ({
       }
     };
   };
-  /** 只消费实际展示的末次预览调用，避免把同轮语法校验失败的调用也补成已确认。 */
+  /** 只消费实际展示的末次直调预览调用，避免被并行的 submit 卡遮蔽，并保留同消息后序 agentAsk 覆盖语义。 */
   const getPreviewToolContext = (item?: HistoricalChatItemType) => {
     if (item?.obj !== ChatRoleEnum.AI) return;
-    const interactive = getLatestInteractiveCard(item);
-    // 真正子工作流内的预览由父工具恢复，不能伪造为父模型直接调用。
-    if (!interactive || interactive.parentToolCallId) return;
-    const preview = getWorkflowBuilderPreview(item.value);
+    const interactive = getLatestQueryInteractiveCard(item);
+    if (!interactive || interactive.type !== 'workflowBuilderPreview') return;
+    const preview = getWorkflowBuilderPreview([{ interactive }]);
     if (!preview) return;
     return { preview, toolCallId: preview.params.toolCallId, status: interactive.status };
   };

@@ -344,7 +344,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     );
   });
 
-  it('flips stale non-tail pending new-format cards to expired even on the final page (hasMoreNext=false)', () => {
+  it('flips stale earlier-message pending new-format cards to expired while preserving parallel pending sibling cards on the tail AI message', () => {
     const pendingSelect = {
       type: 'userSelect' as const,
       interruptId: 'int-stale-1',
@@ -385,7 +385,7 @@ describe('buildClientInteractiveCardFromInterrupt & toClientInteractiveCard', ()
     );
     expect(
       page[2].obj === ChatRoleEnum.AI ? page[2].value.map((v) => v.interactive?.status) : []
-    ).toEqual(['expired', 'pending']);
+    ).toEqual(['pending', 'pending']);
   });
 
   it('builds consistent $set/$unset patches for legacy sealing and soft-delete expiry including malformed non-record values', () => {
