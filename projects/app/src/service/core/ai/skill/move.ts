@@ -13,6 +13,7 @@ import {
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -181,7 +182,10 @@ export const moveSkill = async ({
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

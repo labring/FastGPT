@@ -1,10 +1,19 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AppReadChatLogRoleVal,
@@ -21,7 +30,6 @@ import {
   WritePermissionVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
 import {
   ResourcePermissionService,
   resourcePermissionService
@@ -42,6 +50,7 @@ const createStubRepo = (
   overrides: Partial<ResourcePermissionRepository> = {}
 ): ResourcePermissionRepository => ({
   findByResource: vi.fn().mockResolvedValue([]),
+  listResourcePage: vi.fn().mockResolvedValue({ items: [] }),
   findByTeam: vi.fn().mockResolvedValue([]),
   findByResourceIds: vi.fn().mockResolvedValue([]),
   findByResourceIdsAndCollaborators: vi.fn().mockResolvedValue([]),
@@ -965,6 +974,78 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     } finally {
       txSpy.mockRestore();
       await clearResourcePermissionCollection();
+    }
+  });
+
+  it('rejects resumeResourcePermissionInheritance before touching OceanBase in hybrid mode when adapter repo is Mongo-only', async () => {
+    const localTeamId = createEntityId();
+    const resourceId = createEntityId();
+    const replaceResource = vi.fn().mockResolvedValue(undefined);
+    const mockOb = createMockOceanBaseKysely((query) => {
+      throw new Error(`Unexpected OceanBase query before hybrid rejection: ${query.sql}`);
+    });
+    const txRunnerSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+    const service = new ResourcePermissionService({
+      resourcePermissionRepo: createStubRepo({ replaceResource })
+    });
+    const txSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_resume_test',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: txRunnerSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      const cases = [
+        {
+          name: 'app',
+          resourceType: PerResourceTypeEnum.app,
+          adapter: appResourceTreePermissionAdapter,
+          expectedExtraRepo: AppRepoToken
+        },
+        {
+          name: 'agentSkill',
+          resourceType: PerResourceTypeEnum.agentSkill,
+          adapter: agentSkillTreePermissionAdapter,
+          expectedExtraRepo: AgentSkillRepoToken
+        }
+      ];
+
+      for (const item of cases) {
+        await expect(
+          service.resumeResourcePermissionInheritance({
+            resource: {
+              _id: resourceId,
+              teamId: localTeamId,
+              type: 'folder'
+            },
+            resourceType: item.resourceType,
+            resourceTreeAdapter: item.adapter
+          })
+        ).rejects.toThrow(DbConfigurationError);
+
+        expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+          ResourcePermissionRepoToken,
+          item.expectedExtraRepo
+        ]);
+      }
+
+      expect(txRunnerSpy).not.toHaveBeenCalled();
+      expect(mockOb.queries).toHaveLength(0);
+      expect(replaceResource).not.toHaveBeenCalled();
+    } finally {
+      txSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
     }
   });
 });

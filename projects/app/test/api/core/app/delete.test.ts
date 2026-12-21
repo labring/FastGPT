@@ -64,17 +64,20 @@ import {
   deleteResourcePermissionDocs,
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { createHybridAuthReadOnlyMockExecutor } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
+import {
+  restoreMongoRuntime,
+  withHybridOceanBaseMongoRuntime,
+  type SeededPermissionRow
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 
 type AppDeleteQueueAdd = (
   name: Parameters<Queue<AppDeleteJobData>['add']>[0],
@@ -220,8 +223,7 @@ describe('App Delete API Integration', () => {
   });
 
   afterEach(async () => {
-    await closeDbRuntime();
-    configureDalRuntime({ dialect: 'mongo' });
+    await restoreMongoRuntime();
   });
 
   it('should successfully delete an app and mark it for deletion', async () => {
@@ -550,51 +552,55 @@ describe('App Delete API Integration', () => {
       auth: rootUser
     });
 
+    const appPermissionRow: SeededPermissionRow = {
+      _id: createEntityId(),
+      team_id: teamId,
+      resource_type: PerResourceTypeEnum.app,
+      resource_id: appId,
+      resource_name: '',
+      collaborator_type: 'tmb',
+      collaborator_id: tmbId,
+      permission: OwnerRoleVal
+    };
+    const mockOb = createMockOceanBaseKysely((query) =>
+      query.sql.toLowerCase().startsWith('select')
+        ? { rows: [] }
+        : { rows: [], numAffectedRows: BigInt(1) }
+    );
+    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
     try {
-      await closeDbRuntime();
-      const mockOb = createMockOceanBaseKysely((query) =>
-        query.sql.toLowerCase().startsWith('select')
-          ? { rows: [] }
-          : { rows: [], numAffectedRows: BigInt(1) }
-      );
-      // 鉴权预读独立于 obTxSpy 的 mockOb，复用共享只读鉴权夹具严格限定 4 张鉴权表 SELECT。
-      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(defaultGroup);
-      const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
-      const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+      await withHybridOceanBaseMongoRuntime(
+        async () => {
+          expect(getDbRuntime().dialect).toBe('oceanbase');
+          expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-      try {
-        configureDalRuntime({
-          dialect: 'oceanbase',
-          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-          oceanBaseExecutorResolver: () => authReadMockOb.db,
+          const deleteAttempt = deleteApp({ req, appId });
+          await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
+          await expect(deleteAttempt).rejects.toThrow(
+            /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+          );
+
+          expect(obTxSpy).not.toHaveBeenCalled();
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(mockOb.queries).toHaveLength(0);
+          expect(mockQueue.add).not.toHaveBeenCalled();
+
+          // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
+          expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
+          expect(await countOutLinksByAppId(testApp._id)).toBe(1);
+          expect(await countOpenApiDocs({ appId })).toBe(1);
+          expect(
+            (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
+          ).toContain(appId);
+        },
+        {
+          seededPermissionRows: [appPermissionRow],
+          defaultGroup,
           transactionRunner: obTxSpy
-        });
-        expect(getDbRuntime().dialect).toBe('oceanbase');
-        expect(getDbRuntime('mongo').dialect).toBe('mongo');
-
-        const deleteAttempt = deleteApp({ req, appId });
-        await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
-        await expect(deleteAttempt).rejects.toThrow(
-          /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
-        );
-
-        expect(obTxSpy).not.toHaveBeenCalled();
-        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-        expect(mockOb.queries).toHaveLength(0);
-        expect(mockQueue.add).not.toHaveBeenCalled();
-
-        // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
-        expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
-        expect(await countOutLinksByAppId(testApp._id)).toBe(1);
-        expect(await countOpenApiDocs({ appId })).toBe(1);
-        expect(
-          (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
-        ).toContain(appId);
-      } finally {
-        mongoStartSessionSpy.mockRestore();
-        await closeDbRuntime();
-        configureDalRuntime({ dialect: 'mongo' });
-      }
+        }
+      );
 
       // 切回 Mongo 模式后，先核实双引擎仓储中原本的 Mongo 测试数据同样未被修改，再验证完整删除流程正常通过。
       expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).toContain(appId);
@@ -623,6 +629,7 @@ describe('App Delete API Integration', () => {
         { jobId: `${teamId}-${appId}`, delay: 1000 }
       );
     } finally {
+      mongoStartSessionSpy.mockRestore();
       await deleteOneAppDoc({ _id: testApp._id });
       await outLinkRepo.deleteByTeamAndApps({ teamId, appIds: [appId] });
       await openApiRepo.deleteAppKeysByApps({ teamId, appIds: [appId] });

@@ -43,10 +43,11 @@ import { countAppDocs, findAppById } from '@test/utils/appFixture';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 import { findDatasetDataDocById, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 import {
-  createHybridAuthReadOnlyMockExecutor,
-  ensureHybridAuthDefaultGroup,
   HYBRID_AUTH_OCEANBASE_TABLES,
-  selectCoreOceanBaseDdls
+  restoreMongoRuntime,
+  seedOceanBaseTeamPermissionRow,
+  selectCoreOceanBaseDdls,
+  withHybridOceanBaseMongoRuntime
 } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
@@ -59,45 +60,6 @@ const s3TtlHybridTables = ['s3_ttls', ...HYBRID_AUTH_OCEANBASE_TABLES] as const;
 const s3TtlHybridDdls = selectCoreOceanBaseDdls(s3TtlHybridTables);
 let sharedObHarness: OceanBaseTestHarness | undefined;
 let sharedObUrl: string | undefined;
-
-const restoreMongoRuntime = async () => {
-  await closeDbRuntime();
-  configureDalRuntime({ dialect: 'mongo' });
-};
-
-const withHybridOceanBaseMongoRuntime = async (
-  fn: () => Promise<void>,
-  options?: { authTeamId?: string }
-) => {
-  const authTeamId = options?.authTeamId;
-  const mockDefaultGroup =
-    !sharedObUrl && authTeamId ? await ensureHybridAuthDefaultGroup(authTeamId) : undefined;
-  await closeDbRuntime();
-  try {
-    if (sharedObUrl) {
-      configureDalRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: sharedObUrl,
-        requireLegacyMongo: true
-      });
-      if (authTeamId) {
-        await ensureHybridAuthDefaultGroup(authTeamId);
-      }
-    } else {
-      const authReadMockOb = createHybridAuthReadOnlyMockExecutor(mockDefaultGroup);
-      configureDalRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
-        requireLegacyMongo: true,
-        oceanBaseExecutorResolver: () => authReadMockOb.db,
-        transactionRunner: async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })
-      });
-    }
-    await fn();
-  } finally {
-    await restoreMongoRuntime();
-  }
-};
 
 describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
   beforeAll(async () => {
@@ -143,28 +105,57 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       tmbId: owner.tmbId,
       permission: TeamDatasetCreatePermissionVal
     });
+    const teamPermissionRow = await seedOceanBaseTeamPermissionRow({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      permission: TeamDatasetCreatePermissionVal,
+      oceanBaseUrl: sharedObUrl
+    });
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
     const managedAvatarKey = `avatar/${owner.teamId}/ds-icon.png`;
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
 
-    let createdDatasetId = '';
     await withHybridOceanBaseMongoRuntime(
       async () => {
-        const staticOk = await Call(datasetCreateHandler, {
+        const staticFail = await Call(datasetCreateHandler, {
           auth: owner,
           body: {
-            name: 'static-dataset',
+            name: 'static-dataset-hybrid-fail',
             type: DatasetTypeEnum.dataset,
             avatar: '/icon/logo.svg',
             intro: ''
           }
         });
-        expect(staticOk.code).toBe(200);
-        createdDatasetId = String(staticOk.data);
+        expect(staticFail.code).toBe(500);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.error).toBeInstanceOf(DbConfigurationError);
+        expect(txCalls.at(-1)?.repos).toContain(ResourcePermissionRepoToken);
         expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
+      },
+      {
+        oceanBaseUrl: sharedObUrl,
+        seededPermissionRows: [teamPermissionRow],
+        authTeamId: String(owner.teamId)
+      }
+    );
 
+    const staticMongoOk = await Call(datasetCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'static-dataset',
+        type: DatasetTypeEnum.dataset,
+        avatar: '/icon/logo.svg',
+        intro: ''
+      }
+    });
+    expect(staticMongoOk.code).toBe(200);
+    const createdDatasetId = String(staticMongoOk.data);
+
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
         const failCallIndex = txCalls.length;
         const s3CreateFail = await Call(datasetCreateHandler, {
           auth: owner,
@@ -202,7 +193,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           'static-dataset'
         );
       },
-      { authTeamId: String(owner.teamId) }
+      {
+        oceanBaseUrl: sharedObUrl,
+        seededPermissionRows: [teamPermissionRow],
+        authTeamId: String(owner.teamId)
+      }
     );
 
     const baseAvatarSource = getS3AvatarSource();
@@ -245,28 +240,57 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       tmbId: owner.tmbId,
       permission: TeamAppCreatePermissionVal
     });
+    const teamPermissionRow = await seedOceanBaseTeamPermissionRow({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      permission: TeamAppCreatePermissionVal,
+      oceanBaseUrl: sharedObUrl
+    });
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
     const managedAvatarKey = `avatar/${owner.teamId}/app-icon.png`;
     const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
-    let createdAppId = '';
 
     await withHybridOceanBaseMongoRuntime(
       async () => {
-        const staticOk = await Call(appCreateHandler, {
+        const staticFail = await Call(appCreateHandler, {
           auth: owner,
           body: {
-            name: 'hybrid-static-app',
+            name: 'hybrid-static-app-fail',
             type: AppTypeEnum.simple,
             avatar: '/icon/logo.svg',
             nodes: []
           }
         });
-        expect(staticOk.code).toBe(200);
-        createdAppId = String(staticOk.data);
+        expect(staticFail.code).toBe(500);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.error).toBeInstanceOf(DbConfigurationError);
+        expect(txCalls.at(-1)?.repos).toContain(ResourcePermissionRepoToken);
         expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+        expect(await countAppDocs({ name: 'hybrid-static-app-fail' })).toBe(0);
+      },
+      {
+        oceanBaseUrl: sharedObUrl,
+        seededPermissionRows: [teamPermissionRow],
+        authTeamId: String(owner.teamId)
+      }
+    );
 
+    const staticMongoOk = await Call(appCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'hybrid-static-app',
+        type: AppTypeEnum.simple,
+        avatar: '/icon/logo.svg',
+        nodes: []
+      }
+    });
+    expect(staticMongoOk.code).toBe(200);
+    const createdAppId = String(staticMongoOk.data);
+
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
         const failCallIndex = txCalls.length;
         const s3CreateFail = await Call(appCreateHandler, {
           auth: owner,
@@ -298,7 +322,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
         expect(updateTx[0]?.callbackRan).toBe(false);
         expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
       },
-      { authTeamId: String(owner.teamId) }
+      {
+        oceanBaseUrl: sharedObUrl,
+        seededPermissionRows: [teamPermissionRow],
+        authTeamId: String(owner.teamId)
+      }
     );
 
     const baseAvatarSource = getS3AvatarSource();
@@ -398,42 +426,45 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      const retryStart = txCalls.length;
-      await expect(
-        retryDocumentTrainingWork({
-          scope: { teamId, datasetId, collectionId: colIdNoRaw },
-          taskId,
-          edit: { q: 'updated plain text' }
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(txCalls.slice(retryStart)).toHaveLength(1);
-      expect(txCalls.at(-1)?.callbackRan).toBe(false);
-      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-      expect((await findDatasetDataDocById(taskId))?.q).toBe('failed text');
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const retryStart = txCalls.length;
+        await expect(
+          retryDocumentTrainingWork({
+            scope: { teamId, datasetId, collectionId: colIdNoRaw },
+            taskId,
+            edit: { q: 'updated plain text' }
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(txCalls.slice(retryStart)).toHaveLength(1);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+        expect((await findDatasetDataDocById(taskId))?.q).toBe('failed text');
 
-      const cancelNoRawStart = txCalls.length;
-      await expect(
-        cancelDocumentTrainingTask({
-          scope: { teamId, datasetId, collectionId: colIdNoRaw },
-          taskId: colIdNoRaw
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(txCalls.slice(cancelNoRawStart)).toHaveLength(1);
-      expect(txCalls.at(-1)?.callbackRan).toBe(false);
-      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+        const cancelNoRawStart = txCalls.length;
+        await expect(
+          cancelDocumentTrainingTask({
+            scope: { teamId, datasetId, collectionId: colIdNoRaw },
+            taskId: colIdNoRaw
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(txCalls.slice(cancelNoRawStart)).toHaveLength(1);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
 
-      const cancelWithRawStart = txCalls.length;
-      await expect(
-        cancelDocumentTrainingTask({
-          scope: { teamId, datasetId, collectionId: colIdWithRaw },
-          taskId: colIdWithRaw
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(txCalls.slice(cancelWithRawStart)).toHaveLength(1);
-      expect(txCalls.at(-1)?.callbackRan).toBe(false);
-      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-    });
+        const cancelWithRawStart = txCalls.length;
+        await expect(
+          cancelDocumentTrainingTask({
+            scope: { teamId, datasetId, collectionId: colIdWithRaw },
+            taskId: colIdWithRaw
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(txCalls.slice(cancelWithRawStart)).toHaveLength(1);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+      },
+      { oceanBaseUrl: sharedObUrl }
+    );
 
     const mongoCancelled = await cancelDocumentTrainingTask({
       scope: { teamId, datasetId, collectionId: colIdWithRaw },
@@ -542,96 +573,101 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       rebuilding: false
     };
 
-    await withHybridOceanBaseMongoRuntime(async () => {
-      // 1. 纯文本自定义索引必须省略 S3TtlRepoToken 并在混合模式下成功写入。
-      const plainIndexRes = await createDatasetDataIndex({
-        data: baseDataItem,
-        type: DatasetDataIndexTypeEnum.custom,
-        text: 'plain custom index',
-        model: embeddingModel
-      });
-      expect(plainIndexRes.index.text).toBe('plain custom index');
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
-      const afterPlainDoc = await findDatasetDataDocById(dataId);
-      expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(true);
-
-      // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
-      const customImgStart = txCalls.length;
-      await expect(
-        createDatasetDataIndex({
-          data: {
-            ...baseDataItem,
-            updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
-            indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
-          },
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        // 1. 纯文本自定义索引必须省略 S3TtlRepoToken 并在混合模式下成功写入。
+        const plainIndexRes = await createDatasetDataIndex({
+          data: baseDataItem,
           type: DatasetDataIndexTypeEnum.custom,
-          text: `custom img ![img](${chunkImageKey})`,
+          text: 'plain custom index',
           model: embeddingModel
-        })
-      ).rejects.toThrow(DbConfigurationError);
-      expect(txCalls.slice(customImgStart)).toHaveLength(1);
-      expect(txCalls.at(-1)?.callbackRan).toBe(false);
-      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-
-      // 3. updateSystemIndexes 合并窗口内并发前插了含 chunk image 的自定义索引时，必须在落库前抛出可重试冲突而非回调内 S3Ttl 失配。
-      const origInjectRepo = dalContainer.injectRepo;
-      const persistSpy = vi.spyOn(inlineImageEntity, 'persistChunkImageReferences');
-      const updateSysSpy = vi.fn();
-      let injectedConcurrentAddition = false;
-      const injectDataRepoSpy = vi.spyOn(dalContainer, 'injectRepo').mockImplementation(((
-        token: typeof DatasetDataRepoToken
-      ) => {
-        const repo = origInjectRepo(token);
-        if (token !== DatasetDataRepoToken) return repo;
-        return new Proxy(repo, {
-          get(target, prop, receiver) {
-            if (prop === 'updateSystemIndexesAndContent') {
-              return (...args: Parameters<typeof target.updateSystemIndexesAndContent>) => {
-                updateSysSpy(...args);
-                return target.updateSystemIndexesAndContent(...args);
-              };
-            }
-            if (prop === 'findEditSnapshotById') {
-              return async (args: Parameters<typeof target.findEditSnapshotById>[0]) => {
-                const snapshot = await target.findEditSnapshotById(args);
-                // 在事务外预读快照后、开启事务快照前并发前插自定义图片索引，命中事务内 canMerge 分支。
-                if (!args.tx && !injectedConcurrentAddition) {
-                  injectedConcurrentAddition = true;
-                  await target.prependCustomIndex({
-                    id: dataId,
-                    newIndex: {
-                      type: DatasetDataIndexTypeEnum.custom,
-                      dataId: 'concurrent-chunk-img-vec',
-                      text: `concurrent ![img](${chunkImageKey})`
-                    },
-                    expectedUpdateTime: snapshot?.updateTime ?? null,
-                    updateTime: new Date('2026-01-01T00:01:00.000Z')
-                  });
-                }
-                return snapshot;
-              };
-            }
-            return Reflect.get(target, prop, receiver);
-          }
         });
-      }) as typeof dalContainer.injectRepo);
+        expect(plainIndexRes.index.text).toBe('plain custom index');
+        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+        const afterPlainDoc = await findDatasetDataDocById(dataId);
+        expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(
+          true
+        );
 
-      await expect(
-        updateDatasetDataSystemIndexes({
-          dataId,
-          q: 'updated plain q',
-          a: '',
-          model: embeddingModel
-        })
-      ).rejects.toThrow('数据已变化，请重试索引更新');
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
-      expect(updateSysSpy).not.toHaveBeenCalled();
-      expect(persistSpy).not.toHaveBeenCalled();
-      expect((await findDatasetDataDocById(dataId))?.q).toBe('plain initial q');
+        // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
+        const customImgStart = txCalls.length;
+        await expect(
+          createDatasetDataIndex({
+            data: {
+              ...baseDataItem,
+              updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
+              indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
+            },
+            type: DatasetDataIndexTypeEnum.custom,
+            text: `custom img ![img](${chunkImageKey})`,
+            model: embeddingModel
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(txCalls.slice(customImgStart)).toHaveLength(1);
+        expect(txCalls.at(-1)?.callbackRan).toBe(false);
+        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
 
-      persistSpy.mockRestore();
-      injectDataRepoSpy.mockRestore();
-    });
+        // 3. updateSystemIndexes 合并窗口内并发前插了含 chunk image 的自定义索引时，必须在落库前抛出可重试冲突而非回调内 S3Ttl 失配。
+        const origInjectRepo = dalContainer.injectRepo;
+        const persistSpy = vi.spyOn(inlineImageEntity, 'persistChunkImageReferences');
+        const updateSysSpy = vi.fn();
+        let injectedConcurrentAddition = false;
+        const injectDataRepoSpy = vi.spyOn(dalContainer, 'injectRepo').mockImplementation(((
+          token: typeof DatasetDataRepoToken
+        ) => {
+          const repo = origInjectRepo(token);
+          if (token !== DatasetDataRepoToken) return repo;
+          return new Proxy(repo, {
+            get(target, prop, receiver) {
+              if (prop === 'updateSystemIndexesAndContent') {
+                return (...args: Parameters<typeof target.updateSystemIndexesAndContent>) => {
+                  updateSysSpy(...args);
+                  return target.updateSystemIndexesAndContent(...args);
+                };
+              }
+              if (prop === 'findEditSnapshotById') {
+                return async (args: Parameters<typeof target.findEditSnapshotById>[0]) => {
+                  const snapshot = await target.findEditSnapshotById(args);
+                  // 在事务外预读快照后、开启事务快照前并发前插自定义图片索引，命中事务内 canMerge 分支。
+                  if (!args.tx && !injectedConcurrentAddition) {
+                    injectedConcurrentAddition = true;
+                    await target.prependCustomIndex({
+                      id: dataId,
+                      newIndex: {
+                        type: DatasetDataIndexTypeEnum.custom,
+                        dataId: 'concurrent-chunk-img-vec',
+                        text: `concurrent ![img](${chunkImageKey})`
+                      },
+                      expectedUpdateTime: snapshot?.updateTime ?? null,
+                      updateTime: new Date('2026-01-01T00:01:00.000Z')
+                    });
+                  }
+                  return snapshot;
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            }
+          });
+        }) as typeof dalContainer.injectRepo);
+
+        await expect(
+          updateDatasetDataSystemIndexes({
+            dataId,
+            q: 'updated plain q',
+            a: '',
+            model: embeddingModel
+          })
+        ).rejects.toThrow('数据已变化，请重试索引更新');
+        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+        expect(updateSysSpy).not.toHaveBeenCalled();
+        expect(persistSpy).not.toHaveBeenCalled();
+        expect((await findDatasetDataDocById(dataId))?.q).toBe('plain initial q');
+
+        persistSpy.mockRestore();
+        injectDataRepoSpy.mockRestore();
+      },
+      { oceanBaseUrl: sharedObUrl }
+    );
 
     // 4. 纯 Mongo 模式下，含 chunk image 的自定义索引可正常写入（ensure registerVectorWrite covered cleanly）。
     const latestDoc = await findDatasetDataDocById(dataId);
