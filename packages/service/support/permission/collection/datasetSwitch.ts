@@ -61,24 +61,9 @@ export const lockDatasetCollectionPermissionState = async ({
     tx
   });
   if (!dataset) throw DatasetErrEnum.unExist;
+  if (dataset.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
   return dataset.collectionPermissionEnabled === true;
 };
-
-/** 置位开关。仅允许启用/关闭接口调用，且必须在同一事务会话内完成。 */
-export const setDatasetCollectionPermissionEnabled = ({
-  datasetId,
-  enabled,
-  tx
-}: {
-  datasetId: string;
-  enabled: boolean;
-  tx: DbSession;
-}) =>
-  injectRepo(DatasetRepoToken).setCollectionPermissionEnabled({
-    datasetId: String(datasetId),
-    enabled,
-    tx
-  });
 
 /**
  * 断言 dataset 已启用 collection 权限。
@@ -134,6 +119,7 @@ export const assertCollectionPermissionEditable = async ({
       });
 
   if (!dataset) return Promise.reject(DatasetErrEnum.unExist);
+  if (dataset.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
   if (isPermissionSyncDataset(dataset.apiDatasetServer)) {
     return Promise.reject(DatasetErrEnum.permissionSyncManaged);
   }

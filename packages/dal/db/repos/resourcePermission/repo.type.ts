@@ -29,9 +29,7 @@ export const resolveResourceTypeScopeFilter = ({
   excludeResourceType?: PerResourceTypeEnum | readonly PerResourceTypeEnum[];
 }): ResourceTypeScopeFilter => {
   if (resourceType !== undefined) {
-    const types = Array.isArray(resourceType)
-      ? Array.from(new Set(resourceType))
-      : [resourceType];
+    const types = Array.isArray(resourceType) ? Array.from(new Set(resourceType)) : [resourceType];
     return { mode: 'include', types };
   }
   if (excludeResourceType !== undefined) {
@@ -279,6 +277,17 @@ export type ResourcePermissionRepository = {
     } & DbReadOptions
   ) => Promise<ResourcePermissionDTO[]>;
 
+  /** 按 ACL 主键升序分批读取指定资源，供权限快照构建及发布前复核。 */
+  listResourcePage: (
+    params: {
+      teamId: string;
+      resourceType: PerResourceTypeEnum;
+      resourceId: string;
+      afterId?: string;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<{ items: ResourcePermissionDTO[]; nextCursor?: string }>;
+
   /** 批量读取同一团队同类型多个资源的全部 ACL 行（自动分片防超限）。 */
   findByResourceIds: (
     params: {
@@ -455,12 +464,13 @@ export type ResourcePermissionRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
-  /** 按团队与资源 ID 列表分片批量删除 ACL 行。 */
+  /** 按团队与资源 ID 列表分片批量删除 ACL 行。指定 limit 时仅删除一页，返回实际删除行数。 */
   deleteByResources: (
     params: {
       teamId: string;
       resourceType: PerResourceTypeEnum;
       resourceIds: readonly string[];
+      limit?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 

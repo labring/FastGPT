@@ -296,6 +296,8 @@ export const GetDatasetTrainingQueueQuerySchema = z.object({
 export type GetDatasetTrainingQueueQuery = z.infer<typeof GetDatasetTrainingQueueQuerySchema>;
 
 export const GetDatasetTrainingQueueResponseSchema = z.object({
+  collectionPermissionTask: DatasetItemSchema.shape.collectionPermissionTask,
+  collectionPermissionEnabled: DatasetItemSchema.shape.collectionPermissionEnabled,
   hasTrainingTask: DatasetItemSchema.shape.hasTrainingTask
 });
 export type GetDatasetTrainingQueueResponse = z.infer<typeof GetDatasetTrainingQueueResponseSchema>;

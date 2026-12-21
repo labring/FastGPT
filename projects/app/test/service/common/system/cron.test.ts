@@ -18,6 +18,8 @@ const createCronTaskStub = (): CronTaskStub => ({
 const mocks = vi.hoisted(() => ({
   setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => CronTaskStub>(),
   recovery: vi.fn(),
+  recoverPermissionSwitches: vi.fn(),
+  enqueueDatasetPermissionSync: vi.fn(),
   scheduleTriggerLock:
     vi.fn<(params: { timerId: string; lockMinuted: number }) => Promise<boolean>>(),
   s3: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -45,6 +47,12 @@ vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
     }
     return Promise.resolve(false);
   }
+}));
+vi.mock('@fastgpt/service/support/permission/collection/enable', () => ({
+  recoverPermissionSwitches: mocks.recoverPermissionSwitches
+}));
+vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
+  enqueueDatasetPermissionSync: mocks.enqueueDatasetPermissionSync
 }));
 vi.mock('@fastgpt/service/common/system/mqRecovery', async (original) => ({
   ...(await original<typeof import('@fastgpt/service/common/system/mqRecovery')>()),
@@ -91,6 +99,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       modelIssueScan: expect.any(Function),
       wechatPolling: expect.any(Function),
       teamDelete: expect.any(Function),
+      collectionPermissions: expect.any(Function),
       collectionDelete: expect.any(Function),
       datasetDelete: expect.any(Function),
       appDelete: expect.any(Function),
@@ -99,6 +108,12 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       skillDelete: expect.any(Function)
     }
   });
+  const assertValid = vi.fn();
+  await mocks.recovery.mock.calls[0][0].tasks.collectionPermissions(assertValid);
+  expect(mocks.recoverPermissionSwitches).toHaveBeenCalledExactlyOnceWith(
+    assertValid,
+    mocks.enqueueDatasetPermissionSync
+  );
   const ticks = mocks.setCron.mock.calls.map(([cron]) => cron);
   expect(ticks.some(({ time }) => time === '*/30 * * * *')).toBe(false);
   const ttlTick = ticks.find(({ time }) => time === '*/5 * * * *');

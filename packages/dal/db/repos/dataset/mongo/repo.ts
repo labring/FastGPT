@@ -21,7 +21,12 @@ import {
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
   MAX_MONGO_INSERT_CHUNK_SIZE
 } from '../../../mongo/query';
-import { clampQueryOffset, PersistedDateSchema, resolveEntityIdScope } from '../../../parse';
+import {
+  clampQueryOffset,
+  omitUndefinedFields,
+  PersistedDateSchema,
+  resolveEntityIdScope
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
@@ -48,6 +53,8 @@ import {
   DatasetModelIssueListWriteSchema,
   DatasetNameReadSchema,
   DatasetParentLinkReadSchema,
+  CollectionPermissionTaskRowSchema,
+  CollectionPermissionTaskSchema,
   DatasetPermissionLockReadSchema,
   DatasetPermissionSyncContextReadSchema,
   DatasetPermissionSyncTargetReadSchema,
@@ -180,7 +187,11 @@ const ADMIN_LIST_ITEM_PROJECTION = {
   teamId: 1,
   tmbId: 1
 } as const;
-const PERMISSION_LOCK_PROJECTION = { _id: 0, apiDatasetServer: 1 } as const;
+const PERMISSION_LOCK_PROJECTION = {
+  'collectionPermissionTask.enable': 1,
+  _id: 0,
+  apiDatasetServer: 1
+} as const;
 const PERMISSION_SYNC_CONTEXT_PROJECTION = {
   _id: 0,
   tmbId: 1,
@@ -188,10 +199,12 @@ const PERMISSION_SYNC_CONTEXT_PROJECTION = {
   apiDatasetServer: 1
 } as const;
 const COLLECTION_PERMISSION_FLAG_PROJECTION = {
+  'collectionPermissionTask.enable': 1,
   _id: 1,
   collectionPermissionEnabled: 1
 } as const;
 const API_SERVER_PROJECTION = {
+  'collectionPermissionTask.enable': 1,
   _id: 1,
   apiDatasetServer: 1
 } as const;
@@ -201,6 +214,7 @@ const PERMISSION_SYNC_TARGET_PROJECTION = {
   apiDatasetServer: 1
 } as const;
 const COLLECTION_PERMISSION_META_PROJECTION = {
+  'collectionPermissionTask.enable': 1,
   _id: 1,
   collectionPermissionEnabled: 1,
   'apiDatasetServer.permissionSync': 1
@@ -211,6 +225,7 @@ const TYPE_API_SERVER_PROJECTION = {
   'apiDatasetServer.permissionSync': 1
 } as const;
 const PERMISSION_UPDATE_LOCK_PROJECTION = {
+  'collectionPermissionTask.enable': 1,
   chunkSettings: 1,
   _id: 1,
   type: 1,
@@ -225,7 +240,6 @@ const COLLECTION_PERMISSION_STATE_PROJECTION = {
   parentId: 1,
   type: 1,
   inheritPermission: 1,
-  collectionPermissionEnabled: 1,
   'apiDatasetServer.permissionSync': 1
 } as const;
 const SYNC_SCOPE_PROJECTION = { _id: 1, syncAll: 1 } as const;
@@ -430,6 +444,63 @@ export class MongoDatasetRepository
       readSchema: DatasetReadSchema,
       runtime
     });
+  }
+
+  async *iteratePermissionTasks(staleAfterMs: number) {
+    const opts = this.readOpts({ forcePrimary: true });
+    const before = new Date((await this.getServerTime()).getTime() - staleAfterMs);
+    const cursor = this.model
+      .find(
+        { deleteTime: null, 'collectionPermissionTask.updatedAt': { $exists: true, $lte: before } },
+        { _id: 1, teamId: 1, collectionPermissionTask: 1 },
+        opts
+      )
+      .lean()
+      .cursor({ batchSize: 50 });
+    yield* this.iterateRows(cursor, CollectionPermissionTaskRowSchema);
+  }
+
+  async advancePermissionTask({
+    teamId,
+    datasetId,
+    expected,
+    next,
+    tx
+  }: Parameters<DatasetRepository['advancePermissionTask']>[0]) {
+    const opts = this.txOpts(tx);
+    const _id = this.tryOid(datasetId);
+    const team = this.tryOid(teamId);
+    if (!_id || !team || (!expected && !next)) return false;
+    const task = next && CollectionPermissionTaskSchema.parse(next);
+    const result = await this.model.updateOne(
+      {
+        _id,
+        teamId: team,
+        deleteTime: null,
+        ...(expected
+          ? {
+              'collectionPermissionTask.enable': expected.enable,
+              'collectionPermissionTask.progress.runId': expected.progress.runId,
+              'collectionPermissionTask.progress.step': expected.progress.step
+            }
+          : { collectionPermissionTask: { $exists: false } })
+      },
+      task
+        ? {
+            $set: {
+              collectionPermissionEnabled: false,
+              'collectionPermissionTask.enable': task.enable,
+              'collectionPermissionTask.progress': omitUndefinedFields(task.progress)
+            },
+            $currentDate: { 'collectionPermissionTask.updatedAt': true }
+          }
+        : {
+            $set: { collectionPermissionEnabled: expected?.enable },
+            $unset: { collectionPermissionTask: 1 }
+          },
+      opts
+    );
+    return result.matchedCount === 1;
   }
 
   async *iterateDeletionRoots() {
@@ -1958,37 +2029,6 @@ export class MongoDatasetRepository
     });
   }
 
-  async findPermissionSyncManagedIds({
-    teamId,
-    datasetIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; datasetIds: readonly string[] } & DbReadOptions): Promise<Set<string>> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return new Set();
-    }
-    const oids = this.validUniqueOids(datasetIds);
-    if (oids.length === 0) {
-      return new Set();
-    }
-
-    const rows = await this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: ID_PROJECTION,
-      readSchema: DatasetIdReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        teamId: teamOid,
-        _id: idFilter,
-        'apiDatasetServer.permissionSync': true
-      })
-    });
-    return new Set(rows.map((row) => row._id));
-  }
-
   async *iterateAutoSyncSchedules(ids?: readonly string[]) {
     const cursor = this.model
       .find(
@@ -2844,7 +2884,7 @@ export class MongoDatasetRepository
     }
 
     const res = await this.model.updateOne(
-      { _id: datasetOid },
+      { _id: datasetOid, collectionPermissionTask: { $exists: false } },
       { $set: { collectionPermissionEnabled: enabled } },
       txOpts
     );

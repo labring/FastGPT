@@ -1497,5 +1497,13 @@
   "puzzle_captcha_load_failed": "تعذّر تحميل الصورة. اختر «صورة جديدة».",
   "model.cache_read_price": "قراءة الذاكرة المؤقتة",
   "model.cache_creation_price": "إنشاء الذاكرة المؤقتة",
-  "core.dataset.error.permissionSyncManaged": "صلاحيات ملفات مجموعة البيانات هذه تُدار من مكتبة الملفات الخارجية عبر API ولا يمكن تعديلها هنا"
+  "core.dataset.error.permissionSyncManaged": "صلاحيات ملفات مجموعة البيانات هذه تُدار من مكتبة الملفات الخارجية عبر API ولا يمكن تعديلها هنا",
+  "core.dataset.error.collectionPermissionBusy": "يجري تغيير أذونات المستندات. أعد المحاولة عند اكتمال التغيير.",
+  "permission.collection_preparing": "جارٍ تفعيل أذونات المستندات. لا يزال بإمكانك عرض الملفات وحذفها.",
+  "permission.collection_clearing": "جارٍ إيقاف أذونات المستندات ومسح الإعدادات السابقة. لا يزال بإمكانك عرض الملفات وحذفها.",
+  "permission.collection_checking": "تعذّر التحقق من حالة أذونات المستندات. ستتم إعادة المحاولة تلقائيًا. لا تُعد الإرسال.",
+  "permission.collection_background": " تم حفظ التقدم. سيُستأنف العمل تلقائيًا عند انقطاعه.",
+  "permission.collection_enabled": "تم تفعيل أذونات المستندات",
+  "permission.collection_disabled": "تم إيقاف أذونات المستندات",
+  "permission.collection_unchanged": "لم تتغير أذونات المستندات. حاول مرة أخرى."
 }

@@ -3,13 +3,13 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import { lockDatasetCollectionPermissionMeta } from '../../../core/dataset/mongo/datasetTransfer';
 import { datasetCollectionResourceTreePermissionAdapter } from '../../../core/dataset/collection/service';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
 import {
   assertCollectionPermissionEditable,
   assertDatasetCollectionPermissionEnabled,
-  getDatasetCollectionPermissionEnabled,
   lockDatasetCollectionPermissionState
 } from './datasetSwitch';
 import type { SyncChildrenPermissionResourceType } from '../inheritPermission';
@@ -127,14 +127,16 @@ export async function moveCollectionPermission({
   const teamId = collection.teamId;
   const targetParentId = rawTargetParentId || null;
 
+  // 单文件移动也必须与启停写同一文档，事务外鉴权不能替代这次复核。
+  const enabled = await lockDatasetCollectionPermissionState({
+    teamId,
+    datasetId: collection.datasetId,
+    tx
+  });
   // 保持独立配置：仅更新 parentId，快照与 inheritPermission=false 保持不变
   if (collection.inheritPermission === false) {
     // 独立态只可能存在于启用态；断言避免关闭态被隐式开启（关闭态无快照，move 结果会失配）
-    await assertDatasetCollectionPermissionEnabled({
-      teamId,
-      datasetId: collection.datasetId,
-      tx
-    });
+    if (!enabled) throw DatasetErrEnum.collectionPermissionDisabled;
     await injectRepo(DatasetCollectionRepoToken).setParentAndInheritPermission({
       id: String(collection._id),
       parentId: targetParentId ? String(targetParentId) : null,
@@ -477,7 +479,7 @@ export async function syncDatasetToCollections({
 
   // 按层收集继承态后代 dataset。独立权限分支在收集阶段剪掉：父级 ACL 变化不会传播进去，
   // 其整棵子树无需同步。不能用 collectionPermissionEnabled 剪枝——关闭态 folder 下可能有开启态知识库。
-  const datasetNodes = new Map<string, { collectionPermissionEnabled?: boolean }>();
+  const descendantIds: string[] = [];
   // 父子邻接表：同步阶段按层下推，避免对每个节点全量扫描后代列表。
   const childIdsByParentId = new Map<string, string[]>();
   let pendingParentIds = [datasetId];
@@ -498,9 +500,7 @@ export async function syncDatasetToCollections({
     for (const child of inheritingChildren) {
       const childId = String(child._id);
       const parentId = String(child.parentId);
-      datasetNodes.set(childId, {
-        collectionPermissionEnabled: child.collectionPermissionEnabled
-      });
+      descendantIds.push(childId);
       const siblings = childIdsByParentId.get(parentId) ?? [];
       siblings.push(childId);
       childIdsByParentId.set(parentId, siblings);
@@ -510,16 +510,17 @@ export async function syncDatasetToCollections({
   }
 
   // 批量加载后代 dataset 物化快照（无 N+1；同一事务内必须串行读取）
-  const descendantIds = Array.from(datasetNodes.keys());
+  // 关闭态子库也必须参与写冲突，否则子库可能在快照读取后完成开启，文件会漏掉本次授权。
+  const states = await lockDatasetCollectionPermissionMeta({
+    teamId,
+    datasetIds: [datasetId, ...descendantIds],
+    tx
+  });
+  if (tx && !states.has(datasetId)) throw DatasetErrEnum.unExist;
   const allClbs = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     teamId: String(teamId),
     resourceType: PerResourceTypeEnum.dataset,
     resourceIds: descendantIds,
-    tx
-  });
-  const rootCollectionPermissionEnabled = await getDatasetCollectionPermissionEnabled({
-    teamId,
-    datasetId,
     tx
   });
   const ownClbsMap = new Map<string, CollaboratorItemType[]>();
@@ -529,12 +530,6 @@ export async function syncDatasetToCollections({
     arr.push(clb);
     ownClbsMap.set(id, arr);
   }
-  const collectionPermissionEnabledByDatasetId = new Map<string, boolean>();
-  for (const [id, node] of datasetNodes) {
-    collectionPermissionEnabledByDatasetId.set(id, node.collectionPermissionEnabled === true);
-  }
-  collectionPermissionEnabledByDatasetId.set(datasetId, rootCollectionPermissionEnabled);
-
   // BFS 自顶向下：seed 用 root dataset 的旧/新有效 clbs，逐 dataset 重新物化根级 collection
   const syncQueue: Array<{
     currentId: string;
@@ -549,7 +544,7 @@ export async function syncDatasetToCollections({
     visited.add(currentId);
 
     // 关闭态 dataset 不写 collection 快照，但必须继续向下遍历：关闭态 folder 下可以有启用态知识库
-    if (collectionPermissionEnabledByDatasetId.get(currentId) === true) {
+    if (states.get(currentId)?.collectionPermissionEnabled) {
       if (!tx) {
         throw new DbConfigurationError('syncDatasetToCollections requires active tx');
       }

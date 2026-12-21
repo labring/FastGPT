@@ -963,7 +963,12 @@ export type DatasetCollectionRepository = {
     params: { id: string; parentId: string | null; inheritPermission: boolean } & DbWriteOptions
   ) => Promise<void>;
   resetInheritPermissionByDataset: (
-    params: { teamId: string; datasetId: string; onlyInheriting?: boolean } & DbWriteOptions
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids?: readonly string[];
+      onlyInheriting?: boolean;
+    } & DbWriteOptions
   ) => Promise<void>;
   markIndependent: (
     params: { teamId: string; datasetId: string; collectionIds: readonly string[] } & DbWriteOptions

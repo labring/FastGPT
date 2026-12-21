@@ -1567,6 +1567,8 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
           ownedFileKeys(collections.map(({ fileId }) => ({ datasetId, imageId: fileId }))),
           tx
         );
+        // 允许切换期间删除。与续写权限的批次按同一知识库串行提交，避免删完父记录又补回 ACL。
+        await injectRepo(DatasetRepoToken).lockCollectionPermissionFlag({ teamId, datasetId, tx });
         await deleteCollectionPermissions({ teamId, collectionIds, tx });
         await repo.deleteByIds({ teamId, collectionIds, markedOnly: true, tx });
         return false;

@@ -356,7 +356,7 @@ export const DatasetPath: OpenAPIPath = {
     post: {
       summary: '启用知识库的文件级权限',
       description:
-        '开启该知识库的文件/文件夹级权限：物化全部文件/文件夹的权限快照后置位开关。开启后可为单个文件/文件夹单独配置协作者；未单独配置的仍继承知识库权限。需要知识库管理权限',
+        '需要知识库管理权限。分批生成文件和文件夹权限快照，全部完成后才启用。未单独配置协作者的文件仍继承知识库权限。中断后后台自动续跑，可通过知识库详情或训练状态查询切换状态。',
       tags: [DevApiTagsMap.datasetCommon],
       requestBody: {
         content: {
@@ -381,7 +381,7 @@ export const DatasetPath: OpenAPIPath = {
     post: {
       summary: '关闭知识库的文件级权限',
       description:
-        '关闭该知识库的文件/文件夹级权限：删除全部文件/文件夹的协作者配置并重置为继承态，随后关闭开关。该操作不可恢复，需要知识库管理权限',
+        '需要知识库管理权限。任务登记成功即关闭文件级权限，按知识库权限鉴权。随后分批清除全部文件和文件夹的协作者配置并恢复继承，操作不可撤销。中断后后台自动续跑，可通过知识库详情或训练状态查询切换状态。',
       tags: [DevApiTagsMap.datasetCommon],
       requestBody: {
         content: {

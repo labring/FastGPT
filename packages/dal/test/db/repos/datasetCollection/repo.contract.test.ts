@@ -52,6 +52,27 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     await ctx.clearAll();
   });
 
+  it('分批恢复文档继承仅影响指定 ID，空页不更新整库', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const tmbId = createEntityId();
+    const [first, second] = await repo.createMany({
+      items: ['first', 'second'].map((name) => ({
+        ...scope,
+        tmbId,
+        name,
+        nameSortKey: name,
+        type: DatasetCollectionTypeEnum.file,
+        inheritPermission: false
+      }))
+    });
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [] });
+    const read = async (id: string) => (await repo.findById({ id }))?.inheritPermission;
+    expect(await read(first._id)).toBe(false);
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [first._id] });
+    expect(await read(first._id)).toBe(true);
+    expect(await read(second._id)).toBe(false);
+  });
+
   it('includes marked rows only for whole dataset cleanup and reads just the legacy image reference', async () => {
     const teamId = createEntityId();
     const datasetId = createEntityId();

@@ -1497,5 +1497,13 @@
   "puzzle_captcha_load_failed": "Could not load the image. Select New image.",
   "model.cache_read_price": "Cache read",
   "model.cache_creation_price": "Cache creation",
-  "core.dataset.error.permissionSyncManaged": "File permissions of this knowledge base are managed by the external API file library and cannot be edited here"
+  "core.dataset.error.permissionSyncManaged": "File permissions of this knowledge base are managed by the external API file library and cannot be edited here",
+  "core.dataset.error.collectionPermissionBusy": "Document permissions are changing. Try again when the change is complete.",
+  "permission.collection_preparing": "Enabling document permissions. You can still view and delete files.",
+  "permission.collection_clearing": "Disabling document permissions and clearing old settings. You can still view and delete files.",
+  "permission.collection_checking": "Document permission status is unavailable. Retrying automatically. Please do not resubmit.",
+  "permission.collection_background": " Progress is saved. Work resumes automatically after an interruption.",
+  "permission.collection_enabled": "Document permissions enabled",
+  "permission.collection_disabled": "Document permissions disabled",
+  "permission.collection_unchanged": "Document permissions did not change. Please try again."
 }

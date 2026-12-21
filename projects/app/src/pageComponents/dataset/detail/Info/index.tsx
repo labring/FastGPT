@@ -8,7 +8,7 @@ import {
   postUpdateDatasetCollaborators
 } from '@/web/core/dataset/api/collaborator';
 import { postRebuildEmbedding } from '@/web/core/dataset/api/training';
-import { postDisableCollectionPermission } from '@/web/core/dataset/api';
+import { postDisableCollectionPermission, putDatasetById } from '@/web/core/dataset/api';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { Box, Flex, Input, Switch, Skeleton, SkeletonText } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -53,6 +53,8 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   const { toast } = useToast();
   const {
     datasetDetail,
+    permissionSwitch,
+    runPermissionSwitch,
     loadDatasetDetail,
     updateDataset,
     hasTrainingTask,
@@ -99,13 +101,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   });
 
   /**
-   * 关闭数据集权限：清理全部 collection 协作者配置后刷新知识库详情。
-   * 该流程独立于确认框执行，失败由请求层提示且开关保持原值。
+   * 确认后先切回知识库权限，清理阶段中断由后台继续。
    */
   const { runAsync: disableCollectionPer, loading: isDisablingCollectionPer } = useRequest(
     async () => {
-      await postDisableCollectionPermission({ datasetId });
-      await loadDatasetDetail(datasetId);
+      await runPermissionSwitch('disable', () => postDisableCollectionPermission({ datasetId }));
     }
   );
 
@@ -131,13 +131,13 @@ const Info = ({ datasetId }: { datasetId: string }) => {
 
   const { runAsync: onTogglePermissionSync, loading: isUpdatingPermissionSync } = useRequest(
     async (permissionSync: boolean) => {
-      await updateDataset({
-        id: datasetId,
-        apiDatasetServer: {
-          permissionSync
-        }
-      });
-      refreshCollectionList();
+      const data = { id: datasetId, apiDatasetServer: { permissionSync } };
+      if (permissionSync && !datasetDetail.collectionPermissionEnabled) {
+        await runPermissionSwitch('sync', () => putDatasetById(data));
+      } else {
+        await updateDataset(data);
+        refreshCollectionList();
+      }
       return permissionSync;
     },
     {
@@ -411,7 +411,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
             <Box flex={1} />
             <Switch
               isChecked={Boolean(datasetDetail.apiDatasetServer?.permissionSync)}
-              isDisabled={!datasetDetail.permission.hasManagePer || isUpdatingPermissionSync}
+              isDisabled={
+                !datasetDetail.permission.hasManagePer ||
+                isUpdatingPermissionSync ||
+                !!permissionSwitch
+              }
               onChange={(e) => {
                 e.preventDefault();
                 const permissionSync = e.target.checked;
@@ -554,6 +558,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
       </Box>
 
       {datasetDetail.permission.hasManagePer &&
+        !permissionSwitch &&
         datasetDetail.collectionPermissionEnabled === true && (
           <>
             <MyDivider my={4} h={'2px'} maxW={'500px'} />
@@ -592,6 +597,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
           <MyDivider my={4} h={'2px'} maxW={'500px'} />
           <Box>
             <MemberManager
+              disabled={!!permissionSwitch}
               managePer={{
                 defaultRole: ReadRoleVal,
                 permission: datasetDetail.permission,

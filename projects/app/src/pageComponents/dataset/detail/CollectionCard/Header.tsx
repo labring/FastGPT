@@ -68,6 +68,7 @@ const Header = ({
   const { isPc } = useSystem();
 
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
+  const permissionSwitch = useContextSelector(DatasetPageContext, (v) => v.permissionSwitch);
   const paths = useContextSelector(DatasetPageContext, (v) => v.collectionPaths);
   const collectionFolderAccessMode = useContextSelector(
     DatasetPageContext,
@@ -270,7 +271,7 @@ const Header = ({
         )}
 
       {/* diff collection button */}
-      {canWriteCurrentFolder && (
+      {canWriteCurrentFolder && !permissionSwitch && (
         <Box mt={[3, 0]}>
           {datasetDetail?.type === DatasetTypeEnum.dataset && (
             <MyMenu
