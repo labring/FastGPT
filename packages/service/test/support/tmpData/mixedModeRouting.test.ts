@@ -14,7 +14,8 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import {
   clearMemberModelsCache,
-  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError
 } from '@fastgpt/service/support/permission/model/cache';
 import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
 import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
@@ -338,7 +339,10 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
         repos: [ResourcePermissionRepoToken, TmpDataRepoToken]
       })
     ).rejects.toSatisfy(
-      (error: unknown) => error instanceof DbError && error.code === 'DB_OPERATION_FAILED'
+      (error: unknown) =>
+        error instanceof MemberModelsCacheDeleteBudgetError &&
+        error instanceof DbError &&
+        error.code === 'DB_OPERATION_FAILED'
     );
     expect(deleteLimits).toEqual([500, 500, 1]);
 
