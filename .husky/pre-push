@@ -4,8 +4,9 @@
 # 仅推送标签、删除远端分支或非当前 HEAD 分支时跳过测试类型检查。
 ZERO_OID="0000000000000000000000000000000000000000"
 HEAD_SHA=$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)
-has_branch_push=0
-base_override=""
+need_default=0
+override_bases=""
+
 while read -r local_ref local_sha remote_ref remote_sha; do
   if [ -z "$local_ref" ]; then
     continue
@@ -20,36 +21,44 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     refs/heads/v* | refs/heads/release/*)
       if [ "$remote_sha" != "$ZERO_OID" ] &&
         git rev-parse --verify --quiet "${remote_sha}^{commit}" >/dev/null 2>&1; then
-        base_override="$remote_sha"
-      else
-        # 首次推送全新维护分支且无远端基线时，不拿 main 做跨版本大 diff。
-        continue
+        # 按基线去重，同次推送多个维护分支时逐一检查，避免后一项覆盖前一项。
+        case " $override_bases " in
+          *" $remote_sha "*) ;;
+          *) override_bases="$override_bases $remote_sha" ;;
+        esac
       fi
       ;;
+    *)
+      need_default=1
+      ;;
   esac
-  has_branch_push=1
 done
 
-if [ "$has_branch_push" -eq 0 ]; then
-  exit 0
-fi
-
-if [ -z "$base_override" ] &&
+if [ "$need_default" -eq 1 ] &&
   ! git rev-parse --verify --quiet "upstream/main^{commit}" >/dev/null 2>&1 &&
   ! git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+  need_default=0
+fi
+
+if [ "$need_default" -eq 0 ] && [ -z "$override_bases" ]; then
   exit 0
 fi
 
 run_typecheck() {
-  if [ -n "$base_override" ]; then
-    "$@" typecheck:test --diff "$base_override"
+  if command -v pnpm >/dev/null 2>&1; then
+    set -- pnpm typecheck:test --diff "$@"
+  elif command -v npx >/dev/null 2>&1; then
+    set -- npx pnpm typecheck:test --diff "$@"
   else
-    "$@" typecheck:test --diff
+    return 0
   fi
+  "$@"
 }
 
-if command -v pnpm >/dev/null 2>&1; then
-  run_typecheck pnpm
-elif command -v npx >/dev/null 2>&1; then
-  run_typecheck npx pnpm
+if [ "$need_default" -eq 1 ]; then
+  run_typecheck
 fi
+
+for base in $override_bases; do
+  run_typecheck "$base"
+done

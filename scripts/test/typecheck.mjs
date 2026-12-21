@@ -94,16 +94,26 @@ function diffProFiles(base, changedInRoot) {
   const proDirty = git(pro, 'status', '--porcelain').trim().length > 0;
   const hasBaseCommit = gitOk(pro, 'cat-file', '-e', `${basePro}^{commit}`);
 
-  if (headPro === basePro && proHead !== basePro) {
-    const isAheadOfBase =
-      hasBaseCommit && gitOk(pro, 'merge-base', '--is-ancestor', basePro, proHead);
-    if (!isAheadOfBase) {
-      if (!proDirty) {
-        console.log('[typecheck:test] pro 子模块未同步到当前基线且无本地改动，跳过 pro 检查。');
-        return [];
+  if (headPro === basePro) {
+    if (proHead !== basePro) {
+      const isAheadOfBase =
+        hasBaseCommit && gitOk(pro, 'merge-base', '--is-ancestor', basePro, proHead);
+      if (!isAheadOfBase) {
+        if (!proDirty) {
+          console.log('[typecheck:test] pro 子模块未同步到当前基线且无本地改动，跳过 pro 检查。');
+          return [];
+        }
+        console.log('[typecheck:test] pro 子模块未同步到当前基线，仅检查 pro 本地未提交改动。');
+        return changedFiles(pro, 'HEAD').map((name) => 'pro/' + name);
       }
-      console.log('[typecheck:test] pro 子模块未同步到当前基线，仅检查 pro 本地未提交改动。');
-      return changedFiles(pro, 'HEAD').map((name) => 'pro/' + name);
+    }
+  } else {
+    if (!headPro) return [];
+    // 主仓指针已变动时必须与目标指针一致，防止本地检出停在落后或中间提交导致漏检。
+    if (proHead !== headPro) {
+      throw new Error(
+        `pro 指针已更新到 ${headPro.slice(0, 10)}，但本地 pro 检出在 ${proHead.slice(0, 10)}，请先同步 pro 子模块后重试。`
+      );
     }
   }
 
@@ -111,14 +121,6 @@ function diffProFiles(base, changedInRoot) {
     throw new Error(
       `pro 子模块缺少基线提交 ${basePro.slice(0, 10)}，请先更新或 fetch pro 子模块。`
     );
-  }
-
-  if (
-    headPro !== basePro &&
-    proHead !== headPro &&
-    gitOk(pro, 'merge-base', '--is-ancestor', proHead, basePro)
-  ) {
-    throw new Error('pro 指针已变化，但本地 pro 检出落后于基线，请先同步 pro 子模块后重试。');
   }
 
   const proBase = gitOk(pro, 'merge-base', 'HEAD', basePro)
