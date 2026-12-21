@@ -19,7 +19,11 @@ import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/sk
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
-import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  resolveTransactionDialect,
+  runInTransaction,
+  withMongoCommitTimeout
+} from '@fastgpt/dal/db/transaction';
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
@@ -135,105 +139,98 @@ export const moveSkill = async ({
   const moveRepos: readonly DialectAwareRepoToken[] = inheritsPermission
     ? [AgentSkillRepoToken, ResourcePermissionRepoToken]
     : [AgentSkillRepoToken];
-  const moveDialect = resolveTransactionDialect(moveRepos);
+  const txOptions = withMongoCommitTimeout(moveRepos);
 
   if (extraTxRepos !== undefined && extraTxRepos.length > 0) {
     // 组合请求在首次写入前统一核验全部参与仓储方言，避免移动先提交后再于后续更新阶段失败。
     resolveTransactionDialect([...moveRepos, ...extraTxRepos]);
   }
 
-  await runInTransaction(
-    async (tx) => {
-      // 事务内复核继承态与原父目录，并在 moveById 中带 CAS 条件防并发窗口（TOCTOU）。
-      const latestSkill = await agentSkillRepo.findTreeLinkById({
-        id: skillId,
-        teamId,
-        tx
-      });
-      if (!latestSkill) {
-        throw SkillErrEnum.unExist;
-      }
-      if (
-        shouldInheritResourcePermission(latestSkill.inheritPermission) !== inheritsPermission ||
-        (latestSkill.parentId ?? null) !== expectedParentId
-      ) {
-        throw new UserError(i18nT('common:error.inheritPermissionError'));
-      }
+  await runInTransaction(async (tx) => {
+    // 事务内复核继承态与原父目录，并在 moveById 中带 CAS 条件防并发窗口（TOCTOU）。
+    const latestSkill = await agentSkillRepo.findTreeLinkById({
+      id: skillId,
+      teamId,
+      tx
+    });
+    if (!latestSkill) {
+      throw SkillErrEnum.unExist;
+    }
+    if (
+      shouldInheritResourcePermission(latestSkill.inheritPermission) !== inheritsPermission ||
+      (latestSkill.parentId ?? null) !== expectedParentId
+    ) {
+      throw new UserError(i18nT('common:error.inheritPermissionError'));
+    }
 
-      // 非继承态，仅改parentId 即可。
-      if (!inheritsPermission) {
-        const moved = await agentSkillRepo.moveById({
-          id: skillId,
-          teamId,
-          parentId,
-          expectedParentId,
-          expectedInheritPermission: false,
-          updateTime: new Date(),
-          tx
-        });
-        if (!moved) {
-          throw new UserError(i18nT('common:error.inheritPermissionError'));
-        }
-        return;
-      }
-
-      // 继承态，需要改内容，同时更新协作者（同一事务内必须串行读取）
-      const parentClbs = await getResourceOwnedClbs({
-        teamId,
-        resourceId: parentId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        tx
-      });
-      const oldParentClbs = skill.parentId
-        ? await getResourceOwnedClbs({
-            teamId,
-            resourceId: skill.parentId,
-            resourceType: PerResourceTypeEnum.agentSkill,
-            tx
-          })
-        : [];
-      const oldResourceClbs = await getResourceOwnedClbs({
-        teamId,
-        resourceId: skillId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        tx
-      });
-      const newResourceClbs = await syncCollaborators({
-        resourceId: skillId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        collaborators: parentClbs,
-        oldParentCollaborators: oldParentClbs,
-        tx,
-        teamId
-      });
-      await resourcePermissionService.syncResourceTreePermissions({
-        resource: { ...skill, teamId: skill.teamId! },
-        resourceType: PerResourceTypeEnum.agentSkill,
-        resourceTreeAdapter: agentSkillTreePermissionAdapter,
-        oldParentCollaborators: oldResourceClbs,
-        newParentCollaborators: newResourceClbs,
-        tx
-      });
+    // 非继承态，仅改parentId 即可。
+    if (!inheritsPermission) {
       const moved = await agentSkillRepo.moveById({
         id: skillId,
         teamId,
         parentId,
-        inheritPermission: true,
         expectedParentId,
-        expectedInheritPermission: true,
+        expectedInheritPermission: false,
         updateTime: new Date(),
         tx
       });
       if (!moved) {
         throw new UserError(i18nT('common:error.inheritPermissionError'));
       }
-    },
-    {
-      repos: moveRepos,
-      // OceanBase 事务暂不支持 commit-only timeoutScope，仅在 Mongo 方言下保留。
-      ...(moveDialect === 'mongo' ? { timeoutScope: 'commit' as const } : {})
+      return;
     }
-  );
+
+    // 继承态，需要改内容，同时更新协作者（同一事务内必须串行读取）
+    const parentClbs = await getResourceOwnedClbs({
+      teamId,
+      resourceId: parentId,
+      resourceType: PerResourceTypeEnum.agentSkill,
+      tx
+    });
+    const oldParentClbs = skill.parentId
+      ? await getResourceOwnedClbs({
+          teamId,
+          resourceId: skill.parentId,
+          resourceType: PerResourceTypeEnum.agentSkill,
+          tx
+        })
+      : [];
+    const oldResourceClbs = await getResourceOwnedClbs({
+      teamId,
+      resourceId: skillId,
+      resourceType: PerResourceTypeEnum.agentSkill,
+      tx
+    });
+    const newResourceClbs = await syncCollaborators({
+      resourceId: skillId,
+      resourceType: PerResourceTypeEnum.agentSkill,
+      collaborators: parentClbs,
+      oldParentCollaborators: oldParentClbs,
+      tx,
+      teamId
+    });
+    await resourcePermissionService.syncResourceTreePermissions({
+      resource: { ...skill, teamId: skill.teamId! },
+      resourceType: PerResourceTypeEnum.agentSkill,
+      resourceTreeAdapter: agentSkillTreePermissionAdapter,
+      oldParentCollaborators: oldResourceClbs,
+      newParentCollaborators: newResourceClbs,
+      tx
+    });
+    const moved = await agentSkillRepo.moveById({
+      id: skillId,
+      teamId,
+      parentId,
+      inheritPermission: true,
+      expectedParentId,
+      expectedInheritPermission: true,
+      updateTime: new Date(),
+      tx
+    });
+    if (!moved) {
+      throw new UserError(i18nT('common:error.inheritPermissionError'));
+    }
+  }, txOptions);
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
   updateParentFoldersUpdateTime({ parentId });
