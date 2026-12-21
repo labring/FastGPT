@@ -18,6 +18,8 @@ Before upgrading or rolling back, let users finish any sessions waiting for a se
 
 Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
 
+If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
+
 If you deploy from source, build the main application and Workers from the same version and upgrade or roll them back together. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
 
 ### Image updates
@@ -68,3 +70,4 @@ The table shows median times for improvements 6 and 7 in a local development env
 11. **[Datasets & files]** Folder searches now skip previously visited folders and descend at most 32 levels to prevent circular references or deeply nested folders from stalling retrieval.
 12. **[Datasets & files]** On mobile, the file list heading, tag filter, and action buttons on the Dataset details page now appear on separate rows to prevent overlap. The tag filter popover also narrows to fit smaller screens.
 13. **[Workflows & Agents]** Single-select dropdowns now expand to fit option labels and descriptions, reducing unnecessary line breaks. When you zoom or pan the Workflow canvas, the menu adjusts its position to stay within the left and right edges of the screen.
+14. **[Models & billing]** For both system and team models, the OpenAI SDK now defaults to zero retries instead of two. This prevents retries from compounding across the SDK, AI Proxy, and your application. Explicit per-request retry settings still apply.
