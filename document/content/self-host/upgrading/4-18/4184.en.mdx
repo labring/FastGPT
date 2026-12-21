@@ -20,7 +20,9 @@ Before upgrading integrations that manage chat feedback, check the permissions o
 
 If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
 
-If you deploy from source, build the main application and Workers from the same version and upgrade or roll them back together. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
+If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
+
+The upgrade leaves existing Dataset content unchanged. When you sync a website again or reimport a file, links with spaces in their URLs and tables with invalid column spans may produce different Markdown.
 
 ### Image updates
 
@@ -38,6 +40,7 @@ If you deploy from source, build the main application and Workers from the same 
 6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
 7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
 8. **[System & operations]** The Dataset search performance dashboard and waterfall chart now show durations of one second or more in seconds, with up to two decimal places. P50 and P95 each include a unit, such as `452 ms / 1.76 s`. The latency card for different Dataset sizes shows the share of requests and HNSW usage on a second line to keep the timings visible.
+9. **[Datasets & files]** FastGPT converts large, simple tables to Markdown faster when syncing websites or importing HTML and DOCX files. If a table has invalid column spans or expands beyond the limit, FastGPT keeps its text and continues converting the rest of the page. In Pro, website sync allows up to 5 minutes per page. On timeout, it cancels the queued or running conversion and discards late results.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
@@ -48,6 +51,8 @@ The table shows median times for improvements 6 and 7 in a local development env
 | Read a 10,000-cell XLSX file                                   |   93 ms |   22 ms |        About 76% |
 | Read a 100-page PDF with Chinese and English text              |  487 ms |  429 ms |        About 12% |
 | Read a 5-page PDF with Chinese and English text                | 22.6 ms | 22.4 ms | Nearly unchanged |
+
+For item 9, converting a 500-row, 6-column HTML table with plain text took 1.3 ms, down from 3.89 s. These are medians from five local runs after warm-up. They cover HTML-to-Markdown conversion only, excluding page downloads, queue time, and database writes.
 
 ## 🔒 Security fixes
 
