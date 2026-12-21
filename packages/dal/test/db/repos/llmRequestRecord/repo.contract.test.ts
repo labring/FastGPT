@@ -1057,27 +1057,34 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             repoToken: LLMRequestRecordRepoToken,
             datasource: 'log'
           });
-          const singleQueries = await explainCapture.captureNonTx(() =>
-            repo.findByTeamAndRequestId({ teamId, requestId: 'r1 ' })
-          );
+          let singleHit: Awaited<ReturnType<typeof repo.findByTeamAndRequestId>> = null;
+          const singleQueries = await explainCapture.captureNonTx(async () => {
+            singleHit = await repo.findByTeamAndRequestId({ teamId, requestId: 'r1 ' });
+          });
+          expect(singleHit).not.toBeNull();
           const singlePlans = await explainCapture.explainQueries(singleQueries);
           const explainSingle = singlePlans.find((item) =>
             item.sql.toLowerCase().includes('from `llm_request_records`')
           );
           expect(explainSingle).toBeDefined();
           expect(explainSingle!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainSingle!.plan).not.toContain('TABLE FULL SCAN');
+          expect(explainSingle!.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const batchQueries = await explainCapture.captureNonTx(() =>
-            repo.findByTeamAndRequestIds({ teamId, requestIds: ['r1', 'r1 '] })
-          );
+          let batchHits: Awaited<ReturnType<typeof repo.findByTeamAndRequestIds>> = [];
+          const batchQueries = await explainCapture.captureNonTx(async () => {
+            batchHits = await repo.findByTeamAndRequestIds({
+              teamId,
+              requestIds: ['r1', 'r1 ']
+            });
+          });
+          expect(batchHits).toHaveLength(2);
           const batchPlans = await explainCapture.explainQueries(batchQueries);
           const explainBatch = batchPlans.find((item) =>
             item.sql.toLowerCase().includes('order by `request_id` asc')
           );
           expect(explainBatch).toBeDefined();
           expect(explainBatch!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainBatch!.plan).not.toContain('TABLE FULL SCAN');
+          expect(explainBatch!.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           const cleanupQueries = await explainCapture.captureRolledBackTx((tx) =>
             repo.create({
@@ -1097,7 +1104,9 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           );
           expect(explainCleanup).toBeDefined();
           expect(explainCleanup!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainCleanup!.plan).not.toContain('TABLE FULL SCAN');
+          for (const entry of cleanupPlans) {
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
 
           // 在同一会话开启 NO_BACKSLASH_ESCAPES 后直接新写含 " 与 \ 的 JSON 载荷及 requestId，验证零 ERROR 3140 与无翻倍反斜杠。
           await runInTransaction(

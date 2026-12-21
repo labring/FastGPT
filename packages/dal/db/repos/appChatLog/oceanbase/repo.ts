@@ -95,11 +95,10 @@ const resolveKnownChatSources = (sources: readonly string[]): string[] => {
   return Array.from(matched);
 };
 
-const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean> => {
-  const effectiveSources = resolveKnownChatSources(sources);
-  if (effectiveSources.length === 0) {
-    return sql<boolean>`1 = 0`;
-  }
+/**
+ * 构建来源精确匹配谓词；调用方须先经 `resolveKnownChatSources` 过滤去重并在空集时短路返回。
+ */
+const buildSourcePredicateSql = (effectiveSources: readonly string[]): RawBuilder<boolean> => {
   const sourceExpr = buildNormalizedSourceSql();
   const sourceVals = sql.join(effectiveSources.map((item) => sql`${Buffer.from(item, 'utf8')}`));
   // 统一走 BINARY + UTF-8 Buffer 对齐 Mongo NO-PAD 精确匹配并规避反斜杠失真。

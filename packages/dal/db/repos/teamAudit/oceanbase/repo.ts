@@ -739,16 +739,12 @@ export class OceanBaseTeamAuditRepository
     items: readonly CreateTeamAuditWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    // 即使 items 为空，仍先经 insertChunked 首行校验运行时与 tx 会话一致性。
-    await this.insertChunked({ rows: [], tx });
-    if (items.length === 0) {
-      return;
-    }
-
-    const rows = items.map(
-      (item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)).row
-    );
-    await this.insertChunked({ rows, tx });
+    // 惰性 rows 工厂确保 insertChunked 先校验运行时与 tx 会话一致性，再解析 items，免除空批占位调用。
+    await this.insertChunked({
+      tx,
+      rows: () =>
+        items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)).row)
+    });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

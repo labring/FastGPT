@@ -1764,20 +1764,69 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             repoToken: AppChatLogRepoToken,
             datasource: 'log'
           });
-          const aggQueries = await explainCapture.captureNonTx(() =>
-            repo.aggregateUsers({
+          let aggRes: Awaited<ReturnType<typeof repo.aggregateUsers>> | undefined;
+          const aggQueries = await explainCapture.captureNonTx(async () => {
+            aggRes = await repo.aggregateUsers({
               teamId,
               appId,
               dateStart,
               dateEnd,
               matchedUserIds: ['u1', 'u1 ']
-            })
-          );
+            });
+          });
+          expect(aggRes?.total).toBe(2);
           const aggPlans = await explainCapture.explainQueries(aggQueries);
-          const explainAgg = aggPlans.find((item) => item.sql.toLowerCase().includes('group by'));
-          expect(explainAgg).toBeDefined();
-          expect(explainAgg!.plan).toContain('fg_acl_team_app_ut_usr');
-          expect(explainAgg!.plan).not.toContain('TABLE FULL SCAN');
+          expect(aggPlans).toHaveLength(2);
+          for (const entry of aggPlans) {
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          let totalRes: Awaited<ReturnType<typeof repo.getTotalStats>> | undefined;
+          const totalQueries = await explainCapture.captureNonTx(async () => {
+            totalRes = await repo.getTotalStats({ teamId, appId });
+          });
+          expect(totalRes?.totalUsers).toBe(4);
+          expect(totalRes?.totalChats).toBe(7);
+          const totalPlans = await explainCapture.explainQueries(totalQueries);
+          expect(totalPlans).toHaveLength(2);
+          for (const entry of totalPlans) {
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          let chartRes: Awaited<ReturnType<typeof repo.getChartAggregates>> | undefined;
+          const chartQueries = await explainCapture.captureNonTx(async () => {
+            chartRes = await repo.getChartAggregates({
+              teamId,
+              appId,
+              dateStart,
+              dateEnd,
+              sources: [ChatSourceEnum.api],
+              offsetMilliseconds: 0,
+              retentionOffsetMilliseconds: DAY_MS,
+              userTimespan: AppLogTimespanEnum.day,
+              sourceTimespan: AppLogTimespanEnum.day
+            });
+          });
+          expect(chartRes?.dailyMetrics.length).toBeGreaterThan(0);
+          expect(chartRes?.userCounts.length).toBeGreaterThan(0);
+          expect(chartRes?.sourceCounts.length).toBeGreaterThan(0);
+          expect(chartRes?.retentionCounts).toEqual([
+            { timestamp: Date.parse('2026-11-10T00:00:00.000Z'), retainedCount: 2 }
+          ]);
+          const chartPlans = await explainCapture.explainQueries(chartQueries);
+          expect(chartPlans).toHaveLength(4);
+          const retentionPlan = chartPlans.find((item) =>
+            item.sql.toLowerCase().includes('inner join')
+          );
+          expect(retentionPlan, 'missing retention INNER JOIN plan').toBeDefined();
+          expect(retentionPlan!.plan).toContain('fg_acl_first_ct');
+          expect(retentionPlan!.plan).toContain('fg_acl_team_app_ut_usr');
+          for (const entry of chartPlans) {
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
 
           const priorQueries = await explainCapture.captureRolledBackTx((tx) =>
             repo.recordChatRound({
@@ -1794,13 +1843,80 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             })
           );
           const priorPlans = await explainCapture.explainQueries(priorQueries);
+          const explainSlotLock = priorPlans.find(
+            (item) =>
+              item.sql.includes('`active_chat_key` =') &&
+              item.sql.toLowerCase().includes('for update')
+          );
+          expect(explainSlotLock).toBeDefined();
+          expect(explainSlotLock!.plan).toContain('fg_acl_active_chat_uq');
           const explainPrior = priorPlans.find(
             (item) =>
               item.sql.includes('`create_time` <') && item.sql.toLowerCase().includes('limit')
           );
           expect(explainPrior).toBeDefined();
           expect(explainPrior!.plan).toContain('fg_acl_usr_ct');
-          expect(explainPrior!.plan).not.toContain('TABLE FULL SCAN');
+          for (const entry of priorPlans) {
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          // 窗口过期轮换：预写带活跃槽位的旧桶，在回滚事务内触发槽位锁读 + 置空释放槽位 UPDATE 的 EXPLAIN。
+          const rotateChatId = 'explain-rotate-chat';
+          const rotateOldTime = new Date(day1.getTime() - 2 * 3_600_000);
+          await repo.recordChatRound({
+            data: {
+              teamId,
+              appId,
+              chatId: rotateChatId,
+              userId: 'u1 ',
+              source: ChatSourceEnum.api,
+              now: rotateOldTime,
+              totalPointsDelta: 1
+            }
+          });
+          const rotateQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.recordChatRound({
+              data: {
+                teamId,
+                appId,
+                chatId: rotateChatId,
+                userId: 'u1 ',
+                source: ChatSourceEnum.api,
+                now: day2,
+                totalPointsDelta: 1
+              },
+              tx
+            })
+          );
+          const rotatePlans = await explainCapture.explainQueries(rotateQueries);
+          const rotateLockPlan = rotatePlans.find(
+            (item) =>
+              item.sql.includes('`active_chat_key` =') &&
+              item.sql.toLowerCase().includes('for update')
+          );
+          const rotateReleasePlan = rotatePlans.find(
+            (item) =>
+              item.sql.trimStart().toLowerCase().startsWith('update') &&
+              item.sql.includes('`active_chat_key` =')
+          );
+          expect(rotateLockPlan, 'missing active slot lock SELECT plan').toBeDefined();
+          expect(rotateReleasePlan, 'missing active slot release UPDATE plan').toBeDefined();
+          expect(rotateLockPlan!.plan).toContain('fg_acl_active_chat_uq');
+          expect(rotateReleasePlan!.plan).toContain('TABLE GET');
+          expect(rotateReleasePlan!.plan).toContain('range_key([app_chat_logs._id])');
+          for (const entry of rotatePlans) {
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          let deletedAppCount = 0;
+          const deleteQueries = await explainCapture.captureRolledBackTx(async (tx) => {
+            deletedAppCount = await repo.deleteByApp({ teamId, appId, tx });
+          });
+          expect(deletedAppCount).toBeGreaterThan(0);
+          const deletePlans = await explainCapture.explainQueries(deleteQueries);
+          expect(deletePlans).toHaveLength(1);
+          expect(deletePlans[0]!.plan).toContain('fg_acl_team_app_ut_usr');
+          expect(deletePlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
       });
 

@@ -1234,9 +1234,10 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
             .execute();
         }
 
-        // 额外写入 1 组 count_bucket_key-keyed 桶与 1 组 legacy count_bucket_key=null 桶
+        // 额外写入 1 组 count_bucket_key-keyed 桶、1 组 legacy count_bucket_key=null 桶与 1 个 workflowBuilderClick 桶
         const keyedBucketTime = new Date('2026-11-16T01:00:00.000Z');
         const legacyBucketTime = new Date('2026-11-16T02:00:00.000Z');
+        const wfClickBucketTime = new Date('2026-11-16T03:00:00.000Z');
         await repo.flushCountBatch({
           items: [
             {
@@ -1251,6 +1252,11 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
               teamId: 'explain-keyed-team',
               count: 1,
               createTime: keyedBucketTime
+            },
+            {
+              event: TrackEnum.workflowBuilderClick,
+              count: 2,
+              createTime: wfClickBucketTime
             }
           ]
         });
@@ -1306,6 +1312,11 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
             teamId: 'explain-legacy-team',
             count: 6,
             createTime: legacyBucketTime
+          },
+          {
+            event: TrackEnum.workflowBuilderClick,
+            count: 3,
+            createTime: wfClickBucketTime
           }
         ] as const;
 
@@ -1328,27 +1339,29 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           entry.sql.trimStart().toUpperCase().startsWith('UPDATE')
         );
 
-        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查，共 6 条 SELECT ... FOR UPDATE 与 4 条 UPDATE
-        expect(selectEntries).toHaveLength(6);
-        expect(updateEntries).toHaveLength(4);
+        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查；
+        // workflowBuilderClick 走独立锁读，共 7 条 SELECT ... FOR UPDATE 与 5 条 UPDATE。
+        expect(selectEntries).toHaveLength(7);
+        expect(updateEntries).toHaveLength(5);
         for (const entry of explainedEntries) {
-          expect(entry.plan).not.toContain('TABLE FULL SCAN');
+          expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
         for (const entry of selectEntries) {
           expect(entry.sql.toUpperCase()).not.toContain(' OR ');
         }
 
-        // 按 sortKey 排序执行：datasetSearch(keyed) -> datasetSearch(legacy) -> teamChatQPM(keyed) -> teamChatQPM(legacy)
-        expect(selectEntries[0]!.plan).toContain('TABLE GET');
-        expect(selectEntries[0]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        // 按 sortKey 排序执行：workflowBuilderClick(0:) -> datasetSearch(1: keyed, legacy) -> teamChatQPM(2: keyed, legacy)
+        expect(selectEntries[0]!.plan).toContain('fg_trk_evt_ct');
         expect(selectEntries[1]!.plan).toContain('TABLE GET');
         expect(selectEntries[1]!.plan).toContain(TrackCountBucketUniqueKeyName);
-        expect(selectEntries[2]!.plan).toContain('fg_trk_ds_search');
-        expect(selectEntries[3]!.plan).toContain('TABLE GET');
-        expect(selectEntries[3]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[2]!.plan).toContain('TABLE GET');
+        expect(selectEntries[2]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[3]!.plan).toContain('fg_trk_ds_search');
         expect(selectEntries[4]!.plan).toContain('TABLE GET');
         expect(selectEntries[4]!.plan).toContain(TrackCountBucketUniqueKeyName);
-        expect(selectEntries[5]!.plan).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
+        expect(selectEntries[5]!.plan).toContain('TABLE GET');
+        expect(selectEntries[5]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[6]!.plan).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
         for (const entry of updateEntries) {
           expect(entry.plan).toContain('TABLE GET');
           expect(entry.plan).toContain('range_key([tracks._id])');
@@ -1365,6 +1378,10 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           (row) => row.teamId === 'explain-legacy-team'
         );
         expect(legacyQpmUpdated?.data).toEqual({ requestCount: 9 });
+        const wfClickUpdated = (await findRawTrackRowsByEvent(TrackEnum.workflowBuilderClick)).find(
+          (row) => row.createTime?.getTime() === wfClickBucketTime.getTime()
+        );
+        expect(wfClickUpdated?.data).toEqual({ count: 5 });
 
         const qpmListQueries = await explainCapture.captureNonTx(() =>
           repo.listTeamChatQpmCounts({ startTime: legacyBucketTime })

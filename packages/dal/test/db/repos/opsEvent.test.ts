@@ -1395,24 +1395,23 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             repoToken: OpsEventRepoToken,
             datasource: 'log'
           });
-          const userFilterQueries = await explainCapture.captureNonTx(() =>
-            repo.findPage({
+          let userFilterRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
+          const userFilterQueries = await explainCapture.captureNonTx(async () => {
+            userFilterRes = await repo.findPage({
               domain: 'sandbox',
               since,
               matchedUserIds: ['u1', 'u1 '],
               offset: 0,
               pageSize: 10
-            })
-          );
+            });
+          });
+          expect(userFilterRes?.total).toBeGreaterThan(0);
           const userFilterPlans = await explainCapture.explainQueries(userFilterQueries);
-          const userPagePlan = userFilterPlans.find(
-            (item) =>
-              item.sql.toLowerCase().includes('order by') &&
-              item.sql.toLowerCase().includes('limit')
-          );
-          expect(userPagePlan).toBeDefined();
-          expect(userPagePlan!.plan).toContain('fg_ops_evt_dom_ct_id');
-          expect(userPagePlan!.plan).not.toContain('TABLE FULL SCAN');
+          expect(userFilterPlans).toHaveLength(3);
+          for (const entry of userFilterPlans) {
+            expect(entry.plan).toContain('fg_ops_evt_dom_ct_id');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
         }
       });
 
@@ -1713,39 +1712,48 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             repoToken: OpsEventRepoToken,
             datasource: 'log'
           });
-          const recentQueries = await explainCapture.captureNonTx(() =>
-            repo.listRecentByResource({
+          let recentCount = 0;
+          const countRecentQueries = await explainCapture.captureNonTx(async () => {
+            recentCount = await repo.countRecent({ domain: 'sandbox', since });
+          });
+          expect(recentCount).toBeGreaterThan(0);
+          const countRecentPlans = await explainCapture.explainQueries(countRecentQueries);
+          expect(countRecentPlans).toHaveLength(1);
+          expect(countRecentPlans[0]!.plan).toContain('fg_ops_evt_dom_ct_id');
+          expect(countRecentPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          let recentItems: Awaited<ReturnType<typeof repo.listRecentByResource>> = [];
+          const recentQueries = await explainCapture.captureNonTx(async () => {
+            recentItems = await repo.listRecentByResource({
               domain: 'sandbox',
               resourceId: exactResSlash,
               limit: 10
-            })
-          );
+            });
+          });
+          expect(recentItems.length).toBeGreaterThan(0);
           const recentPlans = await explainCapture.explainQueries(recentQueries);
-          const recentPlan = recentPlans.find((item) =>
-            item.sql.toLowerCase().includes('from `ops_events`')
-          );
-          expect(recentPlan).toBeDefined();
-          expect(recentPlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
-          expect(recentPlan!.plan).not.toContain('TABLE FULL SCAN');
+          expect(recentPlans).toHaveLength(1);
+          expect(recentPlans[0]!.plan).toContain('fg_ops_evt_dom_res_ct_id');
+          expect(recentPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
 
-          const pageQueries = await explainCapture.captureNonTx(() =>
-            repo.findPage({
+          let pageRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
+          const pageQueries = await explainCapture.captureNonTx(async () => {
+            pageRes = await repo.findPage({
               domain: 'sandbox',
               since,
               resourceId: exactResSlash,
               offset: 0,
               pageSize: 10
-            })
-          );
+            });
+          });
+          expect(pageRes?.total).toBeGreaterThan(0);
+          expect(pageRes?.summaryByCategory.length).toBeGreaterThan(0);
           const pagePlans = await explainCapture.explainQueries(pageQueries);
-          const pagePlan = pagePlans.find(
-            (item) =>
-              item.sql.toLowerCase().includes('order by') &&
-              item.sql.toLowerCase().includes('limit')
-          );
-          expect(pagePlan).toBeDefined();
-          expect(pagePlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
-          expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+          expect(pagePlans).toHaveLength(3);
+          for (const entry of pagePlans) {
+            expect(entry.plan).toContain('fg_ops_evt_dom_res_ct_id');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
 
           // 补齐 505 条命中行并触发 keyword + userIds 多分片 batchSize=500 翻批 keyset OR 分支 EXPLAIN。
           await obDb
@@ -1774,17 +1782,32 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             .execute();
           await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
 
-          const multiChunkQueries = await explainCapture.captureNonTx(() =>
-            repo.findPage({
+          let multiChunkRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
+          const multiChunkQueries = await explainCapture.captureNonTx(async () => {
+            multiChunkRes = await repo.findPage({
               domain: 'sandbox',
               since: new Date(dbNow.getTime() - 1_000 * 1_000),
               keyword: 'bulk-cursor-',
               matchedUserIds: Array.from({ length: 501 }, (_, idx) => `u-extra-${idx}`),
               offset: 500,
               pageSize: 5
-            })
-          );
+            });
+          });
+          expect(multiChunkRes?.total).toBe(505);
+          expect(multiChunkRes?.list).toHaveLength(5);
+          expect(multiChunkRes?.summaryByCategory.length).toBeGreaterThan(0);
           const multiChunkPlans = await explainCapture.explainQueries(multiChunkQueries);
+          const countPlans = multiChunkPlans.filter(
+            (item) =>
+              item.sql.toLowerCase().includes('count(*)') &&
+              !item.sql.toLowerCase().includes('group by')
+          );
+          const summaryPlans = multiChunkPlans.filter((item) =>
+            item.sql.toLowerCase().includes('group by')
+          );
+          const idFetchPlans = multiChunkPlans.filter((item) =>
+            item.sql.toLowerCase().includes('`_id` in (')
+          );
           const cursorOrPlan = multiChunkPlans.find((item) => {
             const lowerSql = item.sql.toLowerCase();
             return (
@@ -1794,12 +1817,20 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
               lowerSql.includes(' or ')
             );
           });
+          expect(countPlans.length).toBeGreaterThan(0);
+          expect(summaryPlans.length).toBeGreaterThan(0);
+          expect(idFetchPlans.length).toBeGreaterThan(0);
           expect(
             cursorOrPlan,
             'missing multi-chunk keyset OR query in opsEvent.findPage'
           ).toBeDefined();
           expect(cursorOrPlan!.plan).toContain('fg_ops_evt_dom_ct_id');
-          expect(cursorOrPlan!.plan).not.toContain('TABLE FULL SCAN');
+          for (const idPlan of idFetchPlans) {
+            expect(idPlan.plan).toMatch(/range_key\(\[ops_events\._id\]\)|TABLE GET/i);
+          }
+          for (const entry of multiChunkPlans) {
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
         }
       });
     });

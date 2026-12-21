@@ -2728,6 +2728,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         run: () => Promise<unknown>;
         expectedIndex: RegExp;
         requireCursorOr?: boolean;
+        expectCount?: boolean;
+        expectIdLookup?: boolean;
       }> = [
         {
           name: 'findTeamPage',
@@ -2739,7 +2741,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_team_ts_id/
+          expectedIndex: /fg_op_log_team_ts_id/,
+          expectCount: true
         },
         {
           name: 'findTeamPage (filtered)',
@@ -2753,7 +2756,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
+          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectCount: true
         },
         {
           name: 'findTeamPage (multi-chunk keyset OR)',
@@ -2767,7 +2771,9 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               limit: 5
             }),
           expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt|fg_op_log_ts_team/,
-          requireCursorOr: true
+          requireCursorOr: true,
+          expectCount: true,
+          expectIdLookup: true
         },
         {
           name: 'findAdminPage',
@@ -2779,7 +2785,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_evt_id|fg_op_log_ts_team/
+          expectedIndex: /fg_op_log_evt_id|fg_op_log_ts_team/,
+          expectCount: true
         },
         {
           name: 'findTeamArchivePage',
@@ -2810,9 +2817,20 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         repoToken: TeamAuditRepoToken,
         datasource: 'log'
       });
-      for (const { name, run, expectedIndex, requireCursorOr } of explainCases) {
+      for (const {
+        name,
+        run,
+        expectedIndex,
+        requireCursorOr,
+        expectCount,
+        expectIdLookup
+      } of explainCases) {
         const capturedQueries = await explainCapture.captureNonTx(run);
         const queryPlans = await explainCapture.explainQueries(capturedQueries);
+        expect(queryPlans.length, `no query captured for ${name}`).toBeGreaterThan(0);
+        for (const entry of queryPlans) {
+          expect(entry.plan, `full scan in ${name}: ${entry.sql}`).not.toMatch(/TABLE FULL SCAN/i);
+        }
         const pagePlan = queryPlans.find((item) => {
           const lowerSql = item.sql.toLowerCase();
           return (
@@ -2823,8 +2841,131 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         });
         expect(pagePlan, `missing page query for ${name}`).toBeDefined();
         expect(pagePlan!.plan).toMatch(expectedIndex);
-        expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+        if (expectCount) {
+          const countPlans = queryPlans.filter((item) =>
+            item.sql.toLowerCase().includes('count(*)')
+          );
+          expect(countPlans.length, `missing COUNT(*) query for ${name}`).toBeGreaterThan(0);
+          for (const countPlan of countPlans) {
+            expect(countPlan.plan).toMatch(expectedIndex);
+          }
+        }
+        if (expectIdLookup) {
+          const idPlans = queryPlans.filter((item) =>
+            item.sql.toLowerCase().includes('`_id` in (')
+          );
+          expect(idPlans.length, `missing _id IN readback query for ${name}`).toBeGreaterThan(0);
+          for (const idPlan of idPlans) {
+            expect(idPlan.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+          }
+        }
       }
+
+      // 覆盖导出 ID 快照、批量回读、归档枚举、存在性探测与按团队/ID 删除的核心读改删计划。
+      let teamIdsExport: string[] = [];
+      const teamIdsQueries = await explainCapture.captureNonTx(async () => {
+        teamIdsExport = await repo.findTeamLogIds({
+          teamId: targetTeamId,
+          dateStart,
+          dateEnd,
+          limit: 10
+        });
+      });
+      expect(teamIdsExport.length).toBeGreaterThanOrEqual(2);
+      const teamIdsPlans = await explainCapture.explainQueries(teamIdsQueries);
+      expect(teamIdsPlans).toHaveLength(1);
+      expect(teamIdsPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+      expect(teamIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let teamBatchRows: Awaited<ReturnType<typeof repo.findTeamLogsByIds>> = [];
+      const teamBatchQueries = await explainCapture.captureNonTx(async () => {
+        teamBatchRows = await repo.findTeamLogsByIds({
+          teamId: targetTeamId,
+          ids: teamIdsExport
+        });
+      });
+      expect(teamBatchRows.length).toBeGreaterThanOrEqual(2);
+      const teamBatchPlans = await explainCapture.explainQueries(teamBatchQueries);
+      expect(teamBatchPlans).toHaveLength(1);
+      expect(teamBatchPlans[0]!.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+      expect(teamBatchPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let adminIdsExport: string[] = [];
+      const adminIdsQueries = await explainCapture.captureNonTx(async () => {
+        adminIdsExport = await repo.findAdminLogIds({
+          dateStart,
+          dateEnd,
+          events: [AdminAuditEventEnum.ADMIN_LOGIN],
+          limit: 10
+        });
+      });
+      expect(adminIdsExport.length).toBeGreaterThanOrEqual(1);
+      const adminIdsPlans = await explainCapture.explainQueries(adminIdsQueries);
+      expect(adminIdsPlans).toHaveLength(1);
+      expect(adminIdsPlans[0]!.plan).toMatch(/fg_op_log_evt_id|fg_op_log_ts_team/);
+      expect(adminIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let adminBatchRows: Awaited<ReturnType<typeof repo.findAdminLogsByIds>> = [];
+      const adminBatchQueries = await explainCapture.captureNonTx(async () => {
+        adminBatchRows = await repo.findAdminLogsByIds({ ids: adminIdsExport });
+      });
+      expect(adminBatchRows.length).toBeGreaterThanOrEqual(1);
+      const adminBatchPlans = await explainCapture.explainQueries(adminBatchQueries);
+      expect(adminBatchPlans).toHaveLength(1);
+      expect(adminBatchPlans[0]!.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+      expect(adminBatchPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let distinctTeams: string[] = [];
+      const distinctTeamsQueries = await explainCapture.captureNonTx(async () => {
+        distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: dateEnd });
+      });
+      expect(distinctTeams).toContain(targetTeamId);
+      const distinctTeamsPlans = await explainCapture.explainQueries(distinctTeamsQueries);
+      expect(distinctTeamsPlans).toHaveLength(1);
+      expect(distinctTeamsPlans[0]!.plan).toContain('fg_op_log_ts_team');
+      expect(distinctTeamsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let hasArchiveBefore = false;
+      const existsQueries = await explainCapture.captureNonTx(async () => {
+        hasArchiveBefore = await repo.existsByTeamBefore({
+          teamId: targetTeamId,
+          cutoffDate: dateEnd
+        });
+      });
+      expect(hasArchiveBefore).toBe(true);
+      const existsPlans = await explainCapture.explainQueries(existsQueries);
+      expect(existsPlans).toHaveLength(1);
+      expect(existsPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+      expect(existsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let deletedByIds = 0;
+      const deleteByIdsQueries = await explainCapture.captureRolledBackTx(async (tx) => {
+        deletedByIds = await repo.deleteByTeamAndIds({
+          teamId: targetTeamId,
+          ids: [sortedArchiveId1!, sortedArchiveId2!],
+          tx
+        });
+      });
+      expect(deletedByIds).toBe(2);
+      const deleteByIdsPlans = await explainCapture.explainQueries(deleteByIdsQueries);
+      expect(deleteByIdsPlans).toHaveLength(1);
+      expect(deleteByIdsPlans[0]!.plan).toMatch(
+        /range_key\(\[operationlogs\._id\]\)|TABLE GET|fg_op_log_team_ts_id/i
+      );
+      expect(deleteByIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let deletedTeamCount = 0;
+      const deleteTeamQueries = await explainCapture.captureRolledBackTx(async (tx) => {
+        deletedTeamCount = await repo.deleteByTeam({
+          teamId: targetTeamId,
+          tx
+        });
+      });
+      expect(deletedTeamCount).toBe(2);
+      const deleteTeamPlans = await explainCapture.explainQueries(deleteTeamQueries);
+      expect(deleteTeamPlans).toHaveLength(1);
+      expect(deleteTeamPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+      expect(deleteTeamPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
 
       // NO_BACKSLASH_ESCAPES 会话内新写 create / insertMany 含 " 与 \ 的资源快照与 metadata，验证零 ERROR 3140 与无损回读。
       const modeTeamId = createEntityId();

@@ -571,6 +571,10 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               });
             });
             const queryPlans = await explainCapture.explainQueries(capturedQueries);
+            expect(queryPlans).toHaveLength(2);
+            const countPlan = queryPlans.find((item) =>
+              item.sql.toLowerCase().includes('count(*)')
+            );
             const pagePlan = queryPlans.find(
               (item) =>
                 item.sql.toLowerCase().includes('select') &&
@@ -578,10 +582,51 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
                 item.sql.toLowerCase().includes('order by') &&
                 item.sql.toLowerCase().includes('limit')
             );
-            expect(pagePlan).toBeDefined();
-            expect(pagePlan!.plan).toContain('ops_perf_event_resources');
-            expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
-            expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+            expect(countPlan, 'missing COUNT(*) plan with resourceId').toBeDefined();
+            expect(pagePlan, 'missing page plan with resourceId').toBeDefined();
+            for (const entry of queryPlans) {
+              expect(entry.plan).toContain('ops_perf_event_resources');
+              expect(entry.plan).toContain('fg_ops_perf_evt_res_lookup');
+              expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+            }
+
+            // 无资源条件的分页（配套 COUNT + 排序页）须命中域时间或过期索引，拒绝 TABLE FULL SCAN。
+            // 注：SeekDB 对运行时函数 `expire_at > UTC_TIMESTAMP(3)` 按保守选择率估算，在噪声行数较小时可能优先选 `fg_ops_perf_evt_expire`。
+            let activeNoRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
+            const noResQueries = await explainCapture.captureNonTx(async () => {
+              activeNoRes = await repo.findPage({
+                domain: 'dataset.search',
+                startTime: baseTime,
+                pageNum: 1,
+                pageSize: 10
+              });
+            });
+            expect(activeNoRes?.total).toBe(3);
+            const noResPlans = await explainCapture.explainQueries(noResQueries);
+            expect(noResPlans).toHaveLength(2);
+            for (const entry of noResPlans) {
+              expect(entry.plan).toMatch(/fg_ops_perf_evt_(?:dom_ct_id|expire)/);
+              expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+            }
+
+            // 按 reason 过滤的分页（配套 COUNT + 排序页）同样校验索引命中。
+            let reasonRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
+            const reasonQueries = await explainCapture.captureNonTx(async () => {
+              reasonRes = await repo.findPage({
+                domain: 'dataset.search',
+                startTime: baseTime,
+                reason: 'degraded',
+                pageNum: 1,
+                pageSize: 10
+              });
+            });
+            expect(reasonRes?.total).toBe(1);
+            const reasonPlans = await explainCapture.explainQueries(reasonQueries);
+            expect(reasonPlans).toHaveLength(2);
+            for (const entry of reasonPlans) {
+              expect(entry.plan).toMatch(/fg_ops_perf_evt_(?:dom_rsn_ct_id|dom_ct_id|expire)/);
+              expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+            }
           } finally {
             await obLogDb
               .deleteFrom(OpsPerfEventResourceTableName)
@@ -1555,15 +1600,20 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             expect(res.total).toBe(1);
           });
           const queryPlans = await explainCapture.explainQueries(capturedQueries);
+          expect(queryPlans).toHaveLength(2);
+          const countPlan = queryPlans.find((item) => item.sql.toLowerCase().includes('count(*)'));
           const pagePlan = queryPlans.find(
             (item) =>
               item.sql.toLowerCase().includes('select') &&
               item.sql.includes('ops_perf_event_resources') &&
               item.sql.toLowerCase().includes('order by')
           );
-          expect(pagePlan).toBeDefined();
-          expect(pagePlan!.plan).toContain('fg_ops_perf_evt_res_lookup');
-          expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
+          expect(countPlan, 'missing COUNT(*) plan with backslash resourceId').toBeDefined();
+          expect(pagePlan, 'missing page plan with backslash resourceId').toBeDefined();
+          for (const entry of queryPlans) {
+            expect(entry.plan).toContain('fg_ops_perf_evt_res_lookup');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
         }
       });
     });
