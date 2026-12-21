@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -6,13 +7,11 @@ import { LEGACY_TEAM_MEMBER_WAITING_STATUS } from '@fastgpt/dal/db/repos/teamMem
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AdminTeamSelectorRepoToken } from '@fastgpt/dal/db/repos/adminTeamSelector/repo';
 import type { AdminTeamSelectorRepository } from '@fastgpt/dal/db/repos/adminTeamSelector/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
-  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../../db/repos/_catalog/mongoCollectionNames';
@@ -21,7 +20,19 @@ import {
   adminTeamSelectorTeamsMongoCollection
 } from '../../../../db/repos/adminTeamSelector/mongo/schema';
 import { teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import {
+  TEAM_OCEANBASE_DDL,
+  TeamTableName,
+  type TeamDatabase
+} from '../../../../db/repos/team/oceanbase/table';
 import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
+import {
+  TEAM_MEMBER_OCEANBASE_DDL,
+  TeamMemberTableName,
+  type TeamMemberDatabase
+} from '../../../../db/repos/teamMember/oceanbase/table';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [
@@ -29,7 +40,9 @@ const backends = createContractBackends({
     teamMemberMongoCollection,
     adminTeamSelectorMongoCollection,
     adminTeamSelectorTeamsMongoCollection
-  ]
+  ],
+  oceanBaseTables: [TeamTableName, TeamMemberTableName],
+  oceanBaseDdls: [TEAM_OCEANBASE_DDL, TEAM_MEMBER_OCEANBASE_DDL]
 });
 
 describe.each(backends)(
@@ -55,11 +68,89 @@ describe.each(backends)(
       vi.restoreAllMocks();
     });
 
-    it('paginates switched non-owned teams sorted by lastSwitchTime desc while filtering deleted/owned/excluded teams', async () => {
-      if (ctx.dialect !== 'mongo') {
-        return;
-      }
+    const insertTeamRaw = ({
+      _id,
+      name,
+      ownerId,
+      avatar,
+      corruptedAvatar = false,
+      createTime,
+      deleteTime
+    }: {
+      _id: string;
+      name: string;
+      ownerId: string;
+      avatar?: string;
+      corruptedAvatar?: boolean;
+      createTime?: Date;
+      deleteTime?: Date;
+    }) =>
+      ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.teams,
+              row: {
+                _id: new Types.ObjectId(_id),
+                name,
+                ownerId: new Types.ObjectId(ownerId),
+                ...(corruptedAvatar ? { avatar: { url: 'corrupted' } } : avatar ? { avatar } : {}),
+                ...(createTime ? { createTime } : {}),
+                ...(deleteTime ? { deleteTime } : {})
+              }
+            }
+          : {
+              table: TeamTableName,
+              row: {
+                _id,
+                name,
+                owner_id: ownerId,
+                avatar: corruptedAvatar ? null : (avatar ?? null),
+                create_time: createTime ?? null,
+                notification_account_is_null: 0,
+                wecom_corp_id_uk: `missing:${_id}`,
+                delete_time: deleteTime ?? null
+              }
+            }
+      );
 
+    const insertMemberRaw = ({
+      teamId,
+      userId,
+      status,
+      lastSwitchTime
+    }: {
+      teamId: string;
+      userId: string;
+      status: string;
+      lastSwitchTime?: Date;
+    }) =>
+      ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.teamMembers,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                userId: new Types.ObjectId(userId),
+                name: 'root',
+                status,
+                ...(lastSwitchTime ? { lastSwitchTime } : {})
+              }
+            }
+          : {
+              table: TeamMemberTableName,
+              row: {
+                _id: createEntityId(),
+                team_id: teamId,
+                user_id: userId,
+                name: 'root',
+                status,
+                last_switch_time: lastSwitchTime ?? null
+              }
+            }
+      );
+
+    it('paginates switched non-owned teams sorted by lastSwitchTime desc while filtering deleted/owned/excluded teams', async () => {
       const userId = createEntityId();
       const otherOwnerId = createEntityId();
       const teamA = createEntityId();
@@ -69,74 +160,46 @@ describe.each(backends)(
       const ownedTeam = createEntityId();
       const excludedTeam = createEntityId();
 
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(teamA),
-          name: 'Alpha [Prod] Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
-          avatar: '/alpha.png',
-          createTime: new Date('2026-01-01T00:00:00.000Z')
-        }
+      await insertTeamRaw({
+        _id: teamA,
+        name: 'Alpha [Prod] Team',
+        ownerId: otherOwnerId,
+        avatar: '/alpha.png',
+        createTime: new Date('2026-01-01T00:00:00.000Z')
       });
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(teamB),
-          name: 'Beta [Prod] Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
-          avatar: '/beta.png',
-          createTime: new Date('2026-01-02T00:00:00.000Z')
-        }
+      await insertTeamRaw({
+        _id: teamB,
+        name: 'Beta [Prod] Team',
+        ownerId: otherOwnerId,
+        avatar: '/beta.png',
+        createTime: new Date('2026-01-02T00:00:00.000Z')
       });
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(teamBadAvatar),
-          name: 'Legacy Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
-          avatar: { url: 'corrupted' },
-          createTime: new Date('2026-01-03T00:00:00.000Z')
-        }
+      await insertTeamRaw({
+        _id: teamBadAvatar,
+        name: 'Legacy Team',
+        ownerId: otherOwnerId,
+        corruptedAvatar: true,
+        createTime: new Date('2026-01-03T00:00:00.000Z')
       });
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(deletedTeam),
-          name: 'Deleted [Prod] Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
-          deleteTime: new Date('2026-12-01T00:00:00.000Z')
-        }
+      await insertTeamRaw({
+        _id: deletedTeam,
+        name: 'Deleted [Prod] Team',
+        ownerId: otherOwnerId,
+        deleteTime: new Date('2026-12-01T00:00:00.000Z')
       });
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(ownedTeam),
-          name: 'Owned [Prod] Team',
-          ownerId: new Types.ObjectId(userId)
-        }
+      await insertTeamRaw({
+        _id: ownedTeam,
+        name: 'Owned [Prod] Team',
+        ownerId: userId
       });
-      await ctx.insertRawRow({
-        table: DAL_MONGO_COLLECTION_NAMES.teams,
-        row: {
-          _id: new Types.ObjectId(excludedTeam),
-          name: 'Excluded [Prod] Team',
-          ownerId: new Types.ObjectId(otherOwnerId)
-        }
+      await insertTeamRaw({
+        _id: excludedTeam,
+        name: 'Excluded [Prod] Team',
+        ownerId: otherOwnerId
       });
 
       const insertSwitchMember = (teamId: string, status: string, lastSwitchTime?: Date) =>
-        ctx.insertRawRow({
-          table: DAL_MONGO_COLLECTION_NAMES.teamMembers,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            userId: new Types.ObjectId(userId),
-            name: 'root',
-            status,
-            ...(lastSwitchTime ? { lastSwitchTime } : {})
-          }
-        });
+        insertMemberRaw({ teamId, userId, status, lastSwitchTime });
 
       await Promise.all([
         insertSwitchMember(
@@ -206,42 +269,35 @@ describe.each(backends)(
     });
 
     it('paginates across >200 switched teams without skipping items at pageSize=201', async () => {
-      if (ctx.dialect !== 'mongo') {
-        return;
-      }
-
       const userId = createEntityId();
       const otherOwnerId = createEntityId();
       const totalSwitched = 205;
       const baseTimeMs = Date.parse('2026-01-01T00:00:00.000Z');
       const teamIds = Array.from({ length: totalSwitched }, () => createEntityId());
 
-      await Promise.all(
-        teamIds.map((teamId, index) =>
-          Promise.all([
-            ctx.insertRawRow({
-              table: DAL_MONGO_COLLECTION_NAMES.teams,
-              row: {
-                _id: new Types.ObjectId(teamId),
+      const chunkSize = 40;
+      for (let start = 0; start < teamIds.length; start += chunkSize) {
+        const chunk = teamIds.slice(start, start + chunkSize);
+        await Promise.all(
+          chunk.map((teamId, offsetIdx) => {
+            const index = start + offsetIdx;
+            return Promise.all([
+              insertTeamRaw({
+                _id: teamId,
                 name: `Switched Team ${String(index).padStart(3, '0')}`,
-                ownerId: new Types.ObjectId(otherOwnerId),
+                ownerId: otherOwnerId,
                 createTime: new Date(baseTimeMs + index * 1000)
-              }
-            }),
-            ctx.insertRawRow({
-              table: DAL_MONGO_COLLECTION_NAMES.teamMembers,
-              row: {
-                _id: new Types.ObjectId(),
-                teamId: new Types.ObjectId(teamId),
-                userId: new Types.ObjectId(userId),
-                name: 'root',
+              }),
+              insertMemberRaw({
+                teamId,
+                userId,
                 status: TeamMemberStatusEnum.active,
                 lastSwitchTime: new Date(baseTimeMs + (index + 1) * 60_000)
-              }
-            })
-          ])
-        )
-      );
+              })
+            ]);
+          })
+        );
+      }
 
       const expectedOrder = [...teamIds].reverse();
 
@@ -269,10 +325,6 @@ describe.each(backends)(
     });
 
     it('paginates owned teams with current team pinned first and unswitched non-owned teams sorted by createTime desc', async () => {
-      if (ctx.dialect !== 'mongo') {
-        return;
-      }
-
       const userId = createEntityId();
       const otherOwnerId = createEntityId();
       const ownedOldest = createEntityId();
@@ -286,82 +338,70 @@ describe.each(backends)(
       const switchedNonOwned = createEntityId();
       const nonOwnedDeleted = createEntityId();
 
-      const insertTeam = (doc: Record<string, unknown>) =>
-        ctx.insertRawRow({ table: DAL_MONGO_COLLECTION_NAMES.teams, row: doc });
       const insertMember = (teamId: string, status: string, lastSwitchTime?: Date) =>
-        ctx.insertRawRow({
-          table: DAL_MONGO_COLLECTION_NAMES.teamMembers,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            userId: new Types.ObjectId(userId),
-            name: 'root',
-            status,
-            ...(lastSwitchTime ? { lastSwitchTime } : {})
-          }
-        });
+        insertMemberRaw({ teamId, userId, status, lastSwitchTime });
 
       await Promise.all([
-        insertTeam({
-          _id: new Types.ObjectId(ownedOldest),
+        insertTeamRaw({
+          _id: ownedOldest,
           name: 'Owned [Prod] Oldest',
-          ownerId: new Types.ObjectId(userId),
-          avatar: { bad: true },
+          ownerId: userId,
+          corruptedAvatar: true,
           createTime: new Date('2026-01-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(ownedSwitched),
+        insertTeamRaw({
+          _id: ownedSwitched,
           name: 'Owned [Prod] Switched',
-          ownerId: new Types.ObjectId(userId),
+          ownerId: userId,
           avatar: '/owned-switched.png',
           createTime: new Date('2026-01-02T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(ownedCurrent),
+        insertTeamRaw({
+          _id: ownedCurrent,
           name: 'Owned [Prod] Current',
-          ownerId: new Types.ObjectId(userId),
+          ownerId: userId,
           createTime: new Date('2026-01-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(ownedDeleted),
+        insertTeamRaw({
+          _id: ownedDeleted,
           name: 'Owned [Prod] Deleted',
-          ownerId: new Types.ObjectId(userId),
+          ownerId: userId,
           deleteTime: new Date('2026-05-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(unswitchedOlder),
+        insertTeamRaw({
+          _id: unswitchedOlder,
           name: 'Unswitched Older',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           createTime: new Date('2026-02-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(unswitchedNewer),
+        insertTeamRaw({
+          _id: unswitchedNewer,
           name: 'Unswitched Newer',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           createTime: new Date('2026-04-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(unswitchedNoTime),
+        insertTeamRaw({
+          _id: unswitchedNoTime,
           name: 'Unswitched Waiting',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           createTime: new Date('2026-03-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(leftMemberTeam),
+        insertTeamRaw({
+          _id: leftMemberTeam,
           name: 'Left Switched Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           createTime: new Date('2026-05-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(switchedNonOwned),
+        insertTeamRaw({
+          _id: switchedNonOwned,
           name: 'Active Switched Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           createTime: new Date('2026-06-01T00:00:00.000Z')
         }),
-        insertTeam({
-          _id: new Types.ObjectId(nonOwnedDeleted),
+        insertTeamRaw({
+          _id: nonOwnedDeleted,
           name: 'Deleted NonOwned Team',
-          ownerId: new Types.ObjectId(otherOwnerId),
+          ownerId: otherOwnerId,
           deleteTime: new Date('2026-07-01T00:00:00.000Z')
         })
       ]);
@@ -412,11 +452,320 @@ describe.each(backends)(
         unswitchedNewer,
         unswitchedNoTime
       ]);
+
+      // 置顶团队本身存在脏/缺失 name 时应 Warn & Skip（不抛 DbRecordCorruptedError 阻断整页），
+      // 且从其余桶排除、total 与 Mongo $facet + parseList 一致。
+      const corruptPinnedId = createEntityId();
+      await ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.teams,
+              row: {
+                _id: new Types.ObjectId(corruptPinnedId),
+                ownerId: new Types.ObjectId(userId),
+                createTime: new Date('2026-01-01T00:00:00.000Z')
+              }
+            }
+          : {
+              table: TeamTableName,
+              row: {
+                _id: corruptPinnedId,
+                name: null,
+                owner_id: userId,
+                avatar: null,
+                create_time: new Date('2026-01-01T00:00:00.000Z'),
+                notification_account_is_null: 0,
+                wecom_corp_id_uk: `missing:${corruptPinnedId}`,
+                delete_time: null
+              }
+            }
+      );
+      const corruptPinnedPage = await repo.findOwnedTeamsPage({
+        userId,
+        currentTeamId: corruptPinnedId,
+        offset: 0,
+        limit: 10
+      });
+      expect(corruptPinnedPage.total).toBe(4);
+      expect(corruptPinnedPage.list.map((t) => t._id)).toEqual([
+        ownedSwitched,
+        ownedCurrent,
+        ownedOldest
+      ]);
+    });
+
+    it('rejects foreign or disposed DbSession across all read methods', async () => {
+      const userId = createEntityId();
+      const foreignDialectTx = createManagedDbSession({
+        dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+        datasource: 'main',
+        nativeTx: { mocked: true }
+      });
+      const foreignLogTx = createManagedDbSession({
+        dialect: ctx.dialect,
+        datasource: 'log',
+        nativeTx: { mocked: true }
+      });
+      const disposedTx = createManagedDbSession({
+        dialect: ctx.dialect,
+        datasource: 'main',
+        nativeTx: { mocked: true }
+      });
+      disposedTx.dispose('aborted');
+
+      try {
+        await expect(
+          repo.findOwnedTeamsPage({ userId, offset: 0, limit: 10, tx: foreignDialectTx.session })
+        ).rejects.toThrow(/dialect mismatch/i);
+        await expect(
+          repo.findSwitchedNonOwnedTeamsPage({
+            userId,
+            offset: 0,
+            limit: 10,
+            tx: foreignDialectTx.session
+          })
+        ).rejects.toThrow(/dialect mismatch/i);
+        await expect(
+          repo.findUnswitchedNonOwnedTeamsPage({
+            userId,
+            offset: 0,
+            limit: 10,
+            tx: foreignLogTx.session
+          })
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          repo.findSwitchedNonOwnedTeamsPage({
+            userId,
+            offset: 0,
+            limit: 10,
+            tx: disposedTx.session
+          })
+        ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
+      } finally {
+        foreignDialectTx.dispose('committed');
+        foreignLogTx.dispose('committed');
+      }
+    });
+    it('distinguishes İstanbul from i\\u0307stanbul in selector searches', async () => {
+      const targetUserId = createEntityId();
+      const otherOwnerId = createEntityId();
+      const ownedTeamId = createEntityId();
+      const switchedNonOwnedId = createEntityId();
+      const unswitchedNonOwnedId = createEntityId();
+      await insertTeamRaw({
+        _id: ownedTeamId,
+        name: 'İstanbul',
+        ownerId: targetUserId,
+        createTime: new Date('2026-01-01T00:00:00.000Z')
+      });
+      await insertTeamRaw({
+        _id: switchedNonOwnedId,
+        name: 'İstanbul Switched',
+        ownerId: otherOwnerId,
+        createTime: new Date('2026-01-02T00:00:00.000Z')
+      });
+      await insertTeamRaw({
+        _id: unswitchedNonOwnedId,
+        name: 'İstanbul Unswitched',
+        ownerId: otherOwnerId,
+        createTime: new Date('2026-01-03T00:00:00.000Z')
+      });
+      await insertMemberRaw({
+        teamId: switchedNonOwnedId,
+        userId: targetUserId,
+        status: TeamMemberStatusEnum.active,
+        lastSwitchTime: new Date('2026-01-04T00:00:00.000Z')
+      });
+
+      const ownedHit = await repo.findOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const ownedMiss = await repo.findOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(ownedHit.total).toBe(1);
+      expect(ownedHit.list.map((t) => t._id)).toEqual([ownedTeamId]);
+      expect(ownedMiss.total).toBe(0);
+      expect(ownedMiss.list).toEqual([]);
+
+      const switchedHit = await repo.findSwitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const switchedMiss = await repo.findSwitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(switchedHit.total).toBe(1);
+      expect(switchedHit.list.map((t) => t._id)).toEqual([switchedNonOwnedId]);
+      expect(switchedMiss.total).toBe(0);
+      expect(switchedMiss.list).toEqual([]);
+
+      const unswitchedHit = await repo.findUnswitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'İstanbul',
+        offset: 0,
+        limit: 10
+      });
+      const unswitchedMiss = await repo.findUnswitchedNonOwnedTeamsPage({
+        userId: targetUserId,
+        searchKey: 'i\u0307stanbul',
+        offset: 0,
+        limit: 10
+      });
+      expect(unswitchedHit.map((t) => t._id)).toEqual([unswitchedNonOwnedId]);
+      expect(unswitchedMiss).toEqual([]);
+    });
+    it('uses OceanBase indexes without TABLE FULL SCAN for all selector queries', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const targetUserId = createEntityId();
+      const baseTime = new Date('2026-01-01T00:00:00.000Z');
+      const obDb = getOceanBaseExecutor<TeamDatabase & TeamMemberDatabase>();
+
+      // 0..2: 自有已切换, 3..5: 自有未切换（确保 unswitchedCount > 0 覆盖反连接分页 SELECT）,
+      // 6..8: 非自有已切换, 9..11: 非自有未切换
+      const noiseTeams = Array.from({ length: 120 }, (_, i) => {
+        const id = createEntityId();
+        return {
+          _id: id,
+          name: `noise-team-${i}`,
+          owner_id: i < 6 ? targetUserId : createEntityId(),
+          avatar: null,
+          create_time: new Date(baseTime.getTime() + i * 1000),
+          balance: 0,
+          last_export_dataset_time: null,
+          last_website_sync_time: null,
+          openai_account: null,
+          external_workflow_variables: null,
+          notification_account: null,
+          notification_account_is_null: 0,
+          meta: null,
+          wecom_corp_id: null,
+          wecom_corp_id_uk: `missing:${id}`,
+          wecom_permanent_code: null,
+          wecom_license_capacity: null,
+          wecom_license_pending_capacity: null,
+          delete_time: null
+        };
+      });
+      await obDb.insertInto(TeamTableName).values(noiseTeams).execute();
+
+      const noiseMembers = noiseTeams.map((team, i) => ({
+        _id: createEntityId(),
+        team_id: team._id,
+        user_id: i < 12 ? targetUserId : createEntityId(),
+        avatar: null,
+        name: `member-${i}`,
+        name_sort_key: Buffer.from(`0:member-${i}`, 'utf8'),
+        is_set_member_name: 1,
+        status: TeamMemberStatusEnum.active,
+        status_is_null: 0,
+        forbidden_before_pending_leave: null,
+        create_time: new Date(baseTime.getTime() + i * 1000),
+        update_time: null,
+        last_switch_time:
+          i < 3 || (i >= 6 && i < 9) ? new Date(baseTime.getTime() + (i + 1) * 1000) : null,
+        role: i < 6 ? 'owner' : 'visitor',
+        role_is_null: 0
+      }));
+      await obDb.insertInto(TeamMemberTableName).values(noiseMembers).execute();
+      await sql.raw(`ANALYZE TABLE \`${TeamTableName}\`, \`${TeamMemberTableName}\``).execute(obDb);
+
+      const { captureNonTx, explainQueries } = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: AdminTeamSelectorRepoToken
+      });
+
+      const ownedCaptured = await captureNonTx(async () => {
+        const page = await repo.findOwnedTeamsPage({ userId: targetUserId, offset: 0, limit: 10 });
+        expect(page.total).toBe(6);
+        expect(page.list.map((t) => t._id)).toEqual([
+          noiseTeams[2]._id,
+          noiseTeams[1]._id,
+          noiseTeams[0]._id,
+          noiseTeams[5]._id,
+          noiseTeams[4]._id,
+          noiseTeams[3]._id
+        ]);
+      });
+      const switchedCaptured = await captureNonTx(async () => {
+        const page = await repo.findSwitchedNonOwnedTeamsPage({
+          userId: targetUserId,
+          offset: 0,
+          limit: 10
+        });
+        expect(page.total).toBe(3);
+        expect(page.list.map((t) => t._id)).toEqual([
+          noiseTeams[8]._id,
+          noiseTeams[7]._id,
+          noiseTeams[6]._id
+        ]);
+      });
+      const unswitchedCaptured = await captureNonTx(async () => {
+        const list = await repo.findUnswitchedNonOwnedTeamsPage({
+          userId: targetUserId,
+          offset: 0,
+          limit: 10
+        });
+        expect(list.length).toBe(10);
+        expect(list.map((t) => t._id)).not.toContain(noiseTeams[0]._id);
+        expect(list.map((t) => t._id)).not.toContain(noiseTeams[8]._id);
+      });
+
+      // 自有团队同时含已切换与未切换，必须捕获 2 条 count + 2 条 paged SELECT（含反连接）
+      expect(ownedCaptured.length).toBeGreaterThanOrEqual(4);
+      expect(
+        ownedCaptured.some(
+          (entry) => /\bnot exists\b/i.test(entry.sql) && /\border by\b/i.test(entry.sql)
+        ),
+        'findOwnedTeamsPage must execute unswitched anti-join sorted paged SELECT'
+      ).toBe(true);
+
+      for (const [label, captured, expectedIndex] of [
+        [
+          'findOwnedTeamsPage',
+          ownedCaptured,
+          /fg_teams_owner_create_id|fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ],
+        [
+          'findSwitchedNonOwnedTeamsPage',
+          switchedCaptured,
+          /fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ],
+        [
+          'findUnswitchedNonOwnedTeamsPage',
+          unswitchedCaptured,
+          /fg_teams_create_id|fg_tmb_user_status_switch|fg_tmb_user_team/i
+        ]
+      ] as const) {
+        const plans = await explainQueries(captured);
+        expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
+        for (const entry of plans) {
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+            /TABLE FULL SCAN/i
+          );
+          expect(
+            expectedIndex.test(entry.plan),
+            `${label} query should hit ${expectedIndex}:\n${entry.sql}\n${entry.plan}`
+          ).toBe(true);
+        }
+      }
     });
   }
 );
 
-describe('AdminTeamSelectorRepository explain, readConcern & Phase 1A topology', () => {
+describe('AdminTeamSelectorRepository explain & readConcern', () => {
   it('uses team_members and teams indexes in aggregation and enforces local readConcern on replica reads', async () => {
     const harness = await createMongoTestHarness({
       collections: [
@@ -564,43 +913,5 @@ describe('AdminTeamSelectorRepository explain, readConcern & Phase 1A topology',
     } finally {
       await harness.close();
     }
-  }, 60_000);
-
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting OceanBase tx', async () => {
-    const userId = createEntityId();
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          injectRepo(AdminTeamSelectorRepoToken).findSwitchedNonOwnedTeamsPage({
-            userId,
-            offset: 0,
-            limit: 10
-          })
-      ],
-      expectedMessagePattern: /OceanBase AdminTeamSelectorRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [teamMemberMongoCollection, adminTeamSelectorMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(AdminTeamSelectorRepoToken);
-        const res = await repo.findSwitchedNonOwnedTeamsPage({
-          userId,
-          offset: 0,
-          limit: 10
-        });
-        expect(res).toEqual({ list: [], total: 0 });
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findSwitchedNonOwnedTeamsPage({
-            userId,
-            offset: 0,
-            limit: 10,
-            tx: obTx
-          })
-        );
-      }
-    });
   }, 60_000);
 });

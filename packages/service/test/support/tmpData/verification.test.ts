@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { VerificationTtlSeconds } from '@fastgpt/global/support/user/account/verification/type';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import {
   getCodeVerificationKey,
   getDataId,
@@ -637,5 +641,96 @@ describe('tmp data verification wrapper', () => {
         dataId: getDataId({ scene: 'register', type: 'code', key: 'user@example.com' })
       })
     ).resolves.toBe(0);
+  });
+
+  it('keeps pure material consumption on mongo and fails closed before callback when mixing OB repos in hybrid mode', async () => {
+    const pureKey = 'hybrid-pure-material';
+    const singleMixKey = 'hybrid-single-mix';
+    const manyMixKey = 'hybrid-many-mix';
+    await verification.upsert({
+      scene: 'login',
+      type: 'captcha',
+      key: pureKey,
+      data: { code: 'a'.repeat(64) },
+      ttlPreset: 'medium'
+    });
+    await verification.upsert({
+      scene: 'login',
+      type: 'code',
+      key: singleMixKey,
+      data: { code: '123456', issueId: 'issue-single' },
+      ttlPreset: 'medium'
+    });
+    await verification.upsert({
+      scene: 'login',
+      type: 'code',
+      key: manyMixKey,
+      data: { code: '654321', issueId: 'issue-many' },
+      ttlPreset: 'medium'
+    });
+
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        const pureHandler = vi.fn(async () => 'pure-ok');
+        await expect(
+          verification.consumeInTransaction(
+            { scene: 'login', type: 'captcha', key: pureKey, match: { code: 'a'.repeat(64) } },
+            pureHandler
+          )
+        ).resolves.toBe('pure-ok');
+        expect(pureHandler).toHaveBeenCalledTimes(1);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries).toHaveLength(0);
+        expect(mongoStartSessionSpy).toHaveBeenCalledTimes(1);
+
+        mongoStartSessionSpy.mockClear();
+        const singleHandler = vi.fn(async () => 'unreachable');
+        const singleAttempt = verification.consumeInTransaction(
+          { scene: 'login', type: 'code', key: singleMixKey, match: { code: '123456' } },
+          singleHandler,
+          { repos: [UserRepoToken] }
+        );
+        await expect(singleAttempt).rejects.toThrow(DbConfigurationError);
+        await expect(singleAttempt).rejects.toThrow(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(singleHandler).not.toHaveBeenCalled();
+
+        const manyHandler = vi.fn(async () => 'unreachable');
+        const manyAttempt = verification.consumeManyInTransaction(
+          [{ scene: 'login', type: 'code', key: manyMixKey, match: { code: '654321' } }],
+          manyHandler,
+          { repos: [UserAccountRepoToken] }
+        );
+        await expect(manyAttempt).rejects.toThrow(DbConfigurationError);
+        await expect(manyAttempt).rejects.toThrow(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(manyHandler).not.toHaveBeenCalled();
+
+        expect(hasCallbackExecuted((call) => call.repos.some((r) => r !== TmpDataRepoToken))).toBe(
+          false
+        );
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries).toHaveLength(0);
+      }
+    );
+
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({ scene: 'login', type: 'captcha', key: pureKey })
+      })
+    ).resolves.toBe(0);
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({ scene: 'login', type: 'code', key: singleMixKey })
+      })
+    ).resolves.toBe(1);
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({ scene: 'login', type: 'code', key: manyMixKey })
+      })
+    ).resolves.toBe(1);
   });
 });

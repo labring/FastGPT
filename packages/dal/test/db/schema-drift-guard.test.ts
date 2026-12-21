@@ -37,7 +37,6 @@ const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
  *   新增纯 Mongo-only 仓储无需同步补 OceanBase 实现，也无需修改本白名单，待全量 OceanBase 改造收口后切回 `true` 统一补齐。
  */
 const PENDING_OCEANBASE_REPOS = new Set([
-  'adminTeamSelector',
   'agentSkill',
   'agentSkillsVersion',
   'aiModel',
@@ -77,11 +76,9 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'systemModerationPlugin',
   'systemPluginTool',
   'systemPluginToolTag',
-  'team',
   'teamAudit',
   'teamDiscountCoupon',
   'teamInstalledPlugin',
-  'teamMember',
   'teamSubCoupon',
   'teamSubscription',
   'timerLock',
@@ -91,8 +88,6 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'usage',
   'usageItem',
   'usageTask',
-  'user',
-  'userAccount',
   'vectorTask'
 ]);
 

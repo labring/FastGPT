@@ -25,6 +25,7 @@ import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/db/testing';
 import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
@@ -513,15 +514,15 @@ describe('createTeamDefaultGroup', () => {
       expect(obTxSpy).toHaveBeenCalledTimes(3);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
 
-      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 TeamRepository：在写前即拒绝
+      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 TmpDataRepository：在写前即拒绝
       const mixedAttempt = runInTransaction(async () => undefined, {
-        repos: [MemberGroupRepoToken, TeamRepoToken]
+        repos: [MemberGroupRepoToken, TmpDataRepoToken]
       });
       await expect(mixedAttempt).rejects.toThrow(DbConfigurationError);
       await expect(mixedAttempt).rejects.toThrow(
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
-      await expect(mixedAttempt).rejects.toThrow(/TeamRepository/);
+      await expect(mixedAttempt).rejects.toThrow(/TmpDataRepository/);
       expect(obTxSpy).toHaveBeenCalledTimes(3);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     } finally {
