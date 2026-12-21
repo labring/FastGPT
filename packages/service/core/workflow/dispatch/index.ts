@@ -57,7 +57,8 @@ import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowMaxRunTimes } from '../constants';
+import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
+import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
 import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
@@ -373,6 +374,12 @@ export async function dispatchWorkFlow({
 
     const activeCheckpointContext = checkpointContext ?? createWorkflowCheckpointContext();
     const maxRunTimes = getWorkflowMaxRunTimes();
+    // 默认按 10 限制整条工作流的叶子并发；若管理员在后台显式调高了并行节点并发上限，则同步放宽总上限避免静默降速。
+    const configuredParallelMax = getWorkflowParallelMaxConcurrency();
+    const maxLeafConcurrency = Math.max(
+      DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+      Number.isFinite(configuredParallelMax) ? configuredParallelMax : 0
+    );
     const persistSubagent =
       Boolean(chatId && responseChatItemId) &&
       nodeResponseWriteConfig?.persistToDb !== false &&
@@ -384,6 +391,7 @@ export async function dispatchWorkFlow({
           mode,
           appId: runningAppInfo.sourceId,
           maxRunTimes,
+          maxLeafConcurrency,
           persistSubagent,
           leafStopGraceMs
         }),

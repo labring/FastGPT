@@ -63,6 +63,7 @@ import {
   isStopRequested,
   raceWithLeafStopGrace,
   STOPPED_TOOL_RESPONSE_TEXT,
+  type RaceWithLeafStopGraceResult,
   type StopChildSchedulerTracker
 } from '../../../../../../../common/system/abort';
 
@@ -88,6 +89,10 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  runWithLeafConcurrency?: <T>(params: {
+    task: () => Promise<T>;
+    childTracker?: StopChildSchedulerTracker;
+  }) => Promise<{ status: 'completed'; value: T } | { status: 'aborted' }>;
   userKey?: CreateLLMResponseProps['userKey'];
   teamId: string;
 
@@ -344,6 +349,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   leafStopGraceMs,
   enterChildScheduler,
   runInToolSchedulerScope,
+  runWithLeafConcurrency,
 
   onAfterCompressContext,
   onAfterContextPrune,
@@ -385,17 +391,45 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     };
   };
 
+  /** 统一给 LLM 调用、压缩与叶子工具叠加请求级并发约束与 1s 停止兜底；子工作流工具在进入子调度时提前还卡。 */
+  const runWithLeafGraceAndConcurrency = async <T>({
+    task,
+    childTracker
+  }: {
+    task: () => Promise<T>;
+    childTracker?: StopChildSchedulerTracker;
+  }): Promise<RaceWithLeafStopGraceResult<T>> => {
+    if (isStopping()) {
+      return { status: 'detached' };
+    }
+    const runGraced = () =>
+      raceWithLeafStopGrace({
+        task,
+        stopSignal,
+        checkIsStopping: isAborted,
+        childTracker,
+        graceMs: leafStopGraceMs
+      });
+    if (!runWithLeafConcurrency) {
+      return runGraced();
+    }
+    const concurrencyResult = await runWithLeafConcurrency({
+      task: runGraced,
+      childTracker
+    });
+    return concurrencyResult.status === 'aborted'
+      ? { status: 'detached' }
+      : concurrencyResult.value;
+  };
+
   const runWithToolLeafGrace = async <T>(execute: () => Promise<T>) => {
     if (isStopping()) {
       return { status: 'detached' as const };
     }
     const executeWithTracker = (childTracker?: StopChildSchedulerTracker) =>
-      raceWithLeafStopGrace({
+      runWithLeafGraceAndConcurrency({
         task: execute,
-        stopSignal,
-        checkIsStopping: isAborted,
-        childTracker,
-        graceMs: leafStopGraceMs
+        childTracker
       });
     return runInToolSchedulerScope
       ? runInToolSchedulerScope(executeWithTracker)
@@ -594,16 +628,26 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       }
 
       const compressStartTime = Date.now();
-      const compressionResult = await compressToolResponse({
-        response: normalizedRaw,
-        model: modelData,
-        reasoningEffort: body.reasoning_effort,
-        userKey,
-        teamId,
-        checkIsStopping: isAborted,
-        signal: stopSignal,
-        ...(toolOutputSpillStore ? { spillEnabled: true } : {})
+      const compressionRace = await runWithLeafGraceAndConcurrency({
+        task: () =>
+          compressToolResponse({
+            response: normalizedRaw,
+            model: modelData,
+            reasoningEffort: body.reasoning_effort,
+            userKey,
+            teamId,
+            checkIsStopping: isAborted,
+            signal: stopSignal,
+            ...(toolOutputSpillStore ? { spillEnabled: true } : {})
+          })
       });
+      if (compressionRace.status === 'detached') {
+        return {
+          toolFinalResponse: normalizedRaw,
+          isCompressed: false
+        };
+      }
+      const compressionResult = compressionRace.value;
       const { compressed: compressedContext, usage: compressionUsage } = compressionResult;
       let normalizedCompressedContext = normalizeToolResponseContent(compressedContext);
 
@@ -920,7 +964,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                 })
               : undefined;
           const activeSpillRefs = toolOutputSpillStore?.listActiveRefs?.();
-          const compressRace = await raceWithLeafStopGrace({
+          const compressRace = await runWithLeafGraceAndConcurrency({
             task: () =>
               onCompressContext({
                 activePlan: getActivePlan?.(),
@@ -937,10 +981,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                 userKey,
                 teamId,
                 retainTail: true
-              }),
-            stopSignal,
-            checkIsStopping: isAborted,
-            graceMs: leafStopGraceMs
+              })
           });
           if (compressRace.status === 'detached') {
             finish_reason = 'close';
@@ -1002,7 +1043,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       while (true) {
         const llmRequestLocalTextTokens = requestMessagesTokenCount;
         const llmRequestHadMedia = hasMultimodalMediaParts(requestMessages);
-        const llmRace = await raceWithLeafStopGrace({
+        const llmRace = await runWithLeafGraceAndConcurrency({
           task: () =>
             createLLMResponse({
               throwError: false,
@@ -1032,10 +1073,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               },
               onToolCall,
               onToolParam
-            }),
-          stopSignal,
-          checkIsStopping: isAborted,
-          graceMs: leafStopGraceMs
+            })
         });
         if (llmRace.status === 'detached') {
           detachedDuringLLM = true;
@@ -1130,7 +1168,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           }
 
           const activeSpillRefs = toolOutputSpillStore?.listActiveRefs?.();
-          const l4CompressRace = await raceWithLeafStopGrace({
+          const l4CompressRace = await runWithLeafGraceAndConcurrency({
             task: () =>
               onCompressContext({
                 activePlan: getActivePlan?.(),
@@ -1149,10 +1187,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                 retainTail: true,
                 force: true,
                 aggressive: true
-              }),
-            stopSignal,
-            checkIsStopping: isAborted,
-            graceMs: leafStopGraceMs
+              })
           });
           if (l4CompressRace.status === 'detached') {
             detachedDuringLLM = true;

@@ -67,6 +67,10 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  runWithLeafConcurrency?: <T>(params: {
+    task: () => Promise<T>;
+    childTracker?: StopChildSchedulerTracker;
+  }) => Promise<{ status: 'completed'; value: T } | { status: 'aborted' }>;
   systemTools?: AgentLoopSystemTools;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (e: {

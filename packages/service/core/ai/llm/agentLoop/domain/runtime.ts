@@ -75,6 +75,11 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  /** 请求级叶子并发约束：LLM 与叶子工具执行前占用名额，进入子调度器时提前归还避免死锁。 */
+  runWithLeafConcurrency?: <T>(params: {
+    task: () => Promise<T>;
+    childTracker?: StopChildSchedulerTracker;
+  }) => Promise<{ status: 'completed'; value: T } | { status: 'aborted' }>;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (
     params: AgentLoopToolExecuteParams
