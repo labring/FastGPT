@@ -2681,42 +2681,62 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         .execute();
       expect(orphanIssues).toEqual([]);
 
-      // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 published_version_id IS NOT NULL 选择性）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
+      // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，含真实直接子文件夹与祖先链路；另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 is_published 选择性，以及 106 条软删记录跨 2 批游标遍历 + 1 条子行软删父行核验）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
       const pubSelectivityTeamId = createEntityId();
-      const noiseApps = Array.from({ length: 4_020 }, (_, i) => ({
-        _id: createEntityId(),
-        parent_id: null,
-        ancestor_ids: i % 3 === 0 ? JSON.stringify([parentFolder._id]) : null,
-        team_id: i < 200 ? teamId : i < 1_220 ? pubSelectivityTeamId : createEntityId(),
-        tmb_id: tmbId,
-        name: `noise-${i}`,
-        type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
-        intro_is_null: 0,
-        update_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
-        update_time_is_null: 0,
-        create_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
-        published_version_id:
-          i < 200
-            ? i < 10
-              ? createEntityId()
-              : null
-            : i < 1_220
-              ? i < 215
+      const sharedDelTeamId = createEntityId();
+      const sharedDelParentId = createEntityId();
+      const noiseApps = Array.from({ length: 4_020 }, (_, i) => {
+        const isSeededDirectChildFolder = i === 0 || i === 3 || i === 6;
+        const isSharedDelParent = i === 4_018;
+        const isSharedDelChild = i === 4_019;
+        return {
+          _id: isSharedDelParent ? sharedDelParentId : createEntityId(),
+          parent_id: isSeededDirectChildFolder
+            ? parentFolder._id
+            : isSharedDelChild
+              ? sharedDelParentId
+              : null,
+          ancestor_ids: i % 3 === 0 ? JSON.stringify([parentFolder._id]) : null,
+          team_id:
+            i < 200
+              ? teamId
+              : i < 1_220
+                ? pubSelectivityTeamId
+                : isSharedDelParent || isSharedDelChild
+                  ? sharedDelTeamId
+                  : createEntityId(),
+          tmb_id: tmbId,
+          name: `noise-${i}`,
+          type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
+          intro_is_null: 0,
+          update_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
+          update_time_is_null: 0,
+          create_time: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(i / 60), i % 60)),
+          published_version_id:
+            i < 200
+              ? i < 10
                 ? createEntityId()
                 : null
-              : i % 2 === 0
-                ? createEntityId()
-                : null,
-        scheduled_trigger_config_json:
-          i === 0
-            ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
-            : null,
-        scheduled_trigger_next_time: i === 0 ? new Date('2026-12-01T00:00:00.000Z') : null,
-        is_pinned: i % 25 === 0 ? 1 : i % 2 === 0 ? 0 : null,
-        pinned_at:
-          i % 25 === 0 ? new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)) : null,
-        delete_time: i >= 4_010 ? new Date('2026-12-08T00:00:00.000Z') : null
-      }));
+              : i < 1_220
+                ? i < 215
+                  ? createEntityId()
+                  : null
+                : i % 2 === 0
+                  ? createEntityId()
+                  : null,
+          scheduled_trigger_config_json:
+            i === 0
+              ? JSON.stringify({ cronString: '0 * * * *', timezone: 'UTC', defaultPrompt: '' })
+              : null,
+          scheduled_trigger_next_time: i === 0 ? new Date('2026-12-01T00:00:00.000Z') : null,
+          is_pinned: i % 25 === 0 ? 1 : i % 2 === 0 ? 0 : null,
+          pinned_at:
+            i % 25 === 0 ? new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)) : null,
+          delete_time: i >= 3_914 ? new Date('2026-12-08T00:00:00.000Z') : null
+        };
+      });
+      const seededDirectChildFolderIds = [noiseApps[0]!._id, noiseApps[3]!._id, noiseApps[6]!._id];
+      const seededDescendantFolderIds = [noiseApps[0]!._id, noiseApps[3]!._id];
       for (let offset = 0; offset < noiseApps.length; offset += 500) {
         await obDb
           .insertInto(AppTableName)
@@ -2724,10 +2744,14 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           .execute();
       }
       const noiseAncestors = Array.from({ length: 300 }, (_, i) => ({
-        app_id: createEntityId(),
+        app_id:
+          i < seededDescendantFolderIds.length ? seededDescendantFolderIds[i]! : createEntityId(),
         team_id: i < 20 ? teamId : createEntityId(),
-        type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
-        ancestor_id: i < 5 ? parentFolder._id : createEntityId(),
+        type:
+          i < seededDescendantFolderIds.length || i % 3 === 0
+            ? AppTypeEnum.folder
+            : AppTypeEnum.simple,
+        ancestor_id: i < seededDescendantFolderIds.length ? parentFolder._id : createEntityId(),
         depth: 1
       }));
       await obDb.insertInto(AppAncestorTableName).values(noiseAncestors).execute();
@@ -2766,18 +2790,27 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         return entries.map((entry) => entry.plan);
       };
 
-      const treePlans = await explainNonTx(() =>
-        repo.listDirectTreeChildren({ teamId, parentIds: [parentFolder._id] })
+      let directTreeChildren: Array<{ _id: string }> = [];
+      const treePlans = await explainNonTx(async () => {
+        directTreeChildren = await repo.listDirectTreeChildren({
+          teamId,
+          parentIds: [parentFolder._id]
+        });
+      });
+      expect(directTreeChildren.map((item) => item._id).sort()).toEqual(
+        [...seededDirectChildFolderIds].sort()
       );
       expect(treePlans[0]).toContain('fg_app_team_parent_del_id');
 
-      const ancPlans = await explainNonTx(() =>
-        repo.listDescendantFolderIdsByAncestor({
+      let descendantFolderIds: string[] = [];
+      const ancPlans = await explainNonTx(async () => {
+        descendantFolderIds = await repo.listDescendantFolderIdsByAncestor({
           teamId,
           type: AppTypeEnum.folder,
           ancestorId: parentFolder._id
-        })
-      );
+        });
+      });
+      expect([...descendantFolderIds].sort()).toEqual([...seededDescendantFolderIds].sort());
       expect(ancPlans[0]).toContain('fg_app_anc_team_type_anc');
 
       // findTeamPublishedAppPointerPage：覆盖第 1 页与真实命中的第 2 页游标分支
@@ -2812,15 +2845,38 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(modelIssuePlans[0]).toMatch(/fg_app_model_issues|fg_app_team_update_id/);
 
-      const delRootPlans = await explainNonTx(async () => {
-        for await (const _ of repo.iterateDeletionRoots()) {
-          // drain
+      const deletionRoots: Array<{ _id: string; teamId: string }> = [];
+      const delRootCaptured = await captureNonTx(async () => {
+        for await (const root of repo.iterateDeletionRoots()) {
+          deletionRoots.push(root);
         }
       });
-      expect(delRootPlans[0]).toContain('fg_app_del_id');
-      expect(delRootPlans[0]).not.toMatch(/TABLE FULL SCAN|HASH RIGHT ANTI JOIN|TOP-N SORT/i);
-      if (delRootPlans[1] !== undefined) {
-        expect(delRootPlans[1]).not.toMatch(/TABLE FULL SCAN/i);
+      expect(deletionRoots.length).toBeGreaterThan(100);
+      expect(deletionRoots.some((root) => root._id === sharedDelParentId)).toBe(true);
+      expect(deletionRoots.some((root) => root._id === noiseApps[4_019]!._id)).toBe(false);
+      const delRootEntries = await explainQueries(delRootCaptured);
+      const delFirstBatchEntries = delRootEntries.filter(
+        (entry) => /order by\s+`?_id`?\s+asc/i.test(entry.sql) && !/`?_id`?\s*>/i.test(entry.sql)
+      );
+      const delCursorPageEntries = delRootEntries.filter(
+        (entry) => /order by\s+`?_id`?\s+asc/i.test(entry.sql) && /`?_id`?\s*>/i.test(entry.sql)
+      );
+      const delParentCheckEntries = delRootEntries.filter(
+        (entry) =>
+          !/order by\s+`?_id`?\s+asc/i.test(entry.sql) && /`?_id`?\s+in\s*\(/i.test(entry.sql)
+      );
+      expect(delFirstBatchEntries).toHaveLength(1);
+      expect(delCursorPageEntries.length).toBeGreaterThanOrEqual(1);
+      expect(delParentCheckEntries.length).toBeGreaterThanOrEqual(1);
+      for (const entry of delRootEntries) {
+        expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+      }
+      for (const entry of [...delFirstBatchEntries, ...delCursorPageEntries]) {
+        expect(entry.plan, entry.sql).toContain('fg_app_del_id');
+        expect(entry.plan, entry.sql).not.toMatch(/HASH RIGHT ANTI JOIN|TOP-N SORT/i);
+      }
+      for (const entry of delParentCheckEntries) {
+        expect(entry.plan, entry.sql).toMatch(/TABLE (?:GET|RANGE SCAN)|PRIMARY|fg_app_/);
       }
 
       const findListPinnedNoSearchPlans = await explainNonTx(() =>
@@ -2896,12 +2952,16 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(favSummaryPlans[0]).toMatch(/TABLE GET|PRIMARY|fg_app_team_/);
 
-      const folderLinkPlans = await explainNonTx(() =>
-        repo.listFolderLinksByParentIds({
+      let folderLinks: Array<{ _id: string }> = [];
+      const folderLinkPlans = await explainNonTx(async () => {
+        folderLinks = await repo.listFolderLinksByParentIds({
           teamId,
           parentIds: [parentFolder._id],
           type: AppTypeEnum.folder
-        })
+        });
+      });
+      expect(folderLinks.map((item) => item._id).sort()).toEqual(
+        [...seededDirectChildFolderIds].sort()
       );
       expect(folderLinkPlans[0]).toContain('fg_app_team_parent_del_id');
 

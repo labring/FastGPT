@@ -2547,7 +2547,22 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         await expect(invoke()).rejects.toThrow(/datasource mismatch/i);
       }
 
-      // 5. 灌入多租户噪声行 + ANALYZE TABLE，捕获仓储真实编译 SQL 验证 SeekDB EXPLAIN 索引命中
+      // 5. 为同一 appId 补充第 2 条已发布版本（含未归一 24-hex dataset 资源），并灌入多租户噪声行 + ANALYZE TABLE，捕获仓储真实编译 SQL 验证 SeekDB EXPLAIN 索引命中
+      const explainLegacyHexDatasetId = createEntityId();
+      const secondPubVersion = await repo.create({
+        data: {
+          appId,
+          tmbId,
+          isPublish: true,
+          versionName: 'explain-second-pub',
+          resources: [{ type: 'dataset', id: explainLegacyHexDatasetId.toUpperCase() }]
+        }
+      });
+      const [earlierPubVersion, laterPubVersion] = [createdEdge, secondPubVersion].sort((a, b) =>
+        a._id.localeCompare(b._id)
+      );
+      expect(earlierPubVersion._id < laterPubVersion._id).toBe(true);
+
       const noiseParents = Array.from({ length: 120 }, (_, i) => ({
         _id: createEntityId(),
         tmb_id: tmbId,
@@ -2621,9 +2636,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       );
       expect(pagePlans.every((plan) => plan.includes('fg_av_app_pub_time_id'))).toBe(true);
 
-      // upsertAutoSave 必须通过 auto_save_app_id 命中唯一索引 fg_av_autosave_uniq 单行加锁（回滚事务捕获）
+      // upsertAutoSave 覆盖已有草稿的全部非 INSERT SQL（fg_av_autosave_uniq 锁查询、主表更新、资源子表删除、回读）
+      let autoSaveResultId = '';
       const autoSaveCaptured = await captureRolledBackTx(async (tx) => {
-        await repo.upsertAutoSave({
+        const saved = await repo.upsertAutoSave({
           data: {
             appId,
             tmbId,
@@ -2633,25 +2649,62 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
           },
           tx
         });
+        autoSaveResultId = saved._id;
       });
-      const autoSaveLookup = autoSaveCaptured.find(
-        (query) =>
-          query.sql.toLowerCase().startsWith('select') &&
-          query.sql.includes('auto_save_app_id') &&
-          query.sql.toLowerCase().includes('for update')
+      expect(autoSaveResultId).toBe(autoA._id);
+      const autoSaveEntries = await explainQueries(autoSaveCaptured);
+      expect(autoSaveEntries.length).toBeGreaterThanOrEqual(4);
+      for (const entry of autoSaveEntries) {
+        expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+      }
+      const autoSaveLockEntry = autoSaveEntries.find(
+        (entry) =>
+          entry.sql.toLowerCase().startsWith('select') &&
+          entry.sql.includes('auto_save_app_id') &&
+          entry.sql.toLowerCase().includes('for update')
       );
-      expect(autoSaveLookup).toBeDefined();
-      const autoSaveEntries = await explainQueries([autoSaveLookup!]);
-      expect(autoSaveEntries[0]?.plan).toContain('fg_av_autosave_uniq');
-      expect(autoSaveEntries[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+      expect(autoSaveLockEntry?.plan).toContain('fg_av_autosave_uniq');
+      const autoSaveUpdateEntry = autoSaveEntries.find((entry) =>
+        /^\s*update\s+`?app_versions`?/i.test(entry.sql)
+      );
+      expect(autoSaveUpdateEntry?.plan).toMatch(/TABLE GET|PRIMARY|fg_av_/);
+      const autoSaveDeleteResEntry = autoSaveEntries.find((entry) =>
+        /^\s*delete\s+from\s+`?app_version_resources`?/i.test(entry.sql)
+      );
+      expect(autoSaveDeleteResEntry?.plan).toMatch(
+        /TABLE (?:GET|RANGE SCAN)\s*\|\s*app_version_resources|PRIMARY|fg_avr_ver_type/
+      );
+      const autoSaveReadbackEntry = autoSaveEntries.find(
+        (entry) =>
+          entry.sql.toLowerCase().startsWith('select') &&
+          !entry.sql.toLowerCase().includes('for update')
+      );
+      expect(autoSaveReadbackEntry?.plan).toMatch(/TABLE GET|PRIMARY|fg_av_/);
 
-      const matcherPlans = await explainNonTx(() =>
-        repo.findResourcesByIdsAndResourceMatchers({
-          ids: [createdEdge._id],
+      let matchedExactResources: Array<{ _id: string }> = [];
+      const matcherPlans = await explainNonTx(async () => {
+        matchedExactResources = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id, secondPubVersion._id],
           matchers: [{ type: 'model', ids: ['m1'] }]
-        })
-      );
+        });
+      });
+      expect(matchedExactResources.map((item) => item._id)).toEqual([createdEdge._id]);
       expect(matcherPlans[0]).toMatch(/fg_avr_type_rid_ver|fg_avr_ver_type/);
+
+      let matchedHexResources: Array<{ _id: string }> = [];
+      const hexMatcherPlans = await explainNonTx(async () => {
+        matchedHexResources = await repo.findResourcesByIdsAndResourceMatchers({
+          ids: [createdEdge._id, secondPubVersion._id],
+          matchers: [
+            { type: 'dataset', ids: [explainLegacyHexDatasetId] },
+            { type: 'model', ids: ['M1'] }
+          ]
+        });
+      });
+      expect(matchedHexResources.map((item) => item._id)).toEqual([secondPubVersion._id]);
+      expect(hexMatcherPlans).toHaveLength(2);
+      expect(hexMatcherPlans[0]).toMatch(/fg_avr_type_ridl_ver|fg_avr_ver_type/);
+      expect(hexMatcherPlans[1]).toMatch(/fg_avr_type_rid_ver|fg_avr_ver_type/);
 
       const latestWorkflowPlans = await explainNonTx(() =>
         repo.findLatestPublishedWorkflowsByAppIds({ appIds: [appId] })
@@ -2661,9 +2714,14 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       const namesPlans = await explainNonTx(() => repo.listNonAutoSaveNamesByAppId({ appId }));
       expect(namesPlans[0]).toContain('fg_av_app_time_id');
 
-      const existsAfterPlans = await explainNonTx(() =>
-        repo.existsPublishedAfterId({ appId, afterId: createdEdge._id })
-      );
+      let hasPublishedAfter = false;
+      const existsAfterPlans = await explainNonTx(async () => {
+        hasPublishedAfter = await repo.existsPublishedAfterId({
+          appId,
+          afterId: earlierPubVersion._id
+        });
+      });
+      expect(hasPublishedAfter).toBe(true);
       expect(existsAfterPlans[0]).toContain('fg_av_app_pub_time_id');
 
       // 真实命中行更新与删除 EXPLAIN（在回滚事务内验证受影响行数与索引命中）

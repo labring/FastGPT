@@ -2,7 +2,9 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import {
   createEntityId,
   EntityIdSchema,
-  toUniqueEntityIds
+  isValidEntityId,
+  toUniqueEntityIds,
+  toUniqueNormalizedIds
 } from '@fastgpt/global/common/string/entityId';
 import { AppResourcesSchema, type AppResource } from '@fastgpt/global/core/app/type';
 import {
@@ -232,35 +234,59 @@ const dedupeIdsCaseInsensitive = (values: readonly string[]): string[] => {
 type CompiledMatcherGroup = {
   type: string;
   ids: string[];
+  caseInsensitive: boolean;
 };
 
 const splitMatcherGroupsByBudget = (
   matchers: readonly AppVersionResourceMatcher[]
 ): CompiledMatcherGroup[][] => {
-  const segments: CompiledMatcherGroup[] = [];
+  const entitySegments: CompiledMatcherGroup[] = [];
+  const exactSegments: CompiledMatcherGroup[] = [];
+  // 单个 matcher 内部按 2 参数/ID（hash + BINARY）切分，避免单分支超参数预算
+  const maxIdsPerSegment = Math.max(1, Math.floor((MODEL_MATCHER_PARAM_BUDGET - 1) / 2));
+  const pushSegments = (
+    target: CompiledMatcherGroup[],
+    type: string,
+    ids: readonly string[],
+    caseInsensitive: boolean
+  ) => {
+    for (let index = 0; index < ids.length; index += maxIdsPerSegment) {
+      target.push({
+        type,
+        ids: ids.slice(index, index + maxIdsPerSegment),
+        caseInsensitive
+      });
+    }
+  };
+
   for (const rawMatcher of matchers) {
     const matcher = AppVersionResourceMatcherSchema.parse(rawMatcher);
-    const uniqueIds = dedupeNonEmptyStrings(matcher.ids);
+    const uniqueIds = toUniqueNormalizedIds(matcher.ids);
     if (uniqueIds.length === 0) {
       continue;
     }
-    // 单个 matcher 内部按 2 参数/ID（hash + BINARY）切分，避免单分支超参数预算
-    const maxIdsPerSegment = Math.max(1, Math.floor((MODEL_MATCHER_PARAM_BUDGET - 1) / 2));
-    for (let index = 0; index < uniqueIds.length; index += maxIdsPerSegment) {
-      segments.push({
-        type: matcher.type,
-        ids: uniqueIds.slice(index, index + maxIdsPerSegment)
-      });
+    // 24-hex 实体 ID 与非实体键分批查询：分别精确命中 fg_avr_type_ridl_ver / fg_avr_type_rid_ver，避免跨列 OR 退化为整类型扫描。
+    const entityIds: string[] = [];
+    const exactIds: string[] = [];
+    for (const id of uniqueIds) {
+      if (isValidEntityId(id)) {
+        entityIds.push(id);
+      } else {
+        exactIds.push(id);
+      }
     }
+    pushSegments(entitySegments, matcher.type, entityIds, true);
+    pushSegments(exactSegments, matcher.type, exactIds, false);
   }
-  if (segments.length === 0) {
-    return [];
-  }
-  return chunkOceanBaseByParamBudget({
-    items: segments,
-    estimateParams: (segment) => 1 + segment.ids.length * 2,
-    maxParams: MODEL_MATCHER_PARAM_BUDGET
-  });
+  const chunkSegments = (segments: readonly CompiledMatcherGroup[]) =>
+    segments.length === 0
+      ? []
+      : chunkOceanBaseByParamBudget({
+          items: segments,
+          estimateParams: (segment) => 1 + segment.ids.length * 2,
+          maxParams: MODEL_MATCHER_PARAM_BUDGET
+        });
+  return [...chunkSegments(entitySegments), ...chunkSegments(exactSegments)];
 };
 
 /** AppVersion 仓储的 OceanBase（4.3+ / SeekDB，Kysely + mysql2）策略实现。 */
@@ -1263,17 +1289,37 @@ export class OceanBaseAppVersionRepository
                 .where((inner) =>
                   inner.or(
                     matcherBatch.map((segment) =>
-                      inner.and([
-                        inner(`${AppVersionResourceTableName}.resource_type`, '=', segment.type),
-                        inner(
-                          `${AppVersionResourceTableName}.resource_id_hash`,
-                          'in',
-                          segment.ids.map(hashOceanBaseUtf8Sha256)
-                        ),
-                        sql<boolean>`CAST(${sql.ref(`${AppVersionResourceTableName}.resource_id`)} AS BINARY) IN (${sql.join(
-                          segment.ids.map(sqlOceanBaseBinary)
-                        )})`
-                      ])
+                      segment.caseInsensitive
+                        ? inner.and([
+                            inner(
+                              `${AppVersionResourceTableName}.resource_type`,
+                              '=',
+                              segment.type
+                            ),
+                            inner(
+                              `${AppVersionResourceTableName}.resource_id_lower_hash`,
+                              'in',
+                              segment.ids.map(hashOceanBaseUtf8Sha256)
+                            ),
+                            sql<boolean>`CAST(LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) AS BINARY) IN (${sql.join(
+                              segment.ids.map(sqlOceanBaseBinary)
+                            )})`
+                          ])
+                        : inner.and([
+                            inner(
+                              `${AppVersionResourceTableName}.resource_type`,
+                              '=',
+                              segment.type
+                            ),
+                            inner(
+                              `${AppVersionResourceTableName}.resource_id_hash`,
+                              'in',
+                              segment.ids.map(hashOceanBaseUtf8Sha256)
+                            ),
+                            sql<boolean>`CAST(${sql.ref(`${AppVersionResourceTableName}.resource_id`)} AS BINARY) IN (${sql.join(
+                              segment.ids.map(sqlOceanBaseBinary)
+                            )})`
+                          ])
                     )
                   )
                 )
