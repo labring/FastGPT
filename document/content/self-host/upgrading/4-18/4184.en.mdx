@@ -1,6 +1,6 @@
 ---
 title: V4.18.4
-description: FastGPT V4.18.4 release notes adding value clearing in the Variable Update node, improving Workflow scheduling, publishing checks, and chat publish source backfill throughput, and fixing Dataset indexing migration timeouts, concurrent legacy loop isolation, legacy V2 Workflow migration, and Agent version prompt overwrites.
+description: FastGPT V4.18.4 adds variable clearing, improves Workflow scheduling and document parsing, and fixes streamed answers, citations, and chat feedback permissions.
 upgradeTags:
   - In dev
 ---
@@ -16,6 +16,8 @@ upgradeTags:
 
 Before upgrading or rolling back, let users finish any sessions waiting for a selection or form submission. During a rolling upgrade, route each session to the same service version that paused it. If you use Pro, upgrade or roll back the matching Pro version at the same time. The scheduler update requires no migration of existing Workflow data.
 
+Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
+
 ### Image updates
 
 ## 🚀 New features
@@ -27,6 +29,13 @@ Before upgrading or rolling back, let users finish any sessions waiting for a se
 1. **[System & operations]** Improved throughput for the chat and log publish source backfill migration (`20261104_backfill_chat_publish_source`) and deduplicated unchanged failed-record snapshot writes in the migration runner: switched to single-pass range reads, async prefetch pipelining, a bounded outlink cache, and sharded concurrent writes while keeping seamless checkpoint resumption from V4.18.3.
 2. **[Workflows & Agents]** When parallel branches join, the Workflow waits for every upstream branch to finish or be skipped. Notifications inside a loop can run on each iteration. A node that joins branches outside the loop reads only the final iteration's output. To keep earlier results, collect them in a variable inside the loop.
 3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection.
+4. **[Datasets & files]** DOCX parsing now uploads embedded images in parallel to reduce wait times for image-heavy documents while keeping each image in its original position.
+5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
+
+## 🔒 Security fixes
+
+1. **[Teams & permissions]** When full-text viewing is disabled, Dataset citations now show only the chunks cited in the current answer. Citation IDs match regardless of letter case.
+2. **[Teams & permissions]** The app feedback management APIs now reject requests from visitors using shared links. Members and their personal API keys need the **View chat logs** permission. Members with only write access to the app can still annotate their own chats.
 
 ## 🐛 Bug fixes
 
@@ -37,3 +46,5 @@ Before upgrading or rolling back, let users finish any sessions waiting for a se
 5. **[Workflows & Agents]** Fixed legacy Workflows displaying raw translation keys on start, Plugin input, and Plugin output nodes: import and editor load now migrate legacy template keys to the current ones only when the node type matches, preserving custom names and already translated titles. Empty apps, Plugins, and Plugins created from cURL now reuse the current system node templates.
 6. **[Workflows & Agents]** Fixed legacy V2 Workflows where a child app's system history reference without a saved input mode was misread as a numeric history count: before applying default controls, restore reference mode only for regular child apps with a single `history` (`chatHistory`) input set to `[VARIABLE_NODE_ID, 'histories']`, while keeping existing fallbacks for explicit numeric selections, tool parameters, and custom `histories` variables.
 7. **[Workflows & Agents]** Fixed AI Chat file-input validation failures when importing Workflow JSON explicitly marked `sourceVersion: "4.14.6"`: before normalization drops the original evidence, verify upload settings, start-node outputs, and same-scope visibility. Restore reference mode when uploads are enabled with a single valid static `userFiles` output, or write `[]` when uploads are disabled and `userFiles` is omitted to keep history attachment parsing active.
+8. **[Chat experience]** Fixed an issue where a `<` in streamed reasoning could cause parts of the reasoning or its closing tag to appear in the answer.
+9. **[Chat experience]** Fixed an issue where escaped quotation marks in one suggested follow-up question caused the entire list to disappear.
