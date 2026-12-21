@@ -1,7 +1,11 @@
 import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseJsonLiteral
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -84,8 +88,8 @@ export class OceanBaseLLMRequestRecordRepository
               _id: createEntityId(),
               team_id: normalizedTeamId,
               request_id: requestIdBytes,
-              body: serializedBody,
-              response: serializedResponse,
+              body: sqlOceanBaseJsonLiteral(serializedBody),
+              response: sqlOceanBaseJsonLiteral(serializedResponse),
               expired_time: parsed.expiredTime
             })
             .execute()

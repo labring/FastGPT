@@ -19,7 +19,9 @@ import {
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlBinaryIn
+  sqlBinaryIn,
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -252,24 +254,55 @@ export class OceanBaseTeamAuditRepository
     });
   }
 
-  private buildInsertRow(
-    parsed: z.output<typeof CreateTeamAuditWriteSchema>
-  ): InsertObject<TeamAuditsDatabase, typeof TeamAuditTableName> {
+  private buildInsertRow(parsed: z.output<typeof CreateTeamAuditWriteSchema>): {
+    row: InsertObject<TeamAuditsDatabase, typeof TeamAuditTableName>;
+    dto: {
+      _id: string;
+      teamId: string;
+      tmbId: string | null;
+      scope: string | null;
+      timestamp: Date;
+      event: string;
+      resources?: unknown;
+      metadata?: unknown;
+    };
+  } {
     const _id = parsed._id ?? createEntityId();
+    const teamId = this.normalizeId(parsed.teamId);
+    const tmbId = parsed.scope === 'system' ? null : this.normalizeId(parsed.tmbId);
+    const scope = parsed.scope === 'system' ? 'system' : (parsed.scope ?? null);
+    const timestamp = parsed.timestamp ?? new Date();
+    const resourcesJson =
+      parsed.resources !== undefined
+        ? JSON.stringify(
+            mapCollectionAuditResourceIds(parsed.resources, (id) => this.normalizeId(id))
+          )
+        : null;
+    const metadataJson = parsed.metadata !== undefined ? JSON.stringify(parsed.metadata) : null;
     return {
-      _id,
-      team_id: this.normalizeId(parsed.teamId),
-      tmb_id: parsed.scope === 'system' ? null : this.normalizeId(parsed.tmbId),
-      scope: parsed.scope === 'system' ? 'system' : (parsed.scope ?? null),
-      timestamp: parsed.timestamp ?? new Date(),
-      event: parsed.event,
-      resources:
-        parsed.resources !== undefined
-          ? JSON.stringify(
-              mapCollectionAuditResourceIds(parsed.resources, (id) => this.normalizeId(id))
-            )
-          : null,
-      metadata: parsed.metadata !== undefined ? JSON.stringify(parsed.metadata) : null
+      row: {
+        _id,
+        team_id: teamId,
+        tmb_id: tmbId,
+        scope: scope !== null ? sqlOceanBaseUtf8Bin(scope) : null,
+        timestamp,
+        event: sqlOceanBaseUtf8Bin(parsed.event),
+        resources: resourcesJson !== null ? sqlOceanBaseJsonLiteral(resourcesJson) : null,
+        metadata: metadataJson !== null ? sqlOceanBaseJsonLiteral(metadataJson) : null
+      },
+      dto: {
+        _id,
+        teamId,
+        tmbId,
+        scope,
+        timestamp,
+        event: parsed.event,
+        resources: resourcesJson !== null ? parseOceanBaseJsonColumn(resourcesJson) : undefined,
+        metadata:
+          metadataJson !== null
+            ? hydrateAuditMetadataDates(parsed.event, parseOceanBaseJsonColumn(metadataJson))
+            : undefined
+      }
     };
   }
 
@@ -692,24 +725,11 @@ export class OceanBaseTeamAuditRepository
   }): Promise<TeamAuditDTO> {
     const db = this.db(tx);
     const parsed = CreateTeamAuditWriteSchema.parse(data);
-    const row = this.buildInsertRow(parsed);
+    const { row, dto } = this.buildInsertRow(parsed);
 
     await this.withUniqueConflict(() => db.insertInto(TeamAuditTableName).values(row).execute());
 
-    return this.parseRow({
-      _id: row._id,
-      teamId: row.team_id,
-      tmbId: row.tmb_id,
-      scope: row.scope,
-      timestamp: row.timestamp,
-      event: row.event,
-      resources:
-        typeof row.resources === 'string' ? parseOceanBaseJsonColumn(row.resources) : undefined,
-      metadata:
-        typeof row.metadata === 'string'
-          ? hydrateAuditMetadataDates(parsed.event, parseOceanBaseJsonColumn(row.metadata))
-          : undefined
-    });
+    return this.parseRow(dto);
   }
 
   async insertMany({
@@ -725,7 +745,9 @@ export class OceanBaseTeamAuditRepository
       return;
     }
 
-    const rows = items.map((item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)));
+    const rows = items.map(
+      (item) => this.buildInsertRow(CreateTeamAuditWriteSchema.parse(item)).row
+    );
     await this.insertChunked({ rows, tx });
   }
 

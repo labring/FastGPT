@@ -8,7 +8,12 @@ import { mergeHistograms } from '@fastgpt/global/common/opsPerf/histogram';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { isDbUniqueConflictError } from '../../../errors';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
+} from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -207,9 +212,9 @@ export class OceanBaseOpsPerfBucketRepository
     await executor
       .updateTable(OpsPerfBucketTableName)
       .set({
-        total: JSON.stringify(nextTotal),
-        stages: JSON.stringify(nextStages),
-        metrics: JSON.stringify(nextMetrics)
+        total: sqlOceanBaseJsonLiteral(JSON.stringify(nextTotal)),
+        stages: sqlOceanBaseJsonLiteral(JSON.stringify(nextStages)),
+        metrics: sqlOceanBaseJsonLiteral(JSON.stringify(nextMetrics))
       })
       .where('_id', '=', existing._id)
       .execute();
@@ -259,6 +264,8 @@ export class OceanBaseOpsPerfBucketRepository
           // 并发碰撞行若在唯一冲突与重试锁读之间瞬间过期，会在下一轮重新走到此处清理并重建。
           await this.deleteExpiredBucketByKey(executor, firstItem);
 
+          const searchMode = extractNullableStringProp(firstItem.dims, 'searchMode');
+          const indexScale = extractNullableStringProp(firstItem.dims, 'indexScale');
           try {
             await this.withUniqueConflict(() =>
               executor
@@ -271,12 +278,12 @@ export class OceanBaseOpsPerfBucketRepository
                   bucket_time: firstItem.bucketTime,
                   expire_at: firstItem.expireAt,
                   dim_key: Buffer.from(firstItem.dimKey, 'utf8'),
-                  dim_search_mode: extractNullableStringProp(firstItem.dims, 'searchMode'),
-                  dim_index_scale: extractNullableStringProp(firstItem.dims, 'indexScale'),
-                  dims: JSON.stringify(firstItem.dims),
-                  total: JSON.stringify(entry.total),
-                  stages: JSON.stringify(entry.stages),
-                  metrics: JSON.stringify(entry.metrics)
+                  dim_search_mode: searchMode !== null ? sqlOceanBaseUtf8Bin(searchMode) : null,
+                  dim_index_scale: indexScale !== null ? sqlOceanBaseUtf8Bin(indexScale) : null,
+                  dims: sqlOceanBaseJsonLiteral(JSON.stringify(firstItem.dims)),
+                  total: sqlOceanBaseJsonLiteral(JSON.stringify(entry.total)),
+                  stages: sqlOceanBaseJsonLiteral(JSON.stringify(entry.stages)),
+                  metrics: sqlOceanBaseJsonLiteral(JSON.stringify(entry.metrics))
                 })
                 .execute()
             );

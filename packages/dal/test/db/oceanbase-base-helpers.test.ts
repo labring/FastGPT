@@ -43,6 +43,7 @@ import {
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -2271,6 +2272,30 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     const hex = expectedBytes.toString('hex');
     expect(formatted).toContain(`CONVERT(X'${hex}' USING utf8mb4) COLLATE utf8mb4_bin`);
     expect(formatted).toContain(`CAST(\`code\` AS BINARY) = X'${hex}'`);
+    expect(formatted).not.toContain('\\\\');
+  });
+
+  it('compiles sqlOceanBaseJsonLiteral with UTF-8 Buffer parameter to avoid backslash escaping', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const payload = JSON.stringify({ quote: 'a"b', slash: 'c\\d', emoji: '😀' });
+    const compiled = db
+      .updateTable('ob_helper_items')
+      .set({ name: sqlOceanBaseJsonLiteral(payload) })
+      .where('_id', '=', 'id1')
+      .compile();
+
+    expect(compiled.sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    const expectedBytes = Buffer.from(payload, 'utf8');
+    const jsonParam = compiled.parameters[0];
+    expect(Buffer.isBuffer(jsonParam)).toBe(true);
+    if (!Buffer.isBuffer(jsonParam)) {
+      throw new Error('Expected Buffer parameter from sqlOceanBaseJsonLiteral');
+    }
+    expect(jsonParam).toEqual(expectedBytes);
+    const formatted = formatMysqlSql(compiled.sql, [jsonParam]);
+    expect(formatted).toContain(
+      `CAST(CONVERT(X'${expectedBytes.toString('hex')}' USING utf8mb4) AS JSON)`
+    );
     expect(formatted).not.toContain('\\\\');
   });
 });

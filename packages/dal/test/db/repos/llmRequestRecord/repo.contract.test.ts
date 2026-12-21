@@ -34,6 +34,7 @@ import {
   type LLMRequestRecordsDatabase
 } from '../../../../db/repos/llmRequestRecord/oceanbase/table';
 import { getDbServerNow } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
   new Date(baseTime.getTime() + offsetHours * 3600_000);
@@ -1038,46 +1039,124 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             .execute();
           await sql`ANALYZE TABLE \`llm_request_records\``.execute(obDb);
 
-          const explainSingle = await sql`
-            EXPLAIN SELECT \`_id\`, \`team_id\`, \`request_id\`, \`body\`, \`response\`, \`created_at\`, \`expired_time\`
-            FROM \`llm_request_records\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`request_id\` = ${Buffer.from('r1 ', 'utf8')}
-              AND (\`expired_time\` IS NULL OR \`expired_time\` > UTC_TIMESTAMP(3))
-            LIMIT 1
-          `.execute(obDb);
-          const explainSingleText = explainSingle.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainSingleText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainSingleText).not.toContain('TABLE FULL SCAN');
+          // 使用真实仓储调用捕获并 EXPLAIN 单查、批查及过期碰撞 DELETE，避免手抄 SQL 漂移。
+          const expiredExplainReqId = 'r-explain-expired ';
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              request_id: Buffer.from(expiredExplainReqId, 'utf8'),
+              body: JSON.stringify({ key: 'expired-explain' }),
+              response: JSON.stringify({ ok: false }),
+              expired_time: expiredTime
+            }
+          });
+          const explainCapture = createOceanBaseExplainCapture<LLMRequestRecordsDatabase>({
+            executor: obDb,
+            repoToken: LLMRequestRecordRepoToken,
+            datasource: 'log'
+          });
+          const singleQueries = await explainCapture.captureNonTx(() =>
+            repo.findByTeamAndRequestId({ teamId, requestId: 'r1 ' })
+          );
+          const singlePlans = await explainCapture.explainQueries(singleQueries);
+          const explainSingle = singlePlans.find((item) =>
+            item.sql.toLowerCase().includes('from `llm_request_records`')
+          );
+          expect(explainSingle).toBeDefined();
+          expect(explainSingle!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainSingle!.plan).not.toContain('TABLE FULL SCAN');
 
-          const explainBatch = await sql`
-            EXPLAIN SELECT \`_id\`, \`team_id\`, \`request_id\`, \`body\`, \`response\`, \`created_at\`, \`expired_time\`
-            FROM \`llm_request_records\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`request_id\` IN (${Buffer.from('r1', 'utf8')}, ${Buffer.from('r1 ', 'utf8')})
-              AND (\`expired_time\` IS NULL OR \`expired_time\` > UTC_TIMESTAMP(3))
-            ORDER BY \`request_id\` ASC
-          `.execute(obDb);
-          const explainBatchText = explainBatch.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainBatchText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainBatchText).not.toContain('TABLE FULL SCAN');
+          const batchQueries = await explainCapture.captureNonTx(() =>
+            repo.findByTeamAndRequestIds({ teamId, requestIds: ['r1', 'r1 '] })
+          );
+          const batchPlans = await explainCapture.explainQueries(batchQueries);
+          const explainBatch = batchPlans.find((item) =>
+            item.sql.toLowerCase().includes('order by `request_id` asc')
+          );
+          expect(explainBatch).toBeDefined();
+          expect(explainBatch!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainBatch!.plan).not.toContain('TABLE FULL SCAN');
 
-          const explainCleanup = await sql`
-            EXPLAIN DELETE FROM \`llm_request_records\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`request_id\` = ${Buffer.from('r2 ', 'utf8')}
-              AND \`expired_time\` IS NOT NULL
-              AND \`expired_time\` <= UTC_TIMESTAMP(3)
-          `.execute(obDb);
-          const explainCleanupText = explainCleanup.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainCleanupText).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
-          expect(explainCleanupText).not.toContain('TABLE FULL SCAN');
+          const cleanupQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.create({
+              data: {
+                teamId,
+                requestId: expiredExplainReqId,
+                body: { key: 'reclaimed-explain' },
+                response: { ok: true },
+                expiredTime: newExpiry
+              },
+              tx
+            })
+          );
+          const cleanupPlans = await explainCapture.explainQueries(cleanupQueries);
+          const explainCleanup = cleanupPlans.find((item) =>
+            item.sql.toLowerCase().startsWith('delete from `llm_request_records`')
+          );
+          expect(explainCleanup).toBeDefined();
+          expect(explainCleanup!.plan).toContain(LLMRequestRecordTeamRequestUniqueKeyName);
+          expect(explainCleanup!.plan).not.toContain('TABLE FULL SCAN');
+
+          // 在同一会话开启 NO_BACKSLASH_ESCAPES 后直接新写含 " 与 \ 的 JSON 载荷及 requestId，验证零 ERROR 3140 与无翻倍反斜杠。
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<LLMRequestRecordsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              const slashReqId = 'req\\mode\\1';
+              const bodyPayload = { prompt: 'say "hi" \\ path\\to\\file' };
+              const responsePayload = { answer: 'ok "done" \\\\ kept' };
+              try {
+                await repo.create({
+                  data: {
+                    teamId,
+                    requestId: slashReqId,
+                    body: bodyPayload,
+                    response: responsePayload,
+                    expiredTime: newExpiry
+                  },
+                  tx
+                });
+                const readInMode = await repo.findByTeamAndRequestId({
+                  teamId,
+                  requestId: slashReqId,
+                  tx
+                });
+                expect(readInMode?.requestId).toBe(slashReqId);
+                expect(readInMode?.body).toEqual(bodyPayload);
+                expect(readInMode?.response).toEqual(responsePayload);
+
+                const rawHexRow = await sql<{ reqHex: string }>`
+                  SELECT HEX(\`request_id\`) AS \`reqHex\`
+                  FROM \`llm_request_records\`
+                  WHERE \`team_id\` = ${teamId} AND \`request_id\` = ${Buffer.from(slashReqId, 'utf8')}
+                `.execute(txDb);
+                expect(rawHexRow.rows[0]?.reqHex).toBe(
+                  Buffer.from(slashReqId, 'utf8').toString('hex').toUpperCase()
+                );
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+          const readAfterMode = await repo.findByTeamAndRequestId({
+            teamId,
+            requestId: 'req\\mode\\1'
+          });
+          expect(readAfterMode?.body).toEqual({ prompt: 'say "hi" \\ path\\to\\file' });
+          expect(readAfterMode?.response).toEqual({ answer: 'ok "done" \\\\ kept' });
         }
       });
 

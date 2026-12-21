@@ -11,7 +11,7 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { getOceanBaseExecutor, sqlIndexedBinaryEq } from '@fastgpt/dal/db/oceanbase/base';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -42,6 +42,7 @@ import {
   type AppChatLogsDatabase
 } from '../../../../db/repos/appChatLog/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -1125,6 +1126,191 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           })
         ).toEqual({ list: [], total: 0 });
 
+        // 历史行缺少新来源字段且旧 source 仅差尾空格（'share' 5 字节 vs 'share ' 6 字节）：
+        // 验证普通与 >500 matchedUserIds 分片路径下均不合组、unknown 命中尾空格行、'share ' 返回空集。
+        const legacyPadAppId = createEntityId();
+        await insertRawChatLog({
+          teamId,
+          appId: legacyPadAppId,
+          chatId: 'c-legacy-share',
+          userId: 'pad-user',
+          source: ChatSourceEnum.share,
+          createTime: new Date('2026-11-02T07:00:00.000Z'),
+          updateTime: new Date('2026-11-02T07:00:00.000Z')
+        });
+        await insertRawChatLog({
+          teamId,
+          appId: legacyPadAppId,
+          chatId: 'c-legacy-share-space',
+          userId: 'pad-user',
+          source: `${ChatSourceEnum.share} `,
+          createTime: new Date('2026-11-02T07:30:00.000Z'),
+          updateTime: new Date('2026-11-02T07:30:00.000Z')
+        });
+        const chunkedPadMatchedUserIds = [
+          'pad-user',
+          ...Array.from({ length: 500 }, (_, idx) => `pad-extra-${idx}`)
+        ];
+        for (const matchedUserIds of [undefined, chunkedPadMatchedUserIds]) {
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              matchedUserIds
+            })
+          ).toEqual({
+            list: [
+              { userId: 'pad-user', source: ChatSourceEnum.share, count: 1 },
+              { userId: 'pad-user', source: `${ChatSourceEnum.share} `, count: 1 }
+            ],
+            total: 2
+          });
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              matchedUserIds,
+              sources: [ChatSourceEnum.unknown]
+            })
+          ).toEqual({
+            list: [{ userId: 'pad-user', source: `${ChatSourceEnum.share} `, count: 1 }],
+            total: 1
+          });
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              matchedUserIds,
+              sources: [`${ChatSourceEnum.share} `]
+            })
+          ).toEqual({ list: [], total: 0 });
+        }
+        const legacyPadCharts = await repo.getChartAggregates({
+          teamId,
+          appId: legacyPadAppId,
+          dateStart: start,
+          dateEnd: end,
+          offsetMilliseconds: 0,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        expect(
+          [...legacyPadCharts.sourceCounts].sort((a, b) => a.source.localeCompare(b.source))
+        ).toEqual([
+          {
+            timestamp: Date.parse('2026-11-02T00:00:00.000Z'),
+            source: ChatSourceEnum.share,
+            count: 1
+          },
+          {
+            timestamp: Date.parse('2026-11-02T00:00:00.000Z'),
+            source: ChatSourceEnum.unknown,
+            count: 1
+          }
+        ]);
+
+        // 来源筛选参数预算回归：传入 5,001 个含重复 share 与无效来源的取值时，结果与 ['share'] 等价且 OceanBase 单条 SQL 参数 <= 2,000。
+        const bloatedSources = [
+          ChatSourceEnum.share,
+          ...Array.from({ length: 2500 }, () => ChatSourceEnum.share),
+          ...Array.from({ length: 2500 }, (_, idx) => `invalid-source-${idx}`)
+        ];
+        expect(bloatedSources).toHaveLength(5001);
+        const expectedShareUsers = await repo.aggregateUsers({
+          teamId,
+          appId: legacyPadAppId,
+          dateStart: start,
+          dateEnd: end,
+          sources: [ChatSourceEnum.share]
+        });
+        const expectedShareCharts = await repo.getChartAggregates({
+          teamId,
+          appId: legacyPadAppId,
+          dateStart: start,
+          dateEnd: end,
+          sources: [ChatSourceEnum.share],
+          offsetMilliseconds: 0,
+          retentionOffsetMilliseconds: DAY_MS,
+          userTimespan: AppLogTimespanEnum.day,
+          sourceTimespan: AppLogTimespanEnum.day
+        });
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          const capture = createOceanBaseExplainCapture<AppChatLogsDatabase>({
+            executor: obDb,
+            repoToken: AppChatLogRepoToken,
+            datasource: 'log'
+          });
+          let actualUsers: Awaited<ReturnType<typeof repo.aggregateUsers>> | undefined;
+          const userQueries = await capture.captureNonTx(async () => {
+            actualUsers = await repo.aggregateUsers({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              sources: bloatedSources
+            });
+          });
+          expect(actualUsers).toEqual(expectedShareUsers);
+          expect(userQueries.length).toBeGreaterThan(0);
+          for (const query of userQueries) {
+            expect(query.parameters.length).toBeLessThanOrEqual(2_000);
+          }
+
+          let actualCharts: Awaited<ReturnType<typeof repo.getChartAggregates>> | undefined;
+          const chartQueries = await capture.captureNonTx(async () => {
+            actualCharts = await repo.getChartAggregates({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              sources: bloatedSources,
+              offsetMilliseconds: 0,
+              retentionOffsetMilliseconds: DAY_MS,
+              userTimespan: AppLogTimespanEnum.day,
+              sourceTimespan: AppLogTimespanEnum.day
+            });
+          });
+          expect(actualCharts).toEqual(expectedShareCharts);
+          expect(chartQueries.length).toBeGreaterThan(0);
+          for (const query of chartQueries) {
+            expect(query.parameters.length).toBeLessThanOrEqual(2_000);
+          }
+        } else {
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              sources: bloatedSources
+            })
+          ).toEqual(expectedShareUsers);
+          expect(
+            await repo.getChartAggregates({
+              teamId,
+              appId: legacyPadAppId,
+              dateStart: start,
+              dateEnd: end,
+              sources: bloatedSources,
+              offsetMilliseconds: 0,
+              retentionOffsetMilliseconds: DAY_MS,
+              userTimespan: AppLogTimespanEnum.day,
+              sourceTimespan: AppLogTimespanEnum.day
+            })
+          ).toEqual(expectedShareCharts);
+        }
+
         // userIdSearch 转义正则字符并与 matchedUserIds 并集过滤
         const searchedUnion = await repo.aggregateUsers({
           teamId,
@@ -1573,37 +1759,48 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           await obDb.insertInto(AppChatLogTableName).values(noiseRows).execute();
           await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
 
-          const explainAgg = await sql`
-            EXPLAIN SELECT \`user_id\`, COALESCE(\`publish_source_type\`, \`source\`) AS \`raw_source\`, COUNT(*) AS \`cnt\`
-            FROM \`app_chat_logs\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`app_id\` = ${appId}
-              AND \`update_time\` >= ${dateStart}
-              AND \`update_time\` <= ${dateEnd}
-              AND OCTET_LENGTH(\`user_id\`) > 0
-              AND CAST(\`user_id\` AS BINARY) IN (${Buffer.from('u1', 'utf8')}, ${Buffer.from('u1 ', 'utf8')})
-            GROUP BY \`user_id\`, CAST(\`user_id\` AS BINARY), COALESCE(\`publish_source_type\`, \`source\`)
-          `.execute(obDb);
-          const explainAggText = explainAgg.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainAggText).toContain('fg_acl_team_app_ut_usr');
-          expect(explainAggText).not.toContain('TABLE FULL SCAN');
+          const explainCapture = createOceanBaseExplainCapture<AppChatLogsDatabase>({
+            executor: obDb,
+            repoToken: AppChatLogRepoToken,
+            datasource: 'log'
+          });
+          const aggQueries = await explainCapture.captureNonTx(() =>
+            repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart,
+              dateEnd,
+              matchedUserIds: ['u1', 'u1 ']
+            })
+          );
+          const aggPlans = await explainCapture.explainQueries(aggQueries);
+          const explainAgg = aggPlans.find((item) => item.sql.toLowerCase().includes('group by'));
+          expect(explainAgg).toBeDefined();
+          expect(explainAgg!.plan).toContain('fg_acl_team_app_ut_usr');
+          expect(explainAgg!.plan).not.toContain('TABLE FULL SCAN');
 
-          const explainPrior = await sql`
-            EXPLAIN SELECT \`_id\`
-            FROM \`app_chat_logs\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`app_id\` = ${appId}
-              AND ${sqlIndexedBinaryEq('user_id', 'u1 ')}
-              AND \`create_time\` < ${day2}
-            LIMIT 1
-          `.execute(obDb);
-          const explainPriorText = explainPrior.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainPriorText).toContain('fg_acl_usr_ct');
-          expect(explainPriorText).not.toContain('TABLE FULL SCAN');
+          const priorQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.recordChatRound({
+              data: {
+                teamId,
+                appId,
+                chatId: 'explain-new-chat',
+                userId: 'u1 ',
+                source: ChatSourceEnum.api,
+                now: day2,
+                totalPointsDelta: 1
+              },
+              tx
+            })
+          );
+          const priorPlans = await explainCapture.explainQueries(priorQueries);
+          const explainPrior = priorPlans.find(
+            (item) =>
+              item.sql.includes('`create_time` <') && item.sql.toLowerCase().includes('limit')
+          );
+          expect(explainPrior).toBeDefined();
+          expect(explainPrior!.plan).toContain('fg_acl_usr_ct');
+          expect(explainPrior!.plan).not.toContain('TABLE FULL SCAN');
         }
       });
 
@@ -1817,30 +2014,32 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           await obDb
             .insertInto(AppChatLogTableName)
             .values([
-              // 同 (teamId, appId) 活跃窗口内补 40 条其他会话噪声行，确保优化器优先选用 fg_acl_chat_ut 而非仅按 update_time 反向扫描。
-              ...Array.from({ length: 40 }, (_, idx) => ({
-                _id: createEntityId(),
-                team_id: teamId,
-                app_id: appId,
-                chat_id: `same-app-noise-${idx}`,
-                user_id: `same-app-user-${idx}`,
-                active_chat_key: null,
-                publish_source_type: ChatSourceEnum.api,
-                publish_source_id: null,
-                source: ChatSourceEnum.api,
-                source_name: null,
-                create_time: t0,
-                update_time: t1,
-                chat_item_count: 1,
-                error_count: 0,
-                total_points: 0,
-                total_input_tokens: 0,
-                total_output_tokens: 0,
-                good_feedback_count: 0,
-                bad_feedback_count: 0,
-                total_response_time: 0,
-                is_first_chat: 1
-              })),
+              // 同 (teamId, appId) 与 (teamId, legacyAppId) 活跃窗口内各补 40 条其他会话噪声行，确保优化器优先选用 fg_acl_chat_ut 而非仅按 update_time 反向扫描。
+              ...[appId, legacyAppId].flatMap((targetAppId) =>
+                Array.from({ length: 40 }, (_, idx) => ({
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  app_id: targetAppId,
+                  chat_id: `same-app-noise-${idx}`,
+                  user_id: `same-app-user-${idx}`,
+                  active_chat_key: null,
+                  publish_source_type: ChatSourceEnum.api,
+                  publish_source_id: null,
+                  source: ChatSourceEnum.api,
+                  source_name: null,
+                  create_time: t0,
+                  update_time: t1,
+                  chat_item_count: 1,
+                  error_count: 0,
+                  total_points: 0,
+                  total_input_tokens: 0,
+                  total_output_tokens: 0,
+                  good_feedback_count: 0,
+                  bad_feedback_count: 0,
+                  total_response_time: 0,
+                  is_first_chat: 1
+                }))
+              ),
               ...Array.from({ length: 120 }, (_, idx) => ({
                 _id: createEntityId(),
                 team_id: noiseTeamId,
@@ -1868,57 +2067,129 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             .execute();
           await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
 
-          const explainFallback = await sql`
-            EXPLAIN SELECT \`_id\`
-            FROM \`app_chat_logs\`
-            WHERE \`team_id\` = ${teamId}
-              AND \`app_id\` = ${appId}
-              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
-              AND \`active_chat_key\` IS NULL
-              AND \`update_time\` >= ${t0}
-            ORDER BY \`update_time\` DESC, \`_id\` DESC
-            LIMIT 1
-          `.execute(obDb);
-          const explainFallbackText = explainFallback.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainFallbackText).toContain('fg_acl_chat_ut');
-          expect(explainFallbackText).not.toContain('TABLE FULL SCAN');
+          const explainCapture = createOceanBaseExplainCapture<AppChatLogsDatabase>({
+            executor: obDb,
+            repoToken: AppChatLogRepoToken,
+            datasource: 'log'
+          });
+          // 使用真实无槽位历史会话 'legacy-c ' 触发 fallback SELECT 与 UPDATE，避免手写 SQL 漂移。
+          const fallbackQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.recordChatRound({
+              data: {
+                teamId,
+                appId: legacyAppId,
+                chatId: 'legacy-c ',
+                userId: 'legacy-u2',
+                source: ChatSourceEnum.api,
+                now: t2,
+                totalPointsDelta: 1
+              },
+              tx
+            })
+          );
+          const fallbackPlans = await explainCapture.explainQueries(fallbackQueries);
+          const explainFallback = fallbackPlans.find(
+            (item) =>
+              item.sql.includes('`active_chat_key` is null') &&
+              item.sql.toLowerCase().includes('for update')
+          );
+          expect(explainFallback).toBeDefined();
+          expect(explainFallback!.plan).toContain('fg_acl_chat_ut');
+          expect(explainFallback!.plan).not.toContain('TABLE FULL SCAN');
 
-          const explainFeedback = await sql`
-            EXPLAIN UPDATE \`app_chat_logs\`
-            SET \`good_feedback_count\` = COALESCE(\`good_feedback_count\`, 0) + 1
-            WHERE \`team_id\` = ${teamId}
-              AND \`app_id\` = ${appId}
-              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
-            ORDER BY \`create_time\` DESC, \`_id\` DESC
-            LIMIT 1
-          `.execute(obDb);
-          const explainFeedbackText = explainFeedback.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainFeedbackText).toContain('fg_acl_chat_ut');
-          expect(explainFeedbackText).not.toContain('TABLE FULL SCAN');
+          const feedbackQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.incrementLatestFeedback({
+              data: {
+                teamId,
+                appId,
+                chatId: 'c1 ',
+                goodFeedbackDelta: 1,
+                badFeedbackDelta: 0
+              },
+              tx
+            })
+          );
+          const feedbackPlans = await explainCapture.explainQueries(feedbackQueries);
+          const explainFeedback = feedbackPlans.find((item) =>
+            item.sql.trimStart().toLowerCase().startsWith('update')
+          );
+          expect(explainFeedback).toBeDefined();
+          expect(explainFeedback!.plan).toContain('fg_acl_chat_ut');
+          expect(explainFeedback!.plan).not.toContain('TABLE FULL SCAN');
 
-          const explainMetrics = await sql`
-            EXPLAIN UPDATE \`app_chat_logs\`
-            SET \`chat_item_count\` = COALESCE(\`chat_item_count\`, 0) + 1
-            WHERE \`team_id\` = ${teamId}
-              AND \`app_id\` = ${appId}
-              AND ${sqlIndexedBinaryEq('chat_id', 'c1 ')}
-              AND \`update_time\` >= ${t0}
-            ORDER BY \`update_time\` DESC, \`_id\` DESC
-            LIMIT 1
-          `.execute(obDb);
-          const explainMetricsText = explainMetrics.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainMetricsText).toContain('fg_acl_chat_ut');
-          expect(explainMetricsText).not.toContain('TABLE FULL SCAN');
+          const metricsQueries = await explainCapture.captureRolledBackTx((tx) =>
+            repo.incrementActiveBucketMetrics({
+              data: {
+                teamId,
+                appId,
+                chatId: 'c1 ',
+                now: t2,
+                totalPointsDelta: 1
+              },
+              tx
+            })
+          );
+          const metricsPlans = await explainCapture.explainQueries(metricsQueries);
+          const explainMetrics = metricsPlans.find((item) =>
+            item.sql.trimStart().toLowerCase().startsWith('update')
+          );
+          expect(explainMetrics).toBeDefined();
+          expect(explainMetrics!.plan).toContain('fg_acl_chat_ut');
+          expect(explainMetrics!.plan).not.toContain('TABLE FULL SCAN');
 
-          // NO_BACKSLASH_ESCAPES 下验证含反斜杠的 chat_id / user_id 在首聊判定、历史槽位复用、指标与反馈更新中均精确匹配。
-          // 沿用仓库现有约定：先在默认 sql_mode 下写入含单/双反斜杠基线行，再切到 NO_BACKSLASH_ESCAPES 执行查询与更新
-          // （Kysely MysqlDialect 走 mysql2 文本协议，写路径的 NO_BACKSLASH_ESCAPES 逃逸由独立基础设施议题跟进）。
+          // 跨团队看板窄时间窗与窗外噪声对照：1,200 条分布于 2026-12-01 全天，起点收窄至 19:30 UTC 时须命中 fg_acl_create_time（零全表扫、零 FORCE INDEX）。
+          const dashDayStartMs = Date.parse('2026-12-01T00:00:00.000Z');
+          const dashNarrowStart = new Date('2026-12-01T19:30:00.000Z');
+          const dashRows = Array.from({ length: 1200 }, (_, idx) => {
+            const ts = new Date(dashDayStartMs + idx * 72_000);
+            return {
+              _id: createEntityId(),
+              team_id: noiseTeamId,
+              app_id: noiseAppId,
+              chat_id: `dash-chat-${idx}`,
+              user_id: `dash-user-${idx}`,
+              active_chat_key: null,
+              publish_source_type: ChatSourceEnum.api,
+              publish_source_id: null,
+              source: ChatSourceEnum.api,
+              source_name: null,
+              create_time: ts,
+              update_time: ts,
+              chat_item_count: 1,
+              error_count: 0,
+              total_points: 0,
+              total_input_tokens: 0,
+              total_output_tokens: 0,
+              good_feedback_count: 0,
+              bad_feedback_count: 0,
+              total_response_time: 0,
+              is_first_chat: 1
+            };
+          });
+          for (let i = 0; i < dashRows.length; i += 300) {
+            await obDb
+              .insertInto(AppChatLogTableName)
+              .values(dashRows.slice(i, i + 300))
+              .execute();
+          }
+          await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
+          const dashQueries = await explainCapture.captureNonTx(() =>
+            repo.getDashboardChatFormStats({
+              startTime: dashNarrowStart,
+              timezone: 'UTC',
+              granularity: 'day'
+            })
+          );
+          const dashPlans = await explainCapture.explainQueries(dashQueries);
+          const dashPlan = dashPlans.find((item) =>
+            item.sql.toLowerCase().includes('group by `bucket_date`')
+          );
+          expect(dashPlan).toBeDefined();
+          expect(dashPlan!.plan).toContain('fg_acl_create_time');
+          expect(dashPlan!.plan).not.toContain('TABLE FULL SCAN');
+
+          // NO_BACKSLASH_ESCAPES 会话内直接新写含反斜杠与双引号的 chat_id / user_id / source_name，
+          // 并验证同会话与恢复模式后的首聊判定、指标与反馈更新均精确命中原值、零双反斜杠 5C5C。
           const slashAppId = createEntityId();
           const legacySlashId = createEntityId();
           await obDb
@@ -1972,17 +2243,6 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
               }
             ])
             .execute();
-          await repo.recordChatRound({
-            data: {
-              teamId,
-              appId: slashAppId,
-              chatId: 'chat\\a',
-              userId: 'user\\b',
-              source: ChatSourceEnum.api,
-              now: t0,
-              totalPointsDelta: 1
-            }
-          });
 
           await runInTransaction(
             async (tx) => {
@@ -1999,6 +2259,19 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
                 SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
               `.execute(txDb);
               try {
+                await repo.recordChatRound({
+                  data: {
+                    teamId,
+                    appId: slashAppId,
+                    chatId: 'chat\\a',
+                    userId: 'user\\b',
+                    source: ChatSourceEnum.api,
+                    sourceName: 'src "q" \\ s',
+                    now: t0,
+                    totalPointsDelta: 1
+                  },
+                  tx
+                });
                 await repo.recordChatRound({
                   data: {
                     teamId,
@@ -2078,6 +2351,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
                   .select([
                     '_id',
                     'chat_id',
+                    'source_name',
                     'is_first_chat',
                     'chat_item_count',
                     'total_points',
@@ -2088,11 +2362,20 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
                   .execute();
                 const byChat = new Map(slashRows.map((row) => [row.chat_id, row]));
                 expect(byChat.get('chat\\a')).toMatchObject({
+                  source_name: 'src "q" \\ s',
                   is_first_chat: 1,
                   chat_item_count: 2,
                   total_points: 5,
                   good_feedback_count: 1
                 });
+                const rawHex = await sql<{ chatHex: string }>`
+                  SELECT HEX(\`chat_id\`) AS \`chatHex\`
+                  FROM \`app_chat_logs\`
+                  WHERE \`_id\` = ${byChat.get('chat\\a')!._id}
+                `.execute(txDb);
+                expect(rawHex.rows[0]?.chatHex).toBe(
+                  Buffer.from('chat\\a', 'utf8').toString('hex').toUpperCase()
+                );
                 expect(byChat.get('chat-other')).toMatchObject({
                   is_first_chat: 0
                 });
@@ -2111,6 +2394,17 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             },
             { dialect: 'oceanbase', datasource: 'log' }
           );
+          expect(
+            await repo.incrementLatestFeedback({
+              data: {
+                teamId,
+                appId: slashAppId,
+                chatId: 'chat\\a',
+                goodFeedbackDelta: 0,
+                badFeedbackDelta: 1
+              }
+            })
+          ).toBe(true);
         }
       });
 

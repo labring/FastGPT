@@ -16,7 +16,7 @@ import {
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { getOceanBaseExecutor, sqlBinaryEq } from '@fastgpt/dal/db/oceanbase/base';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -25,7 +25,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -46,6 +45,7 @@ import {
   type OpsEventsDatabase
 } from '../../../db/repos/opsEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from './contractHelpers';
+import { createOceanBaseExplainCapture } from './oceanbaseExplainTestHelpers';
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -1390,22 +1390,29 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           await obDb.insertInto(OpsEventTableName).values(noiseRows).execute();
           await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
 
-          const explainRes = await sql`
-            EXPLAIN SELECT \`_id\`, \`created_at\`
-            FROM \`ops_events\`
-            WHERE \`domain\` = 'sandbox'
-              AND \`created_at\` >= ${since}
-              AND \`expire_at\` > UTC_TIMESTAMP(3)
-              AND ${sqlBinaryEq('team_id', teamId)}
-              AND CAST(\`user_id\` AS BINARY) IN (${Buffer.from('u1', 'utf8')}, ${Buffer.from('u1 ', 'utf8')})
-            ORDER BY \`created_at\` DESC, \`_id\` DESC
-            LIMIT 10
-          `.execute(obDb);
-          const explainText = explainRes.rows
-            .map((row) => String(Object.values(row ?? {}).join(' ')))
-            .join('\n');
-          expect(explainText).toContain('fg_ops_evt_dom_ct_id');
-          expect(explainText).not.toContain('TABLE FULL SCAN');
+          const explainCapture = createOceanBaseExplainCapture<OpsEventsDatabase>({
+            executor: obDb,
+            repoToken: OpsEventRepoToken,
+            datasource: 'log'
+          });
+          const userFilterQueries = await explainCapture.captureNonTx(() =>
+            repo.findPage({
+              domain: 'sandbox',
+              since,
+              matchedUserIds: ['u1', 'u1 '],
+              offset: 0,
+              pageSize: 10
+            })
+          );
+          const userFilterPlans = await explainCapture.explainQueries(userFilterQueries);
+          const userPagePlan = userFilterPlans.find(
+            (item) =>
+              item.sql.toLowerCase().includes('order by') &&
+              item.sql.toLowerCase().includes('limit')
+          );
+          expect(userPagePlan).toBeDefined();
+          expect(userPagePlan!.plan).toContain('fg_ops_evt_dom_ct_id');
+          expect(userPagePlan!.plan).not.toContain('TABLE FULL SCAN');
         }
       });
 
@@ -1616,6 +1623,58 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
                   tx
                 });
                 expect(modeRecent.map((item) => item._id)).toEqual([createdSlash._id]);
+
+                // 同会话直接新写含 " 与 \ 的文本和 JSON detail，验证零 ERROR 3140 与无翻倍 5C5C。
+                const freshResId = 'res\\fresh\\1';
+                const freshTeamId = 'team\\fresh\\1';
+                const freshMessage = 'fresh "quote" \\ backslash';
+                const freshDetail = {
+                  phase: 'create "sandbox" \\ init',
+                  upstreamCode: 'ERR\\"1'
+                };
+                const freshCreated = await repo.create({
+                  data: {
+                    domain: 'sandbox',
+                    createdAt: dbNow,
+                    level: 'error',
+                    operation: 'provision',
+                    category: 'pod_ready_timeout',
+                    teamId: freshTeamId,
+                    resourceId: freshResId,
+                    message: freshMessage,
+                    detail: freshDetail
+                  },
+                  tx
+                });
+                const freshByRes = await repo.listRecentByResource({
+                  domain: 'sandbox',
+                  resourceId: freshResId,
+                  limit: 10,
+                  tx
+                });
+                expect(freshByRes).toHaveLength(1);
+                expect(freshByRes[0]?._id).toBe(freshCreated._id);
+                expect(freshByRes[0]?.message).toBe(freshMessage);
+                expect(freshByRes[0]?.detail).toEqual(freshDetail);
+                const freshPage = await repo.findPage({
+                  domain: 'sandbox',
+                  since,
+                  teamId: freshTeamId,
+                  resourceId: freshResId,
+                  offset: 0,
+                  pageSize: 10,
+                  tx
+                });
+                expect(freshPage.total).toBe(1);
+                expect(freshPage.list[0]?._id).toBe(freshCreated._id);
+                const rawHex = await sql<{ resHex: string }>`
+                  SELECT HEX(\`resource_id\`) AS \`resHex\`
+                  FROM \`ops_events\`
+                  WHERE \`_id\` = ${freshCreated._id}
+                `.execute(txDb);
+                expect(rawHex.rows[0]?.resHex).toBe(
+                  Buffer.from(freshResId, 'utf8').toString('hex').toUpperCase()
+                );
               } finally {
                 await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
               }
@@ -1649,15 +1708,19 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             .execute();
           await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
 
-          const recentPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () =>
-              repo.listRecentByResource({
-                domain: 'sandbox',
-                resourceId: exactResSlash,
-                limit: 10
-              })
+          const explainCapture = createOceanBaseExplainCapture<OpsEventsDatabase>({
+            executor: obDb,
+            repoToken: OpsEventRepoToken,
+            datasource: 'log'
           });
+          const recentQueries = await explainCapture.captureNonTx(() =>
+            repo.listRecentByResource({
+              domain: 'sandbox',
+              resourceId: exactResSlash,
+              limit: 10
+            })
+          );
+          const recentPlans = await explainCapture.explainQueries(recentQueries);
           const recentPlan = recentPlans.find((item) =>
             item.sql.toLowerCase().includes('from `ops_events`')
           );
@@ -1665,17 +1728,16 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           expect(recentPlan!.plan).toContain('fg_ops_evt_dom_res_ct_id');
           expect(recentPlan!.plan).not.toContain('TABLE FULL SCAN');
 
-          const pagePlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () =>
-              repo.findPage({
-                domain: 'sandbox',
-                since,
-                resourceId: exactResSlash,
-                offset: 0,
-                pageSize: 10
-              })
-          });
+          const pageQueries = await explainCapture.captureNonTx(() =>
+            repo.findPage({
+              domain: 'sandbox',
+              since,
+              resourceId: exactResSlash,
+              offset: 0,
+              pageSize: 10
+            })
+          );
+          const pagePlans = await explainCapture.explainQueries(pageQueries);
           const pagePlan = pagePlans.find(
             (item) =>
               item.sql.toLowerCase().includes('order by') &&
@@ -1712,18 +1774,17 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             .execute();
           await sql`ANALYZE TABLE \`ops_events\``.execute(obDb);
 
-          const multiChunkPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: () =>
-              repo.findPage({
-                domain: 'sandbox',
-                since: new Date(dbNow.getTime() - 1_000 * 1_000),
-                keyword: 'bulk-cursor-',
-                matchedUserIds: Array.from({ length: 501 }, (_, idx) => `u-extra-${idx}`),
-                offset: 500,
-                pageSize: 5
-              })
-          });
+          const multiChunkQueries = await explainCapture.captureNonTx(() =>
+            repo.findPage({
+              domain: 'sandbox',
+              since: new Date(dbNow.getTime() - 1_000 * 1_000),
+              keyword: 'bulk-cursor-',
+              matchedUserIds: Array.from({ length: 501 }, (_, idx) => `u-extra-${idx}`),
+              offset: 500,
+              pageSize: 5
+            })
+          );
+          const multiChunkPlans = await explainCapture.explainQueries(multiChunkQueries);
           const cursorOrPlan = multiChunkPlans.find((item) => {
             const lowerSql = item.sql.toLowerCase();
             return (

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { InsertObject, Kysely } from 'kysely';
+import type { InsertObject, Kysely, RawBuilder } from 'kysely';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -7,7 +7,9 @@ import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors'
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlIndexedBinaryEq
+  sqlIndexedBinaryEq,
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -178,7 +180,7 @@ export class OceanBaseTrackRepository
     selectExisting: (
       executor: Kysely<TracksDatabase>
     ) => Promise<Array<{ _id: string; data: unknown }>>;
-    buildUpdatedData: (existingData: unknown) => string;
+    buildUpdatedData: (existingData: unknown) => RawBuilder<string>;
   } {
     if (bucket.kind === 'workflowBuilderClick') {
       return {
@@ -193,7 +195,7 @@ export class OceanBaseTrackRepository
           create_time: bucket.createTime,
           dataset_id: null,
           count_bucket_key: null,
-          data: JSON.stringify({ count: bucket.count })
+          data: sqlOceanBaseJsonLiteral(JSON.stringify({ count: bucket.count }))
         },
         selectExisting: (executor) =>
           executor
@@ -207,10 +209,12 @@ export class OceanBaseTrackRepository
         buildUpdatedData: (existingData) => {
           const parsed = parseOceanBaseJsonColumn(existingData);
           const existingObj = isPlainRecord(parsed) ? parsed : {};
-          return JSON.stringify({
-            ...existingObj,
-            count: readFinitePositiveNumber(existingObj.count) + bucket.count
-          });
+          return sqlOceanBaseJsonLiteral(
+            JSON.stringify({
+              ...existingObj,
+              count: readFinitePositiveNumber(existingObj.count) + bucket.count
+            })
+          );
         }
       };
     }
@@ -224,15 +228,17 @@ export class OceanBaseTrackRepository
           event: TrackEnum.datasetSearch,
           event_id: null,
           uid: null,
-          team_id: bucket.teamId,
+          team_id: sqlOceanBaseUtf8Bin(bucket.teamId),
           tmb_id: null,
           create_time: bucket.createTime,
-          dataset_id: bucket.datasetId,
+          dataset_id: sqlOceanBaseUtf8Bin(bucket.datasetId),
           count_bucket_key: bucketKey,
-          data: JSON.stringify({
-            datasetId: bucket.datasetId,
-            count: bucket.count
-          })
+          data: sqlOceanBaseJsonLiteral(
+            JSON.stringify({
+              datasetId: bucket.datasetId,
+              count: bucket.count
+            })
+          )
         },
         selectExisting: (executor) =>
           selectByCountBucketKeyOrFallback({
@@ -254,10 +260,12 @@ export class OceanBaseTrackRepository
         buildUpdatedData: (existingData) => {
           const parsed = parseOceanBaseJsonColumn(existingData);
           const currentCount = isPlainRecord(parsed) ? readFinitePositiveNumber(parsed.count) : 0;
-          return JSON.stringify({
-            datasetId: bucket.datasetId,
-            count: currentCount + bucket.count
-          });
+          return sqlOceanBaseJsonLiteral(
+            JSON.stringify({
+              datasetId: bucket.datasetId,
+              count: currentCount + bucket.count
+            })
+          );
         }
       };
     }
@@ -269,14 +277,16 @@ export class OceanBaseTrackRepository
         event: TrackEnum.teamChatQPM,
         event_id: null,
         uid: null,
-        team_id: bucket.teamId,
+        team_id: sqlOceanBaseUtf8Bin(bucket.teamId),
         tmb_id: null,
         create_time: bucket.createTime,
         dataset_id: null,
         count_bucket_key: bucketKey,
-        data: JSON.stringify({
-          requestCount: bucket.count
-        })
+        data: sqlOceanBaseJsonLiteral(
+          JSON.stringify({
+            requestCount: bucket.count
+          })
+        )
       },
       selectExisting: (executor) =>
         selectByCountBucketKeyOrFallback({
@@ -299,9 +309,11 @@ export class OceanBaseTrackRepository
         const currentCount = isPlainRecord(parsed)
           ? readFinitePositiveNumber(parsed.requestCount)
           : 0;
-        return JSON.stringify({
-          requestCount: currentCount + bucket.count
-        });
+        return sqlOceanBaseJsonLiteral(
+          JSON.stringify({
+            requestCount: currentCount + bucket.count
+          })
+        );
       }
     };
   }
@@ -344,15 +356,15 @@ export class OceanBaseTrackRepository
           .insertInto(TrackTableName)
           .values({
             _id,
-            event: parsed.event,
-            event_id: parsed.eventId ?? null,
-            uid: parsed.uid ?? null,
-            team_id: parsed.teamId ?? null,
-            tmb_id: parsed.tmbId ?? null,
+            event: sqlOceanBaseUtf8Bin(parsed.event),
+            event_id: parsed.eventId !== undefined ? sqlOceanBaseUtf8Bin(parsed.eventId) : null,
+            uid: parsed.uid !== undefined ? sqlOceanBaseUtf8Bin(parsed.uid) : null,
+            team_id: parsed.teamId !== undefined ? sqlOceanBaseUtf8Bin(parsed.teamId) : null,
+            tmb_id: parsed.tmbId !== undefined ? sqlOceanBaseUtf8Bin(parsed.tmbId) : null,
             create_time: createTime,
-            dataset_id: datasetId,
+            dataset_id: datasetId !== null ? sqlOceanBaseUtf8Bin(datasetId) : null,
             count_bucket_key: null,
-            data: dataJson
+            data: dataJson !== null ? sqlOceanBaseJsonLiteral(dataJson) : null
           })
           .execute()
       );

@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -43,6 +43,7 @@ import {
   type TracksDatabase
 } from '../../../../db/repos/track/oceanbase/table';
 import { parseJsonIfStr } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 describe('TrackRepository Phase 1B topology & schema guards', () => {
   afterEach(async () => {
@@ -156,7 +157,11 @@ describe('TrackRepository Phase 1B topology & schema guards', () => {
         return { rows: [], numAffectedRows: 1n };
       }
       if (normalized.startsWith('INSERT')) {
-        if (q.parameters.includes('t-primary')) {
+        if (
+          q.parameters.some((param) =>
+            Buffer.isBuffer(param) ? param.toString('utf8') === 't-primary' : param === 't-primary'
+          )
+        ) {
           primaryErrCount += 1;
           throw Object.assign(new Error("Duplicate entry 'x' for key 'PRIMARY'"), {
             errno: 1062,
@@ -1275,87 +1280,82 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
 
         await sql.raw('ANALYZE TABLE `tracks`').execute(obDb);
 
-        const capturedSelects: Array<{ sql: string; parameters: readonly unknown[] }> = [];
-        const executor = obDb.getExecutor();
-        const origExecuteQuery = executor.executeQuery.bind(executor);
-        const execSpy = vi
-          .spyOn(executor, 'executeQuery')
-          .mockImplementation((compiledQuery, queryId) => {
-            if (compiledQuery.sql.trimStart().toUpperCase().startsWith('SELECT')) {
-              capturedSelects.push({
-                sql: compiledQuery.sql,
-                parameters: compiledQuery.parameters
-              });
-            }
-            return origExecuteQuery(compiledQuery, queryId);
-          });
+        const flushBatchItems = [
+          {
+            event: TrackEnum.datasetSearch,
+            teamId: 'explain-keyed-team',
+            datasetId: 'explain-keyed-ds',
+            count: 2,
+            createTime: keyedBucketTime
+          },
+          {
+            event: TrackEnum.teamChatQPM,
+            teamId: 'explain-keyed-team',
+            count: 4,
+            createTime: keyedBucketTime
+          },
+          {
+            event: TrackEnum.datasetSearch,
+            teamId: 'explain-legacy-team',
+            datasetId: 'explain-legacy-ds',
+            count: 5,
+            createTime: legacyBucketTime
+          },
+          {
+            event: TrackEnum.teamChatQPM,
+            teamId: 'explain-legacy-team',
+            count: 6,
+            createTime: legacyBucketTime
+          }
+        ] as const;
 
-        const managedTx = createManagedDbSession({
-          dialect: 'oceanbase',
-          datasource: 'main',
-          nativeTx: obDb
+        const explainCapture = createOceanBaseExplainCapture<TracksDatabase>({
+          executor: obDb,
+          repoToken: TrackRepoToken,
+          datasource: 'main'
         });
-        try {
-          await repo.flushCountBatch({
-            items: [
-              {
-                event: TrackEnum.datasetSearch,
-                teamId: 'explain-keyed-team',
-                datasetId: 'explain-keyed-ds',
-                count: 2,
-                createTime: keyedBucketTime
-              },
-              {
-                event: TrackEnum.teamChatQPM,
-                teamId: 'explain-keyed-team',
-                count: 4,
-                createTime: keyedBucketTime
-              },
-              {
-                event: TrackEnum.datasetSearch,
-                teamId: 'explain-legacy-team',
-                datasetId: 'explain-legacy-ds',
-                count: 5,
-                createTime: legacyBucketTime
-              },
-              {
-                event: TrackEnum.teamChatQPM,
-                teamId: 'explain-legacy-team',
-                count: 6,
-                createTime: legacyBucketTime
-              }
-            ],
-            tx: managedTx.session
-          });
-        } finally {
-          managedTx.dispose('committed');
-          execSpy.mockRestore();
-        }
+        const capturedQueries = await explainCapture.captureRolledBackTx((tx) =>
+          repo.flushCountBatch({
+            items: [...flushBatchItems],
+            tx
+          })
+        );
+        const explainedEntries = await explainCapture.explainQueries(capturedQueries);
+        const selectEntries = explainedEntries.filter((entry) =>
+          entry.sql.trimStart().toUpperCase().startsWith('SELECT')
+        );
+        const updateEntries = explainedEntries.filter((entry) =>
+          entry.sql.trimStart().toUpperCase().startsWith('UPDATE')
+        );
 
-        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查，共 6 条 SELECT ... FOR UPDATE
-        expect(capturedSelects).toHaveLength(6);
-        const plans: string[] = [];
-        for (const query of capturedSelects) {
-          expect(query.sql.toUpperCase()).not.toContain(' OR ');
-          const explainRes = await obDb.executeQuery<{ 'Query Plan'?: string }>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          const planText = explainRes.rows.map((row) => row['Query Plan'] ?? '').join('\n');
-          plans.push(planText);
-          expect(planText).not.toContain('TABLE FULL SCAN');
+        // keyed buckets 仅触发 1 次 count_bucket_key 查询；legacy buckets 先查 count_bucket_key 再走复合索引回查，共 6 条 SELECT ... FOR UPDATE 与 4 条 UPDATE
+        expect(selectEntries).toHaveLength(6);
+        expect(updateEntries).toHaveLength(4);
+        for (const entry of explainedEntries) {
+          expect(entry.plan).not.toContain('TABLE FULL SCAN');
+        }
+        for (const entry of selectEntries) {
+          expect(entry.sql.toUpperCase()).not.toContain(' OR ');
         }
 
         // 按 sortKey 排序执行：datasetSearch(keyed) -> datasetSearch(legacy) -> teamChatQPM(keyed) -> teamChatQPM(legacy)
-        expect(plans[0]).toContain('TABLE GET');
-        expect(plans[0]).toContain(TrackCountBucketUniqueKeyName);
-        expect(plans[1]).toContain('TABLE GET');
-        expect(plans[1]).toContain(TrackCountBucketUniqueKeyName);
-        expect(plans[2]).toContain('fg_trk_ds_search');
-        expect(plans[3]).toContain('TABLE GET');
-        expect(plans[3]).toContain(TrackCountBucketUniqueKeyName);
-        expect(plans[4]).toContain('TABLE GET');
-        expect(plans[4]).toContain(TrackCountBucketUniqueKeyName);
-        expect(plans[5]).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
+        expect(selectEntries[0]!.plan).toContain('TABLE GET');
+        expect(selectEntries[0]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[1]!.plan).toContain('TABLE GET');
+        expect(selectEntries[1]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[2]!.plan).toContain('fg_trk_ds_search');
+        expect(selectEntries[3]!.plan).toContain('TABLE GET');
+        expect(selectEntries[3]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[4]!.plan).toContain('TABLE GET');
+        expect(selectEntries[4]!.plan).toContain(TrackCountBucketUniqueKeyName);
+        expect(selectEntries[5]!.plan).toMatch(/fg_trk_(?:evt_ct|ds_search)/);
+        for (const entry of updateEntries) {
+          expect(entry.plan).toContain('TABLE GET');
+          expect(entry.plan).toContain('range_key([tracks._id])');
+        }
+
+        // 真正提交执行并核验计数合并结果未受回滚采样影响
+        await repo.flushCountBatch({ items: [...flushBatchItems] });
 
         const legacyDsUpdated = (await findRawTrackRowsByEvent(TrackEnum.datasetSearch)).find(
           (row) => row.teamId === 'explain-legacy-team'
@@ -1365,6 +1365,132 @@ describe('TrackRepository live contract (MongoDB + OceanBase)', () => {
           (row) => row.teamId === 'explain-legacy-team'
         );
         expect(legacyQpmUpdated?.data).toEqual({ requestCount: 9 });
+
+        const qpmListQueries = await explainCapture.captureNonTx(() =>
+          repo.listTeamChatQpmCounts({ startTime: legacyBucketTime })
+        );
+        const qpmListPlans = await explainCapture.explainQueries(qpmListQueries);
+        expect(qpmListPlans).toHaveLength(1);
+        expect(qpmListPlans[0]!.plan).toContain('fg_trk_evt_ct');
+        expect(qpmListPlans[0]!.plan).not.toContain('TABLE FULL SCAN');
+      });
+
+      it('round-trips quotes and backslashes for fresh track create and flushCountBatch writes under NO_BACKSLASH_ESCAPES', async () => {
+        if (backend.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getObDb();
+        const modeBucketTime = new Date('2026-11-18T03:00:00.000Z');
+        const slashTeam = 'team\\mode';
+        const slashDataset = 'ds\\mode';
+        const slashEventId = 'evt\\mode\\1';
+        const slashUid = 'uid\\mode';
+
+        await runInTransaction(
+          async (tx) => {
+            const txDb = getOceanBaseExecutor<TracksDatabase>({
+              runtime: getDbRuntime('oceanbase'),
+              datasource: 'main',
+              tx
+            });
+            const prevModeRes = await sql<{ mode: string }>`
+              SELECT @@SESSION.sql_mode AS \`mode\`
+            `.execute(txDb);
+            const prevMode = prevModeRes.rows[0]?.mode ?? '';
+            await sql`
+              SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+            `.execute(txDb);
+            try {
+              await repo.create({
+                data: {
+                  event: TrackEnum.shareBrandExposure,
+                  eventId: slashEventId,
+                  uid: slashUid,
+                  teamId: slashTeam,
+                  createTime: modeBucketTime,
+                  data: { note: 'a"b\\c', datasetId: slashDataset }
+                },
+                tx
+              });
+
+              await repo.flushCountBatch({
+                items: [
+                  {
+                    event: TrackEnum.datasetSearch,
+                    teamId: slashTeam,
+                    datasetId: slashDataset,
+                    count: 2,
+                    createTime: modeBucketTime
+                  },
+                  {
+                    event: TrackEnum.teamChatQPM,
+                    teamId: slashTeam,
+                    count: 3,
+                    createTime: modeBucketTime
+                  }
+                ],
+                tx
+              });
+              // 同模式二次合并验证 UPDATE json 路径同样免疫 NO_BACKSLASH_ESCAPES
+              await repo.flushCountBatch({
+                items: [
+                  {
+                    event: TrackEnum.datasetSearch,
+                    teamId: slashTeam,
+                    datasetId: slashDataset,
+                    count: 5,
+                    createTime: modeBucketTime
+                  },
+                  {
+                    event: TrackEnum.teamChatQPM,
+                    teamId: slashTeam,
+                    count: 4,
+                    createTime: modeBucketTime
+                  }
+                ],
+                tx
+              });
+            } finally {
+              await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+            }
+          },
+          { dialect: 'oceanbase', datasource: 'main' }
+        );
+
+        const expRows = await obDb
+          .selectFrom(TrackTableName)
+          .select(['event_id', 'uid', 'team_id', 'dataset_id', 'data'])
+          .where('event', '=', TrackEnum.shareBrandExposure)
+          .where('team_id', '=', slashTeam)
+          .execute();
+        expect(expRows).toHaveLength(1);
+        expect(expRows[0]!.event_id).toBe(slashEventId);
+        expect(expRows[0]!.uid).toBe(slashUid);
+        expect(expRows[0]!.team_id).toBe(slashTeam);
+        expect(expRows[0]!.dataset_id).toBe(slashDataset);
+        expect(parseJsonIfStr(expRows[0]!.data)).toEqual({
+          note: 'a"b\\c',
+          datasetId: slashDataset
+        });
+
+        const dsRow = await obDb
+          .selectFrom(TrackTableName)
+          .select(['team_id', 'dataset_id', 'data'])
+          .where('event', '=', TrackEnum.datasetSearch)
+          .where('team_id', '=', slashTeam)
+          .executeTakeFirst();
+        expect(dsRow?.team_id).toBe(slashTeam);
+        expect(dsRow?.dataset_id).toBe(slashDataset);
+        expect(parseJsonIfStr(dsRow?.data)).toEqual({ datasetId: slashDataset, count: 7 });
+
+        const qpmRow = await obDb
+          .selectFrom(TrackTableName)
+          .select(['team_id', 'data'])
+          .where('event', '=', TrackEnum.teamChatQPM)
+          .where('team_id', '=', slashTeam)
+          .executeTakeFirst();
+        expect(qpmRow?.team_id).toBe(slashTeam);
+        expect(parseJsonIfStr(qpmRow?.data)).toEqual({ requestCount: 7 });
       });
 
       it('handles flushCountBatch transaction commit/rollback and Mongo bulkWrite collision retries', async () => {

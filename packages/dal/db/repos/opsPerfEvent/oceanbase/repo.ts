@@ -2,7 +2,12 @@ import { sql, type InsertObject, type SqlBool } from 'kysely';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase, parseOceanBaseJsonColumn } from '../../../oceanbase/base';
+import {
+  OceanBaseRepositoryBase,
+  parseOceanBaseJsonColumn,
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
+} from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -66,6 +71,8 @@ export class OceanBaseOpsPerfEventRepository
 
     for (const item of parsedItems) {
       const eventId = createEntityId();
+      const searchMode = extractNullableStringProp(item.dims, 'searchMode');
+      const indexScale = extractNullableStringProp(item.dims, 'indexScale');
       eventRows.push({
         _id: eventId,
         schema_version: item.schemaVersion,
@@ -74,15 +81,15 @@ export class OceanBaseOpsPerfEventRepository
         expire_at: item.expireAt,
         reason: item.reason,
         status: item.status,
-        error_code: item.errorCode ?? null,
+        error_code: item.errorCode !== undefined ? sqlOceanBaseUtf8Bin(item.errorCode) : null,
         team_id: item.teamId !== undefined ? this.normalizeId(item.teamId) : null,
-        resource_ids: JSON.stringify(item.resourceIds),
+        resource_ids: sqlOceanBaseJsonLiteral(JSON.stringify(item.resourceIds)),
         total_ms: item.totalMs,
-        dim_search_mode: extractNullableStringProp(item.dims, 'searchMode'),
-        dim_index_scale: extractNullableStringProp(item.dims, 'indexScale'),
-        dims: JSON.stringify(item.dims),
-        stages: JSON.stringify(item.stages),
-        detail: JSON.stringify(item.detail)
+        dim_search_mode: searchMode !== null ? sqlOceanBaseUtf8Bin(searchMode) : null,
+        dim_index_scale: indexScale !== null ? sqlOceanBaseUtf8Bin(indexScale) : null,
+        dims: sqlOceanBaseJsonLiteral(JSON.stringify(item.dims)),
+        stages: sqlOceanBaseJsonLiteral(JSON.stringify(item.stages)),
+        detail: sqlOceanBaseJsonLiteral(JSON.stringify(item.detail))
       });
 
       const seenResources = new Set<string>();

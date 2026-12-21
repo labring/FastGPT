@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -24,7 +24,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -47,6 +46,7 @@ import {
   type OpsPerfBucketsDatabase
 } from '../../../../db/repos/opsPerfBucket/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 90): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -2199,18 +2199,72 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
         )
         .execute();
 
-      await sql`ANALYZE TABLE \`ops_perf_buckets\``.execute(obLogDb);
-
-      const startTime = new Date(baseHour.getTime() - 2 * 3_600_000);
-      const rangePlans = await explainCapturedOceanBaseQueries({
-        db: obLogDb,
-        run: () =>
-          repo.findByDomainSince({
+      // 预置匹配的活跃桶与过期桶，确保合并 UPDATE 与过期 DELETE 真实执行并被 EXPLAIN 覆盖。
+      await obLogDb
+        .insertInto(OpsPerfBucketTableName)
+        .values([
+          {
+            _id: createEntityId(),
+            schema_version: 1,
             domain: 'dataset.search',
             granularity: '1h',
-            startTime
-          })
+            bucket_time: baseHour,
+            expire_at: expireAt,
+            dim_key: Buffer.from('explain-lock-dim', 'utf8'),
+            dim_search_mode: 'embedding',
+            dim_index_scale: 's_10k',
+            dims: JSON.stringify({
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            }),
+            total: JSON.stringify({ count: 2, errorCount: 0, sumMs: 20, maxMs: 12, hist: {} }),
+            stages: JSON.stringify({}),
+            metrics: JSON.stringify({})
+          },
+          {
+            _id: createEntityId(),
+            schema_version: 1,
+            domain: 'dataset.search',
+            granularity: '1h',
+            bucket_time: baseHour,
+            expire_at: new Date(baseHour.getTime() - 3_600_000),
+            dim_key: Buffer.from('explain-expired-dim', 'utf8'),
+            dim_search_mode: 'embedding',
+            dim_index_scale: 's_10k',
+            dims: JSON.stringify({
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            }),
+            total: JSON.stringify({ count: 1, errorCount: 0, sumMs: 5, maxMs: 5, hist: {} }),
+            stages: JSON.stringify({}),
+            metrics: JSON.stringify({})
+          }
+        ])
+        .execute();
+
+      await sql`ANALYZE TABLE \`ops_perf_buckets\``.execute(obLogDb);
+
+      const explainCapture = createOceanBaseExplainCapture<OpsPerfBucketsDatabase>({
+        executor: obLogDb,
+        repoToken: OpsPerfBucketRepoToken,
+        datasource: 'log'
       });
+
+      const startTime = new Date(baseHour.getTime() - 2 * 3_600_000);
+      const rangeQueries = await explainCapture.captureNonTx(() =>
+        repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime
+        })
+      );
+      const rangePlans = await explainCapture.explainQueries(rangeQueries);
       const rangePlan = rangePlans.find((item) =>
         item.sql.toLowerCase().includes('from `ops_perf_buckets`')
       );
@@ -2218,28 +2272,26 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
       expect(rangePlan!.plan).toContain('fg_ops_perf_bkt_dom_g_bt');
       expect(rangePlan!.plan).not.toContain('TABLE FULL SCAN');
 
-      const dimsPlans = await explainCapturedOceanBaseQueries({
-        db: obLogDb,
-        run: () =>
-          repo.findByDomainSince({
-            domain: 'dataset.search',
-            granularity: '1h',
-            startTime,
-            searchMode: 'embedding',
-            indexScale: 's_10k'
-          })
-      });
+      const dimsQueries = await explainCapture.captureNonTx(() =>
+        repo.findByDomainSince({
+          domain: 'dataset.search',
+          granularity: '1h',
+          startTime,
+          searchMode: 'embedding',
+          indexScale: 's_10k'
+        })
+      );
+      const dimsPlans = await explainCapture.explainQueries(dimsQueries);
       const dimsPlan = dimsPlans.find((item) => item.sql.includes('`dim_search_mode` = ?'));
       expect(dimsPlan).toBeDefined();
       expect(dimsPlan!.plan).toMatch(/fg_ops_perf_bkt_dom_dims|fg_ops_perf_bkt_dom_g_bt/);
       expect(dimsPlan!.plan).not.toContain('TABLE FULL SCAN');
 
-      const txExplainTarget = {
+      const baseTarget = {
         domain: 'dataset.search' as const,
         granularity: '1h' as const,
         bucketTime: baseHour,
         expireAt,
-        dimKey: 'explain-lock-dim',
         dims: {
           searchMode: 'embedding' as const,
           indexScale: 's_10k' as const,
@@ -2251,7 +2303,38 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
         stages: {},
         metrics: {}
       };
-      let capturedLockQuery: CompiledQuery | undefined;
+      const txQueries = await explainCapture.captureRolledBackTx((tx) =>
+        repo.mergeBucketIncrements({
+          items: [
+            { ...baseTarget, dimKey: 'explain-lock-dim' },
+            { ...baseTarget, dimKey: 'explain-expired-dim' }
+          ],
+          tx
+        })
+      );
+      const txPlans = await explainCapture.explainQueries(txQueries);
+      const lockPlan = txPlans.find((item) => item.sql.toLowerCase().includes('for update'));
+      const updatePlan = txPlans.find((item) =>
+        item.sql.trimStart().toLowerCase().startsWith('update')
+      );
+      const deletePlan = txPlans.find((item) =>
+        item.sql.trimStart().toLowerCase().startsWith('delete')
+      );
+      expect(lockPlan, 'missing FOR UPDATE SELECT plan').toBeDefined();
+      expect(updatePlan, 'missing merge UPDATE plan').toBeDefined();
+      expect(deletePlan, 'missing expired DELETE plan').toBeDefined();
+      expect(lockPlan!.plan).toContain('fg_ops_perf_bkt_uq');
+      expect(updatePlan!.plan).toContain('TABLE GET');
+      expect(updatePlan!.plan).toContain('range_key([ops_perf_buckets._id])');
+      expect(deletePlan!.plan).toContain('fg_ops_perf_bkt_uq');
+      for (const entry of txPlans) {
+        expect(entry.plan).not.toContain('TABLE FULL SCAN');
+      }
+
+      // NO_BACKSLASH_ESCAPES 会话内新写 + 再次合并（含 " 与 \ 的 model/dimKey JSON 载荷）验证零 ERROR 3140 与字节无损。
+      const modeDimKey = 'model=emb"a\\b';
+      const modeModel = 'emb"a\\b';
+      const modeHour = alignToUtcHour(new Date(baseHour.getTime() + 2 * 3_600_000));
       await runInTransaction(
         async (tx) => {
           const txDb = getOceanBaseExecutor<OpsPerfBucketsDatabase>({
@@ -2259,25 +2342,41 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
             datasource: 'log',
             tx
           });
-          const txSpy = vi.spyOn(txDb.getExecutor(), 'executeQuery');
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
           try {
-            await repo.mergeBucketIncrements({ items: [txExplainTarget], tx });
-            capturedLockQuery = txSpy.mock.calls
-              .map(([query]) => query)
-              .find((query) => query.sql.toLowerCase().includes('for update'));
+            const embItem: MergeOpsPerfBucketItemWriteInput = {
+              domain: 'dataset.embedding',
+              granularity: '1h',
+              bucketTime: modeHour,
+              expireAt: createFutureExpireAt(modeHour),
+              dimKey: modeDimKey,
+              dims: { model: modeModel },
+              total: { count: 2, errorCount: 0, sumMs: 20, maxMs: 12, hist: {} },
+              stages: {},
+              metrics: {}
+            };
+            await repo.mergeBucketIncrements({ items: [embItem], tx });
+            await repo.mergeBucketIncrements({ items: [embItem], tx });
           } finally {
-            txSpy.mockRestore();
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
           }
         },
         { dialect: 'oceanbase', datasource: 'log' }
       );
-      expect(capturedLockQuery).toBeDefined();
-      const lockExplainRes = await obLogDb.executeQuery<Record<string, unknown>>(
-        CompiledQuery.raw(`EXPLAIN ${capturedLockQuery!.sql}`, [...capturedLockQuery!.parameters])
-      );
-      const lockPlan = JSON.stringify(lockExplainRes.rows);
-      expect(lockPlan).toContain('fg_ops_perf_bkt_uq');
-      expect(lockPlan).not.toContain('TABLE FULL SCAN');
+      const modeBuckets = await repo.findByDomainSince({
+        domain: 'dataset.embedding',
+        granularity: '1h',
+        startTime: modeHour
+      });
+      const matchedBucket = modeBuckets.find((row) => row.dimKey === modeDimKey);
+      expect(matchedBucket?.dims.model).toBe(modeModel);
+      expect(matchedBucket?.total.count).toBe(4);
     } finally {
       await harness.close();
     }

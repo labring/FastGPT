@@ -27,7 +27,9 @@ import {
   sqlBinaryEq,
   sqlBinaryIn,
   sqlIndexedBinaryEq,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -295,15 +297,18 @@ export class OceanBaseOpsEventRepository
           level: parsed.level,
           operation: parsed.operation,
           category: parsed.category,
-          resource_type: parsed.resourceType ?? null,
-          resource_id: parsed.resourceId ?? null,
-          source_type: parsed.sourceType ?? null,
-          source_id: parsed.sourceId ?? null,
-          team_id: parsed.teamId ?? null,
-          user_id: parsed.userId ?? null,
-          message: parsed.message,
-          trace_id: parsed.traceId ?? null,
-          detail: detailJson
+          resource_type:
+            parsed.resourceType !== undefined ? sqlOceanBaseUtf8Bin(parsed.resourceType) : null,
+          resource_id:
+            parsed.resourceId !== undefined ? sqlOceanBaseUtf8Bin(parsed.resourceId) : null,
+          source_type:
+            parsed.sourceType !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceType) : null,
+          source_id: parsed.sourceId !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceId) : null,
+          team_id: parsed.teamId !== undefined ? sqlOceanBaseUtf8Bin(parsed.teamId) : null,
+          user_id: parsed.userId !== undefined ? sqlOceanBaseUtf8Bin(parsed.userId) : null,
+          message: sqlOceanBaseUtf8Bin(parsed.message),
+          trace_id: parsed.traceId !== undefined ? sqlOceanBaseUtf8Bin(parsed.traceId) : null,
+          detail: sqlOceanBaseJsonLiteral(detailJson)
         })
         .execute()
     );

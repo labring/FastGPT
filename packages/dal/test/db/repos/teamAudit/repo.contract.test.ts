@@ -47,7 +47,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   inspectMongoExplainResult,
   type ContractBackendContext
@@ -69,6 +68,7 @@ import {
   type TeamAuditsDatabase
 } from '../../../../db/repos/teamAudit/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import {
   TeamAuditCollectionName,
   teamAuditMongoCollection,
@@ -2805,11 +2805,14 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         }
       ];
 
+      const explainCapture = createOceanBaseExplainCapture<TeamAuditsDatabase>({
+        executor: obLogDb,
+        repoToken: TeamAuditRepoToken,
+        datasource: 'log'
+      });
       for (const { name, run, expectedIndex, requireCursorOr } of explainCases) {
-        const queryPlans = await explainCapturedOceanBaseQueries({
-          db: obLogDb,
-          run
-        });
+        const capturedQueries = await explainCapture.captureNonTx(run);
+        const queryPlans = await explainCapture.explainQueries(capturedQueries);
         const pagePlan = queryPlans.find((item) => {
           const lowerSql = item.sql.toLowerCase();
           return (
@@ -2822,6 +2825,74 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         expect(pagePlan!.plan).toMatch(expectedIndex);
         expect(pagePlan!.plan).not.toContain('TABLE FULL SCAN');
       }
+
+      // NO_BACKSLASH_ESCAPES 会话内新写 create / insertMany 含 " 与 \ 的资源快照与 metadata，验证零 ERROR 3140 与无损回读。
+      const modeTeamId = createEntityId();
+      const modeTmbId = createEntityId();
+      const modeAppId = createEntityId();
+      const modeMeta = { note: 'audit "quote" \\ path\\segment' };
+      const modeResources = [buildAppAuditResource({ id: modeAppId, name: 'app "a" \\ b' })];
+      let createdModeId = '';
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log',
+            tx
+          });
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
+          try {
+            const created = await repo.create({
+              data: {
+                teamId: modeTeamId,
+                tmbId: modeTmbId,
+                timestamp: baseTime,
+                event: AuditEventEnum.CREATE_APP,
+                resources: modeResources,
+                metadata: modeMeta
+              },
+              tx
+            });
+            createdModeId = created._id;
+            await repo.insertMany({
+              items: [
+                {
+                  teamId: modeTeamId,
+                  tmbId: modeTmbId,
+                  timestamp: baseTime,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: modeResources,
+                  metadata: { ...modeMeta, batch: true }
+                }
+              ],
+              tx
+            });
+          } finally {
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      const modePage = await repo.findTeamPage({
+        teamId: modeTeamId,
+        dateStart,
+        dateEnd,
+        offset: 0,
+        limit: 10
+      });
+      expect(modePage.total).toBe(2);
+      const createdBack = modePage.list.find((item) => item._id === createdModeId);
+      const batchBack = modePage.list.find((item) => item._id !== createdModeId);
+      expect(createdBack?.metadata).toEqual(modeMeta);
+      expect(createdBack?.resources).toEqual(modeResources);
+      expect(batchBack?.metadata).toEqual({ ...modeMeta, batch: true });
+      expect(batchBack?.resources).toEqual(modeResources);
     } finally {
       await harness.close();
     }

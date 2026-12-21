@@ -13,7 +13,8 @@ import {
   OceanBaseRepositoryBase,
   sqlBinaryIn,
   sqlIndexedBinaryEq,
-  sqlLikeWithEscape
+  sqlLikeWithEscape,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -60,6 +61,7 @@ import {
 
 const MAX_ACTIVE_CHAT_SLOT_ATTEMPTS = 4;
 const KNOWN_CHAT_SOURCE_VALUES = ChatSourceReadSchema.unwrap().options;
+const KNOWN_CHAT_SOURCE_SET: ReadonlySet<string> = new Set(KNOWN_CHAT_SOURCE_VALUES);
 
 const buildActiveChatKey = ({
   teamId,
@@ -75,14 +77,32 @@ const buildActiveChatKey = ({
     .digest('hex');
 
 const buildNormalizedSourceSql = (): RawBuilder<string> => {
-  const knownLiterals = sql.join(KNOWN_CHAT_SOURCE_VALUES.map((value) => sql.lit(value)));
-  return sql<string>`CASE WHEN COALESCE(\`publish_source_type\`, \`source\`) IN (${knownLiterals}) THEN COALESCE(\`publish_source_type\`, \`source\`) ELSE ${sql.lit(ChatSourceEnum.unknown)} END`;
+  const knownBytes = sql.join(
+    KNOWN_CHAT_SOURCE_VALUES.map((value) => sql`${Buffer.from(value, 'utf8')}`)
+  );
+  // utf8mb4_bin 为 PAD SPACE，按原始字节识别已知来源，避免 'share ' 被误归为 'share' 而非 'unknown'。
+  return sql<string>`CASE WHEN CAST(COALESCE(\`publish_source_type\`, \`source\`) AS BINARY) IN (${knownBytes}) THEN COALESCE(\`publish_source_type\`, \`source\`) ELSE ${sql.lit(ChatSourceEnum.unknown)} END`;
+};
+
+const resolveKnownChatSources = (sources: readonly string[]): string[] => {
+  const matched = new Set<string>();
+  for (const item of sources) {
+    // 归一化来源只会产出 KNOWN_CHAT_SOURCE_VALUES（含 unknown），按精确值求交去重以限制绑定参数上界。
+    if (KNOWN_CHAT_SOURCE_SET.has(item)) {
+      matched.add(item);
+    }
+  }
+  return Array.from(matched);
 };
 
 const buildSourcePredicateSql = (sources: readonly string[]): RawBuilder<boolean> => {
+  const effectiveSources = resolveKnownChatSources(sources);
+  if (effectiveSources.length === 0) {
+    return sql<boolean>`1 = 0`;
+  }
   const sourceExpr = buildNormalizedSourceSql();
-  const sourceVals = sql.join(sources.map((item) => sql`${Buffer.from(item, 'utf8')}`));
-  // sources 入参未 trim 且 Mongo $in 为 NO-PAD 精确匹配，统一走 BINARY + UTF-8 Buffer 避免 PAD SPACE 与反斜杠失真。
+  const sourceVals = sql.join(effectiveSources.map((item) => sql`${Buffer.from(item, 'utf8')}`));
+  // 统一走 BINARY + UTF-8 Buffer 对齐 Mongo NO-PAD 精确匹配并规避反斜杠失真。
   return sql<boolean>`CAST(${sourceExpr} AS BINARY) IN (${sourceVals})`;
 };
 
@@ -506,7 +526,12 @@ export class OceanBaseAppChatLogRepository
 
     return query
       .select(['user_id', rawSourceExpr.as('raw_source'), sql<string>`COUNT(*)`.as('cnt')])
-      .groupBy(['user_id', sql`CAST(\`user_id\` AS BINARY)`, rawSourceExpr]);
+      .groupBy([
+        'user_id',
+        sql`CAST(\`user_id\` AS BINARY)`,
+        rawSourceExpr,
+        sql`CAST(${rawSourceExpr} AS BINARY)`
+      ]);
   }
 
   private async updateRoundMetricsById({
@@ -623,13 +648,14 @@ export class OceanBaseAppChatLogRepository
                 _id: createEntityId(),
                 team_id: normalizedTeamId,
                 app_id: normalizedAppId,
-                chat_id: parsed.chatId,
-                user_id: parsed.userId,
+                chat_id: sqlOceanBaseUtf8Bin(parsed.chatId),
+                user_id: sqlOceanBaseUtf8Bin(parsed.userId),
                 active_chat_key: activeChatKey,
-                publish_source_type: publishSourceType,
+                publish_source_type: sqlOceanBaseUtf8Bin(publishSourceType),
                 publish_source_id: publishSourceId,
-                source: parsed.source,
-                source_name: parsed.sourceName ?? null,
+                source: sqlOceanBaseUtf8Bin(parsed.source),
+                source_name:
+                  parsed.sourceName !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceName) : null,
                 create_time: now,
                 update_time: now,
                 chat_item_count: 1,
@@ -760,11 +786,12 @@ export class OceanBaseAppChatLogRepository
     const parsedRange = AppChatLogAggregateUsersArgsSchema.parse({ dateStart, dateEnd });
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedAppId = this.tryNormalizeId(appId);
+    const effectiveSources = sources !== undefined ? resolveKnownChatSources(sources) : undefined;
     if (
       normalizedTeamId === null ||
       normalizedAppId === null ||
       parsedRange.dateStart.getTime() > parsedRange.dateEnd.getTime() ||
-      sources?.length === 0
+      effectiveSources?.length === 0
     ) {
       return { list: [], total: 0 };
     }
@@ -800,7 +827,7 @@ export class OceanBaseAppChatLogRepository
         normalizedAppId,
         dateStart: parsedRange.dateStart,
         dateEnd: parsedRange.dateEnd,
-        sources,
+        sources: effectiveSources,
         likeSql,
         singleChunk: userIdChunks[0],
         partition
@@ -821,7 +848,7 @@ export class OceanBaseAppChatLogRepository
             .select(['user_id', 'raw_source', 'cnt'])
             .orderBy('cnt', 'desc')
             .orderBy(sql`CAST(\`user_id\` AS BINARY)`, 'asc')
-            .orderBy('raw_source', 'asc')
+            .orderBy(sql`CAST(\`raw_source\` AS BINARY)`, 'asc')
             .limit(safeLimit)
             .offset(safeOffset)
             .execute()
@@ -878,7 +905,7 @@ export class OceanBaseAppChatLogRepository
           .select(['user_id', 'raw_source', 'cnt'])
           .orderBy('cnt', 'desc')
           .orderBy(sql`CAST(\`user_id\` AS BINARY)`, 'asc')
-          .orderBy('raw_source', 'asc')
+          .orderBy(sql`CAST(\`raw_source\` AS BINARY)`, 'asc')
           .limit(batchLimit)
           .offset(fetchedCount)
           .execute();
@@ -990,11 +1017,12 @@ export class OceanBaseAppChatLogRepository
     });
     const normalizedTeamId = this.tryNormalizeId(teamId);
     const normalizedAppId = this.tryNormalizeId(appId);
+    const effectiveSources = sources !== undefined ? resolveKnownChatSources(sources) : undefined;
     if (
       normalizedTeamId === null ||
       normalizedAppId === null ||
       parsedArgs.dateStart.getTime() > parsedArgs.dateEnd.getTime() ||
-      sources?.length === 0
+      effectiveSources?.length === 0
     ) {
       return {
         dailyMetrics: [],
@@ -1005,7 +1033,9 @@ export class OceanBaseAppChatLogRepository
     }
 
     const sourceCondition =
-      sources !== undefined ? sql`AND ${buildSourcePredicateSql(sources)}` : sql``;
+      effectiveSources !== undefined
+        ? sql`AND ${buildSourcePredicateSql(effectiveSources)}`
+        : sql``;
 
     const runDailyMetrics = () => {
       const dayBucketExpr = buildChartBucketTimestampSql({

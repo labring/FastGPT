@@ -21,7 +21,6 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseTestHarness,
-  explainCapturedOceanBaseQueries,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -44,6 +43,7 @@ import {
   type OpsPerfEventsDatabase
 } from '../../../../db/repos/opsPerfEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 7): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -554,20 +554,23 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               .execute();
             await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
             await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
-            const queryPlans = await explainCapturedOceanBaseQueries({
-              db: obLogDb,
-              run: async () => {
-                activeByRes = await repo.findPage({
-                  domain: 'dataset.search',
-                  startTime: baseTime,
-                  resourceId: ds1,
-                  searchMode: 'embedding',
-                  indexScale: 'm_100k',
-                  pageNum: 1,
-                  pageSize: 10
-                });
-              }
+            const explainCapture = createOceanBaseExplainCapture<OpsPerfEventsDatabase>({
+              executor: obLogDb,
+              repoToken: OpsPerfEventRepoToken,
+              datasource: 'log'
             });
+            const capturedQueries = await explainCapture.captureNonTx(async () => {
+              activeByRes = await repo.findPage({
+                domain: 'dataset.search',
+                startTime: baseTime,
+                resourceId: ds1,
+                searchMode: 'embedding',
+                indexScale: 'm_100k',
+                pageNum: 1,
+                pageSize: 10
+              });
+            });
+            const queryPlans = await explainCapture.explainQueries(capturedQueries);
             const pagePlan = queryPlans.find(
               (item) =>
                 item.sql.toLowerCase().includes('select') &&
@@ -1450,6 +1453,40 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
                 });
                 expect(slashInMode.total).toBe(1);
                 expect(slashInMode.list[0]?.resourceIds).toEqual(['ds1', 'ds1 ', 'ds\\1']);
+
+                // 同会话开启 NO_BACKSLASH_ESCAPES 直接新写含 " 与 \ 的 JSON 载荷及 resourceIds，验证零 ERROR 3140 与精确回读。
+                const freshResId = 'ds\\mode\\fresh';
+                const freshModel = 'emb "quote" \\ path\\model';
+                await repo.insertManyUnordered({
+                  items: [
+                    {
+                      ...baseItem,
+                      createTime: now,
+                      resourceIds: [freshResId],
+                      detail: { embeddingModel: freshModel }
+                    }
+                  ],
+                  tx
+                });
+                const freshPage = await repo.findPage({
+                  domain: 'dataset.search',
+                  startTime,
+                  resourceId: freshResId,
+                  pageNum: 1,
+                  pageSize: 10,
+                  tx
+                });
+                expect(freshPage.total).toBe(1);
+                expect(freshPage.list[0]?.resourceIds).toEqual([freshResId]);
+                expect(freshPage.list[0]?.detail).toEqual({ embeddingModel: freshModel });
+                const rawResHex = await sql<{ resHex: string }>`
+                  SELECT HEX(\`resource_id\`) AS \`resHex\`
+                  FROM \`ops_perf_event_resources\`
+                  WHERE \`resource_id\` = ${Buffer.from(freshResId, 'utf8')}
+                `.execute(txDb);
+                expect(rawResHex.rows[0]?.resHex).toBe(
+                  Buffer.from(freshResId, 'utf8').toString('hex').toUpperCase()
+                );
               } finally {
                 await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
               }
@@ -1502,19 +1539,22 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
           await sql`ANALYZE TABLE \`ops_perf_events\``.execute(obLogDb);
           await sql`ANALYZE TABLE \`ops_perf_event_resources\``.execute(obLogDb);
 
-          const queryPlans = await explainCapturedOceanBaseQueries({
-            db: obLogDb,
-            run: async () => {
-              const res = await repo.findPage({
-                domain: 'dataset.search',
-                startTime: new Date(now.getTime() - 200 * 1_000),
-                resourceId: 'ds\\1',
-                pageNum: 1,
-                pageSize: 10
-              });
-              expect(res.total).toBe(1);
-            }
+          const explainCapture = createOceanBaseExplainCapture<OpsPerfEventsDatabase>({
+            executor: obLogDb,
+            repoToken: OpsPerfEventRepoToken,
+            datasource: 'log'
           });
+          const capturedQueries = await explainCapture.captureNonTx(async () => {
+            const res = await repo.findPage({
+              domain: 'dataset.search',
+              startTime: new Date(now.getTime() - 200 * 1_000),
+              resourceId: 'ds\\1',
+              pageNum: 1,
+              pageSize: 10
+            });
+            expect(res.total).toBe(1);
+          });
+          const queryPlans = await explainCapture.explainQueries(capturedQueries);
           const pagePlan = queryPlans.find(
             (item) =>
               item.sql.toLowerCase().includes('select') &&
