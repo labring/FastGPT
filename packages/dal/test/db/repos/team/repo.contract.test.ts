@@ -1,4 +1,4 @@
-import { CompiledQuery, sql } from 'kysely';
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -1365,33 +1365,19 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       if (label === 'findAdminPage') {
         expect(captured).toHaveLength(2);
         const [countQuery, pageQuery] = captured;
-        // 1. 无过滤 COUNT(*) 走窄二级覆盖索引 fg_teams_create_id（is_index_back=false），继续复用严格守卫。
-        const [countPlan] = await explainQueries([countQuery!], {
+        // COUNT(*) 与无过滤分页统一经共享 explainQueries 逐算子检查，仅允许窄覆盖二级索引 fg_teams_create_id 无回表扫描。
+        const [countPlan, pagePlan] = await explainQueries([countQuery!, pageQuery!], {
           allowedCoveringIndexes: [{ table: TeamTableName, indexNames: ['fg_teams_create_id'] }]
         });
         expect(countPlan?.plan, `${label}: ${countPlan?.sql}\n${countPlan?.plan}`).toMatch(
           /teams\(fg_teams_create_id(?:,Reverse)?\)/i
         );
-        expect(countPlan?.plan, `${label}: ${countPlan?.sql}\n${countPlan?.plan}`).not.toMatch(
-          /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
-        );
-
-        // 2. #9155 的无过滤分页采用 fg_teams_create_id 倒序 top-N 回表（is_index_back=true + limit(20)）；
-        // 在不弱化共享 assertOceanBasePlanNoFullTableScan 且不顺带改写 #9155 仓储实现的前提下保留原契约断言。
-        const pageExplainRes = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${pageQuery!.sql}`, [...pageQuery!.parameters])
-        );
-        const pagePlan = pageExplainRes.rows
-          .map((row) => String(row['Query Plan'] ?? ''))
-          .join('\n');
-        expect(pagePlan.trim().length, `${label} empty page plan`).toBeGreaterThan(0);
-        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).toMatch(
+        expect(pagePlan?.plan, `${label}: ${pagePlan?.sql}\n${pagePlan?.plan}`).toMatch(
           /teams\(fg_teams_create_id(?:,Reverse)?\)/i
         );
-        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).not.toMatch(
-          /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
+        expect(pagePlan?.plan, `${label}: ${pagePlan?.sql}\n${pagePlan?.plan}`).toContain(
+          'limit(20)'
         );
-        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).toContain('limit(20)');
         continue;
       }
 

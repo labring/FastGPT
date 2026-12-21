@@ -226,6 +226,42 @@ describe('createOceanBaseExplainCapture', () => {
       )
     ).not.toThrow();
 
+    // 即使目标索引命中且带 limit(20)，计划中多出另一张表的 TABLE FULL SCAN 也必须被逐算子守卫拒绝（无论是否回表）。
+    const extraTableScanCoveringPlan = [
+      '|ID|OPERATOR          |NAME                         |EST.ROWS|EST.TIME(us)|',
+      '|0 |NESTED-LOOP JOIN  |                             |20      |80          |',
+      '|1 |├─TABLE FULL SCAN |teams(fg_teams_create_id,Reverse)|20  |30          |',
+      '|2 |└─TABLE FULL SCAN |other_table                  |100     |50          |',
+      '1 - output([teams._id]), is_index_back=false, limit(20)',
+      '2 - output([other_table._id]), is_index_back=false'
+    ].join('\n');
+    const extraTableScanIndexBackPlan = extraTableScanCoveringPlan.replace(
+      '1 - output([teams._id]), is_index_back=false, limit(20)',
+      '1 - output([teams._id]), is_index_back=true, limit(20)'
+    );
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: 'SELECT * FROM teams ORDER BY create_time DESC, _id DESC LIMIT 20',
+          plan: extraTableScanCoveringPlan
+        },
+        {
+          allowedCoveringIndexes: [{ table: 'teams', indexNames: ['fg_teams_create_id'] }]
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN on "other_table"/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: 'SELECT * FROM teams ORDER BY create_time DESC, _id DESC LIMIT 20',
+          plan: extraTableScanIndexBackPlan
+        },
+        {
+          allowedCoveringIndexes: [{ table: 'teams', indexNames: ['fg_teams_create_id'] }]
+        }
+      )
+    ).toThrow(/is_index_back=false/i);
+
     const { db } = createMockOceanBaseKysely((query) => {
       if (query.sql.startsWith('EXPLAIN ')) {
         return { rows: [{ 'Query Plan': bareBaseTablePlan }] };
