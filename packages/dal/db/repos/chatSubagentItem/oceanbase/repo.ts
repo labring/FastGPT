@@ -7,7 +7,9 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
-  sqlExactUtf8ByteLength
+  parseOceanBaseUtf8Binary,
+  sqlOceanBaseJson,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import {
@@ -46,8 +48,8 @@ const mapRow = (row: ChatSubagentItemSelectableRow) => ({
   targetAppId: row.target_app_id,
   rootSourceType: row.root_source_type,
   rootSourceId: row.root_source_id,
-  rootChatId: row.root_chat_id,
-  rootChatItemDataId: row.root_chat_item_data_id,
+  rootChatId: parseOceanBaseUtf8Binary(row.root_chat_id),
+  rootChatItemDataId: parseOceanBaseUtf8Binary(row.root_chat_item_data_id),
   runSeq: parseOceanBaseIntegerColumn(row.run_seq),
   ...(row.parent_run_seq !== null
     ? { parentRunSeq: parseOceanBaseIntegerColumn(row.parent_run_seq) }
@@ -89,15 +91,15 @@ export class OceanBaseChatSubagentItemRepository
           target_app_id: this.normalizeId(parsed.targetAppId),
           root_source_type: parsed.rootSourceType,
           root_source_id: this.normalizeId(parsed.rootSourceId),
-          root_chat_id: parsed.rootChatId,
-          root_chat_item_data_id: parsed.rootChatItemDataId,
+          root_chat_id: Buffer.from(parsed.rootChatId, 'utf8'),
+          root_chat_item_data_id: Buffer.from(parsed.rootChatItemDataId, 'utf8'),
           run_seq: parsed.runSeq,
           parent_run_seq: parsed.parentRunSeq ?? null,
           status: parsed.status,
           created_at: parsed.createdAt ?? new Date(),
-          // JSON.stringify 自动省略对象内的 undefined 可选键，与 Mongo ignoreUndefined: true 语义对齐。
-          input: JSON.stringify(parsed.input),
-          steps: JSON.stringify(parsed.steps)
+          // sqlOceanBaseJson 经 Buffer 字节绑定规避 NO_BACKSLASH_ESCAPES 报 3140，且 JSON.stringify 自动省略 undefined 可选键。
+          input: sqlOceanBaseJson(parsed.input),
+          steps: sqlOceanBaseJson(parsed.steps)
         })
         .executeTakeFirst()
     );
@@ -129,8 +131,7 @@ export class OceanBaseChatSubagentItemRepository
       .where('team_id', '=', teamId)
       .where('root_source_type', '=', validSourceType)
       .where('root_source_id', '=', rootSourceId)
-      .where('root_chat_id', '=', params.rootChatId)
-      .where(sqlExactUtf8ByteLength('root_chat_id', params.rootChatId));
+      .where('root_chat_id', '=', Buffer.from(params.rootChatId, 'utf8'));
 
     if (params.runSeq !== undefined) {
       const row = await query.where('run_seq', '=', params.runSeq).executeTakeFirst();
@@ -179,21 +180,7 @@ export class OceanBaseChatSubagentItemRepository
               eb('root_source_id', '=', rootSourceId)
             ];
             if (chunk !== undefined) {
-              conds.push(
-                chunk.length === 1
-                  ? eb.and([
-                      eb('root_chat_id', '=', chunk[0]!),
-                      sqlExactUtf8ByteLength('root_chat_id', chunk[0]!)
-                    ])
-                  : eb.or(
-                      chunk.map((chatId) =>
-                        eb.and([
-                          eb('root_chat_id', '=', chatId),
-                          sqlExactUtf8ByteLength('root_chat_id', chatId)
-                        ])
-                      )
-                    )
-              );
+              conds.push(sqlOceanBaseVarbinaryIn('root_chat_id', chunk));
             }
             return eb.and(conds);
           },
@@ -227,16 +214,7 @@ export class OceanBaseChatSubagentItemRepository
         .deleteFrom(ChatSubagentItemTableName)
         .where('root_source_type', '=', validSourceType)
         .where('root_source_id', '=', rootSourceId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([
-                eb('root_chat_id', '=', chatId),
-                sqlExactUtf8ByteLength('root_chat_id', chatId)
-              ])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('root_chat_id', chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }
@@ -260,11 +238,10 @@ export class OceanBaseChatSubagentItemRepository
 
     const res = await executor
       .updateTable(ChatSubagentItemTableName)
-      .set({ root_chat_id: params.newChatId })
+      .set({ root_chat_id: Buffer.from(params.newChatId, 'utf8') })
       .where('root_source_type', '=', validSourceType)
       .where('root_source_id', '=', rootSourceId)
-      .where('root_chat_id', '=', params.oldChatId)
-      .where(sqlExactUtf8ByteLength('root_chat_id', params.oldChatId))
+      .where('root_chat_id', '=', Buffer.from(params.oldChatId, 'utf8'))
       .executeTakeFirst();
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }

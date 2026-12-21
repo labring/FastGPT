@@ -432,6 +432,15 @@ export type ChatAppLogSort = {
   _id?: 1 | -1;
 };
 
+/** 规范化应用日志排序：默认 `updateTime DESC`，未显式指定 `_id` 时与 `updateTime` 同向作为稳定决胜副键。 */
+export const resolveChatAppLogSort = (
+  sort?: ChatAppLogSort
+): { updateTime: 1 | -1; _id: 1 | -1 } => {
+  const updateTime: 1 | -1 = sort?.updateTime === 1 ? 1 : -1;
+  const _id: 1 | -1 = sort?._id === 1 || sort?._id === -1 ? sort._id : updateTime;
+  return { updateTime, _id };
+};
+
 export type ChatAppLogExportStream = AsyncIterable<ChatAppLogExportRowDTO> & {
   close: () => Promise<void>;
 };

@@ -8,6 +8,7 @@ import {
 } from 'kysely';
 import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
@@ -16,9 +17,12 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
-  hashOceanBaseUtf8Sha256,
   parseOceanBaseJsonColumn,
-  sqlExactUtf8ByteLength
+  parseOceanBaseUtf8Binary,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -405,10 +409,10 @@ export class OceanBaseChatItemResponseRepository
         team_id: this.normalizeId(parsed.teamId),
         source_type: parsed.sourceType,
         app_id: this.normalizeId(parsed.sourceId),
-        chat_id: parsed.chatId,
-        chat_item_data_id: parsed.chatItemDataId,
+        chat_id: Buffer.from(parsed.chatId, 'utf8'),
+        chat_item_data_id: sqlOceanBaseUtf8Bin(parsed.chatItemDataId),
         total_points: extractFiniteTotalPoints(parsed.data),
-        data: JSON.stringify(parsed.data),
+        data: sqlOceanBaseJson(parsed.data),
         time: parsed.time ?? now
       };
     });
@@ -512,11 +516,11 @@ export class OceanBaseChatItemResponseRepository
             .selectFrom(ChatItemResponseTableName)
             .where('source_type', '=', validSourceType)
             .where('app_id', '=', appId)
-            .where('chat_id', '=', chatId)
-            .where(sqlExactUtf8ByteLength('chat_id', chatId))
-            .where('chat_item_data_id_hash', '=', hashOceanBaseUtf8Sha256(singleDataId))
-            .where('chat_item_data_id', '=', singleDataId)
-            .where(sqlExactUtf8ByteLength('chat_item_data_id', singleDataId))
+            .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+            .where('chat_item_data_id_hash', '=', hashStr(singleDataId))
+            .where(
+              sql<SqlBool>`CAST(${sql.ref('chat_item_data_id')} AS BINARY) = ${sqlOceanBaseBinary(singleDataId)}`
+            )
             .orderBy('_id', 'asc')
         );
         return this.parseList(
@@ -526,21 +530,20 @@ export class OceanBaseChatItemResponseRepository
       }
 
       const collected: T[] = [];
+      const chatIdBuf = Buffer.from(chatId, 'utf8');
       for (const chunk of this.chunkBatch(uniqueDataIds, 400)) {
         const rows = await executeSelect(
           executor
             .selectFrom(ChatItemResponseTableName)
             .where('source_type', '=', validSourceType)
             .where('app_id', '=', appId)
-            .where('chat_id', '=', chatId)
-            .where(sqlExactUtf8ByteLength('chat_id', chatId))
+            .where('chat_id', '=', chatIdBuf)
             .where((eb) =>
               eb.or(
                 chunk.map((dataId) =>
                   eb.and([
-                    eb('chat_item_data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
-                    eb('chat_item_data_id', '=', dataId),
-                    sqlExactUtf8ByteLength('chat_item_data_id', dataId)
+                    eb('chat_item_data_id_hash', '=', hashStr(dataId)),
+                    sql<SqlBool>`CAST(${sql.ref('chat_item_data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`
                   ])
                 )
               )
@@ -598,22 +601,16 @@ export class OceanBaseChatItemResponseRepository
         ])
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
-        // utf8mb4_bin 为 PAD SPACE，需附带 OCTET_LENGTH(chat_id) 防止尾空格不同的会话键被折叠
-        .groupBy(['chat_id', sql`OCTET_LENGTH(chat_id)`])
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
+        // chat_id 为 VARBINARY（NO-PAD），直接 GROUP BY 即可区分尾空格。
+        .groupBy(['chat_id'])
         .execute();
 
       for (const parsed of this.parseList(
         rows.map((row) => {
           const num = row.total_points === null ? 0 : Number(row.total_points);
           return {
-            chatId: row.chat_id,
+            chatId: parseOceanBaseUtf8Binary(row.chat_id),
             totalPoints: Number.isFinite(num) ? num : 0
           };
         }),
@@ -664,21 +661,7 @@ export class OceanBaseChatItemResponseRepository
               eb('app_id', '=', appId)
             ];
             if (chunk !== undefined) {
-              conds.push(
-                chunk.length === 1
-                  ? eb.and([
-                      eb('chat_id', '=', chunk[0]!),
-                      sqlExactUtf8ByteLength('chat_id', chunk[0]!)
-                    ])
-                  : eb.or(
-                      chunk.map((chatId) =>
-                        eb.and([
-                          eb('chat_id', '=', chatId),
-                          sqlExactUtf8ByteLength('chat_id', chatId)
-                        ])
-                      )
-                    )
-              );
+              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
             }
             return eb.and(conds);
           },
@@ -712,13 +695,7 @@ export class OceanBaseChatItemResponseRepository
         .deleteFrom(ChatItemResponseTableName)
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }
@@ -746,11 +723,10 @@ export class OceanBaseChatItemResponseRepository
 
     const res = await executor
       .updateTable(ChatItemResponseTableName)
-      .set({ chat_id: newChatId })
+      .set({ chat_id: Buffer.from(newChatId, 'utf8') })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', oldChatId)
-      .where(sqlExactUtf8ByteLength('chat_id', oldChatId))
+      .where('chat_id', '=', Buffer.from(oldChatId, 'utf8'))
       .executeTakeFirst();
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }

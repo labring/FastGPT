@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   expressionBuilder,
   sql,
@@ -80,6 +79,62 @@ export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
     throw new TypeError('sqlOceanBaseJson value must be JSON-serializable');
   }
   return sqlOceanBaseJsonLiteral(serialized);
+};
+
+/**
+ * 构造 `VARBINARY` 列的精确 `IN` 谓词，兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
+ * 将 `''` 拆为 `OCTET_LENGTH(col) = 0`，非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
+ */
+export const sqlOceanBaseVarbinaryIn = (
+  column: string,
+  values: readonly string[]
+): RawBuilder<SqlBool> => {
+  const safeCol = sql.ref(assertOceanBaseIdentifier(column, 'VARBINARY IN column'));
+  const nonEmptyBuffers: Buffer[] = [];
+  let hasEmpty = false;
+  for (const value of values) {
+    if (value.length === 0) {
+      hasEmpty = true;
+    } else {
+      nonEmptyBuffers.push(Buffer.from(value, 'utf8'));
+    }
+  }
+  if (!hasEmpty && nonEmptyBuffers.length === 0) {
+    return sql<SqlBool>`1 = 0`;
+  }
+  const branches: RawBuilder<SqlBool>[] = [];
+  if (hasEmpty) {
+    branches.push(sql<SqlBool>`OCTET_LENGTH(${safeCol}) = 0`);
+  }
+  if (nonEmptyBuffers.length === 1) {
+    branches.push(sql<SqlBool>`${safeCol} = ${nonEmptyBuffers[0]!}`);
+  } else if (nonEmptyBuffers.length > 1) {
+    branches.push(sql<SqlBool>`${safeCol} IN (${sql.join(nonEmptyBuffers)})`);
+  }
+  return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
+};
+
+/** 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。 */
+export const parseOceanBaseUtf8Binary = (raw: unknown): unknown => {
+  if (raw === undefined || raw === null) {
+    return raw;
+  }
+  return Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
+};
+
+/**
+ * 按 `*_is_null` 哨兵列还原 OceanBase 可空字符串三态（`undefined` 缺失 / `null` 显式空值 / `string`），
+ * 并透明解码 `VARBINARY` 返回的 `Buffer`。
+ */
+export const decodeOceanBaseThreeStateString = (
+  rawValue: unknown,
+  rawIsNull: unknown
+): string | null | undefined => {
+  if (rawValue !== null && rawValue !== undefined) {
+    const decoded = parseOceanBaseUtf8Binary(rawValue);
+    return typeof decoded === 'string' ? decoded : String(decoded);
+  }
+  return parseOceanBaseTinyIntBoolean(rawIsNull) === true ? null : undefined;
 };
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
@@ -790,16 +845,6 @@ export const compareOceanBaseUtf8 = (left: string, right: string): number => {
   }
   return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
 };
-
-/**
- * 校验 `utf8mb4_bin`（`PAD SPACE` 语义）列的原始 UTF-8 字节长度，避免 `'a'` 与 `'a '` 被 SQL 等值判等折叠。
- */
-export const sqlExactUtf8ByteLength = (column: string, value: string): RawBuilder<SqlBool> =>
-  sql<SqlBool>`OCTET_LENGTH(${sql.ref(assertOceanBaseIdentifier(column, 'UTF-8 length column'))}) = ${Buffer.byteLength(value, 'utf8')}`;
-
-/** 计算字符串的 UTF-8 SHA-256 小写十六进制摘要（与 ddl 生成列 `SHA2(col, 256)` 逐字节对齐）。 */
-export const hashOceanBaseUtf8Sha256 = (value: string): string =>
-  createHash('sha256').update(value, 'utf8').digest('hex');
 
 /**
  * 按单条 SQL 累计绑定参数预算切分批次，防止多分支 `OR × IN` 或 `CAST(... AS BINARY)` 乘积突破

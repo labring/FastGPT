@@ -12,7 +12,7 @@ import {
 } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { getNanoid, replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { getNanoid, hashStr, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
@@ -27,12 +27,17 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
-  hashOceanBaseUtf8Sha256,
+  decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlExactUtf8ByteLength
+  parseOceanBaseUtf8Binary,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
+import type { RawBuilder } from 'kysely';
 import { dedupeNonEmptyStrings, omitUndefinedFields, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -155,24 +160,14 @@ const encodeThreeStateFeedback = (
   value: string | null | undefined,
   col: string,
   isNullCol: string
-): Record<string, string | number | null> => {
+): Record<string, RawBuilder<string> | number | null> => {
   if (value === undefined) {
     return { [col]: null, [isNullCol]: 0 };
   }
   if (value === null) {
     return { [col]: null, [isNullCol]: 1 };
   }
-  return { [col]: value, [isNullCol]: 0 };
-};
-
-const decodeThreeStateFeedback = (
-  rawValue: unknown,
-  rawIsNull: unknown
-): string | null | undefined => {
-  if (rawValue !== null && rawValue !== undefined) {
-    return typeof rawValue === 'string' ? rawValue : String(rawValue);
-  }
-  return parseOceanBaseTinyIntBoolean(rawIsNull) === true ? null : undefined;
+  return { [col]: sqlOceanBaseUtf8Bin(value), [isNullCol]: 0 };
 };
 
 const decodeThreeStateResponseData = (
@@ -265,12 +260,18 @@ const mapProjectedRow = (
         }
         break;
       case 'userGoodFeedback': {
-        const fb = decodeThreeStateFeedback(row.user_good_feedback, row.user_good_feedback_is_null);
+        const fb = decodeOceanBaseThreeStateString(
+          row.user_good_feedback,
+          row.user_good_feedback_is_null
+        );
         if (fb !== undefined) mapped.userGoodFeedback = fb;
         break;
       }
       case 'userBadFeedback': {
-        const fb = decodeThreeStateFeedback(row.user_bad_feedback, row.user_bad_feedback_is_null);
+        const fb = decodeOceanBaseThreeStateString(
+          row.user_bad_feedback,
+          row.user_bad_feedback_is_null
+        );
         if (fb !== undefined) mapped.userBadFeedback = fb;
         break;
       }
@@ -469,23 +470,29 @@ export class OceanBaseChatItemRepository
         user_id: parsed.userId !== undefined ? this.normalizeId(parsed.userId) : null,
         source_type: parsed.sourceType,
         app_id: this.normalizeId(parsed.sourceId),
-        chat_id: parsed.chatId,
-        data_id: dataId,
+        chat_id: Buffer.from(parsed.chatId, 'utf8'),
+        data_id: sqlOceanBaseUtf8Bin(dataId),
         time: parsed.time ?? now,
         hide_in_ui: (parsed.hideInUI ?? false) ? 1 : 0,
         obj: parsed.obj,
-        value: JSON.stringify(value),
-        memories: parsed.memories !== undefined ? JSON.stringify(parsed.memories) : null,
-        error_msg: parsed.errorMsg ?? null,
+        value: sqlOceanBaseJson(value),
+        memories: parsed.memories !== undefined ? sqlOceanBaseJson(parsed.memories) : null,
+        error_msg: parsed.errorMsg !== undefined ? sqlOceanBaseUtf8Bin(parsed.errorMsg) : null,
         duration_seconds: parsed.durationSeconds ?? null,
-        cite_collection_ids: JSON.stringify(parsed.citeCollectionIds ?? []),
-        user_good_feedback: parsed.userGoodFeedback ?? null,
+        cite_collection_ids: sqlOceanBaseJson(parsed.citeCollectionIds ?? []),
+        user_good_feedback:
+          parsed.userGoodFeedback !== undefined && parsed.userGoodFeedback !== null
+            ? sqlOceanBaseUtf8Bin(parsed.userGoodFeedback)
+            : null,
         user_good_feedback_is_null: parsed.userGoodFeedback === null ? 1 : 0,
-        user_bad_feedback: parsed.userBadFeedback ?? null,
+        user_bad_feedback:
+          parsed.userBadFeedback !== undefined && parsed.userBadFeedback !== null
+            ? sqlOceanBaseUtf8Bin(parsed.userBadFeedback)
+            : null,
         user_bad_feedback_is_null: parsed.userBadFeedback === null ? 1 : 0,
-        custom_feedbacks: JSON.stringify(parsed.customFeedbacks ?? []),
+        custom_feedbacks: sqlOceanBaseJson(parsed.customFeedbacks ?? []),
         admin_feedback:
-          parsed.adminFeedback !== undefined ? JSON.stringify(parsed.adminFeedback) : null,
+          parsed.adminFeedback !== undefined ? sqlOceanBaseJson(parsed.adminFeedback) : null,
         is_feedback_read:
           parsed.isFeedbackRead !== undefined ? (parsed.isFeedbackRead ? 1 : 0) : null,
         delete_time: parsed.deleteTime ?? null,
@@ -531,22 +538,21 @@ export class OceanBaseChatItemRepository
     }
 
     let modifiedTotal = 0;
+    const chatIdBuf = Buffer.from(chatId, 'utf8');
     for (const chunk of this.chunkBatch(uniqueDataIds, DATA_ID_LOOKUP_CHUNK_SIZE)) {
       const res = await executor
         .updateTable(ChatItemTableName)
         .set({ delete_time: validDeleteTime })
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
+        .where('chat_id', '=', chatIdBuf)
         .where('delete_time', 'is', null)
         .where((eb) =>
           eb.or(
             chunk.map((dataId) =>
               eb.and([
-                eb('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
-                eb('data_id', '=', dataId),
-                sqlExactUtf8ByteLength('data_id', dataId)
+                eb('data_id_hash', '=', hashStr(dataId)),
+                sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`
               ])
             )
           )
@@ -598,21 +604,7 @@ export class OceanBaseChatItemRepository
               eb('app_id', '=', appId)
             ];
             if (chunk !== undefined) {
-              conds.push(
-                chunk.length === 1
-                  ? eb.and([
-                      eb('chat_id', '=', chunk[0]!),
-                      sqlExactUtf8ByteLength('chat_id', chunk[0]!)
-                    ])
-                  : eb.or(
-                      chunk.map((chatId) =>
-                        eb.and([
-                          eb('chat_id', '=', chatId),
-                          sqlExactUtf8ByteLength('chat_id', chatId)
-                        ])
-                      )
-                    )
-              );
+              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
             }
             return eb.and(conds);
           },
@@ -646,13 +638,7 @@ export class OceanBaseChatItemRepository
         .deleteFrom(ChatItemTableName)
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }
@@ -678,11 +664,10 @@ export class OceanBaseChatItemRepository
 
     const res = await executor
       .updateTable(ChatItemTableName)
-      .set({ chat_id: toChatId })
+      .set({ chat_id: Buffer.from(toChatId, 'utf8') })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', fromChatId)
-      .where(sqlExactUtf8ByteLength('chat_id', fromChatId))
+      .where('chat_id', '=', Buffer.from(fromChatId, 'utf8'))
       .executeTakeFirst();
     return Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
   }
@@ -712,21 +697,20 @@ export class OceanBaseChatItemRepository
       return null;
     }
 
+    const chatIdBuf = Buffer.from(chatId, 'utf8');
     for (const chunk of this.chunkBatch(uniqueDataIds, DATA_ID_LOOKUP_CHUNK_SIZE)) {
       let query = executor
         .selectFrom(ChatItemTableName)
         .select(['_id', 'data_id'])
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
+        .where('chat_id', '=', chatIdBuf)
         .where((eb) =>
           eb.or(
             chunk.map((dataId) =>
               eb.and([
-                eb('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
-                eb('data_id', '=', dataId),
-                sqlExactUtf8ByteLength('data_id', dataId)
+                eb('data_id_hash', '=', hashStr(dataId)),
+                sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`
               ])
             )
           )
@@ -767,11 +751,9 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'data_id'])
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', validObj)
       .where('delete_time', 'is', null)
       .limit(1)
@@ -804,11 +786,9 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'time'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .limit(1)
       .executeTakeFirst();
 
@@ -848,11 +828,9 @@ export class OceanBaseChatItemRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', ChatRoleEnum.AI)
       .limit(1)
       .executeTakeFirst();
@@ -907,11 +885,9 @@ export class OceanBaseChatItemRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', ChatRoleEnum.AI)
       .limit(1)
       .executeTakeFirst();
@@ -920,11 +896,11 @@ export class OceanBaseChatItemRepository
       return null;
     }
 
-    const userGoodFeedback = decodeThreeStateFeedback(
+    const userGoodFeedback = decodeOceanBaseThreeStateString(
       row.user_good_feedback,
       row.user_good_feedback_is_null
     );
-    const userBadFeedback = decodeThreeStateFeedback(
+    const userBadFeedback = decodeOceanBaseThreeStateString(
       row.user_bad_feedback,
       row.user_bad_feedback_is_null
     );
@@ -978,11 +954,11 @@ export class OceanBaseChatItemRepository
         obj: row.obj,
         dataId: row.data_id,
         value: parseOceanBaseJsonColumn(row.value),
-        userGoodFeedback: decodeThreeStateFeedback(
+        userGoodFeedback: decodeOceanBaseThreeStateString(
           row.user_good_feedback,
           row.user_good_feedback_is_null
         ),
-        userBadFeedback: decodeThreeStateFeedback(
+        userBadFeedback: decodeOceanBaseThreeStateString(
           row.user_bad_feedback,
           row.user_bad_feedback_is_null
         ),
@@ -1022,11 +998,9 @@ export class OceanBaseChatItemRepository
       ])
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', ChatRoleEnum.AI)
       .where('delete_time', 'is', null)
       .limit(1)
@@ -1070,8 +1044,7 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'data_id', 'obj', 'value'])
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
       .where('delete_time', 'is', null)
       .orderBy('_id', 'desc')
       .limit(1)
@@ -1139,13 +1112,11 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'value'])
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
       .where('team_id', '=', scope.teamId!)
       .where('tmb_id', '=', scope.tmbId!)
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', validObj)
       .where('delete_time', 'is', null)
       .limit(1)
@@ -1180,8 +1151,7 @@ export class OceanBaseChatItemRepository
       .select((eb) => eb.fn.countAll<number | string>().as('cnt'))
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
       .where(READABLE_CHAT_ITEM_SQL);
     if (!scope.includeDeleted) {
       query = query.where('delete_time', 'is', null);
@@ -1218,11 +1188,9 @@ export class OceanBaseChatItemRepository
       let q = qb
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-        .where('data_id', '=', dataId)
-        .where(sqlExactUtf8ByteLength('data_id', dataId));
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
+        .where('data_id_hash', '=', hashStr(dataId))
+        .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`);
       if (validObj !== undefined) q = q.where('obj', '=', validObj);
       if (!scope.includeDeleted) q = q.where('delete_time', 'is', null);
       return q.limit(1);
@@ -1266,8 +1234,7 @@ export class OceanBaseChatItemRepository
       let q = qb
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
         .where('obj', '=', ChatRoleEnum.AI)
         .where('has_context_checkpoint', '=', 1);
       if (scope.teamId !== undefined) q = q.where('team_id', '=', scope.teamId);
@@ -1314,8 +1281,7 @@ export class OceanBaseChatItemRepository
       let q = qb
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
         .where('obj', '=', ChatRoleEnum.AI)
         .where('has_plan', '=', 1);
       if (scope.teamId !== undefined) q = q.where('team_id', '=', scope.teamId);
@@ -1386,8 +1352,7 @@ export class OceanBaseChatItemRepository
       let q = qb
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
         .where(READABLE_CHAT_ITEM_SQL);
       if (scope.teamId !== undefined) q = q.where('team_id', '=', scope.teamId);
       if (scope.tmbId !== undefined) q = q.where('tmb_id', '=', scope.tmbId);
@@ -1446,11 +1411,9 @@ export class OceanBaseChatItemRepository
       .select('_id')
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
-      .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-      .where('data_id', '=', dataId)
-      .where(sqlExactUtf8ByteLength('data_id', dataId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
+      .where('data_id_hash', '=', hashStr(dataId))
+      .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
       .where('obj', '=', validObj)
       .where('_id', direction === 'before' ? '<' : '>', normalizedAnchorId);
     if (!scope.includeDeleted) {
@@ -1493,8 +1456,7 @@ export class OceanBaseChatItemRepository
       .select('_id')
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
       .where(READABLE_CHAT_ITEM_SQL)
       .where('_id', direction === 'before' ? '<' : '>', normalizedAnchorId);
     if (validObj !== undefined) query = query.where('obj', '=', validObj);
@@ -1540,20 +1502,19 @@ export class OceanBaseChatItemRepository
     }
 
     const collected: ChatItemProjectedDTO[] = [];
+    const chatIdBuf = Buffer.from(scope.chatId, 'utf8');
     for (const chunk of this.chunkBatch(uniqueDataIds, DATA_ID_LOOKUP_CHUNK_SIZE)) {
       const mappedRows = await this.selectProjectedRows(executor, fieldSpec, (qb) => {
         let q = qb
           .where('source_type', '=', scope.sourceType)
           .where('app_id', '=', scope.appId)
-          .where('chat_id', '=', scope.chatId)
-          .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+          .where('chat_id', '=', chatIdBuf)
           .where((eb: ExpressionBuilder<ChatItemDatabase, typeof ChatItemTableName>) =>
             eb.or(
               chunk.map((dataId) =>
                 eb.and([
-                  eb('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
-                  eb('data_id', '=', dataId),
-                  sqlExactUtf8ByteLength('data_id', dataId)
+                  eb('data_id_hash', '=', hashStr(dataId)),
+                  sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`
                 ])
               )
             )
@@ -1669,6 +1630,7 @@ export class OceanBaseChatItemRepository
       }
     };
 
+    const chatIdBuf = Buffer.from(scope.chatId, 'utf8');
     if (uniqueReferenceIds.length > 0) {
       for (const chunk of this.chunkBatch(uniqueReferenceIds, DATA_ID_LOOKUP_CHUNK_SIZE)) {
         const rows = (await executor
@@ -1676,8 +1638,7 @@ export class OceanBaseChatItemRepository
           .select(selectList)
           .where('source_type', '=', scope.sourceType)
           .where('app_id', '=', scope.appId)
-          .where('chat_id', '=', scope.chatId)
-          .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+          .where('chat_id', '=', chatIdBuf)
           .where('team_id', '=', scope.teamId!)
           .where('tmb_id', '=', scope.tmbId!)
           .where('delete_time', 'is', null)
@@ -1685,9 +1646,8 @@ export class OceanBaseChatItemRepository
             eb.or(
               chunk.map((dataId) =>
                 eb.and([
-                  eb('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId)),
-                  eb('data_id', '=', dataId),
-                  sqlExactUtf8ByteLength('data_id', dataId)
+                  eb('data_id_hash', '=', hashStr(dataId)),
+                  sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`
                 ])
               )
             )
@@ -1704,8 +1664,7 @@ export class OceanBaseChatItemRepository
         .select(selectList)
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+        .where('chat_id', '=', chatIdBuf)
         .where('team_id', '=', scope.teamId!)
         .where('tmb_id', '=', scope.tmbId!)
         .where('delete_time', 'is', null)
@@ -1744,19 +1703,22 @@ export class OceanBaseChatItemRepository
     }
 
     const updateSet: Record<string, unknown> = {};
-    if (parsedData.dataId !== undefined) updateSet.data_id = parsedData.dataId;
+    if (parsedData.dataId !== undefined) updateSet.data_id = sqlOceanBaseUtf8Bin(parsedData.dataId);
     if (parsedData.hideInUI !== undefined) updateSet.hide_in_ui = parsedData.hideInUI ? 1 : 0;
     if (parsedData.value !== undefined) {
-      updateSet.value = JSON.stringify(parsedData.value);
+      updateSet.value = sqlOceanBaseJson(parsedData.value);
       Object.assign(updateSet, computeValueFlags(parsedData.value));
     }
-    if (parsedData.memories !== undefined) updateSet.memories = JSON.stringify(parsedData.memories);
-    if (parsedData.errorMsg !== undefined) updateSet.error_msg = parsedData.errorMsg;
+    if (parsedData.memories !== undefined)
+      updateSet.memories = sqlOceanBaseJson(parsedData.memories);
+    if (parsedData.errorMsg !== undefined) {
+      updateSet.error_msg = sqlOceanBaseUtf8Bin(parsedData.errorMsg);
+    }
     if (parsedData.durationSeconds !== undefined) {
       updateSet.duration_seconds = parsedData.durationSeconds;
     }
     if (parsedData.citeCollectionIds !== undefined) {
-      updateSet.cite_collection_ids = JSON.stringify(parsedData.citeCollectionIds);
+      updateSet.cite_collection_ids = sqlOceanBaseJson(parsedData.citeCollectionIds);
     }
     if (parsedData.userGoodFeedback !== undefined) {
       Object.assign(
@@ -1779,10 +1741,10 @@ export class OceanBaseChatItemRepository
       );
     }
     if (parsedData.customFeedbacks !== undefined) {
-      updateSet.custom_feedbacks = JSON.stringify(parsedData.customFeedbacks);
+      updateSet.custom_feedbacks = sqlOceanBaseJson(parsedData.customFeedbacks);
     }
     if (parsedData.adminFeedback !== undefined) {
-      updateSet.admin_feedback = JSON.stringify(parsedData.adminFeedback);
+      updateSet.admin_feedback = sqlOceanBaseJson(parsedData.adminFeedback);
     }
     if (parsedData.isFeedbackRead !== undefined) {
       updateSet.is_feedback_read = parsedData.isFeedbackRead ? 1 : 0;
@@ -1794,11 +1756,9 @@ export class OceanBaseChatItemRepository
         .select('_id')
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-        .where('data_id', '=', dataId)
-        .where(sqlExactUtf8ByteLength('data_id', dataId))
+        .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+        .where('data_id_hash', '=', hashStr(dataId))
+        .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
         .where('obj', '=', validObj)
         .orderBy('_id', 'asc')
         .limit(1)
@@ -1842,11 +1802,9 @@ export class OceanBaseChatItemRepository
         .select('_id')
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-        .where('data_id', '=', dataId)
-        .where(sqlExactUtf8ByteLength('data_id', dataId))
+        .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+        .where('data_id_hash', '=', hashStr(dataId))
+        .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
         .where('obj', '=', ChatRoleEnum.AI)
         .orderBy('_id', 'asc')
         .limit(1)
@@ -1879,7 +1837,7 @@ export class OceanBaseChatItemRepository
     const validErrorMsg = z.string().parse(errorMsg);
     return this.updateSingleByDataId(
       { sourceType, sourceId, chatId, dataId, writeTx },
-      { error_msg: validErrorMsg }
+      { error_msg: sqlOceanBaseUtf8Bin(validErrorMsg) }
     );
   }
 
@@ -1903,17 +1861,17 @@ export class OceanBaseChatItemRepository
 
     const flags = computeValueFlags(parsedData.value);
     const updateSet: UpdateObject<ChatItemDatabase, typeof ChatItemTableName> = {
-      value: JSON.stringify(parsedData.value),
+      value: sqlOceanBaseJson(parsedData.value),
       duration_seconds: parsedData.durationSeconds,
       ...flags,
       ...(parsedData.customFeedbacks !== undefined
-        ? { custom_feedbacks: JSON.stringify(parsedData.customFeedbacks) }
+        ? { custom_feedbacks: sqlOceanBaseJson(parsedData.customFeedbacks) }
         : {}),
       ...(parsedData.citeCollectionIds !== undefined
-        ? { cite_collection_ids: JSON.stringify(parsedData.citeCollectionIds) }
+        ? { cite_collection_ids: sqlOceanBaseJson(parsedData.citeCollectionIds) }
         : {}),
       ...(parsedData.memories !== undefined
-        ? { memories: JSON.stringify(parsedData.memories) }
+        ? { memories: sqlOceanBaseJson(parsedData.memories) }
         : {}),
       version: validExpectedVersion !== null ? sql`version + 1` : 1
     };
@@ -1981,7 +1939,7 @@ export class OceanBaseChatItemRepository
       await exec
         .updateTable(ChatItemTableName)
         .set({
-          value: JSON.stringify(nextValue),
+          value: sqlOceanBaseJson(nextValue),
           ...computeValueFlags(nextValue)
         })
         .where('_id', '=', existing._id)
@@ -2024,11 +1982,11 @@ export class OceanBaseChatItemRepository
         .select(['_id', 'value'])
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(aiChatItemDataId))
-        .where('data_id', '=', aiChatItemDataId)
-        .where(sqlExactUtf8ByteLength('data_id', aiChatItemDataId))
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
+        .where('data_id_hash', '=', hashStr(aiChatItemDataId))
+        .where(
+          sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(aiChatItemDataId)}`
+        )
         .where('obj', '=', ChatRoleEnum.AI)
         .where('delete_time', 'is', null)
         .orderBy('_id', 'asc')
@@ -2065,7 +2023,7 @@ export class OceanBaseChatItemRepository
           await exec
             .updateTable(ChatItemTableName)
             .set({
-              value: JSON.stringify(nextValue),
+              value: sqlOceanBaseJson(nextValue),
               ...computeValueFlags(nextValue)
             })
             .where('_id', '=', existing._id)
@@ -2092,7 +2050,7 @@ export class OceanBaseChatItemRepository
     const parsedFeedback = AdminFbkSchema.parse(adminFeedback);
     return this.updateSingleByDataId(
       { sourceType, sourceId, chatId, dataId, writeTx },
-      { admin_feedback: JSON.stringify(omitUndefinedFields(parsedFeedback)) }
+      { admin_feedback: sqlOceanBaseJson(omitUndefinedFields(parsedFeedback)) }
     );
   }
 
@@ -2175,11 +2133,9 @@ export class OceanBaseChatItemRepository
         .select(['_id', 'custom_feedbacks'])
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-        .where('data_id', '=', dataId)
-        .where(sqlExactUtf8ByteLength('data_id', dataId))
+        .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
+        .where('data_id_hash', '=', hashStr(dataId))
+        .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
         .where('obj', '=', ChatRoleEnum.AI)
         .where(sql<SqlBool>`JSON_TYPE(custom_feedbacks) = 'ARRAY'`)
         .orderBy('_id', 'asc')
@@ -2197,7 +2153,7 @@ export class OceanBaseChatItemRepository
       const next = raw.filter((elem, idx) => idx !== validIndex && elem !== null);
       await exec
         .updateTable(ChatItemTableName)
-        .set({ custom_feedbacks: JSON.stringify(next) })
+        .set({ custom_feedbacks: sqlOceanBaseJson(next) })
         .where('_id', '=', existing._id)
         .executeTakeFirst();
       return true;
@@ -2236,8 +2192,7 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'data_id', 'value'])
       .where('source_type', '=', scope.sourceType)
       .where('app_id', '=', scope.appId)
-      .where('chat_id', '=', scope.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+      .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
       .where('tmb_id', '=', scope.tmbId!)
       .where('obj', '=', ChatRoleEnum.AI)
       .where('has_workflow_builder_version', '=', 1)
@@ -2291,12 +2246,10 @@ export class OceanBaseChatItemRepository
         .select(['_id', 'value', 'has_workflow_builder_version'])
         .where('source_type', '=', scope.sourceType)
         .where('app_id', '=', scope.appId)
-        .where('chat_id', '=', scope.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', scope.chatId))
+        .where('chat_id', '=', Buffer.from(scope.chatId, 'utf8'))
         .where('tmb_id', '=', scope.tmbId!)
-        .where('data_id_hash', '=', hashOceanBaseUtf8Sha256(dataId))
-        .where('data_id', '=', dataId)
-        .where(sqlExactUtf8ByteLength('data_id', dataId))
+        .where('data_id_hash', '=', hashStr(dataId))
+        .where(sql<SqlBool>`CAST(${sql.ref('data_id')} AS BINARY) = ${sqlOceanBaseBinary(dataId)}`)
         .where('obj', '=', ChatRoleEnum.AI)
         .where('delete_time', 'is', null)
         .orderBy('_id', 'asc')
@@ -2327,7 +2280,7 @@ export class OceanBaseChatItemRepository
       await exec
         .updateTable(ChatItemTableName)
         .set({
-          value: JSON.stringify(nextValue),
+          value: sqlOceanBaseJson(nextValue),
           ...computeValueFlags(nextValue)
         })
         .where('_id', '=', existing._id)
@@ -2404,7 +2357,7 @@ export class OceanBaseChatItemRepository
       await exec
         .updateTable(ChatItemTableName)
         .set({
-          value: JSON.stringify(nextValue),
+          value: sqlOceanBaseJson(nextValue),
           ...computeValueFlags(nextValue)
         })
         .where('_id', '=', existing._id)
@@ -2438,8 +2391,7 @@ export class OceanBaseChatItemRepository
       .select(['_id', 'data_id'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .where('obj', '=', ChatRoleEnum.AI);
 
     if (unreadOnly) {
@@ -2499,8 +2451,7 @@ export class OceanBaseChatItemRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .where('obj', '=', ChatRoleEnum.AI)
       .executeTakeFirst();
 
@@ -2549,8 +2500,7 @@ export class OceanBaseChatItemRepository
       .select('cite_collection_ids')
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .where('obj', '=', ChatRoleEnum.AI)
       .orderBy('_id', 'desc')
       .limit(limit)
@@ -2595,6 +2545,7 @@ export class OceanBaseChatItemRepository
 
     const statsMap = new Map<string, ChatItemAppLogPageStatsDTO>();
     for (const chunk of this.chunkBatch(uniqueChatIds, CHAT_ITEM_CHUNK_SIZE)) {
+      const chatIdInExpr = sqlOceanBaseVarbinaryIn('chat_id', chunk);
       const rows = await executor
         .selectFrom(ChatItemTableName)
         .select([
@@ -2627,15 +2578,9 @@ export class OceanBaseChatItemRepository
         ])
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
-        // utf8mb4_bin 为 PAD SPACE，需附带 OCTET_LENGTH(chat_id) 防止尾空格不同的会话键被折叠
-        .groupBy(['chat_id', sql`OCTET_LENGTH(chat_id)`])
+        .where(chatIdInExpr)
+        // chat_id 为 VARBINARY（NO-PAD），直接 GROUP BY 即可区分尾空格。
+        .groupBy(['chat_id'])
         .execute();
 
       const legacyRows = await executor
@@ -2644,35 +2589,33 @@ export class OceanBaseChatItemRepository
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
         .where('response_data', 'is not', null)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(chatIdInExpr)
         .execute();
 
       const legacyPointsByChat = new Map<string, number>();
       for (const row of legacyRows) {
+        const chatIdStr = String(parseOceanBaseUtf8Binary(row.chat_id));
         const pts = sumFiniteResponseDataPoints(row.response_data);
         if (pts !== 0) {
-          legacyPointsByChat.set(row.chat_id, (legacyPointsByChat.get(row.chat_id) ?? 0) + pts);
+          legacyPointsByChat.set(chatIdStr, (legacyPointsByChat.get(chatIdStr) ?? 0) + pts);
         }
       }
 
       for (const parsed of this.parseList(
-        rows.map((row) => ({
-          _id: row.chat_id,
-          messageCount: Number(row.messageCount ?? 0),
-          totalResponseTime: Number(row.totalResponseTime ?? 0),
-          aiMessageCount: Number(row.aiMessageCount ?? 0),
-          adminMark: Number(row.adminMark ?? 0),
-          goodFeedback: Number(row.goodFeedback ?? 0),
-          badFeedback: Number(row.badFeedback ?? 0),
-          customFeedback: Number(row.customFeedback ?? 0),
-          totalPointsFromChatItem: legacyPointsByChat.get(row.chat_id) ?? 0
-        })),
+        rows.map((row) => {
+          const chatIdStr = String(parseOceanBaseUtf8Binary(row.chat_id));
+          return {
+            _id: chatIdStr,
+            messageCount: Number(row.messageCount ?? 0),
+            totalResponseTime: Number(row.totalResponseTime ?? 0),
+            aiMessageCount: Number(row.aiMessageCount ?? 0),
+            adminMark: Number(row.adminMark ?? 0),
+            goodFeedback: Number(row.goodFeedback ?? 0),
+            badFeedback: Number(row.badFeedback ?? 0),
+            customFeedback: Number(row.customFeedback ?? 0),
+            totalPointsFromChatItem: legacyPointsByChat.get(chatIdStr) ?? 0
+          };
+        }),
         ChatItemAppLogPageStatsRowSchema
       )) {
         statsMap.set(parsed._id, parsed);
@@ -2742,13 +2685,7 @@ export class OceanBaseChatItemRepository
         .select(cols)
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         .orderBy('_id', 'asc')
         .execute()) as Record<string, unknown>[];
 
@@ -2767,7 +2704,7 @@ export class OceanBaseChatItemRepository
       const buckets = new Map<string, Bucket>();
 
       for (const row of rows) {
-        const chatId = String(row.chat_id);
+        const chatId = String(parseOceanBaseUtf8Binary(row.chat_id));
         let bucket = buckets.get(chatId);
         if (bucket === undefined) {
           bucket = {
@@ -2799,14 +2736,14 @@ export class OceanBaseChatItemRepository
           bucket.totalPointsFromChatItem += sumFiniteResponseDataPoints(row.response_data);
         }
         if (needFeedback) {
-          const good = decodeThreeStateFeedback(
+          const good = decodeOceanBaseThreeStateString(
             row.user_good_feedback,
             row.user_good_feedback_is_null
           );
           if (good !== null && good !== undefined) {
             bucket.userGoodFeedbackItems.push({ _id: itemId, userGoodFeedback: good });
           }
-          const bad = decodeThreeStateFeedback(
+          const bad = decodeOceanBaseThreeStateString(
             row.user_bad_feedback,
             row.user_bad_feedback_is_null
           );

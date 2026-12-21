@@ -52,6 +52,7 @@ import {
   MAX_APP_LOG_PAGE_LIMIT,
   MAX_CHAT_HISTORY_LIMIT,
   MAX_EXPIRED_CHAT_CLEANUP_LIMIT,
+  resolveChatAppLogSort,
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
@@ -1477,10 +1478,7 @@ export class MongoChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
-    const resolvedSort: Record<string, 1 | -1> = {
-      updateTime: sort.updateTime ?? -1,
-      ...(sort._id !== undefined ? { _id: sort._id } : {})
-    };
+    const resolvedSort = resolveChatAppLogSort(sort);
 
     const docs = await this.model
       .find(
@@ -1567,7 +1565,7 @@ export class MongoChatRepository
         },
         withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
-      .sort({ updateTime: -1 })
+      .sort(resolveChatAppLogSort())
       .limit(safeLimit)
       .lean()
       .cursor({ batchSize: safeBatchSize });

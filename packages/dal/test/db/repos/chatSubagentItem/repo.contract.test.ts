@@ -22,15 +22,16 @@ import {
   ChatSubagentItemCollectionName,
   chatSubagentItemMongoCollection
 } from '../../../../db/repos/chatSubagentItem/mongo/schema';
+import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { sql } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -632,13 +633,15 @@ describe('ChatSubagentItemRepository contract', () => {
 
         const nullOptionalRuns = await repo.findRunsBySubSession({ ...scope, runSeq: 3 });
         expect(nullOptionalRuns).toHaveLength(1);
-        expect(nullOptionalRuns[0]?.parentRunSeq).toBeUndefined();
-        expect(nullOptionalRuns[0]?.status).toBeUndefined();
-        expect(nullOptionalRuns[0]?.createdAt).toBeUndefined();
+        expect(Object.hasOwn(nullOptionalRuns[0]!, 'parentRunSeq')).toBe(false);
+        expect(Object.hasOwn(nullOptionalRuns[0]!, 'status')).toBe(false);
+        expect(Object.hasOwn(nullOptionalRuns[0]!, 'createdAt')).toBe(false);
 
         const runOne = await repo.findRunsBySubSession({ ...scope, runSeq: 1 });
         expect(runOne).toHaveLength(1);
         expect(Object.hasOwn(runOne[0]!, 'parentRunSeq')).toBe(false);
+        expect(runOne[0]?.status).toBe('completed');
+        expect(runOne[0]?.createdAt).toBeInstanceOf(Date);
 
         await expect(repo.findRunsBySubSession({ ...scope, runSeq: 2 })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
@@ -675,14 +678,14 @@ describe('ChatSubagentItemRepository contract', () => {
           target_app_id: run.targetAppId,
           root_source_type: run.rootSourceType,
           root_source_id: run.rootSourceId,
-          root_chat_id: run.rootChatId,
-          root_chat_item_data_id: run.rootChatItemDataId,
+          root_chat_id: Buffer.from(run.rootChatId, 'utf8'),
+          root_chat_item_data_id: Buffer.from(run.rootChatItemDataId, 'utf8'),
           run_seq: run.runSeq,
           parent_run_seq: run.parentRunSeq ?? null,
           status: run.status,
           created_at: run.createdAt ?? new Date(),
-          input: JSON.stringify(run.input),
-          steps: JSON.stringify(run.steps)
+          input: sqlOceanBaseJson(run.input),
+          steps: sqlOceanBaseJson(run.steps)
         });
 
         const bulkTotal = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
@@ -725,8 +728,54 @@ describe('ChatSubagentItemRepository contract', () => {
             datasource: 'main',
             useReadReplica: false
           }) as import('kysely').Kysely<ChatSubagentItemDatabase>;
+          // Case A1: write JSON + backslash + trailing space under NO_BACKSLASH_ESCAPES, read back across modes.
+          const strictScope = makeScope({ rootChatId: 'sub\\id_%_! ' });
+          const strictDataId = 'sub\\data_%_! ';
+          await obDb.connection().execute(async (conn) => {
+            const origRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              conn
+            );
+            const origMode = String(origRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              await repo.insertRun({
+                run: makeRun({
+                  ...strictScope,
+                  rootChatItemDataId: strictDataId,
+                  input: [{ text: { content: 'a\\"b\\c' } }],
+                  steps: [{ text: { content: 'x\\"y\\z' } }]
+                }),
+                tx: managed.session
+              });
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+          const strictRuns = await repo.findRunsBySubSession(strictScope);
+          expect(strictRuns).toHaveLength(1);
+          expect(Buffer.from(strictRuns[0]!.rootChatId, 'utf8')).toEqual(
+            Buffer.from(strictScope.rootChatId, 'utf8')
+          );
+          expect(strictRuns[0]!.rootChatItemDataId).toBe(strictDataId);
+          expect(strictRuns[0]!.input).toEqual([{ text: { content: 'a\\"b\\c' } }]);
+          expect(strictRuns[0]!.steps).toEqual([{ text: { content: 'x\\"y\\z' } }]);
+          expect(
+            await repo.findRunsBySubSession({
+              ...strictScope,
+              rootChatId: strictScope.rootChatId.trimEnd()
+            })
+          ).toEqual([]);
+
           const explainScope = makeScope({ rootChatId: 'explain-ob' });
-          const noiseRows = Array.from({ length: 60 }, (_, i) =>
+          const noiseRows = Array.from({ length: 80 }, (_, i) =>
             toObRow(
               makeRun({
                 teamId: createEntityId(),
@@ -740,46 +789,55 @@ describe('ChatSubagentItemRepository contract', () => {
           await obDb.insertInto(ChatSubagentItemTableName).values(noiseRows).execute();
           await repo.insertRun({ run: makeRun({ ...explainScope, runSeq: 1 }) });
           await sql`ANALYZE TABLE chat_subagent_items`.execute(obDb);
-          const plans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              await repo.findRunsBySubSession(explainScope);
-              await repo.findRunsBySubSession({ ...explainScope, runSeq: 1 });
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatSubagentItemRepoToken
+          });
+          const captured = await capture.captureNonTx(async () => {
+            expect(await repo.findRunsBySubSession(explainScope)).toHaveLength(1);
+            expect(await repo.findRunsBySubSession({ ...explainScope, runSeq: 1 })).toHaveLength(1);
+            expect(
               await repo.rebindChatId({
                 sourceType: explainScope.rootSourceType,
                 sourceId: explainScope.rootSourceId,
                 oldChatId: 'explain-ob',
                 newChatId: 'explain-ob-2'
-              });
+              })
+            ).toBe(1);
+            expect(
               await repo.deleteBySource({
                 sourceType: explainScope.rootSourceType,
                 sourceId: explainScope.rootSourceId,
                 chatIds: ['explain-ob-2']
-              });
-            }
+              })
+            ).toBe(1);
           });
-          expect(plans.length).toBeGreaterThanOrEqual(4);
-          for (const { plan } of plans) {
-            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
-          }
-
-          // Must-Fix 9: paged deleteBySource must reuse root_chat_id scope predicate on DELETE statement.
           const delScope = makeScope({ rootChatId: 'paged-del-scope' });
           await repo.insertRun({ run: makeRun({ ...delScope, runSeq: 1 }) });
-          const delPlans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const delCaptured = await capture.captureNonTx(async () => {
+            expect(
               await repo.deleteBySource({
                 sourceType: delScope.rootSourceType,
                 sourceId: delScope.rootSourceId,
                 chatIds: ['paged-del-scope'],
                 limit: 10
-              });
-            }
+              })
+            ).toBe(1);
           });
-          const deleteStmt = delPlans.find((p) => /^\s*delete\b/i.test(p.sql));
+          const deleteStmt = delCaptured.find((p) => /^\s*delete\b/i.test(p.sql));
           expect(deleteStmt?.sql).toMatch(/root_chat_id/i);
-          expect(deleteStmt?.sql).toMatch(/OCTET_LENGTH/i);
+          expect(deleteStmt?.parameters).toEqual(
+            expect.arrayContaining([Buffer.from('paged-del-scope', 'utf8')])
+          );
+          const plans = await capture.explainQueries([...captured, ...delCaptured]);
+          expect(plans.length).toBeGreaterThanOrEqual(6);
+          for (const { sql: qSql, plan } of plans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(
+              /fg_sub_item_session_run|fg_sub_item_root_chat|PRIMARY|range_key\(\[chat_subagent_items\._id\]\)/i
+            );
+          }
         }
       });
     });

@@ -25,12 +25,15 @@ import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
-  escapeOceanBaseLikePattern,
+  decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlExactUtf8ByteLength,
-  sqlLikeWithEscape
+  parseOceanBaseUtf8Binary,
+  sqlCaseInsensitiveContains,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import {
   clampQueryLimit,
@@ -68,6 +71,7 @@ import {
   MAX_APP_LOG_PAGE_LIMIT,
   MAX_CHAT_HISTORY_LIMIT,
   MAX_EXPIRED_CHAT_CLEANUP_LIMIT,
+  resolveChatAppLogSort,
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
@@ -139,9 +143,6 @@ const parseMetadataObject = (raw: unknown): Record<string, unknown> => {
   return isPlainRecord(parsed) ? { ...parsed } : {};
 };
 
-const sqlJsonValue = (value: unknown) =>
-  sql<string>`CAST(CONVERT(${Buffer.from(JSON.stringify(value), 'utf8')} USING utf8mb4) AS JSON)`;
-
 const buildNormalizedPublishSourceExpr = () =>
   sql<string>`CASE WHEN COALESCE(publish_source_type, source) IN (${sql.join(
     KNOWN_CHAT_SOURCE_VALUES.map((v) => sql`${v}`)
@@ -160,7 +161,7 @@ const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof 
   const uniqueSources = Array.from(new Set(sources));
   return query.where(
     sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
-      uniqueSources.map((s) => sql`${s}`)
+      uniqueSources.map((s) => sqlOceanBaseUtf8Bin(s))
     )})`
   ) as T;
 };
@@ -178,8 +179,7 @@ const compareAppLogRows = (
   b: { update_time: Date | null; _id: string },
   sort: ChatAppLogSort
 ): number => {
-  const updateDir = sort.updateTime === 1 ? 1 : -1;
-  const idDir = sort._id === 1 ? 1 : -1;
+  const { updateTime: updateDir, _id: idDir } = resolveChatAppLogSort(sort);
   const ta = a.update_time instanceof Date ? a.update_time.getTime() : 0;
   const tb = b.update_time instanceof Date ? b.update_time.getTime() : 0;
   if (ta !== tb) {
@@ -192,15 +192,19 @@ const APP_LOG_PAGE_SELECT_COLS = [
   '_id',
   'chat_id',
   'title',
+  'title_is_null',
   'custom_title',
+  'custom_title_is_null',
   'source',
   'source_name',
+  'source_name_is_null',
   'publish_source_type',
   'publish_source_id',
   'update_time',
   'create_time',
   'error_count',
   'out_link_uid',
+  'out_link_uid_is_null',
   'tmb_id',
   'app_version_id',
   'metadata'
@@ -292,8 +296,7 @@ export class OceanBaseChatRepository
     const conds: Expression<SqlBool>[] = [eb('team_id', '=', owner.teamId)];
     if (owner.tmbId !== undefined) conds.push(eb('tmb_id', '=', owner.tmbId));
     if (owner.outLinkUid !== undefined) {
-      conds.push(eb('out_link_uid', '=', owner.outLinkUid));
-      conds.push(sqlExactUtf8ByteLength('out_link_uid', owner.outLinkUid));
+      conds.push(eb('out_link_uid', '=', Buffer.from(owner.outLinkUid, 'utf8')));
     }
     return eb.and(conds);
   }
@@ -368,11 +371,10 @@ export class OceanBaseChatRepository
     if (scope.teamId !== undefined) conds.push(eb('team_id', '=', scope.teamId));
     if (scope.tmbId !== undefined) conds.push(eb('tmb_id', '=', scope.tmbId));
     if (scope.outLinkUid !== undefined) {
-      conds.push(eb('out_link_uid', '=', scope.outLinkUid));
-      conds.push(sqlExactUtf8ByteLength('out_link_uid', scope.outLinkUid));
+      conds.push(eb('out_link_uid', '=', Buffer.from(scope.outLinkUid, 'utf8')));
     }
     if (scope.publishSourceType !== undefined) {
-      conds.push(eb('publish_source_type', '=', scope.publishSourceType));
+      conds.push(eb('publish_source_type', '=', sqlOceanBaseUtf8Bin(scope.publishSourceType)));
     }
     if (scope.publishSourceId !== undefined) {
       conds.push(eb('publish_source_id', '=', scope.publishSourceId));
@@ -384,7 +386,7 @@ export class OceanBaseChatRepository
       const uniqueSources = Array.from(new Set(scope.sources));
       conds.push(
         sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
-          uniqueSources.map((s) => sql`${s}`)
+          uniqueSources.map((s) => sqlOceanBaseUtf8Bin(s))
         )})`
       );
     }
@@ -507,16 +509,10 @@ export class OceanBaseChatRepository
             : eb.or([eb('out_link_uid', 'is', null), sql<SqlBool>`OCTET_LENGTH(out_link_uid) = 0`])
         );
     } else if (userSlice.kind === 'outLinkUids') {
-      q = q.where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
-        eb.or(
-          userSlice.uids.map((uid) =>
-            eb.and([eb('out_link_uid', '=', uid), sqlExactUtf8ByteLength('out_link_uid', uid)])
-          )
-        )
-      );
+      q = q.where(sqlOceanBaseVarbinaryIn('out_link_uid', userSlice.uids));
     } else if (userSlice.kind === 'combined') {
       q = q.where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) => {
-        const branches: ExpressionWrapper<ChatDatabase, typeof ChatTableName, SqlBool>[] = [];
+        const branches: Expression<SqlBool>[] = [];
         if (userSlice.tmbIds.length > 0) {
           branches.push(
             eb.and([
@@ -526,13 +522,7 @@ export class OceanBaseChatRepository
           );
         }
         if (userSlice.outLinkUids.length > 0) {
-          branches.push(
-            eb.or(
-              userSlice.outLinkUids.map((uid) =>
-                eb.and([eb('out_link_uid', '=', uid), sqlExactUtf8ByteLength('out_link_uid', uid)])
-              )
-            )
-          );
+          branches.push(sqlOceanBaseVarbinaryIn('out_link_uid', userSlice.outLinkUids));
         }
         return eb.or(branches);
       });
@@ -540,18 +530,22 @@ export class OceanBaseChatRepository
 
     if (filter.chatSearch && (parsedFilter.searchType === 'chatId' || filter.chatSearch.trim())) {
       if (parsedFilter.searchType === 'chatId') {
-        q = q
-          .where('chat_id', '=', filter.chatSearch)
-          .where(sqlExactUtf8ByteLength('chat_id', filter.chatSearch));
+        q = q.where('chat_id', '=', Buffer.from(filter.chatSearch, 'utf8'));
       } else {
-        const escaped = `%${escapeOceanBaseLikePattern(filter.chatSearch.toLowerCase())}%`;
+        const keyword = filter.chatSearch;
         q = q.where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) => {
           const branches = [
+            // VARBINARY 列直接 LOWER 不会折叠大小写，须先 CONVERT 回 utf8mb4 再走统一原语。
             ...(parsedFilter.searchType === 'title'
               ? []
-              : [sqlLikeWithEscape(sql`LOWER(chat_id)`, escaped)]),
-            sqlLikeWithEscape(sql`LOWER(title)`, escaped),
-            sqlLikeWithEscape(sql`LOWER(custom_title)`, escaped)
+              : [
+                  sqlCaseInsensitiveContains(
+                    sql`CONVERT(${sql.ref('chat_id')} USING utf8mb4)`,
+                    keyword
+                  )
+                ]),
+            sqlCaseInsensitiveContains('title', keyword),
+            sqlCaseInsensitiveContains('custom_title', keyword)
           ];
           return eb.or(branches);
         });
@@ -623,8 +617,7 @@ export class OceanBaseChatRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId));
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'));
     query = this.applyOwnerFilter(query, owner);
 
     const row = await query.executeTakeFirst();
@@ -635,12 +628,12 @@ export class OceanBaseChatRepository
     return this.parseRow(
       {
         _id: row._id,
-        chatId: row.chat_id,
+        chatId: parseOceanBaseUtf8Binary(row.chat_id),
         teamId: row.team_id,
         tmbId: row.tmb_id,
         sourceType: row.source_type,
         sourceId: row.app_id,
-        outLinkUid: row.out_link_uid,
+        outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid),
         publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
         source: row.source,
         title: row.title,
@@ -682,8 +675,7 @@ export class OceanBaseChatRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
 
     return row !== undefined
@@ -692,7 +684,7 @@ export class OceanBaseChatRepository
             _id: row._id,
             teamId: row.team_id,
             tmbId: row.tmb_id,
-            outLinkUid: row.out_link_uid,
+            outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid),
             publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id)
           },
           ChatAuthCheckReadSchema
@@ -726,8 +718,7 @@ export class OceanBaseChatRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
 
     return row !== undefined
@@ -737,7 +728,7 @@ export class OceanBaseChatRepository
             ...(row.cleanup_id !== null ? { cleanupId: row.cleanup_id } : {}),
             teamId: row.team_id,
             publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
-            outLinkUid: row.out_link_uid
+            outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid)
           },
           ChatPublishSourceGuardReadSchema
         )
@@ -763,8 +754,7 @@ export class OceanBaseChatRepository
       .select(['_id', 'variables'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
 
     return row !== undefined
@@ -801,8 +791,7 @@ export class OceanBaseChatRepository
       .select(['_id', 'metadata'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId));
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'));
     if (activeOnly) query = query.where('delete_time', 'is', null);
     if (teamId !== undefined) {
       const id = this.tryNormalizeId(teamId);
@@ -843,8 +832,7 @@ export class OceanBaseChatRepository
       .select(['_id', 'title', 'custom_title'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
 
     return row !== undefined
@@ -883,18 +871,17 @@ export class OceanBaseChatRepository
       ])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
 
     return row !== undefined
       ? this.parseRow(
           {
             _id: row._id,
-            chatId: row.chat_id,
+            chatId: parseOceanBaseUtf8Binary(row.chat_id),
             title: row.title,
             tmbId: row.tmb_id,
-            outLinkUid: row.out_link_uid,
+            outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid),
             source: row.source,
             publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id)
           },
@@ -929,8 +916,7 @@ export class OceanBaseChatRepository
       .select('_id')
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId));
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'));
     if (activeOnly) query = query.where('delete_time', 'is', null);
     if (teamId !== undefined) {
       const id = this.tryNormalizeId(teamId);
@@ -963,18 +949,18 @@ export class OceanBaseChatRepository
     }
 
     const mapAccess = (row: {
-      chat_id: string;
+      chat_id: Buffer | string;
       team_id: string;
       tmb_id: string;
-      out_link_uid: string | null;
+      out_link_uid: Buffer | string | null;
       cleanup_id: string | null;
     }) =>
       this.parseRow(
         {
-          chatId: row.chat_id,
+          chatId: parseOceanBaseUtf8Binary(row.chat_id),
           teamId: row.team_id,
           tmbId: row.tmb_id,
-          outLinkUid: row.out_link_uid,
+          outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid),
           ...(row.cleanup_id !== null ? { cleanupId: row.cleanup_id } : {})
         },
         ChatAccessRecordReadSchema
@@ -992,13 +978,7 @@ export class OceanBaseChatRepository
           .select(['chat_id', 'team_id', 'tmb_id', 'out_link_uid', 'cleanup_id'])
           .where('source_type', '=', validSourceType)
           .where('app_id', '=', appId)
-          .where((eb) =>
-            eb.or(
-              chunk.map((chatId) =>
-                eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-              )
-            )
-          );
+          .where(sqlOceanBaseVarbinaryIn('chat_id', chunk));
         // 活跃事务内按 _id 升序加排他行锁，阻止清理确认与续聊/改绑并发交错（I2/I5）。
         if (tx !== undefined) {
           query = query.orderBy('_id', 'asc').forUpdate();
@@ -1092,7 +1072,7 @@ export class OceanBaseChatRepository
     return {
       list: this.parseList(
         rows.map((row) => ({
-          chatId: row.chat_id,
+          chatId: parseOceanBaseUtf8Binary(row.chat_id),
           sourceId: row.app_id,
           title: row.title,
           customTitle: row.custom_title,
@@ -1133,18 +1113,12 @@ export class OceanBaseChatRepository
       }
       const rows = await base
         .select(['chat_id', 'update_time', 'has_been_read'])
-        .where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         .execute();
       collected.push(
         ...this.parseList(
           rows.map((row) => ({
-            chatId: row.chat_id,
+            chatId: parseOceanBaseUtf8Binary(row.chat_id),
             updateTime: row.update_time,
             hasBeenRead: parseOceanBaseTinyIntBoolean(row.has_been_read)
           })),
@@ -1175,7 +1149,7 @@ export class OceanBaseChatRepository
     }
     const rows = await query.select('chat_id').execute();
     return rows
-      .map((row) => row.chat_id)
+      .map((row) => parseOceanBaseUtf8Binary(row.chat_id))
       .filter((chatId: unknown): chatId is string => typeof chatId === 'string');
   }
 
@@ -1207,8 +1181,7 @@ export class OceanBaseChatRepository
       if (query === null) return 0;
       const res = await query
         .set({ delete_time: resolvedDeleteTime })
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId))
+        .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
         .limit(1)
         .executeTakeFirst();
       return Number(res.numUpdatedRows ?? 0n);
@@ -1225,13 +1198,7 @@ export class OceanBaseChatRepository
         if (query === null) return 0;
         const res = await query
           .set({ delete_time: resolvedDeleteTime })
-          .where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
-            eb.or(
-              chunk.map((id) =>
-                eb.and([eb('chat_id', '=', id), sqlExactUtf8ByteLength('chat_id', id)])
-              )
-            )
-          )
+          .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
           .executeTakeFirst();
         matchedTotal += Number(res.numUpdatedRows ?? 0n);
       }
@@ -1263,15 +1230,22 @@ export class OceanBaseChatRepository
 
     const query = this.applyHistoryScope(executor.updateTable(ChatTableName), parsedScope);
     if (query === null) return false;
-    const updateSet: Record<string, unknown> = { update_time: parsed.updateTime };
-    if (parsed.title !== undefined) updateSet.title = parsed.title;
-    if (parsed.customTitle !== undefined) updateSet.custom_title = parsed.customTitle;
+    const updateSet: UpdateObject<ChatDatabase, typeof ChatTableName> = {
+      update_time: parsed.updateTime
+    };
+    if (parsed.title !== undefined) {
+      updateSet.title = sqlOceanBaseUtf8Bin(parsed.title);
+      updateSet.title_is_null = 0;
+    }
+    if (parsed.customTitle !== undefined) {
+      updateSet.custom_title = sqlOceanBaseUtf8Bin(parsed.customTitle);
+      updateSet.custom_title_is_null = 0;
+    }
     if (parsed.top !== undefined) updateSet.top = parsed.top ? 1 : 0;
 
     const res = await query
       .set(updateSet)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .limit(1)
       .executeTakeFirst();
     return Number(res.numUpdatedRows ?? 0n) > 0;
@@ -1290,7 +1264,7 @@ export class OceanBaseChatRepository
     // 对齐 Mongoose 默认值：数组列初始化为 []，空 object（variables/metadata）因 minimize 省略为 NULL；JSON 经 Buffer 绑定规避 NO_BACKSLASH_ESCAPES 报错。
     const metadataExpr =
       parsed.appSandboxEnabled !== undefined
-        ? sqlJsonValue({ [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled })
+        ? sqlOceanBaseJson({ [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: parsed.appSandboxEnabled })
         : null;
 
     await this.withUniqueConflict(
@@ -1301,7 +1275,7 @@ export class OceanBaseChatRepository
             _id: createEntityId(),
             source_type: parsed.sourceType,
             app_id: this.normalizeId(parsed.sourceId),
-            chat_id: parsed.chatId,
+            chat_id: Buffer.from(parsed.chatId, 'utf8'),
             team_id: this.normalizeId(parsed.teamId),
             tmb_id: this.normalizeId(parsed.tmbId),
             publish_source_type: parsed.publishSource.type,
@@ -1310,12 +1284,17 @@ export class OceanBaseChatRepository
                 ? this.normalizeId(parsed.publishSource.id)
                 : null,
             source: parsed.source,
-            source_name: parsed.sourceName ?? null,
-            out_link_uid: parsed.outLinkUid ?? null,
-            title: '',
+            source_name:
+              parsed.sourceName !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceName) : null,
+            source_name_is_null: 0,
+            out_link_uid:
+              parsed.outLinkUid !== undefined ? Buffer.from(parsed.outLinkUid, 'utf8') : null,
+            out_link_uid_is_null: 0,
+            title: sqlOceanBaseUtf8Bin(''),
+            title_is_null: 0,
             top: 0,
-            variable_list: sqlJsonValue([]),
-            plugin_inputs: sqlJsonValue([]),
+            variable_list: sqlOceanBaseJson([]),
+            plugin_inputs: sqlOceanBaseJson([]),
             variables: null,
             metadata: metadataExpr,
             error_count: 0,
@@ -1361,16 +1340,17 @@ export class OceanBaseChatRepository
               parsed.expectedPublishSource.id)
             : null;
         const expectedUid = parsed.expectedOutLinkUid ?? null;
+        const existingUid = parseOceanBaseUtf8Binary(existing.out_link_uid);
         if (
           existing.publish_source_type !== expectedType ||
           existing.publish_source_id !== expectedId ||
-          existing.out_link_uid !== expectedUid
+          existingUid !== expectedUid
         ) {
           return false;
         }
       } else if (parsed.guardMode === 'userOnly') {
         const expectedUid = parsed.expectedOutLinkUid ?? null;
-        if (existing.out_link_uid !== expectedUid) {
+        if (parseOceanBaseUtf8Binary(existing.out_link_uid) !== expectedUid) {
           return false;
         }
       }
@@ -1390,7 +1370,7 @@ export class OceanBaseChatRepository
             .set({
               source_type: parsed.sourceType,
               app_id: this.normalizeId(parsed.sourceId),
-              chat_id: parsed.chatId,
+              chat_id: Buffer.from(parsed.chatId, 'utf8'),
               team_id: teamId,
               tmb_id: this.normalizeId(parsed.tmbId),
               publish_source_type: parsed.publishSource.type,
@@ -1399,11 +1379,15 @@ export class OceanBaseChatRepository
                   ? this.normalizeId(parsed.publishSource.id)
                   : null,
               source: parsed.source,
-              source_name: parsed.sourceName ?? null,
-              out_link_uid: parsed.outLinkUid ?? null,
+              source_name:
+                parsed.sourceName !== undefined ? sqlOceanBaseUtf8Bin(parsed.sourceName) : null,
+              source_name_is_null: 0,
+              out_link_uid:
+                parsed.outLinkUid !== undefined ? Buffer.from(parsed.outLinkUid, 'utf8') : null,
+              out_link_uid_is_null: 0,
               update_time: parsed.now,
               has_been_read: 0,
-              ...(nextMetadata !== undefined ? { metadata: sqlJsonValue(nextMetadata) } : {})
+              ...(nextMetadata !== undefined ? { metadata: sqlOceanBaseJson(nextMetadata) } : {})
             })
             .where('_id', '=', existing._id)
             .executeTakeFirst(),
@@ -1429,9 +1413,9 @@ export class OceanBaseChatRepository
       tmb_id: this.normalizeId(parsed.tmbId),
       source_type: parsed.sourceType,
       app_id: appId,
-      chat_id: parsed.chatId,
-      variables: JSON.stringify(parsed.variables),
-      metadata: JSON.stringify(parsed.metadata),
+      chat_id: Buffer.from(parsed.chatId, 'utf8'),
+      variables: sqlOceanBaseJson(parsed.variables),
+      metadata: sqlOceanBaseJson(parsed.metadata),
       update_time: parsed.updateTime,
       has_been_read: 0,
       summary_llm_input_tokens: sql`summary_llm_input_tokens + ${parsed.llmInputTokensDelta}`,
@@ -1441,16 +1425,17 @@ export class OceanBaseChatRepository
       updateSet.app_version_id = this.normalizeId(parsed.appVersionId);
     }
     if (parsed.variableList !== undefined) {
-      updateSet.variable_list = JSON.stringify(parsed.variableList);
+      updateSet.variable_list = sqlOceanBaseJson(parsed.variableList);
     }
     if (parsed.welcomeText !== undefined) {
-      updateSet.welcome_text = parsed.welcomeText;
+      updateSet.welcome_text = sqlOceanBaseUtf8Bin(parsed.welcomeText);
     }
     if (parsed.pluginInputs !== undefined) {
-      updateSet.plugin_inputs = JSON.stringify(parsed.pluginInputs);
+      updateSet.plugin_inputs = sqlOceanBaseJson(parsed.pluginInputs);
     }
     if (parsed.outLinkUid !== undefined) {
-      updateSet.out_link_uid = parsed.outLinkUid;
+      updateSet.out_link_uid = Buffer.from(parsed.outLinkUid, 'utf8');
+      updateSet.out_link_uid_is_null = 0;
     }
     if (parsed.errorCountDelta > 0) {
       updateSet.error_count = sql`error_count + ${parsed.errorCountDelta}`;
@@ -1461,8 +1446,7 @@ export class OceanBaseChatRepository
       .set(updateSet)
       .where('source_type', '=', parsed.sourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', parsed.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', parsed.chatId))
+      .where('chat_id', '=', Buffer.from(parsed.chatId, 'utf8'))
       .where('cleanup_id', 'is', null)
       .executeTakeFirst();
     return Number(res.numUpdatedRows ?? 0n) > 0;
@@ -1479,6 +1463,7 @@ export class OceanBaseChatRepository
       return false;
     }
 
+    const chatIdBuf = Buffer.from(parsed.chatId, 'utf8');
     if (parsed.appSandboxEnabled === undefined) {
       const updateSet: UpdateObject<ChatDatabase, typeof ChatTableName> = {
         update_time: parsed.updateTime,
@@ -1486,7 +1471,7 @@ export class OceanBaseChatRepository
         summary_llm_output_tokens: sql`summary_llm_output_tokens + ${parsed.llmOutputTokensDelta}`
       };
       if (parsed.variables !== undefined) {
-        updateSet.variables = JSON.stringify(parsed.variables);
+        updateSet.variables = sqlOceanBaseJson(parsed.variables);
       }
       if (parsed.errorCountDelta > 0) {
         updateSet.error_count = sql`error_count + ${parsed.errorCountDelta}`;
@@ -1496,8 +1481,7 @@ export class OceanBaseChatRepository
         .set(updateSet)
         .where('source_type', '=', parsed.sourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', parsed.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', parsed.chatId))
+        .where('chat_id', '=', chatIdBuf)
         .where('cleanup_id', 'is', null)
         .executeTakeFirst();
       return Number(res.numUpdatedRows ?? 0n) > 0;
@@ -1509,8 +1493,7 @@ export class OceanBaseChatRepository
         .select(['_id', 'metadata'])
         .where('source_type', '=', parsed.sourceType)
         .where('app_id', '=', appId)
-        .where('chat_id', '=', parsed.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', parsed.chatId))
+        .where('chat_id', '=', chatIdBuf)
         .where('cleanup_id', 'is', null)
         .forUpdate()
         .executeTakeFirst();
@@ -1523,12 +1506,12 @@ export class OceanBaseChatRepository
 
       const updateSet: UpdateObject<ChatDatabase, typeof ChatTableName> = {
         update_time: parsed.updateTime,
-        metadata: JSON.stringify(nextMetadata),
+        metadata: sqlOceanBaseJson(nextMetadata),
         summary_llm_input_tokens: sql`summary_llm_input_tokens + ${parsed.llmInputTokensDelta}`,
         summary_llm_output_tokens: sql`summary_llm_output_tokens + ${parsed.llmOutputTokensDelta}`
       };
       if (parsed.variables !== undefined) {
-        updateSet.variables = JSON.stringify(parsed.variables);
+        updateSet.variables = sqlOceanBaseJson(parsed.variables);
       }
       if (parsed.errorCountDelta > 0) {
         updateSet.error_count = sql`error_count + ${parsed.errorCountDelta}`;
@@ -1563,8 +1546,7 @@ export class OceanBaseChatRepository
       .set({ update_time: resolvedTime, has_been_read: 0 })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .where('cleanup_id', 'is', null)
       .executeTakeFirst();
     return Number(res.numUpdatedRows ?? 0n) > 0;
@@ -1599,8 +1581,7 @@ export class OceanBaseChatRepository
       })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId));
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'));
     query = this.applyOwnerFilter(query, owner);
 
     const res = await query.executeTakeFirst();
@@ -1623,11 +1604,10 @@ export class OceanBaseChatRepository
 
     const res = await executor
       .updateTable(ChatTableName)
-      .set({ title })
+      .set({ title: sqlOceanBaseUtf8Bin(title), title_is_null: 0 })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
     return Number(res.numUpdatedRows ?? 0n) > 0 && Number(res.numChangedRows ?? 0n) > 0;
   }
@@ -1650,8 +1630,7 @@ export class OceanBaseChatRepository
       .select('_id')
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .forUpdate()
       .executeTakeFirst();
     return row !== undefined;
@@ -1682,8 +1661,7 @@ export class OceanBaseChatRepository
       })
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId))
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .executeTakeFirst();
     return Number(res.numUpdatedRows ?? 0n) > 0;
   }
@@ -1706,11 +1684,10 @@ export class OceanBaseChatRepository
       () =>
         executor
           .updateTable(ChatTableName)
-          .set({ chat_id: toChatId })
+          .set({ chat_id: Buffer.from(toChatId, 'utf8') })
           .where('source_type', '=', validSourceType)
           .where('app_id', '=', appId)
-          .where('chat_id', '=', fromChatId)
-          .where(sqlExactUtf8ByteLength('chat_id', fromChatId))
+          .where('chat_id', '=', Buffer.from(fromChatId, 'utf8'))
           .executeTakeFirst(),
       { constraint: UNIQUE_CHAT_KEY }
     );
@@ -1739,13 +1716,7 @@ export class OceanBaseChatRepository
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
         .where('cleanup_id', 'is', null)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        );
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk));
       query = this.applyOwnerFilter(query, owner);
       const res = await query.executeTakeFirst();
       matchedTotal += Number(res.numUpdatedRows ?? 0n);
@@ -1772,10 +1743,10 @@ export class OceanBaseChatRepository
     return rows.map((row) =>
       this.parseRow(
         {
-          chatId: row.chat_id,
+          chatId: parseOceanBaseUtf8Binary(row.chat_id),
           teamId: row.team_id,
           tmbId: row.tmb_id,
-          outLinkUid: row.out_link_uid
+          outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid)
         },
         ChatAccessRecordReadSchema
       )
@@ -1875,21 +1846,7 @@ export class OceanBaseChatRepository
               conds.push(ownerCond);
             }
             if (chunk !== undefined) {
-              conds.push(
-                chunk.length === 1
-                  ? eb.and([
-                      eb('chat_id', '=', chunk[0]!),
-                      sqlExactUtf8ByteLength('chat_id', chunk[0]!)
-                    ])
-                  : eb.or(
-                      chunk.map((chatId) =>
-                        eb.and([
-                          eb('chat_id', '=', chatId),
-                          sqlExactUtf8ByteLength('chat_id', chatId)
-                        ])
-                      )
-                    )
-              );
+              conds.push(sqlOceanBaseVarbinaryIn('chat_id', chunk));
             }
             return eb.and(conds);
           },
@@ -1924,13 +1881,7 @@ export class OceanBaseChatRepository
         .deleteFrom(ChatTableName)
         .where('source_type', '=', validSourceType)
         .where('app_id', '=', appId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        );
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk));
       query = this.applyOwnerFilter(query, owner);
       const res = await query.executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
@@ -1966,22 +1917,27 @@ export class OceanBaseChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
-    const updateDir = sort.updateTime === 1 ? 'asc' : 'desc';
-    const idDir = sort._id === 1 ? 'asc' : 'desc';
+    const resolvedSort = resolveChatAppLogSort(sort);
+    const updateDir = resolvedSort.updateTime === 1 ? 'asc' : 'desc';
+    const idDir = resolvedSort._id === 1 ? 'asc' : 'desc';
 
     let rows: Array<{
       _id: string;
-      chat_id: string;
+      chat_id: Buffer | string;
       title: string | null;
+      title_is_null: number;
       custom_title: string | null;
+      custom_title_is_null: number;
       source: string;
       source_name: string | null;
+      source_name_is_null: number;
       publish_source_type: string | null;
       publish_source_id: string | null;
       update_time: Date | null;
       create_time: Date | null;
       error_count: number;
-      out_link_uid: string | null;
+      out_link_uid: Buffer | string | null;
+      out_link_uid_is_null: number;
       tmb_id: string;
       app_version_id: string | null;
       metadata: unknown;
@@ -2017,7 +1973,7 @@ export class OceanBaseChatRepository
           .limit(keepCount)
           .execute();
         rows.push(...sliceRows);
-        rows.sort((a, b) => compareAppLogRows(a, b, sort));
+        rows.sort((a, b) => compareAppLogRows(a, b, resolvedSort));
         if (rows.length > keepCount) {
           rows.length = keepCount;
         }
@@ -2030,16 +1986,16 @@ export class OceanBaseChatRepository
         const meta = parseOceanBaseJsonColumn(row.metadata);
         return {
           _id: row._id,
-          chatId: row.chat_id,
-          title: row.title ?? undefined,
-          customTitle: row.custom_title ?? undefined,
+          chatId: parseOceanBaseUtf8Binary(row.chat_id),
+          title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
+          customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
           source: row.source,
-          sourceName: row.source_name ?? undefined,
+          sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
           publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
           updateTime: row.update_time,
           createTime: row.create_time,
           errorCount: parseOceanBaseIntegerColumn(row.error_count),
-          outLinkUid: row.out_link_uid ?? undefined,
+          outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
           tmbId: row.tmb_id,
           appVersionId: row.app_version_id,
           originIp: isPlainRecord(meta) ? meta.originIp : undefined
@@ -2113,19 +2069,24 @@ export class OceanBaseChatRepository
       maxLimit: 5000
     });
 
+    const exportSort = resolveChatAppLogSort();
     const selectCols = [
       '_id',
       'chat_id',
       'title',
+      'title_is_null',
       'custom_title',
+      'custom_title_is_null',
       'source',
       'source_name',
+      'source_name_is_null',
       'publish_source_type',
       'publish_source_id',
       'update_time',
       'create_time',
       'error_count',
       'out_link_uid',
+      'out_link_uid_is_null',
       'tmb_id',
       'metadata',
       ...(needVariables ? (['variables'] as const) : []),
@@ -2144,11 +2105,11 @@ export class OceanBaseChatRepository
       this.parseList(rows, ChatAppLogExportRowReadSchema);
     const toExportRow = (row: Record<string, unknown>) => ({
       _id: row._id,
-      chatId: row.chat_id,
-      title: row.title ?? undefined,
-      customTitle: row.custom_title ?? undefined,
+      chatId: parseOceanBaseUtf8Binary(row.chat_id),
+      title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
+      customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
       source: row.source,
-      sourceName: row.source_name ?? undefined,
+      sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
       publishSource: buildPublishSourceDto(
         row.publish_source_type as string | null,
         row.publish_source_id as string | null
@@ -2156,7 +2117,7 @@ export class OceanBaseChatRepository
       updateTime: row.update_time,
       createTime: row.create_time,
       errorCount: parseOceanBaseIntegerColumn(row.error_count),
-      outLinkUid: row.out_link_uid ?? undefined,
+      outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
       tmbId: row.tmb_id,
       ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
       ...(needVariables ? { variables: parseOceanBaseJsonColumn(row.variables) ?? undefined } : {}),
@@ -2295,7 +2256,7 @@ export class OceanBaseChatRepository
                     _id: String(candidate._id)
                   },
                   { update_time: bestRow.update_time as Date | null, _id: String(bestRow._id) },
-                  { updateTime: -1, _id: -1 }
+                  exportSort
                 ) < 0
               ) {
                 bestState = state;
@@ -2351,8 +2312,7 @@ export class OceanBaseChatRepository
       .where('app_id', '=', owner.appId)
       .where('team_id', '=', owner.teamId)
       .where('tmb_id', '=', owner.tmbId)
-      .where('chat_id', '=', owner.chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', owner.chatId))
+      .where('chat_id', '=', Buffer.from(owner.chatId, 'utf8'))
       .where('delete_time', 'is', null)
       .executeTakeFirst();
     if (row === undefined) {
@@ -2402,8 +2362,7 @@ export class OceanBaseChatRepository
         .where('app_id', '=', owner.appId)
         .where('team_id', '=', owner.teamId)
         .where('tmb_id', '=', owner.tmbId)
-        .where('chat_id', '=', owner.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', owner.chatId))
+        .where('chat_id', '=', Buffer.from(owner.chatId, 'utf8'))
         .where('delete_time', 'is', null)
         .forUpdate()
         .executeTakeFirst();
@@ -2448,7 +2407,7 @@ export class OceanBaseChatRepository
 
       await exec
         .updateTable(ChatTableName)
-        .set({ metadata: JSON.stringify(nextMetadata) })
+        .set({ metadata: sqlOceanBaseJson(nextMetadata) })
         .where('_id', '=', existing._id)
         .executeTakeFirst();
       return true;
@@ -2483,8 +2442,7 @@ export class OceanBaseChatRepository
         .where('app_id', '=', owner.appId)
         .where('team_id', '=', owner.teamId)
         .where('tmb_id', '=', owner.tmbId)
-        .where('chat_id', '=', owner.chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', owner.chatId))
+        .where('chat_id', '=', Buffer.from(owner.chatId, 'utf8'))
         .where('delete_time', 'is', null)
         .forUpdate()
         .executeTakeFirst();
@@ -2500,7 +2458,7 @@ export class OceanBaseChatRepository
       delete metadata.workflowBuilderTask;
       await exec
         .updateTable(ChatTableName)
-        .set({ metadata: JSON.stringify(metadata) })
+        .set({ metadata: sqlOceanBaseJson(metadata) })
         .where('_id', '=', existing._id)
         .executeTakeFirst();
       return true;
@@ -2564,13 +2522,7 @@ export class OceanBaseChatRepository
         .where('team_id', '=', normalizedTeamId)
         .where('cleanup_id', 'is', null)
         .where('update_time', '<', before)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         // 在删除事务内按 _id 升序加 FOR UPDATE 行锁并复核版本与归属，持锁直至删除或标记完成（I2/I5）。
         .orderBy('_id', 'asc')
         .forUpdate()
@@ -2582,9 +2534,9 @@ export class OceanBaseChatRepository
           updateTime: row.update_time,
           sourceType: row.source_type,
           sourceId: row.app_id,
-          chatId: row.chat_id,
+          chatId: parseOceanBaseUtf8Binary(row.chat_id),
           tmbId: row.tmb_id,
-          outLinkUid: row.out_link_uid
+          outLinkUid: parseOceanBaseUtf8Binary(row.out_link_uid)
         })),
         ChatExpiredCleanupItemReadSchema
       )) {
@@ -2661,7 +2613,7 @@ export class OceanBaseChatRepository
         updateTime: row.update_time,
         sourceType: row.source_type,
         sourceId: row.app_id,
-        chatId: row.chat_id
+        chatId: parseOceanBaseUtf8Binary(row.chat_id)
       })),
       ChatExpiredCleanupItemReadSchema
     );

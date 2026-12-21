@@ -22,10 +22,10 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { OceanBaseChatItemResponseRepository } from '../../../../db/repos/chatItemResponse/oceanbase/repo';
@@ -2316,7 +2316,7 @@ describe('ChatItemResponseRepository contract suite', () => {
             .spyOn(CreateChatItemResponseWriteSchema, 'parse')
             .mockImplementationOnce((input) => ({
               ...realParse(input),
-              chatId: 'x'.repeat(1025)
+              chatId: 'x'.repeat(4097)
             }));
           try {
             await expect(
@@ -2384,7 +2384,61 @@ describe('ChatItemResponseRepository contract suite', () => {
           expect(padPoints.get('pad-chat')).toBe(3);
           expect(padPoints.get('pad-chat ')).toBe(7);
 
-          const noiseRows = Array.from({ length: 60 }, (_, i) => ({
+          // Case A1: write JSON + backslash + trailing space under NO_BACKSLASH_ESCAPES, read back across modes.
+          const strictChatId = 'cir\\id_%_! ';
+          const strictDataId = 'cir\\data_%_! ';
+          await obDb.connection().execute(async (conn) => {
+            const origRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              conn
+            );
+            const origMode = String(origRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              await repo.createMany({
+                items: [
+                  {
+                    ...base,
+                    teamId,
+                    chatId: strictChatId,
+                    chatItemDataId: strictDataId,
+                    data: makeNodeResponse({
+                      id: 'strict-r1',
+                      moduleName: 'a\\"b\\c',
+                      totalPoints: 2
+                    })
+                  }
+                ],
+                tx: managed.session
+              });
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+          const strictRead = await repo.listByChatItemDataIds({
+            ...base,
+            chatId: strictChatId,
+            chatItemDataIds: [strictDataId]
+          });
+          expect(strictRead).toHaveLength(1);
+          expect(strictRead[0]?.chatItemDataId).toBe(strictDataId);
+          expect(strictRead[0]?.data?.moduleName).toBe('a\\"b\\c');
+          expect(
+            await repo.listByChatItemDataIds({
+              ...base,
+              chatId: strictChatId.trimEnd(),
+              chatItemDataIds: [strictDataId]
+            })
+          ).toEqual([]);
+
+          const noiseRows = Array.from({ length: 80 }, (_, i) => ({
             teamId: createEntityId(),
             sourceType: ChatSourceTypeEnum.app,
             sourceId: createEntityId(),
@@ -2393,28 +2447,93 @@ describe('ChatItemResponseRepository contract suite', () => {
             data: makeNodeResponse({ id: `n-${i}`, totalPoints: 1 })
           }));
           await repo.createMany({ items: noiseRows });
+          await repo.createMany({
+            items: [
+              {
+                ...base,
+                teamId,
+                chatId: 'explain-cir',
+                chatItemDataId: 'ai-e1',
+                data: makeNodeResponse({ id: 'e-1', totalPoints: 4 })
+              },
+              {
+                ...base,
+                teamId,
+                chatId: 'explain-cir-paged',
+                chatItemDataId: 'ai-e2',
+                data: makeNodeResponse({ id: 'e-2', totalPoints: 5 })
+              },
+              {
+                ...base,
+                teamId,
+                chatId: 'explain-cir-del',
+                chatItemDataId: 'ai-e3',
+                data: makeNodeResponse({ id: 'e-3', totalPoints: 6 })
+              }
+            ]
+          });
           await sql`ANALYZE TABLE chat_item_responses`.execute(obDb);
-          const plans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemResponseRepoToken
+          });
+          const captured = await capture.captureNonTx(async () => {
+            expect(
               await repo.listByChatItemDataIds({
                 ...base,
-                chatId: 'rebind-new',
-                chatItemDataIds: ['ai-1']
-              });
-              await repo.sumPointsByChatIds({
+                chatId: 'explain-cir',
+                chatItemDataIds: ['ai-e1']
+              })
+            ).toHaveLength(1);
+            expect(
+              await repo.listByChatItemDataIds({
                 ...base,
-                chatIds: ['rebind-new']
-              });
+                chatId: 'explain-cir',
+                chatItemDataIds: ['ai-e1', 'ai-e2'],
+                mode: 'preview'
+              })
+            ).toHaveLength(1);
+            expect(
+              await repo.listByChatItemDataIds({
+                ...base,
+                chatId: 'explain-cir',
+                chatItemDataIds: ['ai-e1'],
+                mode: 'quoteAuth'
+              })
+            ).toHaveLength(1);
+            const pts = await repo.sumPointsByChatIds({
+              ...base,
+              chatIds: ['explain-cir']
+            });
+            expect(pts.get('explain-cir')).toBe(4);
+            expect(
+              await repo.rebindChatId({
+                ...base,
+                oldChatId: 'explain-cir',
+                newChatId: 'explain-cir-new'
+              })
+            ).toBe(1);
+            expect(
               await repo.deleteBySource({
                 ...base,
-                chatIds: ['rebind-new']
-              });
-            }
+                chatIds: ['explain-cir-del']
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                ...base,
+                chatIds: ['explain-cir-paged'],
+                limit: 1
+              })
+            ).toBe(1);
           });
-          expect(plans.length).toBeGreaterThanOrEqual(3);
-          for (const { plan } of plans) {
-            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
+          const plans = await capture.explainQueries(captured);
+          expect(plans.length).toBeGreaterThanOrEqual(8);
+          for (const { sql: qSql, plan } of plans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(
+              /fg_cir_src_chat_data_id|PRIMARY|range_key\(\[chat_item_responses\._id\]\)/i
+            );
           }
           // Duplicate _id replay inside single batch returns exact inserted count.
           const dupId = createEntityId();
@@ -2572,22 +2691,23 @@ describe('ChatItemResponseRepository contract suite', () => {
             datasource: 'main',
             useReadReplica: false
           }) as import('kysely').Kysely<ChatItemResponseDatabase>;
-          const plans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              previewRows = await repo.listByChatItemDataIds({
-                ...base,
-                chatItemDataIds: ['ai-tr'],
-                mode: 'preview'
-              });
-              await repo.listByChatItemDataIds({
-                ...base,
-                chatItemDataIds: ['ai-tr'],
-                mode: 'quoteAuth'
-              });
-            }
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemResponseRepoToken
           });
-          capturedSqls.push(...plans.map((p) => p.sql));
+          const captured = await capture.captureNonTx(async () => {
+            previewRows = await repo.listByChatItemDataIds({
+              ...base,
+              chatItemDataIds: ['ai-tr'],
+              mode: 'preview'
+            });
+            await repo.listByChatItemDataIds({
+              ...base,
+              chatItemDataIds: ['ai-tr'],
+              mode: 'quoteAuth'
+            });
+          });
+          capturedSqls.push(...captured.map((p) => p.sql));
           expect(capturedSqls.length).toBeGreaterThanOrEqual(2);
           for (const stmt of capturedSqls) {
             expect(stmt).not.toMatch(

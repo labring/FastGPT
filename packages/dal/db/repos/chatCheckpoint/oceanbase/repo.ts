@@ -1,3 +1,4 @@
+import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
@@ -10,7 +11,11 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlExactUtf8ByteLength
+  parseOceanBaseUtf8Binary,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -23,11 +28,7 @@ import {
   type ChatCheckpointScope,
   type UpsertChatCheckpointWriteInput
 } from '../repo.type';
-import {
-  ChatCheckpointTableName,
-  type ChatCheckpointDatabase,
-  type ChatCheckpointSelectableRow
-} from './table';
+import { ChatCheckpointTableName, type ChatCheckpointDatabase } from './table';
 
 const UPSERT_MAX_ATTEMPTS = 3;
 const CHAT_UNIQUE_KEY = 'fg_chat_ckpt_chat_u';
@@ -46,12 +47,24 @@ const CHAT_CHECKPOINT_SELECT_COLUMNS = [
   'updated_at'
 ] as const;
 
-const mapRow = (row: Omit<ChatCheckpointSelectableRow, 'chat_id_byte_len'>) => ({
+const mapRow = (row: {
+  _id: string;
+  team_id: string;
+  source_type: string;
+  source_id: string;
+  chat_id: Buffer | string;
+  ai_chat_item_data_id: string;
+  usage_id: string | null;
+  scopes: unknown;
+  pending_interrupts: unknown;
+  created_at: Date;
+  updated_at: Date;
+}) => ({
   _id: row._id,
   teamId: row.team_id,
   sourceType: row.source_type,
   sourceId: row.source_id,
-  chatId: row.chat_id,
+  chatId: parseOceanBaseUtf8Binary(row.chat_id),
   aiChatItemDataId: row.ai_chat_item_data_id,
   ...(row.usage_id !== null ? { usageId: row.usage_id } : {}),
   scopes: parseOceanBaseJsonColumn(row.scopes),
@@ -114,8 +127,7 @@ export class OceanBaseChatCheckpointRepository
       .select(CHAT_CHECKPOINT_SELECT_COLUMNS)
       .where('source_type', '=', validSourceType)
       .where('source_id', '=', normalizedSourceId)
-      .where('chat_id', '=', chatId)
-      .where(sqlExactUtf8ByteLength('chat_id', chatId));
+      .where('chat_id', '=', Buffer.from(chatId, 'utf8'));
 
     if (teamId !== undefined) {
       const normalizedTeamId = this.tryNormalizeId(teamId);
@@ -143,8 +155,11 @@ export class OceanBaseChatCheckpointRepository
     const insertId = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
     const teamId = this.normalizeId(parsed.teamId);
     const sourceId = this.normalizeId(parsed.sourceId);
-    const scopesJson = JSON.stringify(parsed.scopes);
-    const pendingInterruptsJson = JSON.stringify(parsed.pendingInterrupts);
+    const scopesJson = sqlOceanBaseJson(parsed.scopes);
+    const pendingInterruptsJson = sqlOceanBaseJson(parsed.pendingInterrupts);
+    const chatIdBuf = Buffer.from(parsed.chatId, 'utf8');
+    const aiChatItemDataIdSql = sqlOceanBaseUtf8Bin(parsed.aiChatItemDataId);
+    const usageIdSql = parsed.usageId !== undefined ? sqlOceanBaseUtf8Bin(parsed.usageId) : null;
     const maxAttempts = tx !== undefined ? 1 : UPSERT_MAX_ATTEMPTS;
 
     // 并发首次插入命中 fg_chat_ckpt_chat_u 唯一键时：非事务路径有限次重试原位覆盖，活跃事务内转抛可重试冲突。
@@ -156,8 +171,7 @@ export class OceanBaseChatCheckpointRepository
             .select(['_id', 'created_at'])
             .where('source_type', '=', parsed.sourceType)
             .where('source_id', '=', sourceId)
-            .where('chat_id', '=', parsed.chatId)
-            .where(sqlExactUtf8ByteLength('chat_id', parsed.chatId))
+            .where('chat_id', '=', chatIdBuf)
             .forUpdate()
             .executeTakeFirst();
 
@@ -166,8 +180,8 @@ export class OceanBaseChatCheckpointRepository
               .updateTable(ChatCheckpointTableName)
               .set({
                 team_id: teamId,
-                ai_chat_item_data_id: parsed.aiChatItemDataId,
-                usage_id: parsed.usageId ?? null,
+                ai_chat_item_data_id: aiChatItemDataIdSql,
+                usage_id: usageIdSql,
                 scopes: scopesJson,
                 pending_interrupts: pendingInterruptsJson,
                 updated_at: timestamp
@@ -200,9 +214,9 @@ export class OceanBaseChatCheckpointRepository
                 team_id: teamId,
                 source_type: parsed.sourceType,
                 source_id: sourceId,
-                chat_id: parsed.chatId,
-                ai_chat_item_data_id: parsed.aiChatItemDataId,
-                usage_id: parsed.usageId ?? null,
+                chat_id: chatIdBuf,
+                ai_chat_item_data_id: aiChatItemDataIdSql,
+                usage_id: usageIdSql,
                 scopes: scopesJson,
                 pending_interrupts: pendingInterruptsJson,
                 created_at: timestamp,
@@ -284,17 +298,17 @@ export class OceanBaseChatCheckpointRepository
       return 0;
     }
 
+    const chatIdBuf = Buffer.from(chatId, 'utf8');
     if (!interruptId) {
       let query = writeTx.executor
         .deleteFrom(ChatCheckpointTableName)
         .where('source_type', '=', validSourceType)
         .where('source_id', '=', normalizedSourceId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId));
+        .where('chat_id', '=', chatIdBuf);
       if (aiChatItemDataId) {
-        query = query
-          .where('ai_chat_item_data_id', '=', aiChatItemDataId)
-          .where(sqlExactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
+        query = query.where(
+          sql<SqlBool>`CAST(${sql.ref('ai_chat_item_data_id')} AS BINARY) = ${sqlOceanBaseBinary(aiChatItemDataId)}`
+        );
       }
       const res = await query.executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
@@ -306,12 +320,11 @@ export class OceanBaseChatCheckpointRepository
         .select(['_id', 'pending_interrupts'])
         .where('source_type', '=', validSourceType)
         .where('source_id', '=', normalizedSourceId)
-        .where('chat_id', '=', chatId)
-        .where(sqlExactUtf8ByteLength('chat_id', chatId));
+        .where('chat_id', '=', chatIdBuf);
       if (aiChatItemDataId) {
-        selectQuery = selectQuery
-          .where('ai_chat_item_data_id', '=', aiChatItemDataId)
-          .where(sqlExactUtf8ByteLength('ai_chat_item_data_id', aiChatItemDataId));
+        selectQuery = selectQuery.where(
+          sql<SqlBool>`CAST(${sql.ref('ai_chat_item_data_id')} AS BINARY) = ${sqlOceanBaseBinary(aiChatItemDataId)}`
+        );
       }
       const existing = await selectQuery.forUpdate().executeTakeFirst();
       if (
@@ -352,13 +365,7 @@ export class OceanBaseChatCheckpointRepository
         .deleteFrom(ChatCheckpointTableName)
         .where('source_type', '=', validSourceType)
         .where('source_id', '=', normalizedSourceId)
-        .where((eb) =>
-          eb.or(
-            chunk.map((chatId) =>
-              eb.and([eb('chat_id', '=', chatId), sqlExactUtf8ByteLength('chat_id', chatId)])
-            )
-          )
-        )
+        .where(sqlOceanBaseVarbinaryIn('chat_id', chunk))
         .executeTakeFirst();
       deletedTotal += Number(res.numDeletedRows ?? 0n);
     }

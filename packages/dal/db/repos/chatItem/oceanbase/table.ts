@@ -1,4 +1,4 @@
-import type { ColumnType, Generated, Selectable } from 'kysely';
+import type { ColumnType, Generated, RawBuilder, Selectable } from 'kysely';
 
 export const ChatItemTableName = 'chatitems';
 
@@ -9,30 +9,42 @@ export type ChatItemOceanBaseRow = {
   user_id: string | null;
   source_type: string;
   app_id: string;
-  chat_id: string;
-  data_id: string;
+  chat_id: ColumnType<Buffer | string, Buffer | RawBuilder<Buffer>, Buffer | RawBuilder<Buffer>>;
+  data_id: ColumnType<string, string | RawBuilder<string>, string | RawBuilder<string>>;
   data_id_hash: Generated<string>;
   time: Date | null;
   hide_in_ui: number | null;
   obj: string;
-  value: ColumnType<unknown, string, string>;
-  memories: ColumnType<unknown, string | null, string | null>;
-  error_msg: string | null;
+  value: ColumnType<unknown, RawBuilder<string>, RawBuilder<string>>;
+  memories: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
+  error_msg: ColumnType<
+    string | null,
+    string | RawBuilder<string> | null,
+    string | RawBuilder<string> | null
+  >;
   duration_seconds: number | null;
-  cite_collection_ids: ColumnType<unknown, string | null, string | null>;
-  user_good_feedback: string | null;
+  cite_collection_ids: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
+  user_good_feedback: ColumnType<
+    string | null,
+    string | RawBuilder<string> | null,
+    string | RawBuilder<string> | null
+  >;
   user_good_feedback_is_null: number;
-  user_bad_feedback: string | null;
+  user_bad_feedback: ColumnType<
+    string | null,
+    string | RawBuilder<string> | null,
+    string | RawBuilder<string> | null
+  >;
   user_bad_feedback_is_null: number;
-  custom_feedbacks: ColumnType<unknown, string | null, string | null>;
-  admin_feedback: ColumnType<unknown, string | null, string | null>;
+  custom_feedbacks: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
+  admin_feedback: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
   is_feedback_read: number | null;
   delete_time: Date | null;
   version: number | null;
   has_context_checkpoint: number;
   has_plan: number;
   has_workflow_builder_version: number;
-  response_data: ColumnType<unknown, string | null, string | null>;
+  response_data: ColumnType<unknown, RawBuilder<string> | null, RawBuilder<string> | null>;
 };
 
 export type ChatItemSelectableRow = Selectable<ChatItemOceanBaseRow>;
@@ -46,6 +58,7 @@ export type ChatItemDatabase = {
  *
  * - 提取 `has_context_checkpoint` / `has_plan` / `has_workflow_builder_version` 派生索引列，替代 Mongo `$elemMatch`；
  * - 显式携带 `user_*_feedback_is_null` 哨兵列以无损保留 `undefined` / `null` / `string` 三态反馈语义；
+ * - `chat_id` 采用 `VARBINARY(4096)` 消除 `PAD SPACE` 尾空格折叠与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍；
  * - `data_id` 采用 `MEDIUMTEXT` + 生成列 `data_id_hash`（SHA-256），兼容无上限 `responseChatItemId` 及取消归档前后缀拼接 ID 并维持复合索引命中；
  * - `error_msg` / `user_good_feedback` / `user_bad_feedback` 使用 `MEDIUMTEXT`（规避 `TEXT` 64KB 截断）；
  * - `version INT NULL` 对齐 Mongoose `__v` 乐观并发锁（历史缺失记录为 `NULL`，新建为 `0`）；
@@ -58,7 +71,7 @@ export const CHAT_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chatitems\`
   \`user_id\` VARCHAR(24) NULL,
   \`source_type\` VARCHAR(32) NOT NULL,
   \`app_id\` VARCHAR(24) NOT NULL,
-  \`chat_id\` VARCHAR(1024) NOT NULL,
+  \`chat_id\` VARBINARY(4096) NOT NULL,
   \`data_id\` MEDIUMTEXT NOT NULL,
   \`data_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`data_id\`, 256)) STORED NOT NULL,
   \`time\` DATETIME(3) NULL,

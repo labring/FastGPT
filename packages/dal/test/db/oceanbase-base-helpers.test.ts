@@ -23,6 +23,7 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  decodeOceanBaseThreeStateString,
   DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
@@ -39,6 +40,7 @@ import {
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtcDate,
+  parseOceanBaseUtf8Binary,
   queryOceanBaseServerTime,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
@@ -57,6 +59,7 @@ import {
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn,
   utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -2561,34 +2564,38 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
 
   it('computes exact UTF-8 byte length predicates and SHA-256 digests without trailing-space folding', () => {
     const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
-    const compileLength = (value: string) =>
-      db
-        .selectFrom('ob_helper_items')
-        .select('_id')
-        .where(sqlExactUtf8ByteLength('code', value))
-        .compile();
+    const jsonCompiled = sqlOceanBaseJson({ a: 'b\\c"d' }).compile(db);
+    expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonCompiled.parameters).toEqual([Buffer.from(JSON.stringify({ a: 'b\\c"d' }), 'utf8')]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
 
-    const ascii = compileLength('a');
-    const trailingSpace = compileLength('a ');
-    const cjk = compileLength('你好');
-    const emoji = compileLength('😀');
+    expect(parseOceanBaseUtf8Binary(undefined)).toBeUndefined();
+    expect(parseOceanBaseUtf8Binary(null)).toBeNull();
+    expect(parseOceanBaseUtf8Binary(Buffer.from('a\\b ', 'utf8'))).toBe('a\\b ');
+    expect(parseOceanBaseUtf8Binary('plain')).toBe('plain');
 
-    expect(ascii.sql).toContain('OCTET_LENGTH(`code`) = ?');
-    expect(ascii.parameters).toEqual([1]);
-    expect(trailingSpace.parameters).toEqual([2]);
-    expect('你好'.length).toBe(2);
-    expect(cjk.parameters).toEqual([6]);
-    expect('😀'.length).toBe(2);
-    expect(emoji.parameters).toEqual([4]);
-    expect(() => sqlExactUtf8ByteLength('bad col', 'a')).toThrow(RangeError);
-    expect(() => sqlExactUtf8ByteLength('code;DROP TABLE x', 'a')).toThrow(RangeError);
+    expect(decodeOceanBaseThreeStateString(null, 0)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateString(null, 1)).toBeNull();
+    expect(decodeOceanBaseThreeStateString(Buffer.from('', 'utf8'), 0)).toBe('');
+    expect(decodeOceanBaseThreeStateString(Buffer.from('x ', 'utf8'), 0)).toBe('x ');
 
-    const expectedSha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
-    expect(hashOceanBaseUtf8Sha256('a')).toBe(expectedSha('a'));
-    expect(hashOceanBaseUtf8Sha256('a')).toMatch(/^[0-9a-f]{64}$/);
-    expect(hashOceanBaseUtf8Sha256('a ')).toBe(expectedSha('a '));
-    expect(hashOceanBaseUtf8Sha256('a ')).not.toBe(hashOceanBaseUtf8Sha256('a'));
-    expect(hashOceanBaseUtf8Sha256('你好😀')).toBe(expectedSha('你好😀'));
+    expect(sqlOceanBaseVarbinaryIn('code', []).compile(db)).toMatchObject({
+      sql: '1 = 0',
+      parameters: []
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['']).compile(db)).toMatchObject({
+      sql: 'OCTET_LENGTH(`code`) = 0',
+      parameters: []
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['a\\b ']).compile(db)).toMatchObject({
+      sql: '`code` = ?',
+      parameters: [Buffer.from('a\\b ', 'utf8')]
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['', 'a', 'b\\c ']).compile(db)).toMatchObject({
+      sql: '(OCTET_LENGTH(`code`) = 0 OR `code` IN (?, ?))',
+      parameters: [Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
+    });
+    expect(() => sqlOceanBaseVarbinaryIn('bad col', ['a'])).toThrow(RangeError);
   });
 
   it('validates deleteManyPage limits, chunks deletes with shared scope, and re-selects after zero-row concurrent rebind', async () => {

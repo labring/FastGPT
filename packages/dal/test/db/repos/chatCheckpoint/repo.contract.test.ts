@@ -13,15 +13,16 @@ import {
   ChatCheckpointCollectionName,
   chatCheckpointMongoCollection
 } from '../../../../db/repos/chatCheckpoint/mongo/schema';
+import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {
@@ -492,45 +493,299 @@ describe('ChatCheckpointRepository contract', () => {
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
+        // Must-Fix 2: verify missing, explicit null, and valid usageId three-state parity (own-key omission on both engines).
+        const teamId = createEntityId();
+        const nullUsageSourceId = createEntityId();
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatCheckpointCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: new Types.ObjectId(nullUsageSourceId),
+              chatId: 'usage-null',
+              aiChatItemDataId: 'ai-u1',
+              usageId: null,
+              scopes: sampleScopes(),
+              pendingInterrupts: [sampleInterrupt()],
+              createdAt: T1,
+              updatedAt: T1
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatCheckpointCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: new Types.ObjectId(nullUsageSourceId),
+              chatId: 'usage-missing',
+              aiChatItemDataId: 'ai-u2',
+              scopes: sampleScopes(),
+              pendingInterrupts: [sampleInterrupt()],
+              createdAt: T1,
+              updatedAt: T1
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatCheckpointTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              source_type: ChatSourceTypeEnum.app,
+              source_id: nullUsageSourceId,
+              chat_id: Buffer.from('usage-null', 'utf8'),
+              ai_chat_item_data_id: 'ai-u1',
+              usage_id: null,
+              scopes: JSON.stringify(sampleScopes()),
+              pending_interrupts: JSON.stringify([sampleInterrupt()]),
+              created_at: T1,
+              updated_at: T1
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatCheckpointTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              source_type: ChatSourceTypeEnum.app,
+              source_id: nullUsageSourceId,
+              chat_id: Buffer.from('usage-missing', 'utf8'),
+              ai_chat_item_data_id: 'ai-u2',
+              scopes: JSON.stringify(sampleScopes()),
+              pending_interrupts: JSON.stringify([sampleInterrupt()]),
+              created_at: T1,
+              updated_at: T1
+            }
+          });
+        }
+        await seedCheckpoint({
+          sourceId: nullUsageSourceId,
+          chatId: 'usage-valid',
+          usageId: 'usage-ok-1'
+        });
+        const usageNull = await repo.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: nullUsageSourceId,
+          chatId: 'usage-null'
+        });
+        const usageMissing = await repo.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: nullUsageSourceId,
+          chatId: 'usage-missing'
+        });
+        const usageValid = await repo.findByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: nullUsageSourceId,
+          chatId: 'usage-valid'
+        });
+        expect(usageNull).not.toBeNull();
+        expect(usageMissing).not.toBeNull();
+        expect(Object.hasOwn(usageNull!, 'usageId')).toBe(false);
+        expect(Object.hasOwn(usageMissing!, 'usageId')).toBe(false);
+        expect(usageValid?.usageId).toBe('usage-ok-1');
+        expect(Object.hasOwn(usageValid!, 'usageId')).toBe(true);
+
         if (backend.dialect === 'oceanbase') {
           const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
             datasource: 'main',
             useReadReplica: false
           }) as import('kysely').Kysely<ChatCheckpointDatabase>;
+          // Case A1: write JSON + backslash + trailing-space chatId/aiChatItemDataId/usageId under NO_BACKSLASH_ESCAPES, then read back across modes.
+          const strictSourceId = createEntityId();
+          const specialChatId = 'ckpt\\id_%_! ';
+          const specialDataId = 'ai\\data_%_! ';
+          const specialUsageId = 'u\\1 ';
+          const specialScopes = sampleScopes();
+          specialScopes.root!.dag!.nodeOutputs = [
+            { nodeId: 'start', key: 'userChatInput', value: 'a\\"b\\c' }
+          ];
+          await obDb.connection().execute(async (conn) => {
+            const origRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              conn
+            );
+            const origMode = String(origRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              const inserted = await repo.upsertByChat({
+                data: {
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: strictSourceId,
+                  chatId: specialChatId,
+                  aiChatItemDataId: specialDataId,
+                  usageId: specialUsageId,
+                  scopes: specialScopes,
+                  pendingInterrupts: [sampleInterrupt({ interruptId: 'int\\1' })]
+                },
+                now: T1,
+                tx: managed.session
+              });
+              expect(inserted.chatId).toBe(specialChatId);
+              // Update path under NO_BACKSLASH_ESCAPES
+              await repo.upsertByChat({
+                data: {
+                  teamId,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: strictSourceId,
+                  chatId: specialChatId,
+                  aiChatItemDataId: specialDataId,
+                  usageId: specialUsageId,
+                  scopes: specialScopes,
+                  pendingInterrupts: [sampleInterrupt({ interruptId: 'int\\2' })]
+                },
+                now: T1,
+                tx: managed.session
+              });
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+          const readBack = await repo.findByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: strictSourceId,
+            chatId: specialChatId
+          });
+          expect(readBack).not.toBeNull();
+          expect(Buffer.from(readBack!.chatId, 'utf8')).toEqual(Buffer.from(specialChatId, 'utf8'));
+          expect(readBack!.aiChatItemDataId).toBe(specialDataId);
+          expect(readBack!.usageId).toBe(specialUsageId);
+          expect(readBack!.scopes).toEqual(specialScopes);
+          expect(readBack!.pendingInterrupts[0]?.interruptId).toBe('int\\2');
+          expect(
+            await repo.findByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: strictSourceId,
+              chatId: specialChatId.trimEnd()
+            })
+          ).toBeNull();
+          expect(
+            await repo.deleteByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: strictSourceId,
+              chatId: specialChatId,
+              aiChatItemDataId: specialDataId.trimEnd()
+            })
+          ).toBe(0);
+          expect(
+            await repo.deleteByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: strictSourceId,
+              chatId: specialChatId,
+              aiChatItemDataId: specialDataId,
+              interruptId: 'int\\2'
+            })
+          ).toBe(1);
+
           const explainSource = createEntityId();
-          const noiseRows = Array.from({ length: 60 }, (_, i) => ({
+          const noiseRows = Array.from({ length: 80 }, (_, i) => ({
             _id: createEntityId(),
             team_id: createEntityId(),
             source_type: ChatSourceTypeEnum.app,
             source_id: createEntityId(),
-            chat_id: `noise-${i}`,
+            chat_id: Buffer.from(`noise-${i}`, 'utf8'),
             ai_chat_item_data_id: 'ai-1',
-            scopes: JSON.stringify(sampleScopes()),
-            pending_interrupts: JSON.stringify([sampleInterrupt()]),
+            scopes: sqlOceanBaseJson(sampleScopes()),
+            pending_interrupts: sqlOceanBaseJson([sampleInterrupt()]),
             created_at: T1,
             updated_at: T1
           }));
           await obDb.insertInto(ChatCheckpointTableName).values(noiseRows).execute();
-          await seedCheckpoint({ sourceId: explainSource, chatId: 'explain-ob' });
+          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob' });
+          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob-2' });
+          await seedCheckpoint({ teamId, sourceId: explainSource, chatId: 'explain-ob-3' });
           await sql`ANALYZE TABLE chat_checkpoints`.execute(obDb);
-          const plans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatCheckpointRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(
               await repo.findByChat({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
                 chatId: 'explain-ob'
-              });
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.findByChat({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatId: 'explain-ob',
+                teamId
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.deleteByChats({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatIds: ['explain-ob-2']
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                limit: 1
+              })
+            ).toBe(1);
+          });
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.upsertByChat({
+              data: {
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatId: 'explain-ob',
+                aiChatItemDataId: 'ai-updated',
+                scopes: sampleScopes(),
+                pendingInterrupts: [sampleInterrupt({ interruptId: 'int-updated' })]
+              },
+              now: T1,
+              tx
+            });
+            await repo.upsertByChat({
+              data: {
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: explainSource,
+                chatId: 'explain-ob-new',
+                aiChatItemDataId: 'ai-new',
+                scopes: sampleScopes(),
+                pendingInterrupts: [sampleInterrupt({ interruptId: 'int-new' })]
+              },
+              now: T1,
+              tx
+            });
+            expect(
               await repo.deleteByChat({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: explainSource,
-                chatId: 'explain-ob'
-              });
-            }
+                chatId: 'explain-ob',
+                aiChatItemDataId: 'ai-updated',
+                interruptId: 'int-updated',
+                tx
+              })
+            ).toBe(1);
           });
-          expect(plans.length).toBeGreaterThanOrEqual(2);
-          for (const { plan } of plans) {
-            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          expect(plans.length).toBeGreaterThanOrEqual(8);
+          for (const { sql: qSql, plan } of plans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(
+              /fg_chat_ckpt_chat_u|PRIMARY|range_key\(\[chat_checkpoints\._id\]\)/i
+            );
           }
         }
       });

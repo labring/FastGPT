@@ -23,10 +23,10 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
+import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {
@@ -405,7 +405,7 @@ describe('ChatRepository live contract', () => {
         if (backend.dialect === 'mongo') {
           return getCurrentMongoServerTime(chatMongoCollection);
         }
-        const res = await sql<{ now: Date }>`SELECT NOW(3) AS now`.execute(getObDb());
+        const res = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(getObDb());
         const raw = res.rows[0]?.now;
         return raw instanceof Date ? raw : new Date(String(raw));
       };
@@ -458,7 +458,7 @@ describe('ChatRepository live contract', () => {
               tmb_id: input.tmbId ?? createEntityId(),
               app_id: input.appId,
               source_type: input.sourceType ?? ChatSourceTypeEnum.app,
-              chat_id: input.chatId,
+              chat_id: Buffer.from(input.chatId, 'utf8'),
               source: input.source ?? ChatSourceEnum.online,
               title: input.title ?? '',
               custom_title: input.customTitle ?? null,
@@ -776,6 +776,23 @@ describe('ChatRepository live contract', () => {
                 useReadReplica: false
               });
               expect(matched.map((r) => r.chatId)).toEqual([specialChatId]);
+              // VARBINARY fuzzy search must still fold ASCII case via CONVERT(... USING utf8mb4).
+              const matchedCaseInsensitive = await repo.listAppLogsPage({
+                filter: { ...likeFilter, chatSearch: specialChatId.toUpperCase() },
+                sort: { updateTime: -1, _id: -1 },
+                limit: 10,
+                tx: managed.session,
+                useReadReplica: false
+              });
+              expect(matchedCaseInsensitive.map((r) => r.chatId)).toEqual([specialChatId]);
+              const exactHit = await repo.listAppLogsPage({
+                filter: { ...likeFilter, searchType: 'chatId', chatSearch: specialChatId },
+                sort: { updateTime: -1, _id: -1 },
+                limit: 10,
+                tx: managed.session,
+                useReadReplica: false
+              });
+              expect(exactHit.map((r) => r.chatId)).toEqual([specialChatId]);
               const exactTrail = await repo.listAppLogsPage({
                 filter: { ...likeFilter, searchType: 'chatId', chatSearch: `${specialChatId} ` },
                 sort: { updateTime: -1, _id: -1 },
@@ -809,14 +826,14 @@ describe('ChatRepository live contract', () => {
               tmb_id: sliceTmbA,
               app_id: sliceAppId,
               source_type: ChatSourceTypeEnum.app,
-              chat_id: 'slice-empty-uid',
+              chat_id: Buffer.from('slice-empty-uid', 'utf8'),
               source: ChatSourceEnum.online,
               title: '',
               custom_title: null,
               welcome_text: null,
               publish_source_type: null,
               publish_source_id: null,
-              out_link_uid: '',
+              out_link_uid: Buffer.alloc(0),
               top: 0,
               create_time: null,
               update_time: new Date(now.getTime() + 2000),
@@ -834,14 +851,14 @@ describe('ChatRepository live contract', () => {
               tmb_id: sliceTmbB,
               app_id: sliceAppId,
               source_type: ChatSourceTypeEnum.app,
-              chat_id: 'slice-hit-uid',
+              chat_id: Buffer.from('slice-hit-uid', 'utf8'),
               source: ChatSourceEnum.online,
               title: '',
               custom_title: null,
               welcome_text: null,
               publish_source_type: null,
               publish_source_id: null,
-              out_link_uid: 'uid-target',
+              out_link_uid: Buffer.from('uid-target', 'utf8'),
               top: 0,
               create_time: null,
               update_time: new Date(now.getTime() + 1000),
@@ -1330,7 +1347,7 @@ describe('ChatRepository live contract', () => {
             tmb_id: tmbId,
             app_id: appId,
             source_type: ChatSourceTypeEnum.app,
-            chat_id: cid,
+            chat_id: Buffer.from(cid, 'utf8'),
             source: ChatSourceEnum.online,
             title: `T-${i}`,
             custom_title: null,
@@ -1739,13 +1756,13 @@ describe('ChatRepository live contract', () => {
           await runCommonChecks();
 
           const obDb = getObDb();
-          const noiseRows = Array.from({ length: 60 }, (_, i) => ({
+          const baseNoiseRows = Array.from({ length: 80 }, (_, i) => ({
             _id: createEntityId(),
             team_id: createEntityId(),
             tmb_id: createEntityId(),
             app_id: createEntityId(),
             source_type: ChatSourceTypeEnum.app,
-            chat_id: `noise-${i}`,
+            chat_id: Buffer.from(`noise-${i}`, 'utf8'),
             source: ChatSourceEnum.online,
             title: '',
             custom_title: null,
@@ -1760,38 +1777,148 @@ describe('ChatRepository live contract', () => {
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0
           }));
-          await obDb.insertInto(ChatTableName).values(noiseRows).execute();
+          // Seed 101 distinct pending cleanup batches so iteratePendingCleanups(0) enters page 2.
+          const staleDeleteTime = new Date(now.getTime() - 10_000);
+          const pendingCleanupRows = Array.from({ length: 101 }, (_, i) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            app_id: appId,
+            source_type: ChatSourceTypeEnum.app,
+            chat_id: Buffer.from(`cleanup-batch-${i}`, 'utf8'),
+            source: ChatSourceEnum.online,
+            title: '',
+            custom_title: null,
+            welcome_text: null,
+            publish_source_type: null,
+            publish_source_id: null,
+            top: 0,
+            create_time: staleDeleteTime,
+            update_time: staleDeleteTime,
+            cleanup_id: createEntityId(),
+            delete_time: staleDeleteTime,
+            error_count: 0,
+            summary_llm_input_tokens: 0,
+            summary_llm_output_tokens: 0
+          }));
+          await obDb
+            .insertInto(ChatTableName)
+            .values([...baseNoiseRows, ...pendingCleanupRows])
+            .execute();
+          await insertChatRow({
+            teamId,
+            tmbId,
+            appId,
+            chatId: 'expired-page-1',
+            updateTime: new Date(now.getTime() - 5000)
+          });
+          await insertChatRow({
+            teamId,
+            tmbId,
+            appId,
+            chatId: 'expired-page-2',
+            updateTime: new Date(now.getTime() - 5000)
+          });
           await sql`ANALYZE TABLE chats`.execute(obDb);
-          const plans = await explainCapturedOceanBaseQueries({
-            db: obDb,
-            run: async () => {
-              await repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 3 });
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 2 })
+            ).toHaveLength(2);
+            expect(
+              await repo.listAppLogsPage({
+                filter: { ...filter, tmbIds: [tmbId] },
+                sort: { updateTime: 1 },
+                limit: 2
+              })
+            ).toHaveLength(2);
+            const exported = await Array.fromAsync(
+              repo.openAppLogExportStream({
+                filter,
+                needVersionName: false,
+                needVariables: false,
+                limit: 5,
+                batchSize: 2
+              })
+            );
+            expect(exported.length).toBeGreaterThanOrEqual(3);
+            expect(
               await repo.listHistoryPage({
                 scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
                 limit: 5
-              });
-              await repo.findInitDetailBySourceChatId({
-                sourceType: ChatSourceTypeEnum.workflowBuilder,
-                sourceId: appId,
-                chatId: 'missing'
-              });
-              await repo.listExpiredForCleanup({ teamId, before: now });
-              await Array.fromAsync(repo.iteratePendingCleanups(0));
-              await repo.listTeamIdsUpdatedBefore({ before: now });
+              })
+            ).toMatchObject({ total: expect.any(Number) });
+            await repo.findInitDetailBySourceChatId({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'log-chat-0'
+            });
+            const exp1 = await repo.listExpiredForCleanup({ teamId, before: now, limit: 1 });
+            expect(exp1).toHaveLength(1);
+            const exp2 = await repo.listExpiredForCleanup({
+              teamId,
+              before: now,
+              after: { _id: exp1[0]!._id, updateTime: exp1[0]!.updateTime },
+              limit: 1
+            });
+            expect(exp2).toHaveLength(1);
+            const pendingBatches = await Array.fromAsync(repo.iteratePendingCleanups(0));
+            expect(pendingBatches).toHaveLength(101);
+            await repo.listTeamIdsUpdatedBefore({ before: now });
+            expect(
               await repo.listHistoryStatuses({
                 scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
                 chatIds: ['log-chat-0']
-              });
+              })
+            ).toHaveLength(1);
+            expect(
               await repo.listAccessRecordsBySource({
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: appId,
                 chatIds: ['log-chat-0']
-              });
-            }
+              })
+            ).toHaveLength(1);
           });
-          expect(plans.length).toBeGreaterThanOrEqual(8);
-          for (const { plan } of plans) {
-            expect(plan).not.toMatch(/TABLE FULL SCAN/i);
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(
+              await repo.markAsRead({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.reassignChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                fromChatId: 'log-chat-0',
+                toChatId: 'log-chat-0-rebound',
+                tx
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['log-chat-0-rebound'],
+                limit: 1,
+                tx
+              })
+            ).toBe(1);
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          const tablePlans = plans.filter(
+            ({ sql: qSql }) => !/^\s*select\s+utc_timestamp\(/i.test(qSql)
+          );
+          expect(tablePlans.length).toBeGreaterThanOrEqual(16);
+          for (const { sql: qSql, plan } of tablePlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_|PRIMARY|range_key\(\[chats\._id\]\)/i);
           }
         }
       });
@@ -2185,21 +2312,24 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           datasource: 'main',
           useReadReplica: false
         }) as Kysely<ChatDatabase>;
-        const delPlans = await explainCapturedOceanBaseQueries({
-          db: obDb,
-          run: async () => {
-            await chatRepo.deleteBySource({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId: appId,
-              chatIds: ['race-cont-first'],
-              scope: { teamId },
-              limit: 10
-            });
-          }
+        const capture = createOceanBaseExplainCapture({
+          executor: obDb,
+          repoToken: ChatRepoToken
         });
-        const delStmt = delPlans.find((p) => /^\s*delete\b/i.test(p.sql));
+        const delCaptured = await capture.captureNonTx(async () => {
+          await chatRepo.deleteBySource({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['race-cont-first'],
+            scope: { teamId },
+            limit: 10
+          });
+        });
+        const delStmt = delCaptured.find((p) => /^\s*delete\b/i.test(p.sql));
         expect(delStmt?.sql).toMatch(/chat_id/i);
-        expect(delStmt?.sql).toMatch(/OCTET_LENGTH/i);
+        expect(delStmt?.parameters).toEqual(
+          expect.arrayContaining([Buffer.from('race-cont-first', 'utf8')])
+        );
       });
 
       it('returns false from lockForFeedbackUpdate for invalid sourceId, empty chatId, or missing chat', async () => {
@@ -2685,6 +2815,503 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
         } else {
           await verifySandboxMetadataWrites();
+        }
+      });
+
+      it('preserves explicit null vs missing vs string three-states, ties same-ms log sort with _id, and survives NO_BACKSLASH_ESCAPES writes', async () => {
+        const chatRepo = injectRepo(ChatRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const sameTime = new Date('2026-12-01T12:00:00.123Z');
+
+        // 1. Must-Fix 2: missing vs explicit null vs empty/valid string in listAppLogsPage & openAppLogExportStream.
+        const nullRowId = createEntityId();
+        const missingRowId = createEntityId();
+        const emptyRowId = createEntityId();
+        const validRowId = createEntityId();
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullRowId),
+              chatId: 'three-null',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              source: ChatSourceEnum.online,
+              title: null,
+              customTitle: null,
+              sourceName: null,
+              outLinkUid: null,
+              errorCount: 0,
+              createTime: sameTime,
+              updateTime: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(missingRowId),
+              chatId: 'three-missing',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              source: ChatSourceEnum.online,
+              errorCount: 0,
+              createTime: sameTime,
+              updateTime: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(emptyRowId),
+              chatId: 'three-empty',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              source: ChatSourceEnum.online,
+              title: '',
+              customTitle: '',
+              sourceName: '',
+              outLinkUid: '',
+              errorCount: 0,
+              createTime: sameTime,
+              updateTime: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatCollectionName,
+            row: {
+              _id: new Types.ObjectId(validRowId),
+              chatId: 'three-valid',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              source: ChatSourceEnum.online,
+              title: 't-ok',
+              customTitle: 'ct-ok',
+              sourceName: 'sn-ok',
+              outLinkUid: 'uid-ok',
+              errorCount: 0,
+              createTime: sameTime,
+              updateTime: sameTime
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: nullRowId,
+              chat_id: Buffer.from('three-null', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              source: ChatSourceEnum.online,
+              title: null,
+              title_is_null: 1,
+              custom_title: null,
+              custom_title_is_null: 1,
+              source_name: null,
+              source_name_is_null: 1,
+              out_link_uid: null,
+              out_link_uid_is_null: 1,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: sameTime,
+              update_time: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: missingRowId,
+              chat_id: Buffer.from('three-missing', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              source: ChatSourceEnum.online,
+              title: null,
+              title_is_null: 0,
+              custom_title: null,
+              custom_title_is_null: 0,
+              source_name: null,
+              source_name_is_null: 0,
+              out_link_uid: null,
+              out_link_uid_is_null: 0,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: sameTime,
+              update_time: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: emptyRowId,
+              chat_id: Buffer.from('three-empty', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              source: ChatSourceEnum.online,
+              title: '',
+              title_is_null: 0,
+              custom_title: '',
+              custom_title_is_null: 0,
+              source_name: '',
+              source_name_is_null: 0,
+              out_link_uid: Buffer.alloc(0),
+              out_link_uid_is_null: 0,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: sameTime,
+              update_time: sameTime
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: validRowId,
+              chat_id: Buffer.from('three-valid', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              source: ChatSourceEnum.online,
+              title: 't-ok',
+              title_is_null: 0,
+              custom_title: 'ct-ok',
+              custom_title_is_null: 0,
+              source_name: 'sn-ok',
+              source_name_is_null: 0,
+              out_link_uid: Buffer.from('uid-ok', 'utf8'),
+              out_link_uid_is_null: 0,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: sameTime,
+              update_time: sameTime
+            }
+          });
+        }
+
+        const filter: ChatAppLogFilter = {
+          appId,
+          dateStart: new Date(sameTime.getTime() - HOUR_MS),
+          dateEnd: new Date(sameTime.getTime() + HOUR_MS)
+        };
+        const listRows = await chatRepo.listAppLogsPage({ filter, limit: 10 });
+        const exportRows = await Array.fromAsync(
+          chatRepo.openAppLogExportStream({
+            filter,
+            needVersionName: true,
+            needVariables: true,
+            batchSize: 10
+          })
+        );
+        for (const rows of [listRows, exportRows]) {
+          const byChatId = new Map(rows.map((row) => [row.chatId, row]));
+          for (const field of ['title', 'customTitle', 'sourceName', 'outLinkUid'] as const) {
+            expect(Object.hasOwn(byChatId.get('three-null')!, field)).toBe(true);
+            expect(byChatId.get('three-null')![field]).toBeNull();
+            expect(Object.hasOwn(byChatId.get('three-missing')!, field)).toBe(false);
+            expect(Object.hasOwn(byChatId.get('three-empty')!, field)).toBe(true);
+            expect(byChatId.get('three-empty')![field]).toBe('');
+            expect(Object.hasOwn(byChatId.get('three-valid')!, field)).toBe(true);
+          }
+          expect(byChatId.get('three-valid')?.sourceName).toBe('sn-ok');
+          expect(byChatId.get('three-valid')?.outLinkUid).toBe('uid-ok');
+        }
+
+        // 2. Must-Fix 3: same-millisecond log ordering with out-of-order _id inserts (2,5,1,4,3,6).
+        const sortAppId = createEntityId();
+        const insertOrder = [2, 5, 1, 4, 3, 6];
+        const makeId = (n: number) => `69000000000000000000000${n}`;
+        for (const n of insertOrder) {
+          const rowId = makeId(n);
+          const chatId = `log-${n}`;
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatCollectionName,
+              row: {
+                _id: new Types.ObjectId(rowId),
+                chatId,
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(sortAppId),
+                source: ChatSourceEnum.online,
+                title: '',
+                errorCount: 0,
+                createTime: sameTime,
+                updateTime: sameTime
+              }
+            });
+          } else {
+            await ctx.insertRawRow({
+              table: ChatTableName,
+              row: {
+                _id: rowId,
+                chat_id: Buffer.from(chatId, 'utf8'),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: sortAppId,
+                source: ChatSourceEnum.online,
+                title: '',
+                title_is_null: 0,
+                error_count: 0,
+                summary_llm_input_tokens: 0,
+                summary_llm_output_tokens: 0,
+                create_time: sameTime,
+                update_time: sameTime
+              }
+            });
+          }
+        }
+        const sortFilter: ChatAppLogFilter = {
+          appId: sortAppId,
+          dateStart: new Date(sameTime.getTime() - HOUR_MS),
+          dateEnd: new Date(sameTime.getTime() + HOUR_MS)
+        };
+        const tmbDescPages = [
+          ...(await chatRepo.listAppLogsPage({
+            filter: { ...sortFilter, tmbIds: [tmbId] },
+            sort: { updateTime: -1 },
+            skip: 0,
+            limit: 2
+          })),
+          ...(await chatRepo.listAppLogsPage({
+            filter: { ...sortFilter, tmbIds: [tmbId] },
+            sort: { updateTime: -1 },
+            skip: 2,
+            limit: 2
+          })),
+          ...(await chatRepo.listAppLogsPage({
+            filter: { ...sortFilter, tmbIds: [tmbId] },
+            sort: { updateTime: -1 },
+            skip: 4,
+            limit: 2
+          }))
+        ];
+        expect(tmbDescPages.map((r) => r.chatId)).toEqual([
+          'log-6',
+          'log-5',
+          'log-4',
+          'log-3',
+          'log-2',
+          'log-1'
+        ]);
+        const exportedOrder = await Array.fromAsync(
+          chatRepo.openAppLogExportStream({
+            filter: { ...sortFilter, tmbIds: [tmbId] },
+            needVersionName: false,
+            needVariables: false,
+            batchSize: 2
+          })
+        );
+        expect(exportedOrder.map((r) => r.chatId)).toEqual([
+          'log-6',
+          'log-5',
+          'log-4',
+          'log-3',
+          'log-2',
+          'log-1'
+        ]);
+        const ascNoTmb = await chatRepo.listAppLogsPage({
+          filter: sortFilter,
+          sort: { updateTime: 1 },
+          limit: 10
+        });
+        expect(ascNoTmb.map((r) => r.chatId)).toEqual([
+          'log-1',
+          'log-2',
+          'log-3',
+          'log-4',
+          'log-5',
+          'log-6'
+        ]);
+        const explicitCrossSort = await chatRepo.listAppLogsPage({
+          filter: sortFilter,
+          sort: { updateTime: 1, _id: -1 },
+          limit: 10
+        });
+        expect(explicitCrossSort.map((r) => r.chatId)).toEqual([
+          'log-6',
+          'log-5',
+          'log-4',
+          'log-3',
+          'log-2',
+          'log-1'
+        ]);
+
+        // 3. Must-Fix 1: NO_BACKSLASH_ESCAPES write -> restore default -> cross-mode byte-exact read-back.
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const strictChatId = 'id\\with_%_!';
+          const strictTrailChatId = 'id\\with_%_! ';
+          const strictUid = 'uid\\with_%_! ';
+          const strictAppId = createEntityId();
+          await obDb.connection().execute(async (conn) => {
+            const origRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              conn
+            );
+            const origMode = String(origRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              await chatRepo.createPublishSourceChat({
+                data: {
+                  sourceType: ChatSourceTypeEnum.workflowBuilder,
+                  sourceId: strictAppId,
+                  chatId: strictChatId,
+                  teamId,
+                  tmbId,
+                  publishSource: { type: ChatSourceEnum.online },
+                  source: ChatSourceEnum.online,
+                  sourceName: 'sn\\"1\\2 ',
+                  outLinkUid: strictUid,
+                  appSandboxEnabled: true,
+                  now: sameTime
+                },
+                tx: managed.session
+              });
+              await chatRepo.createPublishSourceChat({
+                data: {
+                  sourceType: ChatSourceTypeEnum.workflowBuilder,
+                  sourceId: strictAppId,
+                  chatId: strictTrailChatId,
+                  teamId,
+                  tmbId,
+                  publishSource: { type: ChatSourceEnum.online },
+                  source: ChatSourceEnum.online,
+                  now: sameTime
+                },
+                tx: managed.session
+              });
+              expect(
+                await chatRepo.finalizeRound({
+                  data: {
+                    sourceType: ChatSourceTypeEnum.workflowBuilder,
+                    sourceId: strictAppId,
+                    chatId: strictChatId,
+                    teamId,
+                    tmbId,
+                    variables: { a: 'b\\"c\\d' },
+                    metadata: { k: 'v\\"x\\y' },
+                    variableList: [],
+                    pluginInputs: [],
+                    welcomeText: 'hi\\"\\_%_! ',
+                    updateTime: new Date(sameTime.getTime() + 100),
+                    llmInputTokensDelta: 1,
+                    llmOutputTokensDelta: 2,
+                    errorCountDelta: 0
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await chatRepo.updateInteractiveRound({
+                  data: {
+                    sourceType: ChatSourceTypeEnum.workflowBuilder,
+                    sourceId: strictAppId,
+                    chatId: strictChatId,
+                    variables: { a: 'b2\\"c\\d' },
+                    appSandboxEnabled: false,
+                    updateTime: new Date(sameTime.getTime() + 200),
+                    llmInputTokensDelta: 0,
+                    llmOutputTokensDelta: 0,
+                    errorCountDelta: 0
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await chatRepo.updateHistoryFields({
+                  scope: {
+                    sourceType: ChatSourceTypeEnum.workflowBuilder,
+                    sourceId: strictAppId,
+                    teamId,
+                    tmbId
+                  },
+                  chatId: strictChatId,
+                  data: {
+                    title: 't\\"1\\2 ',
+                    customTitle: 'ct\\"1\\2 ',
+                    updateTime: new Date(sameTime.getTime() + 300)
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await chatRepo.compareAndSetWorkflowBuilderTask({
+                  sourceId: strictAppId,
+                  teamId,
+                  tmbId,
+                  chatId: strictChatId,
+                  taskHashKey: 'hash_1',
+                  task: { taskId: 'task\\1', payload: 'p\\"v\\z' },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await chatRepo.clearWorkflowBuilderCurrentTask({
+                  sourceId: strictAppId,
+                  teamId,
+                  tmbId,
+                  chatId: strictChatId,
+                  expectedTask: { taskId: 'task\\1', payload: 'p\\"v\\z' },
+                  tx: managed.session
+                })
+              ).toBe(true);
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+          const readBack = await chatRepo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.workflowBuilder,
+            sourceId: strictAppId,
+            chatId: strictChatId
+          });
+          expect(readBack).not.toBeNull();
+          expect(Buffer.from(readBack!.chatId, 'utf8')).toEqual(Buffer.from(strictChatId, 'utf8'));
+          expect(readBack!.outLinkUid).toBe(strictUid);
+          expect(readBack!.title).toBe('t\\"1\\2 ');
+          expect(readBack!.customTitle).toBe('ct\\"1\\2 ');
+          expect(readBack!.welcomeText).toBe('hi\\"\\_%_! ');
+          expect(readBack!.variables).toEqual({ a: 'b2\\"c\\d' });
+          expect(readBack!.metadata).toMatchObject({
+            k: 'v\\"x\\y',
+            [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false
+          });
+          const trailBack = await chatRepo.findInitDetailBySourceChatId({
+            sourceType: ChatSourceTypeEnum.workflowBuilder,
+            sourceId: strictAppId,
+            chatId: strictTrailChatId
+          });
+          expect(trailBack).not.toBeNull();
+          expect(trailBack!._id).not.toBe(readBack!._id);
         }
       });
     });
