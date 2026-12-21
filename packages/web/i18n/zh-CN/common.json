@@ -1497,5 +1497,13 @@
   "puzzle_captcha_load_failed": "图片加载失败，请点击换一张",
   "model.cache_read_price": "缓存读取",
   "model.cache_creation_price": "缓存创建",
-  "core.dataset.error.permissionSyncManaged": "该知识库的文件权限由外部 API 文件库同步维护，无法在此修改"
+  "core.dataset.error.permissionSyncManaged": "该知识库的文件权限由外部 API 文件库同步维护，无法在此修改",
+  "core.dataset.error.collectionPermissionBusy": "正在切换文档权限，请完成后再操作",
+  "permission.collection_preparing": "正在开启文档权限，仍可查看和删除文件。",
+  "permission.collection_clearing": "正在关闭文档权限并清理旧配置，仍可查看和删除文件。",
+  "permission.collection_checking": "暂时无法确认文档权限状态，正在自动重试，请勿重复提交。",
+  "permission.collection_background": "进度已保存，中断后将自动续跑。",
+  "permission.collection_enabled": "已开启文档权限",
+  "permission.collection_disabled": "已关闭文档权限",
+  "permission.collection_unchanged": "文档权限未切换，请重试"
 }

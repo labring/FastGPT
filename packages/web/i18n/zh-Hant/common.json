@@ -1497,5 +1497,13 @@
   "puzzle_captcha_load_failed": "圖片載入失敗，請點擊換一張",
   "model.cache_read_price": "快取讀取",
   "model.cache_creation_price": "快取建立",
-  "core.dataset.error.permissionSyncManaged": "該知識庫的檔案權限由外部 API 檔案庫同步維護，無法在此修改"
+  "core.dataset.error.permissionSyncManaged": "該知識庫的檔案權限由外部 API 檔案庫同步維護，無法在此修改",
+  "core.dataset.error.collectionPermissionBusy": "正在切換文件權限，請完成後再操作",
+  "permission.collection_preparing": "正在開啟文件權限，仍可檢視和刪除檔案。",
+  "permission.collection_clearing": "正在關閉文件權限並清理舊設定，仍可檢視和刪除檔案。",
+  "permission.collection_checking": "暫時無法確認文件權限狀態，正在自動重試，請勿重複提交。",
+  "permission.collection_background": "進度已儲存，中斷後將自動繼續。",
+  "permission.collection_enabled": "已開啟文件權限",
+  "permission.collection_disabled": "已關閉文件權限",
+  "permission.collection_unchanged": "文件權限未切換，請重試"
 }

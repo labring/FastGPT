@@ -1,4 +1,4 @@
-import React, { type ReactNode, useCallback, useRef, useState } from 'react';
+import React, { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { createContext } from 'use-context-selector';
 import { useRouter } from 'next/router';
 import { getDatasetById, getDatasetPaths, putDatasetById } from '../api';
@@ -12,13 +12,26 @@ import {
   type FolderAccessMode,
   type ParentTreePathItemType
 } from '@fastgpt/global/common/parentFolder/type';
+import { ToastHandledError } from '@fastgpt/global/common/error/utils';
+import { useToast } from '@fastgpt/web/hooks/useToast';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useDatasetStatusPolling } from '../hooks/useDatasetStatusPolling';
+import {
+  DATASET_STATUS_POLLING_INTERVAL,
+  useDatasetStatusPolling
+} from '../hooks/useDatasetStatusPolling';
 import { filterApiDatasetServerPublicData } from '@fastgpt/global/core/dataset/apiDataset/utils';
 
 type DatasetPageContextType = {
   datasetId: string;
   datasetDetail: DatasetItemType;
+  permissionSwitch?: DatasetItemType['collectionPermissionTask'] & {
+    phase: 'submitting' | 'background' | 'checking';
+  };
+  runPermissionSwitch: (
+    operation: 'enable' | 'disable' | 'sync',
+    action: () => Promise<unknown>
+  ) => Promise<void>;
   loadDatasetDetail: (id: string) => Promise<DatasetItemType>;
   patchDatasetDetail: (patch: Partial<DatasetItemType>) => void;
   updateDataset: (data: UpdateDatasetBody) => Promise<void>;
@@ -39,16 +52,19 @@ type DatasetPageContextType = {
   collectionFolderAccessMode?: FolderAccessMode;
 
   hasTrainingTask: boolean;
+  isRefreshingStatus: boolean;
   refetchDatasetTraining: () => void;
 };
 
 export const DatasetPageContext = createContext<DatasetPageContextType>({
   hasTrainingTask: false,
+  isRefreshingStatus: false,
   refetchDatasetTraining: function (): void {
     throw new Error('Function not implemented.');
   },
   datasetId: '',
   datasetDetail: defaultDatasetDetail,
+  runPermissionSwitch: async () => {},
   loadDatasetDetail: function (_id: string): Promise<DatasetItemType> {
     throw new Error('Function not implemented.');
   },
@@ -78,6 +94,8 @@ export const DatasetPageContextProvider = ({
 }) => {
   const { feConfigs } = useSystemStore();
   const router = useRouter();
+  const { toast } = useToast();
+  const { t } = useSafeTranslation();
   const queryParentId = router.query.parentId;
   const collectionParentId = typeof queryParentId === 'string' ? queryParentId : '';
 
@@ -95,10 +113,56 @@ export const DatasetPageContextProvider = ({
 
   // dataset detail
   const [datasetDetail, setDatasetDetail] = useState(defaultDatasetDetail);
+  const requestVersion = useRef(0);
+  const [pendingSwitch, setPendingSwitch] = useState<DatasetPageContextType['permissionSwitch']>();
   const loadDatasetDetail = async (id: string) => {
+    const version = ++requestVersion.current;
     const data = await getDatasetById(id);
-    setDatasetDetail(data);
+    if (version === requestVersion.current) setDatasetDetail(data);
     return data;
+  };
+  // 开关变化已由 useCollectionList 的查询条件触发列表刷新，不再额外请求一次。
+  const notifyPermissionResult = (enabled: boolean) =>
+    toast({
+      status: 'success',
+      title: enabled
+        ? t('common:permission.collection_enabled')
+        : t('common:permission.collection_disabled')
+    });
+
+  // 正常请求在最后一批提交后才返回，直接刷新，不等定时轮询。断线只重查，不重发写操作。
+  const runPermissionSwitch: DatasetPageContextType['runPermissionSwitch'] = async (
+    operation,
+    action
+  ) => {
+    const enable = operation !== 'disable';
+    requestVersion.current++;
+    setPendingSwitch({ enable, phase: 'submitting' });
+    const result = await Promise.resolve()
+      .then(action)
+      .then(
+        () => ({ ok: true }) as const,
+        (error: unknown) => ({ ok: false, error }) as const
+      );
+    const detail = await loadDatasetDetail(datasetId).catch(() => undefined);
+    if (!detail) {
+      setPendingSwitch({ enable, phase: 'checking' });
+      throw new ToastHandledError('Permission switch status pending');
+    }
+    setPendingSwitch(undefined);
+    if (detail.collectionPermissionTask) {
+      // 已登记时显示后台进度，避免通用错误提示、弹出权限配置窗或误报同步成功。
+      throw new ToastHandledError('Permission switch in progress');
+    }
+    // 托管还有外部同步操作，不能仅凭文档权限开关判断同步成功。
+    if (
+      !result.ok &&
+      (operation === 'sync' || Boolean(detail.collectionPermissionEnabled) !== enable)
+    )
+      throw result.error;
+    if (Boolean(detail.collectionPermissionEnabled) !== enable)
+      throw new Error(t('common:permission.collection_unchanged'));
+    if (!enable) notifyPermissionResult(false);
   };
   const patchDatasetDetail = useCallback((patch: Partial<DatasetItemType>) => {
     setDatasetDetail((prev) => ({ ...prev, ...patch }));
@@ -133,15 +197,60 @@ export const DatasetPageContextProvider = ({
     }
   );
 
-  // 只刷新是否还有任务，不拉取任务数量；详情首次加载也提供同一字段。
+  // 页面重载或请求中断后，前 10 秒每秒查一次。长任务退回常规频率，文件列表不加速。
+  const checking = pendingSwitch?.phase === 'checking';
+  const watchedSwitch =
+    pendingSwitch?.phase === 'submitting'
+      ? undefined
+      : (pendingSwitch ?? datasetDetail.collectionPermissionTask);
+  const [slowSwitch, setSlowSwitch] = useState<typeof watchedSwitch>();
+  const fastPolling = !!watchedSwitch && watchedSwitch !== slowSwitch;
+  useEffect(() => {
+    if (!watchedSwitch) return;
+    const timer = setTimeout(() => setSlowSwitch(watchedSwitch), DATASET_STATUS_POLLING_INTERVAL);
+    return () => clearTimeout(timer);
+  }, [watchedSwitch]);
+
+  // 复用训练状态轮询，其他页面触发的权限切换也能被发现。仅在切换状态变化时刷新详情。
   const {
     data: { hasTrainingTask = datasetDetail.hasTrainingTask } = {},
+    error: statusError,
+    loading: isRefreshingStatus,
     run: refetchDatasetTraining
-  } = useDatasetStatusPolling(() => getDatasetTrainingQueue(datasetId), {
-    ready: !!datasetId,
-    refreshDeps: [datasetId],
-    errorToast: ''
-  });
+  } = useDatasetStatusPolling(
+    async () => {
+      const version = requestVersion.current;
+      const status = await getDatasetTrainingQueue(datasetId);
+      if (
+        version === requestVersion.current &&
+        pendingSwitch?.phase !== 'submitting' &&
+        datasetDetail._id === datasetId &&
+        (checking ||
+          status.collectionPermissionTask?.enable !==
+            datasetDetail.collectionPermissionTask?.enable ||
+          Boolean(status.collectionPermissionEnabled) !==
+            Boolean(datasetDetail.collectionPermissionEnabled))
+      ) {
+        const detail = await loadDatasetDetail(datasetId);
+        if (checking) setPendingSwitch(undefined);
+        if (watchedSwitch && !detail.collectionPermissionTask) {
+          if (watchedSwitch.enable === Boolean(detail.collectionPermissionEnabled)) {
+            notifyPermissionResult(watchedSwitch.enable);
+          } else {
+            toast({ status: 'error', title: t('common:permission.collection_unchanged') });
+          }
+        }
+      }
+      return status;
+    },
+    {
+      ready: !!datasetId,
+      // 间隔缩短时立即替换上轮已排好的 10 秒定时器。
+      refreshDeps: [datasetId, fastPolling],
+      pollingInterval: fastPolling ? 1000 : undefined,
+      errorToast: ''
+    }
+  );
 
   const isDetailLoaded = !!datasetId && datasetDetail._id === datasetId;
   const { data: paths = [], runAsync: refetchPaths } = useRequest(
@@ -178,6 +287,13 @@ export const DatasetPageContextProvider = ({
   const contextValue: DatasetPageContextType = {
     datasetId,
     datasetDetail,
+    permissionSwitch:
+      pendingSwitch ??
+      (datasetDetail.collectionPermissionTask && {
+        ...datasetDetail.collectionPermissionTask,
+        phase: statusError ? 'checking' : 'background'
+      }),
+    runPermissionSwitch,
     loadDatasetDetail,
     patchDatasetDetail,
     updateDataset,
@@ -189,6 +305,7 @@ export const DatasetPageContextProvider = ({
     collectionFolderAccessMode,
 
     hasTrainingTask,
+    isRefreshingStatus,
     refetchDatasetTraining,
 
     allDatasetTags,
