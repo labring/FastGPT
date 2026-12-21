@@ -17,10 +17,7 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
-import {
-  getLLMMaxChunkSize,
-  isDatasetTrainingPausedStatus
-} from '@fastgpt/global/core/dataset/training/utils';
+import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionParsePayload,
   DatasetSchemaType,
@@ -33,7 +30,6 @@ import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permi
 import { teamPoint } from '../../../support/wallet/sub/utils';
 import {
   createTrainingUsage,
-  createTrainingUsages,
   ensureTrainingUsageItems
 } from '../../../support/wallet/usage/controller';
 import { serviceEnv } from '../../../env';
@@ -43,7 +39,7 @@ import { getDatasetModelReference } from '../model';
 import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { datasetQaTrainingService } from './qaService';
 import { scheduleParseRawTextDeletion } from './mongo/progress';
-import { enqueueDatasetTrainingBatch } from './runtime';
+import { registerRebuild } from './rebuild';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
 const hasPendingDatasetDataS3Ttl = (data: ReadonlyArray<{ imageId?: string }>) =>
@@ -162,17 +158,27 @@ const hasDatasetTrainingTaskMatching = async ({
 };
 
 /** 查询训练状态时包含旧版重建失败，保证知识库状态和异常列表一致。 */
-export const hasDatasetTrainingTask = (scope: DatasetTrainingScope, tx?: DbSession) =>
-  hasDatasetTrainingTaskMatching({
-    scope,
-    mode: 'allTraining',
-    tx
-  });
+export const hasDatasetTrainingTask = async (scope: DatasetTrainingScope, tx?: DbSession) =>
+  (await getDatasetTrainingStatus(scope, tx)).hasTrainingTask;
+
+/** 状态轮询只公开准备进度，不能透传账号、断点或训练任务编号。 */
+export async function getDatasetTrainingStatus(scope: DatasetTrainingScope, tx?: DbSession) {
+  const task = await injectRepo(DatasetRepoToken).findRebuildTask({ ...scope, tx });
+  if (task)
+    return {
+      hasTrainingTask: true,
+      rebuild: { affectedDataCount: task.affectedDataCount, updatedAt: task.updatedAt }
+    };
+  return {
+    hasTrainingTask: await hasDatasetTrainingTaskMatching({ scope, mode: 'allTraining', tx })
+  };
+}
 
 /** 检查仍可执行的解析、QA 和分块工作，供知识库同步判断。 */
 export const hasActiveDatasetTrainingTask = async (
   scope: DatasetTrainingScope
 ): Promise<boolean> => {
+  if (await injectRepo(DatasetRepoToken).findRebuildTask(scope)) return true;
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(scope.teamId);
   const normalizedDatasetId = String(scope.datasetId);
@@ -244,6 +250,8 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   datasetId: string;
   collectionId: string;
 }): Promise<void> => {
+  if (await injectRepo(DatasetRepoToken).findRebuildTask({ teamId, datasetId }))
+    throw new ApiHttpError(409, 'Dataset index rebuild in progress');
   const row = await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
     id: String(collectionId),
     teamId: String(teamId),
@@ -259,6 +267,7 @@ export const assertDatasetCollectionWritableDuringSync = async ({
  * 避免写操作在同步排队或暂存期间返回 200 后被清旧阶段静默抹除或触发清理竞态。
  */
 export const lockDatasetCollectionForChunkWrite = async ({
+  vectorModelId,
   teamId,
   datasetId,
   collectionId,
@@ -268,7 +277,9 @@ export const lockDatasetCollectionForChunkWrite = async ({
   datasetId: string;
   collectionId: string;
   tx: DbSession;
+  vectorModelId?: string;
 }): Promise<void> => {
+  await lockDatasetForIndexWrite({ teamId, datasetId, vectorModelId }, tx);
   const canWrite = await injectRepo(DatasetCollectionRepoToken).lockForChunkWrite({
     teamId: String(teamId),
     datasetId: String(datasetId),
@@ -279,6 +290,22 @@ export const lockDatasetCollectionForChunkWrite = async ({
     throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
   }
 };
+
+/** 和重建登记互斥，同时拒绝请求在模型切换前生成、在准备完成后才提交的旧向量。 */
+export async function lockDatasetForIndexWrite(
+  { teamId, datasetId, vectorModelId }: DatasetTrainingScope & { vectorModelId?: string },
+  tx: DbSession
+) {
+  if (
+    !(await injectRepo(DatasetRepoToken).lockForIndexWrite({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      vectorModelId,
+      tx
+    }))
+  )
+    throw new ApiHttpError(409, 'Dataset index configuration changed or rebuild in progress');
+}
 
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账及同步待清空窗口互斥。 */
 export const ensureDatasetCollectionTraining = async (
@@ -292,6 +319,7 @@ export const ensureDatasetCollectionTraining = async (
 ): Promise<void> => {
   if (!tx) {
     const repos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
       DatasetCollectionRepoToken,
       UsageRepoToken,
       UsageItemRepoToken,
@@ -319,6 +347,7 @@ export const ensureDatasetCollectionTraining = async (
   const normalizedTeamId = String(teamId);
   const normalizedDatasetId = String(datasetId);
   const normalizedCollectionId = String(collectionId);
+  await lockDatasetForIndexWrite({ teamId, datasetId, vectorModelId }, tx);
   const requestedBillId = billId?.toLowerCase();
   const invalidBill = () => new ApiHttpError(400, 'Invalid training bill');
   if (requestedBillId !== undefined && !ObjectIdSchema.safeParse(requestedBillId).success) {
@@ -446,6 +475,7 @@ export const resolveAppendDatasetIndexTrainingTxRepos = ({
   hasWork: boolean;
   hasS3Ttl: boolean;
 }): DialectAwareRepoToken[] => [
+  DatasetRepoToken,
   DatasetCollectionRepoToken,
   UsageRepoToken,
   UsageItemRepoToken,
@@ -583,6 +613,7 @@ export const appendDatasetQaTraining = async (
 
   const hasS3Ttl = sourceChunks.length > 0 && getChunkImageReferences(sourceChunks).size > 0;
   const repos: DialectAwareRepoToken[] = [
+    DatasetRepoToken,
     DatasetCollectionRepoToken,
     UsageRepoToken,
     UsageItemRepoToken,
@@ -592,120 +623,12 @@ export const appendDatasetQaTraining = async (
   return runInTransaction(append, { repos });
 };
 
-/** 数据集变更事务内批次标记待重建数据，仅为有实际分块的集合准备账单。 */
-export const markDatasetDocumentRebuild = async (
-  input: {
-    teamId: string;
-    tmbId: string;
-    datasetId: string;
-    vectorModelId: string;
-  } & (
-    | { indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending; synonymVersion?: never }
-    | { indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending; synonymVersion: number }
-  ),
-  tx?: DbSession
-): Promise<{ affectedDataCount: number; collectionIds: string[] }> => {
-  if (!tx) {
-    return runInTransaction((tx) => markDatasetDocumentRebuild(input, tx), { dialect: 'mongo' });
-  }
-  const { teamId, tmbId, datasetId, vectorModelId, ...rebuild } = input;
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
-  const normalizedTeamId = String(teamId);
-  const normalizedDatasetId = String(datasetId);
-  const targetIds = await datasetDataRepo.findCollectionIdsWithRebuildableData({
-    teamId: normalizedTeamId,
-    datasetId: normalizedDatasetId,
-    synonymVersion: rebuild.synonymVersion,
-    tx
-  });
-  const collectionIds: string[] = [];
-  let affectedDataCount = 0;
-  const batchSize = 1000;
-
-  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-
-  for (let offset = 0; offset < targetIds.length; offset += batchSize) {
-    const collections = await datasetCollectionRepo.listTrainingAdmissionsByIds({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      ids: targetIds.slice(offset, offset + batchSize).map(String),
-      tx
-    });
-    if (collections.length === 0) continue;
-
-    // 切换向量模型前已确认无待处理工作，强制开启新账单轮次，避免沿用尚未关账的旧模型明细。
-    const startsNewRound = rebuild.indexStatus === DatasetDataIndexStageEnum.rebuildIndexPending;
-    const newRounds = startsNewRound
-      ? collections
-      : collections.filter(({ training }) => !training);
-    const usageIds = await createTrainingUsages(
-      {
-        teamId,
-        tmbId,
-        vectorModelId,
-        bills: newRounds.map(({ _id, name }) => ({
-          appName: name,
-          trainingCollectionId: String(_id)
-        }))
-      },
-      tx
-    );
-    const newUsageByCollection = new Map(
-      newRounds.map(({ _id }, index) => [String(_id), usageIds[index]])
-    );
-
-    // 同义词重建复用文档账单，延用该向量模型的计费明细。
-    for (const { training } of collections) {
-      if (!startsNewRound && training) {
-        await ensureTrainingUsageItems({ teamId, vectorModelId, usageId: training.usageId }, tx);
-      }
-    }
-
-    await datasetCollectionRepo.bulkUpdateTrainingForRebuild({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      operations: collections.map(({ _id, training }) => {
-        if (!startsNewRound && training) {
-          return {
-            collectionId: String(_id),
-            kind: 'bump' as const,
-            resumePaused: isDatasetTrainingPausedStatus(training.status)
-          };
-        }
-
-        const usageId = newUsageByCollection.get(String(_id));
-        if (!usageId) throw new Error('Document rebuild is missing its training usage');
-        return {
-          collectionId: String(_id),
-          kind: 'startNewRound' as const,
-          usageId,
-          nextRevision: (training?.revision ?? 0) + 1
-        };
-      }),
-      tx
-    });
-    const batchIds = collections.map(({ _id }) => String(_id));
-    const modifiedCount = await datasetDataRepo.markCollectionsRebuildPending({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      collectionIds: batchIds,
-      indexStatus: rebuild.indexStatus,
-      synonymVersion: rebuild.synonymVersion,
-      tx
-    });
-    affectedDataCount += modifiedCount;
-    collectionIds.push(...batchIds);
-  }
-
-  return { affectedDataCount, collectionIds };
-};
-
 export const datasetEmbeddingRebuildInProgress = '数据集正在训练或者重建中，请稍后再试';
 
 export class DatasetEmbeddingReferenceChangedError extends Error {}
 
-/** 切换向量模型并按文档创建重建工作，提交后投递。批量替换可绑定已匹配的旧引用。 */
-export const switchDatasetEmbeddingModel = async ({
+/** 在短事务中切换模型并登记任务。批量替换可绑定已匹配的旧引用。 */
+export const registerDatasetEmbeddingSwitch = async ({
   teamId,
   tmbId,
   datasetId,
@@ -724,6 +647,7 @@ export const switchDatasetEmbeddingModel = async ({
     dataset: Pick<DatasetSchemaType, 'agentModelId' | 'vlmModelId' | 'vectorModelId'>
   ) => DatasetModelIssue[];
 }) => {
+  const scope = { teamId: String(teamId), datasetId: String(datasetId) };
   return runInTransaction(
     async (tx) => {
       const isBatchReplacement = expectedModelId !== undefined;
@@ -767,26 +691,25 @@ export const switchDatasetEmbeddingModel = async ({
               }),
         tx
       });
-      if (!imageIndex) {
-        await injectRepo(DatasetCollectionRepoToken).disableImageIndexByDataset({
-          teamId: String(teamId),
-          datasetId: String(datasetId),
-          tx
-        });
-      }
-      const { collectionIds } = await markDatasetDocumentRebuild(
-        {
-          teamId,
-          tmbId,
-          datasetId,
+      const task = await registerRebuild({
+        scope,
+        target: {
+          kind: 'embedding',
+          tmbId: String(tmbId),
           vectorModelId,
-          indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+          disableImageIndex: !imageIndex
         },
         tx
-      );
-      tx.afterCommit(() => enqueueDatasetTrainingBatch({ teamId, collectionIds }));
-      return { dataset, oldModelReference };
+      });
+      return { dataset, oldModelReference, task, scope };
     },
-    { dialect: 'mongo' }
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken
+      ]
+    }
   );
 };

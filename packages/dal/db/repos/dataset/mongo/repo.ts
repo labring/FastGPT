@@ -53,6 +53,8 @@ import {
   DatasetModelIssueListWriteSchema,
   DatasetNameReadSchema,
   DatasetParentLinkReadSchema,
+  DatasetRebuildTaskSchema,
+  DatasetRebuildRowSchema,
   CollectionPermissionTaskRowSchema,
   CollectionPermissionTaskSchema,
   DatasetPermissionLockReadSchema,
@@ -444,6 +446,98 @@ export class MongoDatasetRepository
       readSchema: DatasetReadSchema,
       runtime
     });
+  }
+
+  async *iterateRebuildTasks(staleAfterMs: number) {
+    const before = new Date((await this.getServerTime()).getTime() - staleAfterMs);
+    const cursor = this.model
+      .find(
+        { deleteTime: null, 'rebuildTask.updatedAt': { $lte: before } },
+        { _id: 1, teamId: 1, rebuildTask: 1 },
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean()
+      .cursor({ batchSize: 50 });
+    yield* this.iterateRows(cursor, DatasetRebuildRowSchema);
+  }
+
+  async findRebuildTask({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetRepository['findRebuildTask']>[0]) {
+    const row = await this.model
+      .findOne(
+        { _id: this.oid(datasetId), teamId: this.oid(teamId), deleteTime: null },
+        { rebuildTask: 1 },
+        this.readOpts({ tx, forcePrimary: true })
+      )
+      .lean();
+    return (
+      row?.rebuildTask && {
+        ...DatasetRebuildTaskSchema.parse(row.rebuildTask),
+        updatedAt: row.rebuildTask.updatedAt
+      }
+    );
+  }
+
+  /** 与重建登记写同一库，阻止请求在旧配置上生成向量后跨过整个准备窗口。 */
+  async lockForIndexWrite({
+    teamId,
+    datasetId,
+    vectorModelId,
+    tx
+  }: Parameters<DatasetRepository['lockForIndexWrite']>[0]) {
+    const res = await this.model.updateOne(
+      {
+        _id: this.oid(datasetId),
+        teamId: this.oid(teamId),
+        deleteTime: null,
+        rebuildTask: { $exists: false },
+        ...(vectorModelId ? { $or: [{ vectorModelId: null }, { vectorModelId }] } : {})
+      },
+      { $inc: { collectionPermissionVersion: 1 } },
+      this.txOpts(tx)
+    );
+    return res.matchedCount === 1;
+  }
+
+  /** 进度和分块在同一事务。使用服务端时间，旧执行者不能推进新的任务。 */
+  async advanceRebuildTask({
+    teamId,
+    datasetId,
+    expected,
+    next,
+    tx
+  }: Parameters<DatasetRepository['advanceRebuildTask']>[0]) {
+    if (!expected && !next) return false;
+    const result = await this.model.updateOne(
+      {
+        _id: this.oid(datasetId),
+        teamId: this.oid(teamId),
+        deleteTime: null,
+        ...(expected
+          ? { 'rebuildTask.runId': expected.runId, 'rebuildTask.step': expected.step }
+          : { rebuildTask: { $exists: false } })
+      },
+      next
+        ? [
+            {
+              $set: {
+                rebuildTask: {
+                  $mergeObjects: [
+                    // 管道中的 undefined 会被写成 null。整篇就绪时必须彻底移除 dataId。
+                    { $literal: omitUndefinedFields(DatasetRebuildTaskSchema.parse(next)) },
+                    { updatedAt: '$$NOW' }
+                  ]
+                }
+              }
+            }
+          ]
+        : { $unset: { rebuildTask: 1 } },
+      this.txOpts(tx)
+    );
+    return result.matchedCount === 1;
   }
 
   async *iteratePermissionTasks(staleAfterMs: number) {
@@ -1748,7 +1842,7 @@ export class MongoDatasetRepository
   }: {
     datasetId: string;
     teamId: string;
-  } & DbWriteOptions): Promise<DatasetCollectionPermissionFlagDTO | null> {
+  } & DbWriteOptions) {
     const txOpts = this.txOpts(tx);
     const datasetOid = this.tryOid(datasetId);
     const teamOid = this.tryOid(teamId);
@@ -1763,11 +1857,16 @@ export class MongoDatasetRepository
         {
           ...txOpts,
           returnDocument: 'after',
-          projection: COLLECTION_PERMISSION_FLAG_PROJECTION
+          projection: { ...COLLECTION_PERMISSION_FLAG_PROJECTION, 'rebuildTask.runId': 1 }
         }
       )
       .lean();
-    return this.parseNullable(doc, DatasetCollectionPermissionFlagReadSchema);
+    return doc
+      ? {
+          ...DatasetCollectionPermissionFlagReadSchema.parse(doc),
+          ...(doc.rebuildTask && { rebuilding: true })
+        }
+      : null;
   }
 
   async findCollectionPermissionFlag({

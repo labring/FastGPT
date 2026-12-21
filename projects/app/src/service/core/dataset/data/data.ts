@@ -1,3 +1,4 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -137,7 +138,7 @@ type RebuildDatasetDataIndexesProps = {
 export class DatasetDataOperation {
   private readonly indexOperation: DatasetDataIndexOperation;
 
-  constructor(model?: EmbeddingModelDataType) {
+  constructor(private readonly model?: EmbeddingModelDataType) {
     this.indexOperation = new DatasetDataIndexOperation(model);
   }
 
@@ -251,6 +252,7 @@ export class DatasetDataOperation {
         isS3ObjectKey(imageId, 'dataset') &&
         isAuthorizedDatasetFileS3Key({ key: imageId, datasetId }));
     const createRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
       DatasetCollectionRepoToken,
       DatasetDataRepoToken,
       VectorTaskRepoToken,
@@ -275,6 +277,7 @@ export class DatasetDataOperation {
         });
         if (!active) throw DatasetErrEnum.unExistCollection;
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId: String(teamId),
           datasetId: String(datasetId),
           collectionId: String(collectionId),
@@ -428,7 +431,7 @@ export class DatasetDataOperation {
       getChunkImageReferences([{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }])
         .size > 0;
     const updateRepos: DialectAwareRepoToken[] = [
-      ...(!commit ? [DatasetCollectionRepoToken] : []),
+      ...(!commit ? [DatasetRepoToken, DatasetCollectionRepoToken] : []),
       DatasetDataRepoToken,
       ...(!commit && isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
       VectorTaskRepoToken,
@@ -442,6 +445,7 @@ export class DatasetDataOperation {
       fn: async (tx) => {
         if (!commit) {
           await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
             teamId,
             datasetId,
             collectionId,
@@ -790,6 +794,7 @@ export class DatasetDataOperation {
         { q: nextQ, a: nextA, imageId: nextImageId, indexes: expectedMergedIndexes }
       ]).size > 0;
     const systemUpdateRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
       DatasetCollectionRepoToken,
       DatasetDataRepoToken,
       ...(isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
@@ -801,6 +806,7 @@ export class DatasetDataOperation {
     await runInTransaction(
       async (tx) => {
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId,
           datasetId,
           collectionId,
@@ -936,6 +942,7 @@ export class DatasetDataOperation {
     await this.commitDataWrite({
       tx,
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,
@@ -945,6 +952,7 @@ export class DatasetDataOperation {
       fn: async (activeTx) => {
         if (!tx) {
           await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
             teamId: String(data.teamId),
             datasetId: String(data.datasetId),
             collectionId: String(data.collectionId),

@@ -1,3 +1,12 @@
+import statusHandler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  registerRebuild,
+  runRebuild,
+  recoverDatasetRebuilds
+} from '@fastgpt/service/core/dataset/training/rebuild';
+import { claimDatasetTrainingRun } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { lockDatasetForIndexWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { getDatasetRawCollection } from '@test/utils/datasetModelIssueFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import handler from '@/pages/api/core/dataset/training/rebuildEmbedding';
@@ -15,7 +24,12 @@ import {
 import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
+import {
+  findDatasetDataDocById,
+  insertDatasetDataDoc,
+  insertDatasetDataDocs,
+  countDatasetDataDocs
+} from '@test/utils/datasetDataFixture';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -454,4 +468,205 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     expect(String(oldVectorItem?.modelId)).toBe(textOnlyEmbeddingModel.modelId);
     expect(String(newVectorItem?.modelId)).toBe(visionEmbeddingModel.modelId);
   });
+
+  it('跨批时按篇开放训练，断点与标记一起提交，接管不重复建账', async () => {
+    const { root, dataset, collection: first } = await createDatasetContext();
+    const scope = { teamId: String(root.teamId), datasetId: dataset._id };
+    const tmbId = String(root.tmbId);
+    const docs = injectRepo(DatasetCollectionRepoToken);
+    const [large, last] = await docs.createMany({
+      items: ['B', 'C'].map((name) => ({
+        ...scope,
+        tmbId,
+        name,
+        nameSortKey: name,
+        type: DatasetCollectionTypeEnum.file
+      }))
+    });
+    const { usageId } = await createTrainingUsage({
+      teamId: root.teamId,
+      tmbId,
+      appName: large.name,
+      billSource: UsageSourceEnum.training,
+      trainingCollectionId: large._id,
+      vectorModelId: textOnlyEmbeddingModel.modelId
+    });
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne(
+        { _id: new Types.ObjectId(large._id) },
+        { $set: { training: { status: 'active', revision: 3, usageId, runId: 'old-run' } } }
+      );
+    const chunks = await insertDatasetDataDocs(
+      [first, large, last].flatMap((doc, i) =>
+        Array.from({ length: [999, 1002, 1][i] }, () => ({
+          ...scope,
+          tmbId,
+          collectionId: doc._id,
+          q: 'chunk',
+          indexes: []
+        }))
+      )
+    );
+    const repo = injectRepo(DatasetRepoToken);
+    const target = {
+      kind: 'embedding' as const,
+      tmbId,
+      vectorModelId: textOnlyEmbeddingModel.modelId!,
+      disableImageIndex: false
+    };
+    const register = () =>
+      runInTransaction((tx) => registerRebuild({ scope, target, tx }), {
+        repos: [DatasetRepoToken]
+      });
+    const task = await register();
+    await expect(register()).rejects.toThrow('already in progress');
+    const pending = () =>
+      countDatasetDataDocs({
+        ...scope,
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+      });
+    const publish = vi.mocked(datasetTrainingMQService.enqueueBatch);
+    let page = 0;
+    await expect(
+      runRebuild({
+        scope,
+        task,
+        assertValid: () => {
+          if (++page === 2) throw new Error('interrupt');
+        }
+      })
+    ).rejects.toThrow('interrupt');
+    const saved = await repo.findRebuildTask(scope);
+    expect(saved).toMatchObject({
+      step: 1,
+      collectionId: large._id,
+      dataId: String(chunks[999]._id),
+      affectedDataCount: 1000
+    });
+    expect(await pending()).toBe(1000);
+    expect(publish.mock.calls).toEqual([[[first._id]]]);
+    const firstUsage = (await docs.findById({ id: first._id }))?.training?.usageId;
+    expect(firstUsage).toBeTruthy();
+    expect((await docs.findById({ id: large._id }))?.training).toEqual({
+      status: 'active',
+      revision: 3,
+      usageId
+    });
+    expect(await docs.lockTrainingRun({ collectionId: large._id, runId: 'old-run' })).toBe(false);
+    const status = await Call(statusHandler, { auth: root, query: { datasetId: dataset._id } });
+    expect(status.data.rebuild).toEqual({ affectedDataCount: 1000, updatedAt: expect.anything() });
+    expect(await claimDatasetTrainingRun({ collectionId: large._id, runId: 'stale' })).toBeNull();
+    expect(await claimDatasetTrainingRun({ collectionId: first._id, runId: 'first' })).toBeTruthy();
+    await expect(
+      runInTransaction((tx) => lockDatasetForIndexWrite(scope, tx), { repos: [DatasetRepoToken] })
+    ).rejects.toThrow('rebuild in progress');
+    await recoverDatasetRebuilds(() => {});
+    expect(await pending()).toBe(1000);
+    await expect(runRebuild({ scope, task })).rejects.toThrow('progress changed');
+    expect(await pending()).toBe(1000);
+    await getDatasetRawCollection().updateOne(
+      { _id: new Types.ObjectId(dataset._id) },
+      { $set: { 'rebuildTask.updatedAt': new Date(Date.now() - 11 * 60 * 1000) } }
+    );
+    await recoverDatasetRebuilds(() => {});
+    await recoverDatasetRebuilds(() => {});
+    expect(await repo.findRebuildTask(scope)).toBeUndefined();
+    expect(await pending()).toBe(2002);
+    await expect(
+      runInTransaction(
+        (tx) =>
+          lockDatasetForIndexWrite({ ...scope, vectorModelId: visionEmbeddingModel.modelId }, tx),
+        { repos: [DatasetRepoToken] }
+      )
+    ).rejects.toThrow('configuration changed');
+    await runInTransaction(
+      (tx) =>
+        lockDatasetForIndexWrite({ ...scope, vectorModelId: textOnlyEmbeddingModel.modelId }, tx),
+      { repos: [DatasetRepoToken] }
+    );
+    expect(publish.mock.calls).toEqual([[[first._id]], [[large._id, last._id]]]);
+    expect((await docs.findById({ id: first._id }))?.training?.usageId).toBe(firstUsage);
+    const resumed = (await docs.findById({ id: large._id }))?.training;
+    expect(resumed?.revision).toBe(4);
+    expect(resumed?.usageId).not.toBe(usageId);
+    expect(await claimDatasetTrainingRun({ collectionId: large._id, runId: 'new' })).toBeTruthy();
+  });
+
+  it.each([1000, 1001])(
+    '首篇 %i 个分块，在第一批后读取断点，即使删除首篇也能继续下一篇',
+    async (size) => {
+      const { root, dataset, collection } = await createDatasetContext();
+      const scope = { teamId: String(root.teamId), datasetId: dataset._id };
+      const tmbId = String(root.tmbId);
+      const docs = injectRepo(DatasetCollectionRepoToken);
+      const [next] = await docs.createMany({
+        items: [
+          {
+            ...scope,
+            tmbId,
+            name: 'next',
+            nameSortKey: 'next',
+            type: DatasetCollectionTypeEnum.file
+          }
+        ]
+      });
+      await insertDatasetDataDocs(
+        Array.from({ length: size + 1 }, (_, i) => ({
+          ...scope,
+          tmbId,
+          collectionId: i === size ? next._id : collection._id,
+          q: 'chunk',
+          indexes: []
+        }))
+      );
+      const task = await runInTransaction(
+        (tx) =>
+          registerRebuild({
+            scope,
+            tx,
+            target: {
+              kind: 'embedding',
+              tmbId,
+              vectorModelId: textOnlyEmbeddingModel.modelId!,
+              disableImageIndex: false
+            }
+          }),
+        { repos: [DatasetRepoToken] }
+      );
+      let page = 0;
+      await expect(
+        runRebuild({
+          scope,
+          task,
+          assertValid: () => {
+            if (++page === 2) throw new Error('stop');
+          }
+        })
+      ).rejects.toThrow('stop');
+      const saved = await injectRepo(DatasetRepoToken).findRebuildTask(scope);
+      expect(saved?.collectionId).toBe(collection._id);
+      if (size === 1000) expect(saved).not.toHaveProperty('dataId');
+      else expect(saved?.dataId).toBeTruthy();
+      const publish = vi.mocked(datasetTrainingMQService.enqueueBatch);
+      expect(publish.mock.calls).toEqual(size === 1000 ? [[[collection._id]]] : []);
+      publish.mockClear();
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(collection._id) },
+          { $set: { deleteTime: new Date() } }
+        );
+      expect(await runRebuild({ scope, task: saved! })).toBe(1001);
+      expect(publish.mock.calls).toEqual([[[next._id]]]);
+      expect(
+        await countDatasetDataDocs({
+          ...scope,
+          collectionId: collection._id,
+          indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+        })
+      ).toBe(1000);
+      expect(await injectRepo(DatasetRepoToken).findRebuildTask(scope)).toBeUndefined();
+    }
+  );
 });

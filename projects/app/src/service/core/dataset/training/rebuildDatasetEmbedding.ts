@@ -1,3 +1,4 @@
+import { runRebuild } from '@fastgpt/service/core/dataset/training/rebuild';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
@@ -8,7 +9,7 @@ import {
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
 import { getTrainingAuditModelLabel } from '@fastgpt/service/core/dataset/audit/training';
-import { switchDatasetEmbeddingModel } from '@fastgpt/service/core/dataset/training/orchestration';
+import { registerDatasetEmbeddingSwitch } from '@fastgpt/service/core/dataset/training/orchestration';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 
 /** 复用索引切换的事务、训练投递和审计，目标模型由入口鉴权。 */
@@ -28,7 +29,7 @@ export const rebuildDatasetEmbedding = async ({
   expectedModelId?: string;
 }) => {
   const lookup = createReferenceModelLookup(modelHandle.getAllModels());
-  const { dataset, oldModelReference } = await switchDatasetEmbeddingModel({
+  const { dataset, oldModelReference, task, scope } = await registerDatasetEmbeddingSwitch({
     teamId,
     tmbId,
     datasetId,
@@ -60,4 +61,6 @@ export const rebuildDatasetEmbedding = async ({
       newModelId: newModel.modelId
     }
   });
+  // 模型已经生效，审计不依赖后续批次是否都能由本次请求完成。
+  await runRebuild({ scope, task });
 };

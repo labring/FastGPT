@@ -1,3 +1,5 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -420,16 +422,37 @@ export const cleanupOrphanDatasetParseChunks = async ({
   };
 };
 
-/** 领取本次 Job 的执行权，同时清空上次执行的处理中标记。 */
+/** 只有断点指向本篇且还有页内进度时，才阻止该文档进入训练。 */
+export async function isPreparingDocument(
+  { teamId, datasetId, collectionId }: { teamId: string; datasetId: string; collectionId: string },
+  tx?: DbSession
+) {
+  const task = await injectRepo(DatasetRepoToken).findRebuildTask({
+    teamId: String(teamId),
+    datasetId: String(datasetId),
+    tx
+  });
+  return !!task?.dataId && task.collectionId === String(collectionId);
+}
+
+/** 旧消息可能在标记中途到达。检查断点和领取执行权与标记批次写同一文档。 */
 export const claimDatasetTrainingRun = async (
   { collectionId, runId }: DatasetTrainingRun,
   tx?: DbSession
-): Promise<DatasetCollectionSchemaType | null> =>
-  injectRepo(DatasetCollectionRepoToken).claimTrainingRun({
-    collectionId: String(collectionId),
-    runId,
-    tx
-  });
+): Promise<DatasetCollectionSchemaType | null> => {
+  if (!tx)
+    return runInTransaction((active) => claimDatasetTrainingRun({ collectionId, runId }, active), {
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken]
+    });
+  const docs = injectRepo(DatasetCollectionRepoToken);
+  const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
+  if (
+    !doc ||
+    (await isPreparingDocument({ teamId: doc.teamId, datasetId: doc.datasetId, collectionId }, tx))
+  )
+    return null;
+  return docs.claimTrainingRun({ collectionId, runId, tx });
+};
 
 /** 提交工作结果前锁住当前轮次，和追加、暂停及接管共享写冲突检测。 */
 export const lockDatasetTrainingRun = async (

@@ -1,3 +1,5 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { lockDatasetForIndexWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -129,6 +131,7 @@ const retryDocumentTrainingItems = async ({
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return runInTransaction(
     async (tx) => {
+      await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
       const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
       const collection = await datasetCollectionRepo.lockTrainingForRetry({
         teamId: String(teamId),
@@ -253,6 +256,7 @@ const retryDocumentTrainingItems = async ({
     },
     {
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,

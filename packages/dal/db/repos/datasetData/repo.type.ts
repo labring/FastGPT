@@ -906,13 +906,16 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
-  findCollectionIdsWithRebuildableData: (
+  listRebuildPage: (
     params: {
       teamId: string;
       datasetId: string;
+      collectionIds: readonly string[];
+      after?: { collectionId: string; dataId: string };
       synonymVersion?: number;
+      limit: number;
     } & DbReadOptions
-  ) => Promise<string[]>;
+  ) => Promise<{ _id: string; collectionId: string }[]>;
 
   listRunnableIndexWork: (
     params: {
@@ -1010,7 +1013,7 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
+      dataIds: readonly string[];
       indexStatus:
         | DatasetDataIndexStageEnum.rebuildIndexPending
         | DatasetDataIndexStageEnum.rebuildSynonymPending;

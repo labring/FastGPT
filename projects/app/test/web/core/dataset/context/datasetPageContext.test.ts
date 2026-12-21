@@ -56,6 +56,31 @@ describe('document permission switch in dataset detail', () => {
     vi.unstubAllGlobals();
   });
 
+  it('重建开始和结束时刷新模型，轮询进度时保留详情，训练结束后解除限制', async () => {
+    mocks.detail.mockClear();
+    mocks.detail.mockResolvedValue({ ...dataset, vectorModelId: 'new' });
+    const rebuild = { affectedDataCount: 1000, updatedAt: new Date() };
+    mocks.status.mockResolvedValue({ hasTrainingTask: true, rebuild });
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(context.rebuild).toEqual(rebuild);
+    expect(context.datasetDetail.vectorModelId).toBe('new');
+    mocks.status.mockResolvedValue({
+      hasTrainingTask: true,
+      rebuild: { ...rebuild, affectedDataCount: 2000 }
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(context.rebuild?.affectedDataCount).toBe(2000);
+    expect(mocks.detail).toHaveBeenCalledOnce();
+    mocks.status.mockResolvedValue({ hasTrainingTask: true });
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(context.rebuild).toBeUndefined();
+    expect(context.hasTrainingTask).toBe(true);
+    expect(mocks.detail).toHaveBeenCalledTimes(2);
+    mocks.status.mockResolvedValue({ hasTrainingTask: false });
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(context.hasTrainingTask).toBe(false);
+  });
+
   it('refreshes immediately on success and releases the controls on rejection before registration', async () => {
     const denied = new Error('denied');
     await act(async () => {

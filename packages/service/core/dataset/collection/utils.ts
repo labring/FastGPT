@@ -1,3 +1,4 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isProVersion } from '../../../common/system/constants';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -687,6 +688,7 @@ export const syncCollection = async (
       },
       {
         repos: [
+          DatasetRepoToken,
           DatasetCollectionRepoToken,
           DatasetDataRepoToken,
           DatasetQaTrainingRepoToken,

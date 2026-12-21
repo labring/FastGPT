@@ -1,3 +1,4 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
@@ -107,7 +108,13 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
         tx
       ),
     {
-      repos: [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken],
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken,
+        S3TtlRepoToken
+      ],
       timeoutScope: 'commit'
     }
   );

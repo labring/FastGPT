@@ -1046,8 +1046,13 @@ export type DatasetCollectionRepository = {
       syncChildren: boolean;
     } & DbWriteOptions
   ) => Promise<void>;
-  disableImageIndexByDataset: (
-    params: { teamId: string; datasetId: string } & DbWriteOptions
+  prepareRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+      disableImageIndex: boolean;
+    } & DbWriteOptions
   ) => Promise<void>;
   ensureChunkImagePrefixId: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
@@ -1242,8 +1247,14 @@ export type DatasetCollectionRepository = {
   findTrainingAdmissionById: (
     params: { id: string; teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetCollectionTrainingAdmissionDTO | null>;
-  listTrainingAdmissionsByIds: (
-    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  listRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId?: string;
+      inclusive: boolean;
+      limit: number;
+    } & DbReadOptions
   ) => Promise<DatasetCollectionTrainingAdmissionDTO[]>;
   findActiveTrainingForReconcile: (
     params: { collectionId: string } & DbReadOptions

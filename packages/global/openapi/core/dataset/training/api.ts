@@ -296,6 +296,13 @@ export const GetDatasetTrainingQueueQuerySchema = z.object({
 export type GetDatasetTrainingQueueQuery = z.infer<typeof GetDatasetTrainingQueueQuerySchema>;
 
 export const GetDatasetTrainingQueueResponseSchema = z.object({
+  rebuild: z
+    .object({
+      affectedDataCount: z.number().int().nonnegative().meta({ description: '已标记的分块数' }),
+      updatedAt: z.coerce.date().meta({ description: '最近一次提交准备进度的时间' })
+    })
+    .optional()
+    .meta({ description: '仅索引重建准备期间返回' }),
   collectionPermissionTask: DatasetItemSchema.shape.collectionPermissionTask,
   collectionPermissionEnabled: DatasetItemSchema.shape.collectionPermissionEnabled,
   hasTrainingTask: DatasetItemSchema.shape.hasTrainingTask

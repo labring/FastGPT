@@ -193,6 +193,8 @@
   "process.Index_Rebuild": "인덱스 재구축",
   "process.Vectorizing": "인덱스 벡터화",
   "process.Waiting": "대기열",
+  "rebuild_preparing": "인덱스 재구성 준비 중 · 청크 {{amount}}개 표시됨",
+  "rebuild_waiting": "준비가 중단되었습니다. 자동 복구를 기다리는 중입니다.",
   "rebuild_embedding_start_tip": "임베딩 모델 변경 작업이 시작되었습니다",
   "request_headers": "요청 헤더에는 'Bearer '가 자동으로 추가됩니다",
   "retain_collection": "학습 파라미터 조정",

@@ -1477,11 +1477,23 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             collectionIds: [collectionId],
             synonymEnabled: false
           })
-        ),
-        await captureAndExplainAggregate(() =>
-          repoInstance.findCollectionIdsWithRebuildableData({ teamId, datasetId })
         )
       ];
+      for (const after of [undefined, { collectionId, dataId: createdIndexed._id }]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () =>
+            repoInstance.listRebuildPage({
+              teamId,
+              datasetId,
+              collectionIds: [collectionId],
+              limit: 1001,
+              after
+            })
+        });
+        expect(explain.hasCollscan).toBe(false);
+      }
       for (const aggExplain of aggExplains) {
         expect(aggExplain.hasCollscan).toBe(false);
       }

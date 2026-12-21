@@ -3,7 +3,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { hasDatasetTrainingTask } from '@fastgpt/service/core/dataset/training/orchestration';
+import { getDatasetTrainingStatus } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   GetDatasetTrainingQueueQuerySchema,
   GetDatasetTrainingQueueResponseSchema,
@@ -29,7 +29,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingQueueRes
       collectionPermissionTask: dataset.collectionPermissionTask
     }),
     ...(dataset.collectionPermissionEnabled && { collectionPermissionEnabled: true }),
-    hasTrainingTask: await hasDatasetTrainingTask({ teamId, datasetId })
+    ...(await getDatasetTrainingStatus({ teamId, datasetId }))
   });
 }
 

@@ -290,6 +290,10 @@ DatasetCollectionMongoSchema.pre(
 
 const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
   {
+    key: { teamId: 1, datasetId: 1, deleteTime: 1, _id: 1 },
+    options: { name: 'fg_dataset_col_rebuild_page' }
+  },
+  {
     key: { teamId: 1, datasetId: 1, deleteTime: 1 },
     options: {
       name: 'fg_dataset_col_pending_delete',

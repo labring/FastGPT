@@ -710,8 +710,48 @@ export const CollectionPermissionTaskRowSchema = DatasetReadSchema.pick({ _id: t
 });
 export type CollectionPermissionTaskRow = z.infer<typeof CollectionPermissionTaskRowSchema>;
 
+/** 每库串行准备。仅跨批文档同时保留两个游标，整篇就绪时不再保留 dataId。 */
+const rebuildBase = z.object({
+  runId: z.string().min(1),
+  step: z.number().int().nonnegative(),
+  tmbId: EntityIdStringSchema,
+  vectorModelId: EntityIdStringSchema,
+  collectionId: EntityIdStringSchema.optional(),
+  dataId: EntityIdStringSchema.optional(),
+  affectedDataCount: z.number().int().nonnegative()
+});
+export const DatasetRebuildTaskSchema = z
+  .discriminatedUnion('kind', [
+    rebuildBase.extend({ kind: z.literal('embedding'), disableImageIndex: z.boolean() }),
+    rebuildBase.extend({ kind: z.literal('synonym'), synonymVersion: z.number().int().positive() })
+  ])
+  .refine((task) => !task.dataId || !!task.collectionId);
+export type DatasetRebuildTask = z.infer<typeof DatasetRebuildTaskSchema>;
+export const DatasetRebuildRowSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  rebuildTask: DatasetRebuildTaskSchema
+});
+type RebuildScope = { teamId: string; datasetId: string };
+
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
+  iterateRebuildTasks: (
+    staleAfterMs: number
+  ) => AsyncGenerator<z.infer<typeof DatasetRebuildRowSchema>>;
+  findRebuildTask: (
+    params: RebuildScope & DbReadOptions
+  ) => Promise<(DatasetRebuildTask & { updatedAt: Date }) | undefined>;
+  advanceRebuildTask: (
+    params: RebuildScope & {
+      expected?: DatasetRebuildTask;
+      next?: DatasetRebuildTask;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  lockForIndexWrite: (
+    params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
+  ) => Promise<boolean>;
+
   /** 只扫描长期没有推进的任务，事务提交时仍需校验任务编号和步数。 */
   iteratePermissionTasks: (staleAfterMs: number) => AsyncGenerator<CollectionPermissionTaskRow>;
   /** 创建、推进、完成共用一次条件写。expected 缺失只允许创建，next 缺失表示完成。 */
@@ -940,7 +980,7 @@ export type DatasetRepository = {
   /** 锁住知识库文档并递增 `collectionPermissionVersion`，仅返回集合权限开关标志。 */
   lockCollectionPermissionFlag: (
     params: { datasetId: string; teamId: string } & DbWriteOptions
-  ) => Promise<DatasetCollectionPermissionFlagDTO | null>;
+  ) => Promise<(DatasetCollectionPermissionFlagDTO & { rebuilding?: boolean }) | null>;
 
   /** 仅读取单个知识库的集合权限开关标志（隔离无关脏字段）。 */
   findCollectionPermissionFlag: (

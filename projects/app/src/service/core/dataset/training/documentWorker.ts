@@ -79,6 +79,7 @@ import {
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   claimDatasetTrainingRun,
+  isPreparingDocument,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
   DATASET_PARSE_CLEAR_BATCH_SIZE,
@@ -173,11 +174,12 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
     teamId: String(collection.teamId),
     useReadReplica: false
   });
-  if (!dataset) return;
+  if (!dataset || (await isPreparingDocument(scope))) return;
 
   // 事务前快照同义词开关，使 runnable 判定、repos 声明与回调内清理共用同一值，防 TOCTOU 漂移。
   const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   const reconcileTxRepos: readonly DialectAwareRepoToken[] = [
+    DatasetRepoToken,
     DatasetCollectionRepoToken,
     DatasetDataRepoToken,
     DatasetQaTrainingRepoToken,
@@ -214,7 +216,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
           collectionId: String(collectionId),
           tx
         });
-        if (!locked?.training) return false;
+        if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
 
         if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
           return true;

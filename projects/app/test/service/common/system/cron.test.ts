@@ -95,6 +95,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
     scope: 'app',
     tasks: {
       s3FileDelete: mocks.s3,
+      datasetRebuild: expect.any(Function),
       datasetTraining: expect.any(Function),
       modelIssueScan: expect.any(Function),
       wechatPolling: expect.any(Function),

@@ -193,6 +193,8 @@
   "process.Index_Rebuild": "Index rebuilding",
   "process.Vectorizing": "Index vectorization",
   "process.Waiting": "Queue",
+  "rebuild_preparing": "Preparing index rebuild. {{amount}} chunks marked.",
+  "rebuild_waiting": "Preparation stalled. Waiting for automatic recovery.",
   "rebuild_embedding_start_tip": "Embedding model switch started",
   "request_headers": "Request headers, will automatically append 'Bearer '",
   "retain_collection": "Adjust Indexing Parameters",
