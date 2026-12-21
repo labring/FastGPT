@@ -564,15 +564,10 @@ export default function DatasetSearchPerf(): JSX.Element {
 
             {/* Right: Index Scale Latency Comparison */}
             <MyBox {...CardBoxStyle} minW={0} isLoading={overviewLoading && !overview}>
-              <Flex justify={'space-between'} align={'flex-start'} mb={3} gap={2}>
-                <Box>
-                  <Text fontSize={'sm'} fontWeight={'bold'} color={'myGray.900'}>
-                    {t('admin:ops_perf_scale_chart_title')}
-                  </Text>
-                  <Text fontSize={'xs'} color={'myGray.500'}>
-                    {t('admin:ops_perf_scale_chart_sub')}
-                  </Text>
-                </Box>
+              <Flex justify={'space-between'} align={'center'} mb={3} gap={2}>
+                <Text fontSize={'sm'} fontWeight={'bold'} color={'myGray.900'}>
+                  {t('admin:ops_perf_scale_chart_title')}
+                </Text>
                 {indexScale !== 'all' && (
                   <Button size={'xs'} variant={'grayGhost'} onClick={() => setIndexScale('all')}>
                     {t('admin:ops_perf_reset_filter')}
@@ -631,32 +626,19 @@ export default function DatasetSearchPerf(): JSX.Element {
                         setIndexScale((prev) => (prev === row.scale ? 'all' : row.scale));
                       }}
                     >
-                      <Flex
-                        justify={'space-between'}
-                        align={'center'}
-                        fontSize={'xs'}
-                        mb={percentiles ? 1 : 0}
-                        gap={2}
-                      >
-                        <HStack spacing={1.5} minW={0} flexWrap={'nowrap'}>
-                          <Text fontWeight={'semibold'} color={'myGray.800'} whiteSpace={'nowrap'}>
+                      <Flex justify={'space-between'} align={'center'} fontSize={'xs'} gap={3}>
+                        <MyTooltip label={scaleLabelMap[row.scale]} showOnlyWhenOverflow>
+                          <Text
+                            fontWeight={'semibold'}
+                            color={'myGray.800'}
+                            whiteSpace={'nowrap'}
+                            minW={0}
+                            overflow={'hidden'}
+                            textOverflow={'ellipsis'}
+                          >
                             {scaleLabelMap[row.scale]}
                           </Text>
-                          <Text color={'myGray.500'} whiteSpace={'nowrap'}>
-                            ({row.count.toLocaleString()} · {formatPct(row.ratio)})
-                          </Text>
-                          {row.pgHnswRate !== null && (
-                            <MyTag
-                              type={'borderFill'}
-                              colorSchema={row.pgHnswRate >= 0.9 ? 'green' : 'yellow'}
-                              fontSize={'10px'}
-                              px={1.5}
-                              py={0.5}
-                            >
-                              HNSW {formatPct(row.pgHnswRate)}
-                            </MyTag>
-                          )}
-                        </HStack>
+                        </MyTooltip>
                         <Text
                           fontFamily={'mono'}
                           fontSize={'xs'}
@@ -680,9 +662,28 @@ export default function DatasetSearchPerf(): JSX.Element {
                           )}
                         </Text>
                       </Flex>
+
+                      <Flex align={'center'} flexWrap={'wrap'} gap={1.5} mt={1}>
+                        <Text fontSize={'11px'} color={'myGray.500'} fontFamily={'mono'}>
+                          {formatPct(row.ratio)}
+                        </Text>
+                        {row.pgHnswRate !== null && (
+                          <MyTag
+                            type={'borderFill'}
+                            colorSchema={row.pgHnswRate >= 0.9 ? 'green' : 'yellow'}
+                            fontSize={'10px'}
+                            px={1.5}
+                            py={0.5}
+                          >
+                            HNSW {formatPct(row.pgHnswRate)}
+                          </MyTag>
+                        )}
+                      </Flex>
+
                       {percentiles && (
                         <Box
                           h={'8px'}
+                          mt={1.5}
                           bg={'myGray.100'}
                           borderRadius={'full'}
                           position={'relative'}
