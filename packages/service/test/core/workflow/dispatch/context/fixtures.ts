@@ -23,6 +23,7 @@ import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/c
 
 type TestRuntimeControlInput = Partial<WorkflowRuntimeControl> & {
   maxRunTimes?: number;
+  maxLeafConcurrency?: number;
   workflowDispatchDeep?: number;
   isToolCall?: boolean;
 };
@@ -48,7 +49,15 @@ const resolveTestRuntimeControl = ({
   overrides?: TestRuntimeControlInput;
   pushContainerFrame?: boolean;
 }): WorkflowRuntimeControl => {
-  const { maxRunTimes, workflowDispatchDeep, isToolCall, callStack, budget, ...rest } = overrides;
+  const {
+    maxRunTimes,
+    maxLeafConcurrency: _maxLeafConcurrency,
+    workflowDispatchDeep,
+    isToolCall,
+    callStack,
+    budget,
+    ...rest
+  } = overrides;
   let nextCallStack: WorkflowCallFrame[] = callStack
     ? [...callStack]
     : workflowDispatchDeep !== undefined
@@ -73,7 +82,9 @@ const resolveTestRuntimeControl = ({
     ...base,
     ...rest,
     callStack: nextCallStack,
-    budget: budget ?? (maxRunTimes !== undefined ? { remainingSteps: maxRunTimes } : base.budget)
+    budget:
+      budget ??
+      (maxRunTimes !== undefined ? { ...base.budget, remainingSteps: maxRunTimes } : base.budget)
   };
 };
 
@@ -84,7 +95,10 @@ export const createTestRuntimeControl = (
   resolveTestRuntimeControl({
     base: createWorkflowRuntimeControl({
       mode: overrides.mode ?? 'test',
-      maxRunTimes: overrides.maxRunTimes ?? 1000
+      maxRunTimes: overrides.maxRunTimes ?? 1000,
+      ...(overrides.maxLeafConcurrency !== undefined
+        ? { maxLeafConcurrency: overrides.maxLeafConcurrency }
+        : {})
     }),
     overrides
   });

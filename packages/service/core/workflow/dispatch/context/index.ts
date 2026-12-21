@@ -16,6 +16,11 @@ import {
   type StopChildSchedulerTracker
 } from '../../../../common/system/abort';
 import { prepareDerivedWorkflowFileContext } from './file';
+import {
+  createWorkflowLeafConcurrencyLimiter,
+  DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  type WorkflowLeafConcurrencyLimiter
+} from './concurrency';
 
 /** 工作流调用栈帧（不可变数组元素，用于环路检测、深度控制与 Tool 边界判定）。 */
 export type WorkflowCallFrame = {
@@ -31,6 +36,8 @@ export type WorkflowExecutionBudget = {
   /** 信号、派发与轮次独立限流，所有子队列共享。 */
   remainingOperations?: number;
   exhausted?: string;
+  /** 请求级共享叶子并发限制器，跨根图/并行/循环/子应用/Agent 约束同时执行的叶子任务总数。 */
+  leafConcurrency?: WorkflowLeafConcurrencyLimiter;
 };
 
 /**
@@ -56,23 +63,36 @@ export const createWorkflowRuntimeControl = ({
   mode,
   appId,
   maxRunTimes,
+  maxLeafConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
   persistSubagent,
   leafStopGraceMs
 }: {
   mode: WorkflowRuntimeControl['mode'];
   appId?: string;
   maxRunTimes: number;
+  maxLeafConcurrency?: number;
   persistSubagent?: boolean;
   leafStopGraceMs?: number;
 }): WorkflowRuntimeControl => ({
   mode,
   callStack: [{ kind: 'root', ...(appId ? { appId } : {}) }],
   budget: {
-    remainingSteps: maxRunTimes
+    remainingSteps: maxRunTimes,
+    leafConcurrency: createWorkflowLeafConcurrencyLimiter(maxLeafConcurrency)
   },
   ...(persistSubagent !== undefined ? { persistSubagent } : {}),
   ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
 });
+
+/** 获取请求级共享叶子并发限制器；兼容手工构造 bare budget 的调用方并原地挂回共享引用。 */
+export const getWorkflowLeafConcurrencyLimiter = (
+  control: WorkflowRuntimeControl
+): WorkflowLeafConcurrencyLimiter => {
+  control.budget.leafConcurrency ??= createWorkflowLeafConcurrencyLimiter(
+    DEFAULT_WORKFLOW_MAX_CONCURRENCY
+  );
+  return control.budget.leafConcurrency;
+};
 
 /** 判断当前执行是否位于根工作流层（未进入子工作流、容器或工具栈帧）。 */
 export const isRootWorkflow = (control: WorkflowRuntimeControl): boolean =>
