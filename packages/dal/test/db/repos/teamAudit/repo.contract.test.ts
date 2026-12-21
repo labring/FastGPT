@@ -132,6 +132,16 @@ const buildLegacyTeamAuditSchema = () => {
   return schema;
 };
 
+const assertTeamScopedDeletePlan = (plan: string, sqlText: string): void => {
+  expect(plan, `full scan in team delete: ${sqlText}`).not.toMatch(/TABLE FULL SCAN/i);
+  expect(plan, `expected team-prefixed index in team delete: ${sqlText}`).toMatch(
+    /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
+  );
+  expect(plan, `expected exact team_id range predicate in team delete: ${sqlText}`).toMatch(
+    /range_cond\(\[operationlogs\.team_id = /
+  );
+};
+
 describe('TeamAuditRepository Phase 1B dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
@@ -1937,8 +1947,7 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
           const batch1Plans = await explainCapture.explainQueries([capturedQueries[0]!]);
           expect(batch1Plans).toHaveLength(1);
-          expect(batch1Plans[0]!.plan).toContain('fg_op_log_team_ts_id');
-          expect(batch1Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          assertTeamScopedDeletePlan(batch1Plans[0]!.plan, batch1Plans[0]!.sql);
 
           await obLogDb.executeQuery(capturedQueries[0]!);
           const remainingAfterBatch1 = await obLogDb
@@ -1950,8 +1959,7 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
           const batch2Plans = await explainCapture.explainQueries([capturedQueries[1]!]);
           expect(batch2Plans).toHaveLength(1);
-          expect(batch2Plans[0]!.plan).toContain('fg_op_log_team_ts_id');
-          expect(batch2Plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          assertTeamScopedDeletePlan(batch2Plans[0]!.plan, batch2Plans[0]!.sql);
 
           await obLogDb.executeQuery(capturedQueries[1]!);
           const totalAfterCleanup = await obLogDb
@@ -2914,6 +2922,7 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         expectedCursorOrIndex?: RegExp;
         expectedCountIndex?: RegExp;
         expectIdLookup?: boolean;
+        assertWideTmbChunkCoveringIndex?: boolean;
       }> = [
         {
           name: 'findTeamPage',
@@ -2957,7 +2966,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
           expectedPageIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
           expectedCursorOrIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
           expectedCountIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
-          expectIdLookup: true
+          expectIdLookup: true,
+          assertWideTmbChunkCoveringIndex: true
         },
         {
           name: 'findAdminPage',
@@ -3007,11 +3017,16 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         expectedPageIndex,
         expectedCursorOrIndex,
         expectedCountIndex,
-        expectIdLookup
+        expectIdLookup,
+        assertWideTmbChunkCoveringIndex
       } of explainCases) {
         const capturedQueries = await explainCapture.captureNonTx(run);
+        const nonInsertQueries = capturedQueries.filter(
+          (query) => !/^\s*insert\b/i.test(query.sql)
+        );
         const queryPlans = await explainCapture.explainQueries(capturedQueries);
         expect(queryPlans.length, `no query captured for ${name}`).toBeGreaterThan(0);
+        expect(queryPlans).toHaveLength(nonInsertQueries.length);
         for (const entry of queryPlans) {
           expect(entry.plan, `full scan in ${name}: ${entry.sql}`).not.toMatch(/TABLE FULL SCAN/i);
         }
@@ -3056,6 +3071,42 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
             expect(countPlan.plan, `COUNT(*) plan mismatch for ${name}: ${countPlan.sql}`).toMatch(
               expectedCountIndex
             );
+          }
+        }
+        if (assertWideTmbChunkCoveringIndex) {
+          // 500 个成员 ID 分片的 COUNT、首批取键与 OR 续页须严格命中覆盖索引 fg_op_log_team_ts_id，
+          // 避免回表与首批 TOP-N SORT（1 个 ID 的尾片允许走 fg_op_log_team_tmb_evt）。
+          const wideEntries = queryPlans.filter(
+            (_, idx) => (nonInsertQueries[idx]?.parameters.length ?? 0) >= 500
+          );
+          const wideCountPlans = wideEntries.filter((item) =>
+            item.sql.toLowerCase().includes('count(*)')
+          );
+          expect(wideCountPlans).toHaveLength(1);
+          expect(wideCountPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(wideCountPlans[0]!.plan).toMatch(/is_index_back=false/i);
+          expect(wideCountPlans[0]!.plan).not.toMatch(/is_index_back=true|TOP-N SORT/i);
+
+          const wideOrderedPlans = wideEntries.filter((item) => {
+            const lowerSql = item.sql.toLowerCase();
+            return lowerSql.includes('order by') && lowerSql.includes('limit');
+          });
+          const wideFirstPagePlans = wideOrderedPlans.filter(
+            (item) => !item.sql.toLowerCase().includes(' or ')
+          );
+          expect(wideFirstPagePlans).toHaveLength(1);
+          expect(wideFirstPagePlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(wideFirstPagePlans[0]!.plan).toMatch(/is_index_back=false/i);
+          expect(wideFirstPagePlans[0]!.plan).not.toMatch(/is_index_back=true|TOP-N SORT/i);
+
+          const wideCursorOrPlans = wideOrderedPlans.filter((item) =>
+            item.sql.toLowerCase().includes(' or ')
+          );
+          expect(wideCursorOrPlans.length).toBeGreaterThan(0);
+          for (const cursorPlan of wideCursorOrPlans) {
+            expect(cursorPlan.plan).toContain('fg_op_log_team_ts_id');
+            expect(cursorPlan.plan).toMatch(/is_index_back=false/i);
+            expect(cursorPlan.plan).not.toMatch(/is_index_back=true/i);
           }
         }
         if (expectIdLookup) {
@@ -3176,8 +3227,7 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       expect(deletedTeamCount).toBe(2);
       const deleteTeamPlans = await explainCapture.explainQueries(deleteTeamQueries);
       expect(deleteTeamPlans).toHaveLength(1);
-      expect(deleteTeamPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
-      expect(deleteTeamPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+      assertTeamScopedDeletePlan(deleteTeamPlans[0]!.plan, deleteTeamPlans[0]!.sql);
 
       // NO_BACKSLASH_ESCAPES 会话内新写 create / insertMany 含 " 与 \ 的资源快照与 metadata，验证零 ERROR 3140 与无损回读。
       const modeTeamId = createEntityId();

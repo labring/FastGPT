@@ -293,7 +293,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`resources\` JSON NULL,
   \`metadata\` JSON NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`),
+  KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_team_tmb_evt\` (\`team_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_evt_id\` (\`event\`, \`_id\`),
   KEY \`fg_op_log_ts_team\` (\`timestamp\`, \`team_id\`)
