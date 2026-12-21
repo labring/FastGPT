@@ -3081,6 +3081,7 @@ export class OceanBaseTeamMemberRepository
     const writeTx = this.prepareWriteTx(tx);
     const normalizedTeamId = normalizeEntityId(EntityIdStringSchema.parse(teamId));
     const normalizedUserId = normalizeEntityId(EntityIdStringSchema.parse(userId));
+    const trimmedName = name.trim();
 
     return writeTx.run(async (db, activeTx) => {
       const lockedRows = await this.selectForUpdate({
@@ -3101,7 +3102,7 @@ export class OceanBaseTeamMemberRepository
           .set({
             status: TeamMemberStatusEnum.active,
             status_is_null: 0,
-            name: sqlOceanBaseUtf8Bin(name),
+            name: sqlOceanBaseUtf8Bin(trimmedName),
             name_sort_key: Buffer.from(nameSortKey, 'utf8'),
             is_set_member_name: isSetMemberName ? 1 : 0
           })
@@ -3119,7 +3120,7 @@ export class OceanBaseTeamMemberRepository
           avatar: sqlOceanBaseUtf8Bin(getRandomUserAvatar()),
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
-          name: sqlOceanBaseUtf8Bin(name),
+          name: sqlOceanBaseUtf8Bin(trimmedName),
           name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0,
           create_time: new Date(),
@@ -3128,7 +3129,7 @@ export class OceanBaseTeamMemberRepository
         update: {
           status: TeamMemberStatusEnum.active,
           status_is_null: 0,
-          name: sqlOceanBaseUtf8Bin(name),
+          name: sqlOceanBaseUtf8Bin(trimmedName),
           name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0
         }
@@ -3162,6 +3163,7 @@ export class OceanBaseTeamMemberRepository
     if (normalizedId === null) {
       return null;
     }
+    const trimmedName = name.trim();
 
     return writeTx.run(async (executor, activeTx) => {
       const locked = await this.selectForUpdate({
@@ -3181,7 +3183,7 @@ export class OceanBaseTeamMemberRepository
       await executor
         .updateTable(TeamMemberTableName)
         .set({
-          name: sqlOceanBaseUtf8Bin(name),
+          name: sqlOceanBaseUtf8Bin(trimmedName),
           name_sort_key: Buffer.from(nameSortKey, 'utf8'),
           is_set_member_name: isSetMemberName ? 1 : 0
         })
@@ -3219,11 +3221,12 @@ export class OceanBaseTeamMemberRepository
     if (normalizedTeamId === null || normalizedId === null) {
       return false;
     }
+    const trimmedName = name.trim();
 
     const res = await executor
       .updateTable(TeamMemberTableName)
       .set({
-        name: sqlOceanBaseUtf8Bin(name),
+        name: sqlOceanBaseUtf8Bin(trimmedName),
         name_sort_key: Buffer.from(nameSortKey, 'utf8'),
         is_set_member_name: isSetMemberName ? 1 : 0
       })
@@ -3254,11 +3257,12 @@ export class OceanBaseTeamMemberRepository
     if (normalizedUserId === null) {
       return 0;
     }
+    const trimmedName = name.trim();
 
     const res = await executor
       .updateTable(TeamMemberTableName)
       .set({
-        name: sqlOceanBaseUtf8Bin(name),
+        name: sqlOceanBaseUtf8Bin(trimmedName),
         name_sort_key: Buffer.from(nameSortKey, 'utf8'),
         is_set_member_name: isSetMemberName ? 1 : 0,
         update_time: validUpdateTime

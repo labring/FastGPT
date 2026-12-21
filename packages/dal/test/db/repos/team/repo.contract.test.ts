@@ -739,6 +739,28 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     ).toBe(true);
 
     // updateSettingsAndReturnPreviousAvatarById：写入与 $unset，并返回更新前旧头像
+    // 父对象缺失时删除不存在的 key（null / ''）必须保持 undefined，不物化空对象 {}
+    const noVarsTeam = await repo.create({
+      data: { name: 'No Vars Team', ownerId }
+    });
+    expect(
+      (await repo.findById({ id: noVarsTeam._id }))?.externalWorkflowVariables
+    ).toBeUndefined();
+    await repo.updateSettingsAndReturnPreviousAvatarById({
+      id: noVarsTeam._id,
+      data: { externalWorkflowVariable: { key: 'nonexistent', value: null } }
+    });
+    expect(
+      (await repo.findById({ id: noVarsTeam._id }))?.externalWorkflowVariables
+    ).toBeUndefined();
+    await repo.updateSettingsAndReturnPreviousAvatarById({
+      id: noVarsTeam._id,
+      data: { externalWorkflowVariable: { key: 'nonexistent', value: '' } }
+    });
+    expect(
+      (await repo.findById({ id: noVarsTeam._id }))?.externalWorkflowVariables
+    ).toBeUndefined();
+
     const setSettingsRes = await repo.updateSettingsAndReturnPreviousAvatarById({
       id: team._id,
       data: {
@@ -944,6 +966,12 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     const deleteAt = new Date();
     expect(await repo.markDeletedById({ id: team._id, deleteTime: deleteAt })).toBe(true);
     expect(await repo.existsActiveById({ id: team._id })).toBe(false);
+    const markedIds: string[] = [];
+    for await (const id of repo.iterateMarkedDeletionIds()) {
+      markedIds.push(id);
+    }
+    expect(markedIds).toContain(team._id);
+    expect(markedIds).not.toContain(noVarsTeam._id);
     expect(await repo.deleteById({ id: team._id })).toBe(true);
     expect(await repo.findById({ id: team._id })).toBeNull();
 
@@ -1206,8 +1234,14 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     const targetOwnerId = createEntityId();
     const baseTime = new Date('2026-01-01T00:00:00.000Z');
     const targetCorpId = 'ww-explain-corp-id';
-    const noiseTeams = Array.from({ length: 120 }, (_, i) => {
+    // 灌入 2,000 活跃团队 + 103 软删团队（前 101 条同 delete_time 触发第 2 页等值 tie-breaker 游标）
+    const markedDeletedIds: string[] = [];
+    const noiseTeams = Array.from({ length: 2103 }, (_, i) => {
       const id = createEntityId();
+      const isMarkedDeleted = i >= 2000;
+      if (isMarkedDeleted) {
+        markedDeletedIds.push(id);
+      }
       return {
         _id: id,
         name: `noise-team-${i}`,
@@ -1227,7 +1261,11 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         wecom_permanent_code: null,
         wecom_license_capacity: null,
         wecom_license_pending_capacity: null,
-        delete_time: i === 119 ? baseTime : null
+        delete_time: isMarkedDeleted
+          ? i < 2101
+            ? baseTime
+            : new Date(baseTime.getTime() + 1000)
+          : null
       };
     });
     const createdTarget = await repo.create({
@@ -1240,7 +1278,12 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       }
     });
     const remainingNoise = noiseTeams.slice(1);
-    await obDb.insertInto(TeamTableName).values(remainingNoise).execute();
+    for (let offset = 0; offset < remainingNoise.length; offset += 200) {
+      await obDb
+        .insertInto(TeamTableName)
+        .values(remainingNoise.slice(offset, offset + 200))
+        .execute();
+    }
     await sql.raw(`ANALYZE TABLE \`${TeamTableName}\``).execute(obDb);
 
     const { captureNonTx, captureRolledBackTx, explainQueries } =
@@ -1249,7 +1292,18 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         repoToken: TeamRepoToken
       });
 
+    const iteratedMarkedIds: string[] = [];
+    const iterateMarkedCapture = await captureNonTx(async () => {
+      for await (const id of repo.iterateMarkedDeletionIds()) {
+        iteratedMarkedIds.push(id);
+      }
+    });
+    expect(iteratedMarkedIds.length).toBe(markedDeletedIds.length);
+    expect(new Set(iteratedMarkedIds)).toEqual(new Set(markedDeletedIds));
+    expect(iterateMarkedCapture.length).toBeGreaterThanOrEqual(2);
+
     const cases: Array<[string, RegExp, Awaited<ReturnType<typeof captureNonTx>>]> = [
+      ['iterateMarkedDeletionIds_pages', /fg_teams_delete_time_id/i, iterateMarkedCapture],
       [
         'findById',
         /TABLE GET|range_key\(\[teams\._id\]\)/i,
@@ -1319,6 +1373,14 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
           );
+        } else if (label === 'iterateMarkedDeletionIds_pages') {
+          // 首页与翻页均必须走 fg_teams_delete_time_id 覆盖索引范围扫描，禁止主表 TABLE FULL SCAN
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
+            /TABLE FULL SCAN/i
+          );
+          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).toMatch(
+            /teams\(fg_teams_delete_time_id\)/i
+          );
         } else {
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN/i
@@ -1330,7 +1392,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
         }
       }
     }
-  });
+  }, 60_000);
   it('roundtrips JSON quotes and backslash/!%/_ strings under NO_BACKSLASH_ESCAPES session', async () => {
     if (backend.name !== 'oceanbase') return;
 

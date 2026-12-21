@@ -185,6 +185,63 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
     const invFull = await repo.findByTeamAndId({ teamId, id: invited._id });
     expect(invFull?.status).toBe(TeamMemberStatusEnum.active);
     expect(invFull?.name).toBe('Invitee');
+
+    // 对齐 Mongo Schema `trim: true`：4 处更新/upsert 名称写入均去除首尾空格
+    const trimmedInvUser = createEntityId();
+    const trimmedInvited = await repo.upsertActiveMemberOnInvitation({
+      teamId,
+      userId: trimmedInvUser,
+      name: '  InvitedName  ',
+      nameSortKey: '0:i:1:invitedname',
+      isSetMemberName: true
+    });
+    expect((await repo.findByTeamAndId({ teamId, id: trimmedInvited._id }))?.name).toBe(
+      'InvitedName'
+    );
+    await repo.upsertActiveMemberOnInvitation({
+      teamId,
+      userId: trimmedInvUser,
+      name: '  InvitedName  ',
+      nameSortKey: '0:i:1:invitedname',
+      isSetMemberName: true
+    });
+    expect((await repo.findByTeamAndId({ teamId, id: trimmedInvited._id }))?.name).toBe(
+      'InvitedName'
+    );
+
+    await repo.updateNameById({
+      id: trimmedInvited._id,
+      name: '  UpdatedById  ',
+      nameSortKey: '0:u:1:updatedbyid',
+      isSetMemberName: true
+    });
+    expect((await repo.findByTeamAndId({ teamId, id: trimmedInvited._id }))?.name).toBe(
+      'UpdatedById'
+    );
+
+    expect(
+      await repo.updateNameByTeamAndId({
+        teamId,
+        id: trimmedInvited._id,
+        name: '  UpdatedByTeam  ',
+        nameSortKey: '0:u:1:updatedbyteam',
+        isSetMemberName: true
+      })
+    ).toBe(true);
+    expect((await repo.findByTeamAndId({ teamId, id: trimmedInvited._id }))?.name).toBe(
+      'UpdatedByTeam'
+    );
+
+    await repo.updateNameByUserId({
+      userId: trimmedInvUser,
+      name: '  UpdatedByUser  ',
+      nameSortKey: '0:u:1:updatedbyuser',
+      isSetMemberName: true,
+      updateTime: new Date('2026-12-01T00:00:00.000Z')
+    });
+    expect((await repo.findByTeamAndId({ teamId, id: trimmedInvited._id }))?.name).toBe(
+      'UpdatedByUser'
+    );
   });
 
   it('supports narrow projections, raw legacy/dirty read resilience, and invalid ID guards', async () => {

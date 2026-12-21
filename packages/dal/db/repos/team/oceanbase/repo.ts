@@ -6,10 +6,11 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { DbUniqueConflictError } from '../../../errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '../../../errors';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  parseOceanBaseUtcDate,
   sqlCaseInsensitiveContains,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
@@ -189,18 +190,33 @@ export class OceanBaseTeamRepository
 
   async *iterateMarkedDeletionIds(): AsyncGenerator<string> {
     const executor = this.readDb({ useReadReplica: false });
-    let cursor: string | undefined;
+    let cursor: { deleteTime: Date; id: string } | undefined;
+    // 以 DATETIME(3) 最小合法值替代 IS NOT NULL，使首页与翻页均走 fg_teams_delete_time_id 覆盖范围扫描
+    const minDeleteTime = new Date('1000-01-01T00:00:00.000Z');
 
     while (true) {
       let query = executor
         .selectFrom(TeamTableName)
-        .select(['_id'])
-        .where('delete_time', 'is not', null)
+        .select(['_id', 'delete_time'])
+        .orderBy('delete_time', 'asc')
         .orderBy('_id', 'asc')
         .limit(100);
 
-      if (cursor !== undefined) {
-        query = query.where('_id', '>', cursor);
+      if (cursor === undefined) {
+        query = query.where('delete_time', '>=', minDeleteTime);
+      } else {
+        const currentCursor = cursor;
+        query = query
+          .where('delete_time', '>=', currentCursor.deleteTime)
+          .where((eb) =>
+            eb.or([
+              eb('delete_time', '>', currentCursor.deleteTime),
+              eb.and([
+                eb('delete_time', '=', currentCursor.deleteTime),
+                eb('_id', '>', currentCursor.id)
+              ])
+            ])
+          );
       }
 
       const rows = await query.execute();
@@ -216,7 +232,15 @@ export class OceanBaseTeamRepository
       if (rows.length < 100 || tail === undefined) {
         break;
       }
-      cursor = tail._id;
+      const tailDeleteTime = parseOceanBaseUtcDate(tail.delete_time);
+      if (tailDeleteTime === null) {
+        throw new DbRecordCorruptedError({
+          table: TeamTableName,
+          recordId: tail._id,
+          issues: [{ path: ['delete_time'], message: 'Invalid delete_time cursor value' }]
+        });
+      }
+      cursor = { deleteTime: tailDeleteTime, id: tail._id };
     }
   }
 
@@ -1309,18 +1333,25 @@ export class OceanBaseTeamRepository
 
       if (parsed.externalWorkflowVariable !== undefined) {
         const currentVarsRaw = parseOceanBaseJsonColumn(existing.external_workflow_variables);
-        const nextVars: Record<string, unknown> = isPlainRecord(currentVarsRaw)
-          ? { ...currentVarsRaw }
-          : {};
         const { key, value } = parsed.externalWorkflowVariable;
         if (value === null || value === '') {
-          delete nextVars[key];
+          // 对齐 Mongo $unset：父对象缺失（NULL/undefined）时为空操作，不物化空对象 {}
+          if (isPlainRecord(currentVarsRaw)) {
+            const nextVars: Record<string, unknown> = { ...currentVarsRaw };
+            delete nextVars[key];
+            updateValues.external_workflow_variables = sqlOceanBaseJsonLiteral(
+              JSON.stringify(nextVars)
+            );
+          }
         } else {
+          const nextVars: Record<string, unknown> = isPlainRecord(currentVarsRaw)
+            ? { ...currentVarsRaw }
+            : {};
           nextVars[key] = value;
+          updateValues.external_workflow_variables = sqlOceanBaseJsonLiteral(
+            JSON.stringify(nextVars)
+          );
         }
-        updateValues.external_workflow_variables = sqlOceanBaseJsonLiteral(
-          JSON.stringify(nextVars)
-        );
       }
 
       if (Object.keys(updateValues).length > 0) {
