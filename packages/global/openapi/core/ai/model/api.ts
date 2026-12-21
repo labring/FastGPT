@@ -23,7 +23,7 @@ import {
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
-import { optionalFallbackEnum } from '../../../../common/zod/enum';
+import { AutoRerankStatusSchema } from '../../../../core/dataset/search/utils';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { ModelDefaultIdsSchema } from '../../../../core/ai/model/default';
@@ -145,11 +145,7 @@ export const GetModelCatalogQuerySchema = z.object({
 });
 export type GetModelCatalogQuery = z.infer<typeof GetModelCatalogQuerySchema>;
 
-export const AutoRerankStatusSchema = optionalFallbackEnum([
-  'available',
-  'unconfigured',
-  'unauthorized'
-] as const);
+export { AutoRerankStatusSchema };
 
 export const GetModelCatalogResponseSchema = z.object({
   version: z.string().meta({ description: '当前成员模型目录内容版本' }),

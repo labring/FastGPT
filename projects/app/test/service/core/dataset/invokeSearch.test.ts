@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -12,6 +13,8 @@ import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/t
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
+import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import type {
   DatasetSearchDataset,
   DatasetSearchProps,
@@ -601,6 +604,120 @@ describe('createInvokeDatasetSearchRuntime', () => {
     expect(memberSnapshotModels.rerank).toEqual(rerankModel);
     expect(mocks.getTmbInfoByTmbId).not.toHaveBeenCalled();
     expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+
+    // 端到端串联（QA2 / P1 #1 回归）：
+    // 发布快照包含双库 + R1，工具仅绑定 datasets（无 modelKeys）-> prepareSystemToolInvoke 签发受限 autoRerankAuthorization
+    // -> InvokeProcessor 解码会话 -> 低权限成员检索双库继承 R1，且不会扩大通用 authorizedModelIds 权限。
+    const toolSchema = {
+      type: 'object' as const,
+      properties: {
+        datasets: {
+          type: 'array' as const,
+          format: 'datasetIds',
+          items: { type: 'string' as const }
+        }
+      }
+    };
+    const publishedSnapshotContext = createWorkflowResourceContext({
+      teamId: actor.teamId,
+      resources: [
+        { type: 'dataset', id: DATASET_SNAPSHOT_ID },
+        { type: 'dataset', id: DATASET_UNCHECKED_ID },
+        { type: 'model', id: RERANK_MODEL_ID }
+      ]
+    });
+    const preparedToolInvoke = prepareSystemToolInvoke({
+      appId: 'app-ds-tool-1',
+      chatId: 'chat-ds-tool-1',
+      uId: 'low-priv-member',
+      teamId: actor.teamId,
+      tmbId: actor.tmbId,
+      hasVerifiedMember: true,
+      toolId: 'systemTool-dsTool',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext: publishedSnapshotContext,
+      inputSchema: toolSchema,
+      rawToolInput: {
+        datasets: [{ datasetId: DATASET_SNAPSHOT_ID }, { datasetId: DATASET_UNCHECKED_ID }]
+      },
+      boundToolInput: {
+        datasets: [{ datasetId: DATASET_SNAPSHOT_ID }, { datasetId: DATASET_UNCHECKED_ID }]
+      },
+      defaultRerankModelId: RERANK_MODEL_ID
+    });
+    const decodedSession = InvokeProcessor.getInstanceFromToken(
+      preparedToolInvoke.invokeToken
+    ).getDatasetReadSession();
+    expect(decodedSession.authorizedModelIds).toBeUndefined();
+    expect(decodedSession.authorizedDatasetIds).toEqual([
+      DATASET_SNAPSHOT_ID,
+      DATASET_UNCHECKED_ID
+    ]);
+    expect(decodedSession.autoRerankAuthorization).toEqual({
+      modelId: RERANK_MODEL_ID,
+      datasetGroups: [[DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID]]
+    });
+
+    mocks.getTmbInfoByTmbId.mockClear();
+    mocks.getAuthorizedModelIds.mockClear();
+    const scopedInvokeRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: decodedSession.authorizedDatasetIds,
+      authorizedModelIds: decodedSession.authorizedModelIds,
+      autoRerankAuthorization: decodedSession.autoRerankAuthorization,
+      hasVerifiedMember: decodedSession.hasVerifiedMember,
+      isAnonymousVisitor: decodedSession.isAnonymousVisitor,
+      modelHandle: createTestModelHandle(),
+      datasetRepo: { findActiveSearchTargetById: mocks.findActiveSearchTargetById },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+    const inheritedAutoRerankModels = await scopedInvokeRuntime.resolveModels({
+      actor,
+      datasets: [snapshotDatasetA, snapshotDatasetB],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      allowAutoRerank: true
+    });
+    expect(inheritedAutoRerankModels.rerank).toEqual(rerankModel);
+    expect(mocks.getTmbInfoByTmbId).not.toHaveBeenCalled();
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+
+    // 验证不会扩大通用模型权限：显式请求 rerank.modelId = R1 仍须校验成员 ACL，无权时拒绝
+    mocks.getTmbInfoByTmbId.mockResolvedValueOnce({ permission: { isOwner: false } });
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set());
+    await expect(
+      scopedInvokeRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, snapshotDatasetB],
+        rerank: { enabled: true, modelId: RERANK_MODEL_ID, weight: 0.5 },
+        queryExtension: { enabled: false },
+        allowAutoRerank: false
+      })
+    ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
+
+    // 同一会话若混入非该静态库组的其他知识库，也不继承 autoRerankAuthorization
+    const thirdDataset: DatasetSearchDataset = {
+      ...snapshotDatasetB,
+      _id: '507f1f77bcf86cd799439099',
+      vectorModelId: EMBEDDING_MEMBER_MODEL_ID
+    };
+    mocks.getTmbInfoByTmbId.mockResolvedValueOnce({ permission: { isOwner: false } });
+    mocks.getAuthorizedModelIds.mockResolvedValueOnce(
+      new Set([EMBEDDING_SNAPSHOT_MODEL_ID, EMBEDDING_MEMBER_MODEL_ID])
+    );
+    await expect(
+      scopedInvokeRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, thirdDataset],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
 
     // 已认证成员：未命中快照时回退成员个人 ACL 解析系统默认 Rerank
     mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([RERANK_MODEL_ID]));

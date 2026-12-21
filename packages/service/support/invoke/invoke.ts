@@ -27,6 +27,7 @@ import type {
   InvokeUserInfoResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
+import { getTeamModelHandle } from '../../core/ai/model/catalog/service';
 import { SystemToolRepo } from '../../core/app/tool/systemTool/systemTool.repo';
 import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
@@ -233,6 +234,127 @@ const normalizeInvokeToolDatasetInputsByKeys = (
   return normalized ?? toolInput;
 };
 
+const resolveAuthorizedInvokeDatasetGroups = ({
+  datasetKeys,
+  toolInput,
+  authorizedDatasetIdSet
+}: {
+  datasetKeys: string[];
+  toolInput?: Record<string, unknown>;
+  authorizedDatasetIdSet: ReadonlySet<string>;
+}): string[][] => {
+  if (!toolInput || datasetKeys.length === 0 || authorizedDatasetIdSet.size < 2) {
+    return [];
+  }
+
+  const groups: string[][] = [];
+  for (const key of datasetKeys) {
+    if (!Object.hasOwn(toolInput, key)) continue;
+    const uniqueAuthorizedIds = Array.from(
+      new Set(
+        extractExplicitDatasetIds(toolInput[key]).filter((id) => authorizedDatasetIdSet.has(id))
+      )
+    );
+    if (uniqueAuthorizedIds.length >= 2) {
+      groups.push(uniqueAuthorizedIds);
+    }
+  }
+  return groups;
+};
+
+const hasSameTeamSnapshotModel = ({
+  resourceContext,
+  teamId,
+  modelId
+}: {
+  resourceContext?: {
+    teamId?: string;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  teamId: string;
+  modelId?: string;
+}): string | undefined => {
+  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
+    return undefined;
+  }
+  const trimmed = modelId?.trim();
+  if (!trimmed) return undefined;
+  const normalizedId = normalizeEntityId(trimmed);
+  for (const item of resourceContext.resourceMap.values()) {
+    if (item.type === 'model' && normalizeEntityId(item.id.trim()) === normalizedId) {
+      return normalizedId;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * 按需为静态绑定多个知识库的系统工具解析当前团队全局默认重排模型 ID。
+ * 仅在工具拥有 `dataset:read` 权限、同团队发布快照含模型资源且存在至少一组 `>= 2` 个静态已授权知识库时才读取模型目录，
+ * 避免普通工具调用产生额外目录查询，且绝不扩大通用 `authorizedModelIds` 范围。
+ */
+export const resolveSystemToolAutoRerankModelId = async ({
+  teamId,
+  permissions,
+  resourceContext,
+  inputSchema,
+  boundToolInput
+}: {
+  teamId: string;
+  permissions?: PluginPermissionEnumType[];
+  resourceContext?: {
+    teamId?: string;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  inputSchema?: JSONSchemaInputType;
+  boundToolInput?: Record<string, unknown>;
+}): Promise<string | undefined> => {
+  if (
+    !permissions?.includes(PluginPermissionEnum['dataset:read']) ||
+    !resourceContext ||
+    (resourceContext.teamId && resourceContext.teamId !== teamId) ||
+    !boundToolInput
+  ) {
+    return undefined;
+  }
+
+  let hasSnapshotModel = false;
+  for (const item of resourceContext.resourceMap.values()) {
+    if (item.type === 'model') {
+      hasSnapshotModel = true;
+      break;
+    }
+  }
+  if (!hasSnapshotModel) return undefined;
+
+  const { datasetKeys } = extractSystemToolResourceKeys(inputSchema);
+  if (datasetKeys.length === 0) return undefined;
+
+  const authorizationInput = normalizeInvokeToolDatasetInputsByKeys(datasetKeys, boundToolInput);
+  const authorizedDatasetIds = resolveAuthorizedInvokeResourceIds({
+    resourceContext,
+    teamId,
+    resourceType: 'dataset',
+    schemaKeys: datasetKeys,
+    toolInput: authorizationInput,
+    extractInputIds: extractExplicitDatasetIds
+  });
+  const authorizedDatasetGroups = resolveAuthorizedInvokeDatasetGroups({
+    datasetKeys,
+    toolInput: authorizationInput,
+    authorizedDatasetIdSet: new Set(authorizedDatasetIds)
+  });
+  if (authorizedDatasetGroups.length === 0) return undefined;
+
+  const handle = await getTeamModelHandle({ teamId });
+  const defaultRerank = handle.getDefaultModelData('rerank', { optional: true });
+  return hasSameTeamSnapshotModel({
+    resourceContext,
+    teamId,
+    modelId: defaultRerank?.modelId
+  });
+};
+
 /**
  * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
  * 与反向调用 `invokeToken` 签发（按发布快照收敛本次调用的模型与知识库授权白名单）。
@@ -251,7 +373,8 @@ export const prepareSystemToolInvoke = ({
   resourceContext,
   inputSchema,
   rawToolInput,
-  boundToolInput
+  boundToolInput,
+  defaultRerankModelId
 }: {
   appId?: string;
   chatId: string;
@@ -275,6 +398,12 @@ export const prepareSystemToolInvoke = ({
    * 仅此处的资源 ID 允许与工作流发布快照取交集签发预授权白名单，缺省时 fail-closed 不签发预授权。
    */
   boundToolInput?: Record<string, unknown>;
+  /**
+   * 当前团队全局默认重排模型 ID（由调用方按需解析）。
+   * 仅当该模型命中同团队应用发布快照且当前工具静态绑定了 `>= 2` 个已授权知识库时，
+   * 才签发限于该静态库组自动重排的 `autoRerankAuthorization`，绝不混入通用 `authorizedModelIds`。
+   */
+  defaultRerankModelId?: string;
 }): {
   toolInput: Record<string, unknown>;
   pluginInput: Record<string, unknown>;
@@ -311,6 +440,21 @@ export const prepareSystemToolInvoke = ({
         extractInputIds: extractExplicitDatasetIds
       })
     : [];
+  const authorizedDatasetGroups = permissions?.includes(PluginPermissionEnum['dataset:read'])
+    ? resolveAuthorizedInvokeDatasetGroups({
+        datasetKeys,
+        toolInput: authorizationInput,
+        authorizedDatasetIdSet: new Set(authorizedDatasetIds)
+      })
+    : [];
+  const snapshotAutoRerankModelId =
+    authorizedDatasetGroups.length > 0
+      ? hasSameTeamSnapshotModel({
+          resourceContext,
+          teamId,
+          modelId: defaultRerankModelId
+        })
+      : undefined;
   const invokeToken = appId
     ? new InvokeProcessor({
         appId,
@@ -325,7 +469,15 @@ export const prepareSystemToolInvoke = ({
         ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
         ...(resourceContext?.isRoot ? { isRoot: true } : {}),
         ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
-        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
+        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {}),
+        ...(snapshotAutoRerankModelId
+          ? {
+              autoRerankAuthorization: {
+                modelId: snapshotAutoRerankModelId,
+                datasetGroups: authorizedDatasetGroups
+              }
+            }
+          : {})
       }).generateToken()
     : undefined;
 

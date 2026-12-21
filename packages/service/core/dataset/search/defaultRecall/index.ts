@@ -5,6 +5,7 @@ import {
   DatasetSearchModeEnum,
   DatasetSearchModeMap
 } from '@fastgpt/global/core/dataset/constants';
+import { createMultiEmbeddingRerankError } from '@fastgpt/global/core/dataset/search/utils';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type {
   DatasetSearchEmbeddingUsage,
@@ -155,6 +156,10 @@ export async function searchDatasetData(
     datasetModels
   });
   const isMultiGroup = nativeGroupSpecs.length >= 2;
+  // 跨模型非全文文本检索强制要求重排模型，禁止静默降级为未重排结果（保留纯图、全文、单模型与取消语义）。
+  if (isMultiGroup && reRankQuery && (!inputUsingReRank || !rerankModel)) {
+    throw createMultiEmbeddingRerankError(!inputUsingReRank ? 'disabled' : 'unconfigured');
+  }
   const nativeDatasetIds = Array.from(new Set(nativeGroupSpecs.flatMap((spec) => spec.datasetIds)));
 
   let groupOutputs: RecallGroupOutput[] = [];
@@ -445,6 +450,7 @@ export async function searchDatasetData(
     query: reRankQuery,
     rerankWeight,
     rerankCandidateNum,
+    throwOnError: isMultiGroup,
     stopSignal
   });
   if (stopSignal?.aborted) {

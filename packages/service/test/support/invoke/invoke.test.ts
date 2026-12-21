@@ -434,6 +434,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       isAnonymousVisitor: true,
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext,
@@ -464,6 +465,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -485,6 +487,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['model:invoke']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -510,6 +513,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext: { ...resourceContext, teamId: 'team-other' },
       inputSchema: datasetToolSchema,
@@ -527,6 +531,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['file-upload:allow']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -626,6 +631,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'share-visitor-1',
       teamId: 'team-1',
       tmbId: 'publisher-member-1',
+      toolId: 'systemTool-kbSearch',
       isAnonymousVisitor: true,
       permissions: [PluginPermissionEnum['dataset:read']],
       inputSchema: datasetToolSchema,
@@ -646,6 +652,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'external-uid-1',
       teamId: 'team-1',
       tmbId: 'key-owner-member-1',
+      toolId: 'systemTool-kbSearch',
       hasVerifiedMember: false,
       permissions: [PluginPermissionEnum['dataset:read']],
       inputSchema: datasetToolSchema,
@@ -657,6 +664,67 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     ).getDatasetReadSession();
     expect(appKeySession.hasVerifiedMember).toBeUndefined();
     expect(appKeySession.isAnonymousVisitor).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 仅为静态绑定多库且快照含默认重排模型时签发受限 autoRerankAuthorization', () => {
+    const ds1 = '507f1f77bcf86cd799439021';
+    const ds2 = '507f1f77bcf86cd799439022';
+    const rerankId = '507f1f77bcf86cd799439023';
+    const otherModelId = '507f1f77bcf86cd799439024';
+    const resourceContext = {
+      teamId: 'team-1',
+      resourceMap: new Map([
+        [`dataset:${ds1}`, { type: 'dataset', id: ds1 }],
+        [`dataset:${ds2}`, { type: 'dataset', id: ds2 }],
+        [`model:${rerankId}`, { type: 'model', id: rerankId }],
+        [`model:${otherModelId}`, { type: 'model', id: otherModelId }]
+      ])
+    };
+
+    const multiPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'member-1',
+      teamId: 'team-1',
+      tmbId: 'tmb-1',
+      hasVerifiedMember: true,
+      toolId: 'systemTool-dsTool',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: { datasetIds: [ds1, ds2] },
+      boundToolInput: { datasetIds: [{ datasetId: ds1.toUpperCase() }, { datasetId: ds2 }] },
+      defaultRerankModelId: rerankId.toUpperCase()
+    });
+    const multiSession = InvokeProcessor.getInstanceFromToken(
+      multiPrepared.invokeToken
+    ).getDatasetReadSession();
+    expect(multiSession.authorizedModelIds).toBeUndefined();
+    expect(multiSession.autoRerankAuthorization).toEqual({
+      modelId: rerankId,
+      datasetGroups: [[ds1, ds2]]
+    });
+
+    // 单库工具绝不签发 autoRerankAuthorization
+    const singlePrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'member-1',
+      teamId: 'team-1',
+      tmbId: 'tmb-1',
+      hasVerifiedMember: true,
+      toolId: 'systemTool-dsTool',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: { datasetIds: [ds1] },
+      boundToolInput: { datasetIds: [{ datasetId: ds1 }] },
+      defaultRerankModelId: rerankId
+    });
+    expect(
+      InvokeProcessor.getInstanceFromToken(singlePrepared.invokeToken).getDatasetReadSession()
+        .autoRerankAuthorization
+    ).toBeUndefined();
   });
 
   it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {

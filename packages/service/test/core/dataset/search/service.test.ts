@@ -860,4 +860,42 @@ describe('member knowledge search orchestration', () => {
     expect(mocks.recall).not.toHaveBeenCalled();
     expect(deps.onUsage).not.toHaveBeenCalled();
   });
+
+  it('rejects multi-embedding explicit rerank enabled when optional default fallback resolves to undefined', async () => {
+    const embeddingA: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-explicit-rerank-a',
+      model: 'embed-explicit-rerank-a',
+      name: 'Embed A',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system
+    };
+    const embeddingB: EmbeddingModelDataType = {
+      ...embedding,
+      modelId: 'embed-explicit-rerank-b',
+      model: 'embed-explicit-rerank-b',
+      name: 'Embed B',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system
+    };
+    mocks.models.mockResolvedValueOnce({
+      embeddings: [embeddingA, embeddingB],
+      rerank: undefined
+    });
+
+    const { deps, promise } = run({
+      scope: { datasetIds: ids },
+      query: { text: 'explicit rerank without default model' },
+      retrieval: { mode: DatasetSearchModeEnum.embedding },
+      rerank: { enabled: true }
+    });
+
+    await expect(promise).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
+    });
+    expect(deps.beforeSearch).not.toHaveBeenCalled();
+    expect(mocks.recall).not.toHaveBeenCalled();
+    expect(deps.onUsage).not.toHaveBeenCalled();
+  });
 });

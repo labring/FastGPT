@@ -11,10 +11,13 @@ import type {
   EmbeddingModelDataType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
@@ -1030,40 +1033,196 @@ describe('dispatchDatasetSearch', () => {
 
   it('propagates isAnonymousVisitor to loadWorkflowAutoRerankModelResource and surfaces missing default rerank as node error', async () => {
     const { embedA, embedB, modelHandle } = createMultiEmbeddingTestCatalog();
+    const createTypedDataset = (
+      id: string,
+      name: string,
+      vectorModel: EmbeddingModelDataType
+    ): DatasetEntityType => ({
+      _id: id,
+      teamId: 'team_1',
+      tmbId: 'owner_tmb',
+      type: DatasetTypeEnum.dataset,
+      avatar: '',
+      name,
+      intro: '',
+      updateTime: new Date('2026-01-01T00:00:00.000Z'),
+      vectorModel: vectorModel.model,
+      vectorModelId: vectorModel.modelId,
+      agentModel: 'gpt-4o-mini',
+      vlmModel: '',
+      inheritPermission: false
+    });
+    const typedNode: RuntimeNodeItemType = {
+      nodeId: 'node_1',
+      name: 'Dataset Search',
+      avatar: '',
+      flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+      showStatus: false,
+      isEntry: false,
+      inputs: [],
+      outputs: []
+    };
+
     getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
-      { _id: 'dataset_1', vectorModelId: embedA.modelId },
-      { _id: 'dataset_2', vectorModelId: embedB.modelId }
+      createTypedDataset('dataset_1', 'Dataset A', embedA),
+      createTypedDataset('dataset_2', 'Dataset B', embedB)
     ]);
     loadWorkflowAutoRerankModelResourceMock.mockRejectedValueOnce(
       new UserError('unAuthModel', 'dataset:search_default_rerank_unauthorized')
     );
 
     const result = await dispatchDatasetSearch({
-      runningAppInfo: { teamId: 'team_1' },
-      runningUserInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true },
+      timezone: 'UTC',
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app_1',
+        teamId: 'team_1',
+        tmbId: 'owner_tmb',
+        name: 'Test App'
+      },
+      runningUserInfo: {
+        username: 'visitor',
+        teamName: 'Team 1',
+        memberName: 'Visitor',
+        contact: '',
+        teamId: 'team_1',
+        tmbId: 'owner_tmb',
+        isAnonymousVisitor: true
+      },
+      uid: 'anon_uid_1',
+      chatId: 'chat_1',
+      responseChatItemId: 'item_1',
+      stream: false,
       externalProvider: {},
       histories: [],
       query: [],
-      node: { nodeId: 'node_1', name: 'Dataset Search' },
+      node: typedNode,
+      runtimeNodes: [typedNode],
+      runtimeNodesMap: new Map([[typedNode.nodeId, typedNode]]),
+      runtimeEdges: [],
+      usagePush: usagePushMock,
+      nodeSummary: createNodeSummary(),
       params: {
-        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset A',
+            vectorModel: { model: embedA.model, modelId: embedA.modelId }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'Dataset B',
+            vectorModel: { model: embedB.model, modelId: embedB.modelId }
+          }
+        ],
         similarity: 0.4,
         limit: 5000,
         userChatInput: 'anonymous multi-embedding query',
         searchMode: DatasetSearchModeEnum.embedding,
-        usingReRank: false
+        usingReRank: false,
+        collectionFilterMatch: '',
+        datasetSearchUsingExtensionQuery: false,
+        datasetSearchExtensionBg: ''
       }
-    } as any);
+    });
 
     expect(loadWorkflowAutoRerankModelResourceMock).toHaveBeenCalledWith(
       expect.objectContaining({
         appTeamId: 'team_1',
-        userInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true }
+        userInfo: expect.objectContaining({
+          teamId: 'team_1',
+          tmbId: 'owner_tmb',
+          isAnonymousVisitor: true
+        })
       })
     );
     expect(result.rawError).toMatchObject({
       displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
+    expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+
+    // 显式开启 usingReRank 但所选重排模型已停用且系统无可用默认重排模型时，跨模型检索禁止静默降级
+    const disabledRerank: RerankModelDataType = {
+      modelId: '68ad85a7463006c963799a99',
+      model: 'disabled-rerank',
+      name: 'Disabled Reranker',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: false,
+      config: {}
+    };
+    const noActiveRerankHandle = createModelHandle({
+      models: [embedA, embedB, disabledRerank],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'test-no-active-rerank'
+    });
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(noActiveRerankHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      createTypedDataset('dataset_1', 'Dataset A', embedA),
+      createTypedDataset('dataset_2', 'Dataset B', embedB)
+    ]);
+
+    const explicitDisabledResult = await dispatchDatasetSearch({
+      timezone: 'UTC',
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app_1',
+        teamId: 'team_1',
+        tmbId: 'owner_tmb',
+        name: 'Test App'
+      },
+      runningUserInfo: {
+        username: 'member',
+        teamName: 'Team 1',
+        memberName: 'Member',
+        contact: '',
+        teamId: 'team_1',
+        tmbId: 'member_tmb'
+      },
+      uid: 'member_uid_1',
+      chatId: 'chat_1',
+      responseChatItemId: 'item_2',
+      stream: false,
+      externalProvider: {},
+      histories: [],
+      query: [],
+      node: typedNode,
+      runtimeNodes: [typedNode],
+      runtimeNodesMap: new Map([[typedNode.nodeId, typedNode]]),
+      runtimeEdges: [],
+      usagePush: usagePushMock,
+      nodeSummary: createNodeSummary(),
+      params: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset A',
+            vectorModel: { model: embedA.model, modelId: embedA.modelId }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'Dataset B',
+            vectorModel: { model: embedB.model, modelId: embedB.modelId }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        userChatInput: 'explicit disabled rerank multi-embedding query',
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: true,
+        rerankModelId: disabledRerank.modelId,
+        collectionFilterMatch: '',
+        datasetSearchUsingExtensionQuery: false,
+        datasetSearchExtensionBg: ''
+      }
+    });
+
+    expect(explicitDisabledResult.rawError).toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
     });
     expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
   });
@@ -1150,6 +1309,9 @@ describe('dispatchDatasetSearch', () => {
       { _id: 'dataset_1', vectorModelId: embedA.modelId },
       { _id: 'dataset_2', vectorModelId: embedB.modelId }
     ]);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(
+      modelHandle.getDefaultModelData('rerank', { optional: true })
+    );
     defaultSearchDatasetDataMock.mockImplementationOnce(async () => {
       stopController.abort('user stop');
       return {

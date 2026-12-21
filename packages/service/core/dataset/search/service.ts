@@ -108,7 +108,7 @@ export const search = async ({
     if (isExplicitRerankDisabled) {
       throw createMultiEmbeddingRerankError('disabled');
     }
-    if (!rerank.enabled && !models.rerank) {
+    if (!models.rerank) {
       throw createMultiEmbeddingRerankError('unconfigured');
     }
   }

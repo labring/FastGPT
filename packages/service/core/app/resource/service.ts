@@ -8,6 +8,7 @@ import {
   type AppChatConfigType,
   type AppResource
 } from '@fastgpt/global/core/app/type';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -50,11 +51,10 @@ import { getSystemModelHandle, getTeamModelHandle } from '../../ai/model/catalog
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
 import {
   filterAuthorizedAppResources,
-  checkAppResourceReadPermissions,
-  getAppResourcesOutsideTeam
+  getAppResourcesOutsideTeam,
+  getUnauthorizedAppResources
 } from '../../../support/permission/app/resource';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
-import { inspectAutoRerankModel } from '../../dataset/search/autoRerank';
 import { assertDebugToolSourceAccess } from '../../plugin/teamPluginPolicy';
 import { SystemToolRepo } from '../tool/systemTool/systemTool.repo';
 import { getAppDraftVersion, getAppLatestVersion } from '../version/controller';
@@ -822,9 +822,9 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
  * 为静态绑定多 Embedding 知识库且未显式开启重排的节点/工具补录全局系统默认 Rerank 到应用资源快照：
  * 1. 仅当存在静态 >=2 库非全文节点或工具配置时才批量窄投影查询 1 次知识库索引模型；
  * 2. 确认同一节点/工具配置内确有 >=2 种不同 Embedding 模型后，严格读取全局系统默认 Rerank（不回退次选模型）；
- * 3. `requireAutoRerank = true`（正式发布/调试）：未配置全局默认重排时直接抛配置错误阻断；已配置时纳入提取列表由
- *    `resolveAppResourcesByPermission` 统一完成基线继承或新增成员 ACL 阻断校验；
- * 4. `requireAutoRerank = false`（草稿自动保存/只读提取）：仅发布者有权使用或为 root 时写入，不阻断草稿保存。
+ * 3. `requireAutoRerank = true`（正式发布/调试）：未配置全局默认重排时直接抛配置错误阻断；
+ * 4. 只要系统已配置全局默认重排，草稿保存与正式发布均统一提取该依赖，再交由 `resolveAppResourcesByPermission`
+ *    按基线区分继承（kept）与新增（added：草稿静默过滤、发布阻断报错），避免协作者自动保存误删已继承的默认重排授权。
  */
 const extractAutoRerankResources = async ({
   nodes = [],
@@ -899,31 +899,14 @@ const extractAutoRerankResources = async ({
     return { resources: [] };
   }
 
-  if (requireAutoRerank) {
-    const defaultRerank = resolveHandle.getDefaultModelData('rerank', { optional: true });
-    if (!defaultRerank) {
+  const defaultRerank = resolveHandle.getDefaultModelData('rerank', { optional: true });
+  if (!defaultRerank) {
+    if (requireAutoRerank) {
       throw createMultiEmbeddingRerankError('unconfigured');
     }
-    const normalizedDefaultId = normalizeEntityId(defaultRerank.modelId);
-    return {
-      resources: [{ type: 'model', id: normalizedDefaultId }],
-      autoRerankModelId: normalizedDefaultId
-    };
-  }
-
-  const inspection = await inspectAutoRerankModel({
-    modelHandle: resolveHandle,
-    loadMemberAuth: () => ({
-      actor: !isRoot && !authorizedIds && tmbId ? { teamId, tmbId, isRoot: false } : undefined,
-      authorizedIds,
-      isRoot,
-      verifyWithAssert: false
-    })
-  });
-  if (inspection.status !== 'available') {
     return { resources: [] };
   }
-  const normalizedDefaultId = normalizeEntityId(inspection.model.modelId);
+  const normalizedDefaultId = normalizeEntityId(defaultRerank.modelId);
   return {
     resources: [{ type: 'model', id: normalizedDefaultId }],
     autoRerankModelId: normalizedDefaultId
@@ -1306,52 +1289,39 @@ export const resolveAppResourcesByPermission = async ({
   if (added.length === 0) return mergeAppResources(scopedKept);
 
   if (blockOnUnauthorized) {
-    try {
-      await checkAppResourceReadPermissions({
-        resources: added,
-        tmbId,
-        teamId,
-        isRoot,
-        modelHandle
-      });
-    } catch (error) {
+    const unauthorized = await getUnauthorizedAppResources({
+      resources: added,
+      tmbId,
+      teamId,
+      isRoot,
+      modelHandle
+    });
+    if (unauthorized.length > 0) {
       const normalizedAutoRerankId = autoRerankModelId
         ? normalizeEntityId(autoRerankModelId)
         : undefined;
-      const isModelAuthError =
-        error === ModelErrEnum.unAuthModel ||
-        (error instanceof UserError && error.message === ModelErrEnum.unAuthModel);
-      if (
-        normalizedAutoRerankId &&
-        isModelAuthError &&
-        added.some(
-          (resource) =>
-            resource.type === 'model' && normalizeEntityId(resource.id) === normalizedAutoRerankId
-        )
-      ) {
-        const otherAddedModels = added.filter(
-          (resource) =>
-            resource.type === 'model' && normalizeEntityId(resource.id) !== normalizedAutoRerankId
-        );
-        if (otherAddedModels.length === 0) {
-          throw createMultiEmbeddingRerankError('unauthorized');
-        }
-        try {
-          await checkAppResourceReadPermissions({
-            resources: otherAddedModels,
-            tmbId,
-            teamId,
-            isRoot,
-            modelHandle
-          });
-          throw createMultiEmbeddingRerankError('unauthorized');
-        } catch (otherError) {
-          if (otherError instanceof UserError && otherError.displayMessage) {
-            throw otherError;
-          }
-        }
+      const firstNonAutoRerank = normalizedAutoRerankId
+        ? unauthorized.find(
+            ({ resource }) =>
+              !(
+                resource.type === 'model' &&
+                normalizeEntityId(resource.id) === normalizedAutoRerankId
+              )
+          )
+        : unauthorized[0];
+      if (firstNonAutoRerank) {
+        throw firstNonAutoRerank.error;
       }
-      throw error;
+      const autoRerankFailure = unauthorized[0];
+      const isModelAuthError =
+        autoRerankFailure.error === ERROR_ENUM.unAuthModel ||
+        autoRerankFailure.error === ModelErrEnum.unAuthModel ||
+        (autoRerankFailure.error instanceof UserError &&
+          autoRerankFailure.error.message === ModelErrEnum.unAuthModel);
+      if (isModelAuthError) {
+        throw createMultiEmbeddingRerankError('unauthorized');
+      }
+      throw autoRerankFailure.error;
     }
     return mergeAppResources([...scopedKept, ...added]);
   }

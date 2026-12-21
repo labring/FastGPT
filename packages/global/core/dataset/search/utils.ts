@@ -1,11 +1,20 @@
+import type z from 'zod';
 import { ModelErrEnum } from '../../../common/error/code/model';
 import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
+import { optionalFallbackEnum } from '../../../common/zod/enum';
 import { SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
 
+/** 跨 Embedding 联合检索时系统默认重排模型的可用状态 Schema（目录响应与业务状态单一来源，兼容旧目录缺字段）。 */
+export const AutoRerankStatusSchema = optionalFallbackEnum([
+  'available',
+  'unconfigured',
+  'unauthorized'
+] as const);
+
 /** 跨 Embedding 联合检索时系统默认重排模型的可用状态。 */
-export type AutoRerankStatus = 'available' | 'unconfigured' | 'unauthorized';
+export type AutoRerankStatus = NonNullable<z.infer<typeof AutoRerankStatusSchema>>;
 
 export type MultiEmbeddingRerankErrorReason = 'unconfigured' | 'unauthorized' | 'disabled';
 

@@ -1124,36 +1124,81 @@ describe('reRankSearchResults rerank candidate limit', () => {
     expect(mixedExplicitRerankResult.usingSimilarityFilter).toBe(true);
     expect(mixedExplicitRerankResult.searchRes.map((item) => item.id)).toEqual(['data-a']);
 
-    // 4. 跨模型 + 降级 RRF（无重排模型或 Rerank 抛错降级）：绝不拿异构裸余弦分做阈值过滤
+    // 4. 跨模型 + 重排服务失败（有文本候选）：必须向上传播错误，禁止静默降级为未重排结果
     mockReRankRecall.mockRejectedValueOnce(new Error('rerank provider timeout'));
-    const rerankFailedFallbackResult = await searchDatasetData({
+    await expect(
+      searchDatasetData({
+        metadataFilterEnabled: false,
+        histories: [],
+        teamId: '507f1f77bcf86cd799439011',
+        model: embeddingModel,
+        datasetIds: ['ds-a', 'ds-b'],
+        datasetModels: [
+          { datasetId: 'ds-a', model: embeddingModel },
+          { datasetId: 'ds-b', model: embeddingModel2 }
+        ],
+        reRankQuery: 'multi embedding query',
+        textQueries: ['multi embedding query'],
+        imageQueries: [],
+        limit: 5000,
+        similarity: 0.8,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: true,
+        isAutoReRank: false,
+        rerankModel,
+        rerankWeight: 0.5
+      })
+    ).rejects.toThrow('rerank provider timeout');
+
+    // 5. 跨模型 + 缺少重排模型或显式关闭重排（有文本查询）：在召回前直接拒绝
+    await expect(
+      searchDatasetData({
+        metadataFilterEnabled: false,
+        histories: [],
+        teamId: '507f1f77bcf86cd799439011',
+        model: embeddingModel,
+        datasetIds: ['ds-a', 'ds-b'],
+        datasetModels: [
+          { datasetId: 'ds-a', model: embeddingModel },
+          { datasetId: 'ds-b', model: embeddingModel2 }
+        ],
+        reRankQuery: 'multi embedding query',
+        textQueries: ['multi embedding query'],
+        imageQueries: [],
+        limit: 5000,
+        similarity: 0.8,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: true,
+        isAutoReRank: false,
+        rerankModel: undefined,
+        rerankWeight: 0.5
+      })
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
+    });
+
+    // 6. 单模型重排失败：保持原有降级语义不变（零回归）
+    mockReRankRecall.mockRejectedValueOnce(new Error('single model rerank timeout'));
+    const singleModelFallback = await searchDatasetData({
       metadataFilterEnabled: false,
       histories: [],
       teamId: '507f1f77bcf86cd799439011',
       model: embeddingModel,
-      datasetIds: ['ds-a', 'ds-b'],
-      datasetModels: [
-        { datasetId: 'ds-a', model: embeddingModel },
-        { datasetId: 'ds-b', model: embeddingModel2 }
-      ],
-      reRankQuery: 'multi embedding query',
-      textQueries: ['multi embedding query'],
+      datasetIds: ['ds-a'],
+      reRankQuery: 'single embedding query',
+      textQueries: ['single embedding query'],
       imageQueries: [],
       limit: 5000,
-      similarity: 0.8,
+      similarity: 0.1,
       searchMode: DatasetSearchModeEnum.embedding,
       usingReRank: true,
       isAutoReRank: false,
       rerankModel,
       rerankWeight: 0.5
     });
-
-    expect(rerankFailedFallbackResult.usingReRank).toBe(false);
-    expect(rerankFailedFallbackResult.usingSimilarityFilter).toBe(false);
-    expect(rerankFailedFallbackResult.searchRes.map((item) => item.id)).toEqual([
-      'data-a',
-      'data-b'
-    ]);
+    expect(singleModelFallback.usingReRank).toBe(false);
+    expect(singleModelFallback.searchRes.map((item) => item.id)).toEqual(['data-a']);
   });
 
   it('filterSearchResultsByScore skips similarity for all auto-rerank modes and only filters explicit rerank or single-group embedding', () => {
@@ -1294,7 +1339,17 @@ describe('reRankSearchResults rerank candidate limit', () => {
       }
     ]);
 
-    // embeddingWeight = 0.2 -> fullTextWeight = 0.8，全文首位结果应以更高权重排在第一位
+    // embeddingWeight = 0.2 -> fullTextWeight = 0.8，全文首位结果应以更高权重排在送入重排序列的第一位
+    let rerankInputOrder: string[] = [];
+    mockReRankRecall.mockImplementationOnce(
+      async ({ documents }: { documents: Array<{ id: string }> }) => {
+        rerankInputOrder = documents.map((doc) => doc.id);
+        return {
+          results: documents.map((doc, idx) => ({ id: doc.id, score: 1 - idx * 0.1 })),
+          inputTokens: 12
+        };
+      }
+    );
     const result = await searchDatasetData({
       metadataFilterEnabled: false,
       histories: [],
@@ -1311,7 +1366,10 @@ describe('reRankSearchResults rerank candidate limit', () => {
       limit: 5000,
       searchMode: DatasetSearchModeEnum.mixedRecall,
       embeddingWeight: 0.2,
-      usingReRank: false
+      usingReRank: true,
+      isAutoReRank: true,
+      rerankModel,
+      rerankWeight: 1
     });
 
     // 集合禁用查询与全文检索在多模型分组外各自仅执行 1 次
@@ -1321,6 +1379,7 @@ describe('reRankSearchResults rerank candidate limit', () => {
       expect.objectContaining({ datasetIds: ['ds-a', 'ds-b'] })
     );
     expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    expect(rerankInputOrder).toEqual(['data-ft', 'data-a', 'data-b']);
     expect(result.searchRes[0]?.id).toBe('data-ft');
     expect(result.searchRes.map((item) => item.id)).toEqual(['data-ft', 'data-a', 'data-b']);
   });
@@ -1351,6 +1410,10 @@ describe('reRankSearchResults rerank candidate limit', () => {
     ]);
     mockFindRecallSourcesByIds.mockResolvedValue([{ _id: 'col-a-only', name: 'A.txt' }]);
 
+    mockReRankRecall.mockResolvedValueOnce({
+      results: [{ id: 'data-a', score: 0.9 }],
+      inputTokens: 5
+    });
     const result = await searchDatasetData({
       metadataFilterEnabled: false,
       histories: [],
@@ -1367,7 +1430,10 @@ describe('reRankSearchResults rerank candidate limit', () => {
       imageQueries: [],
       limit: 5000,
       searchMode: DatasetSearchModeEnum.embedding,
-      usingReRank: false
+      usingReRank: true,
+      isAutoReRank: true,
+      rerankModel,
+      rerankWeight: 1
     });
 
     // 仅 ds-a 所属分组执行向量化，ds-b 分组因无可读集合提前短路，不触发第 2 次 getVectors
@@ -1474,7 +1540,10 @@ describe('reRankSearchResults rerank candidate limit', () => {
       limit: 5000,
       searchMode: DatasetSearchModeEnum.mixedRecall,
       embeddingWeight: 0.5,
-      usingReRank: false
+      usingReRank: true,
+      isAutoReRank: true,
+      rerankModel,
+      rerankWeight: 1
     });
 
     // 等待向量 A、向量 B 与全局全文三个分支全部进入在途态

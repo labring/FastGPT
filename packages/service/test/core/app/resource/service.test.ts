@@ -2004,7 +2004,7 @@ describe('prepareAppWorkflowResources', () => {
       ])
     );
 
-    // 2. 发布者无默认 Rerank 权限 -> 不强塞默认 Rerank，避免阻断可降级 RRF 的发布
+    // 2. 草稿与发布均先提取真实全局默认 Rerank 依赖（不按个人权限提前剥离），由 resolveAppResourcesByPermission 统一处理基线继承或过滤
     const unauthorizedResult = await inspectAppResourcesWithToolModels({
       nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
       teamId,
@@ -2012,7 +2012,10 @@ describe('prepareAppWorkflowResources', () => {
       modelHandle: createHandle(true),
       authorizedIds: new Set()
     });
-    expect(unauthorizedResult.resources.some((r) => r.type === 'model')).toBe(false);
+    expect(unauthorizedResult.resources).toEqual(
+      expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
+    );
+    expect(unauthorizedResult.autoRerankModelId).toBe(defaultRerankId);
 
     // 3. 同模型多库 / fullTextRecall / 显式开启 usingReRank -> 不追加自动默认 Rerank
     const sameModelResult = await inspectAppResourcesWithToolModels({
@@ -2124,6 +2127,7 @@ describe('prepareAppWorkflowResources', () => {
       version: 'multi-rerank-v1'
     });
 
+    // 仅有次选重排权限时，提取层仍只声明全局默认 Rerank（绝不改选次选模型 altRerankId），后续权限判定交由 resolveAppResourcesByPermission。
     const onlyAltAuthorized = await inspectAppResourcesWithToolModels({
       nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
       teamId,
@@ -2132,7 +2136,10 @@ describe('prepareAppWorkflowResources', () => {
       modelHandle: multiRerankHandle,
       authorizedIds: new Set([altRerankId])
     });
-    expect(onlyAltAuthorized.resources.some((r) => r.type === 'model')).toBe(false);
+    expect(onlyAltAuthorized.resources).toEqual(
+      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+    );
+    expect(onlyAltAuthorized.resources.some((r) => r.id === altRerankId)).toBe(false);
 
     const memberDefaultAuthorized = await inspectAppResourcesWithToolModels({
       nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
@@ -2251,33 +2258,35 @@ describe('prepareAppWorkflowResources', () => {
     // 8. QA2 回归：Agent selectedTools[*].config 绑定 selectDataset 异构知识库 -> 快照补录全局默认重排模型
     const getSystemToolDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
     try {
-      getSystemToolDetailSpy.mockResolvedValue({
-        id: 'systemTool-dsTool',
-        version: '1.0.0',
-        status: 1,
-        source: 'system',
-        isToolSet: false,
-        avatar: '',
-        name: { en: 'Dataset Tool' },
-        intro: { en: 'Search datasets' },
-        author: 'FastGPT',
-        tags: [],
-        currentCost: 0,
-        systemKeyCost: 0,
-        hasTokenFee: false,
-        hasSystemSecret: false,
-        systemSecretStatus: 'none',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            datasets: {
-              type: 'array',
-              format: 'datasetIds',
-              items: { type: 'string' }
+      getSystemToolDetailSpy.mockResolvedValue(
+        SystemToolDetailSchema.parse({
+          id: 'systemTool-dsTool',
+          version: '1.0.0',
+          status: PluginStatusEnum.Normal,
+          source: 'system',
+          isToolSet: false,
+          avatar: '',
+          name: { en: 'Dataset Tool' },
+          intro: { en: 'Search datasets' },
+          author: 'FastGPT',
+          tags: [],
+          currentCost: 0,
+          systemKeyCost: 0,
+          hasTokenFee: false,
+          hasSystemSecret: false,
+          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              datasets: {
+                type: 'array',
+                format: 'datasetIds',
+                items: { type: 'string' }
+              }
             }
           }
-        }
-      } as any);
+        })
+      );
       const agentToolNodes = [
         {
           nodeId: 'agent-with-ds-tool',
@@ -2337,8 +2346,10 @@ describe('prepareAppWorkflowResources', () => {
       displayMessage: 'dataset:search_default_rerank_not_configured'
     });
 
-    // 10. 正式发布严格校验：已配置默认重排模型但新发布者无权限 -> resolveAppResourcesByPermission 抛出默认重排无权错误；
-    //     若草稿基线已继承该默认重排模型 -> 协作者仅改其他配置时允许继续发布。
+    // 10. 正式发布与草稿自动保存对称校验：
+    //     - 新发布者无 R1 权限首次发布 -> 直接通过 getUnauthorizedAppResources 抛出默认重排无权错误；
+    //     - 协作者仅改节点名先自动保存（blockOnUnauthorized=false）再发布 -> 草稿保留已继承的 R1，不误清基线；
+    //     - 移除双库绑定后 -> 自动保存与发布均清除 R1。
     const strictExtracted = await inspectAppResourcesWithToolModels({
       nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
       teamId,
@@ -2350,9 +2361,32 @@ describe('prepareAppWorkflowResources', () => {
     });
     expect(strictExtracted.autoRerankModelId).toBe(systemDefaultRerankId);
 
-    const checkPermSpy = vi
-      .spyOn(appResourcePerm, 'checkAppResourceReadPermissions')
-      .mockRejectedValueOnce(new UserError(ModelErrEnum.unAuthModel));
+    const draftExtracted = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: false,
+      modelHandle: multiRerankHandle,
+      authorizedIds: new Set([altRerankId]),
+      requireAutoRerank: false
+    });
+    expect(draftExtracted.autoRerankModelId).toBe(systemDefaultRerankId);
+
+    const getUnauthorizedSpy = vi
+      .spyOn(appResourcePerm, 'getUnauthorizedAppResources')
+      .mockResolvedValueOnce([
+        {
+          resource: { type: 'model', id: systemDefaultRerankId },
+          error: ModelErrEnum.unAuthModel
+        }
+      ]);
+    const filterAuthorizedSpy = vi
+      .spyOn(appResourcePerm, 'filterAuthorizedAppResources')
+      .mockImplementation(async ({ resources }) =>
+        resources.filter(
+          (resource) => !(resource.type === 'model' && resource.id === systemDefaultRerankId)
+        )
+      );
     try {
       await expect(
         resolveAppResourcesByPermission({
@@ -2372,15 +2406,30 @@ describe('prepareAppWorkflowResources', () => {
         displayMessage: 'dataset:search_default_rerank_unauthorized'
       });
 
-      checkPermSpy.mockClear();
-      const inheritedResources = await resolveAppResourcesByPermission({
-        appId: 'app-strict-rerank-inherited',
-        extracted: strictExtracted.resources,
-        autoRerankModelId: strictExtracted.autoRerankModelId,
+      // 首次新增双库但无 R1 权限时，草稿自动保存应过滤掉未授权 R1（不产生幽灵快照）
+      const firstDraftResources = await resolveAppResourcesByPermission({
+        appId: 'app-first-draft-unauth',
+        extracted: draftExtracted.resources,
+        autoRerankModelId: draftExtracted.autoRerankModelId,
         tmbId,
         teamId,
         isRoot: false,
-        blockOnUnauthorized: true,
+        blockOnUnauthorized: false,
+        modelHandle: multiRerankHandle,
+        draftVersion: null
+      });
+      expect(firstDraftResources.some((r) => r.type === 'model')).toBe(false);
+
+      // 协作者基于已有含 R1 的发布/草稿基线仅改节点名：先自动保存再发布，均保留 R1 且无需重新鉴权
+      getUnauthorizedSpy.mockClear();
+      const autoSavedDraftResources = await resolveAppResourcesByPermission({
+        appId: 'app-strict-rerank-inherited',
+        extracted: draftExtracted.resources,
+        autoRerankModelId: draftExtracted.autoRerankModelId,
+        tmbId,
+        teamId,
+        isRoot: false,
+        blockOnUnauthorized: false,
         modelHandle: multiRerankHandle,
         draftVersion: {
           appId: 'app-strict-rerank-inherited',
@@ -2392,12 +2441,63 @@ describe('prepareAppWorkflowResources', () => {
           ]
         }
       });
-      expect(inheritedResources).toEqual(
+      expect(autoSavedDraftResources).toEqual(
+        expect.arrayContaining([
+          { type: 'dataset', id: String(dsA._id) },
+          { type: 'dataset', id: String(dsB._id) },
+          { type: 'model', id: systemDefaultRerankId }
+        ])
+      );
+
+      const publishedAfterAutoSave = await resolveAppResourcesByPermission({
+        appId: 'app-strict-rerank-inherited',
+        extracted: strictExtracted.resources,
+        autoRerankModelId: strictExtracted.autoRerankModelId,
+        tmbId,
+        teamId,
+        isRoot: false,
+        blockOnUnauthorized: true,
+        modelHandle: multiRerankHandle,
+        draftVersion: {
+          appId: 'app-strict-rerank-inherited',
+          nodes: [],
+          resources: autoSavedDraftResources
+        }
+      });
+      expect(publishedAfterAutoSave).toEqual(
         expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
       );
-      expect(checkPermSpy).not.toHaveBeenCalled();
+      expect(getUnauthorizedSpy).not.toHaveBeenCalled();
+
+      // 移除双库绑定改为单库后，自动保存清除 R1
+      const singleDatasetExtracted = await inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({ datasets: [String(dsA._id)] }),
+        teamId,
+        tmbId,
+        isRoot: false,
+        modelHandle: multiRerankHandle,
+        authorizedIds: new Set([altRerankId]),
+        requireAutoRerank: false
+      });
+      const removedBindingDraft = await resolveAppResourcesByPermission({
+        appId: 'app-strict-rerank-inherited',
+        extracted: singleDatasetExtracted.resources,
+        autoRerankModelId: singleDatasetExtracted.autoRerankModelId,
+        tmbId,
+        teamId,
+        isRoot: false,
+        blockOnUnauthorized: false,
+        modelHandle: multiRerankHandle,
+        draftVersion: {
+          appId: 'app-strict-rerank-inherited',
+          nodes: [],
+          resources: autoSavedDraftResources
+        }
+      });
+      expect(removedBindingDraft.some((r) => r.type === 'model')).toBe(false);
     } finally {
-      checkPermSpy.mockRestore();
+      getUnauthorizedSpy.mockRestore();
+      filterAuthorizedSpy.mockRestore();
     }
   });
 });

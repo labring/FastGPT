@@ -4,7 +4,10 @@ import type {
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { assertSearchEmbeddingModelLimit } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  assertSearchEmbeddingModelLimit,
+  createMultiEmbeddingRerankError
+} from '@fastgpt/global/core/dataset/search/utils';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
 import { getDatasetModelReference } from '../../../dataset/model';
@@ -108,6 +111,10 @@ export const resolveWorkflowDatasetSearchModels = async ({
           modelHandle
         })
       : undefined;
+  // 跨模型非全文文本检索强制要求最终可用重排模型（包括显式开启重排但模型已停用且无可回退默认模型的场景）。
+  if (isMultiEmbeddingSearch && hasTextQueries && !rerankModel) {
+    throw createMultiEmbeddingRerankError('unconfigured');
+  }
   const isAutoReRank = !usingReRank && Boolean(rerankModel);
   const effectiveUsingReRank = Boolean(usingReRank || rerankModel);
   // 跨模型未显式开启重排时，自动使用系统默认 Rerank 并以重排分为主导（weight = 1），忽略隐藏的旧重排参数。
