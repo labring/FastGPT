@@ -57,13 +57,15 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_count_limits\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`type\` VARBINARY(512) NOT NULL,
-  \`key\` VARBINARY(1536) NOT NULL,
+  \`type\` MEDIUMBLOB NOT NULL,
+  \`type_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`type\`, 256)) STORED NOT NULL,
+  \`key\` MEDIUMBLOB NOT NULL,
+  \`key_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`key\`, 256)) STORED NOT NULL,
   \`count\` DOUBLE NULL,
   \`create_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_count_limits_type_key\` (\`type\`, \`key\`),
-  KEY \`fg_count_limits_key\` (\`key\`, \`type\`, \`_id\`),
+  UNIQUE KEY \`fg_count_limits_type_key\` (\`type_hash\`, \`key_hash\`),
+  KEY \`fg_count_limits_key\` (\`key_hash\`, \`_id\`),
   KEY \`fg_count_limits_create_time\` (\`create_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`tmp_datas\` (

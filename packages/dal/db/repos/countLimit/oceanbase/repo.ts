@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError } from '../../../errors';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
@@ -91,6 +92,9 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
+      .where('type_hash', '=', hashStr(type))
+      .where('key_hash', '=', hashStr(key))
+      // 生成列仅用于索引定位，叠加 MEDIUMBLOB 精确字节复验以免疫理论哈希碰撞、PAD SPACE 及 NO_BACKSLASH_ESCAPES。
       .where('type', '=', Buffer.from(type, 'utf8'))
       .where('key', '=', Buffer.from(key, 'utf8'));
 
@@ -127,13 +131,14 @@ export class OceanBaseCountLimitRepository
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
+      .where('key_hash', '=', hashStr(key))
       .where('key', '=', Buffer.from(key, 'utf8'));
 
     if (validTtlMs !== undefined) {
       query = query.where('create_time', '>', utcTimestampOffsetExpr(validTtlMs, 'sub'));
     }
 
-    // `type` 列为 VARBINARY，直接升序即按原始 UTF-8 字节序（NO-PAD）排序，对齐 MongoDB 并命中 fg_count_limits_key。
+    // `key_hash` 命中 `fg_count_limits_key` 范围扫描；`type` 列为 MEDIUMBLOB，升序即按原始 UTF-8 字节序（NO-PAD）排序，对齐 MongoDB。
     const rows = await query.orderBy('type', 'asc').orderBy('_id', 'asc').execute();
 
     return this.parseList(rows.map((row) => this.mapRow(row)));
@@ -150,6 +155,8 @@ export class OceanBaseCountLimitRepository
     tx: DbSession;
     executor: ReturnType<OceanBaseCountLimitRepository['db']>;
   }): Promise<CountLimitDomainDTO | null> {
+    const typeHash = hashStr(parsed.type);
+    const keyHash = hashStr(parsed.key);
     const typeBytes = Buffer.from(parsed.type, 'utf8');
     const keyBytes = Buffer.from(parsed.key, 'utf8');
 
@@ -170,6 +177,8 @@ export class OceanBaseCountLimitRepository
               'create_time',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
+            .where('type_hash', '=', typeHash)
+            .where('key_hash', '=', keyHash)
             .where('type', '=', typeBytes)
             .where('key', '=', keyBytes)
       });
@@ -290,6 +299,7 @@ export class OceanBaseCountLimitRepository
 
     const result = await executor
       .deleteFrom(CountLimitTableName)
+      .where('key_hash', '=', hashStr(key))
       .where('key', '=', Buffer.from(key, 'utf8'))
       .executeTakeFirst();
 

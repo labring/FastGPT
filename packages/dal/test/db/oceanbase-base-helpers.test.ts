@@ -38,6 +38,7 @@ import {
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -435,6 +436,23 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    // sqlOceanBaseJsonLiteral 区分 SQL NULL（undefined / 不可序列化值）、JSON null、JSON 字符串标量与对象
+    expect(sqlOceanBaseJsonLiteral(undefined)).toBeNull();
+    expect(sqlOceanBaseJsonLiteral(() => undefined)).toBeNull();
+    expect(sqlOceanBaseJsonLiteral(Symbol('skip'))).toBeNull();
+    const jsonNullCompiled = sqlOceanBaseJsonLiteral(null)?.compile(codecMock.db);
+    expect(jsonNullCompiled?.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonNullCompiled?.parameters).toEqual([Buffer.from('null', 'utf8')]);
+    const jsonStringCompiled = sqlOceanBaseJsonLiteral('a\\b"c').compile(codecMock.db);
+    expect(jsonStringCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonStringCompiled.parameters).toEqual([Buffer.from(JSON.stringify('a\\b"c'), 'utf8')]);
+    const jsonObjCompiled = sqlOceanBaseJsonLiteral({ path: 'x\\y', q: '"' })?.compile(
+      codecMock.db
+    );
+    expect(jsonObjCompiled?.parameters).toEqual([
+      Buffer.from(JSON.stringify({ path: 'x\\y', q: '"' }), 'utf8')
+    ]);
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');

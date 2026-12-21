@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -112,18 +113,25 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     await closeDbRuntime();
   });
 
-  it('declares native OceanBase utf8mb4_bin DDL with DOUBLE count & fg_ indexes', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with DOUBLE count, MEDIUMBLOB keys, SHA-256 hashes & fg_ indexes', () => {
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `system_count_limits`');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`count` DOUBLE NULL');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
-    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`type` VARBINARY(512) NOT NULL');
-    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`key` VARBINARY(1536) NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`type` MEDIUMBLOB NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      '`type_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`type`, 256)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`key` MEDIUMBLOB NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      '`key_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`key`, 256)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('VARBINARY(');
     expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`type_len`');
     expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`key_len`');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
-      'UNIQUE KEY `fg_count_limits_type_key` (`type`, `key`)'
+      'UNIQUE KEY `fg_count_limits_type_key` (`type_hash`, `key_hash`)'
     );
-    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('KEY `fg_count_limits_key` (`key`, `type`, `_id`)');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('KEY `fg_count_limits_key` (`key_hash`, `_id`)');
     expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
       'KEY `fg_count_limits_create_time` (`create_time`)'
     );
@@ -138,10 +146,7 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
       if (q.sql.includes('for update')) {
-        const typeParam = Buffer.isBuffer(q.parameters[0])
-          ? q.parameters[0].toString('utf8')
-          : q.parameters[0];
-        if (typeParam === 'notice:expired') {
+        if (q.parameters[0] === hashStr('notice:expired')) {
           return {
             rows: [
               {
@@ -264,16 +269,30 @@ describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(await repo.findByTypeAndKey({ type: 'notice:raw', key: 'k1' })).toBeNull();
     const rawLookupQuery = queries.find(
       (q) =>
-        q.sql.startsWith('select ') && q.sql.includes('`type` = ?') && !q.sql.includes('for update')
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`type_hash` = ?') &&
+        q.sql.includes('`key_hash` = ?') &&
+        q.sql.includes('`type` = ?') &&
+        q.sql.includes('`key` = ?') &&
+        !q.sql.includes('for update')
     );
+    expect(rawLookupQuery).toBeDefined();
     expect(rawLookupQuery?.sql).not.toContain('UTC_TIMESTAMP(3)');
+    expect(rawLookupQuery?.parameters).toEqual([
+      hashStr('notice:raw'),
+      hashStr('k1'),
+      Buffer.from('notice:raw', 'utf8'),
+      Buffer.from('k1', 'utf8')
+    ]);
 
     expect(
       await repo.findByTypeAndKey({ type: 'notice:ttl', key: 'k1', ttlMs: 30_000 })
     ).toBeNull();
     const ttlLookupQuery = queries.filter(
       (q) =>
-        q.sql.startsWith('select ') && q.sql.includes('`type` = ?') && !q.sql.includes('for update')
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`type_hash` = ?') &&
+        !q.sql.includes('for update')
     )[1];
     expect(ttlLookupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
     expect(ttlLookupQuery?.sql).toContain('DATE_SUB');
@@ -407,6 +426,8 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           );
           expect(byTypeKeyPlans).toHaveLength(1);
           expect(byTypeKeyPlans[0]?.plan).toContain('fg_count_limits_type_key');
+          expect(byTypeKeyPlans[0]?.plan).toContain('system_count_limits.type_hash');
+          expect(byTypeKeyPlans[0]?.plan).toContain('system_count_limits.key_hash');
           expect(byTypeKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           const byKeyPlans = await explainQueries(
@@ -414,6 +435,7 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           );
           expect(byKeyPlans).toHaveLength(1);
           expect(byKeyPlans[0]?.plan).toContain('fg_count_limits_key');
+          expect(byKeyPlans[0]?.plan).toContain('system_count_limits.key_hash');
           expect(byKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           const incExistingPlans = await explainQueries(
@@ -492,9 +514,12 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
-        it('round-trips backslash and quote strings across write/read/delete under NO_BACKSLASH_ESCAPES', async () => {
-          const specialType = "notice\\type'1";
-          const specialKey = "team\\key'1";
+        it('round-trips backslash, quote, emoji (2048B), >4KB, and trailing-space keys under NO_BACKSLASH_ESCAPES', async () => {
+          const cases = [
+            { type: "notice\\type'1", key: "team\\key'1" },
+            { type: 'emoji', key: '😀'.repeat(512) },
+            { type: '😀'.repeat(512), key: `large\\key'"${'k'.repeat(4_500)} ` }
+          ];
           await runInTransaction(async (tx) => {
             const db = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main', tx });
             const modeResult = await sql<{
@@ -508,53 +533,94 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
               : 'NO_BACKSLASH_ESCAPES';
             try {
               await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
-              const created = await repo.tryIncrement({
-                data: {
+              for (const { type: specialType, key: specialKey } of cases) {
+                const created = await repo.tryIncrement({
+                  data: {
+                    type: specialType,
+                    key: specialKey,
+                    delta: 1,
+                    maxCount: 3,
+                    ttlMs: 60_000
+                  },
+                  tx
+                });
+                expect(created?.type).toBe(specialType);
+                expect(created?.key).toBe(specialKey);
+                expect(created?.count).toBe(1);
+
+                const incremented = await repo.tryIncrement({
+                  data: {
+                    type: specialType,
+                    key: specialKey,
+                    delta: 1,
+                    maxCount: 3,
+                    ttlMs: 60_000
+                  },
+                  tx
+                });
+                expect(incremented?._id).toBe(created?._id);
+                expect(incremented?.count).toBe(2);
+
+                const found = await repo.findByTypeAndKey({
                   type: specialType,
                   key: specialKey,
-                  delta: 1,
-                  maxCount: 3,
-                  ttlMs: 60_000
-                },
-                tx
-              });
-              expect(created?.type).toBe(specialType);
-              expect(created?.key).toBe(specialKey);
-              expect(created?.count).toBe(1);
+                  ttlMs: 60_000,
+                  tx
+                });
+                expect(found?.type).toBe(specialType);
+                expect(found?.key).toBe(specialKey);
+                expect(found?.count).toBe(2);
 
-              const incremented = await repo.tryIncrement({
-                data: {
-                  type: specialType,
-                  key: specialKey,
-                  delta: 1,
-                  maxCount: 3,
-                  ttlMs: 60_000
-                },
-                tx
-              });
-              expect(incremented?._id).toBe(created?._id);
-              expect(incremented?.count).toBe(2);
-
-              const found = await repo.findByTypeAndKey({
-                type: specialType,
-                key: specialKey,
-                ttlMs: 60_000,
-                tx
-              });
-              expect(found?.type).toBe(specialType);
-              expect(found?.key).toBe(specialKey);
-              expect(found?.count).toBe(2);
-
-              expect(await repo.findByKey({ key: specialKey, ttlMs: 60_000, tx })).toHaveLength(1);
-              expect(await repo.deleteByKey({ key: `${specialKey} `, tx })).toBe(0);
-              expect(await repo.deleteByKey({ key: specialKey, tx })).toBe(1);
-              expect(await repo.findByKey({ key: specialKey, tx })).toEqual([]);
+                expect(await repo.findByKey({ key: specialKey, ttlMs: 60_000, tx })).toHaveLength(
+                  1
+                );
+                const variantKey = specialKey.endsWith(' ')
+                  ? specialKey.trimEnd()
+                  : `${specialKey} `;
+                expect(await repo.deleteByKey({ key: variantKey, tx })).toBe(0);
+                expect(await repo.deleteByKey({ key: specialKey, tx })).toBe(1);
+                expect(await repo.findByKey({ key: specialKey, tx })).toEqual([]);
+              }
             } finally {
               await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
             }
           });
         });
       }
+
+      it('round-trips unbounded emoji (2048B), >4KB, backslash, and trailing-space keys identically across engines', async () => {
+        const samples = [
+          { type: 'emoji', key: '😀'.repeat(512) },
+          { type: 'emoji-type-' + '😀'.repeat(512), key: `long\\key'"${'k'.repeat(4_500)} ` }
+        ];
+        for (const { type, key } of samples) {
+          const created = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(created).not.toBeNull();
+          expect(created?.type).toBe(type);
+          expect(created?.key).toBe(key);
+          expect(created?.count).toBe(1);
+
+          const incremented = await repo.tryIncrement({
+            data: { type, key, delta: 2, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(incremented?._id).toBe(created?._id);
+          expect(incremented?.count).toBe(3);
+
+          expect(await repo.findById({ id: created!._id })).toEqual(incremented);
+          expect(await repo.findByTypeAndKey({ type, key, ttlMs: 60_000 })).toEqual(incremented);
+          expect(await repo.findByKey({ key, ttlMs: 60_000 })).toEqual([incremented]);
+
+          const spacedVariant = key.endsWith(' ') ? key.trimEnd() : `${key} `;
+          expect(await repo.findByTypeAndKey({ type, key: spacedVariant })).toBeNull();
+          expect(await repo.deleteByKey({ key: spacedVariant })).toBe(0);
+
+          expect(await repo.deleteByKey({ key })).toBe(1);
+          expect(await repo.findById({ id: created!._id })).toBeNull();
+          expect(await repo.findByKey({ key })).toEqual([]);
+        }
+      });
 
       it('handles CRUD lookups, ID normalization, server-clock ttlMs filtering, legacy whitespace key read/delete, and strict write validation', async () => {
         const serverBefore = await getBackendServerNow(ctx);

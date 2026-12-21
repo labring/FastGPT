@@ -51,15 +51,6 @@ type TmpDataSelectedRow = {
   expire_at: Date | null;
 };
 
-const serializeTmpData = (data: unknown): RawBuilder<unknown> | null => {
-  if (data === undefined) {
-    return null;
-  }
-  const encoded = JSON.stringify(data);
-  // 经 Buffer + CONVERT(utf8mb4) AS JSON 写入，防止 mysql2 文本协议在 NO_BACKSLASH_ESCAPES 下翻倍转义触发 ERROR 3140。
-  return encoded !== undefined ? sqlOceanBaseJsonLiteral(encoded) : null;
-};
-
 const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>[] => {
   if (match === undefined) {
     return [];
@@ -78,15 +69,13 @@ const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>
         sql<SqlBool>`(JSON_EXTRACT(\`data\`, ${jsonPath}) IS NULL OR JSON_TYPE(JSON_EXTRACT(\`data\`, ${jsonPath})) = 'NULL')`
       );
     } else {
-      const encodedValue = JSON.stringify(condition.value);
-      if (encodedValue === undefined) {
+      const encodedValue = sqlOceanBaseJsonLiteral(condition.value);
+      if (encodedValue === null) {
         conditions.push(
           sql<SqlBool>`(JSON_EXTRACT(\`data\`, ${jsonPath}) IS NULL OR JSON_TYPE(JSON_EXTRACT(\`data\`, ${jsonPath})) = 'NULL')`
         );
       } else {
-        conditions.push(
-          sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = ${sqlOceanBaseJsonLiteral(encodedValue)}`
-        );
+        conditions.push(sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = ${encodedValue}`);
       }
     }
   }
@@ -160,7 +149,7 @@ export class OceanBaseTmpDataRepository
           .values({
             _id: id,
             data_id: Buffer.from(parsed.dataId, 'utf8'),
-            data: serializeTmpData(parsed.data),
+            data: sqlOceanBaseJsonLiteral(parsed.data),
             expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
           })
           .execute(),
@@ -207,7 +196,7 @@ export class OceanBaseTmpDataRepository
           const updateRes = await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
-              data: serializeTmpData(parsed.data),
+              data: sqlOceanBaseJsonLiteral(parsed.data),
               expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
@@ -248,7 +237,7 @@ export class OceanBaseTmpDataRepository
               .values({
                 _id: id,
                 data_id: dataIdBytes,
-                data: serializeTmpData(parsed.data),
+                data: sqlOceanBaseJsonLiteral(parsed.data),
                 expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
               })
               .execute(),
@@ -300,7 +289,7 @@ export class OceanBaseTmpDataRepository
           await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
-              data: serializeTmpData(parsed.data),
+              data: sqlOceanBaseJsonLiteral(parsed.data),
               expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
@@ -318,7 +307,7 @@ export class OceanBaseTmpDataRepository
                 .values({
                   _id: id,
                   data_id: dataIdBytes,
-                  data: serializeTmpData(parsed.data),
+                  data: sqlOceanBaseJsonLiteral(parsed.data),
                   expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
                 })
                 .execute(),
@@ -361,7 +350,7 @@ export class OceanBaseTmpDataRepository
     const result = await executor
       .updateTable(TmpDataTableName)
       .set({
-        data: serializeTmpData(parsed.data),
+        data: sqlOceanBaseJsonLiteral(parsed.data),
         expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
       .where('data_id', '=', Buffer.from(parsed.dataId, 'utf8'))
@@ -564,7 +553,7 @@ export class OceanBaseTmpDataRepository
 
       const updateRes = await activeExecutor
         .updateTable(TmpDataTableName)
-        .set({ data: serializeTmpData(nextData) })
+        .set({ data: sqlOceanBaseJsonLiteral(nextData) })
         .where('_id', '=', existing._id)
         .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
         .executeTakeFirst();

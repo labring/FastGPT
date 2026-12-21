@@ -743,31 +743,23 @@ export const sqlExactOceanBaseStringEq = (column: string, value: string): RawBui
 };
 
 /**
- * 构造无尾空格补齐（NO-PAD）且兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase 字符串 `IN` 条件。
- * 单元素退化为等值比较；空数组返回 `1 = 0`（fail-closed）；调用方须配合 `chunkBatch` 控制每批 ≤ 500 项（≤ 1,000 绑定参数）。
+ * 将 JS 值序列化为兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式。
+ * - `undefined` 或无法被 `JSON.stringify` 序列化的值（如函数、symbol）返回 SQL `null`；
+ * - JSON `null` 编码为 `'null'`，字符串标量编码为带引号的 JSON 字符串，保持 SQL `NULL` / JSON `null` / JSON 字符串语义分离；
+ * - 通过 `Buffer` + `CONVERT(? USING utf8mb4)` 避免文本协议在 `NO_BACKSLASH_ESCAPES` 下翻倍 JSON 字符串内的 `\` 或触发 `ERROR 3140`。
  */
-export const sqlExactOceanBaseStringIn = (
-  column: string,
-  values: readonly string[]
-): RawBuilder<SqlBool> => {
-  if (values.length === 0) {
-    return sql<SqlBool>`1 = 0`;
+export function sqlOceanBaseJsonLiteral(value: string): RawBuilder<unknown>;
+export function sqlOceanBaseJsonLiteral(value: unknown): RawBuilder<unknown> | null;
+export function sqlOceanBaseJsonLiteral(value: unknown): RawBuilder<unknown> | null {
+  if (value === undefined) {
+    return null;
   }
-  if (values.length === 1) {
-    return sqlExactOceanBaseStringEq(column, values[0]);
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) {
+    return null;
   }
-  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'exact string IN column'));
-  const indexedValues = sql.join(values.map(sqlOceanBaseUtf8Bin));
-  const binaryValues = sql.join(values.map(sqlOceanBaseBinary));
-  return sql<SqlBool>`(${colRef} IN (${indexedValues}) AND CAST(${colRef} AS BINARY) IN (${binaryValues}))`;
-};
-
-/**
- * 构造兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式。
- * 通过 `Buffer` + `CONVERT(? USING utf8mb4)` 避免文本协议在 `NO_BACKSLASH_ESCAPES` 下翻倍 JSON 字符串内的 `\`。
- */
-export const sqlOceanBaseJsonLiteral = (encodedJson: string): RawBuilder<unknown> =>
-  sql`CAST(CONVERT(${Buffer.from(encodedJson, 'utf8')} USING utf8mb4) AS JSON)`;
+  return sql`CAST(CONVERT(${Buffer.from(encoded, 'utf8')} USING utf8mb4) AS JSON)`;
+}
 
 /**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
