@@ -1,6 +1,10 @@
 import type { AnyBulkWriteOperation, FilterQuery, Types, UpdateQuery } from 'mongoose';
 import z from 'zod';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  EntityIdSchema,
+  EntityIdStringSchema
+} from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   DatasetDataIndexStageEnum,
@@ -1745,20 +1749,26 @@ export class MongoDatasetDataRepository
   async listRebuildPage({
     teamId,
     datasetId,
-    collectionIds,
-    after,
+    collectionIds: ids,
+    after: cursor,
     synonymVersion,
     limit,
     tx
   }: Parameters<DatasetDataRepository['listRebuildPage']>[0]) {
     const opts = this.readOpts({ tx, forcePrimary: true });
-    const read = (ids: readonly string[], size: number, dataId?: string) =>
+    // 先统一文档和断点的 ID 格式，避免字符串比较与 Mongo 主键排序不一致。
+    const collectionIds = ids.map((id) => EntityIdStringSchema.parse(id));
+    const after = cursor && {
+      collectionId: EntityIdStringSchema.parse(cursor.collectionId),
+      dataId: EntityIdStringSchema.parse(cursor.dataId)
+    };
+    const read = (pageIds: readonly string[], size: number, dataId?: string) =>
       this.model
         .find(
           {
             teamId: this.oid(teamId),
             datasetId: this.oid(datasetId),
-            collectionId: buildEqOrInFilter(ids.map((id) => this.oid(id))),
+            collectionId: buildEqOrInFilter(pageIds.map((id) => this.oid(id))),
             ...(dataId && { _id: { $gt: this.oid(dataId) } }),
             ...buildRebuildableDataMatch(synonymVersion)
           },

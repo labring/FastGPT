@@ -10,7 +10,7 @@ import type {
   DatasetParseChunkScanCursor
 } from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -432,7 +432,7 @@ export async function isPreparingDocument(
     datasetId: String(datasetId),
     tx
   });
-  return !!task?.dataId && task.collectionId === String(collectionId);
+  return !!task?.dataId && task.collectionId === normalizeEntityId(String(collectionId));
 }
 
 /** 旧消息可能在标记中途到达。检查断点和领取执行权与标记批次写同一文档。 */
@@ -448,10 +448,13 @@ export const claimDatasetTrainingRun = async (
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
   if (
     !doc ||
-    (await isPreparingDocument({ teamId: doc.teamId, datasetId: doc.datasetId, collectionId }, tx))
+    (await isPreparingDocument(
+      { teamId: doc.teamId, datasetId: doc.datasetId, collectionId: doc._id },
+      tx
+    ))
   )
     return null;
-  return docs.claimTrainingRun({ collectionId, runId, tx });
+  return docs.claimTrainingRun({ collectionId: doc._id, runId, tx });
 };
 
 /** 提交工作结果前锁住当前轮次，和追加、暂停及接管共享写冲突检测。 */

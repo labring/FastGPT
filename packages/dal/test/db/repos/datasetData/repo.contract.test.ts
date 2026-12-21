@@ -1092,6 +1092,54 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
   });
 
+  it('按规范化断点续读，只标记本页仍可重建的分块，重复标记不计数', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const collectionId = '507f1f77bcf86cd799439021';
+    const common = { ...scope, collectionId, tmbId: createEntityId() };
+    const [first, second, busy] = await repo.createMany({
+      items: [
+        { ...common, q: 'first' },
+        { ...common, q: 'second' },
+        { ...common, q: 'busy', indexStatus: DatasetDataIndexStageEnum.index }
+      ]
+    });
+    const page = { ...scope, collectionIds: [collectionId], limit: 1 };
+    const after = { collectionId, dataId: first._id };
+    const expected = [{ _id: second._id, collectionId }];
+    expect(
+      await repo.listRebuildPage({ ...page, collectionIds: [collectionId.toUpperCase()], after })
+    ).toEqual(expected);
+    expect(
+      await repo.listRebuildPage({
+        ...page,
+        after: { ...after, collectionId: collectionId.toUpperCase() }
+      })
+    ).toEqual(expected);
+    for (const cursor of [
+      { ...after, collectionId: 'zz' },
+      { ...after, dataId: '' }
+    ]) {
+      await expect(repo.listRebuildPage({ ...page, after: cursor })).rejects.toMatchObject({
+        name: 'ZodError'
+      });
+    }
+    const mark = () =>
+      repo.markCollectionsRebuildPending({
+        ...scope,
+        dataIds: [second._id, busy._id],
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+      });
+    expect(await mark()).toBe(1);
+    expect(await mark()).toBe(0);
+    expect(await repo.listRebuildPage(page)).toEqual([{ _id: first._id, collectionId }]);
+    expect((await repo.findById({ id: second._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.rebuildIndexPending
+    );
+    expect((await repo.findById({ id: busy._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.index
+    );
+  });
+
   it('handles training state machine, $literal pipeline safety, $pull guard on null indexes, and CAS conflicts', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();

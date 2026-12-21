@@ -1846,6 +1846,9 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
 
       const scope = { teamId, datasetId };
       const page = { ...scope, inclusive: false, limit: 1 };
+      await expect(
+        repo.listRebuildCollections({ ...page, collectionId: '' })
+      ).rejects.toMatchObject({ name: 'BSONError' });
       const [first] = await repo.listRebuildCollections(page);
       const cursor = { ...page, collectionId: first._id };
       expect(await repo.listRebuildCollections({ ...cursor, inclusive: true })).toEqual([first]);
@@ -1859,6 +1862,43 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         });
         expect(explain.usesIndex('fg_dataset_col_rebuild_page')).toBe(true);
       }
+
+      const training = {
+        status: 'active' as const,
+        revision: 1,
+        usageId: createEntityId(),
+        runId: 'before',
+        runningItems: { [createEntityId()]: TrainingModeEnum.index }
+      };
+      const rebuildScope = { teamId, datasetId: createEntityId() };
+      const [active, deleted, other] = await repo.createMany({
+        items: ['active', 'deleted', 'other'].map((name) => ({
+          ...rebuildScope,
+          tmbId,
+          name,
+          nameSortKey: name,
+          type: DatasetCollectionTypeEnum.file,
+          imageIndex: true,
+          training
+        }))
+      });
+      expect(await repo.markForDeletion({ ...rebuildScope, collectionIds: [deleted._id] })).toBe(1);
+      await repo.prepareRebuildCollections({
+        ...rebuildScope,
+        ids: [active._id, deleted._id],
+        disableImageIndex: true
+      });
+      const prepared = await repo.findById({ id: active._id });
+      expect(prepared?.training).toEqual({
+        status: 'active',
+        revision: 1,
+        usageId: training.usageId
+      });
+      expect(prepared?.imageIndex).toBe(false);
+      expect((await repo.findById({ id: other._id }))?.training).toMatchObject(training);
+      // 软删本身会移除 training，保留下来的图片索引开关可验证重建跳过了该文档。
+      const raw = await model.collection.findOne({ _id: new Types.ObjectId(deleted._id) });
+      expect(raw?.imageIndex).toBe(true);
 
       // 1. 名称排序分页命中 fg_dataset_col_parent_name_sort，无 COLLSCAN
       const explainNameSort = await captureAndExplainMongoQuery({

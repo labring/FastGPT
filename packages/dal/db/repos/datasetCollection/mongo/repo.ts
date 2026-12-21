@@ -3457,7 +3457,7 @@ export class MongoDatasetCollectionRepository
           teamId: this.oid(teamId),
           datasetId: this.oid(datasetId),
           deleteTime: null,
-          ...(collectionId
+          ...(collectionId !== undefined
             ? {
                 _id: inclusive ? { $gte: this.oid(collectionId) } : { $gt: this.oid(collectionId) }
               }

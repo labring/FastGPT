@@ -5,7 +5,10 @@ import {
   runRebuild,
   recoverDatasetRebuilds
 } from '@fastgpt/service/core/dataset/training/rebuild';
-import { claimDatasetTrainingRun } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import {
+  claimDatasetTrainingRun,
+  isPreparingDocument
+} from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { lockDatasetForIndexWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { getDatasetRawCollection } from '@test/utils/datasetModelIssueFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -556,7 +559,13 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     expect(await docs.lockTrainingRun({ collectionId: large._id, runId: 'old-run' })).toBe(false);
     const status = await Call(statusHandler, { auth: root, query: { datasetId: dataset._id } });
     expect(status.data.rebuild).toEqual({ affectedDataCount: 1000, updatedAt: expect.anything() });
+    expect(await isPreparingDocument({ ...scope, collectionId: large._id.toUpperCase() })).toBe(
+      true
+    );
     expect(await claimDatasetTrainingRun({ collectionId: large._id, runId: 'stale' })).toBeNull();
+    expect(
+      await claimDatasetTrainingRun({ collectionId: large._id.toUpperCase(), runId: 'uppercase' })
+    ).toBeNull();
     expect(await claimDatasetTrainingRun({ collectionId: first._id, runId: 'first' })).toBeTruthy();
     await expect(
       runInTransaction((tx) => lockDatasetForIndexWrite(scope, tx), { repos: [DatasetRepoToken] })
