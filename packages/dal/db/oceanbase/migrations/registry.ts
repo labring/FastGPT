@@ -364,7 +364,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`publish_source_type\` VARCHAR(64) NULL,
   \`publish_source_id\` VARCHAR(24) NULL,
   \`source\` VARCHAR(64) NOT NULL,
-  \`source_name\` VARCHAR(255) NULL,
+  \`source_name\` MEDIUMTEXT NULL,
   \`create_time\` DATETIME(3) NOT NULL,
   \`update_time\` DATETIME(3) NOT NULL,
   \`chat_item_count\` DOUBLE NULL DEFAULT 0,

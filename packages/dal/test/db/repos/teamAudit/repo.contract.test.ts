@@ -1840,6 +1840,93 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         expect(await repo.deleteByTeam({ teamId: teamB })).toBe(1);
       });
 
+      it('batches non-tx deleteByTeam across 500-row limits, preserves other tenants, and rolls back external tx', async () => {
+        const teamId = createEntityId();
+        const otherTeamId = createEntityId();
+        const tmbId = createEntityId();
+        const baseTime = new Date('2026-06-02T00:00:00.000Z');
+        const targetCount = 505;
+
+        const targetItems = Array.from({ length: targetCount }, (_, idx) => ({
+          teamId,
+          tmbId,
+          timestamp: new Date(baseTime.getTime() + idx * 10),
+          event: AuditEventEnum.CREATE_APP,
+          resources: [],
+          metadata: {}
+        }));
+        await repo.insertMany({ items: targetItems });
+        await repo.create({
+          data: {
+            teamId: otherTeamId,
+            tmbId,
+            timestamp: baseTime,
+            event: AuditEventEnum.CREATE_APP,
+            resources: [],
+            metadata: {}
+          }
+        });
+
+        const txDialect = backend.dialect === 'oceanbase' ? 'oceanbase' : 'mongo';
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              expect(await repo.deleteByTeam({ teamId, tx })).toBe(targetCount);
+              throw new Error('force rollback');
+            },
+            { dialect: txDialect, datasource: 'log' }
+          )
+        ).rejects.toThrow('force rollback');
+
+        expect(
+          await repo.countTeamLogs({
+            teamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(targetCount);
+
+        if (backend.dialect === 'oceanbase') {
+          const obLogDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          const explainCapture = createOceanBaseExplainCapture<TeamAuditsDatabase>({
+            executor: obLogDb,
+            repoToken: TeamAuditRepoToken,
+            datasource: 'log'
+          });
+          let deletedCount = 0;
+          const capturedQueries = await explainCapture.captureNonTx(async () => {
+            deletedCount = await repo.deleteByTeam({ teamId });
+          });
+          expect(deletedCount).toBe(targetCount);
+          expect(capturedQueries).toHaveLength(2);
+          expect(capturedQueries.every((q) => q.sql.toLowerCase().includes('limit'))).toBe(true);
+          const plans = await explainCapture.explainQueries(capturedQueries);
+          for (const plan of plans) {
+            expect(plan.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+        } else {
+          expect(await repo.deleteByTeam({ teamId })).toBe(targetCount);
+        }
+
+        expect(
+          await repo.countTeamLogs({
+            teamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(0);
+        expect(
+          await repo.countTeamLogs({
+            teamId: otherTeamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(1);
+      });
+
       it('skips unknown cross-version scope during cold archive while normalizing it to unknown on team list reads', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -2695,7 +2782,26 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         ])
         .execute();
 
-      // 写入独立租户 bulkTeamId 的 505 条命中行，既保持 targetTeamId 选择性又触发 mergeChunkedAuditKeys 的 batchSize=500 翻批 keyset OR 分支。
+      // 写入足量他团队同类 CREATE_APP/DELETE_APP 近期噪声行（位于归档截止 dateEnd 之后），
+      // 既保证 team_id 过滤相比 event != ADMIN_LOGIN 具备明确选择性，也体现归档截止 timestamp <= dateEnd 的选择性。
+      const noiseRows = Array.from({ length: 1_800 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateEnd.getTime() + (idx + 1) * 1_000),
+        event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
+        resources: null,
+        metadata: '{}'
+      }));
+      for (let i = 0; i < noiseRows.length; i += 500) {
+        await obLogDb
+          .insertInto(TeamAuditTableName)
+          .values(noiseRows.slice(i, i + 500))
+          .execute();
+      }
+
+      // 写入独立租户 bulkTeamId 的 505 条命中行，既保持 targetTeamId/bulkTeamId 选择性又触发 mergeChunkedAuditKeys 的 batchSize=500 翻批 keyset OR 分支。
       const bulkTeamId = createEntityId();
       const multiChunkRows = Array.from({ length: 505 }, (_, idx) => ({
         _id: createEntityId(),
@@ -2726,9 +2832,9 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       const explainCases: Array<{
         name: string;
         run: () => Promise<unknown>;
-        expectedIndex: RegExp;
-        requireCursorOr?: boolean;
-        expectCount?: boolean;
+        expectedPageIndex: RegExp;
+        expectedCursorOrIndex?: RegExp;
+        expectedCountIndex?: RegExp;
         expectIdLookup?: boolean;
       }> = [
         {
@@ -2741,8 +2847,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_team_ts_id/,
-          expectCount: true
+          expectedPageIndex: /fg_op_log_team_ts_id/,
+          expectedCountIndex: /fg_op_log_team_ts_id/
         },
         {
           name: 'findTeamPage (filtered)',
@@ -2756,8 +2862,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
-          expectCount: true
+          expectedPageIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCountIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
         },
         {
           name: 'findTeamPage (multi-chunk keyset OR)',
@@ -2770,9 +2876,9 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 500,
               limit: 5
             }),
-          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt|fg_op_log_ts_team/,
-          requireCursorOr: true,
-          expectCount: true,
+          expectedPageIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCursorOrIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCountIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
           expectIdLookup: true
         },
         {
@@ -2785,8 +2891,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_evt_id|fg_op_log_ts_team/,
-          expectCount: true
+          expectedPageIndex: /fg_op_log_evt_id|fg_op_log_ts_team/,
+          expectedCountIndex: /fg_op_log_evt_id|fg_op_log_ts_team/
         },
         {
           name: 'findTeamArchivePage',
@@ -2796,7 +2902,7 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               cutoffDate: dateEnd,
               limit: 10
             }),
-          expectedIndex: /fg_op_log_team_ts_id/
+          expectedPageIndex: /fg_op_log_team_ts_id/
         },
         {
           name: 'findTeamArchivePage (page 2 cursor OR)',
@@ -2807,8 +2913,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               cursor: archivePage1.nextCursor,
               limit: 1
             }),
-          expectedIndex: /fg_op_log_team_ts_id|fg_op_log_ts_team/,
-          requireCursorOr: true
+          expectedPageIndex: /fg_op_log_team_ts_id/,
+          expectedCursorOrIndex: /fg_op_log_team_ts_id|fg_op_log_ts_team/
         }
       ];
 
@@ -2820,9 +2926,9 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       for (const {
         name,
         run,
-        expectedIndex,
-        requireCursorOr,
-        expectCount,
+        expectedPageIndex,
+        expectedCursorOrIndex,
+        expectedCountIndex,
         expectIdLookup
       } of explainCases) {
         const capturedQueries = await explainCapture.captureNonTx(run);
@@ -2831,23 +2937,47 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
         for (const entry of queryPlans) {
           expect(entry.plan, `full scan in ${name}: ${entry.sql}`).not.toMatch(/TABLE FULL SCAN/i);
         }
-        const pagePlan = queryPlans.find((item) => {
+        const orderedLimitPlans = queryPlans.filter((item) => {
           const lowerSql = item.sql.toLowerCase();
-          return (
-            lowerSql.includes('order by') &&
-            lowerSql.includes('limit') &&
-            (!requireCursorOr || lowerSql.includes(' or '))
-          );
+          return lowerSql.includes('order by') && lowerSql.includes('limit');
         });
-        expect(pagePlan, `missing page query for ${name}`).toBeDefined();
-        expect(pagePlan!.plan).toMatch(expectedIndex);
-        if (expectCount) {
+        if (expectedCursorOrIndex !== undefined) {
+          const cursorOrPlans = orderedLimitPlans.filter((item) =>
+            item.sql.toLowerCase().includes(' or ')
+          );
+          expect(cursorOrPlans.length, `missing cursor OR query for ${name}`).toBeGreaterThan(0);
+          for (const cursorPlan of cursorOrPlans) {
+            expect(
+              cursorPlan.plan,
+              `cursor OR plan mismatch for ${name}: ${cursorPlan.sql}`
+            ).toMatch(expectedCursorOrIndex);
+          }
+          const firstPagePlans = orderedLimitPlans.filter(
+            (item) => !item.sql.toLowerCase().includes(' or ')
+          );
+          for (const firstPagePlan of firstPagePlans) {
+            expect(
+              firstPagePlan.plan,
+              `first-page plan mismatch for ${name}: ${firstPagePlan.sql}`
+            ).toMatch(expectedPageIndex);
+          }
+        } else {
+          expect(orderedLimitPlans.length, `missing page query for ${name}`).toBeGreaterThan(0);
+          for (const pagePlan of orderedLimitPlans) {
+            expect(pagePlan.plan, `page plan mismatch for ${name}: ${pagePlan.sql}`).toMatch(
+              expectedPageIndex
+            );
+          }
+        }
+        if (expectedCountIndex !== undefined) {
           const countPlans = queryPlans.filter((item) =>
             item.sql.toLowerCase().includes('count(*)')
           );
           expect(countPlans.length, `missing COUNT(*) query for ${name}`).toBeGreaterThan(0);
           for (const countPlan of countPlans) {
-            expect(countPlan.plan).toMatch(expectedIndex);
+            expect(countPlan.plan, `COUNT(*) plan mismatch for ${name}: ${countPlan.sql}`).toMatch(
+              expectedCountIndex
+            );
           }
         }
         if (expectIdLookup) {

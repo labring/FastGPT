@@ -754,11 +754,29 @@ export class OceanBaseTeamAuditRepository
       return 0;
     }
 
-    const result = await db
-      .deleteFrom(TeamAuditTableName)
-      .where('team_id', '=', normalizedTeamId)
-      .executeTakeFirst();
-    return Number(result.numDeletedRows ?? 0);
+    // 外层显式事务内保持单条 DELETE 以维持完整事务原子性；
+    // 无外部事务时按 LIMIT 500 循环自动提交，避免大团队注销触发单条无界大事务锁放大或超时。
+    if (tx !== undefined) {
+      const result = await db
+        .deleteFrom(TeamAuditTableName)
+        .where('team_id', '=', normalizedTeamId)
+        .executeTakeFirst();
+      return Number(result.numDeletedRows ?? 0);
+    }
+
+    let deletedCount = 0;
+    while (true) {
+      const result = await db
+        .deleteFrom(TeamAuditTableName)
+        .where('team_id', '=', normalizedTeamId)
+        .limit(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)
+        .executeTakeFirst();
+      const batchDeleted = Number(result.numDeletedRows ?? 0);
+      deletedCount += batchDeleted;
+      if (batchDeleted < DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+        return deletedCount;
+      }
+    }
   }
 
   async findAdminPage({

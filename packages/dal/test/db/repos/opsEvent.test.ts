@@ -1409,9 +1409,25 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           const userFilterPlans = await explainCapture.explainQueries(userFilterQueries);
           expect(userFilterPlans).toHaveLength(3);
           for (const entry of userFilterPlans) {
-            expect(entry.plan).toContain('fg_ops_evt_dom_ct_id');
             expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
+          const countPlans = userFilterPlans.filter((entry) => {
+            const lowerSql = entry.sql.toLowerCase();
+            return lowerSql.includes('count(*)') && !lowerSql.includes('group by');
+          });
+          const listPlans = userFilterPlans.filter((entry) => {
+            const lowerSql = entry.sql.toLowerCase();
+            return lowerSql.includes('order by') && lowerSql.includes('limit');
+          });
+          const groupPlans = userFilterPlans.filter((entry) =>
+            entry.sql.toLowerCase().includes('group by')
+          );
+          expect(countPlans).toHaveLength(1);
+          expect(listPlans).toHaveLength(1);
+          expect(groupPlans).toHaveLength(1);
+          expect(countPlans[0]!.plan).toContain('fg_ops_evt_dom_ct_id');
+          expect(listPlans[0]!.plan).toContain('fg_ops_evt_dom_ct_id');
+          expect(groupPlans[0]!.plan).toMatch(/fg_ops_evt_dom_cat_ct_id|fg_ops_evt_dom_ct_id/);
         }
       });
 

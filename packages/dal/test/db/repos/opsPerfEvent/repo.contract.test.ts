@@ -8,6 +8,7 @@ import {
   OpsPerfEventStatusValues
 } from '@fastgpt/global/common/opsPerf/constants';
 import { DatasetSearchEventStagesSchema } from '@fastgpt/global/common/opsPerf/type';
+import * as entityIdModule from '@fastgpt/global/common/string/entityId';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -176,10 +177,15 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     const expireAt = createFutureExpireAt(startTime);
     const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
       if (compiled.sql.includes('insert into `ops_perf_event_resources`')) {
-        throw Object.assign(new Error('Duplicate entry for key fg_ops_perf_evt_res_uq'), {
-          errno: 1062,
-          code: 'ER_DUP_ENTRY'
-        });
+        throw Object.assign(
+          new Error(
+            "Duplicate entry 'mock-dup' for key 'ops_perf_event_resources.fg_ops_perf_evt_res_uq'"
+          ),
+          {
+            errno: 1062,
+            code: 'ER_DUP_ENTRY'
+          }
+        );
       }
       return { rows: [], numAffectedRows: BigInt(1) };
     });
@@ -241,6 +247,7 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     }
     expect(caughtError).toBeInstanceOf(DbUniqueConflictError);
     expect((caughtError as DbUniqueConflictError).table).toBe(OpsPerfEventResourceTableName);
+    expect((caughtError as DbUniqueConflictError).constraint).toBe('fg_ops_perf_evt_res_uq');
   });
 });
 
@@ -1614,6 +1621,63 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             expect(entry.plan).toContain('fg_ops_perf_evt_res_lookup');
             expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
+
+          // 实库触发 ops_perf_event_resources 子表 fg_ops_perf_evt_res_uq 的真实 SeekDB 1062 唯一冲突，
+          // 校验 error.table / error.constraint 保留驱动物理证据，且同事务父表写入完整回滚。
+          const forcedEventId = createEntityId();
+          const seedChildId = createEntityId();
+          const retryChildId = createEntityId();
+          const dupResourceId = 'res-live-uq-dup';
+          await obLogDb
+            .insertInto(OpsPerfEventResourceTableName)
+            .values({
+              _id: seedChildId,
+              event_id: forcedEventId,
+              domain: 'dataset.search',
+              create_time: now,
+              expire_at: expireAt,
+              resource_id: Buffer.from(dupResourceId, 'utf8')
+            })
+            .execute();
+
+          const idSpy = vi
+            .spyOn(entityIdModule, 'createEntityId')
+            .mockReturnValueOnce(forcedEventId)
+            .mockReturnValueOnce(retryChildId);
+          let liveChildConflict: unknown;
+          try {
+            await repo.insertManyUnordered({
+              items: [
+                {
+                  ...baseItem,
+                  createTime: now,
+                  resourceIds: [dupResourceId]
+                }
+              ]
+            });
+          } catch (error) {
+            liveChildConflict = error;
+          } finally {
+            idSpy.mockRestore();
+            await obLogDb
+              .deleteFrom(OpsPerfEventResourceTableName)
+              .where('_id', '=', seedChildId)
+              .execute();
+          }
+
+          expect(liveChildConflict).toBeInstanceOf(DbUniqueConflictError);
+          expect((liveChildConflict as DbUniqueConflictError).table).toBe(
+            OpsPerfEventResourceTableName
+          );
+          expect((liveChildConflict as DbUniqueConflictError).constraint).toBe(
+            'fg_ops_perf_evt_res_uq'
+          );
+          const leakedParent = await obLogDb
+            .selectFrom(OpsPerfEventTableName)
+            .select('_id')
+            .where('_id', '=', forcedEventId)
+            .executeTakeFirst();
+          expect(leakedParent).toBeUndefined();
         }
       });
     });

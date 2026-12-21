@@ -14,6 +14,7 @@ import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
@@ -1005,6 +1006,296 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             .select(sql<string>`COUNT(*)`.as('cnt'))
             .executeTakeFirst();
           expect(Number(remainRow?.cnt ?? 0)).toBe(2);
+        }
+      });
+
+      it('stores and reads back 255-char, 256-char, and multi-byte UTF-8 >256-char sourceName losslessly on new share sessions', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const linkId = createEntityId();
+        const baseNow = new Date('2026-06-01T00:00:00.000Z');
+        const cases = [
+          { chatId: 'share-sn-255', sourceName: 'a'.repeat(255) },
+          { chatId: 'share-sn-256', sourceName: 'b'.repeat(256) },
+          {
+            chatId: 'share-sn-utf8',
+            sourceName: `${'渠道名称🚀'.repeat(60)}-tail`
+          }
+        ];
+
+        const writeCases = async (tx?: DbSession) => {
+          for (let i = 0; i < cases.length; i += 1) {
+            const item = cases[i]!;
+            await repo.recordChatRound({
+              data: {
+                teamId,
+                appId,
+                chatId: item.chatId,
+                userId: `share-user-${i}`,
+                source: ChatSourceEnum.share,
+                publishSource: { type: ChatSourceEnum.share, id: linkId },
+                sourceName: item.sourceName,
+                now: new Date(baseNow.getTime() + i * 1_000),
+                totalPointsDelta: 1
+              },
+              ...(tx !== undefined ? { tx } : {})
+            });
+          }
+        };
+
+        if (backend.dialect === 'oceanbase') {
+          await runInTransaction(
+            async (tx) => {
+              const txDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_ALL_TABLES')
+              `.execute(txDb);
+              try {
+                await writeCases(tx);
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+
+          for (const item of cases) {
+            const rows = await getObLogDb()
+              .selectFrom(AppChatLogTableName)
+              .selectAll()
+              .where('team_id', '=', teamId)
+              .where('app_id', '=', appId)
+              .where('chat_id', '=', item.chatId)
+              .execute();
+            expect(rows).toHaveLength(1);
+            const row = rows[0]!;
+            expect(row.source_name).toBe(item.sourceName);
+            expect(
+              AppChatLogReadSchema.parse({
+                _id: row._id,
+                teamId: row.team_id,
+                appId: row.app_id,
+                chatId: row.chat_id,
+                userId: row.user_id,
+                publishSource:
+                  row.publish_source_type !== null
+                    ? {
+                        type: row.publish_source_type,
+                        ...(row.publish_source_id !== null ? { id: row.publish_source_id } : {})
+                      }
+                    : undefined,
+                source: row.source,
+                ...(row.source_name !== null ? { sourceName: row.source_name } : {}),
+                createTime: row.create_time,
+                updateTime: row.update_time,
+                chatItemCount: row.chat_item_count,
+                errorCount: row.error_count,
+                totalPoints: row.total_points,
+                totalInputTokens: row.total_input_tokens,
+                totalOutputTokens: row.total_output_tokens,
+                goodFeedbackCount: row.good_feedback_count,
+                badFeedbackCount: row.bad_feedback_count,
+                totalResponseTime: row.total_response_time,
+                isFirstChat: row.is_first_chat === null ? null : Boolean(row.is_first_chat)
+              }).sourceName
+            ).toBe(item.sourceName);
+          }
+        } else {
+          await writeCases();
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          for (const item of cases) {
+            const docs = await model
+              .find({
+                teamId: new Types.ObjectId(teamId),
+                appId: new Types.ObjectId(appId),
+                chatId: item.chatId
+              })
+              .lean();
+            expect(docs).toHaveLength(1);
+            expect(docs[0]!.sourceName).toBe(item.sourceName);
+            expect(AppChatLogReadSchema.parse(docs[0]).sourceName).toBe(item.sourceName);
+          }
+        }
+      });
+
+      it('batches non-tx deleteByApp across 500-row limits, preserves other tenants/apps, and rolls back external tx', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const otherAppId = createEntityId();
+        const otherTeamId = createEntityId();
+        const baseNow = new Date('2026-06-02T00:00:00.000Z');
+        const targetCount = 505;
+
+        if (backend.dialect === 'oceanbase') {
+          const obLogDb = getObLogDb();
+          const targetRows = Array.from({ length: targetCount }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            app_id: appId,
+            chat_id: `bulk-chat-${idx}`,
+            user_id: `bulk-user-${idx}`,
+            active_chat_key: null,
+            publish_source_type: ChatSourceEnum.api,
+            publish_source_id: null,
+            source: ChatSourceEnum.api,
+            source_name: null,
+            create_time: new Date(baseNow.getTime() + idx * 10),
+            update_time: new Date(baseNow.getTime() + idx * 10),
+            chat_item_count: 1,
+            error_count: 0,
+            total_points: 1,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            good_feedback_count: 0,
+            bad_feedback_count: 0,
+            total_response_time: 0,
+            is_first_chat: 1
+          }));
+          for (let i = 0; i < targetRows.length; i += 500) {
+            await obLogDb
+              .insertInto(AppChatLogTableName)
+              .values(targetRows.slice(i, i + 500))
+              .execute();
+          }
+          await obLogDb
+            .insertInto(AppChatLogTableName)
+            .values([
+              {
+                ...targetRows[0]!,
+                _id: createEntityId(),
+                app_id: otherAppId,
+                chat_id: 'other-app-chat'
+              },
+              {
+                ...targetRows[0]!,
+                _id: createEntityId(),
+                team_id: otherTeamId,
+                chat_id: 'other-team-chat'
+              }
+            ])
+            .execute();
+
+          // 外部 tx 删除回滚必须完整保留全部 505 行
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                expect(await repo.deleteByApp({ teamId, appId, tx })).toBe(targetCount);
+                throw new Error('force rollback');
+              },
+              { dialect: 'oceanbase', datasource: 'log' }
+            )
+          ).rejects.toThrow('force rollback');
+
+          const countAfterRollback = await obLogDb
+            .selectFrom(AppChatLogTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .where('app_id', '=', appId)
+            .executeTakeFirst();
+          expect(Number(countAfterRollback?.cnt ?? 0)).toBe(targetCount);
+
+          // 无外部 tx 时按 LIMIT 500 分两批自动提交删除 505 行，并保留他应用/他团队记录
+          const explainCapture = createOceanBaseExplainCapture<AppChatLogsDatabase>({
+            executor: obLogDb,
+            repoToken: AppChatLogRepoToken,
+            datasource: 'log'
+          });
+          let deletedCount = 0;
+          const capturedQueries = await explainCapture.captureNonTx(async () => {
+            deletedCount = await repo.deleteByApp({ teamId, appId });
+          });
+          expect(deletedCount).toBe(targetCount);
+          expect(capturedQueries).toHaveLength(2);
+          expect(capturedQueries.every((q) => q.sql.toLowerCase().includes('limit'))).toBe(true);
+          const plans = await explainCapture.explainQueries(capturedQueries);
+          for (const plan of plans) {
+            expect(plan.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          const remaining = await obLogDb
+            .selectFrom(AppChatLogTableName)
+            .select(['team_id', 'app_id'])
+            .execute();
+          expect(remaining).toHaveLength(2);
+          expect(remaining.some((row) => row.team_id === teamId && row.app_id === otherAppId)).toBe(
+            true
+          );
+          expect(remaining.some((row) => row.team_id === otherTeamId && row.app_id === appId)).toBe(
+            true
+          );
+        } else {
+          const model = getDbRuntime().bindMongoModel<
+            AppChatLogMongoDoc,
+            Model<AppChatLogMongoDoc>
+          >(appChatLogMongoCollection);
+          await model.insertMany([
+            ...Array.from({ length: targetCount }, (_, idx) => ({
+              teamId: new Types.ObjectId(teamId),
+              appId: new Types.ObjectId(appId),
+              chatId: `bulk-chat-${idx}`,
+              userId: `bulk-user-${idx}`,
+              source: ChatSourceEnum.api,
+              createTime: new Date(baseNow.getTime() + idx * 10),
+              updateTime: new Date(baseNow.getTime() + idx * 10),
+              chatItemCount: 1,
+              totalPoints: 1,
+              isFirstChat: true
+            })),
+            {
+              teamId: new Types.ObjectId(teamId),
+              appId: new Types.ObjectId(otherAppId),
+              chatId: 'other-app-chat',
+              userId: 'other-app-user',
+              source: ChatSourceEnum.api,
+              createTime: baseNow,
+              updateTime: baseNow,
+              chatItemCount: 1,
+              totalPoints: 1,
+              isFirstChat: true
+            },
+            {
+              teamId: new Types.ObjectId(otherTeamId),
+              appId: new Types.ObjectId(appId),
+              chatId: 'other-team-chat',
+              userId: 'other-team-user',
+              source: ChatSourceEnum.api,
+              createTime: baseNow,
+              updateTime: baseNow,
+              chatItemCount: 1,
+              totalPoints: 1,
+              isFirstChat: true
+            }
+          ]);
+
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                expect(await repo.deleteByApp({ teamId, appId, tx })).toBe(targetCount);
+                throw new Error('force rollback');
+              },
+              { dialect: 'mongo', datasource: 'log' }
+            )
+          ).rejects.toThrow('force rollback');
+          expect(
+            await model.countDocuments({
+              teamId: new Types.ObjectId(teamId),
+              appId: new Types.ObjectId(appId)
+            })
+          ).toBe(targetCount);
+
+          expect(await repo.deleteByApp({ teamId, appId })).toBe(targetCount);
+          expect(await model.countDocuments({})).toBe(2);
         }
       });
 
