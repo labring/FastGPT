@@ -272,7 +272,8 @@ it('pre-push 钩子在同次推送多个目标时按基线去重逐一检查，�
     }
     copyFileSync(path.join(repoRoot, script), path.join(fixture, script));
     copyFileSync(path.join(repoRoot, '.husky/pre-push'), path.join(fixture, '.husky/pre-push'));
-    copyFileSync(path.join(repoRoot, '.husky/_/husky.sh'), path.join(fixture, '.husky/_/husky.sh'));
+    // 夹具内写入最小 set -e 初始化脚本，隔离宿主是否安装 husky 及 HUSKY=0 / ~/.huskyrc 干扰。
+    writeFileSync(path.join(fixture, '.husky/_/husky.sh'), 'set -e\n');
     chmodSync(path.join(fixture, '.husky/pre-push'), 0o755);
     symlinkSync(
       path.join(repoRoot, 'node_modules/typescript'),
