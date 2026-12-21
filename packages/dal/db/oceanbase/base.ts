@@ -63,7 +63,8 @@ export const sqlOceanBaseJsonLiteral = (jsonText: string): RawBuilder<string> =>
 
 /**
  * 将 JSON 值按 UTF-8 字节绑定并显式转换为 `JSON`，规避 `NO_BACKSLASH_ESCAPES` 下反斜杠翻倍或 `ER_INVALID_JSON_TEXT`。
- * 遇到不可序列化的顶层值（如 `undefined`、函数、Symbol）时 fail-closed 抛 `TypeError`；可空列需由调用方显式传 `null`。
+ * 遇到不可序列化的顶层值（如 `undefined`、函数、Symbol）时 fail-closed 抛 `TypeError`；
+ * 注意：`sqlOceanBaseJson(null)` 生成的是 SQL JSON 字面量 `'null'` 而非 SQL `NULL`，可空列写 SQL `NULL` 须直接绑定 JS `null`。
  */
 export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
   const serialized = JSON.stringify(value);

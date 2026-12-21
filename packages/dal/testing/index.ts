@@ -1012,6 +1012,9 @@ export const assertOceanBasePlanNoFullTableScan = (
   entry: OceanBaseExplainPlanEntry,
   options?: { allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[] }
 ): void => {
+  if (entry.plan.trim().length === 0) {
+    throw new Error(`OceanBase EXPLAIN returned an empty plan for SQL:\n${entry.sql}`);
+  }
   if (!/TABLE FULL SCAN/i.test(entry.plan)) {
     return;
   }
@@ -1116,7 +1119,7 @@ export const createOceanBaseExplainCapture = <TDatabase>({
           captured = await captureOrderedExecutorQueries(txDb, () => run(tx));
           throw new RollbackCaptureSentinel('rollback explain capture');
         },
-        { repos: [repoToken] }
+        { repos: [repoToken], datasource }
       );
     } catch (error) {
       if (!(error instanceof RollbackCaptureSentinel)) {

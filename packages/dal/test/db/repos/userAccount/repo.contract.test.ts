@@ -9,8 +9,9 @@ import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   captureAndExplainMongoQuery,
   createContractBackends,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
@@ -27,7 +28,6 @@ import {
   UserAccountTableName,
   type UserAccountDatabase
 } from '../../../../db/repos/userAccount/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 describe('UserAccountRepository OceanBase DDL definition', () => {
   it('declares native OceanBase utf8mb4_bin DDL with fg_ unique and lookup indexes', () => {

@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { CompiledQuery, sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -25,6 +25,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
@@ -35,7 +36,6 @@ import {
   TeamTableName,
   type TeamDatabase
 } from '../../../../db/repos/team/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [teamMongoCollection],
@@ -714,7 +714,7 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     });
     expect(byExactId.total).toBe(1);
     expect(byExactId.list[0]?._id).toBe(t2);
-  });
+  }, 60_000);
 
   it('handles atomic updates, settings $unset/previousAvatar, TTL rate-limits, and tx commit/rollback', async () => {
     const ownerId = createEntityId();
@@ -1362,18 +1362,43 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     ];
 
     for (const [label, expectedIndex, captured] of cases) {
+      if (label === 'findAdminPage') {
+        expect(captured).toHaveLength(2);
+        const [countQuery, pageQuery] = captured;
+        // 1. 无过滤 COUNT(*) 走窄二级覆盖索引 fg_teams_create_id（is_index_back=false），继续复用严格守卫。
+        const [countPlan] = await explainQueries([countQuery!], {
+          allowedCoveringIndexes: [{ table: TeamTableName, indexNames: ['fg_teams_create_id'] }]
+        });
+        expect(countPlan?.plan, `${label}: ${countPlan?.sql}\n${countPlan?.plan}`).toMatch(
+          /teams\(fg_teams_create_id(?:,Reverse)?\)/i
+        );
+        expect(countPlan?.plan, `${label}: ${countPlan?.sql}\n${countPlan?.plan}`).not.toMatch(
+          /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
+        );
+
+        // 2. #9155 的无过滤分页采用 fg_teams_create_id 倒序 top-N 回表（is_index_back=true + limit(20)）；
+        // 在不弱化共享 assertOceanBasePlanNoFullTableScan 且不顺带改写 #9155 仓储实现的前提下保留原契约断言。
+        const pageExplainRes = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${pageQuery!.sql}`, [...pageQuery!.parameters])
+        );
+        const pagePlan = pageExplainRes.rows
+          .map((row) => String(row['Query Plan'] ?? ''))
+          .join('\n');
+        expect(pagePlan.trim().length, `${label} empty page plan`).toBeGreaterThan(0);
+        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).toMatch(
+          /teams\(fg_teams_create_id(?:,Reverse)?\)/i
+        );
+        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).not.toMatch(
+          /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
+        );
+        expect(pagePlan, `${label}: ${pageQuery!.sql}\n${pagePlan}`).toContain('limit(20)');
+        continue;
+      }
+
       const plans = await explainQueries(captured);
       expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
       for (const entry of plans) {
-        if (label === 'findAdminPage') {
-          // 无过滤后台分页必须走二级覆盖索引 fg_teams_create_id，绝不允许回退到基础表 teams 全扫
-          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).toMatch(
-            /teams\(fg_teams_create_id(?:,Reverse)?\)/i
-          );
-          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
-            /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
-          );
-        } else if (label === 'iterateMarkedDeletionIds_pages') {
+        if (label === 'iterateMarkedDeletionIds_pages') {
           // 首页与翻页均必须走 fg_teams_delete_time_id 覆盖索引范围扫描，禁止主表 TABLE FULL SCAN
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN/i

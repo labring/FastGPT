@@ -7,8 +7,25 @@ const DAY_SECONDS = 24 * 60 * 60;
 const DST_SCAN_STEP_SECONDS = 5 * DAY_SECONDS;
 const MAX_DST_SCAN_YEARS = 25;
 // 与 OceanBase DATETIME(3) 合法范围对齐：1000-01-01 00:00:00.000 至 9999-12-31 23:59:59.999。
-const MIN_DATETIME_UTC_SEC = Date.UTC(1000, 0, 1) / 1000;
-const MAX_DATETIME_UTC_SEC = Date.UTC(9999, 11, 31, 23, 59, 59) / 1000;
+const MIN_TIMEZONE_YEAR = 1000;
+const MAX_TIMEZONE_YEAR = 9999;
+
+/** 使用 setUTCFullYear 构造 UTC 年初秒时间戳，避免 Date.UTC 将 0..99 年份映射为 1900..1999。 */
+const getYearStartUtcSec = (year: number): number => {
+  const date = new Date(0);
+  date.setUTCFullYear(year, 0, 1);
+  date.setUTCHours(0, 0, 0, 0);
+  return Math.floor(date.getTime() / 1000);
+};
+
+const assertValidTimezoneDate = (value: Date, label: string): void => {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw new DbConfigurationError(`${label} must be a valid Date`);
+  }
+};
+
+const MIN_DATETIME_UTC_SEC = getYearStartUtcSec(MIN_TIMEZONE_YEAR);
+const MAX_DATETIME_UTC_SEC = Date.UTC(MAX_TIMEZONE_YEAR, 11, 31, 23, 59, 59) / 1000;
 
 /** 数据库无关的已解析时区规格（固定偏移直接走算术偏移，IANA 时区按活跃年份有界探测切换点）。 */
 export type DbTimezoneSpec =
@@ -170,7 +187,7 @@ const findExactTransitionUtcSec = ({
 };
 
 const findLocalYearStartUtcSec = (formatter: Intl.DateTimeFormat, targetYear: number): number => {
-  const yearStartUtcSec = Date.UTC(targetYear, 0, 1) / 1000;
+  const yearStartUtcSec = getYearStartUtcSec(targetYear);
   let lo = Math.max(MIN_DATETIME_UTC_SEC, yearStartUtcSec - DAY_SECONDS);
   let hi = Math.min(MAX_DATETIME_UTC_SEC, yearStartUtcSec + DAY_SECONDS);
   if (getLocalYearAt(formatter, lo) >= targetYear) {
@@ -194,8 +211,8 @@ const clampDatetimeUtcSec = (sec: number): number =>
   Math.min(MAX_DATETIME_UTC_SEC, Math.max(MIN_DATETIME_UTC_SEC, sec));
 
 const buildSafeYearInterval = (year: number): [number, number] => [
-  clampDatetimeUtcSec(Date.UTC(year, 0, 1) / 1000 - DAY_SECONDS),
-  clampDatetimeUtcSec(Date.UTC(year + 1, 0, 1) / 1000 + DAY_SECONDS)
+  clampDatetimeUtcSec(getYearStartUtcSec(year) - DAY_SECONDS),
+  clampDatetimeUtcSec(getYearStartUtcSec(year + 1) + DAY_SECONDS)
 ];
 
 const mergeUtcIntervals = (intervals: ReadonlyArray<[number, number]>): Array<[number, number]> => {
@@ -278,8 +295,9 @@ const computeIanaOffsetSchedule = ({
 
 /**
  * 为 MongoDB 与 OceanBase 统一惰性生成有界时区分块与 UTC 偏移调度表（零服务端 tzdata 依赖）：
+ * - 在固定偏移与 IANA 分支前统一校验 `startTime` 与 `now` 为合法有限 `Date`，非法输入 fail-closed 抛 `DbConfigurationError`；
  * - 固定偏移直返单一分块，`transitions` 为空；
- * - IANA 时区按 `[1, 9999]` 去重排序 `activeYears` 后每 25 年切分，在当地 1 月 1 日 00:00:00 UTC 边界切块以保证
+ * - IANA 时区与 OceanBase `DATETIME(3)` 对齐，按 `[1000, 9999]` 去重排序 `activeYears` 后每 25 年切分，在当地 1 月 1 日 00:00:00 UTC 边界切块以保证
  *   `day`/`month`/`quarter` 桶零重叠、`distinct` 统计精确；
  * - 采用生成器按需推进：仅在调用方拉取下一块时才执行当前分块的 `computeIanaOffsetSchedule`（5 天步长 + 1 秒二分探测
  *   DST/历史偏移切换），并将 `now ± 1d` 与当前分块 `[lowerBound, upperBound]` 取交集后合并，
@@ -296,6 +314,9 @@ export function* buildDbTimezoneChunks({
   activeYears: readonly number[];
   now?: Date;
 }): Generator<DbTimezoneChunk, void, undefined> {
+  assertValidTimezoneDate(startTime, 'startTime');
+  assertValidTimezoneDate(now, 'now');
+
   if (timezoneSpec.kind === 'fixed') {
     yield {
       lowerBound: startTime,
@@ -309,7 +330,11 @@ export function* buildDbTimezoneChunks({
   }
 
   const normalizedYears = Array.from(
-    new Set(activeYears.filter((year) => Number.isInteger(year) && year >= 1 && year <= 9999))
+    new Set(
+      activeYears.filter(
+        (year) => Number.isInteger(year) && year >= MIN_TIMEZONE_YEAR && year <= MAX_TIMEZONE_YEAR
+      )
+    )
   ).sort((a, b) => a - b);
   if (normalizedYears.length === 0) {
     return;
@@ -341,7 +366,7 @@ export function* buildDbTimezoneChunks({
       // 若相邻分块间存在空白年份，前一块末尾 UTC 年在 ±1d 内的越界行会按当地年份落入当前块，需补齐短区间覆盖。
       if (currentSplitYear !== null && prevSplitSec !== null && chunkMinYear > currentSplitYear) {
         const boundaryPadEndSec = clampDatetimeUtcSec(
-          Date.UTC(currentSplitYear, 0, 1) / 1000 + DAY_SECONDS
+          getYearStartUtcSec(currentSplitYear) + DAY_SECONDS
         );
         if (boundaryPadEndSec >= prevSplitSec) {
           intervals.unshift([clampDatetimeUtcSec(prevSplitSec), boundaryPadEndSec]);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dbTransaction from '@fastgpt/dal/db/transaction';
 import {
   assertOceanBasePlanNoFullTableScan,
   createMockOceanBaseKysely,
@@ -237,5 +238,32 @@ describe('createOceanBaseExplainCapture', () => {
     });
     const captured = await captureNonTx(() => db.selectFrom('demo_items').select('_id').execute());
     await expect(explainQueries(captured)).rejects.toThrow(/TABLE FULL SCAN/i);
+
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan({
+        sql: 'SELECT 1 FROM demo_items',
+        plan: '   \n  '
+      })
+    ).toThrow(/empty plan/i);
+  });
+
+  it('forwards datasource to runInTransaction inside captureRolledBackTx', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const { captureRolledBackTx } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken,
+      datasource: 'log'
+    });
+    const runSpy = vi.spyOn(dbTransaction, 'runInTransaction').mockResolvedValueOnce(undefined);
+    try {
+      await captureRolledBackTx(async () => undefined);
+
+      expect(runSpy).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ repos: [DemoRepoToken], datasource: 'log' })
+      );
+    } finally {
+      runSpy.mockRestore();
+    }
   });
 });
