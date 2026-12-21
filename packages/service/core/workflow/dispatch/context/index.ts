@@ -15,6 +15,11 @@ import {
   type StopChildSchedulerTracker
 } from '../../../../common/system/abort';
 import { prepareDerivedWorkflowFileContext } from './file';
+import {
+  createWorkflowLeafConcurrencyLimiter,
+  DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  type WorkflowLeafConcurrencyLimiter
+} from './concurrency';
 
 /** 请求级共享执行预算（getChildContext 保持同一对象引用，跨并行/嵌套子流程实时扣减）。 */
 export type WorkflowExecutionBudget = {
@@ -23,6 +28,8 @@ export type WorkflowExecutionBudget = {
   /** 信号、派发与轮次独立限流，所有子队列共享。 */
   remainingOperations?: number;
   exhausted?: string;
+  /** 请求级共享叶子并发限制器，跨根图/并行/循环/子应用/Agent 约束同时执行的叶子任务总数。 */
+  leafConcurrency?: WorkflowLeafConcurrencyLimiter;
 };
 
 /**
@@ -40,9 +47,40 @@ export type WorkflowRuntimeControl = {
   leafStopGraceMs?: number;
 };
 
+/** 每次请求独立创建执行预算，子调度器沿用同一引用。 */
+export const createWorkflowRuntimeControl = ({
+  mode,
+  maxRunTimes,
+  maxLeafConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  leafStopGraceMs
+}: {
+  mode: WorkflowRuntimeControl['mode'];
+  maxRunTimes: number;
+  maxLeafConcurrency?: number;
+  leafStopGraceMs?: number;
+}): WorkflowRuntimeControl => ({
+  mode,
+  maxRunTimes,
+  workflowDispatchDeep: 0,
+  isToolCall: false,
+  budget: {
+    remainingSteps: maxRunTimes,
+    leafConcurrency: createWorkflowLeafConcurrencyLimiter(maxLeafConcurrency)
+  },
+  ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
+});
+
 /** 首次派发前初始化，子流程复制控制状态时共享同一份预算。 */
 export const getWorkflowBudget = (control: WorkflowRuntimeControl): WorkflowExecutionBudget =>
   (control.budget ??= { remainingSteps: control.maxRunTimes });
+
+/** 兼容 4.18 手工构造的运行上下文，首次获取时挂回共享预算。 */
+export const getWorkflowLeafConcurrencyLimiter = (
+  control: WorkflowRuntimeControl
+): WorkflowLeafConcurrencyLimiter => {
+  const budget = getWorkflowBudget(control);
+  return (budget.leafConcurrency ??= createWorkflowLeafConcurrencyLimiter());
+};
 
 /** 从请求级共享预算原子比较并扣减执行步数；余额不足本次成本时保留原余额并返回 false。 */
 export const consumeWorkflowBudgetStep = (control: WorkflowRuntimeControl, cost = 1): boolean => {

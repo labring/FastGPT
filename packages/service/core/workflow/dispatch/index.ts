@@ -33,7 +33,7 @@ import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
+import { createWorkflowRuntimeControl, getWorkflowContext, runWithContext } from './context';
 import { WorkflowMemoryContext } from './context/memory';
 import { createClientAbortTracker } from './utils/clientAbort';
 import type { IncomingMessage } from 'node:http';
@@ -47,7 +47,8 @@ import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
 import type { WorkflowRuntimeControl } from './context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowMaxRunTimes } from '../constants';
+import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
+import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
 import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 
@@ -317,15 +318,21 @@ export async function dispatchWorkFlow({
       })
     );
 
+    const maxRunTimes = getWorkflowMaxRunTimes();
+    // 默认按 10 限制整条工作流的叶子并发；若管理员在后台显式调高了并行节点并发上限，则同步放宽总上限避免静默降速。
+    const configuredParallelMax = getWorkflowParallelMaxConcurrency();
+    const maxLeafConcurrency = Math.max(
+      DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+      Number.isFinite(configuredParallelMax) ? configuredParallelMax : 0
+    );
     return await runWithContext(
       {
-        runtimeControl: {
+        runtimeControl: createWorkflowRuntimeControl({
           mode,
-          maxRunTimes: getWorkflowMaxRunTimes(),
-          workflowDispatchDeep: 0,
-          isToolCall: false,
-          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
-        },
+          maxRunTimes,
+          maxLeafConcurrency,
+          leafStopGraceMs
+        }),
         checkIsStopping,
         stopSignal,
         workflowStreamResponse: gatedWorkflowStreamResponse,

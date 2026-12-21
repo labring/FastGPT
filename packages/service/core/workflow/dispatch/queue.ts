@@ -44,9 +44,14 @@ import {
   consumeWorkflowBudgetStep,
   getWorkflowContext,
   runWithContext,
-  getWorkflowBudget
+  getWorkflowBudget,
+  getWorkflowLeafConcurrencyLimiter
 } from './context';
 import type { WorkflowRuntimeControl } from './context';
+import {
+  DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  runWithWorkflowLeafConcurrency
+} from './context/concurrency';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
@@ -139,7 +144,7 @@ export class WorkflowQueue {
 
   constructor({
     data,
-    maxConcurrency = 10,
+    maxConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
     workflowRuntimeSummary,
     stopSignal
   }: {
@@ -448,7 +453,7 @@ export class WorkflowQueue {
       if (node.showStatus && !this.runtimeControl.isToolCall) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
       }
-      const startTime = Date.now();
+      let startTime = Date.now();
       // 隔离并行循环未发布的值。上轮回边的值仅覆盖当前消费者的引用视图。
       const hidden = this.schedule!.unpublished(task);
       const feedback = this.schedule!.feedbackInputs(task);
@@ -563,34 +568,47 @@ export class WorkflowQueue {
           });
 
           try {
-            const raceResult = await raceWithLeafStopGrace({
-              task: async () => {
-                if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
-                  await this.prepareInlineMcpToolSets(node.nodeId, visibleMap);
-                  if (this.isStopping()) return {};
-                  // 隔离视图在工具发现前生成，展开后同步替换工具节点并保留已屏蔽的局部值。
-                  if (scoped) {
-                    dispatchData.runtimeNodes = this.data.runtimeNodes.map(
-                      (n) => visibleMap.get(n.nodeId) ?? n
-                    );
-                    dispatchData.runtimeNodesMap = new Map(
-                      dispatchData.runtimeNodes.map((n) => [n.nodeId, n])
-                    );
-                  }
-                }
-                return await runWithNodeModerationContext(
-                  collectedModerationRecords,
-                  async () =>
-                    (await runWithContext(nodeContext, () =>
-                      callbackMap[node.flowNodeType](dispatchData)
-                    )) as NodeResponseType
-                );
-              },
+            const concurrencyResult = await runWithWorkflowLeafConcurrency({
+              limiter: getWorkflowLeafConcurrencyLimiter(this.runtimeControl),
               stopSignal: this.stopSignal,
               checkIsStopping: workflowContext.checkIsStopping,
               childTracker: nodeChildTracker,
-              graceMs: this.leafStopGraceMs
+              task: () => {
+                startTime = Date.now();
+                return raceWithLeafStopGrace({
+                  task: async () => {
+                    if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
+                      await this.prepareInlineMcpToolSets(node.nodeId, visibleMap);
+                      if (this.isStopping()) return {};
+                      // 隔离视图在工具发现前生成，展开后同步替换工具节点并保留已屏蔽的局部值。
+                      if (scoped) {
+                        dispatchData.runtimeNodes = this.data.runtimeNodes.map(
+                          (n) => visibleMap.get(n.nodeId) ?? n
+                        );
+                        dispatchData.runtimeNodesMap = new Map(
+                          dispatchData.runtimeNodes.map((n) => [n.nodeId, n])
+                        );
+                      }
+                    }
+                    return await runWithNodeModerationContext(
+                      collectedModerationRecords,
+                      async () =>
+                        (await runWithContext(nodeContext, () =>
+                          callbackMap[node.flowNodeType](dispatchData)
+                        )) as NodeResponseType
+                    );
+                  },
+                  stopSignal: this.stopSignal,
+                  checkIsStopping: workflowContext.checkIsStopping,
+                  childTracker: nodeChildTracker,
+                  graceMs: this.leafStopGraceMs
+                });
+              }
             });
+            if (concurrencyResult.status === 'aborted') {
+              return {};
+            }
+            const raceResult = concurrencyResult.value;
             if (raceResult.status === 'detached') {
               nodeDetached = true;
               detachedByStopGrace = true;

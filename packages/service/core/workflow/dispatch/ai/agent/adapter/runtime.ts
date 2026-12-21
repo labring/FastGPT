@@ -21,8 +21,10 @@ import {
   createWorkflowToolSchedulerScope,
   getWorkflowContext,
   consumeWorkflowBudgetStep,
-  getWorkflowFileContext
+  getWorkflowFileContext,
+  getWorkflowLeafConcurrencyLimiter
 } from '../../../context';
+import { createWorkflowLeafConcurrencyRunner } from '../../../context/concurrency';
 
 type WorkflowAgentLoopRuntimeContext = ToolDispatchContext & {
   node: {
@@ -169,6 +171,11 @@ export const createWorkflowAgentLoopRuntime = ({
       consumeStep: () => consumeWorkflowBudgetStep(workflowContext.runtimeControl),
       enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
       runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
+      runWithLeafConcurrency: createWorkflowLeafConcurrencyRunner({
+        limiter: getWorkflowLeafConcurrencyLimiter(workflowContext.runtimeControl),
+        stopSignal: workflowContext.stopSignal,
+        checkIsStopping: workflowContext.checkIsStopping
+      }),
       toolRuntime: {
         toolProvider,
         context: getDispatchModerationContext(context),

@@ -238,6 +238,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     leafStopGraceMs: runtime.leafStopGraceMs,
     enterChildScheduler: runtime.enterChildScheduler,
     runInToolSchedulerScope: runtime.runInToolSchedulerScope,
+    runWithLeafConcurrency: runtime.runWithLeafConcurrency,
     getActivePlan: () => activePlan,
     // 内置工具会修改本地状态或依赖串行上下文，不能参与普通 runtime tool 的批量并发。
     canBatchTool: (call) => !internalToolNames.has(call.function.name),

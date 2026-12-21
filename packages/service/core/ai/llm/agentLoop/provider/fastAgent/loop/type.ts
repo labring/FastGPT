@@ -13,6 +13,7 @@ import type { SandboxToolCallValidator } from '../../../../../sandbox/applicatio
 import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
+import type { AgentLoopLeafConcurrencyRunner } from '../../../domain/runtime';
 import type { StopChildSchedulerTracker } from '../../../../../../../common/system/abort';
 import type {
   AgentLoopChildrenInteractiveParams,
@@ -66,6 +67,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
+  runWithLeafConcurrency?: AgentLoopLeafConcurrencyRunner;
   systemTools?: AgentLoopSystemTools;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (e: {

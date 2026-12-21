@@ -837,7 +837,9 @@ describe('dispatchWorkFlow entry context isolation', () => {
 
     try {
       global.systemInstanceConfig = resolveSystemInstanceConfig({
-        performance: { workflow: { maxRunTimes: entryBudget } }
+        performance: {
+          workflow: { maxRunTimes: entryBudget, parallelMaxConcurrency: stream ? 3 : 16 }
+        }
       });
       const result = await dispatchWorkFlow({
         req: req as any,
@@ -915,6 +917,12 @@ describe('dispatchWorkFlow entry context isolation', () => {
         maxRunTimes: entryBudget,
         workflowDispatchDeep: 1,
         isToolCall: false
+      });
+      // 单个并行节点的上限可低于 10；调高时才同步放宽整条请求的叶子上限。
+      expect(runtimeControls[0].budget?.leafConcurrency).toMatchObject({
+        maxConcurrency: stream ? 10 : 16,
+        activeCount: 0,
+        pendingCount: 0
       });
       expect(responseScopes[0].workflowRuntimeSummary).toBe(result.workflowRuntimeSummary);
       expect(fileContexts[0]?.limits).toEqual({ maxFileAmount: 5, maxBytesPerFile: 1024 });
