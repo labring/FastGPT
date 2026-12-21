@@ -33,7 +33,7 @@ import {
   retryDatasetDocumentTrainingWork,
   retryDocumentTrainingWork
 } from '@/service/core/dataset/training/documentActions';
-import { getDatasetTrainingWriteScope } from '@/service/core/dataset/training/errorScope';
+import { getDatasetTrainingErrorScope } from '@/service/core/dataset/training/errorScope';
 
 /** 重试训练任务；首次训练允许编辑正文，rebuild 只重试已存索引。 */
 async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse> {
@@ -73,7 +73,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
           per: WritePermissionVal
         });
         const { tmbId, dataset } = auth;
-        const writeScope = await getDatasetTrainingWriteScope(auth);
+        const writeScope = await getDatasetTrainingErrorScope(auth, 'write');
 
         return {
           retryMatch: {

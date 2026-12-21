@@ -1,6 +1,6 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { getDatasetTrainingErrorReadScope } from '@/service/core/dataset/training/errorScope';
+import { getDatasetTrainingErrorScope } from '@/service/core/dataset/training/errorScope';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
@@ -26,7 +26,7 @@ async function handler(req: ApiRequestProps): Promise<HasDatasetTrainingErrorRes
     per: ReadPermissionVal
   });
 
-  const scope = await getDatasetTrainingErrorReadScope(auth);
+  const scope = await getDatasetTrainingErrorScope(auth, 'read');
   const hasError = await datasetTrainingErrorService.hasErrors(scope);
   return HasDatasetTrainingErrorResponseSchema.parse({ hasError });
 }

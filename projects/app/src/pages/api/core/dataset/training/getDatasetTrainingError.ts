@@ -1,5 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { getDatasetTrainingErrorReadScope } from '@/service/core/dataset/training/errorScope';
+import { getDatasetTrainingErrorScope } from '@/service/core/dataset/training/errorScope';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import {
@@ -40,7 +40,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
     datasetId,
     per: ReadPermissionVal
   });
-  const { teamId, dataset } = auth;
+  const { dataset } = auth;
 
   if (collectionId) {
     const { collection } = await authDatasetCollection({
@@ -62,7 +62,11 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
     }
 
     const { items, total: errorCount } = await datasetTrainingErrorService.getItemPage({
-      scope: { teamId: String(teamId), datasetId: String(dataset._id), collectionId },
+      scope: {
+        teamId: collection.teamId,
+        datasetId: collection.datasetId,
+        collectionId: collection._id
+      },
       offset: itemSkip,
       limit: itemLimit
     });
@@ -91,7 +95,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
     });
   }
 
-  const scope = await getDatasetTrainingErrorReadScope(auth);
+  const scope = await getDatasetTrainingErrorScope(auth, 'read');
   const result = await datasetTrainingErrorService.getCollectionPage({
     scope,
     offset,
