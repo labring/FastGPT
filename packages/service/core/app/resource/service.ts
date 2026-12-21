@@ -8,12 +8,10 @@ import {
   type AppChatConfigType,
   type AppResource
 } from '@fastgpt/global/core/app/type';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createMultiEmbeddingRerankError } from '@fastgpt/global/core/dataset/search/utils';
 import { extractSystemToolResourceKeys } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -43,11 +41,13 @@ import {
 } from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import {
+  collectStaticAutoRerankDatasetInputs,
   getSelectedInputRenderType,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getSystemModelHandle, getTeamModelHandle } from '../../ai/model/catalog/service';
+import { isAutoRerankAuthError } from '../../dataset/search/autoRerank';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
 import {
   filterAuthorizedAppResources,
@@ -735,80 +735,23 @@ export const extractSelectedToolResources = async ({
 };
 
 /**
- * 扫描静态绑定 >=2 个知识库且未显式开启重排、非纯全文模式的知识库搜索节点与 Agent 节点，
- * 收集可能触发跨 Embedding 自动默认重排的知识库 ID 分组。
+ * 扫描静态绑定 >=2 个知识库且未显式开启重排、非纯全文模式的节点，
+ * 收集可能触发跨 Embedding 自动默认重排的知识库 ID 分组（与 `workflow-core` 共用同一份节点扫描逻辑）。
  */
 const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] => {
   const groups: string[][] = [];
 
   for (const node of nodes) {
     if (!isPlainObjectRecord(node)) continue;
-    const flowNodeType = node.flowNodeType;
     const extractableInputs = (Array.isArray(node.inputs) ? node.inputs : [])
       .map(toExtractableInput)
       .filter((input): input is FlowNodeInputItemType => Boolean(input));
 
-    // 1. datasetSearchNode 与现代 Agent 节点（均通过 datasetSelectList + 兄弟输入项声明知识库与检索参数）
-    const isDatasetSearchOrAgent =
-      flowNodeType === FlowNodeTypeEnum.datasetSearchNode ||
-      flowNodeType === FlowNodeTypeEnum.agent;
-    if (isDatasetSearchOrAgent) {
-      let datasetIds: string[] = [];
-      let searchMode: unknown;
-      let usingReRank: unknown;
-
-      for (const input of extractableInputs) {
-        if (nodeInputIsReference(input)) continue;
-        if (input.key === NodeInputKeyEnum.datasetSelectList) {
-          datasetIds = extractDatasetIdValues(input.value);
-        } else if (input.key === NodeInputKeyEnum.datasetSearchMode) {
-          searchMode = input.value ?? input.defaultValue;
-        } else if (input.key === NodeInputKeyEnum.datasetSearchUsingReRank) {
-          usingReRank = input.value ?? input.defaultValue;
-        }
-      }
-
-      if (
-        datasetIds.length >= 2 &&
-        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-        usingReRank !== true
-      ) {
-        groups.push(datasetIds);
-      }
-    }
-
-    // 2. 兼容历史 Agent `datasetParams` 聚合配置结构
-    for (const input of extractableInputs) {
-      if (
-        input.key !== NodeInputKeyEnum.datasetParams ||
-        nodeInputIsReference(input) ||
-        !isPlainObjectRecord(input.value)
-      ) {
-        continue;
-      }
-      const datasetIds = extractDatasetIdValues(input.value.datasets);
-      const searchMode = input.value.searchMode;
-      const usingReRank = input.value.usingReRank;
-      if (
-        datasetIds.length >= 2 &&
-        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-        usingReRank !== true
-      ) {
-        groups.push(datasetIds);
-      }
-    }
-
-    // 3. 独立工作流插件/系统工具节点中显式绑定的 `selectDataset` 输入（含 key='datasets'，调用 /api/invoke/dataset/search 时依赖快照默认重排）
-    for (const input of extractableInputs) {
-      if (
-        nodeInputIsReference(input) ||
-        getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset ||
-        (isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList) ||
-        input.key === NodeInputKeyEnum.datasetParams
-      ) {
-        continue;
-      }
-      const datasetIds = extractDatasetIdValues(input.value);
+    for (const { value } of collectStaticAutoRerankDatasetInputs({
+      flowNodeType: node.flowNodeType,
+      inputs: extractableInputs
+    })) {
+      const datasetIds = extractDatasetIdValues(value);
       if (datasetIds.length >= 2) {
         groups.push(datasetIds);
       }
@@ -885,21 +828,17 @@ const extractAutoRerankResources = async ({
   extraDatasetGroups = [],
   teamId,
   tmbId,
-  isRoot = false,
   modelHandle,
-  authorizedIds,
   requireAutoRerank = false
 }: {
   nodes?: readonly unknown[];
   extraDatasetGroups?: readonly string[][];
   teamId?: string;
   tmbId?: string;
-  isRoot?: boolean;
   modelHandle?: ModelHandle;
-  authorizedIds?: ReadonlySet<string>;
   requireAutoRerank?: boolean;
 }): Promise<{ resources: AppResourcesType; autoRerankModelId?: string }> => {
-  if (!teamId || (!requireAutoRerank && !authorizedIds && !tmbId && !isRoot)) {
+  if (!teamId || (!requireAutoRerank && !tmbId)) {
     return { resources: [] };
   }
 
@@ -946,9 +885,7 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   tmbId,
-  isRoot = false,
   modelHandle,
-  authorizedIds,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
   requireAutoRerank = false,
@@ -958,9 +895,7 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;
-  isRoot?: boolean;
   modelHandle?: ModelHandle;
-  authorizedIds?: ReadonlySet<string>;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
   /** 为 true（正式发布/调试）时，跨 Embedding 节点缺少全局默认 Rerank 直接抛错阻断。 */
@@ -986,9 +921,7 @@ export const inspectAppResourcesWithToolModels = async ({
     extraDatasetGroups: selectedToolDatasetGroups,
     teamId,
     tmbId,
-    isRoot,
     modelHandle,
-    authorizedIds,
     requireAutoRerank
   });
   const extraResources = [...selectedToolResources, ...autoRerankResources];
@@ -1008,9 +941,7 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   tmbId,
-  isRoot = false,
   modelHandle,
-  authorizedIds,
   onToolDetailError = 'ignore',
   normalizeToolModelConfig = false,
   resourceKeyCache
@@ -1019,9 +950,7 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig?: AppChatConfigType;
   teamId?: string;
   tmbId?: string;
-  isRoot?: boolean;
   modelHandle?: ModelHandle;
-  authorizedIds?: ReadonlySet<string>;
   onToolDetailError?: ToolDetailErrorPolicy;
   normalizeToolModelConfig?: boolean;
   resourceKeyCache?: SystemToolResourceKeyCache;
@@ -1031,9 +960,7 @@ export const extractAppResourcesWithToolModels = async ({
     chatConfig,
     teamId,
     tmbId,
-    isRoot,
     modelHandle,
-    authorizedIds,
     onToolDetailError,
     normalizeToolModelConfig,
     resourceKeyCache
@@ -1372,12 +1299,7 @@ export const resolveAppResourcesByPermission = async ({
         throw firstNonAutoRerank.error;
       }
       const autoRerankFailure = unauthorized[0];
-      const isModelAuthError =
-        autoRerankFailure.error === ERROR_ENUM.unAuthModel ||
-        autoRerankFailure.error === ModelErrEnum.unAuthModel ||
-        (autoRerankFailure.error instanceof UserError &&
-          autoRerankFailure.error.message === ModelErrEnum.unAuthModel);
-      if (isModelAuthError) {
+      if (isAutoRerankAuthError(autoRerankFailure.error)) {
         throw createMultiEmbeddingRerankError('unauthorized');
       }
       throw autoRerankFailure.error;
@@ -1495,9 +1417,7 @@ export const prepareAppWorkflowResources = async ({
       chatConfig,
       teamId,
       tmbId,
-      isRoot,
       modelHandle,
-      authorizedIds,
       onToolDetailError: 'throw',
       normalizeToolModelConfig: true,
       requireAutoRerank: true

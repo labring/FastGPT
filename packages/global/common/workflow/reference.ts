@@ -8,7 +8,7 @@ import {
 import { getIfElseBranchHandleKey } from './condition';
 import { getWorkflowGlobalVariables } from './editor/variables';
 import { getWorkflowSecretInputKind } from './input';
-import { DatasetTagFilterValueModeEnum } from '../../core/dataset/constants';
+import { DatasetSearchModeEnum, DatasetTagFilterValueModeEnum } from '../../core/dataset/constants';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
@@ -839,4 +839,78 @@ export const workflowReferenceValueIsSelectable = ({
 
     return referenceItemIsSelectable(item as ReferenceItemValueType);
   });
+};
+
+/**
+ * 收集单个工作流节点内可能触发「跨 Embedding 自动默认重排」的静态手动知识库输入（排除引用、纯全文及显式开启重排）。
+ * 统一覆盖 3 种形态，供 `workflow-core` 校验与 `service` 发布快照提取共用，避免前后端扫描漂移：
+ * 1. `datasetSearchNode` / `agent` 的 `datasetSelectList`（结合兄弟 `datasetSearchMode` / `datasetSearchUsingReRank`）；
+ * 2. 历史 Agent `datasetParams` 聚合配置对象；
+ * 3. 其余独立工具/插件节点中的 `selectDataset` 输入。
+ */
+export const collectStaticAutoRerankDatasetInputs = ({
+  flowNodeType,
+  inputs
+}: {
+  flowNodeType?: unknown;
+  inputs: readonly FlowNodeInputItemType[];
+}): Array<{ inputKey: string; value: unknown }> => {
+  const results: Array<{ inputKey: string; value: unknown }> = [];
+  const isDatasetSearchOrAgent =
+    flowNodeType === FlowNodeTypeEnum.datasetSearchNode || flowNodeType === FlowNodeTypeEnum.agent;
+
+  if (isDatasetSearchOrAgent) {
+    let datasetsInput: FlowNodeInputItemType | undefined;
+    let searchMode: unknown;
+    let usingReRank: unknown;
+
+    for (const input of inputs) {
+      if (nodeInputIsReference(input)) continue;
+      if (input.key === NodeInputKeyEnum.datasetSelectList) {
+        datasetsInput = input;
+      } else if (input.key === NodeInputKeyEnum.datasetSearchMode) {
+        searchMode = input.value ?? input.defaultValue;
+      } else if (input.key === NodeInputKeyEnum.datasetSearchUsingReRank) {
+        usingReRank = input.value ?? input.defaultValue;
+      }
+    }
+
+    if (
+      datasetsInput &&
+      searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+      usingReRank !== true
+    ) {
+      results.push({ inputKey: NodeInputKeyEnum.datasetSelectList, value: datasetsInput.value });
+    }
+  }
+
+  for (const input of inputs) {
+    if (nodeInputIsReference(input)) continue;
+
+    if (input.key === NodeInputKeyEnum.datasetParams) {
+      if (typeof input.value === 'object' && input.value !== null && !Array.isArray(input.value)) {
+        const params = input.value as {
+          datasets?: unknown;
+          searchMode?: unknown;
+          usingReRank?: unknown;
+        };
+        if (
+          params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+          params.usingReRank !== true
+        ) {
+          results.push({ inputKey: NodeInputKeyEnum.datasetParams, value: params.datasets });
+        }
+      }
+      continue;
+    }
+
+    if (
+      getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+      !(isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList)
+    ) {
+      results.push({ inputKey: input.key, value: input.value });
+    }
+  }
+
+  return results;
 };

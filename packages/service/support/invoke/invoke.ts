@@ -166,13 +166,10 @@ const extractExplicitModelIds = (rawValue: unknown): string[] => {
 const extractExplicitDatasetIds = (rawValue: unknown): string[] =>
   normalizeDatasetIdList(rawValue).map((id) => normalizeEntityId(id));
 
-const resolveAuthorizedInvokeResourceIds = ({
+const getSameTeamSnapshotIds = ({
   resourceContext,
   teamId,
-  resourceType,
-  schemaKeys,
-  toolInput,
-  extractInputIds
+  resourceType
 }: {
   resourceContext?: {
     teamId?: string;
@@ -180,38 +177,58 @@ const resolveAuthorizedInvokeResourceIds = ({
   };
   teamId: string;
   resourceType: 'model' | 'dataset';
+}): Set<string> => {
+  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
+    return new Set();
+  }
+  const ids = new Set<string>();
+  for (const item of resourceContext.resourceMap.values()) {
+    if (item.type === resourceType) {
+      ids.add(normalizeEntityId(item.id.trim()));
+    }
+  }
+  return ids;
+};
+
+const resolveAuthorizedInvokeResourceIds = ({
+  snapshotIds,
+  schemaKeys,
+  toolInput,
+  extractInputIds
+}: {
+  snapshotIds: ReadonlySet<string>;
   schemaKeys: string[];
   toolInput?: Record<string, unknown>;
   extractInputIds: (rawValue: unknown) => string[];
-}): string[] => {
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return [];
-  }
-
-  const snapshotIds = new Set(
-    Array.from(resourceContext.resourceMap.values())
-      .filter((item) => item.type === resourceType)
-      .map((item) => normalizeEntityId(item.id.trim()))
-  );
+}): { authorizedIds: string[]; authorizedGroups: string[][] } => {
   if (snapshotIds.size === 0 || !toolInput || schemaKeys.length === 0) {
-    return [];
+    return { authorizedIds: [], authorizedGroups: [] };
   }
 
   const authorizedIds = new Set<string>();
+  const authorizedGroups: string[][] = [];
   for (const key of schemaKeys) {
     // 仅授权当前调用显式传入的参数，不采信插件 Schema 静态默认值。
     if (!Object.hasOwn(toolInput, key)) {
       continue;
     }
 
+    const keyAuthorizedIds = new Set<string>();
     for (const id of extractInputIds(toolInput[key])) {
       if (snapshotIds.has(id)) {
         authorizedIds.add(id);
+        keyAuthorizedIds.add(id);
       }
+    }
+    if (keyAuthorizedIds.size >= 2) {
+      authorizedGroups.push(Array.from(keyAuthorizedIds));
     }
   }
 
-  return Array.from(authorizedIds);
+  return {
+    authorizedIds: Array.from(authorizedIds),
+    authorizedGroups
+  };
 };
 
 const normalizeInvokeToolDatasetInputsByKeys = (
@@ -232,79 +249,6 @@ const normalizeInvokeToolDatasetInputsByKeys = (
   }
 
   return normalized ?? toolInput;
-};
-
-const resolveAuthorizedInvokeDatasetGroups = ({
-  datasetKeys,
-  toolInput,
-  authorizedDatasetIdSet
-}: {
-  datasetKeys: string[];
-  toolInput?: Record<string, unknown>;
-  authorizedDatasetIdSet: ReadonlySet<string>;
-}): string[][] => {
-  if (!toolInput || datasetKeys.length === 0 || authorizedDatasetIdSet.size < 2) {
-    return [];
-  }
-
-  const groups: string[][] = [];
-  for (const key of datasetKeys) {
-    if (!Object.hasOwn(toolInput, key)) continue;
-    const uniqueAuthorizedIds = Array.from(
-      new Set(
-        extractExplicitDatasetIds(toolInput[key]).filter((id) => authorizedDatasetIdSet.has(id))
-      )
-    );
-    if (uniqueAuthorizedIds.length >= 2) {
-      groups.push(uniqueAuthorizedIds);
-    }
-  }
-  return groups;
-};
-
-const hasSameTeamSnapshotModel = ({
-  resourceContext,
-  teamId,
-  modelId
-}: {
-  resourceContext?: {
-    teamId?: string;
-    resourceMap: Map<string, { type: string; id: string }>;
-  };
-  teamId: string;
-  modelId?: string;
-}): string | undefined => {
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return undefined;
-  }
-  const trimmed = modelId?.trim();
-  if (!trimmed) return undefined;
-  const normalizedId = normalizeEntityId(trimmed);
-  for (const item of resourceContext.resourceMap.values()) {
-    if (item.type === 'model' && normalizeEntityId(item.id.trim()) === normalizedId) {
-      return normalizedId;
-    }
-  }
-  return undefined;
-};
-
-const hasSameTeamAnySnapshotModel = ({
-  resourceContext,
-  teamId
-}: {
-  resourceContext?: {
-    teamId?: string;
-    resourceMap: Map<string, { type: string; id: string }>;
-  };
-  teamId: string;
-}): boolean => {
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return false;
-  }
-  for (const item of resourceContext.resourceMap.values()) {
-    if (item.type === 'model') return true;
-  }
-  return false;
 };
 
 /**
@@ -366,47 +310,47 @@ export const prepareSystemToolInvoke = async ({
   const authorizationInput = boundToolInput
     ? normalizeInvokeToolDatasetInputsByKeys(datasetKeys, boundToolInput)
     : undefined;
-  const authorizedModelIds =
+  const canAuthorizeModels = Boolean(
     permissions?.includes(PluginPermissionEnum['model:invoke']) ||
     permissions?.includes(PluginPermissionEnum['dataset:read'])
-      ? resolveAuthorizedInvokeResourceIds({
-          resourceContext,
-          teamId,
-          resourceType: 'model',
-          schemaKeys: modelKeys,
-          toolInput: authorizationInput,
-          extractInputIds: extractExplicitModelIds
-        })
-      : [];
-  const hasDatasetRead = Boolean(permissions?.includes(PluginPermissionEnum['dataset:read']));
-  const authorizedDatasetIds = hasDatasetRead
+  );
+  const snapshotModelIds = canAuthorizeModels
+    ? getSameTeamSnapshotIds({ resourceContext, teamId, resourceType: 'model' })
+    : new Set<string>();
+  const authorizedModelIds = canAuthorizeModels
     ? resolveAuthorizedInvokeResourceIds({
-        resourceContext,
-        teamId,
-        resourceType: 'dataset',
-        schemaKeys: datasetKeys,
+        snapshotIds: snapshotModelIds,
+        schemaKeys: modelKeys,
         toolInput: authorizationInput,
-        extractInputIds: extractExplicitDatasetIds
-      })
+        extractInputIds: extractExplicitModelIds
+      }).authorizedIds
     : [];
-  const authorizedDatasetGroups = hasDatasetRead
-    ? resolveAuthorizedInvokeDatasetGroups({
-        datasetKeys,
-        toolInput: authorizationInput,
-        authorizedDatasetIdSet: new Set(authorizedDatasetIds)
-      })
-    : [];
-  const snapshotAutoRerankModelId =
-    appId &&
-    authorizedDatasetGroups.length > 0 &&
-    hasSameTeamAnySnapshotModel({ resourceContext, teamId })
-      ? hasSameTeamSnapshotModel({
-          resourceContext,
-          teamId,
-          modelId: (await getTeamModelHandle({ teamId })).getDefaultModelData('rerank', {
-            optional: true
-          })?.modelId
+  const hasDatasetRead = Boolean(permissions?.includes(PluginPermissionEnum['dataset:read']));
+  const { authorizedIds: authorizedDatasetIds, authorizedGroups: authorizedDatasetGroups } =
+    hasDatasetRead
+      ? resolveAuthorizedInvokeResourceIds({
+          snapshotIds: getSameTeamSnapshotIds({
+            resourceContext,
+            teamId,
+            resourceType: 'dataset'
+          }),
+          schemaKeys: datasetKeys,
+          toolInput: authorizationInput,
+          extractInputIds: extractExplicitDatasetIds
         })
+      : { authorizedIds: [], authorizedGroups: [] };
+  const defaultRerankModelId =
+    appId && authorizedDatasetGroups.length > 0 && snapshotModelIds.size > 0
+      ? (await getTeamModelHandle({ teamId })).getDefaultModelData('rerank', {
+          optional: true
+        })?.modelId
+      : undefined;
+  const normalizedDefaultRerankId = defaultRerankModelId
+    ? normalizeEntityId(defaultRerankModelId.trim())
+    : undefined;
+  const snapshotAutoRerankModelId =
+    normalizedDefaultRerankId && snapshotModelIds.has(normalizedDefaultRerankId)
+      ? normalizedDefaultRerankId
       : undefined;
   const invokeToken = appId
     ? new InvokeProcessor({

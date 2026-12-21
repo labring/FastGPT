@@ -69,7 +69,7 @@
   "dataset_name_placeholder": "Name your Dataset",
   "confirm_delete_collection": "Confirm to delete {{num }} files?",
   "confirm_import_images": "Total {{num}} | Confirm create",
-  "confirm_to_rebuild_embedding_tip": "Switch the Embedding model for this Dataset?\nThis is a resource-intensive operation that reindexes all data in the Dataset and may take a long time. Make sure your account has enough AI points.\n\nAlso update Apps that use this Dataset to prevent them from combining Datasets with different Embedding models.",
+  "confirm_to_rebuild_embedding_tip": "Switch the Embedding model for this Dataset?\nThis is a resource-intensive operation that reindexes all data in the Dataset and may take a long time. Make sure your account has enough AI points.\n\nAlso, if Apps using this Dataset also include Datasets with different Embedding models, make sure a system default rerank model is configured or result reranking is manually enabled.",
   "core.dataset.Image collection": "Image collection",
   "core.dataset.import.Adjust parameters": "Adjust parameters",
   "custom_data_process_params": "Custom",

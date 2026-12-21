@@ -1,6 +1,6 @@
 # 不同 Embedding 模型原生知识库联合检索（统一多源检索底座）设计文档
 
-> **定位**：PR 1（基于 `upstream/main` 独立交付），支持多个不同 Embedding 模型的原生知识库联合检索，抽象出「共享前置 → 分组并行召回 → 统一 RRF 融合 + 自动系统默认 Rerank + 分模型精确计费」三段式底座；后续 PR 2 的只读外部知识库（`externalDataset`）将作为外部 `RecallGroup` 直接接入同一管道。
+> **定位**：PR 1（基于 `upstream/main` 独立交付），支持多个不同 Embedding 模型的原生知识库联合检索，构建「共享前置 → 单轨多分组并行召回 → 统一 RRF 融合 + 自动系统默认 Rerank + 分模型精确计费」底座；后续 PR 2 的只读外部知识库（`externalDataset`）再基于本底座抽象外部召回扩展。
 
 ## 1. 背景与现状核查
 
@@ -41,14 +41,12 @@ Stage 1: 共享前置层（全请求仅执行 1 次）
   └── searchDatasetData：Image Caption（1 次，VLM 描述共享给全部分组；工作流/Agent 直接基于已加载 datasets 复用 findFirstDatasetSearchVlmModel，消除冗余查库）
               │
               ▼
-Stage 2: 分组并行召回层（RecallGroup[]，有界并发=4 + 共享/联动 stopSignal）
-  ├── 单组（单 Embedding 或 fullTextRecall）→ 直通 multiQueryRecall，零回归，并补齐 stopSignal?.aborted 前置检查
-  └── 多组（>=2 种不同 Embedding 且非 fullTextRecall）：
-        ├── [4A] 组外共享执行 1 次集合过滤（resolveCollectionFilterScope：forbidCollection + metadata 过滤），
-        │        并按库维度将 readableCollectionIdList 映射到各模型组（无可读集合的组提前短路，避免无效 Embedding API 扣费）
-        ├── [4A] 并行执行：各 Embedding 模型组向量召回（embeddingRecall） + 1 次全局 fullTextRecall（仅 mixedRecall）
-        ├── 任一任务抛出非取消异常 → 立即 abort 联动 AbortController（Fail-Fast 取消其余在途任务）
-        └── 向量多组等权 RRF 合并后，若为 mixedRecall 再与单次全局 fullTextRecall 按 embeddingWeight : (1 - embeddingWeight) 融合 1 次（消除双重 RRF 失真与 N 倍全文查库）
+Stage 2: 单轨分组并行召回层（`multiQueryRecall`，有界并发=4 + 单层共享取消域）
+  ├── 统一分组输入：`buildNativeRecallGroupSpecs`（`fullTextRecall` 合并 1 组；`embedding` / `mixedRecall` 按 `modelId` 保序分组 + 10 组上限校验）
+  ├── Step 1（共享 1 次集合过滤）：对全部 `datasetIds` 调用 1 次 `resolveCollectionFilterScope`（forbidCollection + metadata ∩ readable）；交集为空直接短路
+  ├── Step 2（多组按需分库过滤）：仅当 `groups.length >= 2 && filterCollectionIdList?.length > 0` 时查 1 次 `listIdAndDatasetByIds` 按组切分可读集合，空组提前短路避免无效 Embedding API 扣费
+  ├── Step 3（单层共享取消域）：同一 `AbortController` 并发调度有界（上限 4）各模型组 `embeddingRecall` 与 1 次全局 `fullTextRecall`（`mixedRecall`），任一非取消错误立即中止其余分支并在全部 settle 后抛出首错；外部 `stopSignal` 中止时保留已完成分组的已消耗用量
+  └── Step 4（统一合并与分账）：各组向量结果经 `concatWeightedRecallLists` 合并（单组 `length === 1` 原生直通零回归），并按模型聚合 `embeddingUsages` 与总 `tokens`
               │
               ▼
 Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
@@ -83,7 +81,7 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 
 #### 3. 实体 ID 规范化与 `opsPerf` 多组聚合（P1 #6 / #7）
 - **实体 ID 规范化**：`getAppResourceKey`、`buildNativeRecallGroupSpecs`、`loadWorkflowDatasetResources` 对 `datasetIds`、`snapshotIds` 与 `Map` key 统一使用 `normalizeEntityId`（仅规范化 24 位 Hex 实体 ID，保留非 Hex 模型名/工具 ID 原样大小写）；`service.ts`、`dispatch/dataset/search.ts`、`agent/sub/dataset/index.ts` 鉴权后向底座传入权威 ID 列表 `datasets.map((d) => String(d._id))`，杜绝历史大写 Hex ObjectId 失配。
-- **自动重排统一错误与探测收口**：在 `packages/global/core/dataset/search/utils.ts` 统一维护 `AutoRerankStatusSchema` / `AutoRerankStatus`（`available` / `unconfigured` / `unauthorized`）及 `createMultiEmbeddingRerankError`（区分 `unconfigured` / `unauthorized` / `disabled`）；在 `packages/service/core/dataset/search/autoRerank.ts` 拆分为只读探测 `inspectAutoRerankModel` 与严格解析 `resolveAutoRerankModel`。
+- **自动重排统一错误与探测收口**：在 `packages/global/core/dataset/search/utils.ts` 统一维护 `AutoRerankStatusReadSchema` / `AutoRerankStatus`（`available` / `unconfigured` / `unauthorized`）及 `createMultiEmbeddingRerankError`（区分 `unconfigured` / `unauthorized` / `disabled`）；在 `packages/service/core/dataset/search/autoRerank.ts` 拆分为只读探测 `inspectAutoRerankModel` 与严格解析 `resolveAutoRerankModel`，并导出 `isAutoRerankAuthError` 供资源权限层复用。
 - **`opsPerf` 多组聚合**（`packages/service/common/opsPerf/context.ts` & `datasetSearch.ts`）：新增 `updatePerfContext` 原子更新函数：
   - `trackDatasetEmbeddingPerf` 不覆盖外层已写入的多模型 `detail.embeddingModel`（仅在为空时补写或去重拼接）；
   - `recordDatasetSearchFilterPerf`、`recordDatasetVectorRoutePerf`、`recordDatasetPgRoutePerf` 在多组并行下累计过滤计数、对 `totalIndexCount` 求和、对 `maxDatasetIndexCount` / `hnswEfSearch` / `pgMaxRows` 取最大值并按汇总 `totalIndexCount` 重算 `dims.indexScale`、对 `pgUsesHnsw` 取逻辑或，消除后写覆写先写。
@@ -108,7 +106,7 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
    - `loadWorkflowAutoRerankModelResource` 复用 `resolveAutoRerankModel`；匿名分享访客（`isAnonymousVisitor === true`）禁用成员 ACL 回退，仅认已发布快照，防止无快照旧链接越权回退到发布者权限。
    - 工作流知识库节点与 Agent 知识库子工具共用 `resolveWorkflowDatasetSearchModels`：`fullTextRecall` 提前分支保持老应用兼容；跨模型非全文文本检索最终未解析到可用 `rerankModel`（含显式模型停用且无可回退默认模型）时前置抛错，不静默关闭重排。
 3. **插件/系统工具反向调用收口**（`packages/service/support/invoke/{type,invoke}.ts`、`dispatch/child/runTool.ts`、`dispatch/ai/agent/sub/tool/index.ts`、`projects/app/src/service/core/dataset/invokeSearch.ts`）：
-   - `InvokeSessionSchema` 新增专用字段 `autoRerankAuthorization: { modelId, datasetGroups }`；`resolveSystemToolAutoRerankModelId` + `prepareSystemToolInvoke` 仅在工具拥有 `dataset:read` 权限、存在静态已授权多库组且全局默认 Rerank 命中同团队应用发布快照时签发该受限授权，绝不混入通用 `authorizedModelIds`。
+   - `InvokeSessionSchema` 新增专用字段 `autoRerankAuthorization: { modelId, datasetGroups }`；异步 `prepareSystemToolInvoke` 仅在工具拥有 `dataset:read` 权限、存在静态已授权多库组且全局默认 Rerank 命中同团队应用发布快照时签发该受限授权，绝不混入通用 `authorizedModelIds`。
    - `createInvokeDatasetSearchRuntime` 仅在请求库全属于已授权静态库组且命中 `autoRerankAuthorization.modelId` 时放行自动重排；低权限成员与匿名外链均可继承已发布工具的自动重排授权，且无法扩大显式模型调用权限。
 
 ### 2.5 前端 UI、文档与全语言 i18n
@@ -116,13 +114,13 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 1. **`createWithFiles` & `InputTypeConfig`**：
    - `projects/app/src/pages/api/core/dataset/createWithFiles.ts` 与 `CreateDatasetWithFilesResponseSchema` 补齐 `vectorModel.modelId`；
    - `NodePluginIO/InputTypeConfig.tsx` 透传并保留 `vectorModel`。
-2. **目录状态与 5 处强提示交互**：
-   - `/api/core/ai/model/catalog` 返回 `autoRerankStatus`（`available` / `unconfigured` / `unauthorized`）；共享 hook `projects/app/src/web/core/dataset/hooks/useAutoRerankAvailability.ts` 消费 `useUserModelStore` 中的 `autoRerankStatus`（并向 `DatasetSelectModal`、`DatasetParamsModal`、`SearchParamsTip` 提供一致的 `autoRerankBlockReason`）。
-   - `DatasetSelectModal.tsx`：解除不同 Embedding 模型互斥限制、跨目录缓存 `vectorModel` 并在已选列表展示索引模型标签；透传 `usingReRank` 与 `searchMode`，当跨模型且未显式开启重排、非全文且 `autoRerankBlockReason` 存在时，底部显示红色提示并在点「确认」时 toast 拦截。
-   - `DatasetParamsModal.tsx` & `SearchParamsTip.tsx`：默认重排可用时展示「自动」并隐藏无效的最低相关度阈值；未配置或无权限时展示红色「需配置重排」标识与原因说明，参数弹窗点「完成」时 toast 拦截。
-   - 工作流前置校验（`packages/workflow-core/src/validation/resource.ts`、`projects/app/src/web/core/workflow/{modelData,issueView}.ts`、`check/{check,message}.ts`）：按需在存在多模型节点时拉取 `autoRerankStatus`；未配置默认重排时在运行/保存并发布阶段报 `multi_embedding_rerank_unconfigured` 并展示完整本地化提示。
+2. **目录状态与前端交互收口**：
+   - `/api/core/ai/model/catalog` 返回 `autoRerankStatus`（`available` / `unconfigured` / `unauthorized`），经 `catalogApi.ts` 的 `AutoRerankStatusReadSchema` 在读取边界归一。
+   - `DatasetSelectModal.tsx`：解除不同 Embedding 模型互斥限制、跨目录缓存 `vectorModel` 并在已选列表展示索引模型标签；内联按需查询 `autoRerankStatus`，系统未配置默认重排（`unconfigured`）或新引入跨模型绑定但个人无权（`unauthorized` 且打开弹窗前非多模型）时底部红色提示并在点「确认」时 toast 拦截；对打开前已是多模型的应用放行 `unauthorized` 以便协作者微调已继承快照（无快照时由后端发布兜底拒绝）。
+   - `DatasetParamsModal.tsx` & `SearchParamsTip.tsx`：纯同步判断跨模型非全文且未手动开启重排，进入「自动」态——参数弹窗隐藏右侧重排开关、仅展示「自动」标识与说明并隐藏无效最低相关度滑块，不展示红标也不在「完成」时拦截。
+   - 工作流前置校验（`packages/global/common/workflow/reference.ts` 共享 `collectStaticAutoRerankDatasetInputs`、`packages/workflow-core/src/validation/resource.ts`、`projects/app/src/web/core/workflow/{modelData,issueView}.ts`、`check/{check,message}.ts`）：按需在存在多模型节点时拉取 `autoRerankStatus`；未配置默认重排时在运行/保存并发布阶段报 `multi_embedding_rerank_unconfigured` 并展示完整本地化提示。
 3. **全语言 i18n（6 语言：`zh-CN`、`en`、`zh-Hant`、`ko-KR`、`tr-TR`、`ar`）与 OpenAPI / SDK**：
-   - 同步维护 6 语言文案与 `AutoRerankStatusSchema`、`/core/dataset/search` OpenAPI 规范、中英文参考文档及 4 语言 SDK 生成物。
+   - 同步维护 6 语言文案（含更新重建索引确认提示 `confirm_to_rebuild_embedding_tip`）与 `AutoRerankStatusReadSchema`、`/core/dataset/search` OpenAPI 规范、中英文参考文档及 4 语言 SDK 生成物。
 
 ---
 

@@ -1,4 +1,3 @@
-import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
@@ -20,7 +19,6 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { addDays } from 'date-fns';
 
 const mockGetToolFilePrefix = vi.hoisted(() => vi.fn());
 const mockUploadChatFile = vi.hoisted(() => vi.fn());

@@ -68,7 +68,7 @@
   "dataset_name_placeholder": "Veri kümesine bir ad ver",
   "confirm_delete_collection": "{{num }} dosya silinsin mi?",
   "confirm_import_images": "Toplam {{num}} görsel | Oluşturmayı onayla",
-  "confirm_to_rebuild_embedding_tip": "Veri kümesinin dizini değiştirilsin mi?\nDizin değiştirmek çok ağır bir işlemdir; veri kümesindeki tüm verilerin yeniden dizinlenmesi gerekir ve uzun sürebilir. Hesabındaki kalan puanın yeterli olduğundan emin ol.\n\nAyrıca bu veri kümesini seçen uygulamaları da güncellemelisin; farklı embedding modelli veri kümeleriyle karışık kullanılmamalı.",
+  "confirm_to_rebuild_embedding_tip": "Veri kümesinin dizini değiştirilsin mi?\nDizin değiştirmek çok ağır bir işlemdir; veri kümesindeki tüm verilerin yeniden dizinlenmesi gerekir ve uzun sürebilir. Hesabındaki kalan puanın yeterli olduğundan emin ol.\n\nAyrıca bu veri kümesini kullanan uygulamalar farklı gömme modellerine sahip veri kümelerini de içeriyorsa, sistem varsayılan yeniden sıralama modelinin yapılandırıldığından veya sonuç yeniden sıralamanın manuel olarak açıldığından emin olun.",
   "core.dataset.Image collection": "Görsel koleksiyonu",
   "core.dataset.import.Adjust parameters": "Parametreleri ayarla",
   "custom_data_process_params": "Özel",

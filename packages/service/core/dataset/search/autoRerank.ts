@@ -1,3 +1,4 @@
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -31,21 +32,24 @@ const hasNormalizedModelId = (
   return false;
 };
 
-/** 仅识别成员/模型权限类错误为 unauthorized；数据库/Redis 等基础设施异常原样上抛。 */
-const isAutoRerankAuthError = (error: unknown): boolean => {
-  if (error instanceof UserError) return true;
-  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+const AUTO_RERANK_AUTH_ERROR_CODES = new Set<unknown>([
+  ERROR_ENUM.unAuthModel,
+  ModelErrEnum.unAuthModel,
+  TeamErrEnum.unAuthTeam
+]);
+
+/** 仅识别成员/模型权限类错误为 unauthorized；停用/不存在/数据库/Redis 等非权限异常原样上抛。 */
+export const isAutoRerankAuthError = (error: unknown): boolean => {
+  if (AUTO_RERANK_AUTH_ERROR_CODES.has(error)) return true;
+  if (error instanceof UserError) {
+    return AUTO_RERANK_AUTH_ERROR_CODES.has(error.message);
+  }
   if (typeof error === 'object' && error !== null) {
     const statusText = 'statusText' in error ? error.statusText : undefined;
     const message = 'message' in error ? error.message : undefined;
-    if (
-      statusText === TeamErrEnum.unAuthTeam ||
-      statusText === ModelErrEnum.unAuthModel ||
-      message === TeamErrEnum.unAuthTeam ||
-      message === ModelErrEnum.unAuthModel
-    ) {
-      return true;
-    }
+    return (
+      AUTO_RERANK_AUTH_ERROR_CODES.has(statusText) || AUTO_RERANK_AUTH_ERROR_CODES.has(message)
+    );
   }
   return false;
 };

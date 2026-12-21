@@ -5,16 +5,12 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   hasMultipleDatasetEmbeddingModels,
   type AutoRerankStatus
 } from '@fastgpt/global/core/dataset/search/utils';
 import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
-import {
-  getSelectedInputRenderType,
-  nodeInputIsReference
-} from '@fastgpt/global/common/workflow/reference';
+import { collectStaticAutoRerankDatasetInputs } from '@fastgpt/global/common/workflow/reference';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -147,77 +143,13 @@ export const checkAgentResourceIssues = ({
 /** 收集节点内静态绑定多 Embedding 知识库且未显式开启重排（非全文）的输入键。 */
 export const collectMultiEmbeddingAutoRerankInputKeys = (
   data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
-): string[] => {
-  const inputKeys: string[] = [];
-  const inputs = new Map(data.inputs.map((input) => [input.key, input]));
-  const isAgentNode = data.flowNodeType === FlowNodeTypeEnum.agent;
-  const isDatasetSearchOrAgent =
-    data.flowNodeType === FlowNodeTypeEnum.datasetSearchNode || isAgentNode;
-
-  if (isDatasetSearchOrAgent) {
-    const datasetsInput = inputs.get(NodeInputKeyEnum.datasetSelectList);
-    const searchModeInput = inputs.get(NodeInputKeyEnum.datasetSearchMode);
-    const usingReRankInput = inputs.get(NodeInputKeyEnum.datasetSearchUsingReRank);
-    const searchMode =
-      searchModeInput && !nodeInputIsReference(searchModeInput)
-        ? (searchModeInput.value ?? searchModeInput.defaultValue)
-        : undefined;
-    const usingReRank =
-      usingReRankInput && !nodeInputIsReference(usingReRankInput)
-        ? (usingReRankInput.value ?? usingReRankInput.defaultValue)
-        : undefined;
-    if (
-      datasetsInput &&
-      !nodeInputIsReference(datasetsInput) &&
-      Array.isArray(datasetsInput.value) &&
-      searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-      usingReRank !== true &&
-      hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
-    ) {
-      inputKeys.push(NodeInputKeyEnum.datasetSelectList);
-    }
-  }
-
-  const datasetParamsInput = inputs.get(NodeInputKeyEnum.datasetParams);
-  if (
-    datasetParamsInput &&
-    !nodeInputIsReference(datasetParamsInput) &&
-    typeof datasetParamsInput.value === 'object' &&
-    datasetParamsInput.value !== null &&
-    !Array.isArray(datasetParamsInput.value)
-  ) {
-    const params = datasetParamsInput.value as {
-      datasets?: unknown;
-      searchMode?: unknown;
-      usingReRank?: unknown;
-    };
-    if (
-      Array.isArray(params.datasets) &&
-      params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
-      params.usingReRank !== true &&
-      hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(params.datasets))
-    ) {
-      inputKeys.push(NodeInputKeyEnum.datasetParams);
-    }
-  }
-
-  for (const input of data.inputs) {
-    if (
-      nodeInputIsReference(input) ||
-      getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset ||
-      (isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList) ||
-      input.key === NodeInputKeyEnum.datasetParams ||
-      !Array.isArray(input.value)
-    ) {
-      continue;
-    }
-    if (hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(input.value))) {
-      inputKeys.push(input.key);
-    }
-  }
-
-  return inputKeys;
-};
+): string[] =>
+  collectStaticAutoRerankDatasetInputs(data)
+    .filter(
+      ({ value }) =>
+        Array.isArray(value) && hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(value))
+    )
+    .map(({ inputKey }) => inputKey);
 
 /** 判断节点是否依赖系统默认重排模型（用于按需读取模型目录中的 `autoRerankStatus`）。 */
 export const hasMultiEmbeddingAutoRerankRequirement = (

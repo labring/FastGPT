@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { getAutoRerankStatus, getModelDefault } from '@/web/core/ai/model/modelData';
-import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
+import { getModelDefault } from '@/web/core/ai/model/modelData';
 import {
   Box,
   Button,
@@ -171,17 +170,11 @@ const DatasetParamsModal = ({
 
   const showReRank = usingReRank !== undefined;
 
-  const {
-    isCandidate: isAutoRerankCandidate,
-    isAutoReRank,
-    autoRerankStatus,
-    autoRerankBlockReason
-  } = useAutoRerankAvailability({
-    hasMultiEmbeddingModels,
-    searchMode: searchModeWatch,
-    usingReRank: usingReRankWatch,
-    enabled: showReRank
-  });
+  const isAutoReRank =
+    showReRank &&
+    !usingReRankWatch &&
+    hasMultiEmbeddingModels &&
+    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
 
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;
@@ -229,21 +222,6 @@ const DatasetParamsModal = ({
                   setCurrentTabType(SearchSettingTabEnum.queryExtension);
                   return;
                 }
-                if (showReRank && isAutoRerankCandidate) {
-                  const effectiveStatus =
-                    autoRerankStatus ?? (await getAutoRerankStatus().catch(() => undefined));
-                  if (effectiveStatus === 'unconfigured' || effectiveStatus === 'unauthorized') {
-                    toast({
-                      status: 'warning',
-                      title:
-                        effectiveStatus === 'unauthorized'
-                          ? t('dataset:search_default_rerank_unauthorized')
-                          : t('dataset:search_default_rerank_not_configured')
-                    });
-                    setCurrentTabType(SearchSettingTabEnum.searchMode);
-                    return;
-                  }
-                }
                 onSuccess(formatDatasetParamsForSubmit(values));
                 onClose();
               })()
@@ -286,8 +264,8 @@ const DatasetParamsModal = ({
         {currentTabType === SearchSettingTabEnum.searchMode && (
           <Box pt={1}>
             <LeftRadio<DatasetSearchModeEnum>
-              py={2.5}
-              gridGap={4}
+              py={2}
+              gridGap={3}
               list={[
                 {
                   title: t('common:core.dataset.search.mode.embedding'),
@@ -350,7 +328,7 @@ const DatasetParamsModal = ({
             />
             {/* Rerank */}
             <>
-              <HStack mt={6} justifyContent={'space-between'}>
+              <HStack mt={4} justifyContent={'space-between'}>
                 <FormLabel>
                   {t('common:core.dataset.search.ReRank')}
                   <QuestionTip ml={0.5} label={t('common:core.dataset.search.ReRank desc')} />
@@ -359,58 +337,42 @@ const DatasetParamsModal = ({
                   <Box color={'myGray.500'} fontSize={'sm'}>
                     {t('common:core.ai.Not deploy rerank model')}
                   </Box>
+                ) : isAutoReRank ? (
+                  <Box
+                    px={2}
+                    py={0.5}
+                    borderRadius={'sm'}
+                    bg={'primary.50'}
+                    color={'primary.600'}
+                    fontSize={'xs'}
+                    fontWeight={'medium'}
+                  >
+                    {t('common:core.dataset.search.auto_rerank_label')}
+                  </Box>
                 ) : (
-                  <HStack spacing={2} alignItems={'center'}>
-                    {isAutoReRank && (
-                      <Box
-                        px={2}
-                        py={0.5}
-                        borderRadius={'sm'}
-                        bg={'primary.50'}
-                        color={'primary.600'}
-                        fontSize={'xs'}
-                        fontWeight={'medium'}
-                      >
-                        {t('common:core.dataset.search.auto_rerank_label')}
-                      </Box>
-                    )}
-                    {autoRerankBlockReason && (
-                      <Box
-                        px={2}
-                        py={0.5}
-                        borderRadius={'sm'}
-                        bg={'red.50'}
-                        color={'red.600'}
-                        fontSize={'xs'}
-                        fontWeight={'medium'}
-                      >
-                        {t('common:core.dataset.search.rerank_required_label')}
-                      </Box>
-                    )}
-                    <Switch
-                      {...register('usingReRank')}
-                      onChange={async (event) => {
-                        const enabled = event.target.checked;
-                        const wasEnabled = getValues('usingReRank');
-                        setValue('usingReRank', enabled, { shouldDirty: true });
-                        // 只在关闭→开启的用户操作中初始化，打开弹窗和目录更新均不改模型值。
-                        if (!enabled || wasEnabled) return;
-                        const currentModelId = getValues('rerankModelId');
-                        if (!isEmptyModelValue(currentModelId ?? rerankModel)) return;
-                        const model = await getModelDefault({ modelType: ModelTypeEnum.rerank });
-                        if (
-                          model &&
-                          getValues('usingReRank') &&
-                          getValues('rerankModelId') === currentModelId
-                        ) {
-                          setValue('rerankModelId', model.modelId, { shouldDirty: true });
-                        }
-                      }}
-                    />
-                  </HStack>
+                  <Switch
+                    {...register('usingReRank')}
+                    onChange={async (event) => {
+                      const enabled = event.target.checked;
+                      const wasEnabled = getValues('usingReRank');
+                      setValue('usingReRank', enabled, { shouldDirty: true });
+                      // 只在关闭→开启的用户操作中初始化，打开弹窗和目录更新均不改模型值。
+                      if (!enabled || wasEnabled) return;
+                      const currentModelId = getValues('rerankModelId');
+                      if (!isEmptyModelValue(currentModelId ?? rerankModel)) return;
+                      const model = await getModelDefault({ modelType: ModelTypeEnum.rerank });
+                      if (
+                        model &&
+                        getValues('usingReRank') &&
+                        getValues('rerankModelId') === currentModelId
+                      ) {
+                        setValue('rerankModelId', model.modelId, { shouldDirty: true });
+                      }
+                    }}
+                  />
                 )}
               </HStack>
-              {showReRank && isAutoReRank && (
+              {isAutoReRank && (
                 <Flex
                   mt={2}
                   px={3}
@@ -424,26 +386,6 @@ const DatasetParamsModal = ({
                 >
                   <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
                   <Box>{t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}</Box>
-                </Flex>
-              )}
-              {showReRank && autoRerankBlockReason && (
-                <Flex
-                  mt={2}
-                  px={3}
-                  py={2}
-                  borderRadius={'md'}
-                  bg={'red.50'}
-                  color={'red.600'}
-                  fontSize={'xs'}
-                  alignItems={'flex-start'}
-                  gap={1.5}
-                >
-                  <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
-                  <Box>
-                    {autoRerankBlockReason === 'unauthorized'
-                      ? t('common:core.dataset.search.multi_embedding_rerank_unauthorized_desc')
-                      : t('common:core.dataset.search.multi_embedding_rerank_unconfigured_desc')}
-                  </Box>
                 </Flex>
               )}
               {usingReRankWatch && (

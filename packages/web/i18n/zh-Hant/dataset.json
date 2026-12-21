@@ -69,7 +69,7 @@
   "dataset_name_placeholder": "給知識庫取一個名字",
   "confirm_delete_collection": "確認刪除 {{num }} 個文件？",
   "confirm_import_images": "共 {{num}} 張圖片 | 確認創建",
-  "confirm_to_rebuild_embedding_tip": "確定要為資料集切換索引嗎？\n切換索引是一個重要的操作，需要對您資料集內所有資料重新建立索引，可能需要較長時間，請確保帳號內剩餘點數充足。\n\n此外，您還需要注意修改使用此資料集的應用程式，避免與其他索引模型資料集混用。",
+  "confirm_to_rebuild_embedding_tip": "確定要為資料集切換索引嗎？\n切換索引是一個重要的操作，需要對您資料集內所有資料重新建立索引，可能需要較長時間，請確保帳號內剩餘點數充足。\n\n此外，若關聯應用程式包含其他索引模型的資料集，請確保系統已設定預設重排模型或已手動開啟結果重排。",
   "core.dataset.Image collection": "圖片數據集",
   "core.dataset.import.Adjust parameters": "調整參數",
   "custom_data_process_params": "自訂",

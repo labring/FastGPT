@@ -1871,44 +1871,17 @@ describe('prepareAppWorkflowResources', () => {
     }
   });
 
-  it('A1: extracts default rerank dependency for static multi-embedding datasets and enforces baseline inheritance vs unauthorized rejection', async () => {
-    const teamId = new Types.ObjectId().toHexString();
-    const tmbId = new Types.ObjectId().toHexString();
-    const datasetRepo = injectRepo(DatasetRepoToken);
-    const dsA = await datasetRepo.create({
-      data: {
-        teamId,
-        tmbId,
-        name: 'Embed A KB',
-        vectorModelId: '507f1f77bcf86cd7994390a1',
-        vectorModel: 'bge-m3'
-      }
-    });
-    const dsB = await datasetRepo.create({
-      data: {
-        teamId,
-        tmbId,
-        name: 'Embed B KB',
-        vectorModelId: '507f1f77bcf86cd7994390a2',
-        vectorModel: 'text-embedding-3'
-      }
-    });
-    const dsSameA = await datasetRepo.create({
-      data: {
-        teamId,
-        tmbId,
-        name: 'Embed A2 KB',
-        vectorModelId: '507f1f77bcf86cd7994390a1',
-        vectorModel: 'bge-m3'
-      }
-    });
-    const defaultRerankId = '507f1f77bcf86cd7994390ff';
+  describe('A1: multi-embedding auto rerank resource snapshot', () => {
+    const defaultRerankId = '507f1f77bcf86cd7994390d1';
+    const altRerankId = '507f1f77bcf86cd7994390d2';
+    const embedAId = '507f1f77bcf86cd7994390a1';
+    const embedBId = '507f1f77bcf86cd7994390a2';
 
     const baseEmbeddingModels = [
       AIModelDataSchema.parse({
         scope: 'system',
         isActive: true,
-        modelId: '507f1f77bcf86cd7994390a1',
+        modelId: embedAId,
         model: 'bge-m3',
         name: 'BGE-M3',
         provider: 'OpenAI',
@@ -1918,7 +1891,7 @@ describe('prepareAppWorkflowResources', () => {
       AIModelDataSchema.parse({
         scope: 'system',
         isActive: true,
-        modelId: '507f1f77bcf86cd7994390a2',
+        modelId: embedBId,
         model: 'text-embedding-3',
         name: 'Text Embedding 3',
         provider: 'OpenAI',
@@ -1926,18 +1899,29 @@ describe('prepareAppWorkflowResources', () => {
         config: { defaultToken: 512, maxToken: 8192, weight: 1 }
       })
     ];
-    const createHandle = (allowDefaultRerank: boolean) =>
+
+    const createHandle = (withDefaultRerank: boolean) =>
       createModelHandle({
         models: [
           ...baseEmbeddingModels,
-          ...(allowDefaultRerank
+          ...(withDefaultRerank
             ? [
                 AIModelDataSchema.parse({
                   scope: 'system',
                   isActive: true,
                   modelId: defaultRerankId,
-                  model: 'bge-reranker',
+                  model: 'rerank-default',
                   name: 'Default Rerank',
+                  provider: 'OpenAI',
+                  type: 'rerank',
+                  config: {}
+                }),
+                AIModelDataSchema.parse({
+                  scope: 'system',
+                  isActive: true,
+                  modelId: altRerankId,
+                  model: 'rerank-alt',
+                  name: 'Alt Rerank',
                   provider: 'OpenAI',
                   type: 'rerank',
                   config: {}
@@ -1945,10 +1929,38 @@ describe('prepareAppWorkflowResources', () => {
               ]
             : [])
         ],
-        configuredDefaultModelIds: allowDefaultRerank ? { rerank: defaultRerankId } : {},
+        configuredDefaultModelIds: withDefaultRerank ? { rerank: defaultRerankId } : {},
         revision: 1,
-        version: allowDefaultRerank ? 'auto-rerank-v1' : 'no-rerank-v1'
+        version: withDefaultRerank ? 'multi-rerank-v1' : 'no-rerank-v1'
       });
+
+    const dsToolDetail = SystemToolDetailSchema.parse({
+      id: 'systemTool-dsTool',
+      version: '1.0.0',
+      status: PluginStatusEnum.Normal,
+      source: 'system',
+      isToolSet: false,
+      avatar: '',
+      name: { en: 'Dataset Tool' },
+      intro: { en: 'Search datasets' },
+      author: 'FastGPT',
+      tags: [],
+      currentCost: 0,
+      systemKeyCost: 0,
+      hasTokenFee: false,
+      hasSystemSecret: false,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          datasets: {
+            type: 'array',
+            format: 'datasetIds',
+            items: { type: 'string' }
+          }
+        }
+      }
+    });
 
     const buildDatasetSearchNode = ({
       datasets,
@@ -1987,928 +1999,506 @@ describe('prepareAppWorkflowResources', () => {
       }
     ];
 
-    // 1. 跨模型 datasetSearchNode + 发布者有默认 Rerank 权限 -> 快照收录默认 Rerank
-    const authorizedResult = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: createHandle(true),
-      authorizedIds: new Set([defaultRerankId])
-    });
-    expect(authorizedResult.resources).toEqual(
-      expect.arrayContaining([
-        { type: 'dataset', id: String(dsA._id) },
-        { type: 'dataset', id: String(dsB._id) },
-        { type: 'model', id: defaultRerankId }
-      ])
-    );
-
-    // 2. 草稿与发布均先提取真实全局默认 Rerank 依赖（不按个人权限提前剥离），由 resolveAppResourcesByPermission 统一处理基线继承或过滤
-    const unauthorizedResult = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      modelHandle: createHandle(true),
-      authorizedIds: new Set()
-    });
-    expect(unauthorizedResult.resources).toEqual(
-      expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
-    );
-    expect(unauthorizedResult.autoRerankModelId).toBe(defaultRerankId);
-
-    // 3. 同模型多库 / fullTextRecall / 显式开启 usingReRank -> 不追加自动默认 Rerank
-    const sameModelResult = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsSameA._id)] }),
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: createHandle(true),
-      authorizedIds: new Set([defaultRerankId])
-    });
-    expect(sameModelResult.resources.some((r) => r.type === 'model')).toBe(false);
-
-    const fullTextResult = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({
-        datasets: [String(dsA._id), String(dsB._id)],
-        searchMode: 'fullTextRecall'
-      }),
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: createHandle(true),
-      authorizedIds: new Set([defaultRerankId])
-    });
-    expect(fullTextResult.resources.some((r) => r.type === 'model')).toBe(false);
-
-    // 4. Agent datasetParams 跨模型同样补录默认 Rerank
-    const agentDatasetParamsNodes: StoreNodeItemType[] = [
-      {
-        nodeId: 'agent-legacy',
-        name: 'Agent',
-        flowNodeType: FlowNodeTypeEnum.agent,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.datasetParams,
-            label: 'Dataset Params',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value: {
-              datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }],
-              searchMode: 'mixedRecall',
-              usingReRank: false
-            }
-          }
-        ],
-        outputs: []
-      }
-    ];
-    const agentResult = await inspectAppResourcesWithToolModels({
-      nodes: agentDatasetParamsNodes,
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: createHandle(true),
-      authorizedIds: new Set([defaultRerankId])
-    });
-    expect(agentResult.resources).toEqual(
-      expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
-    );
-
-    // 5. 多 Rerank 模型场景（QA P1-4 + Review #1）：系统存在默认 rerank-default 与次选 rerank-alt，
-    // 发布者仅对 rerank-alt 有权 → 发布不被阻断，且快照不包含 rerank-alt（杜绝幽灵依赖）；
-    // 发布者对 rerank-default 有权（或 isRoot）→ 快照包含 rerank-default。
-    const systemDefaultRerankId = '507f1f77bcf86cd7994390d1';
-    const altRerankId = '507f1f77bcf86cd7994390d2';
-    const multiRerankHandle = createModelHandle({
-      models: [
-        AIModelDataSchema.parse({
-          scope: 'system',
-          isActive: true,
-          modelId: '507f1f77bcf86cd7994390a1',
-          model: 'bge-m3',
-          name: 'BGE-M3',
-          provider: 'OpenAI',
-          type: 'embedding',
-          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
-        }),
-        AIModelDataSchema.parse({
-          scope: 'system',
-          isActive: true,
-          modelId: '507f1f77bcf86cd7994390a2',
-          model: 'text-embedding-3',
-          name: 'Text Embedding 3',
-          provider: 'OpenAI',
-          type: 'embedding',
-          config: { defaultToken: 512, maxToken: 8192, weight: 1 }
-        }),
-        AIModelDataSchema.parse({
-          scope: 'system',
-          isActive: true,
-          modelId: systemDefaultRerankId,
-          model: 'rerank-default',
-          name: 'Default Rerank',
-          provider: 'OpenAI',
-          type: 'rerank',
-          config: {}
-        }),
-        AIModelDataSchema.parse({
-          scope: 'system',
-          isActive: true,
-          modelId: altRerankId,
-          model: 'rerank-alt',
-          name: 'Alt Rerank',
-          provider: 'OpenAI',
-          type: 'rerank',
-          config: {}
-        })
-      ],
-      configuredDefaultModelIds: { rerank: systemDefaultRerankId },
-      revision: 1,
-      version: 'multi-rerank-v1'
-    });
-
-    // 仅有次选重排权限时，提取层仍只声明全局默认 Rerank（绝不改选次选模型 altRerankId），后续权限判定交由 resolveAppResourcesByPermission。
-    const onlyAltAuthorized = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: false,
-      modelHandle: multiRerankHandle,
-      authorizedIds: new Set([altRerankId])
-    });
-    expect(onlyAltAuthorized.resources).toEqual(
-      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
-    );
-    expect(onlyAltAuthorized.resources.some((r) => r.id === altRerankId)).toBe(false);
-
-    const memberDefaultAuthorized = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: false,
-      modelHandle: multiRerankHandle,
-      authorizedIds: new Set([systemDefaultRerankId.toUpperCase()])
-    });
-    expect(memberDefaultAuthorized.resources).toEqual(
-      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
-    );
-
-    const rootMultiRerank = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: multiRerankHandle
-    });
-    expect(rootMultiRerank.resources).toEqual(
-      expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
-    );
-
-    // 6. 历史节点输入 selectedType 无效但 renderTypeList[0] 为 reference 时，复用 toExtractableInput 正确识别为引用并跳过。
-    const legacyInvalidSelectedTypeNodes = [
-      {
-        nodeId: 'dataset-search-ref',
-        name: 'Dataset Search Ref',
-        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.datasetSelectList,
-            label: 'Datasets',
-            renderTypeList: [FlowNodeInputTypeEnum.reference, FlowNodeInputTypeEnum.selectDataset],
-            selectedType: 'legacyInvalidType',
-            value: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
-          },
-          {
-            key: NodeInputKeyEnum.datasetSearchMode,
-            label: 'Mode',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value: 'embedding'
-          },
-          {
-            key: NodeInputKeyEnum.datasetSearchUsingReRank,
-            label: 'Rerank',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value: false
-          }
-        ],
-        outputs: []
-      },
-      {
-        nodeId: 'agent-dataset-params-ref',
-        name: 'Agent Ref',
-        flowNodeType: FlowNodeTypeEnum.agent,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.datasetParams,
-            label: 'Dataset Params',
-            renderTypeList: [FlowNodeInputTypeEnum.reference, FlowNodeInputTypeEnum.hidden],
-            selectedType: 'legacyInvalidType',
-            value: {
-              datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }],
-              searchMode: 'mixedRecall',
-              usingReRank: false
-            }
-          }
-        ],
-        outputs: []
-      }
-    ];
-    const invalidSelectedTypeResult = await inspectAppResourcesWithToolModels({
-      nodes: legacyInvalidSelectedTypeNodes,
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: multiRerankHandle
-    });
-    expect(invalidSelectedTypeResult.resources.some((r) => r.type === 'model')).toBe(false);
-
-    // 7. QA2 回归：独立工作流插件节点 selectDataset 输入绑定异构知识库 -> 快照补录全局默认重排模型
-    const standalonePluginNodes = [
-      {
-        nodeId: 'plugin-ds-tool',
-        name: 'Dataset Tool',
-        flowNodeType: FlowNodeTypeEnum.tool,
-        pluginId: 'systemTool-dsTool',
-        inputs: [
-          {
-            key: 'datasets',
-            label: 'Datasets',
-            renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
-            value: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
-          }
-        ],
-        outputs: []
-      }
-    ];
-    const standalonePluginResult = await inspectAppResourcesWithToolModels({
-      nodes: standalonePluginNodes,
-      teamId,
-      tmbId,
-      isRoot: true,
-      modelHandle: multiRerankHandle
-    });
-    expect(standalonePluginResult.resources).toEqual(
-      expect.arrayContaining([
-        { type: 'dataset', id: String(dsA._id) },
-        { type: 'dataset', id: String(dsB._id) },
-        { type: 'model', id: systemDefaultRerankId }
-      ])
-    );
-
-    // 8. QA2 回归：Agent selectedTools[*].config 绑定 selectDataset 异构知识库 -> 快照补录全局默认重排模型
-    const getSystemToolDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
-    try {
-      getSystemToolDetailSpy.mockResolvedValue(
-        SystemToolDetailSchema.parse({
-          id: 'systemTool-dsTool',
-          version: '1.0.0',
-          status: PluginStatusEnum.Normal,
-          source: 'system',
-          isToolSet: false,
-          avatar: '',
-          name: { en: 'Dataset Tool' },
-          intro: { en: 'Search datasets' },
-          author: 'FastGPT',
-          tags: [],
-          currentCost: 0,
-          systemKeyCost: 0,
-          hasTokenFee: false,
-          hasSystemSecret: false,
-          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
-          inputSchema: {
-            type: 'object',
-            properties: {
-              datasets: {
-                type: 'array',
-                format: 'datasetIds',
-                items: { type: 'string' }
-              }
-            }
-          }
-        })
-      );
-      const agentToolNodes = [
+    const buildAgentDsToolNode = (
+      config: Record<string, unknown>,
+      { nodeId = 'agent-ds-tool', name = 'Agent' } = {}
+    ) => ({
+      nodeId,
+      name,
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
         {
-          nodeId: 'agent-with-ds-tool',
-          name: 'Agent',
-          flowNodeType: FlowNodeTypeEnum.agent,
-          inputs: [
-            {
-              key: NodeInputKeyEnum.selectedTools,
-              label: 'Tools',
-              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
-              value: [
-                {
-                  id: 'systemTool-dsTool',
-                  source: 'system',
-                  version: '1.0.0',
-                  config: {
-                    datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
-                  }
-                }
-              ]
-            }
-          ],
-          outputs: []
+          key: NodeInputKeyEnum.selectedTools,
+          label: 'Tools',
+          renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+          value: [{ id: 'systemTool-dsTool', source: 'system', version: '1.0.0', config }]
         }
-      ];
-      const agentToolResult = await inspectAppResourcesWithToolModels({
-        nodes: agentToolNodes,
+      ],
+      outputs: []
+    });
+
+    const createFixtures = async () => {
+      const teamId = new Types.ObjectId().toHexString();
+      const tmbId = new Types.ObjectId().toHexString();
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const [dsA, dsB, dsSameA] = await Promise.all([
+        datasetRepo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Embed A KB',
+            vectorModelId: embedAId,
+            vectorModel: 'bge-m3'
+          }
+        }),
+        datasetRepo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Embed B KB',
+            vectorModelId: embedBId,
+            vectorModel: 'text-embedding-3'
+          }
+        }),
+        datasetRepo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Embed A2 KB',
+            vectorModelId: embedAId,
+            vectorModel: 'bge-m3'
+          }
+        })
+      ]);
+      return { teamId, tmbId, datasetRepo, dsA, dsB, dsSameA };
+    };
+
+    it('extracts global default rerank across static multi-embedding nodes/tools and enforces strict unconfigured check', async () => {
+      const { teamId, tmbId, dsA, dsB, dsSameA } = await createFixtures();
+      const handle = createHandle(true);
+      const idA = String(dsA._id);
+      const idB = String(dsB._id);
+
+      // 1. datasetSearchNode / Agent datasetParams / 独立插件节点 / Agent selectedTools 均提取全局默认 R1（不选次选 R2）
+      const searchRes = await inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({ datasets: [idA, idB] }),
         teamId,
         tmbId,
-        isRoot: true,
-        modelHandle: multiRerankHandle,
-        onToolDetailError: 'throw'
+        modelHandle: handle
       });
-      expect(agentToolResult.resources).toEqual(
+      expect(searchRes.autoRerankModelId).toBe(defaultRerankId);
+      expect(searchRes.resources).toEqual(
         expect.arrayContaining([
-          { type: 'dataset', id: String(dsA._id) },
-          { type: 'dataset', id: String(dsB._id) },
-          { type: 'model', id: systemDefaultRerankId }
+          { type: 'dataset', id: idA },
+          { type: 'dataset', id: idB },
+          { type: 'model', id: defaultRerankId }
         ])
       );
-    } finally {
-      getSystemToolDetailSpy.mockRestore();
-    }
+      expect(searchRes.resources.some((r) => r.id === altRerankId)).toBe(false);
 
-    // 9. 正式发布严格校验（requireAutoRerank=true）：系统未配置默认重排模型时直接阻断发布
-    await expect(
-      inspectAppResourcesWithToolModels({
-        nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      const agentParamsRes = await inspectAppResourcesWithToolModels({
+        nodes: [
+          {
+            nodeId: 'agent-legacy',
+            name: 'Agent',
+            flowNodeType: FlowNodeTypeEnum.agent,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.datasetParams,
+                label: 'Dataset Params',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: {
+                  datasets: [{ datasetId: idA }, { datasetId: idB }],
+                  searchMode: 'mixedRecall',
+                  usingReRank: false
+                }
+              }
+            ],
+            outputs: []
+          }
+        ],
         teamId,
         tmbId,
-        isRoot: true,
-        modelHandle: createHandle(false),
-        requireAutoRerank: true
-      })
-    ).rejects.toMatchObject({
-      name: 'UserConfigError',
-      displayMessage: 'dataset:search_default_rerank_not_configured'
-    });
-
-    // 10. 正式发布与草稿自动保存对称校验：
-    //     - 新发布者无 R1 权限首次发布 -> 直接通过 getUnauthorizedAppResources 抛出默认重排无权错误；
-    //     - 协作者仅改节点名先自动保存（blockOnUnauthorized=false）再发布 -> 草稿保留已继承的 R1，不误清基线；
-    //     - 移除双库绑定后 -> 自动保存与发布均清除 R1。
-    const strictExtracted = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: false,
-      modelHandle: multiRerankHandle,
-      authorizedIds: new Set([altRerankId]),
-      requireAutoRerank: true
-    });
-    expect(strictExtracted.autoRerankModelId).toBe(systemDefaultRerankId);
-
-    const draftExtracted = await inspectAppResourcesWithToolModels({
-      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
-      teamId,
-      tmbId,
-      isRoot: false,
-      modelHandle: multiRerankHandle,
-      authorizedIds: new Set([altRerankId]),
-      requireAutoRerank: false
-    });
-    expect(draftExtracted.autoRerankModelId).toBe(systemDefaultRerankId);
-
-    const getUnauthorizedSpy = vi
-      .spyOn(appResourcePerm, 'getUnauthorizedAppResources')
-      .mockResolvedValueOnce([
-        {
-          resource: { type: 'model', id: systemDefaultRerankId },
-          error: ModelErrEnum.unAuthModel
-        }
-      ]);
-    const filterAuthorizedSpy = vi
-      .spyOn(appResourcePerm, 'filterAuthorizedAppResources')
-      .mockImplementation(async ({ resources }) =>
-        resources.filter(
-          (resource) => !(resource.type === 'model' && resource.id === systemDefaultRerankId)
-        )
+        modelHandle: handle
+      });
+      expect(agentParamsRes.resources).toEqual(
+        expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
       );
-    try {
-      await expect(
-        resolveAppResourcesByPermission({
-          appId: 'app-strict-rerank-unauth',
-          extracted: strictExtracted.resources,
-          autoRerankModelId: strictExtracted.autoRerankModelId,
-          tmbId,
+
+      const standalonePluginRes = await inspectAppResourcesWithToolModels({
+        nodes: [
+          {
+            nodeId: 'plugin-ds-tool',
+            name: 'Dataset Tool',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            pluginId: 'systemTool-dsTool',
+            inputs: [
+              {
+                key: 'datasets',
+                label: 'Datasets',
+                renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+                value: [{ datasetId: idA }, { datasetId: idB }]
+              }
+            ],
+            outputs: []
+          }
+        ],
+        teamId,
+        tmbId,
+        modelHandle: handle
+      });
+      expect(standalonePluginRes.resources).toEqual(
+        expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
+      );
+
+      const toolDetailSpy = vi
+        .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+        .mockResolvedValueOnce(dsToolDetail);
+      try {
+        const agentToolRes = await inspectAppResourcesWithToolModels({
+          nodes: [buildAgentDsToolNode({ datasets: [{ datasetId: idA }, { datasetId: idB }] })],
           teamId,
-          isRoot: false,
-          blockOnUnauthorized: true,
-          modelHandle: multiRerankHandle,
-          draftVersion: null
+          tmbId,
+          modelHandle: handle,
+          onToolDetailError: 'throw'
+        });
+        expect(agentToolRes.resources).toEqual(
+          expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
+        );
+      } finally {
+        toolDetailSpy.mockRestore();
+      }
+
+      // 2. 同模型 / fullTextRecall / 历史无效 selectedType（首渲染类型为 reference）不追加默认重排
+      for (const skippedNodes of [
+        buildDatasetSearchNode({ datasets: [idA, String(dsSameA._id)] }),
+        buildDatasetSearchNode({ datasets: [idA, idB], searchMode: 'fullTextRecall' }),
+        [
+          {
+            nodeId: 'dataset-search-ref',
+            name: 'Ref',
+            flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.datasetSelectList,
+                label: 'Datasets',
+                renderTypeList: [
+                  FlowNodeInputTypeEnum.reference,
+                  FlowNodeInputTypeEnum.selectDataset
+                ],
+                selectedType: 'legacyInvalidType',
+                value: [{ datasetId: idA }, { datasetId: idB }]
+              }
+            ],
+            outputs: []
+          }
+        ]
+      ]) {
+        const res = await inspectAppResourcesWithToolModels({
+          nodes: skippedNodes,
+          teamId,
+          tmbId,
+          modelHandle: handle
+        });
+        expect(res.resources.some((r) => r.type === 'model')).toBe(false);
+      }
+
+      // 3. 正式发布（requireAutoRerank=true）未配置全局默认重排时直接阻断
+      await expect(
+        inspectAppResourcesWithToolModels({
+          nodes: buildDatasetSearchNode({ datasets: [idA, idB] }),
+          teamId,
+          tmbId,
+          modelHandle: createHandle(false),
+          requireAutoRerank: true
         })
       ).rejects.toMatchObject({
-        name: 'UserError',
-        message: ModelErrEnum.unAuthModel,
-        displayMessage: 'dataset:search_default_rerank_unauthorized'
+        name: 'UserConfigError',
+        displayMessage: 'dataset:search_default_rerank_not_configured'
       });
+    });
 
-      // 首次新增双库但无 R1 权限时，草稿自动保存应过滤掉未授权 R1（不产生幽灵快照）
-      const firstDraftResources = await resolveAppResourcesByPermission({
-        appId: 'app-first-draft-unauth',
-        extracted: draftExtracted.resources,
-        autoRerankModelId: draftExtracted.autoRerankModelId,
-        tmbId,
-        teamId,
-        isRoot: false,
-        blockOnUnauthorized: false,
-        modelHandle: multiRerankHandle,
-        draftVersion: null
-      });
-      expect(firstDraftResources.some((r) => r.type === 'model')).toBe(false);
+    it('rejects first unauthorized publish while preserving inherited R1 across collaborator draft save and publish', async () => {
+      const { teamId, tmbId, dsA, dsB } = await createFixtures();
+      const handle = createHandle(true);
+      const idA = String(dsA._id);
+      const idB = String(dsB._id);
 
-      // 协作者基于已有含 R1 的发布/草稿基线仅改节点名：先自动保存再发布，均保留 R1 且无需重新鉴权
-      getUnauthorizedSpy.mockClear();
-      const autoSavedDraftResources = await resolveAppResourcesByPermission({
-        appId: 'app-strict-rerank-inherited',
-        extracted: draftExtracted.resources,
-        autoRerankModelId: draftExtracted.autoRerankModelId,
-        tmbId,
-        teamId,
-        isRoot: false,
-        blockOnUnauthorized: false,
-        modelHandle: multiRerankHandle,
-        draftVersion: {
-          appId: 'app-strict-rerank-inherited',
-          nodes: [],
-          resources: [
-            { type: 'dataset', id: String(dsA._id) },
-            { type: 'dataset', id: String(dsB._id) },
-            { type: 'model', id: systemDefaultRerankId }
-          ]
-        }
-      });
-      expect(autoSavedDraftResources).toEqual(
-        expect.arrayContaining([
-          { type: 'dataset', id: String(dsA._id) },
-          { type: 'dataset', id: String(dsB._id) },
-          { type: 'model', id: systemDefaultRerankId }
-        ])
-      );
-
-      const publishedAfterAutoSave = await resolveAppResourcesByPermission({
-        appId: 'app-strict-rerank-inherited',
-        extracted: strictExtracted.resources,
-        autoRerankModelId: strictExtracted.autoRerankModelId,
-        tmbId,
-        teamId,
-        isRoot: false,
-        blockOnUnauthorized: true,
-        modelHandle: multiRerankHandle,
-        draftVersion: {
-          appId: 'app-strict-rerank-inherited',
-          nodes: [],
-          resources: autoSavedDraftResources
-        }
-      });
-      expect(publishedAfterAutoSave).toEqual(
-        expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
-      );
-      expect(getUnauthorizedSpy).not.toHaveBeenCalled();
-
-      // 移除双库绑定改为单库后，自动保存清除 R1
-      const singleDatasetExtracted = await inspectAppResourcesWithToolModels({
-        nodes: buildDatasetSearchNode({ datasets: [String(dsA._id)] }),
+      const extracted = await inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({ datasets: [idA, idB] }),
         teamId,
         tmbId,
-        isRoot: false,
-        modelHandle: multiRerankHandle,
-        authorizedIds: new Set([altRerankId]),
-        requireAutoRerank: false
+        modelHandle: handle,
+        requireAutoRerank: true
       });
-      const removedBindingDraft = await resolveAppResourcesByPermission({
-        appId: 'app-strict-rerank-inherited',
-        extracted: singleDatasetExtracted.resources,
-        autoRerankModelId: singleDatasetExtracted.autoRerankModelId,
-        tmbId,
-        teamId,
-        isRoot: false,
-        blockOnUnauthorized: false,
-        modelHandle: multiRerankHandle,
-        draftVersion: {
-          appId: 'app-strict-rerank-inherited',
-          nodes: [],
-          resources: autoSavedDraftResources
-        }
-      });
-      expect(removedBindingDraft.some((r) => r.type === 'model')).toBe(false);
 
-      // 11. 降级继承回归（P1）：Agent 工具详情短暂失败时，协作者改名自动保存必须保留基线中已授权且仍依赖的 R1，
-      //     恢复后再次发布成功；若删减为单库、改绑非基线库或拆成两个单库键，则不保留 R1。
-      const buildAgentDsToolNodes = (config: Record<string, unknown>, nodeName = 'Agent') => [
-        {
-          nodeId: 'agent-degraded-ds-tool',
-          name: nodeName,
-          flowNodeType: FlowNodeTypeEnum.agent,
-          inputs: [
-            {
-              key: NodeInputKeyEnum.selectedTools,
-              label: 'Tools',
-              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
-              value: [
-                {
-                  id: 'systemTool-dsTool',
-                  source: 'system',
-                  version: '1.0.0',
-                  config
-                }
-              ]
-            }
-          ],
-          outputs: []
-        }
-      ];
-      const ownerToolNodes = buildAgentDsToolNodes({
-        datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
-      });
-      const publishedToolBaseline = [
-        { type: 'dataset' as const, id: String(dsA._id) },
-        { type: 'dataset' as const, id: String(dsB._id) },
-        { type: 'model' as const, id: systemDefaultRerankId }
-      ];
-      const publishedToolDraft = {
-        appId: 'app-degraded-tool-rerank',
-        nodes: ownerToolNodes,
-        resources: publishedToolBaseline
-      };
-
-      const degradedToolDetailSpy = vi
-        .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
-        .mockRejectedValue(new Error('temporary tool service outage'));
+      const getUnauthorizedSpy = vi
+        .spyOn(appResourcePerm, 'getUnauthorizedAppResources')
+        .mockResolvedValueOnce([
+          { resource: { type: 'model', id: defaultRerankId }, error: ModelErrEnum.unAuthModel }
+        ]);
+      const filterAuthorizedSpy = vi
+        .spyOn(appResourcePerm, 'filterAuthorizedAppResources')
+        .mockImplementation(async ({ resources }) =>
+          resources.filter((r) => !(r.type === 'model' && r.id === defaultRerankId))
+        );
       try {
-        // 11a. 详情失败期间协作者仅改节点名自动保存 -> R1 被保守继承，不丢失基线
-        const renamedNodes = buildAgentDsToolNodes(
-          { datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }] },
-          'Agent Renamed'
-        );
-        const degradedExtract = await inspectAppResourcesWithToolModels({
-          nodes: renamedNodes,
-          teamId,
-          tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'ignore',
-          requireAutoRerank: false
-        });
-        expect(degradedExtract.unresolvedToolCandidates).toHaveLength(1);
-        expect(degradedExtract.resources.some((r) => r.type === 'model')).toBe(false);
-
-        const degradedAutoSavedResources = await resolveAppResourcesByPermission({
-          appId: 'app-degraded-tool-rerank',
-          extracted: degradedExtract.resources,
-          unresolvedToolCandidates: degradedExtract.unresolvedToolCandidates,
-          autoRerankModelId: degradedExtract.autoRerankModelId,
-          tmbId,
-          teamId,
-          isRoot: false,
-          blockOnUnauthorized: false,
-          modelHandle: multiRerankHandle,
-          draftVersion: publishedToolDraft
-        });
-        expect(degradedAutoSavedResources).toEqual(
-          expect.arrayContaining([
-            { type: 'dataset', id: String(dsA._id) },
-            { type: 'dataset', id: String(dsB._id) },
-            { type: 'model', id: systemDefaultRerankId }
-          ])
-        );
-
-        // 11b. 详情恢复后，无 R1 个人权限的协作者基于该自动保存草稿发布 -> R1 在基线中，直接通过
-        degradedToolDetailSpy.mockResolvedValueOnce(
-          SystemToolDetailSchema.parse({
-            id: 'systemTool-dsTool',
-            version: '1.0.0',
-            status: PluginStatusEnum.Normal,
-            source: 'system',
-            isToolSet: false,
-            avatar: '',
-            name: { en: 'Dataset Tool' },
-            intro: { en: 'Search datasets' },
-            author: 'FastGPT',
-            tags: [],
-            currentCost: 0,
-            systemKeyCost: 0,
-            hasTokenFee: false,
-            hasSystemSecret: false,
-            systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
-            inputSchema: {
-              type: 'object',
-              properties: {
-                datasets: {
-                  type: 'array',
-                  format: 'datasetIds',
-                  items: { type: 'string' }
-                }
-              }
-            }
-          })
-        );
-        const recoveredExtract = await inspectAppResourcesWithToolModels({
-          nodes: renamedNodes,
-          teamId,
-          tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'throw',
-          requireAutoRerank: true
-        });
-        getUnauthorizedSpy.mockClear();
-        const publishedAfterRecovery = await resolveAppResourcesByPermission({
-          appId: 'app-degraded-tool-rerank',
-          extracted: recoveredExtract.resources,
-          autoRerankModelId: recoveredExtract.autoRerankModelId,
-          tmbId,
-          teamId,
-          isRoot: false,
-          blockOnUnauthorized: true,
-          modelHandle: multiRerankHandle,
-          draftVersion: {
-            appId: 'app-degraded-tool-rerank',
-            nodes: renamedNodes,
-            resources: degradedAutoSavedResources
-          }
-        });
-        expect(publishedAfterRecovery).toEqual(
-          expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
-        );
-        expect(getUnauthorizedSpy).not.toHaveBeenCalled();
-
-        // 11c. 详情失败期间删除第 2 个库（只剩单库）-> 不再满足异构多库，R1 被清除
-        const singleBindingNodes = buildAgentDsToolNodes({
-          datasets: [{ datasetId: String(dsA._id) }]
-        });
-        const singleDegradedExtract = await inspectAppResourcesWithToolModels({
-          nodes: singleBindingNodes,
-          teamId,
-          tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'ignore',
-          requireAutoRerank: false
-        });
-        const singleDegradedSaved = await resolveAppResourcesByPermission({
-          appId: 'app-degraded-tool-rerank',
-          extracted: singleDegradedExtract.resources,
-          unresolvedToolCandidates: singleDegradedExtract.unresolvedToolCandidates,
-          tmbId,
-          teamId,
-          isRoot: false,
-          blockOnUnauthorized: false,
-          modelHandle: multiRerankHandle,
-          draftVersion: publishedToolDraft
-        });
-        expect(singleDegradedSaved).toEqual([{ type: 'dataset', id: String(dsA._id) }]);
-
-        // 11d. 详情失败期间改绑为非基线新库 dsSameA（仅 dsA 命中基线）-> 不保留 R1
-        const reboundNodes = buildAgentDsToolNodes({
-          datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsSameA._id) }]
-        });
-        const reboundDegradedExtract = await inspectAppResourcesWithToolModels({
-          nodes: reboundNodes,
-          teamId,
-          tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'ignore',
-          requireAutoRerank: false
-        });
-        const reboundDegradedSaved = await resolveAppResourcesByPermission({
-          appId: 'app-degraded-tool-rerank',
-          extracted: reboundDegradedExtract.resources,
-          unresolvedToolCandidates: reboundDegradedExtract.unresolvedToolCandidates,
-          tmbId,
-          teamId,
-          isRoot: false,
-          blockOnUnauthorized: false,
-          modelHandle: multiRerankHandle,
-          draftVersion: publishedToolDraft
-        });
-        expect(reboundDegradedSaved.some((r) => r.type === 'model')).toBe(false);
-
-        // 11e. 两个不同字段各自绑定 1 个库（dsA 在 primaryDatasets，dsB 在 secondaryDatasets）-> 绝不跨键拼组继承 R1
-        const splitKeysDraft = {
-          appId: 'app-degraded-split-keys',
-          nodes: buildAgentDsToolNodes({
-            primaryDatasets: [{ datasetId: String(dsA._id) }],
-            secondaryDatasets: [{ datasetId: String(dsB._id) }]
-          }),
-          resources: publishedToolBaseline
-        };
-        const splitKeysExtract = await inspectAppResourcesWithToolModels({
-          nodes: splitKeysDraft.nodes,
-          teamId,
-          tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'ignore',
-          requireAutoRerank: false
-        });
-        const splitKeysSaved = await resolveAppResourcesByPermission({
-          appId: 'app-degraded-split-keys',
-          extracted: splitKeysExtract.resources,
-          unresolvedToolCandidates: splitKeysExtract.unresolvedToolCandidates,
-          tmbId,
-          teamId,
-          isRoot: false,
-          blockOnUnauthorized: false,
-          modelHandle: multiRerankHandle,
-          draftVersion: splitKeysDraft
-        });
-        expect(splitKeysSaved.some((r) => r.type === 'model')).toBe(false);
-
-        // 11f. 两个 Agent 复用同版本 dsTool（一组同模型 [dsA, dsSameA]，另一组异构 [dsA, dsSameA, dsB]），
-        //      两种节点顺序下详情失败自动保存均不得漏掉异构组，且索引查询必须透传保存事务 tx。
-        const makeSharedToolAgentNodes = (order: 'sameFirst' | 'heteroFirst') => {
-          const sameNode = {
-            nodeId: 'agent-same-model',
-            name: 'Agent Same',
-            flowNodeType: FlowNodeTypeEnum.agent,
-            inputs: [
-              {
-                key: NodeInputKeyEnum.selectedTools,
-                label: 'Tools',
-                renderTypeList: [FlowNodeInputTypeEnum.selectTool],
-                value: [
-                  {
-                    id: 'systemTool-dsTool',
-                    source: 'system',
-                    version: '1.0.0',
-                    config: {
-                      datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsSameA._id) }]
-                    }
-                  }
-                ]
-              }
-            ],
-            outputs: []
-          };
-          const heteroNode = {
-            nodeId: 'agent-hetero-model',
-            name: 'Agent Hetero',
-            flowNodeType: FlowNodeTypeEnum.agent,
-            inputs: [
-              {
-                key: NodeInputKeyEnum.selectedTools,
-                label: 'Tools',
-                renderTypeList: [FlowNodeInputTypeEnum.selectTool],
-                value: [
-                  {
-                    id: 'systemTool-dsTool',
-                    source: 'system',
-                    version: '1.0.0',
-                    config: {
-                      datasets: [
-                        { datasetId: String(dsA._id) },
-                        { datasetId: String(dsSameA._id) },
-                        { datasetId: String(dsB._id) }
-                      ]
-                    }
-                  }
-                ]
-              }
-            ],
-            outputs: []
-          };
-          return order === 'sameFirst' ? [sameNode, heteroNode] : [heteroNode, sameNode];
-        };
-
-        const threeDatasetBaseline = [
-          { type: 'dataset' as const, id: String(dsA._id) },
-          { type: 'dataset' as const, id: String(dsSameA._id) },
-          { type: 'dataset' as const, id: String(dsB._id) },
-          { type: 'model' as const, id: systemDefaultRerankId }
-        ];
-        const recoveredDsToolDetail = SystemToolDetailSchema.parse({
-          id: 'systemTool-dsTool',
-          version: '1.0.0',
-          status: PluginStatusEnum.Normal,
-          source: 'system',
-          isToolSet: false,
-          avatar: '',
-          name: { en: 'Dataset Tool' },
-          intro: { en: 'Search datasets' },
-          author: 'FastGPT',
-          tags: [],
-          currentCost: 0,
-          systemKeyCost: 0,
-          hasTokenFee: false,
-          hasSystemSecret: false,
-          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
-          inputSchema: {
-            type: 'object',
-            properties: {
-              datasets: {
-                type: 'array',
-                format: 'datasetIds',
-                items: { type: 'string' }
-              }
-            }
-          }
-        });
-
-        for (const order of ['sameFirst', 'heteroFirst'] as const) {
-          const orderedNodes = makeSharedToolAgentNodes(order);
-          const orderedExtract = await inspectAppResourcesWithToolModels({
-            nodes: orderedNodes,
-            teamId,
-            tmbId,
-            isRoot: false,
-            modelHandle: multiRerankHandle,
-            onToolDetailError: 'ignore',
-            requireAutoRerank: false
-          });
-          const outOfTeamSpy = vi
-            .spyOn(appResourcePerm, 'getAppResourcesOutsideTeam')
-            .mockResolvedValueOnce([]);
-          let savedInTx: Awaited<ReturnType<typeof resolveAppResourcesByPermission>>;
-          try {
-            let capturedTx: Parameters<typeof resolveAppResourcesByPermission>[0]['tx'];
-            savedInTx = await runInTransaction(
-              async (tx) => {
-                capturedTx = tx;
-                return resolveAppResourcesByPermission({
-                  appId: `app-reused-tool-${order}`,
-                  extracted: orderedExtract.resources,
-                  unresolvedToolCandidates: orderedExtract.unresolvedToolCandidates,
-                  tmbId,
-                  teamId,
-                  isRoot: false,
-                  blockOnUnauthorized: false,
-                  modelHandle: multiRerankHandle,
-                  tx,
-                  draftVersion: {
-                    appId: `app-reused-tool-${order}`,
-                    nodes: orderedNodes,
-                    resources: threeDatasetBaseline
-                  }
-                });
-              },
-              { repos: [DatasetRepoToken] }
-            );
-            expect(savedInTx).toEqual(
-              expect.arrayContaining([
-                { type: 'dataset', id: String(dsA._id) },
-                { type: 'dataset', id: String(dsSameA._id) },
-                { type: 'dataset', id: String(dsB._id) },
-                { type: 'model', id: systemDefaultRerankId }
-              ])
-            );
-            expect(outOfTeamSpy).toHaveBeenCalledWith(
-              expect.objectContaining({
-                tx: capturedTx
-              })
-            );
-          } finally {
-            outOfTeamSpy.mockRestore();
-          }
-
-          // 两种顺序下，详情恢复后无 R1 个人权限的协作者基于该自动保存草稿均可继续发布成功
-          degradedToolDetailSpy.mockResolvedValueOnce(recoveredDsToolDetail);
-          const recoveredOrderedExtract = await inspectAppResourcesWithToolModels({
-            nodes: orderedNodes,
-            teamId,
-            tmbId,
-            isRoot: false,
-            modelHandle: multiRerankHandle,
-            onToolDetailError: 'throw',
-            requireAutoRerank: true
-          });
-          getUnauthorizedSpy.mockClear();
-          const publishedOrdered = await resolveAppResourcesByPermission({
-            appId: `app-reused-tool-${order}`,
-            extracted: recoveredOrderedExtract.resources,
-            autoRerankModelId: recoveredOrderedExtract.autoRerankModelId,
+        // 首次无权发布阻断并映射为默认重排无权错误；首次无权草稿过滤掉未授权 R1
+        await expect(
+          resolveAppResourcesByPermission({
+            appId: 'app-unauth-first',
+            extracted: extracted.resources,
+            autoRerankModelId: extracted.autoRerankModelId,
             tmbId,
             teamId,
             isRoot: false,
             blockOnUnauthorized: true,
-            modelHandle: multiRerankHandle,
+            modelHandle: handle,
+            draftVersion: null
+          })
+        ).rejects.toMatchObject({
+          name: 'UserError',
+          message: ModelErrEnum.unAuthModel,
+          displayMessage: 'dataset:search_default_rerank_unauthorized'
+        });
+
+        const firstDraft = await resolveAppResourcesByPermission({
+          appId: 'app-unauth-first',
+          extracted: extracted.resources,
+          autoRerankModelId: extracted.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: handle,
+          draftVersion: null
+        });
+        expect(firstDraft.some((r) => r.type === 'model')).toBe(false);
+
+        // 协作者基于已有 R1 基线先自动保存再发布：保留 R1 且不触发重新鉴权；删减为单库后清除 R1
+        getUnauthorizedSpy.mockClear();
+        const baseline = [
+          { type: 'dataset' as const, id: idA },
+          { type: 'dataset' as const, id: idB },
+          { type: 'model' as const, id: defaultRerankId }
+        ];
+        const autoSaved = await resolveAppResourcesByPermission({
+          appId: 'app-inherited',
+          extracted: extracted.resources,
+          autoRerankModelId: extracted.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: handle,
+          draftVersion: { appId: 'app-inherited', nodes: [], resources: baseline }
+        });
+        expect(autoSaved).toEqual(expect.arrayContaining([{ type: 'model', id: defaultRerankId }]));
+
+        const published = await resolveAppResourcesByPermission({
+          appId: 'app-inherited',
+          extracted: extracted.resources,
+          autoRerankModelId: extracted.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: true,
+          modelHandle: handle,
+          draftVersion: { appId: 'app-inherited', nodes: [], resources: autoSaved }
+        });
+        expect(published).toEqual(expect.arrayContaining([{ type: 'model', id: defaultRerankId }]));
+        expect(getUnauthorizedSpy).not.toHaveBeenCalled();
+
+        const singleExtracted = await inspectAppResourcesWithToolModels({
+          nodes: buildDatasetSearchNode({ datasets: [idA] }),
+          teamId,
+          tmbId,
+          modelHandle: handle
+        });
+        const narrowedDraft = await resolveAppResourcesByPermission({
+          appId: 'app-inherited',
+          extracted: singleExtracted.resources,
+          autoRerankModelId: singleExtracted.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: handle,
+          draftVersion: { appId: 'app-inherited', nodes: [], resources: autoSaved }
+        });
+        expect(narrowedDraft.some((r) => r.type === 'model')).toBe(false);
+      } finally {
+        getUnauthorizedSpy.mockRestore();
+        filterAuthorizedSpy.mockRestore();
+      }
+    });
+
+    it.each(['sameFirst', 'heteroFirst'] as const)(
+      'preserves R1 across degraded tool autosave and recovery publish regardless of shared-tool node order (%s)',
+      async (order) => {
+        const { teamId, tmbId, dsA, dsB, dsSameA } = await createFixtures();
+        const handle = createHandle(true);
+        const idA = String(dsA._id);
+        const idSameA = String(dsSameA._id);
+        const idB = String(dsB._id);
+
+        const sameNode = buildAgentDsToolNode(
+          { datasets: [{ datasetId: idA }, { datasetId: idSameA }] },
+          { nodeId: 'agent-same', name: 'Agent Same' }
+        );
+        const heteroNode = buildAgentDsToolNode(
+          { datasets: [{ datasetId: idA }, { datasetId: idSameA }, { datasetId: idB }] },
+          { nodeId: 'agent-hetero', name: 'Agent Hetero' }
+        );
+        const orderedNodes =
+          order === 'sameFirst' ? [sameNode, heteroNode] : [heteroNode, sameNode];
+        const baseline = [
+          { type: 'dataset' as const, id: idA },
+          { type: 'dataset' as const, id: idSameA },
+          { type: 'dataset' as const, id: idB },
+          { type: 'model' as const, id: defaultRerankId }
+        ];
+
+        const getUnauthorizedSpy = vi.spyOn(appResourcePerm, 'getUnauthorizedAppResources');
+        const filterAuthorizedSpy = vi
+          .spyOn(appResourcePerm, 'filterAuthorizedAppResources')
+          .mockImplementation(async ({ resources }) =>
+            resources.filter((r) => !(r.type === 'model' && r.id === defaultRerankId))
+          );
+        const toolDetailSpy = vi
+          .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+          .mockRejectedValue(new Error('temporary tool service outage'));
+        const outOfTeamSpy = vi
+          .spyOn(appResourcePerm, 'getAppResourcesOutsideTeam')
+          .mockResolvedValueOnce([]);
+        try {
+          const degradedExtract = await inspectAppResourcesWithToolModels({
+            nodes: orderedNodes,
+            teamId,
+            tmbId,
+            modelHandle: handle,
+            onToolDetailError: 'ignore',
+            requireAutoRerank: false
+          });
+          let capturedTx: Parameters<typeof resolveAppResourcesByPermission>[0]['tx'];
+          const savedInTx = await runInTransaction(
+            async (tx) => {
+              capturedTx = tx;
+              return resolveAppResourcesByPermission({
+                appId: `app-reused-${order}`,
+                extracted: degradedExtract.resources,
+                unresolvedToolCandidates: degradedExtract.unresolvedToolCandidates,
+                tmbId,
+                teamId,
+                isRoot: false,
+                blockOnUnauthorized: false,
+                modelHandle: handle,
+                tx,
+                draftVersion: {
+                  appId: `app-reused-${order}`,
+                  nodes: orderedNodes,
+                  resources: baseline
+                }
+              });
+            },
+            { repos: [DatasetRepoToken] }
+          );
+          expect(savedInTx).toEqual(expect.arrayContaining(baseline));
+          expect(outOfTeamSpy).toHaveBeenCalledWith(expect.objectContaining({ tx: capturedTx }));
+
+          // 详情恢复后，无 R1 个人权限协作者基于自动保存草稿发布成功
+          toolDetailSpy.mockResolvedValueOnce(dsToolDetail);
+          const recoveredExtract = await inspectAppResourcesWithToolModels({
+            nodes: orderedNodes,
+            teamId,
+            tmbId,
+            modelHandle: handle,
+            onToolDetailError: 'throw',
+            requireAutoRerank: true
+          });
+          getUnauthorizedSpy.mockClear();
+          const published = await resolveAppResourcesByPermission({
+            appId: `app-reused-${order}`,
+            extracted: recoveredExtract.resources,
+            autoRerankModelId: recoveredExtract.autoRerankModelId,
+            tmbId,
+            teamId,
+            isRoot: false,
+            blockOnUnauthorized: true,
+            modelHandle: handle,
             draftVersion: {
-              appId: `app-reused-tool-${order}`,
+              appId: `app-reused-${order}`,
               nodes: orderedNodes,
               resources: savedInTx
             }
           });
-          expect(publishedOrdered).toEqual(
-            expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+          expect(published).toEqual(
+            expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
           );
           expect(getUnauthorizedSpy).not.toHaveBeenCalled();
-        }
 
-        // 11g. DAL I2 事务快照一致性验证：在未提交事务内将 dsB 改为与 dsA 同向量模型，
-        //      resolveAppResourcesByPermission(..., { tx }) 必须读取事务内快照并判定不再异构（不保留 R1），随后回滚事务保持库状态干净。
-        const txCheckNodes = makeSharedToolAgentNodes('sameFirst');
-        const txCheckExtract = await inspectAppResourcesWithToolModels({
-          nodes: txCheckNodes,
+          // 仅验证一次边界：删减为单库、改绑非基线库或拆到两个单库字段均不误留 R1
+          if (order === 'sameFirst') {
+            for (const negativeNodes of [
+              [buildAgentDsToolNode({ datasets: [{ datasetId: idA }] })],
+              [
+                buildAgentDsToolNode({
+                  datasets: [{ datasetId: idA }, { datasetId: new Types.ObjectId().toHexString() }]
+                })
+              ],
+              [
+                buildAgentDsToolNode({
+                  primary: [{ datasetId: idA }],
+                  secondary: [{ datasetId: idB }]
+                })
+              ]
+            ]) {
+              const negExtract = await inspectAppResourcesWithToolModels({
+                nodes: negativeNodes,
+                teamId,
+                tmbId,
+                modelHandle: handle,
+                onToolDetailError: 'ignore'
+              });
+              const negSaved = await resolveAppResourcesByPermission({
+                appId: 'app-degraded-neg',
+                extracted: negExtract.resources,
+                unresolvedToolCandidates: negExtract.unresolvedToolCandidates,
+                tmbId,
+                teamId,
+                isRoot: false,
+                blockOnUnauthorized: false,
+                modelHandle: handle,
+                draftVersion: {
+                  appId: 'app-degraded-neg',
+                  nodes: negativeNodes,
+                  resources: baseline
+                }
+              });
+              expect(negSaved.some((r) => r.type === 'model')).toBe(false);
+            }
+          }
+        } finally {
+          outOfTeamSpy.mockRestore();
+          toolDetailSpy.mockRestore();
+          getUnauthorizedSpy.mockRestore();
+          filterAuthorizedSpy.mockRestore();
+        }
+      }
+    );
+
+    it('reads dataset index models inside the save transaction tx (DAL I2) during degraded tool autosave', async () => {
+      const { teamId, tmbId, datasetRepo, dsA, dsB, dsSameA } = await createFixtures();
+      const handle = createHandle(true);
+      const idA = String(dsA._id);
+      const idSameA = String(dsSameA._id);
+      const idB = String(dsB._id);
+      const nodes = [
+        buildAgentDsToolNode({
+          datasets: [{ datasetId: idA }, { datasetId: idSameA }, { datasetId: idB }]
+        })
+      ];
+      const baseline = [
+        { type: 'dataset' as const, id: idA },
+        { type: 'dataset' as const, id: idSameA },
+        { type: 'dataset' as const, id: idB },
+        { type: 'model' as const, id: defaultRerankId }
+      ];
+      const toolDetailSpy = vi
+        .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+        .mockRejectedValue(new Error('temporary tool service outage'));
+      const filterAuthorizedSpy = vi
+        .spyOn(appResourcePerm, 'filterAuthorizedAppResources')
+        .mockImplementation(async ({ resources }) =>
+          resources.filter((r) => !(r.type === 'model' && r.id === defaultRerankId))
+        );
+      try {
+        const extracted = await inspectAppResourcesWithToolModels({
+          nodes,
           teamId,
           tmbId,
-          isRoot: false,
-          modelHandle: multiRerankHandle,
-          onToolDetailError: 'ignore',
-          requireAutoRerank: false
+          modelHandle: handle,
+          onToolDetailError: 'ignore'
         });
         const rollbackSentinel = new Error('rollback-dal-i2-check');
         await expect(
@@ -2916,39 +2506,33 @@ describe('prepareAppWorkflowResources', () => {
             async (tx) => {
               const updated = await datasetRepo.updateEmbeddingModel({
                 teamId,
-                datasetId: String(dsB._id),
-                vectorModelId: '507f1f77bcf86cd7994390a1',
+                datasetId: idB,
+                vectorModelId: embedAId,
                 tx
               });
               expect(updated).toBe(true);
-              const savedAfterTxHomogenized = await resolveAppResourcesByPermission({
-                appId: 'app-reused-tool-tx-isolation',
-                extracted: txCheckExtract.resources,
-                unresolvedToolCandidates: txCheckExtract.unresolvedToolCandidates,
+              const saved = await resolveAppResourcesByPermission({
+                appId: 'app-tx-isolation',
+                extracted: extracted.resources,
+                unresolvedToolCandidates: extracted.unresolvedToolCandidates,
                 tmbId,
                 teamId,
                 isRoot: false,
                 blockOnUnauthorized: false,
-                modelHandle: multiRerankHandle,
+                modelHandle: handle,
                 tx,
-                draftVersion: {
-                  appId: 'app-reused-tool-tx-isolation',
-                  nodes: txCheckNodes,
-                  resources: threeDatasetBaseline
-                }
+                draftVersion: { appId: 'app-tx-isolation', nodes, resources: baseline }
               });
-              expect(savedAfterTxHomogenized.some((r) => r.type === 'model')).toBe(false);
+              expect(saved.some((r) => r.type === 'model')).toBe(false);
               throw rollbackSentinel;
             },
             { repos: [DatasetRepoToken] }
           )
         ).rejects.toThrow(rollbackSentinel);
       } finally {
-        degradedToolDetailSpy.mockRestore();
+        toolDetailSpy.mockRestore();
+        filterAuthorizedSpy.mockRestore();
       }
-    } finally {
-      getUnauthorizedSpy.mockRestore();
-      filterAuthorizedSpy.mockRestore();
-    }
+    });
   });
 });

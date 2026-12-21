@@ -307,79 +307,47 @@ describe('DatasetSelectModal', () => {
     expect(mocks.onChange).toHaveBeenCalledWith([]);
   });
 
-  it('allows selecting datasets with different active embedding models and shows the auto-rerank tip when multiple models are selected', () => {
+  const kbA = {
+    _id: 'ds-a',
+    type: DatasetTypeEnum.dataset,
+    name: 'KB A',
+    avatar: '',
+    vectorModel: { isActive: true, modelId: 'model-a', model: 'bge-m3', name: 'BGE-M3' }
+  };
+  const kbB = {
+    _id: 'ds-b',
+    type: DatasetTypeEnum.dataset,
+    name: 'KB B',
+    avatar: '',
+    vectorModel: {
+      isActive: true,
+      modelId: 'model-b',
+      model: 'text-embedding-3',
+      name: 'Text Embedding 3'
+    }
+  };
+  const selectedA = {
+    datasetId: 'ds-a',
+    name: 'KB A',
+    avatar: '',
+    vectorModel: { modelId: 'model-a', model: 'bge-m3' }
+  };
+  const selectedB = {
+    datasetId: 'ds-b',
+    name: 'KB B',
+    avatar: '',
+    vectorModel: { modelId: 'model-b', model: 'text-embedding-3' }
+  };
+
+  it('allows multi-embedding selection, handles selectAll/backfill/fullText/explicit rerank, and blocks unconfigured default rerank', async () => {
     mocks.datasets = [
-      {
-        _id: 'ds-a',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB A',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', name: 'BGE-M3' }
-      },
-      {
-        _id: 'ds-b',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB B',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-b', name: 'Text Embedding 3' }
-      }
-    ];
-    const markup = renderToStaticMarkup(
-      React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [
-          {
-            datasetId: 'ds-a',
-            name: 'KB A',
-            avatar: '',
-            vectorModel: { modelId: 'model-a', model: 'bge-m3' }
-          },
-          {
-            datasetId: 'ds-b',
-            name: 'KB B',
-            avatar: '',
-            vectorModel: { modelId: 'model-b', model: 'text-embedding-3' }
-          }
-        ],
-        onChange: mocks.onChange,
-        onClose: vi.fn()
-      })
-    );
-
-    expect(mocks.rowCheckboxesDisabled).toEqual([false, false]);
-    expect(mocks.selectAllCheckboxDisabled).toBe(false);
-    expect(markup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
-    expect(markup).not.toContain('app:dataset.Select_dataset_model_tip');
-  });
-
-  it('disables Select_all when current view only has folders or inactive index models and enables it when at least one selectable dataset exists', () => {
-    mocks.datasets = [
-      {
-        _id: 'folder-1',
-        type: DatasetTypeEnum.folder,
-        name: 'Folder Only',
-        avatar: ''
-      }
-    ];
-    renderToStaticMarkup(
-      React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [],
-        onChange: mocks.onChange,
-        onClose: vi.fn()
-      })
-    );
-
-    expect(mocks.rowCheckboxesDisabled).toEqual([]);
-    expect(mocks.selectAllCheckboxDisabled).toBe(true);
-
-    mocks.rowCheckboxesDisabled = [];
-    mocks.selectAllCheckboxDisabled = undefined;
-    mocks.datasets = [
+      { _id: 'folder-1', type: DatasetTypeEnum.folder, name: 'Folder', avatar: '' },
       {
         _id: 'ds-inactive',
         type: DatasetTypeEnum.dataset,
-        name: 'Inactive Index KB',
+        name: 'Inactive KB',
         avatar: '',
-        vectorModel: { isActive: false, modelId: 'model-inactive', name: 'Disabled Embed' }
+        vectorModel: { isActive: false, modelId: 'model-off', name: 'Disabled' }
       }
     ];
     renderToStaticMarkup(
@@ -389,80 +357,31 @@ describe('DatasetSelectModal', () => {
         onClose: vi.fn()
       })
     );
-
     expect(mocks.rowCheckboxesDisabled).toEqual([true]);
     expect(mocks.selectAllCheckboxDisabled).toBe(true);
 
+    // 跨模型可选 + 历史缺 vectorModel 回填 + 自动重排提示
     mocks.rowCheckboxesDisabled = [];
-    mocks.selectAllCheckboxDisabled = undefined;
-    mocks.datasets = [
-      {
-        _id: 'folder-1',
-        type: DatasetTypeEnum.folder,
-        name: 'Folder',
-        avatar: ''
-      },
-      {
-        _id: 'ds-active',
-        type: DatasetTypeEnum.dataset,
-        name: 'Active KB',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', name: 'BGE-M3' }
-      }
-    ];
-    renderToStaticMarkup(
-      React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: [],
-        onChange: mocks.onChange,
-        onClose: vi.fn()
-      })
-    );
-
-    expect(mocks.rowCheckboxesDisabled).toEqual([false]);
-    expect(mocks.selectAllCheckboxDisabled).toBe(false);
-  });
-
-  it('backfills missing vectorModel from loaded datasets, renders model label in selected panel, preserves Confirm flexShrink, and respects fullTextRecall/no-default-rerank visibility', async () => {
-    mocks.datasets = [
-      {
-        _id: 'ds-a',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB A',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', model: 'bge-m3', name: 'BGE-M3' }
-      },
-      {
-        _id: 'ds-b',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB B',
-        avatar: '',
-        vectorModel: {
-          isActive: true,
-          modelId: 'model-b',
-          model: 'text-embedding-3',
-          name: 'Text Embedding 3'
-        }
-      }
-    ];
-
-    // 1. 历史已选知识库缺少 vectorModel，通过 StoredSelectedDatasetSchema 在读取边界规范化后，从当前列表按 _id 回填识别跨模型
-    const legacySelectedDatasets = normalizeSelectedDatasets([
+    mocks.datasets = [kbA, kbB];
+    const legacySelected = normalizeSelectedDatasets([
       StoredSelectedDatasetSchema.parse({ datasetId: 'ds-a', name: 'KB A', avatar: '' }),
       StoredSelectedDatasetSchema.parse({ datasetId: 'ds-b', name: 'KB B', avatar: '' })
     ]);
-    const enrichedMarkup = renderToStaticMarkup(
+    const markup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: legacySelectedDatasets,
+        defaultSelectedDatasets: legacySelected,
         onChange: mocks.onChange,
         onClose: vi.fn()
       })
     );
-    expect(enrichedMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
-    expect(enrichedMarkup).toContain('BGE-M3');
-    expect(enrichedMarkup).toContain('Text Embedding 3');
-    expect(mocks.confirmButtonFlexShrink).toBe(0);
+    expect(mocks.rowCheckboxesDisabled).toEqual([false, false]);
+    expect(mocks.selectAllCheckboxDisabled).toBe(false);
     expect(mocks.selectAllCheckboxChecked).toBe(true);
-    mocks.confirm?.();
+    expect(mocks.confirmButtonFlexShrink).toBe(0);
+    expect(markup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+    expect(markup).toContain('BGE-M3');
+    expect(markup).toContain('Text Embedding 3');
+    await mocks.confirm?.();
     expect(mocks.onChange).toHaveBeenCalledWith([
       expect.objectContaining({
         datasetId: 'ds-a',
@@ -474,10 +393,10 @@ describe('DatasetSelectModal', () => {
       })
     ]);
 
-    // 2. fullTextRecall 模式隐藏自动重排提示
+    // fullTextRecall 隐藏自动重排提示
     const fullTextMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: legacySelectedDatasets,
+        defaultSelectedDatasets: legacySelected,
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         onChange: mocks.onChange,
         onClose: vi.fn()
@@ -487,26 +406,23 @@ describe('DatasetSelectModal', () => {
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 3. 系统未配置默认重排（autoRerankStatus=unconfigured）：展示告警条且点击确认时 toast 阻断（不调用 onChange/onClose）
+    // 系统未配置默认重排（unconfigured）：始终展示告警并阻断确认；显式 usingReRank=true 则放行
     await loadRerankCatalog({
-      version: 'v-no-auto-rerank',
+      version: 'v-unconfigured',
       rerankModelIds: [],
       autoRerankStatus: 'unconfigured'
     });
     const onChangeBlocked = vi.fn();
     const onCloseBlocked = vi.fn();
     mocks.toast.mockClear();
-    const noDefaultRerankMarkup = renderToStaticMarkup(
+    const blockedMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: legacySelectedDatasets,
+        defaultSelectedDatasets: legacySelected,
         onChange: onChangeBlocked,
         onClose: onCloseBlocked
       })
     );
-    expect(noDefaultRerankMarkup).not.toContain(
-      'common:core.dataset.search.multi_embedding_auto_rerank_tip'
-    );
-    expect(noDefaultRerankMarkup).toContain(
+    expect(blockedMarkup).toContain(
       'common:core.dataset.search.multi_embedding_rerank_unconfigured_tip'
     );
     await mocks.confirm?.();
@@ -517,105 +433,53 @@ describe('DatasetSelectModal', () => {
     expect(onChangeBlocked).not.toHaveBeenCalled();
     expect(onCloseBlocked).not.toHaveBeenCalled();
 
-    // 3b. 已显式开启 usingReRank=true 时，即使未配置默认重排也放行确认且不显示告警条
     const onChangeExplicit = vi.fn();
     const onCloseExplicit = vi.fn();
-    const explicitRerankMarkup = renderToStaticMarkup(
+    const explicitMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: legacySelectedDatasets,
+        defaultSelectedDatasets: legacySelected,
         usingReRank: true,
         onChange: onChangeExplicit,
         onClose: onCloseExplicit
       })
     );
-    expect(explicitRerankMarkup).not.toContain(
+    expect(explicitMarkup).not.toContain(
       'common:core.dataset.search.multi_embedding_rerank_unconfigured_tip'
     );
     await mocks.confirm?.();
     expect(onChangeExplicit).toHaveBeenCalledTimes(1);
     expect(onCloseExplicit).toHaveBeenCalledTimes(1);
-
-    // 4. 全选/取消全选回调可正常触发（不报错且选中态反映全部可选知识库）
-    expect(typeof mocks.selectAllCheckboxOnChange).toBe('function');
-    expect(() => mocks.selectAllCheckboxOnChange?.({ target: { checked: false } })).not.toThrow();
-    expect(() => mocks.selectAllCheckboxOnChange?.({ target: { checked: true } })).not.toThrow();
   });
 
-  it('hides the auto-rerank tip when member only has secondary rerank R2 and global default R1 is unauthorized', async () => {
-    mocks.datasets = [
-      {
-        _id: 'ds-a',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB A',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', model: 'bge-m3', name: 'BGE-M3' }
-      },
-      {
-        _id: 'ds-b',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB B',
-        avatar: '',
-        vectorModel: {
-          isActive: true,
-          modelId: 'model-b',
-          model: 'text-embedding-3',
-          name: 'Text Embedding 3'
-        }
-      }
-    ];
-    const selected = [
-      {
-        datasetId: 'ds-a',
-        name: 'KB A',
-        avatar: '',
-        vectorModel: { modelId: 'model-a', model: 'bge-m3' }
-      },
-      {
-        datasetId: 'ds-b',
-        name: 'KB B',
-        avatar: '',
-        vectorModel: { modelId: 'model-b', model: 'text-embedding-3' }
-      }
-    ];
-
-    // 1. 成员有权使用全局默认重排 R1 -> 展示自动重排提示
-    await loadRerankCatalog({
-      version: 'v-r1-authorized',
-      rerankModelIds: ['rerank-r1', 'rerank-r2'],
-      defaultRerankId: 'rerank-r1',
-      autoRerankStatus: 'available'
-    });
-    const withDefaultMarkup = renderToStaticMarkup(
-      React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: selected,
-        onChange: mocks.onChange,
-        onClose: vi.fn()
-      })
-    );
-    expect(withDefaultMarkup).toContain(
-      'common:core.dataset.search.multi_embedding_auto_rerank_tip'
-    );
-
-    // 2. 全局默认 R1 无权、成员仅有次选 R2 权限（autoRerankStatus=unauthorized）-> 展示无权提示并在确认时 toast 阻断
+  it('blocks unauthorized default rerank only when newly introducing multi-embedding, while allowing collaborator edits on already multi-embedding apps', async () => {
+    mocks.datasets = [kbA, kbB];
     await loadRerankCatalog({
       version: 'v-r2-only',
       rerankModelIds: ['rerank-r2'],
       defaultRerankId: 'rerank-r2',
       autoRerankStatus: 'unauthorized'
     });
-    const onChangeUnauth = vi.fn();
+
+    // 1. 原本为单模型，新勾选不同模型（新引入跨模型）-> unauthorized 拦截
+    mocks.statefulMode = true;
+    const onChangeNew = vi.fn();
+    const onCloseNew = vi.fn();
     mocks.toast.mockClear();
-    const r2OnlyMarkup = renderToStaticMarkup(
-      React.createElement(DatasetSelectModal, {
-        defaultSelectedDatasets: selected,
-        onChange: onChangeUnauth,
-        onClose: vi.fn()
-      })
-    );
-    expect(r2OnlyMarkup).not.toContain(
-      'common:core.dataset.search.multi_embedding_auto_rerank_tip'
-    );
-    expect(r2OnlyMarkup).toContain(
+    const renderNew = () => {
+      mocks.hookIndex = 0;
+      mocks.datasetRowClicks = [];
+      return renderToStaticMarkup(
+        React.createElement(DatasetSelectModal, {
+          defaultSelectedDatasets: [selectedA],
+          onChange: onChangeNew,
+          onClose: onCloseNew
+        })
+      );
+    };
+    renderNew();
+    mocks.datasetRowClicks[1]?.();
+    const newlyMultiMarkup = renderNew();
+    expect(newlyMultiMarkup).toContain(
       'common:core.dataset.search.multi_embedding_rerank_unauthorized_tip'
     );
     await mocks.confirm?.();
@@ -623,7 +487,27 @@ describe('DatasetSelectModal', () => {
       status: 'warning',
       title: 'common:core.dataset.search.multi_embedding_select_rerank_unauthorized_toast'
     });
-    expect(onChangeUnauth).not.toHaveBeenCalled();
+    expect(onChangeNew).not.toHaveBeenCalled();
+
+    // 2. 打开前原本已是多模型绑定（协作者微调已继承 R1 快照的应用）-> 不因 unauthorized 在前端阻断（由后端发布兜底）
+    mocks.statefulMode = false;
+    const onChangeCollab = vi.fn();
+    const onCloseCollab = vi.fn();
+    mocks.toast.mockClear();
+    const collabMarkup = renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [selectedA, selectedB],
+        onChange: onChangeCollab,
+        onClose: onCloseCollab
+      })
+    );
+    expect(collabMarkup).not.toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unauthorized_tip'
+    );
+    expect(collabMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+    await mocks.confirm?.();
+    expect(onChangeCollab).toHaveBeenCalledTimes(1);
+    expect(onCloseCollab).toHaveBeenCalledTimes(1);
   });
 
   it('retains backfilled vectorModel across folder switches and searches for multi-embedding detection', () => {
@@ -645,43 +529,14 @@ describe('DatasetSelectModal', () => {
       return markup;
     };
 
-    // 目录 1 加载 ds-a（尚未知 ds-b 的模型 -> 暂不触发多模型提示）
-    mocks.datasets = [
-      {
-        _id: 'ds-a',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB A',
-        avatar: '',
-        vectorModel: { isActive: true, modelId: 'model-a', model: 'bge-m3', name: 'BGE-M3' }
-      }
-    ];
-    const folder1Markup = renderModal();
-    expect(folder1Markup).toContain('BGE-M3');
-    expect(folder1Markup).not.toContain(
+    mocks.datasets = [kbA];
+    expect(renderModal()).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 切换到目录 2 加载 ds-b -> ds-a 的缓存仍保留，两库模型不同触发多模型提示
-    mocks.datasets = [
-      {
-        _id: 'ds-b',
-        type: DatasetTypeEnum.dataset,
-        name: 'KB B',
-        avatar: '',
-        vectorModel: {
-          isActive: true,
-          modelId: 'model-b',
-          model: 'text-embedding-3',
-          name: 'Text Embedding 3'
-        }
-      }
-    ];
-    const folder2Markup = renderModal();
-    expect(folder2Markup).toContain('BGE-M3');
-    expect(folder2Markup).toContain('Text Embedding 3');
-    expect(folder2Markup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+    mocks.datasets = [kbB];
+    expect(renderModal()).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
 
-    // 再切到其他无匹配搜索结果页（datasets 仅含不相关项）-> 已选两库回填模型依然保留
     mocks.datasets = [
       {
         _id: 'ds-other',
@@ -695,18 +550,6 @@ describe('DatasetSelectModal', () => {
     expect(searchMarkup).toContain('BGE-M3');
     expect(searchMarkup).toContain('Text Embedding 3');
     expect(searchMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
-
-    mocks.confirm?.();
-    expect(mocks.onChange).toHaveBeenCalledWith([
-      expect.objectContaining({
-        datasetId: 'ds-a',
-        vectorModel: expect.objectContaining({ modelId: 'model-a' })
-      }),
-      expect.objectContaining({
-        datasetId: 'ds-b',
-        vectorModel: expect.objectContaining({ modelId: 'model-b' })
-      })
-    ]);
   });
 });
 

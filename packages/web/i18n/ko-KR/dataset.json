@@ -69,7 +69,7 @@
   "dataset_name_placeholder": "데이터셋 이름을 지정하세요",
   "confirm_delete_collection": "{{num }}개 파일을 삭제하시겠습니까?",
   "confirm_import_images": "총 {{num}}개 | 생성 확인",
-  "confirm_to_rebuild_embedding_tip": "데이터셋의 임베딩 모델을 변경하시겠습니까?\n이 작업은 데이터셋의 모든 데이터를 다시 인덱싱하는 고비용 작업이며 시간이 오래 걸릴 수 있습니다. 계정에 AI 포인트가 충분한지 확인하세요.\n또한 이 데이터셋을 사용하는 앱을 수정하여 서로 다른 임베딩 모델을 사용하는 데이터셋이 함께 사용되지 않도록 해야 합니다.\n",
+  "confirm_to_rebuild_embedding_tip": "데이터셋의 임베딩 모델을 변경하시겠습니까?\n이 작업은 데이터셋의 모든 데이터를 다시 인덱싱하는 고비용 작업이며 시간이 오래 걸릴 수 있습니다. 계정에 AI 포인트가 충분한지 확인하세요.\n\n또한 이 데이터셋을 사용하는 앱에 다른 임베딩 모델의 데이터셋이 함께 포함되어 있다면, 시스템 기본 리랭크 모델이 설정되어 있거나 결과 리랭크가 수동으로 켜져 있는지 확인해 주세요.",
   "core.dataset.Image collection": "이미지 컬렉션",
   "core.dataset.import.Adjust parameters": "파라미터 조정",
   "custom_data_process_params": "사용자 정의",

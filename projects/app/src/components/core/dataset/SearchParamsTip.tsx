@@ -1,7 +1,6 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
-import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -44,11 +43,8 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const { isAutoReRank, autoRerankBlockReason } = useAutoRerankAvailability({
-    hasMultiEmbeddingModels,
-    searchMode,
-    usingReRank
-  });
+  const isAutoReRank =
+    !usingReRank && hasMultiEmbeddingModels && searchMode !== DatasetSearchModeEnum.fullTextRecall;
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);
@@ -112,18 +108,6 @@ const SearchParamsTip = ({
                     <QuestionTip
                       ml={1}
                       label={t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}
-                    />
-                  </Flex>
-                ) : autoRerankBlockReason ? (
-                  <Flex alignItems={'center'} color={'red.600'}>
-                    {t('common:core.dataset.search.rerank_required_label')}
-                    <QuestionTip
-                      ml={1}
-                      label={
-                        autoRerankBlockReason === 'unauthorized'
-                          ? t('dataset:search_default_rerank_unauthorized')
-                          : t('dataset:search_default_rerank_not_configured')
-                      }
                     />
                   </Flex>
                 ) : (

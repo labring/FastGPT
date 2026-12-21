@@ -23,9 +23,11 @@ import type {
 } from '@fastgpt/global/common/parentFolder/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  type AutoRerankStatus
+} from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useTranslation } from 'next-i18next';
 import MyModal from '@fastgpt/web/components/common/MyModal';
@@ -37,8 +39,8 @@ import QuickCreateDatasetModal from '@/pageComponents/app/detail/components/Quic
 import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
-import { getAutoRerankStatus } from '@/web/core/ai/model/modelData';
-import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
+import { getAutoRerankStatus, peekAutoRerankStatus } from '@/web/core/ai/model/modelData';
+import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 
 type SelectableDatasetListItem = DatasetListItemType & {
   vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
@@ -141,9 +143,9 @@ export const DatasetSelectModal = ({
     return merged;
   }, [cachedDatasetMap, datasets]);
   // 从已加载缓存中按 _id 回填缺失的 vectorModel，兼容历史未存 modelId 或旧入口只存基本字段的已选知识库。
-  const enrichedSelectedDatasets = useMemo(
-    () =>
-      availableSelectedDatasets.map((selected) => {
+  const enrichDatasets = useCallback(
+    (items: SelectedDatasetType[]) =>
+      items.map((selected) => {
         const loaded = loadedDatasetMap.get(selected.datasetId);
         if (!loaded?.vectorModel) return selected;
         if (selected.vectorModel?.modelId && selected.vectorModel?.model) {
@@ -154,7 +156,20 @@ export const DatasetSelectModal = ({
           vectorModel: loaded.vectorModel
         };
       }),
-    [availableSelectedDatasets, loadedDatasetMap]
+    [loadedDatasetMap]
+  );
+  const enrichedSelectedDatasets = useMemo(
+    () => enrichDatasets(availableSelectedDatasets),
+    [availableSelectedDatasets, enrichDatasets]
+  );
+  // 轻量识别弹窗打开前是否原本已是多模型绑定：用于协作者编辑已继承 R1 快照的应用时不对 unauthorized 过度拦截
+  // （无快照时由后端发布接口兜底拒绝；系统未配置默认重排 unconfigured 仍始终阻断）。
+  const initiallyHasMultiEmbeddingModels = useMemo(
+    () =>
+      hasMultipleDatasetEmbeddingModels(
+        enrichDatasets(defaultSelectedDatasets.filter((dataset) => !dataset.error))
+      ),
+    [defaultSelectedDatasets, enrichDatasets]
   );
 
   const hasMultiEmbeddingModels = useMemo(
@@ -223,30 +238,46 @@ export const DatasetSelectModal = ({
   const isRootEmpty = useMemo(() => {
     return datasets.length === 0 && paths.length === 0 && !searchKey && !isFetching;
   }, [datasets.length, isFetching, paths.length, searchKey]);
-  const {
-    isCandidate: isAutoRerankCandidate,
-    isAutoReRank: showAutoRerankTip,
-    autoRerankStatus,
-    autoRerankBlockReason
-  } = useAutoRerankAvailability({
-    hasMultiEmbeddingModels,
-    searchMode,
-    usingReRank,
-    enabled: !isRootEmpty
+  const isAutoRerankCandidate =
+    !isRootEmpty &&
+    !usingReRank &&
+    hasMultiEmbeddingModels &&
+    searchMode !== DatasetSearchModeEnum.fullTextRecall;
+  const { data: queriedAutoRerankStatus, error: autoRerankQueryError } = useModelQuery({
+    enabled: isAutoRerankCandidate,
+    queryKey: 'autoRerankStatus',
+    read: getAutoRerankStatus
   });
+  const autoRerankStatus: AutoRerankStatus | undefined = !autoRerankQueryError
+    ? (queriedAutoRerankStatus ?? (isAutoRerankCandidate ? peekAutoRerankStatus() : undefined))
+    : undefined;
+  const resolveAutoRerankBlockReason = (
+    status: AutoRerankStatus | undefined
+  ): Exclude<AutoRerankStatus, 'available'> | undefined => {
+    if (!isAutoRerankCandidate) return undefined;
+    if (status === 'unconfigured') return 'unconfigured';
+    if (status === 'unauthorized' && !initiallyHasMultiEmbeddingModels) return 'unauthorized';
+    return undefined;
+  };
+  const autoRerankBlockReason = resolveAutoRerankBlockReason(autoRerankStatus);
+  const showAutoRerankTip =
+    isAutoRerankCandidate &&
+    (autoRerankStatus === 'available' ||
+      (autoRerankStatus === 'unauthorized' && initiallyHasMultiEmbeddingModels));
 
   const handleConfirm = async () => {
     if (isAutoRerankCandidate) {
       const effectiveStatus =
         autoRerankStatus ?? (await getAutoRerankStatus().catch(() => undefined));
-      if (effectiveStatus === 'unconfigured') {
+      const blockReason = resolveAutoRerankBlockReason(effectiveStatus);
+      if (blockReason === 'unconfigured') {
         toast({
           status: 'warning',
           title: t('common:core.dataset.search.multi_embedding_select_rerank_unconfigured_toast')
         });
         return;
       }
-      if (effectiveStatus === 'unauthorized') {
+      if (blockReason === 'unauthorized') {
         toast({
           status: 'warning',
           title: t('common:core.dataset.search.multi_embedding_select_rerank_unauthorized_toast')
