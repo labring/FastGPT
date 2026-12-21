@@ -28,6 +28,7 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -2717,6 +2718,231 @@ describe('prepareAppWorkflowResources', () => {
           draftVersion: splitKeysDraft
         });
         expect(splitKeysSaved.some((r) => r.type === 'model')).toBe(false);
+
+        // 11f. 两个 Agent 复用同版本 dsTool（一组同模型 [dsA, dsSameA]，另一组异构 [dsA, dsSameA, dsB]），
+        //      两种节点顺序下详情失败自动保存均不得漏掉异构组，且索引查询必须透传保存事务 tx。
+        const makeSharedToolAgentNodes = (order: 'sameFirst' | 'heteroFirst') => {
+          const sameNode = {
+            nodeId: 'agent-same-model',
+            name: 'Agent Same',
+            flowNodeType: FlowNodeTypeEnum.agent,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.selectedTools,
+                label: 'Tools',
+                renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+                value: [
+                  {
+                    id: 'systemTool-dsTool',
+                    source: 'system',
+                    version: '1.0.0',
+                    config: {
+                      datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsSameA._id) }]
+                    }
+                  }
+                ]
+              }
+            ],
+            outputs: []
+          };
+          const heteroNode = {
+            nodeId: 'agent-hetero-model',
+            name: 'Agent Hetero',
+            flowNodeType: FlowNodeTypeEnum.agent,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.selectedTools,
+                label: 'Tools',
+                renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+                value: [
+                  {
+                    id: 'systemTool-dsTool',
+                    source: 'system',
+                    version: '1.0.0',
+                    config: {
+                      datasets: [
+                        { datasetId: String(dsA._id) },
+                        { datasetId: String(dsSameA._id) },
+                        { datasetId: String(dsB._id) }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ],
+            outputs: []
+          };
+          return order === 'sameFirst' ? [sameNode, heteroNode] : [heteroNode, sameNode];
+        };
+
+        const threeDatasetBaseline = [
+          { type: 'dataset' as const, id: String(dsA._id) },
+          { type: 'dataset' as const, id: String(dsSameA._id) },
+          { type: 'dataset' as const, id: String(dsB._id) },
+          { type: 'model' as const, id: systemDefaultRerankId }
+        ];
+        const recoveredDsToolDetail = SystemToolDetailSchema.parse({
+          id: 'systemTool-dsTool',
+          version: '1.0.0',
+          status: PluginStatusEnum.Normal,
+          source: 'system',
+          isToolSet: false,
+          avatar: '',
+          name: { en: 'Dataset Tool' },
+          intro: { en: 'Search datasets' },
+          author: 'FastGPT',
+          tags: [],
+          currentCost: 0,
+          systemKeyCost: 0,
+          hasTokenFee: false,
+          hasSystemSecret: false,
+          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              datasets: {
+                type: 'array',
+                format: 'datasetIds',
+                items: { type: 'string' }
+              }
+            }
+          }
+        });
+
+        for (const order of ['sameFirst', 'heteroFirst'] as const) {
+          const orderedNodes = makeSharedToolAgentNodes(order);
+          const orderedExtract = await inspectAppResourcesWithToolModels({
+            nodes: orderedNodes,
+            teamId,
+            tmbId,
+            isRoot: false,
+            modelHandle: multiRerankHandle,
+            onToolDetailError: 'ignore',
+            requireAutoRerank: false
+          });
+          const outOfTeamSpy = vi
+            .spyOn(appResourcePerm, 'getAppResourcesOutsideTeam')
+            .mockResolvedValueOnce([]);
+          let savedInTx: Awaited<ReturnType<typeof resolveAppResourcesByPermission>>;
+          try {
+            let capturedTx: Parameters<typeof resolveAppResourcesByPermission>[0]['tx'];
+            savedInTx = await runInTransaction(
+              async (tx) => {
+                capturedTx = tx;
+                return resolveAppResourcesByPermission({
+                  appId: `app-reused-tool-${order}`,
+                  extracted: orderedExtract.resources,
+                  unresolvedToolCandidates: orderedExtract.unresolvedToolCandidates,
+                  tmbId,
+                  teamId,
+                  isRoot: false,
+                  blockOnUnauthorized: false,
+                  modelHandle: multiRerankHandle,
+                  tx,
+                  draftVersion: {
+                    appId: `app-reused-tool-${order}`,
+                    nodes: orderedNodes,
+                    resources: threeDatasetBaseline
+                  }
+                });
+              },
+              { repos: [DatasetRepoToken] }
+            );
+            expect(savedInTx).toEqual(
+              expect.arrayContaining([
+                { type: 'dataset', id: String(dsA._id) },
+                { type: 'dataset', id: String(dsSameA._id) },
+                { type: 'dataset', id: String(dsB._id) },
+                { type: 'model', id: systemDefaultRerankId }
+              ])
+            );
+            expect(outOfTeamSpy).toHaveBeenCalledWith(
+              expect.objectContaining({
+                tx: capturedTx
+              })
+            );
+          } finally {
+            outOfTeamSpy.mockRestore();
+          }
+
+          // 两种顺序下，详情恢复后无 R1 个人权限的协作者基于该自动保存草稿均可继续发布成功
+          degradedToolDetailSpy.mockResolvedValueOnce(recoveredDsToolDetail);
+          const recoveredOrderedExtract = await inspectAppResourcesWithToolModels({
+            nodes: orderedNodes,
+            teamId,
+            tmbId,
+            isRoot: false,
+            modelHandle: multiRerankHandle,
+            onToolDetailError: 'throw',
+            requireAutoRerank: true
+          });
+          getUnauthorizedSpy.mockClear();
+          const publishedOrdered = await resolveAppResourcesByPermission({
+            appId: `app-reused-tool-${order}`,
+            extracted: recoveredOrderedExtract.resources,
+            autoRerankModelId: recoveredOrderedExtract.autoRerankModelId,
+            tmbId,
+            teamId,
+            isRoot: false,
+            blockOnUnauthorized: true,
+            modelHandle: multiRerankHandle,
+            draftVersion: {
+              appId: `app-reused-tool-${order}`,
+              nodes: orderedNodes,
+              resources: savedInTx
+            }
+          });
+          expect(publishedOrdered).toEqual(
+            expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+          );
+          expect(getUnauthorizedSpy).not.toHaveBeenCalled();
+        }
+
+        // 11g. DAL I2 事务快照一致性验证：在未提交事务内将 dsB 改为与 dsA 同向量模型，
+        //      resolveAppResourcesByPermission(..., { tx }) 必须读取事务内快照并判定不再异构（不保留 R1），随后回滚事务保持库状态干净。
+        const txCheckNodes = makeSharedToolAgentNodes('sameFirst');
+        const txCheckExtract = await inspectAppResourcesWithToolModels({
+          nodes: txCheckNodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'ignore',
+          requireAutoRerank: false
+        });
+        const rollbackSentinel = new Error('rollback-dal-i2-check');
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              const updated = await datasetRepo.updateEmbeddingModel({
+                teamId,
+                datasetId: String(dsB._id),
+                vectorModelId: '507f1f77bcf86cd7994390a1',
+                tx
+              });
+              expect(updated).toBe(true);
+              const savedAfterTxHomogenized = await resolveAppResourcesByPermission({
+                appId: 'app-reused-tool-tx-isolation',
+                extracted: txCheckExtract.resources,
+                unresolvedToolCandidates: txCheckExtract.unresolvedToolCandidates,
+                tmbId,
+                teamId,
+                isRoot: false,
+                blockOnUnauthorized: false,
+                modelHandle: multiRerankHandle,
+                tx,
+                draftVersion: {
+                  appId: 'app-reused-tool-tx-isolation',
+                  nodes: txCheckNodes,
+                  resources: threeDatasetBaseline
+                }
+              });
+              expect(savedAfterTxHomogenized.some((r) => r.type === 'model')).toBe(false);
+              throw rollbackSentinel;
+            },
+            { repos: [DatasetRepoToken] }
+          )
+        ).rejects.toThrow(rollbackSentinel);
       } finally {
         degradedToolDetailSpy.mockRestore();
       }

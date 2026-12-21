@@ -822,11 +822,13 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
 const hasCrossEmbeddingDatasetGroup = async ({
   candidateGroups,
   teamId,
-  resolveHandle
+  resolveHandle,
+  tx
 }: {
   candidateGroups: readonly string[][];
   teamId: string;
   resolveHandle: ModelHandle;
+  tx?: DbSession;
 }): Promise<boolean> => {
   if (candidateGroups.length === 0) return false;
   const allDatasetIds = Array.from(new Set(candidateGroups.flat()));
@@ -834,7 +836,8 @@ const hasCrossEmbeddingDatasetGroup = async ({
 
   const datasetModelRefs = await injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
     teamId: String(teamId),
-    datasetIds: allDatasetIds
+    datasetIds: allDatasetIds,
+    tx
   });
   if (datasetModelRefs.length < 2) {
     return false;
@@ -1049,13 +1052,15 @@ const resolvePreservedUnresolvedToolResources = async ({
   draftNodes,
   baseline,
   teamId,
-  modelHandle
+  modelHandle,
+  tx
 }: {
   unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
   draftNodes: readonly unknown[];
   baseline: AppResourcesType;
   teamId?: string;
   modelHandle?: ModelHandle;
+  tx?: DbSession;
 }): Promise<AppResourcesType> => {
   if (unresolvedToolCandidates.length === 0 || baseline.length === 0) return [];
 
@@ -1125,35 +1130,25 @@ const resolvePreservedUnresolvedToolResources = async ({
       }
     }
     for (const [key, datasetIds] of currentEntries.datasets) {
-      for (const datasetId of datasetIds) {
-        const normalizedDatasetId = normalizeEntityId(datasetId);
-        if (!baselineDatasetIds.has(normalizedDatasetId)) continue;
-        if (
-          draftGroups.some((draftEntries) =>
-            draftEntries.datasets
-              .get(key)
-              ?.some((draftId) => normalizeEntityId(draftId) === normalizedDatasetId)
-          )
-        ) {
-          preserved.push({ type: 'dataset', id: normalizedDatasetId });
-        }
-      }
-      // 同一工具、同一版本、同一配置键内若保留了 >=2 个未变的已授权手动知识库，记录为独立候选库组供异构自动重排判定，
-      // 绝不跨配置键或跨工具实例拼组。
+      const currentNormalizedIds = Array.from(
+        new Set(datasetIds.map((datasetId) => normalizeEntityId(datasetId)))
+      ).filter((id) => baselineDatasetIds.has(id));
+      if (currentNormalizedIds.length === 0) continue;
+
+      // 按旧工具实例与同一配置键独立计算一次已授权交集：同时用于逐库保留和异构自动重排判定，
+      // 既不跨配置键/跨实例拼组，也不会因较小的同模型旧配置提前退出而遮蔽较大的异构旧配置。
       for (const draftEntries of draftGroups) {
         const draftKeyIds = draftEntries.datasets.get(key);
         if (!draftKeyIds?.length) continue;
         const draftKeyIdSet = new Set(draftKeyIds.map((draftId) => normalizeEntityId(draftId)));
-        const matchedInSameKey = Array.from(
-          new Set(
-            datasetIds
-              .map((datasetId) => normalizeEntityId(datasetId))
-              .filter((id) => baselineDatasetIds.has(id) && draftKeyIdSet.has(id))
-          )
-        );
+        const matchedInSameKey = currentNormalizedIds.filter((id) => draftKeyIdSet.has(id));
+        if (matchedInSameKey.length === 0) continue;
+
+        for (const id of matchedInSameKey) {
+          preserved.push({ type: 'dataset', id });
+        }
         if (matchedInSameKey.length >= 2) {
           preservedDatasetGroups.push(matchedInSameKey);
-          break;
         }
       }
     }
@@ -1174,7 +1169,8 @@ const resolvePreservedUnresolvedToolResources = async ({
         (await hasCrossEmbeddingDatasetGroup({
           candidateGroups: preservedDatasetGroups,
           teamId,
-          resolveHandle
+          resolveHandle,
+          tx
         }))
       ) {
         preserved.push({ type: 'model', id: normalizedDefaultId });
@@ -1328,7 +1324,8 @@ export const resolveAppResourcesByPermission = async ({
           draftNodes: decodeToolSetNodesFromStorage(resolvedDraft.nodes),
           baseline,
           teamId,
-          modelHandle
+          modelHandle,
+          tx
         })
       : [];
   const effectiveExtracted =
