@@ -1627,6 +1627,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const versionId = createEntityId();
+    const expectedError = { name: backend.name === 'mongo' ? 'BSONError' : 'ZodError' };
 
     const rootFolder = await repo.create({
       data: { teamId, tmbId, name: 'Strict Root', type: AppTypeEnum.folder }
@@ -1656,7 +1657,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           type: AppTypeEnum.folder,
           updates: [{ id: childFolder._id, ancestorIds: [rootFolder._id, badAncestorId] }]
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
     }
     expect((await repo.findById({ id: childFolder._id }))?.ancestorIds).toEqual([rootFolder._id]);
     expect(
@@ -1711,13 +1712,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     for (const badId of ['bad-id', `${publishedApp._id} `]) {
       await expect(
         repo.findModelIssueScanRow({ _id: badId, teamId, publishedVersionId: versionId })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
       await expect(
         repo.updateModelIssuesIfCurrent({
           expected: { _id: badId, teamId, publishedVersionId: versionId },
           patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
     }
     for (const badTeamId of ['bad-id', `${teamId} `]) {
       await expect(
@@ -1726,13 +1727,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           teamId: badTeamId,
           publishedVersionId: versionId
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
       await expect(
         repo.updateModelIssuesIfCurrent({
           expected: { _id: publishedApp._id, teamId: badTeamId, publishedVersionId: versionId },
           patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
     }
     for (const badVersionId of ['bad-id', `${versionId} `]) {
       await expect(
@@ -1741,13 +1742,13 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           teamId,
           publishedVersionId: badVersionId
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
       await expect(
         repo.updateModelIssuesIfCurrent({
           expected: { _id: publishedApp._id, teamId, publishedVersionId: badVersionId },
           patch: { handledModelIds: ['m1'], issues: [{ modelId: 'm2', status: 'invalid' }] }
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(expectedError);
     }
 
     const unchanged = await repo.findModelIssueScanRow({
