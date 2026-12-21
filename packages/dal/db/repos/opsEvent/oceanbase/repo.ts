@@ -20,14 +20,13 @@ import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlBinaryEq,
   sqlBinaryIn,
+  sqlCaseInsensitiveContains,
   sqlIndexedBinaryEq,
-  sqlLikeWithEscape,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
@@ -397,14 +396,11 @@ export class OceanBaseOpsEventRepository
     const hasKeyword = trimmedKeyword !== undefined && trimmedKeyword.length > 0;
     // 显式 IS NOT NULL 守卫可空列，防止 SQL 三值逻辑下 NOT(keywordMatchSql) 对 NULL 列评估为 UNKNOWN 漏行。
     const keywordMatchSql = hasKeyword
-      ? (() => {
-          const likePattern = `%${escapeOceanBaseLikePattern(trimmedKeyword.toLowerCase())}%`;
-          return sql<SqlBool>`(
-            (\`resource_id\` IS NOT NULL AND ${sqlLikeWithEscape(sql`LOWER(${sql.ref('resource_id')})`, likePattern)})
-            OR (\`source_id\` IS NOT NULL AND ${sqlLikeWithEscape(sql`LOWER(${sql.ref('source_id')})`, likePattern)})
-            OR ${sqlLikeWithEscape(sql`LOWER(${sql.ref('message')})`, likePattern)}
-          )`;
-        })()
+      ? sql<SqlBool>`(
+          (\`resource_id\` IS NOT NULL AND ${sqlCaseInsensitiveContains('resource_id', trimmedKeyword)})
+          OR (\`source_id\` IS NOT NULL AND ${sqlCaseInsensitiveContains('source_id', trimmedKeyword)})
+          OR ${sqlCaseInsensitiveContains('message', trimmedKeyword)}
+        )`
       : undefined;
     const userIdChunks =
       normalizedMatchedUserIds.length > 0 ? this.chunkBatch(normalizedMatchedUserIds) : [];

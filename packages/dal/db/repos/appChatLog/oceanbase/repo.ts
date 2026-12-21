@@ -8,12 +8,11 @@ import { isDbUniqueConflictError } from '../../../errors';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  escapeOceanBaseLikePattern,
   mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   sqlBinaryIn,
+  sqlCaseInsensitiveContains,
   sqlIndexedBinaryEq,
-  sqlLikeWithEscape,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
@@ -478,7 +477,7 @@ export class OceanBaseAppChatLogRepository
     dateStart,
     dateEnd,
     sources,
-    likeSql,
+    searchMatchSql,
     singleChunk,
     partition
   }: {
@@ -488,7 +487,7 @@ export class OceanBaseAppChatLogRepository
     dateStart: Date;
     dateEnd: Date;
     sources?: readonly string[];
-    likeSql?: RawBuilder<SqlBool>;
+    searchMatchSql?: RawBuilder<SqlBool>;
     singleChunk?: readonly string[];
     partition?: AggregateUserPartition;
   }) {
@@ -507,18 +506,18 @@ export class OceanBaseAppChatLogRepository
     }
 
     if (partition === undefined) {
-      if (likeSql !== undefined && singleChunk !== undefined) {
-        query = query.where((eb) => eb.or([likeSql, sqlBinaryIn('user_id', singleChunk)]));
-      } else if (likeSql !== undefined) {
-        query = query.where(likeSql);
+      if (searchMatchSql !== undefined && singleChunk !== undefined) {
+        query = query.where((eb) => eb.or([searchMatchSql, sqlBinaryIn('user_id', singleChunk)]));
+      } else if (searchMatchSql !== undefined) {
+        query = query.where(searchMatchSql);
       } else if (singleChunk !== undefined) {
         query = query.where(sqlBinaryIn('user_id', singleChunk));
       }
     } else if (partition.kind === 'search') {
-      query = query.where(likeSql!);
+      query = query.where(searchMatchSql!);
     } else {
-      if (likeSql !== undefined) {
-        query = query.where(sql<SqlBool>`NOT (${likeSql})`);
+      if (searchMatchSql !== undefined) {
+        query = query.where(sql<SqlBool>`NOT (${searchMatchSql})`);
       }
       query = query.where(sqlBinaryIn('user_id', partition.chunk));
     }
@@ -829,11 +828,8 @@ export class OceanBaseAppChatLogRepository
       return { list: [], total: 0 };
     }
 
-    const likeSql = hasSearch
-      ? sqlLikeWithEscape(
-          sql`LOWER(${sql.ref('user_id')})`,
-          `%${escapeOceanBaseLikePattern(trimmedSearch.toLowerCase())}%`
-        )
+    const searchMatchSql = hasSearch
+      ? sqlCaseInsensitiveContains('user_id', trimmedSearch)
       : undefined;
     const userIdChunks =
       dedupedMatchedUserIds.length > 0 ? this.chunkBatch(dedupedMatchedUserIds) : [];
@@ -846,7 +842,7 @@ export class OceanBaseAppChatLogRepository
         dateStart: parsedRange.dateStart,
         dateEnd: parsedRange.dateEnd,
         sources: effectiveSources,
-        likeSql,
+        searchMatchSql,
         singleChunk: userIdChunks[0],
         partition
       });
@@ -885,7 +881,7 @@ export class OceanBaseAppChatLogRepository
     }
 
     const partitions: AggregateUserPartition[] = [
-      ...(likeSql !== undefined ? [{ kind: 'search' as const }] : []),
+      ...(searchMatchSql !== undefined ? [{ kind: 'search' as const }] : []),
       ...userIdChunks.map((chunk) => ({ kind: 'userIds' as const, chunk }))
     ];
 

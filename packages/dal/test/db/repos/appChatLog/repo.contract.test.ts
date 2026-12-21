@@ -253,12 +253,13 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
     });
     const searchQuery = queries.slice(preSearchCount)[0]!;
     expect(searchQuery.sql).toContain(
-      "LOWER(`user_id`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+      "REGEXP_LIKE(`user_id`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')"
     );
-    expect(searchQuery.sql).not.toContain("ESCAPE '\\\\'");
+    expect(searchQuery.sql).not.toContain('LOWER(');
+    expect(searchQuery.sql).not.toContain('LIKE ');
     expect(
       searchQuery.parameters.some(
-        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '%u!!100!%!_a\\b%'
+        (param) => Buffer.isBuffer(param) && param.toString('utf8') === '[Uu]!100%_[Aa]\\\\[Bb]'
       )
     ).toBe(true);
   });
@@ -1896,6 +1897,139 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
                     `NO_BACKSLASH_ESCAPES userIdSearch=${slashCase.userIdSearch}`
                   ).toEqual(slashCase.expected);
                 }
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+        }
+      });
+
+      it('aligns Unicode 14 case-insensitive userIdSearch (İSTANBUL/istanbul, 300K) and NO_BACKSLASH_ESCAPES negation complement with Mongo', async () => {
+        const teamId = createEntityId();
+        const appId = createEntityId();
+        const start = new Date('2026-11-01T00:00:00.000Z');
+        const end = new Date('2026-11-03T00:00:00.000Z');
+        const tLog = new Date('2026-11-02T12:00:00.000Z');
+        const istanbulUser = 'user_İSTANBUL_300K';
+        const specialUser = 'user_a\\b%c_d!e';
+        const bulkMatchedUserIds = Array.from(
+          { length: 501 },
+          (_, i) => `fold-user-${String(i).padStart(4, '0')}`
+        );
+
+        for (const [uid, rounds] of [
+          [istanbulUser, 2],
+          [specialUser, 1],
+          [bulkMatchedUserIds[0]!, 1]
+        ] as const) {
+          for (let r = 0; r < rounds; r += 1) {
+            await insertRawChatLog({
+              teamId,
+              appId,
+              chatId: `fold-${uid}-${r}`,
+              userId: uid,
+              source: ChatSourceEnum.online,
+              createTime: tLog,
+              updateTime: tLog
+            });
+          }
+        }
+
+        const runAssertions = async (tx?: Parameters<typeof repo.aggregateUsers>[0]['tx']) => {
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: 'İSTANBUL',
+              ...(tx !== undefined ? { tx } : {})
+            })
+          ).toEqual({
+            list: [{ userId: istanbulUser, source: ChatSourceEnum.online, count: 2 }],
+            total: 1
+          });
+
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: 'istanbul',
+              ...(tx !== undefined ? { tx } : {})
+            })
+          ).toEqual({ list: [], total: 0 });
+
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: 'a\\b%c_d!e',
+              ...(tx !== undefined ? { tx } : {})
+            })
+          ).toEqual({
+            list: [{ userId: specialUser, source: ChatSourceEnum.online, count: 1 }],
+            total: 1
+          });
+
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: 'İSTANBUL',
+              matchedUserIds: [...bulkMatchedUserIds, istanbulUser],
+              ...(tx !== undefined ? { tx } : {})
+            })
+          ).toEqual({
+            list: [
+              { userId: istanbulUser, source: ChatSourceEnum.online, count: 2 },
+              { userId: bulkMatchedUserIds[0]!, source: ChatSourceEnum.online, count: 1 }
+            ],
+            total: 2
+          });
+
+          expect(
+            await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart: start,
+              dateEnd: end,
+              userIdSearch: 'istanbul',
+              matchedUserIds: bulkMatchedUserIds,
+              ...(tx !== undefined ? { tx } : {})
+            })
+          ).toEqual({
+            list: [{ userId: bulkMatchedUserIds[0]!, source: ChatSourceEnum.online, count: 1 }],
+            total: 1
+          });
+        };
+
+        await runAssertions();
+
+        if (backend.dialect === 'oceanbase') {
+          await runInTransaction(
+            async (logTx) => {
+              const txDb = getOceanBaseExecutor<AppChatLogsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx: logTx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                await runAssertions(logTx);
               } finally {
                 await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
               }

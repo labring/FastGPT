@@ -1267,6 +1267,137 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
         ]);
       });
 
+      it('aligns Unicode 14 case-insensitive keyword search (İSTANBUL/istanbul, 300K), NO_BACKSLASH_ESCAPES specials, and NOT(...) nullable-column complement with Mongo', async () => {
+        const dbNow = await getDbServerNow();
+        const since = new Date(dbNow.getTime() - 3600_000);
+        const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+        const foldTeamId = 'team-unicode14-fold';
+        const bulkMatchedUserIds = Array.from(
+          { length: 501 },
+          (_, i) => `fold-bulk-user-${String(i).padStart(4, '0')}`
+        );
+
+        // resource_id / source_id 均保持 NULL，同时验证 Unicode 折叠一致性与 NOT(keywordMatchSql) 三值逻辑互补。
+        const evIstanbul = await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 30_000),
+          expireAt: futureExpireAt,
+          teamId: foldTeamId,
+          userId: 'user-istanbul-upper',
+          category: 'provider_5xx',
+          message: 'city İSTANBUL temp 300K'
+        });
+        const evSpecial = await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 20_000),
+          expireAt: futureExpireAt,
+          teamId: foldTeamId,
+          userId: 'user-special-chars',
+          category: 'volume_error',
+          message: 'special a\\b%c_d!e'
+        });
+        const evPlainNullCols = await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 10_000),
+          expireAt: futureExpireAt,
+          teamId: foldTeamId,
+          userId: bulkMatchedUserIds[0]!,
+          category: 'quota_exceeded',
+          message: 'plain null cols event'
+        });
+
+        const runAssertions = async (tx?: Parameters<typeof repo.findPage>[0]['tx']) => {
+          const exactUpper = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: foldTeamId,
+            keyword: 'İSTANBUL',
+            offset: 0,
+            pageSize: 10,
+            ...(tx !== undefined ? { tx } : {})
+          });
+          expect(exactUpper.total).toBe(1);
+          expect(exactUpper.list.map((row) => row._id)).toEqual([evIstanbul._id]);
+
+          const lowerAscii = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: foldTeamId,
+            keyword: 'istanbul',
+            offset: 0,
+            pageSize: 10,
+            ...(tx !== undefined ? { tx } : {})
+          });
+          expect(lowerAscii.total).toBe(0);
+          expect(lowerAscii.list).toEqual([]);
+
+          const specialMatch = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: foldTeamId,
+            keyword: 'a\\b%c_d!e',
+            offset: 0,
+            pageSize: 10,
+            ...(tx !== undefined ? { tx } : {})
+          });
+          expect(specialMatch.total).toBe(1);
+          expect(specialMatch.list.map((row) => row._id)).toEqual([evSpecial._id]);
+
+          const negatedWithUpper = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: foldTeamId,
+            keyword: 'İSTANBUL',
+            matchedUserIds: [...bulkMatchedUserIds, 'user-istanbul-upper'],
+            offset: 0,
+            pageSize: 10,
+            ...(tx !== undefined ? { tx } : {})
+          });
+          expect(negatedWithUpper.total).toBe(2);
+          expect(negatedWithUpper.list.map((row) => row._id)).toEqual([
+            evPlainNullCols._id,
+            evIstanbul._id
+          ]);
+
+          const negatedWithLower = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            teamId: foldTeamId,
+            keyword: 'istanbul',
+            matchedUserIds: bulkMatchedUserIds,
+            offset: 0,
+            pageSize: 10,
+            ...(tx !== undefined ? { tx } : {})
+          });
+          expect(negatedWithLower.total).toBe(1);
+          expect(negatedWithLower.list.map((row) => row._id)).toEqual([evPlainNullCols._id]);
+        };
+
+        await runAssertions();
+
+        if (backend.dialect === 'oceanbase') {
+          await runInTransaction(
+            async (logTx) => {
+              const txDb = getOceanBaseExecutor<OpsEventsDatabase>({
+                runtime: getDbRuntime('oceanbase'),
+                datasource: 'log',
+                tx: logTx
+              });
+              const prevModeRes = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS \`mode\`
+              `.execute(txDb);
+              const prevMode = prevModeRes.rows[0]?.mode ?? '';
+              await sql`
+                SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+              `.execute(txDb);
+              try {
+                await runAssertions(logTx);
+              } finally {
+                await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+              }
+            },
+            { dialect: 'oceanbase', datasource: 'log' }
+          );
+        }
+      });
+
       it('preserves NO-PAD userId semantics across chunked matchedUserIds and whitespace-only users without double counting', async () => {
         const dbNow = await getDbServerNow();
         const since = new Date(dbNow.getTime() - 10 * 60_000);
