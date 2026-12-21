@@ -714,6 +714,35 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     });
     expect(byExactId.total).toBe(1);
     expect(byExactId.list[0]?._id).toBe(t2);
+
+    // 无过滤 findAdminPage 同 createTime 跨页翻页：严格按 _id DESC 稳定排序且各页 total 一致
+    const baselinePage = await repo.findAdminPage({ offset: 0, limit: 1 });
+    const sharedCreateTime = new Date('2030-01-01T00:00:00.000Z');
+    const tieIdLow = new Types.ObjectId('f00000000000000000000001').toHexString();
+    const tieIdMid = new Types.ObjectId('f00000000000000000000002').toHexString();
+    const tieIdHigh = new Types.ObjectId('f00000000000000000000003').toHexString();
+    await repo.create({
+      data: { _id: tieIdMid, name: 'Tie Mid', ownerId, createTime: sharedCreateTime }
+    });
+    await repo.create({
+      data: { _id: tieIdLow, name: 'Tie Low', ownerId, createTime: sharedCreateTime }
+    });
+    await repo.create({
+      data: { _id: tieIdHigh, name: 'Tie High', ownerId, createTime: sharedCreateTime }
+    });
+    const expectedTotal = baselinePage.total + 3;
+    const prevTopId = baselinePage.list[0]?._id;
+    const tiePage1 = await repo.findAdminPage({ offset: 0, limit: 2 });
+    const tiePage2 = await repo.findAdminPage({ offset: 2, limit: 2 });
+    const tiePageShift = await repo.findAdminPage({ offset: 1, limit: 2 });
+    expect(tiePage1.total).toBe(expectedTotal);
+    expect(tiePage2.total).toBe(expectedTotal);
+    expect(tiePageShift.total).toBe(expectedTotal);
+    expect(tiePage1.list.map((d) => d._id)).toEqual([tieIdHigh, tieIdMid]);
+    expect(tiePageShift.list.map((d) => d._id)).toEqual([tieIdMid, tieIdLow]);
+    expect(tiePage2.list.map((d) => d._id)).toEqual(
+      prevTopId !== undefined ? [tieIdLow, prevTopId] : [tieIdLow]
+    );
   }, 60_000);
 
   it('handles atomic updates, settings $unset/previousAvatar, TTL rate-limits, and tx commit/rollback', async () => {
