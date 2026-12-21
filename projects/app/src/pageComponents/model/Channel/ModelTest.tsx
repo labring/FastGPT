@@ -27,6 +27,48 @@ type ModelTestItem = {
   loading?: boolean; // 单个模型的loading状态
 };
 
+const MODEL_TEST_BATCH_CONCURRENCY = 5;
+const MODEL_TEST_WINDOW_LIMIT = 5;
+// 服务端 ModelTest 为 1s 固定窗口 5 QPS；客户端按 1.1s 滑动窗口限频，预留抖动余量避免边界撞窗。
+const MODEL_TEST_WINDOW_MS = 1100;
+
+/** 可取消延时，弹窗关闭或重新发起批量测试时立即清理定时器。 */
+const sleepAbortable = (ms: number, signal: AbortSignal): Promise<boolean> => {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+};
+
+/** 在客户端维持与服务端 5 QPS 匹配的派发速率，防止快速返回时补位触发 tooManyRequest 误报失败。 */
+const waitForModelTestSlot = async (
+  recentStarts: number[],
+  signal: AbortSignal
+): Promise<boolean> => {
+  while (true) {
+    if (signal.aborted) return false;
+    const now = Date.now();
+    while (recentStarts.length > 0 && now - recentStarts[0] >= MODEL_TEST_WINDOW_MS) {
+      recentStarts.shift();
+    }
+    if (recentStarts.length < MODEL_TEST_WINDOW_LIMIT) {
+      recentStarts.push(now);
+      return true;
+    }
+    const waitMs = Math.max(1, MODEL_TEST_WINDOW_MS - (now - recentStarts[0]));
+    const completed = await sleepAbortable(waitMs, signal);
+    if (!completed) return false;
+  }
+};
+
 /** 按渠道持久化 model_mapping 展示配置映射；非空目标按原字符串使用，与 AIProxy 行为一致。 */
 const getConfiguredMappedModel = (model: string, modelMapping?: Record<string, string>): string => {
   if (!modelMapping || !Object.prototype.hasOwnProperty.call(modelMapping, model)) {
@@ -59,11 +101,15 @@ const ModelTest = ({
   const [testModelList, setTestModelList] = useState<ModelTestItem[]>([]);
   const hasAutoStartedRef = useRef(false);
   const mountedRef = useRef(true);
+  const recentStartTimestampsRef = useRef<number[]>([]);
+  const batchAbortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      batchAbortControllerRef.current?.abort();
+      batchAbortControllerRef.current = null;
     };
   }, []);
 
@@ -129,21 +175,36 @@ const ModelTest = ({
       const listToRun = targetList ?? testModelList;
       if (listToRun.length === 0) return;
 
+      batchAbortControllerRef.current?.abort();
+      const abortController = new AbortController();
+      batchAbortControllerRef.current = abortController;
+
       let errorNum = 0;
       setTestModelList((prev) =>
         prev.map((item) => ({ ...item, status: 'waiting', message: '', loading: true }))
       );
 
-      await batchRun({
-        arr: listToRun,
-        fn: async (testItem) => {
-          const ok = await executeSingleModelTest(testItem.modelId);
-          if (!ok) errorNum++;
-        },
-        batchSize: 5
-      });
+      try {
+        await batchRun({
+          arr: listToRun,
+          fn: async (testItem) => {
+            const acquired = await waitForModelTestSlot(
+              recentStartTimestampsRef.current,
+              abortController.signal
+            );
+            if (!acquired || !mountedRef.current) return;
+            const ok = await executeSingleModelTest(testItem.modelId);
+            if (!ok) errorNum++;
+          },
+          batchSize: MODEL_TEST_BATCH_CONCURRENCY
+        });
+      } finally {
+        if (batchAbortControllerRef.current === abortController) {
+          batchAbortControllerRef.current = null;
+        }
+      }
 
-      if (mountedRef.current && errorNum > 0) {
+      if (mountedRef.current && !abortController.signal.aborted && errorNum > 0) {
         toast({
           status: 'warning',
           title: t('config_model:test_failed', { num: errorNum })
@@ -194,6 +255,12 @@ const ModelTest = ({
   const { run: onTestOneModel, loading: testingOneModel } = useRequest(
     async (modelId: string) => {
       if (!testModelList.some((item) => item.modelId === modelId)) return;
+      const now = Date.now();
+      const starts = recentStartTimestampsRef.current;
+      while (starts.length > 0 && now - starts[0] >= MODEL_TEST_WINDOW_MS) {
+        starts.shift();
+      }
+      starts.push(now);
       await executeSingleModelTest(modelId);
     },
     {

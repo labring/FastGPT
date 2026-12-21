@@ -462,42 +462,49 @@ describe('replace personal model references', () => {
         method: 'POST',
         body: { resourceType: 'dataset', items: [{ datasetId: String(dataset._id), replacements }] }
       });
-    const visionFailure = await send(manager, [
-      { slot: 'vlm', from: disabledLlm.modelId, to: textLlm.modelId }
-    ]);
-    expect(visionFailure.data).toMatchObject({
-      completed: false,
-      failedItems: [
-        { id: String(dataset._id), reason: i18nT('config_model:replace_target_requires_vision') }
-      ]
-    });
-    const agent = { slot: 'agent', from: disabledLlm.modelId, to: textLlm.modelId };
-    expect((await send(manager, [agent, index])).data).toMatchObject({ completed: false });
-    await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const visionFailure = await send(manager, [
+        { slot: 'vlm', from: disabledLlm.modelId, to: textLlm.modelId }
+      ]);
+      expect(visionFailure.data).toMatchObject({
+        completed: false,
+        failedItems: [
+          { id: String(dataset._id), reason: i18nT('config_model:replace_target_requires_vision') }
+        ]
+      });
+      const agent = { slot: 'agent', from: disabledLlm.modelId, to: textLlm.modelId };
+      expect((await send(manager, [agent, index])).data).toMatchObject({ completed: false });
+      await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
 
-    expect(
-      (
-        await send(manager, [
-          { ...agent, to: upcomingLlm.modelId },
-          { from: disabledLlm.modelId, to: activeLlm.modelId }
-        ])
-      ).data
-    ).toEqual({ completed: true });
-    await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
-      agentModelId: upcomingLlm.modelId,
-      vlmModelId: activeLlm.modelId,
-      vectorModelId: disabledEmbedding.modelId,
-      modelIssues: [
-        { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' },
-        { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
-      ]
-    });
-    expect((await send(owner, [index])).data).toEqual({ completed: true });
-    const rebuilt = await findDatasetRawDoc(dataset._id);
-    expect(rebuilt?.vectorModelId).toBe(activeEmbedding.modelId);
-    expect(rebuilt?.modelIssues).toEqual([
-      { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' }
-    ]);
+      // 前两次校验已用完 manager 的 1 秒写限额（QPS=2），推进到下一秒窗口后继续验证业务替换。
+      vi.advanceTimersByTime(1001);
+      expect(
+        (
+          await send(manager, [
+            { ...agent, to: upcomingLlm.modelId },
+            { from: disabledLlm.modelId, to: activeLlm.modelId }
+          ])
+        ).data
+      ).toEqual({ completed: true });
+      await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
+        agentModelId: upcomingLlm.modelId,
+        vlmModelId: activeLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId,
+        modelIssues: [
+          { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' },
+          { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
+        ]
+      });
+      expect((await send(owner, [index])).data).toEqual({ completed: true });
+      const rebuilt = await findDatasetRawDoc(dataset._id);
+      expect(rebuilt?.vectorModelId).toBe(activeEmbedding.modelId);
+      expect(rebuilt?.modelIssues).toEqual([
+        { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' }
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
