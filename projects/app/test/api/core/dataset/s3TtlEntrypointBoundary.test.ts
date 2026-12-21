@@ -138,7 +138,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [teamPermissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
 
@@ -196,7 +200,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [teamPermissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
 
@@ -273,7 +281,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [teamPermissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
 
@@ -325,7 +337,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [teamPermissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
 

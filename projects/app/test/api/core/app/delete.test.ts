@@ -598,6 +598,8 @@ describe('App Delete API Integration', () => {
         {
           seededPermissionRows: [appPermissionRow],
           defaultGroup,
+          owner: { userId: rootUser.userId, teamId, tmbId },
+          ownerOptions: { memberName: 'Root', teamName: 'Root Team', username: 'root' },
           transactionRunner: obTxSpy
         }
       );

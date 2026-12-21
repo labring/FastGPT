@@ -55,7 +55,6 @@ export const TEAM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`teams\` (
   \`delete_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_teams_wecom_corp_id\` (\`wecom_corp_id_uk\`),
-  KEY \`fg_teams_name\` (\`name\`),
   KEY \`fg_teams_owner_create_id\` (\`owner_id\`, \`create_time\`, \`_id\`),
   KEY \`fg_teams_create_id\` (\`create_time\`, \`_id\`),
   KEY \`fg_teams_delete_time_id\` (\`delete_time\`, \`_id\`)

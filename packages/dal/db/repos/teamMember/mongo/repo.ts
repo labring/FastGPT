@@ -68,7 +68,7 @@ import {
   type TeamMemberUserAvatarDTO,
   type TeamMemberUserIdDTO
 } from '../repo.type';
-import { normalizeStatusesFilter } from '../shared';
+import { normalizeStatusesFilter } from '../../_shared/teamMember';
 import { teamMemberMongoCollection, type TeamMemberMongoDoc } from './schema';
 
 const TEAM_MEMBER_FULL_PROJECTION = {

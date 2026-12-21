@@ -70,7 +70,7 @@ import {
   type UserTimezoneDTO,
   type UserUsernameDTO
 } from '../repo.type';
-import { AggregateRegistrationArgsSchema } from '../shared';
+import { AggregateRegistrationArgsSchema } from '../../_shared/user';
 import { userMongoCollection, type UserMongoDoc } from './schema';
 
 const USER_ID_PROJECTION = { _id: 1 } as const;

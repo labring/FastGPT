@@ -1,4 +1,4 @@
-import { ORDERED_TEAM_MEMBER_STATUSES, type TeamMemberStoredStatus } from './repo.type';
+import { ORDERED_TEAM_MEMBER_STATUSES, type TeamMemberStoredStatus } from '../teamMember/repo.type';
 
 /**
  * 归一化团队成员状态过滤列表：传入 `statuses` 时去重并按 `ORDERED_TEAM_MEMBER_STATUSES` 固定桶序排列（Mongo 与 OceanBase 双端复用）。

@@ -74,7 +74,7 @@ import {
   type TeamMemberUserAvatarDTO,
   type TeamMemberUserIdDTO
 } from '../repo.type';
-import { normalizeStatusesFilter } from '../shared';
+import { normalizeStatusesFilter } from '../../_shared/teamMember';
 import { TeamMemberTableName, type TeamMemberDatabase, type TeamMemberOceanBaseRow } from './table';
 
 const MAX_USAGE_FILTER_PAGE_SIZE = 1000;

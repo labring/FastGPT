@@ -47,7 +47,7 @@ import {
   type UpdateTeamProfileWriteInput,
   type UpdateTeamSettingsWriteInput
 } from '../repo.type';
-import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../shared';
+import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../../_shared/team';
 import { teamMongoCollection, type TeamMongoDoc } from './schema';
 
 const TEAM_ID_PROJECTION = { _id: 1 } as const;

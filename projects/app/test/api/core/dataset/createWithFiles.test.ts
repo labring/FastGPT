@@ -459,7 +459,11 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [permissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
   });
@@ -531,7 +535,11 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
       {
         oceanBaseUrl: sharedObUrl,
         seededPermissionRows: [permissionRow],
-        authTeamId: String(owner.teamId)
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       }
     );
 

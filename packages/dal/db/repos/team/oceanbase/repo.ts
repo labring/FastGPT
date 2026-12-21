@@ -57,7 +57,7 @@ import {
   type UpdateTeamProfileWriteInput,
   type UpdateTeamSettingsWriteInput
 } from '../repo.type';
-import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../shared';
+import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../../_shared/team';
 import { TeamTableName, type TeamDatabase, type TeamOceanBaseRow } from './table';
 
 const TEAM_ID_CURSOR_LIMIT_MAX = 2000;

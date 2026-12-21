@@ -88,7 +88,7 @@ import {
   type UserTimezoneDTO,
   type UserUsernameDTO
 } from '../repo.type';
-import { AggregateRegistrationArgsSchema } from '../shared';
+import { AggregateRegistrationArgsSchema } from '../../_shared/user';
 import {
   UserTableName,
   type UserDatabase,

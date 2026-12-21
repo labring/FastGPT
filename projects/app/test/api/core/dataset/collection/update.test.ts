@@ -35,12 +35,12 @@ import {
 } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { ensureHybridAuthDefaultGroup } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
-import { createMockOwnerAuthOceanBaseExecutor } from '#fastgpt/app/test/utils/hybridOwnerAuthOceanBaseFixture';
+import {
+  withHybridOceanBaseMongoRuntime,
+  type SeededPermissionRow
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -929,75 +929,79 @@ describe('update collection syncChildren', () => {
   it('fails closed before callback for tagless and tagged updates in mixed mode when ResourcePermissionRepoToken is OB-capable', async () => {
     const { owner, file } = await fixture();
     const origRunInTransaction = dalTransaction.runInTransaction;
-    const defaultGroup = await ensureHybridAuthDefaultGroup(String(owner.teamId));
-    const mockOb = createMockOwnerAuthOceanBaseExecutor(owner, { defaultGroup, readOnly: true });
-    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-hybrid' }));
+    const datasetPermissionRow: SeededPermissionRow = {
+      _id: createEntityId(),
+      team_id: String(owner.teamId),
+      resource_type: PerResourceTypeEnum.dataset,
+      resource_id: String(file.datasetId),
+      resource_name: '',
+      collaborator_type: 'tmb',
+      collaborator_id: String(owner.tmbId),
+      permission: ManageRoleVal
+    };
 
-    try {
-      await closeDbRuntime();
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        oceanBaseExecutorResolver: () => mockOb.db,
-        transactionRunner: oceanBaseTxSpy,
-        fallbackMongo: {
-          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
-          mongoModelBinder: mongoDeps.mongoModelBinder,
-          transactionRunner: mongoDeps.transactionRunner
-        }
-      });
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        const originalName = file.name;
+        let callbackExecuted = false;
+        vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+          origRunInTransaction(async (tx) => {
+            callbackExecuted = true;
+            return callback(tx);
+          }, options)
+        );
+        const taglessRes = await Call(updateHandler, {
+          auth: owner,
+          body: { id: String(file._id), name: 'mixed-mode-renamed' }
+        });
+        expect(taglessRes.code).not.toBe(200);
+        expect(taglessRes.error).toBeInstanceOf(DbConfigurationError);
+        expect(String((taglessRes.error as Error).message)).toContain(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(callbackExecuted).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect((await findCollectionById(file._id))?.name).toBe(originalName);
 
-      const originalName = file.name;
-      let callbackExecuted = false;
-      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
-        origRunInTransaction(async (tx) => {
-          callbackExecuted = true;
-          return callback(tx);
-        }, options)
-      );
-      const taglessRes = await Call(updateHandler, {
-        auth: owner,
-        body: { id: String(file._id), name: 'mixed-mode-renamed' }
-      });
-      expect(taglessRes.code).not.toBe(200);
-      expect(taglessRes.error).toBeInstanceOf(DbConfigurationError);
-      expect(String((taglessRes.error as Error).message)).toContain(
-        'Cannot mix oceanbase-capable and mongo-only repositories'
-      );
-      expect(callbackExecuted).toBe(false);
-      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect((await findCollectionById(file._id))?.name).toBe(originalName);
-
-      callbackExecuted = false;
-      vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
-        origRunInTransaction(async (tx) => {
-          callbackExecuted = true;
-          return callback(tx);
-        }, options)
-      );
-      const taggedRes = await Call(updateHandler, {
-        auth: owner,
-        body: { id: String(file._id), name: 'must-not-persist', tags: ['mixed-tag'] }
-      });
-      expect(taggedRes.code).not.toBe(200);
-      expect(taggedRes.error).toBeInstanceOf(DbConfigurationError);
-      expect(String((taggedRes.error as Error).message)).toContain(
-        'Cannot mix oceanbase-capable and mongo-only repositories'
-      );
-      expect(callbackExecuted).toBe(false);
-      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-      expect((await findCollectionById(file._id))?.name).toBe(originalName);
-      expect(
-        await injectRepo(DatasetCollectionTagV2RepoToken).findByName({
+        callbackExecuted = false;
+        vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+          origRunInTransaction(async (tx) => {
+            callbackExecuted = true;
+            return callback(tx);
+          }, options)
+        );
+        const taggedRes = await Call(updateHandler, {
+          auth: owner,
+          body: { id: String(file._id), name: 'must-not-persist', tags: ['mixed-tag'] }
+        });
+        expect(taggedRes.code).not.toBe(200);
+        expect(taggedRes.error).toBeInstanceOf(DbConfigurationError);
+        expect(String((taggedRes.error as Error).message)).toContain(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(callbackExecuted).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect((await findCollectionById(file._id))?.name).toBe(originalName);
+      },
+      {
+        seededPermissionRows: [datasetPermissionRow],
+        owner: {
+          userId: String(owner.userId),
           teamId: String(owner.teamId),
-          datasetId: String(file.datasetId),
-          tag: 'default_tag'
-        })
-      ).toBeNull();
-    } finally {
-      await closeDbRuntime();
-      configureDalRuntime({ dialect: 'mongo' });
-    }
+          tmbId: String(owner.tmbId)
+        },
+        transactionRunner: oceanBaseTxSpy
+      }
+    );
+
+    // 切回 Mongo 后核实标签定义未被写入（混合模式下拒绝发生在事务回调开启前）。
+    expect(
+      await injectRepo(DatasetCollectionTagV2RepoToken).findByName({
+        teamId: String(owner.teamId),
+        datasetId: String(file.datasetId),
+        tag: 'default_tag'
+      })
+    ).toBeNull();
   });
 });

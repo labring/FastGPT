@@ -32,7 +32,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
     configureDalRuntime({ dialect: 'mongo' });
   });
 
-  it('fails closed before callback in OceanBase+fallbackMongo hybrid mode for mixed transactions and runs updateTeam on OceanBase', async () => {
+  it('fails closed before callback in OceanBase+fallbackMongo hybrid mode for mixed transactions and runs OB-capable user/team transactions on OceanBase', async () => {
     mockWithLease.mockImplementation(async ({ fn }: { fn: () => Promise<unknown> }) => fn());
 
     await closeDbRuntime();
@@ -52,21 +52,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-    // 1. initSystemUser: User/Team/TeamMember/MemberGroup/Org (OB) 混用 ResourcePermission (Mongo-only)
-    await expect(initSystemUser()).rejects.toSatisfy((error: unknown) => {
-      const cause = error instanceof Error ? error.cause : undefined;
-      return (
-        cause instanceof DbConfigurationError &&
-        /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/.test(
-          cause.message
-        ) &&
-        !/MemberGroupRepository/.test(cause.message) &&
-        !/OrgRepository/.test(cause.message) &&
-        /ResourcePermissionRepository/.test(cause.message)
-      );
-    });
-
-    // 2. updatePassword: User (OB) 混用 TmpData (Mongo-only)
+    // 1. updatePassword: User (OB) 混用 TmpData (Mongo-only)
     await expect(
       updatePassword({
         sessionId: 'session-1',
@@ -87,7 +73,15 @@ describe('identity and team mixed-mode transaction boundaries', () => {
     expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     expect(mockOb.queries).toHaveLength(0);
 
-    // 3. updateTeam: Team/MemberGroup/S3Ttl 均已适配 OceanBase，不再触发混库拒绝或 commit-only timeoutScope 报错
+    // 2. initSystemUser: User/Team/TeamMember/MemberGroup/ResourcePermission/Org 均已适配 OceanBase，不再触发混库拒绝或 commit-only timeoutScope 报错
+    await expect(initSystemUser()).resolves.toBeUndefined();
+    expect(obTxCallCount).toBe(1);
+    expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+    expect(mockOb.queries.some((q) => /from\s+`users`/i.test(q.sql))).toBe(true);
+    expect(mockOb.queries.some((q) => /into\s+`users`/i.test(q.sql))).toBe(true);
+    expect(mockOb.queries.some((q) => /into\s+`team_members`/i.test(q.sql))).toBe(true);
+
+    // 3. updateTeam: Team/MemberGroup/S3Ttl 均已适配 OceanBase，直接走 OceanBase 事务
     await expect(
       updateTeam({
         teamId: createEntityId(),
@@ -95,7 +89,7 @@ describe('identity and team mixed-mode transaction boundaries', () => {
       })
     ).resolves.toBeUndefined();
 
-    expect(obTxCallCount).toBe(1);
+    expect(obTxCallCount).toBe(2);
     expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     expect(mockOb.queries.some((q) => /from\s+`teams`/i.test(q.sql))).toBe(true);
   });
