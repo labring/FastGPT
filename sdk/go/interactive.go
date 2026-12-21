@@ -361,16 +361,24 @@ func extractInteractiveFromCompletion(res ChatCompletionsV2Res) *InteractivePayl
 	if !ok {
 		return nil
 	}
-	var firstCard *InteractivePayload
+	var firstPending, firstCard *InteractivePayload
 	for _, item := range parts {
 		if parsed := parseInteractivePayload(item["interactive"]); parsed != nil {
 			if isInteractivePayloadPending(parsed) {
-				return parsed
+				if parsed.Type == InteractiveTypePaymentPause {
+					return parsed
+				}
+				if firstPending == nil {
+					firstPending = parsed
+				}
 			}
 			if firstCard == nil {
 				firstCard = parsed
 			}
 		}
+	}
+	if firstPending != nil {
+		return firstPending
 	}
 	return firstCard
 }
@@ -456,18 +464,26 @@ func extractInteractiveFromAny(val any) *InteractivePayload {
 	if !ok {
 		return nil
 	}
-	var firstCard *InteractivePayload
+	var firstPending, firstCard *InteractivePayload
 	for _, item := range content {
 		if itemMap, ok := toStringAnyMap(item); ok {
 			if parsed := parseInteractivePayload(itemMap["interactive"]); parsed != nil {
 				if isInteractivePayloadPending(parsed) {
-					return parsed
+					if parsed.Type == InteractiveTypePaymentPause {
+						return parsed
+					}
+					if firstPending == nil {
+						firstPending = parsed
+					}
 				}
 				if firstCard == nil {
 					firstCard = parsed
 				}
 			}
 		}
+	}
+	if firstPending != nil {
+		return firstPending
 	}
 	return firstCard
 }

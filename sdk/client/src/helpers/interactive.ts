@@ -231,7 +231,8 @@ const isPendingPayload = (payload: InteractivePayload): boolean =>
 
 /**
  * 从非流式 `completionsV2` 响应、流式 `stream.finalResult()` 或消息记录卡片中提取扁平交互配置；
- * 数组包含多张并行卡片时优先返回首张待处理（`status` 缺省或为 `'pending'`）卡片，无待办时回退首张。
+ * 数组包含多张并行卡片时按服务端 `priority=0` 规则优先返回 pending 态 `paymentPause` 卡片，
+ * 其次返回首张待处理（`status` 缺省或为 `'pending'`）卡片，无待办时回退首张。
  */
 export const extractInteractive = (result: unknown): InteractivePayload | null => {
   if (!isRecord(result)) return null;
@@ -245,14 +246,18 @@ export const extractInteractive = (result: unknown): InteractivePayload | null =
       ? firstChoice.message.content
       : undefined;
   if (Array.isArray(content)) {
+    let firstPending: InteractivePayload | null = null;
     let firstCard: InteractivePayload | null = null;
     for (const item of content) {
       const parsed = isRecord(item) ? parseInteractivePayload(item.interactive) : null;
       if (parsed === null) continue;
-      if (isPendingPayload(parsed)) return parsed;
+      if (isPendingPayload(parsed)) {
+        if (parsed.type === 'paymentPause') return parsed;
+        firstPending ??= parsed;
+      }
       firstCard ??= parsed;
     }
-    return firstCard;
+    return firstPending ?? firstCard;
   }
   return null;
 };

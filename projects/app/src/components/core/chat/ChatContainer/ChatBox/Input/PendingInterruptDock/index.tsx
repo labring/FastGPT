@@ -9,6 +9,7 @@ import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/templa
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import {
+  canCollapseInterruptDock,
   getInteractiveFallbackLabelKey,
   type DockInteractiveCard
 } from '../../utils/interactiveCard';
@@ -200,6 +201,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
     activeCard.nodeName?.trim() || t(getInteractiveFallbackLabelKey(activeCard.type));
   const isActiveSubmitting = submittingIds.has(activeCard.interruptId);
   const hasMultipleCards = cards.length > 1;
+  const canCollapse = canCollapseInterruptDock(cards);
 
   return (
     <>
@@ -308,12 +310,14 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
               </Flex>
             )}
 
-            <DockIconButton
-              label={t('chat:interactive.dock.collapse')}
-              iconName={'core/chat/chevronDown'}
-              color={'myGray.600'}
-              onClick={onCollapse}
-            />
+            {canCollapse && (
+              <DockIconButton
+                label={t('chat:interactive.dock.collapse')}
+                iconName={'core/chat/chevronDown'}
+                color={'myGray.600'}
+                onClick={onCollapse}
+              />
+            )}
             {onCancelAll && (
               <DockIconButton
                 label={t('chat:interactive.dock.cancel')}

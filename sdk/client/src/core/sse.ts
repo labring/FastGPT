@@ -461,16 +461,20 @@ export async function* iterateRawSseFrames(
   }
 }
 
-const getRawInteractiveMeta = (raw: unknown): { key: string; isPending: boolean } => {
+const getRawInteractiveMeta = (
+  raw: unknown
+): { key: string; isPending: boolean; isPaymentPause: boolean } => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { key: '', isPending: false };
+    return { key: '', isPending: false, isPaymentPause: false };
   }
   const record = raw as Record<string, unknown>;
   const interruptId = typeof record.interruptId === 'string' ? record.interruptId.trim() : '';
   const status = typeof record.status === 'string' ? record.status.trim() : '';
+  const type = typeof record.type === 'string' ? record.type.trim() : '';
   return {
     key: interruptId,
-    isPending: !status || status === 'pending'
+    isPending: !status || status === 'pending',
+    isPaymentPause: type === 'paymentPause'
   };
 };
 
@@ -677,13 +681,18 @@ export class ChatStream implements AsyncIterable<ChatSseEvent> {
   }
 
   private _buildFinalResultSnapshot(): ChatStreamFinalResult {
-    let resolvedInteractive = this._interactive;
+    let paymentPausePending: unknown;
+    let firstPending: unknown;
     for (const card of this._interactiveCards.values()) {
-      if (getRawInteractiveMeta(card).isPending) {
-        resolvedInteractive = card;
+      const meta = getRawInteractiveMeta(card);
+      if (!meta.isPending) continue;
+      if (meta.isPaymentPause) {
+        paymentPausePending = card;
         break;
       }
+      firstPending ??= card;
     }
+    const resolvedInteractive = paymentPausePending ?? firstPending ?? this._interactive;
     return {
       text: this._text,
       reasoningText: this._reasoningText,

@@ -420,6 +420,29 @@ describe('PendingInterruptDock', () => {
 
     expect(container.querySelector('[data-builder-preview="1"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="chat:interactive.dock.cancel"]')).toBeNull();
+
+    // 多张纯追问组合（双 agentAsk、agentAsk + workflowBuilderPreview）不展示收起按钮，避免收起后无气泡胶囊重开
+    const askCard2: Extract<DockInteractiveCard, { type: 'agentAsk' }> = {
+      ...askCard,
+      interruptId: 'int-ask-2'
+    };
+    await renderDock({ cards: [askCard, askCard2], onCancelAll: vi.fn() });
+    expect(
+      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
+    ).toBeNull();
+    expect(container.textContent).toContain('1/2');
+
+    await renderDock({ cards: [askCard, previewCard], onCancelAll: vi.fn() });
+    expect(
+      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
+    ).toBeNull();
+
+    // 混合组含表单胶囊卡时展示收起按钮
+    const formCard = createFormCard('int-mix-form', '表单节点', 'fieldMix', true);
+    await renderDock({ cards: [formCard, askCard], onCancelAll: vi.fn() });
+    expect(
+      container.querySelector('button[aria-label="chat:interactive.dock.collapse"]')
+    ).not.toBeNull();
   });
 
   it('normalizes optional fileSelect defaults from empty string to empty array on submit', async () => {
