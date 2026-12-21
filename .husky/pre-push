@@ -1,0 +1,55 @@
+#!/usr/bin/env sh
+. "$(dirname -- "$0")/_/husky.sh"
+
+# 仅推送标签、删除远端分支或非当前 HEAD 分支时跳过测试类型检查。
+ZERO_OID="0000000000000000000000000000000000000000"
+HEAD_SHA=$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)
+has_branch_push=0
+base_override=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ -z "$local_ref" ]; then
+    continue
+  fi
+  if [ "$local_sha" = "$ZERO_OID" ] || [ "${local_ref#refs/tags/}" != "$local_ref" ]; then
+    continue
+  fi
+  if [ -n "$HEAD_SHA" ] && [ "$local_sha" != "$HEAD_SHA" ]; then
+    continue
+  fi
+  case "$remote_ref" in
+    refs/heads/v* | refs/heads/release/*)
+      if [ "$remote_sha" != "$ZERO_OID" ] &&
+        git rev-parse --verify --quiet "${remote_sha}^{commit}" >/dev/null 2>&1; then
+        base_override="$remote_sha"
+      else
+        # 首次推送全新维护分支且无远端基线时，不拿 main 做跨版本大 diff。
+        continue
+      fi
+      ;;
+  esac
+  has_branch_push=1
+done
+
+if [ "$has_branch_push" -eq 0 ]; then
+  exit 0
+fi
+
+if [ -z "$base_override" ] &&
+  ! git rev-parse --verify --quiet "upstream/main^{commit}" >/dev/null 2>&1 &&
+  ! git rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+  exit 0
+fi
+
+run_typecheck() {
+  if [ -n "$base_override" ]; then
+    "$@" typecheck:test --diff "$base_override"
+  else
+    "$@" typecheck:test --diff
+  fi
+}
+
+if command -v pnpm >/dev/null 2>&1; then
+  run_typecheck pnpm
+elif command -v npx >/dev/null 2>&1; then
+  run_typecheck npx pnpm
+fi
