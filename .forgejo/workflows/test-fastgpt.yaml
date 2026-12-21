@@ -108,13 +108,21 @@ jobs:
         id: base
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            if [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$PR_HEAD_SHA" ]; then
+              # 合成 PR merge 提交时，HEAD^1 是实际合入目标分支的基线，避免滞后的 pull_request.base.sha 导致基线偏移。
+              BASE_SHA="$(git rev-parse 'HEAD^1')"
+            elif git rev-parse --verify --quiet "${PR_BASE_SHA}^{commit}" >/dev/null; then
+              BASE_SHA="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            else
+              exit 0
+            fi
           elif [ "$DISPATCH_MODE" = "incremental" ]; then
             # 内网凭据只用于解析基线，不传给执行仓库代码的步骤。
             git_cmd=(git)
@@ -213,7 +221,14 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.detect-changes.outputs.run_lint_diff == 'true' && needs.detect-changes.outputs.base_sha != '' }}
         env:
           BASE_SHA: ${{ needs.detect-changes.outputs.base_sha }}
-        run: pnpm lint:diff --base "$BASE_SHA"
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$PR_HEAD_SHA" ]; then
+            # 与 GitHub 侧对齐：合成 PR merge 提交时统一使用 HEAD^1，防止目标分支前进后基线失配。
+            BASE_SHA="$(git rev-parse 'HEAD^1')"
+          fi
+          pnpm lint:diff --base "$BASE_SHA"
 
       - name: 'Test Incremental Planner & Guardrails'
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.detect-changes.outputs.run_planner_guard == 'true' }}
