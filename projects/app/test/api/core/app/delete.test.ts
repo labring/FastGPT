@@ -71,11 +71,11 @@ import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginToo
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import type { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import {
   restoreMongoRuntime,
+  withHybridOceanBaseMongoRuntime,
   type SeededPermissionRow
 } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 
@@ -596,14 +596,11 @@ describe('App Delete API Integration', () => {
       inited: 1,
       delete_time: null
     };
-    // 鉴权与删除前预读独立于 obTxSpy；同时覆盖 resource_permissions、4 张鉴权表和已迁入 OceanBase 的 apps 只读查询。
-    const mockOb = createMockOceanBaseKysely((query) => {
+    // 复用共享混库夹具处理 5 张鉴权表；mockObHandler 仅放行已迁入 OceanBase 的 apps 主键与直接子节点 SELECT，拒绝任何其他读写。
+    const mockObHandler: Parameters<typeof createMockOceanBaseKysely>[0] = (query) => {
       const lowerSql = query.sql.trim().toLowerCase();
       if (!lowerSql.startsWith('select')) {
         throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
-      }
-      if (lowerSql.includes('`resource_permissions`')) {
-        return { rows: [appPermissionRow] };
       }
       if (lowerSql.includes('`apps`')) {
         const whereClause = lowerSql.split(' where ')[1] ?? '';
@@ -614,74 +611,47 @@ describe('App Delete API Integration', () => {
         if (whereClause.includes('`_id`')) {
           return { rows: [mockAppRow] };
         }
-        return { rows: [] };
-      }
-      if (lowerSql.includes('`account_cancellation`')) {
-        return { rows: [] };
-      }
-      if (lowerSql.includes('`team_group_members`')) {
-        return { rows: [] };
-      }
-      if (lowerSql.includes('`team_member_groups`')) {
-        return {
-          rows: [
-            {
-              _id: defaultGroup._id,
-              team_id: defaultGroup.teamId,
-              name: defaultGroup.name
-            }
-          ]
-        };
-      }
-      if (lowerSql.includes('`team_org_members`')) {
-        return { rows: [] };
       }
       throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
+    };
+    const obTxSpy = vi.fn(async () => {
+      throw new Error('Unexpected OceanBase transaction during hybrid reject test');
     });
-    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
     const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
-    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
 
     try {
-      await closeDbRuntime();
-      try {
-        configureDbRuntime({
-          dialect: 'oceanbase',
-          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-          oceanBaseExecutorResolver: () => mockOb.db,
+      await withHybridOceanBaseMongoRuntime(
+        async () => {
+          expect(getDbRuntime().dialect).toBe('oceanbase');
+          expect(getDbRuntime('mongo').dialect).toBe('mongo');
+
+          const deleteAttempt = deleteApp({ req, appId });
+          await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
+          await expect(deleteAttempt).rejects.toThrow(
+            /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+          );
+
+          expect(obTxSpy).not.toHaveBeenCalled();
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(mockQueue.add).not.toHaveBeenCalled();
+
+          // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
+          expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
+          expect(await countOutLinksByAppId(testApp._id)).toBe(1);
+          expect(await countOpenApiDocs({ appId })).toBe(1);
+          expect(
+            (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
+          ).toContain(appId);
+        },
+        {
+          defaultGroup,
+          seededPermissionRows: [appPermissionRow],
+          owner: { userId: rootUser.userId, teamId, tmbId },
+          ownerOptions: { memberName: 'Root', teamName: 'Root Team', username: 'root' },
           transactionRunner: obTxSpy,
-          fallbackMongo: {
-            mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
-            mongoModelBinder: mongoDeps.mongoModelBinder,
-            transactionRunner: mongoDeps.transactionRunner
-          }
-        });
-        expect(getDbRuntime().dialect).toBe('oceanbase');
-        expect(getDbRuntime('mongo').dialect).toBe('mongo');
-
-        const deleteAttempt = deleteApp({ req, appId });
-        await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
-        await expect(deleteAttempt).rejects.toThrow(
-          /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
-        );
-
-        expect(obTxSpy).not.toHaveBeenCalled();
-        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-        expect(
-          mockOb.queries.every((query) => query.sql.trim().toLowerCase().startsWith('select'))
-        ).toBe(true);
-        expect(mockQueue.add).not.toHaveBeenCalled();
-
-        // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
-        expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
-        expect(await countOutLinksByAppId(testApp._id)).toBe(1);
-        expect(await countOpenApiDocs({ appId })).toBe(1);
-        expect(
-          (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
-        ).toContain(appId);
-      } finally {
-        await restoreMongoRuntime();
-      }
+          mockObHandler
+        }
+      );
 
       // 切回 Mongo 模式后，先核实双引擎仓储中原本的 Mongo 测试数据同样未被修改，再验证完整删除流程正常通过。
       expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).toContain(appId);

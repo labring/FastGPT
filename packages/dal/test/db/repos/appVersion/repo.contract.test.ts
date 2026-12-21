@@ -3170,7 +3170,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(multiOrphanSelects.length).toBeGreaterThanOrEqual(1);
       for (const entry of multiOrphanSelects) {
         expect(entry.plan, entry.sql).toContain('fg_avr_app_ver');
-        expect(entry.plan, entry.sql).toMatch(/TABLE GET\s*\|\s*v\b/i);
+        expect(entry.plan, entry.sql).toMatch(/fg_av_app_time_id|TABLE GET\s*\|\s*v\b/i);
       }
 
       const hugeTxPlans = await assertNoFullScanAndCollectPlans(
@@ -3195,7 +3195,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(orphanSelects.length).toBeGreaterThanOrEqual(2);
       for (const entry of orphanSelects) {
         expect(entry.plan, entry.sql).toContain('fg_avr_app_ver');
-        expect(entry.plan, entry.sql).toMatch(/TABLE GET\s*\|\s*v\b/i);
+        expect(entry.plan, entry.sql).toMatch(/fg_av_app_time_id|TABLE GET\s*\|\s*v\b/i);
       }
 
       const orphanTxPlans = await assertNoFullScanAndCollectPlans(

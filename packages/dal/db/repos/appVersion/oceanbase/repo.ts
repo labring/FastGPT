@@ -1615,12 +1615,14 @@ export class OceanBaseAppVersionRepository
       stalledVersionKey = null;
     }
 
-    // 4. 仅清理确认无父版本的孤儿资源索引（LEFT JOIN 筛选 + 事务内 NOT EXISTS 守卫，防并发误删存活版本索引）。
+    // 4. 仅清理确认无同应用父版本的孤儿资源索引（同应用 LEFT JOIN 筛选 + 事务内 NOT EXISTS 守卫，防父表全扫与并发误删存活版本索引）。
     let stalledOrphanKey: string | null = null;
     while (true) {
       const orphanRows = await writeTx.executor
         .selectFrom(`${AppVersionResourceTableName} as r`)
-        .leftJoin(`${AppVersionTableName} as v`, 'v._id', 'r.version_id')
+        .leftJoin(`${AppVersionTableName} as v`, (join) =>
+          join.onRef('v._id', '=', 'r.version_id').onRef('v.app_id', '=', 'r.app_id')
+        )
         .select(['r.version_id', 'r.seq'])
         .where('r.app_id', '=', normalizedAppId)
         .where('v._id', 'is', null)

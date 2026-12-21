@@ -192,15 +192,6 @@ const createHybridAuthMockExecutor = ({
     throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
   });
 
-/**
- * 构造混库测试事务外鉴权预读专用的只读 OceanBase mock 执行器：
- * 严格仅放行 5 张鉴权表的 SELECT（默认组表返回本团队默认组行，权限表返回传入的种子行），任何写入或意外表查询均立即抛错。
- */
-export const createHybridAuthReadOnlyMockExecutor = (
-  defaultGroup?: HybridAuthDefaultGroupSeed,
-  seededPermissionRows: SeededPermissionRow[] = []
-) => createHybridAuthMockExecutor({ defaultGroup, seededPermissionRows });
-
 /** 确保当前运行库中的团队默认成员组存在，供混库鉴权夹具复用。 */
 export const ensureHybridAuthDefaultGroup = (teamId: string) =>
   injectRepo(MemberGroupRepoToken).ensureDefaultGroup({ teamId });
