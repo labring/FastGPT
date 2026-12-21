@@ -818,6 +818,57 @@ const collectAutoRerankDatasetGroups = (nodes: readonly unknown[]): string[][] =
   return groups;
 };
 
+/** 判断候选知识库组中是否存在至少一组包含 `>= 2` 种不同 Embedding 模型的活跃知识库。 */
+const hasCrossEmbeddingDatasetGroup = async ({
+  candidateGroups,
+  teamId,
+  resolveHandle
+}: {
+  candidateGroups: readonly string[][];
+  teamId: string;
+  resolveHandle: ModelHandle;
+}): Promise<boolean> => {
+  if (candidateGroups.length === 0) return false;
+  const allDatasetIds = Array.from(new Set(candidateGroups.flat()));
+  if (allDatasetIds.length < 2) return false;
+
+  const datasetModelRefs = await injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
+    teamId: String(teamId),
+    datasetIds: allDatasetIds
+  });
+  if (datasetModelRefs.length < 2) {
+    return false;
+  }
+
+  const datasetModelIdMap = new Map<string, string>();
+  for (const dataset of datasetModelRefs) {
+    const ref = {
+      modelId: dataset.vectorModelId,
+      model: dataset.vectorModel
+    };
+    const resolvedModelId =
+      resolveHandle.findModelData?.(ref, { type: 'embedding' })?.modelId ??
+      (dataset.vectorModelId
+        ? normalizeEntityId(dataset.vectorModelId)
+        : dataset.vectorModel?.trim());
+    if (resolvedModelId) {
+      datasetModelIdMap.set(normalizeEntityId(String(dataset._id)), resolvedModelId);
+    }
+  }
+
+  return candidateGroups.some((groupIds) => {
+    const distinctModels = new Set<string>();
+    for (const id of groupIds) {
+      const modelId = datasetModelIdMap.get(id);
+      if (modelId) {
+        distinctModels.add(modelId);
+        if (distinctModels.size >= 2) return true;
+      }
+    }
+    return false;
+  });
+};
+
 /**
  * 为静态绑定多 Embedding 知识库且未显式开启重排的节点/工具补录全局系统默认 Rerank 到应用资源快照：
  * 1. 仅当存在静态 >=2 库非全文节点或工具配置时才批量窄投影查询 1 次知识库索引模型；
@@ -859,41 +910,10 @@ const extractAutoRerankResources = async ({
     return { resources: [] };
   }
 
-  const allDatasetIds = Array.from(new Set(candidateGroups.flat()));
-  const datasetModelRefs = await injectRepo(DatasetRepoToken).listActiveIndexModelRefsByIds({
-    teamId: String(teamId),
-    datasetIds: allDatasetIds
-  });
-  if (datasetModelRefs.length < 2) {
-    return { resources: [] };
-  }
-
-  const datasetModelIdMap = new Map<string, string>();
-  for (const dataset of datasetModelRefs) {
-    const ref = {
-      modelId: dataset.vectorModelId,
-      model: dataset.vectorModel
-    };
-    const resolvedModelId =
-      resolveHandle.findModelData?.(ref, { type: 'embedding' })?.modelId ??
-      (dataset.vectorModelId
-        ? normalizeEntityId(dataset.vectorModelId)
-        : dataset.vectorModel?.trim());
-    if (resolvedModelId) {
-      datasetModelIdMap.set(normalizeEntityId(String(dataset._id)), resolvedModelId);
-    }
-  }
-
-  const hasCrossEmbeddingGroup = candidateGroups.some((groupIds) => {
-    const distinctModels = new Set<string>();
-    for (const id of groupIds) {
-      const modelId = datasetModelIdMap.get(id);
-      if (modelId) {
-        distinctModels.add(modelId);
-        if (distinctModels.size >= 2) return true;
-      }
-    }
-    return false;
+  const hasCrossEmbeddingGroup = await hasCrossEmbeddingDatasetGroup({
+    candidateGroups,
+    teamId,
+    resolveHandle
   });
   if (!hasCrossEmbeddingGroup) {
     return { resources: [] };
@@ -1081,6 +1101,7 @@ const resolvePreservedUnresolvedToolResources = async ({
   }
 
   const preserved: AppResource[] = [];
+  const preservedDatasetGroups: string[][] = [];
   for (const candidate of unresolvedToolCandidates) {
     const draftGroups = draftCandidatesByIdentity.get(getToolCandidateIdentityKey(candidate));
     if (!draftGroups?.length) continue;
@@ -1116,6 +1137,47 @@ const resolvePreservedUnresolvedToolResources = async ({
         ) {
           preserved.push({ type: 'dataset', id: normalizedDatasetId });
         }
+      }
+      // 同一工具、同一版本、同一配置键内若保留了 >=2 个未变的已授权手动知识库，记录为独立候选库组供异构自动重排判定，
+      // 绝不跨配置键或跨工具实例拼组。
+      for (const draftEntries of draftGroups) {
+        const draftKeyIds = draftEntries.datasets.get(key);
+        if (!draftKeyIds?.length) continue;
+        const draftKeyIdSet = new Set(draftKeyIds.map((draftId) => normalizeEntityId(draftId)));
+        const matchedInSameKey = Array.from(
+          new Set(
+            datasetIds
+              .map((datasetId) => normalizeEntityId(datasetId))
+              .filter((id) => baselineDatasetIds.has(id) && draftKeyIdSet.has(id))
+          )
+        );
+        if (matchedInSameKey.length >= 2) {
+          preservedDatasetGroups.push(matchedInSameKey);
+          break;
+        }
+      }
+    }
+  }
+
+  // 工具详情临时不可用时，仅当未变的手动库组仍为跨 Embedding 且基线已授权全局默认重排模型，才保守继承该默认重排模型。
+  if (
+    preservedDatasetGroups.length > 0 &&
+    teamId &&
+    resolveHandle &&
+    typeof resolveHandle.getDefaultModelData === 'function'
+  ) {
+    const defaultRerank = resolveHandle.getDefaultModelData('rerank', { optional: true });
+    if (defaultRerank) {
+      const normalizedDefaultId = normalizeEntityId(defaultRerank.modelId);
+      if (
+        baselineModelIds.has(normalizedDefaultId) &&
+        (await hasCrossEmbeddingDatasetGroup({
+          candidateGroups: preservedDatasetGroups,
+          teamId,
+          resolveHandle
+        }))
+      ) {
+        preserved.push({ type: 'model', id: normalizedDefaultId });
       }
     }
   }

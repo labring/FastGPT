@@ -606,7 +606,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
     expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
 
     // 端到端串联（QA2 / P1 #1 回归）：
-    // 发布快照包含双库 + R1，工具仅绑定 datasets（无 modelKeys）-> prepareSystemToolInvoke 签发受限 autoRerankAuthorization
+    // 发布快照包含双库 + R1，工具仅绑定 datasets（无 modelKeys）-> prepareSystemToolInvoke 从团队模型目录按需解析 R1 并签发受限 autoRerankAuthorization
     // -> InvokeProcessor 解码会话 -> 低权限成员检索双库继承 R1，且不会扩大通用 authorizedModelIds 权限。
     const toolSchema = {
       type: 'object' as const,
@@ -626,7 +626,8 @@ describe('createInvokeDatasetSearchRuntime', () => {
         { type: 'model', id: RERANK_MODEL_ID }
       ]
     });
-    const preparedToolInvoke = prepareSystemToolInvoke({
+    mocks.getTeamModelHandle.mockResolvedValueOnce(createTestModelHandle());
+    const preparedToolInvoke = await prepareSystemToolInvoke({
       appId: 'app-ds-tool-1',
       chatId: 'chat-ds-tool-1',
       uId: 'low-priv-member',
@@ -642,9 +643,9 @@ describe('createInvokeDatasetSearchRuntime', () => {
       },
       boundToolInput: {
         datasets: [{ datasetId: DATASET_SNAPSHOT_ID }, { datasetId: DATASET_UNCHECKED_ID }]
-      },
-      defaultRerankModelId: RERANK_MODEL_ID
+      }
     });
+    expect(mocks.getTeamModelHandle).toHaveBeenCalledWith({ teamId: actor.teamId });
     const decodedSession = InvokeProcessor.getInstanceFromToken(
       preparedToolInvoke.invokeToken
     ).getDatasetReadSession();

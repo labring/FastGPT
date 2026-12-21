@@ -51,10 +51,7 @@ import {
 import { pluginClient } from '../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../app/tool/runtime/utils';
-import {
-  prepareSystemToolInvoke,
-  resolveSystemToolAutoRerankModelId
-} from '../../../../support/invoke/invoke';
+import { prepareSystemToolInvoke } from '../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getWorkflowAppId } from '../utils/source';
 import {
@@ -320,15 +317,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return [[input.key, input.value]];
         })
       );
-      const resourceContext = getWorkflowResourceContext();
-      const defaultRerankModelId = await resolveSystemToolAutoRerankModelId({
-        teamId: String(runningUserInfo.teamId),
-        permissions: tool.permissions,
-        resourceContext,
-        inputSchema: toolDetail.inputSchema,
-        boundToolInput
-      });
-      const preparedInvoke = prepareSystemToolInvoke({
+      const preparedInvoke = await prepareSystemToolInvoke({
         appId,
         chatId,
         uId,
@@ -339,11 +328,10 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         usageId: props.usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
-        resourceContext,
+        resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
         rawToolInput,
-        boundToolInput,
-        defaultRerankModelId
+        boundToolInput
       });
       toolInput = preparedInvoke.toolInput;
       const { pluginInput, invokeToken } = preparedInvoke;

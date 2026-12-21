@@ -36,7 +36,7 @@
 ```
 Stage 1: 共享前置层（全请求仅执行 1 次）
   ├── 入口层：全部 dataset 鉴权（规范化实体 ID）+ 全部 dataset Embedding 模型可用性校验 + 单次最多 10 种异构 Embedding 模型上限校验（5A）+ collection 级权限解析
-  ├── 入口层：Rerank 模型解析（显式开启走严格校验；OpenAPI 显式 rerank: { enabled: false } 关闭自动重排；工作流/Agent/反向调用统一快照优先 + 成员 ACL 回退并兜底 unAuthTeam/unAuthModel）
+  ├── 入口层：Rerank 模型解析（跨模型非全文文本检索强制要求重排模型：显式开启校验最终模型；OpenAPI 显式 rerank: { enabled: false } 直接报错拒绝；省略时快照优先 → 成员 ACL 校验全局默认 Rerank，匿名外链仅认快照，未配置/无权直接报错）
   ├── defaultSearchDatasetData：Query Extension（1 次，取首个原生组 embeddingModel 去重，1 笔用量）
   └── searchDatasetData：Image Caption（1 次，VLM 描述共享给全部分组；工作流/Agent 直接基于已加载 datasets 复用 findFirstDatasetSearchVlmModel，消除冗余查库）
               │
@@ -55,9 +55,9 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
   ├── 单组（groups.length === 1）：直通单组结果，不额外叠 RRF，100% 保持原排序/阈值/计费零回归
   └── 跨组（groups.length >= 2）：
         ├── 重排：
-        │     ├── 用户显式开启 usingReRank=true → 沿用用户指定的 rerankModel 与 rerankWeight
-        │     ├── 触发自动重排且有可用默认 rerankModel → 自动执行 Rerank，rerankWeight 固定为 1（纯 Rerank 分主导）
-        │     └── 无可用默认 rerankModel / 显式关闭 rerank / Rerank 调用失败 → 优雅降级为 RRF（usingReRank=false）
+        │     ├── 用户显式开启 usingReRank=true → 沿用用户指定的 rerankModel 与 rerankWeight（模型不可用且无可回退默认模型时报错）
+        │     ├── 触发自动重排且命中可用默认 rerankModel → 自动执行 Rerank，rerankWeight 固定为 1（纯 Rerank 分主导）
+        │     └── 跨模型非全文有文本候选时：无可用重排模型、显式关闭或重排上游异常均严格报错，禁止静默降级为纯 RRF（单模型、纯全文、纯图、空候选与 stopSignal 取消保持原语义）
         ├── 图文合并 + 同内容去重（removeDuplicateSearchResults）
         ├── [2A] 相似度过滤（filterSearchResultsByScore）：
         │     ├── finalUsingReRank === true && !isAutoReRank → 仅用户显式开启重排时按 SearchScoreTypeEnum.reRank >= similarity 过滤（usingSimilarityFilter=true）
@@ -75,7 +75,7 @@ Stage 3: 统一融合 → 重排 → 过滤截断 → 后处理
 - **前端多模型识别**：`hasMultipleDatasetEmbeddingModels(datasets)` 在 `vectorModel.modelId` 缺失时回退 `vectorModel.model?.trim()`，兼容老草稿和历史列表数据。
 
 #### 2. 检索入参与出参（`packages/service/core/dataset/search/type.ts` & `packages/global/core/dataset/search/type.ts`）
-- `DatasetSearchParamsSchema.shape.rerank` 改为 `.optional()`（**[3A]**），以区分 OpenAPI 调用方「省略 `rerank`（允许跨模型自动重排）」与「显式传入 `rerank: { enabled: false }`（关闭自动重排、纯 RRF 且零重排计费）」。
+- `DatasetSearchParamsSchema.shape.rerank` 改为 `.optional()`（**[3A]**），以区分 OpenAPI 调用方「省略 `rerank`（跨模型且有文本查询时自动解析系统全局默认重排模型）」与「显式传入 `rerank: { enabled: false }`（跨模型场景下直接抛出 `dataset:search_multi_embedding_rerank_required`）」。
 - `SearchDatasetDataProps` 保持 `model` 与 `datasetIds` 向后兼容，新增：
   - `datasetModels?: DatasetSearchModelTarget[]`：每个目标知识库对应的已校验 Embedding 模型；
   - `isAutoReRank?: boolean`：标识本次重排由跨模型自动触发，[2A] 规则下跳过原向量余弦 `similarity` 阈值过滤。

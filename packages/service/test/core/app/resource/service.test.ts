@@ -36,7 +36,6 @@ import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { insertAppDoc } from '@test/utils/appFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { UserError } from '@fastgpt/global/common/error/utils';
 import * as appResourcePerm from '@fastgpt/service/support/permission/app/resource';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
@@ -1871,7 +1870,7 @@ describe('prepareAppWorkflowResources', () => {
     }
   });
 
-  it('A1: includes default rerank in snapshot only when static multi-embedding datasets exist and publisher is authorized', async () => {
+  it('A1: extracts default rerank dependency for static multi-embedding datasets and enforces baseline inheritance vs unauthorized rejection', async () => {
     const teamId = new Types.ObjectId().toHexString();
     const tmbId = new Types.ObjectId().toHexString();
     const datasetRepo = injectRepo(DatasetRepoToken);
@@ -2495,6 +2494,232 @@ describe('prepareAppWorkflowResources', () => {
         }
       });
       expect(removedBindingDraft.some((r) => r.type === 'model')).toBe(false);
+
+      // 11. 降级继承回归（P1）：Agent 工具详情短暂失败时，协作者改名自动保存必须保留基线中已授权且仍依赖的 R1，
+      //     恢复后再次发布成功；若删减为单库、改绑非基线库或拆成两个单库键，则不保留 R1。
+      const buildAgentDsToolNodes = (config: Record<string, unknown>, nodeName = 'Agent') => [
+        {
+          nodeId: 'agent-degraded-ds-tool',
+          name: nodeName,
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+              value: [
+                {
+                  id: 'systemTool-dsTool',
+                  source: 'system',
+                  version: '1.0.0',
+                  config
+                }
+              ]
+            }
+          ],
+          outputs: []
+        }
+      ];
+      const ownerToolNodes = buildAgentDsToolNodes({
+        datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
+      });
+      const publishedToolBaseline = [
+        { type: 'dataset' as const, id: String(dsA._id) },
+        { type: 'dataset' as const, id: String(dsB._id) },
+        { type: 'model' as const, id: systemDefaultRerankId }
+      ];
+      const publishedToolDraft = {
+        appId: 'app-degraded-tool-rerank',
+        nodes: ownerToolNodes,
+        resources: publishedToolBaseline
+      };
+
+      const degradedToolDetailSpy = vi
+        .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+        .mockRejectedValue(new Error('temporary tool service outage'));
+      try {
+        // 11a. 详情失败期间协作者仅改节点名自动保存 -> R1 被保守继承，不丢失基线
+        const renamedNodes = buildAgentDsToolNodes(
+          { datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }] },
+          'Agent Renamed'
+        );
+        const degradedExtract = await inspectAppResourcesWithToolModels({
+          nodes: renamedNodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'ignore',
+          requireAutoRerank: false
+        });
+        expect(degradedExtract.unresolvedToolCandidates).toHaveLength(1);
+        expect(degradedExtract.resources.some((r) => r.type === 'model')).toBe(false);
+
+        const degradedAutoSavedResources = await resolveAppResourcesByPermission({
+          appId: 'app-degraded-tool-rerank',
+          extracted: degradedExtract.resources,
+          unresolvedToolCandidates: degradedExtract.unresolvedToolCandidates,
+          autoRerankModelId: degradedExtract.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: multiRerankHandle,
+          draftVersion: publishedToolDraft
+        });
+        expect(degradedAutoSavedResources).toEqual(
+          expect.arrayContaining([
+            { type: 'dataset', id: String(dsA._id) },
+            { type: 'dataset', id: String(dsB._id) },
+            { type: 'model', id: systemDefaultRerankId }
+          ])
+        );
+
+        // 11b. 详情恢复后，无 R1 个人权限的协作者基于该自动保存草稿发布 -> R1 在基线中，直接通过
+        degradedToolDetailSpy.mockResolvedValueOnce(
+          SystemToolDetailSchema.parse({
+            id: 'systemTool-dsTool',
+            version: '1.0.0',
+            status: PluginStatusEnum.Normal,
+            source: 'system',
+            isToolSet: false,
+            avatar: '',
+            name: { en: 'Dataset Tool' },
+            intro: { en: 'Search datasets' },
+            author: 'FastGPT',
+            tags: [],
+            currentCost: 0,
+            systemKeyCost: 0,
+            hasTokenFee: false,
+            hasSystemSecret: false,
+            systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+            inputSchema: {
+              type: 'object',
+              properties: {
+                datasets: {
+                  type: 'array',
+                  format: 'datasetIds',
+                  items: { type: 'string' }
+                }
+              }
+            }
+          })
+        );
+        const recoveredExtract = await inspectAppResourcesWithToolModels({
+          nodes: renamedNodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'throw',
+          requireAutoRerank: true
+        });
+        getUnauthorizedSpy.mockClear();
+        const publishedAfterRecovery = await resolveAppResourcesByPermission({
+          appId: 'app-degraded-tool-rerank',
+          extracted: recoveredExtract.resources,
+          autoRerankModelId: recoveredExtract.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: true,
+          modelHandle: multiRerankHandle,
+          draftVersion: {
+            appId: 'app-degraded-tool-rerank',
+            nodes: renamedNodes,
+            resources: degradedAutoSavedResources
+          }
+        });
+        expect(publishedAfterRecovery).toEqual(
+          expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+        );
+        expect(getUnauthorizedSpy).not.toHaveBeenCalled();
+
+        // 11c. 详情失败期间删除第 2 个库（只剩单库）-> 不再满足异构多库，R1 被清除
+        const singleBindingNodes = buildAgentDsToolNodes({
+          datasets: [{ datasetId: String(dsA._id) }]
+        });
+        const singleDegradedExtract = await inspectAppResourcesWithToolModels({
+          nodes: singleBindingNodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'ignore',
+          requireAutoRerank: false
+        });
+        const singleDegradedSaved = await resolveAppResourcesByPermission({
+          appId: 'app-degraded-tool-rerank',
+          extracted: singleDegradedExtract.resources,
+          unresolvedToolCandidates: singleDegradedExtract.unresolvedToolCandidates,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: multiRerankHandle,
+          draftVersion: publishedToolDraft
+        });
+        expect(singleDegradedSaved).toEqual([{ type: 'dataset', id: String(dsA._id) }]);
+
+        // 11d. 详情失败期间改绑为非基线新库 dsSameA（仅 dsA 命中基线）-> 不保留 R1
+        const reboundNodes = buildAgentDsToolNodes({
+          datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsSameA._id) }]
+        });
+        const reboundDegradedExtract = await inspectAppResourcesWithToolModels({
+          nodes: reboundNodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'ignore',
+          requireAutoRerank: false
+        });
+        const reboundDegradedSaved = await resolveAppResourcesByPermission({
+          appId: 'app-degraded-tool-rerank',
+          extracted: reboundDegradedExtract.resources,
+          unresolvedToolCandidates: reboundDegradedExtract.unresolvedToolCandidates,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: multiRerankHandle,
+          draftVersion: publishedToolDraft
+        });
+        expect(reboundDegradedSaved.some((r) => r.type === 'model')).toBe(false);
+
+        // 11e. 两个不同字段各自绑定 1 个库（dsA 在 primaryDatasets，dsB 在 secondaryDatasets）-> 绝不跨键拼组继承 R1
+        const splitKeysDraft = {
+          appId: 'app-degraded-split-keys',
+          nodes: buildAgentDsToolNodes({
+            primaryDatasets: [{ datasetId: String(dsA._id) }],
+            secondaryDatasets: [{ datasetId: String(dsB._id) }]
+          }),
+          resources: publishedToolBaseline
+        };
+        const splitKeysExtract = await inspectAppResourcesWithToolModels({
+          nodes: splitKeysDraft.nodes,
+          teamId,
+          tmbId,
+          isRoot: false,
+          modelHandle: multiRerankHandle,
+          onToolDetailError: 'ignore',
+          requireAutoRerank: false
+        });
+        const splitKeysSaved = await resolveAppResourcesByPermission({
+          appId: 'app-degraded-split-keys',
+          extracted: splitKeysExtract.resources,
+          unresolvedToolCandidates: splitKeysExtract.unresolvedToolCandidates,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: false,
+          modelHandle: multiRerankHandle,
+          draftVersion: splitKeysDraft
+        });
+        expect(splitKeysSaved.some((r) => r.type === 'model')).toBe(false);
+      } finally {
+        degradedToolDetailSpy.mockRestore();
+      }
     } finally {
       getUnauthorizedSpy.mockRestore();
       filterAuthorizedSpy.mockRestore();
