@@ -4,6 +4,7 @@ vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
   newUsageEvent: () => ({})
 }));
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -12,6 +13,7 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   buildUsageItemIncrementInput,
   createEvaluationUsage,
+  ensureTrainingUsageItems,
   pushChatItemUsage
 } from '@fastgpt/service/support/wallet/usage/controller';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -177,6 +179,81 @@ describe('pushChatItemUsage', () => {
         }
       ]
     });
+  });
+});
+
+describe('ensureTrainingUsageItems', () => {
+  it('reuses matching lines and reserves only missing models once per bill, including retries', async () => {
+    const teamId = createEntityId();
+    const time = new Date(Date.now() - 60000);
+    const bill = {
+      teamId,
+      time,
+      tmbId: createEntityId(),
+      source: UsageSourceEnum.training,
+      totalPoints: 12
+    };
+    const [full, partial] = await injectRepo(UsageRepoToken).createMany({ items: [bill, bill] });
+    const repo = injectRepo(UsageItemRepoToken);
+    const line = {
+      teamId,
+      name: 'Vector',
+      itemType: UsageItemTypeEnum.training_vector,
+      amount: 12
+    };
+    await repo.createMany({
+      items: [
+        { ...line, usageId: full, modelId: MODEL_ID },
+        { ...line, usageId: partial, modelId: 'old-model' }
+      ]
+    });
+
+    const input = {
+      teamId,
+      vectorModelId: MODEL_ID.toUpperCase(),
+      usageIds: [full, partial, partial.toUpperCase()]
+    };
+    await ensureTrainingUsageItems(input);
+    await ensureTrainingUsageItems(input);
+
+    const rows = await repo.listByUsageIds(input);
+    expect(rows).toHaveLength(3);
+    expect(rows.filter((row) => row.usageId === partial)).toMatchObject([
+      { modelId: 'old-model', amount: 12 },
+      { modelId: MODEL_ID, amount: 0, inputTokens: 0 }
+    ]);
+    const bills = connectionMongo.connection.db!.collection('usages');
+    expect(await bills.findOne({ _id: new Types.ObjectId(full) })).toMatchObject({
+      totalPoints: 12,
+      time,
+      __v: 0
+    });
+    expect(await bills.findOne({ _id: new Types.ObjectId(partial) })).toMatchObject({
+      totalPoints: 12,
+      time,
+      __v: 1
+    });
+  });
+
+  it('rolls back every parent lock when one bill belongs to a different team', async () => {
+    const teamId = createEntityId();
+    const bill = {
+      teamId,
+      tmbId: createEntityId(),
+      source: UsageSourceEnum.training,
+      totalPoints: 0
+    };
+    const usageIds = await injectRepo(UsageRepoToken).createMany({
+      items: [bill, { ...bill, teamId: createEntityId() }]
+    });
+    await expect(
+      ensureTrainingUsageItems({ teamId, usageIds, vectorModelId: MODEL_ID })
+    ).rejects.toThrow('Document training usage no longer exists');
+    expect(await injectRepo(UsageItemRepoToken).listByUsageIds({ teamId, usageIds })).toEqual([]);
+    const first = await connectionMongo.connection
+      .db!.collection('usages')
+      .findOne({ _id: new Types.ObjectId(usageIds[0]) });
+    expect(first).toMatchObject({ __v: 0 });
   });
 });
 

@@ -185,6 +185,7 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
         () => repo.createMany({ items: [] }),
         () => repo.listByUsageIds({ teamId: 'invalid-id', usageIds: [] }),
         () => repo.listTrainingKeysByUsageId({ teamId: 'invalid-id', usageId: validId }),
+        () => repo.listTrainingKeysByUsageIds({ teamId: 'invalid-id', usageIds: [] }),
         () =>
           repo.incrementOne({
             data: {
@@ -244,6 +245,9 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
         const rows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
         expect(rows).toMatchObject([{ amount: 3, inputTokens: 100 }]);
 
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listTrainingKeysByUsageIds({ teamId, usageIds: [], tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.createMany({
             items: [{ teamId, usageId, name: 'Should fail', amount: 1 }],
@@ -461,6 +465,19 @@ describe('UsageItemRepository contract suite', () => {
           }
         });
 
+        const otherId = createEntityId();
+        const item = {
+          usageId: otherId,
+          name: 'Vector',
+          amount: 0,
+          itemType: UsageItemTypeEnum.training_vector
+        };
+        await repo.createMany({
+          items: [
+            { ...item, teamId, modelId: 'Legacy-Model' },
+            { ...item, teamId: createEntityId(), modelId: 'Other-Team' }
+          ]
+        });
         const keys = await repo.listTrainingKeysByUsageId({ teamId, usageId });
         expect(keys).toEqual([
           {
@@ -468,6 +485,17 @@ describe('UsageItemRepository contract suite', () => {
             modelId: '507f1f77bcf86cd799439033'
           }
         ]);
+        const batch = await repo.listTrainingKeysByUsageIds({
+          teamId,
+          usageIds: [usageId, otherId, otherId.toUpperCase(), 'invalid']
+        });
+        expect(batch).toHaveLength(2);
+        expect(batch).toEqual(
+          expect.arrayContaining([
+            { usageId, ...keys[0] },
+            { usageId: otherId, itemType: item.itemType, modelId: 'Legacy-Model' }
+          ])
+        );
       });
 
       it('normalizes legacy BSON Decimal128 and Long numeric fields in listByUsageIds and listTrainingKeysByUsageId', async () => {
@@ -942,6 +970,16 @@ describe('UsageItemRepository contract suite', () => {
         expect(keysExplain.hasCollscan).toBe(false);
         expect(keysExplain.hasSort).toBe(false);
         expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+
+        const { explain: batchExplain } = await captureAndExplainMongoQuery({
+          model: mongoModel,
+          method: 'find',
+          run: () =>
+            repo.listTrainingKeysByUsageIds({ teamId, usageIds: [usageId, createEntityId()] })
+        });
+        expect(batchExplain.hasCollscan).toBe(false);
+        expect(batchExplain.hasSort).toBe(false);
+        expect(batchExplain.usesIndex('usageId_hashed')).toBe(true);
       });
     });
   }

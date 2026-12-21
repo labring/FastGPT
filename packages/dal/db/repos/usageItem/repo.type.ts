@@ -104,16 +104,19 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
 export type UsageItemDomainDTO = z.infer<typeof UsageItemDomainReadSchema>;
 
 /** 窄投影契约：仅读取补齐训练明细去重键，隔离无关历史脏字段。 */
-export const UsageItemTrainingKeyReadSchema = UsageItemDomainBaseReadSchema.pick({
+const TrainingKeyFields = UsageItemDomainBaseReadSchema.pick({
   itemType: true,
   modelId: true
-}).transform((doc) =>
-  omitUndefinedFields({
-    itemType: doc.itemType,
-    modelId: doc.modelId
-  })
+});
+export const UsageItemTrainingKeyReadSchema = TrainingKeyFields.transform((doc) =>
+  omitUndefinedFields(doc)
 );
 export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
+
+export const UsageItemTrainingKeyByUsageReadSchema = TrainingKeyFields.extend({
+  usageId: EntityIdSchema
+}).transform(({ usageId, ...key }) => ({ usageId, ...omitUndefinedFields(key) }));
+export type UsageItemTrainingKeyByUsageDTO = z.infer<typeof UsageItemTrainingKeyByUsageReadSchema>;
 
 /**
  * 写入端模型键规范化（与 OptionalUsageModelIdReadSchema 保持单一等价语义）：
@@ -174,6 +177,9 @@ export type UsageItemRepository = {
   listTrainingKeysByUsageId: (
     params: { teamId: string; usageId: string } & DbReadOptions
   ) => Promise<UsageItemTrainingKeyDTO[]>;
+  listTrainingKeysByUsageIds: (
+    params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
+  ) => Promise<UsageItemTrainingKeyByUsageDTO[]>;
   incrementOne: (params: { data: IncrementUsageItemWriteInput } & DbWriteOptions) => Promise<void>;
   bulkIncrement: (
     params: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions

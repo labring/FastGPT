@@ -83,11 +83,11 @@ async function startRounds(
     newRounds.map(({ _id }, index) => [String(_id), usageIds[index]])
   );
 
-  // 同义词重建复用文档账单，延用该向量模型的计费明细。
-  for (const { training } of collections) {
-    if (!startsNewRound && training) {
-      await ensureTrainingUsageItems({ teamId, vectorModelId, usageId: training.usageId }, tx);
-    }
+  // 同义词重建按当前页复用文档账单，只补缺少的向量模型明细。
+  if (!startsNewRound) {
+    const reused = collections.flatMap(({ training }) => (training ? [training.usageId] : []));
+    if (reused.length)
+      await ensureTrainingUsageItems({ teamId, vectorModelId, usageIds: reused }, tx);
   }
 
   await datasetCollectionRepo.bulkUpdateTrainingForRebuild({
