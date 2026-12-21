@@ -300,14 +300,13 @@ export class OceanBaseCountLimitRepository
     const keyHash = hashStr(key);
     const keyBytes = Buffer.from(key, 'utf8');
     return this.deleteInBoundedBatches({
-      tx,
-      executeBatch: (limit) => {
-        const query = executor
+      executeBatch: (limit) =>
+        executor
           .deleteFrom(CountLimitTableName)
           .where('key_hash', '=', keyHash)
-          .where('key', '=', keyBytes);
-        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-      }
+          .where('key', '=', keyBytes)
+          .limit(limit)
+          .executeTakeFirst()
     });
   }
 

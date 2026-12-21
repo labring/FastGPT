@@ -1236,10 +1236,7 @@ export class ResourcePermissionService {
     assertDbSession({
       tx,
       operationName: 'syncResourceTreePermissions',
-      repos: mergePermissionTxRepos(
-        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
-        resourceTreeAdapter?.txRepos
-      )
+      repos: mergePermissionTxRepos(RESOURCE_PERMISSION_BASE_REPOS, resourceTreeAdapter?.txRepos)
     });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,

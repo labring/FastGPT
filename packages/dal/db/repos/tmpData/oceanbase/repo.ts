@@ -505,13 +505,12 @@ export class OceanBaseTmpDataRepository
 
     const pattern = `${escapeOceanBaseLikePattern(prefix)}%`;
     return this.deleteInBoundedBatches({
-      tx,
-      executeBatch: (limit) => {
-        const query = executor
+      executeBatch: (limit) =>
+        executor
           .deleteFrom(TmpDataTableName)
-          .where(sqlBinaryLikeWithEscape('data_id', pattern));
-        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-      }
+          .where(sqlBinaryLikeWithEscape('data_id', pattern))
+          .limit(limit)
+          .executeTakeFirst()
     });
   }
 

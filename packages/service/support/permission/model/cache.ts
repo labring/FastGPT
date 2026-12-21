@@ -16,36 +16,48 @@ const canExecuteInMainTx = (tx?: DbSession): boolean =>
   tx.dialect === resolveTransactionDialect([TmpDataRepoToken]);
 
 /**
- * 删除团队下所有成员的模型使用权缓存，下一次鉴权惰性重建。
+ * 删除团队下全部成员（或指定 `tmbId` 单成员）的模型使用权缓存，下一次鉴权惰性重建。
  * 模型 ACL、用户组、组织、成员变更时调用；模型目录变化由 catalogVersion 自动失效，无需调用。
  * 同库事务内与权限写入原子提交/回滚；跨方言事务延后到提交后执行。
  */
 export const clearMemberModelsCache = async ({
   teamId,
+  tmbId,
   tx
 }: {
   teamId: string;
+  tmbId?: string;
   tx?: DbSession;
 }): Promise<{ deletedCount: number }> => {
   const normalizedTeamId = normalizeEntityId(String(teamId));
   const prefix = getMemberModelsCachePrefix(normalizedTeamId);
+  const normalizedTmbId = tmbId !== undefined ? normalizeEntityId(String(tmbId)) : undefined;
+  const targetDataId = normalizedTmbId !== undefined ? `${prefix}${normalizedTmbId}` : undefined;
 
   if (tx !== undefined) {
     if (canExecuteInMainTx(tx)) {
-      const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
-        prefix,
-        tx
-      });
+      const tmpDataRepo = injectRepo(TmpDataRepoToken);
+      const deletedCount =
+        targetDataId !== undefined
+          ? await tmpDataRepo.deleteActiveByDataId({ dataId: targetDataId, tx })
+          : await tmpDataRepo.deleteByDataIdPrefix({ prefix, tx });
       return { deletedCount };
     }
 
     tx.afterCommit(async () => {
-      await clearMemberModelsCache({ teamId: normalizedTeamId });
+      await clearMemberModelsCache({
+        teamId: normalizedTeamId,
+        ...(normalizedTmbId !== undefined ? { tmbId: normalizedTmbId } : {})
+      });
     });
     return { deletedCount: 0 };
   }
 
-  const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({ prefix });
+  const tmpDataRepo = injectRepo(TmpDataRepoToken);
+  const deletedCount =
+    targetDataId !== undefined
+      ? await tmpDataRepo.deleteActiveByDataId({ dataId: targetDataId })
+      : await tmpDataRepo.deleteByDataIdPrefix({ prefix });
   return { deletedCount };
 };
 

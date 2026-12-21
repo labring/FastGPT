@@ -280,12 +280,11 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
           await obDb.insertInto(TTSBufferTableName).values(noiseRows).execute();
           await sql.raw(`ANALYZE TABLE \`${TTSBufferTableName}\``).execute(obDb);
 
-          const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<TTSBufferDatabase>(
-            {
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<TTSBufferDatabase>({
               executor: obDb,
               repoToken: TTSBufferRepoToken
-            }
-          );
+            });
 
           const findByIdPlans = await explainQueries(
             await captureNonTx(async () => {
@@ -311,6 +310,21 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
           expect(audioPlans).toHaveLength(1);
           expect(audioPlans[0]?.plan).toContain('fg_buffer_tts_key_create_time');
           expect(audioPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const txCleanupPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.deleteExpiredBefore({
+                  before: new Date(now.getTime() - 60_000),
+                  limit: 10,
+                  tx
+                })
+              ).toBe(10);
+            })
+          );
+          expect(txCleanupPlans).toHaveLength(1);
+          expect(txCleanupPlans[0]?.plan).toContain('fg_buffer_tts_create_time');
+          expect(txCleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           const cleanupPlans = await explainQueries(
             await captureNonTx(async () => {

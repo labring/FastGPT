@@ -536,6 +536,15 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           expect(incInsertSelects[1]?.plan).toContain('range_key([system_count_limits._id])');
           expect(incInsertSelects[1]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
+          const txDelByKeyPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByKey({ key: 'target-key', tx })).toBe(1);
+            })
+          );
+          expect(txDelByKeyPlans).toHaveLength(1);
+          expect(txDelByKeyPlans[0]?.plan).toContain('fg_count_limits_key');
+          expect(txDelByKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
           const delByKeyPlans = await explainQueries(
             await captureNonTx(async () => {
               expect(await repo.deleteByKey({ key: 'target-key' })).toBe(1);

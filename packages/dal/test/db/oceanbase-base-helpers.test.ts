@@ -330,9 +330,8 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   }
 
   deleteBounded(params: {
-    tx?: DbSession;
     batchSize?: number;
-    executeBatch: (limit: number | undefined) => Promise<{ numDeletedRows?: bigint }>;
+    executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     return this.deleteInBoundedBatches(params);
   }
@@ -2004,7 +2003,7 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     ).toThrow(RangeError);
   });
 
-  it('bounds non-tx deletes in deleteInBoundedBatches while preserving external tx atomicity and fail-closed batchSize', async () => {
+  it('bounds deletes in deleteInBoundedBatches for both non-tx and external tx callers with fail-closed batchSize', async () => {
     const mock = createMockOceanBaseKysely(() => ({ rows: [] }));
     configureDbRuntime({
       dialect: 'oceanbase',
@@ -2023,7 +2022,7 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       ).rejects.toBeInstanceOf(RangeError);
     }
 
-    const nonTxLimits: Array<number | undefined> = [];
+    const nonTxLimits: number[] = [];
     const sequence = [500n, 500n, 50n];
     expect(
       await repo.deleteBounded({
@@ -2035,26 +2034,17 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     ).toBe(1050);
     expect(nonTxLimits).toEqual([500, 500, 500]);
 
-    const txLimits: Array<number | undefined> = [];
-    const activeTx = createManagedDbSession({
-      dialect: 'oceanbase',
-      datasource: 'main',
-      nativeTx: mock.db
-    });
-    try {
-      expect(
-        await repo.deleteBounded({
-          tx: activeTx.session,
-          executeBatch: async (limit) => {
-            txLimits.push(limit);
-            return { numDeletedRows: 1200n };
-          }
-        })
-      ).toBe(1200);
-    } finally {
-      activeTx.dispose('committed');
-    }
-    expect(txLimits).toEqual([undefined]);
+    const txLimits: number[] = [];
+    const txSequence = [500n, 500n, 200n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          txLimits.push(limit);
+          return { numDeletedRows: txSequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1200);
+    expect(txLimits).toEqual([500, 500, 500]);
 
     let calls = 0;
     await expect(

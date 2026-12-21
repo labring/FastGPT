@@ -267,14 +267,13 @@ export class OceanBaseTimerLockRepository
     const reversedPattern = buildReversedSuffixLikePattern(suffix);
     const rawPattern = `%${escapeOceanBaseLikePattern(suffix)}`;
     return this.deleteInBoundedBatches({
-      tx,
-      executeBatch: (limit) => {
-        const query = executor
+      executeBatch: (limit) =>
+        executor
           .deleteFrom(TimerLockTableName)
           .where(sqlBinaryLikeWithEscape('timer_id_rev', reversedPattern))
-          .where(sqlBinaryLikeWithEscape('timer_id', rawPattern));
-        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-      }
+          .where(sqlBinaryLikeWithEscape('timer_id', rawPattern))
+          .limit(limit)
+          .executeTakeFirst()
     });
   }
 

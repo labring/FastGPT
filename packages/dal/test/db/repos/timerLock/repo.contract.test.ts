@@ -484,12 +484,11 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           await obDb.insertInto(TimerLockTableName).values(rows).execute();
           await sql.raw(`ANALYZE TABLE \`${TimerLockTableName}\``).execute(obDb);
 
-          const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<TimerLockDatabase>(
-            {
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<TimerLockDatabase>({
               executor: obDb,
               repoToken: TimerLockRepoToken
-            }
-          );
+            });
 
           const findByIdCaptured = await captureNonTx(async () => {
             expect((await repo.findById({ id: activeLockId }))?._id).toBe(activeLockId);
@@ -577,6 +576,15 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           expect(deleteByTimerPlans).toHaveLength(1);
           expect(deleteByTimerPlans[0]?.plan).toContain('fg_timer_locks_timer_id');
           expect(deleteByTimerPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const txDeleteBySuffixPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain', tx })).toBe(2);
+            })
+          );
+          expect(txDeleteBySuffixPlans).toHaveLength(1);
+          expect(txDeleteBySuffixPlans[0]?.plan).toContain('fg_timer_locks_timer_id_rev');
+          expect(txDeleteBySuffixPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           const deleteBySuffixCaptured = await captureNonTx(async () => {
             expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain' })).toBe(2);

@@ -1340,19 +1340,17 @@ export abstract class OceanBaseRepositoryBase<
   }
 
   /**
-   * 按实际删除行数执行有界删除：
-   * - 外部事务（`tx !== undefined`）内不拆分提交、不追加 `LIMIT`，完整保留调用方事务原子性与回滚语义；
-   * - 无外部事务时循环执行 `LIMIT batchSize` 自动提交删除，直至单批实际删除行数 `< batchSize`，
-   *   避免单团队/长前缀/单键展开形成单笔超长删除事务，失败重试时可从剩余行继续。
+   * 按 `LIMIT batchSize` 循环执行批量删除，直至单批实际删除行数 `< batchSize`：
+   * - 无外部事务时每批自动提交，避免单笔超长删除事务，失败重试可从剩余行继续；
+   * - 外部事务内全部批次复用调用方事务连接，绝不擅自提交、完整保留回滚原子性，同时借助 `LIMIT` 防止 SeekDB 优化器在中低选择性删除上退化为全表扫描；
+   * - 总提交量仍由业务编排层负责约束（如精确单键失效或外层分批任务）。
    */
   protected async deleteInBoundedBatches({
-    tx,
     batchSize = DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
     executeBatch
   }: {
-    tx?: DbSession;
     batchSize?: number;
-    executeBatch: (limit: number | undefined) => Promise<{ numDeletedRows?: bigint }>;
+    executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     if (
       !Number.isInteger(batchSize) ||
@@ -1362,10 +1360,6 @@ export abstract class OceanBaseRepositoryBase<
       throw new RangeError(
         `deleteInBoundedBatches batchSize must be an integer between 1 and ${MAX_OCEANBASE_DELETE_BATCH_LIMIT}, got ${batchSize}`
       );
-    }
-    if (tx !== undefined) {
-      const result = await executeBatch(undefined);
-      return Number(result.numDeletedRows ?? 0n);
     }
     let totalDeleted = 0;
     for (;;) {

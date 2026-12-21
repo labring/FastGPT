@@ -412,6 +412,163 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           expect(delTeamPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
+        it('uses fg_images_team_related without TABLE FULL SCAN and rolls back completely under external tx on skewed multi-tenant data', async () => {
+          const obDb = getOceanBaseExecutor<ImageDatabase>({ datasource: 'main' });
+          const targetTeamId = createEntityId();
+          const targetRelatedId = 'skewed-rel-target';
+          const secondaryRelatedId = 'skewed-rel-other';
+          const overflowRelatedId = `overflow\\${'x'.repeat(520)}`;
+          const now = new Date();
+          const rows: Array<{
+            _id: string;
+            team_id: string;
+            related_id: Buffer | null;
+            create_time: Date;
+            expired_time: Date | null;
+            binary: Buffer;
+            metadata: string | null;
+          }> = [];
+
+          // 构造 78 个团队、19,603 行、目标团队单键命中 1,201 行的倾斜分布，覆盖优化器易退化为全表扫描的中低选择性区间。
+          for (let i = 0; i < 1201; i += 1) {
+            rows.push({
+              _id: createEntityId(),
+              team_id: targetTeamId,
+              related_id: Buffer.from(targetRelatedId, 'utf8'),
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('img'),
+              metadata: null
+            });
+          }
+          const noiseTeams = Array.from({ length: 77 }, () => createEntityId());
+          const totalNoiseRows = 19_603 - 1201 - 2;
+          for (let i = 0; i < totalNoiseRows; i += 1) {
+            const teamId = noiseTeams[i % noiseTeams.length]!;
+            rows.push({
+              _id: createEntityId(),
+              team_id: teamId,
+              related_id: Buffer.from(`noise-${i % 7}`, 'utf8'),
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('img'),
+              metadata: null
+            });
+          }
+          rows.push(
+            {
+              _id: createEntityId(),
+              team_id: targetTeamId,
+              related_id: Buffer.from(secondaryRelatedId, 'utf8'),
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('img'),
+              metadata: null
+            },
+            {
+              _id: createEntityId(),
+              team_id: targetTeamId,
+              related_id: null,
+              create_time: now,
+              expired_time: null,
+              binary: Buffer.from('overflow'),
+              metadata: JSON.stringify({ relatedId: overflowRelatedId })
+            }
+          );
+
+          for (let i = 0; i < rows.length; i += 500) {
+            await obDb
+              .insertInto(ImageTableName)
+              .values(rows.slice(i, i + 500))
+              .execute();
+          }
+          await sql.raw(`ANALYZE TABLE \`${ImageTableName}\``).execute(obDb);
+
+          const { captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<ImageDatabase>({
+              executor: obDb,
+              repoToken: ImageRepoToken
+            });
+          const countTeamRows = async () => {
+            const row = await obDb
+              .selectFrom(ImageTableName)
+              .select((eb) => eb.fn.countAll().as('cnt'))
+              .where('team_id', '=', targetTeamId)
+              .executeTakeFirstOrThrow();
+            return Number(row.cnt);
+          };
+          const initialTeamCount = await countTeamRows();
+          expect(initialTeamCount).toBe(1203);
+
+          // 1. 外部 tx deleteByTeam（1,203 行 -> 500 + 500 + 203）
+          const txTeamPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByTeam({ teamId: targetTeamId, tx })).toBe(1203);
+            })
+          );
+          expect(txTeamPlans).toHaveLength(3);
+          for (const entry of txTeamPlans) {
+            expect(entry.plan).toContain('fg_images_team_related');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+          expect(await countTeamRows()).toBe(initialTeamCount);
+
+          // 2. 外部 tx 单普通键 deleteByRelatedIds（1,201 行 -> 500 + 500 + 201）
+          const txSingleRelatedPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.deleteByRelatedIds({
+                  teamId: targetTeamId,
+                  relatedIds: [targetRelatedId],
+                  tx
+                })
+              ).toBe(1201);
+            })
+          );
+          expect(txSingleRelatedPlans).toHaveLength(3);
+          for (const entry of txSingleRelatedPlans) {
+            expect(entry.plan).toContain('fg_images_team_related');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+          expect(await countTeamRows()).toBe(initialTeamCount);
+
+          // 3. 外部 tx 多普通键 deleteByRelatedIds（1,202 行 -> 500 + 500 + 202）
+          const txMultiRelatedPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.deleteByRelatedIds({
+                  teamId: targetTeamId,
+                  relatedIds: [targetRelatedId, secondaryRelatedId],
+                  tx
+                })
+              ).toBe(1202);
+            })
+          );
+          expect(txMultiRelatedPlans).toHaveLength(3);
+          for (const entry of txMultiRelatedPlans) {
+            expect(entry.plan).toContain('fg_images_team_related');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+          expect(await countTeamRows()).toBe(initialTeamCount);
+
+          // 4. 外部 tx 溢出键 deleteByRelatedIds（1 行）
+          const txOverflowPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.deleteByRelatedIds({
+                  teamId: targetTeamId,
+                  relatedIds: [overflowRelatedId],
+                  tx
+                })
+              ).toBe(1);
+            })
+          );
+          expect(txOverflowPlans).toHaveLength(1);
+          expect(txOverflowPlans[0]?.plan).toContain('fg_images_team_related');
+          expect(txOverflowPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(await countTeamRows()).toBe(initialTeamCount);
+        }, 60_000);
+
         it('round-trips JSON quotes, backslashes, and relatedId under NO_BACKSLASH_ESCAPES', async () => {
           const teamId = createEntityId();
           const specialRelatedId = `rel\\path"'1`;
@@ -622,7 +779,7 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
             spy.mockRestore();
           }
 
-          // 4. 外部事务内保留单语句原子性（无 LIMIT），抛错回滚后全部 550 行完整保留
+          // 4. 外部事务内按 LIMIT 500 分批执行以防优化器退化，同时全部留在调用方事务内，抛错回滚后 550 行完整保留
           await insertBatch(makeRows(teamC, 550, 'tx-atomic-rel'));
           const txSqls: string[] = [];
           await expect(
@@ -645,8 +802,10 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
               { repos: [ImageRepoToken] }
             )
           ).rejects.toThrow('rollback team delete');
-          expect(txSqls).toHaveLength(1);
-          expect(txSqls[0]).not.toMatch(/limit \?/i);
+          expect(txSqls).toHaveLength(2);
+          for (const stmt of txSqls) {
+            expect(stmt).toMatch(/limit \?/i);
+          }
           expect(await countTeamRows(teamC)).toBe(550);
 
           txSqls.length = 0;
@@ -676,8 +835,10 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
               { repos: [ImageRepoToken] }
             )
           ).rejects.toThrow('rollback related delete');
-          expect(txSqls).toHaveLength(1);
-          expect(txSqls[0]).not.toMatch(/limit \?/i);
+          expect(txSqls).toHaveLength(2);
+          for (const stmt of txSqls) {
+            expect(stmt).toMatch(/limit \?/i);
+          }
           expect(await countTeamRows(teamC)).toBe(550);
         }, 60_000);
       }

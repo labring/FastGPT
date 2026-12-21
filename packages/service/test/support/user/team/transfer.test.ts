@@ -858,7 +858,7 @@ describe('transferTeamMemberResources', () => {
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
       await expect(transferAttempt).rejects.toThrow(/TeamMemberRepository/);
-      await expect(transferAttempt).rejects.toThrow(/ResourcePermissionRepository/);
+      await expect(transferAttempt).rejects.not.toThrow(/ResourcePermissionRepository/);
       await expect(transferAttempt).rejects.not.toThrow(/TmpDataRepository/);
 
       expect(obTxSpy).not.toHaveBeenCalled();

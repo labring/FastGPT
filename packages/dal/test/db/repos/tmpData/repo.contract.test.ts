@@ -1376,6 +1376,19 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
             'fg_tmp_datas_data_id'
           );
 
+          const txDelPrefixPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--', tx })).toBe(
+                8
+              );
+            })
+          );
+          assertNoFullScanWithIndex(
+            txDelPrefixPlans,
+            (p) => p.sql.toLowerCase().startsWith('delete '),
+            'fg_tmp_datas_data_id_prefix'
+          );
+
           const delPrefixPlans = await explainQueries(
             await captureNonTx(async () => {
               expect(await repo.deleteByDataIdPrefix({ prefix: 'my_models--team-a--' })).toBe(8);

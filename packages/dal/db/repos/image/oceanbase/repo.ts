@@ -226,29 +226,27 @@ export class OceanBaseImageRepository
     for (const chunk of this.chunkBatch(indexedIds)) {
       const encodedChunk = chunk.map((item) => Buffer.from(item, 'utf8'));
       deletedCount += await this.deleteInBoundedBatches({
-        tx,
-        executeBatch: (limit) => {
-          const query = executor
+        executeBatch: (limit) =>
+          executor
             .deleteFrom(ImageTableName)
             .where('team_id', '=', normalizedTeamId)
-            .where('related_id', 'in', encodedChunk);
-          return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-        }
+            .where('related_id', 'in', encodedChunk)
+            .limit(limit)
+            .executeTakeFirst()
       });
     }
 
     for (const overflowId of overflowIds) {
       const encodedOverflowId = sqlOceanBaseJsonLiteral(overflowId);
       deletedCount += await this.deleteInBoundedBatches({
-        tx,
-        executeBatch: (limit) => {
-          const query = executor
+        executeBatch: (limit) =>
+          executor
             .deleteFrom(ImageTableName)
             .where('team_id', '=', normalizedTeamId)
             .where('related_id', 'is', null)
-            .where(sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = ${encodedOverflowId}`);
-          return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-        }
+            .where(sql<SqlBool>`JSON_EXTRACT(\`metadata\`, '$.relatedId') = ${encodedOverflowId}`)
+            .limit(limit)
+            .executeTakeFirst()
       });
     }
 
@@ -263,11 +261,12 @@ export class OceanBaseImageRepository
     }
 
     return this.deleteInBoundedBatches({
-      tx,
-      executeBatch: (limit) => {
-        const query = executor.deleteFrom(ImageTableName).where('team_id', '=', normalizedTeamId);
-        return (limit !== undefined ? query.limit(limit) : query).executeTakeFirst();
-      }
+      executeBatch: (limit) =>
+        executor
+          .deleteFrom(ImageTableName)
+          .where('team_id', '=', normalizedTeamId)
+          .limit(limit)
+          .executeTakeFirst()
     });
   }
 }

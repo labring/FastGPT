@@ -247,7 +247,7 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
     expect(obTxOptions[0]?.timeoutScope).toBeUndefined();
   });
 
-  it('defers clearMemberModelsCache to afterCommit on Mongo transactions in mixed mode and skips on rollback', async () => {
+  it('defers clearMemberModelsCache to afterCommit on Mongo transactions in mixed mode, skips on rollback, and deletes in-tx on same-dialect OceanBase', async () => {
     const teamId = createEntityId();
     const events: string[] = [];
     configureMixedRuntime({
@@ -258,13 +258,14 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
       }
     });
 
+    // UserRepoToken 仍为 Mongo 专属；跨方言事务中缓存失效必须延后到 commit 之后执行。
     await runInTransaction(
       async (tx) => {
         events.push('mongo-write');
         await clearMemberModelsCache({ teamId, tx });
         events.push('before-commit');
       },
-      { repos: [ResourcePermissionRepoToken] }
+      { repos: [UserRepoToken] }
     );
     expect(events).toEqual(['mongo-write', 'before-commit', 'cache-deleted']);
 
@@ -276,10 +277,35 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
           await clearMemberModelsCache({ teamId, tx });
           throw new Error('rollback-trigger');
         },
-        { repos: [ResourcePermissionRepoToken] }
+        { repos: [UserRepoToken] }
       )
     ).rejects.toThrow('rollback-trigger');
     expect(events).toEqual(['mongo-write']);
+
+    // ResourcePermissionRepoToken 已支持 OceanBase；同方言事务中缓存删除应在事务提交前执行以保持原子回滚语义。
+    events.length = 0;
+    await runInTransaction(
+      async (tx) => {
+        events.push('ob-write');
+        await clearMemberModelsCache({ teamId, tx });
+        events.push('before-commit');
+      },
+      { repos: [ResourcePermissionRepoToken] }
+    );
+    expect(events).toEqual(['ob-write', 'cache-deleted', 'before-commit']);
+
+    events.length = 0;
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          events.push('ob-write');
+          await clearMemberModelsCache({ teamId, tx });
+          throw new Error('ob-rollback-trigger');
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      )
+    ).rejects.toThrow('ob-rollback-trigger');
+    expect(events).toEqual(['ob-write', 'cache-deleted']);
   });
 
   it('fails closed before callback for mixed transactions spanning OB-1 and Mongo-only repos', async () => {
