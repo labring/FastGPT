@@ -37,22 +37,26 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
     up: [
       `CREATE TABLE IF NOT EXISTS \`buffer_tts\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`buffer_id\` VARBINARY(2048) NOT NULL,
+  \`buffer_id\` MEDIUMBLOB NOT NULL,
+  \`buffer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`buffer_id\`, 256)) STORED NOT NULL,
   \`text\` MEDIUMTEXT NOT NULL,
   \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED,
   \`buffer\` LONGBLOB NOT NULL,
   \`create_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_buffer_tts_key_create_time\` (\`buffer_id\`, \`text_hash\`, \`create_time\`, \`_id\`),
+  KEY \`fg_buffer_tts_key_create_time\` (\`buffer_id_hash\`, \`text_hash\`, \`create_time\`, \`_id\`),
   KEY \`fg_buffer_tts_create_time\` (\`create_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_timer_locks\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`timer_id\` VARBINARY(2048) NOT NULL,
+  \`timer_id\` MEDIUMBLOB NOT NULL,
+  \`timer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`timer_id\`, 256)) STORED NOT NULL,
+  \`timer_id_rev\` VARBINARY(191) GENERATED ALWAYS AS (REVERSE(RIGHT(\`timer_id\`, 191))) STORED NOT NULL,
   \`expired_time\` DATETIME(3) NULL,
-  \`owner_token\` VARBINARY(512) NULL,
+  \`owner_token\` MEDIUMBLOB NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_timer_locks_timer_id\` (\`timer_id\`),
+  UNIQUE KEY \`fg_timer_locks_timer_id\` (\`timer_id_hash\`),
+  KEY \`fg_timer_locks_timer_id_rev\` (\`timer_id_rev\`),
   KEY \`fg_timer_locks_expired_time\` (\`expired_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_count_limits\` (
@@ -70,11 +74,13 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`tmp_datas\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`data_id\` VARBINARY(2048) NOT NULL,
+  \`data_id\` MEDIUMBLOB NOT NULL,
+  \`data_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`data_id\`, 256)) STORED NOT NULL,
   \`data\` JSON NULL,
   \`expire_at\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_tmp_datas_data_id\` (\`data_id\`),
+  UNIQUE KEY \`fg_tmp_datas_data_id\` (\`data_id_hash\`),
+  KEY \`fg_tmp_datas_data_id_prefix\` (\`data_id\`(191)),
   KEY \`fg_tmp_datas_expire_at\` (\`expire_at\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`images\` (

@@ -395,19 +395,21 @@ export const sqlLikeWithEscape = (
 };
 
 /**
- * 构造适用于 `VARBINARY` / `BINARY` 列的显式非反斜杠 `ESCAPE '!'` 字节级 `LIKE` 条件表达式。
+ * 构造适用于 `VARBINARY` / `BINARY` / `MEDIUMBLOB` 列的显式非反斜杠 `ESCAPE '!'` 字节级 `LIKE` 条件表达式。
  *
- * 直接绑定 UTF-8 `Buffer`（`mysql2` 文本协议输出十六进制字面量 `X'...'`），避免 `CONVERT(... USING utf8mb4)`
- * 导致 `VARBINARY` 列发生隐式字符集转换而退化为 `TABLE FULL SCAN`，同时免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍。
- * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
+ * 直接绑定 UTF-8 或原始 `Buffer`（`mysql2` 文本协议输出十六进制字面量 `X'...'`），避免 `CONVERT(... USING utf8mb4)`
+ * 导致二进制列发生隐式字符集转换而退化为 `TABLE FULL SCAN`，同时免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍
+ * 及反转字节序列经字符串往返被 U+FFFD 破坏。
+ * 调用方需先转义 `!`/`%`/`_` 字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
  */
 export const sqlBinaryLikeWithEscape = (
   column: string | RawBuilder<unknown>,
-  pattern: string
+  pattern: string | Buffer
 ): RawBuilder<SqlBool> => {
   const lhs =
     typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  return sql<SqlBool>`${lhs} LIKE ${Buffer.from(pattern, 'utf8')} ESCAPE '!'`;
+  const patternBytes = Buffer.isBuffer(pattern) ? pattern : Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`${lhs} LIKE ${patternBytes} ESCAPE '!'`;
 };
 
 /**

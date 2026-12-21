@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
@@ -21,9 +21,6 @@ import {
 } from '../repo.type';
 import { TTSBufferTableName, type TTSBufferDatabase, type TTSBufferOceanBaseRow } from './table';
 
-const hashTtsText = (text: string): string =>
-  createHash('sha256').update(text, 'utf8').digest('hex');
-
 /** TTSBuffer 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseTTSBufferRepository
   extends OceanBaseRepositoryBase<
@@ -41,7 +38,7 @@ export class OceanBaseTTSBufferRepository
     });
   }
 
-  private mapRow(row: Omit<TTSBufferOceanBaseRow, 'text_hash'>) {
+  private mapRow(row: Omit<TTSBufferOceanBaseRow, 'buffer_id_hash' | 'text_hash'>) {
     return {
       _id: row._id,
       bufferId: row.buffer_id.toString('utf8'),
@@ -91,14 +88,16 @@ export class OceanBaseTTSBufferRepository
     const executor = this.readDb({ tx, useReadReplica });
     const validMinCreateTime =
       minCreateTime !== undefined ? PersistedDateSchema.parse(minCreateTime) : undefined;
-    const textHash = hashTtsText(text);
+    const bufferIdHash = hashStr(bufferId);
+    const textHash = hashStr(text);
 
     let query = executor
       .selectFrom(TTSBufferTableName)
       .select(['_id', 'buffer', 'create_time'])
-      .where('buffer_id', '=', Buffer.from(bufferId, 'utf8'))
+      .where('buffer_id_hash', '=', bufferIdHash)
       .where('text_hash', '=', textHash)
       // 生成列仅加速等值定位，同时回表做字节精确核对以规避理论哈希碰撞并保持 NO-PAD 与 NO_BACKSLASH_ESCAPES 语义
+      .where('buffer_id', '=', Buffer.from(bufferId, 'utf8'))
       .where(sqlExactOceanBaseStringEq('text', text));
 
     if (validMinCreateTime !== undefined) {

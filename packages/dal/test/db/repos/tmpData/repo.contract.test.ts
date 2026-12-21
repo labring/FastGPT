@@ -3,6 +3,7 @@ import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
@@ -61,9 +62,14 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TMP_DATA_OCEANBASE_DDL).not.toContain('fg_tmp_datas_tmb_id');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`data` JSON NULL');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('`expire_at` DATETIME(3) NULL');
-    expect(TMP_DATA_OCEANBASE_DDL).toContain('`data_id` VARBINARY(2048) NOT NULL');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('`data_id` MEDIUMBLOB NOT NULL');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain(
+      '`data_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`data_id`, 256)) STORED NOT NULL'
+    );
+    expect(TMP_DATA_OCEANBASE_DDL).not.toContain('VARBINARY(');
     expect(TMP_DATA_OCEANBASE_DDL).not.toContain('`data_id_len`');
-    expect(TMP_DATA_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tmp_datas_data_id` (`data_id`)');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('UNIQUE KEY `fg_tmp_datas_data_id` (`data_id_hash`)');
+    expect(TMP_DATA_OCEANBASE_DDL).toContain('KEY `fg_tmp_datas_data_id_prefix` (`data_id`(191))');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('KEY `fg_tmp_datas_expire_at` (`expire_at`)');
     expect(TMP_DATA_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
@@ -75,10 +81,10 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     let nextUpdateAffectedRows = 1n;
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
-      if (q.sql.includes('`data_id` = ?') && q.sql.includes('for update')) {
-        const paramKey = Buffer.isBuffer(q.parameters[0])
-          ? q.parameters[0].toString('utf8')
-          : q.parameters[0];
+      if (q.sql.includes('`data_id_hash` = ?') && q.sql.includes('for update')) {
+        const paramKey = Buffer.isBuffer(q.parameters[1])
+          ? q.parameters[1].toString('utf8')
+          : q.parameters[1];
         if (paramKey === 'attempt:key' || paramKey === 'attempt:expired-race') {
           return {
             rows: [
@@ -132,7 +138,7 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
           rows: [{ data_id: Buffer.from('valid-id', 'utf8') }, { data_id: 123 }]
         };
       }
-      if (q.sql.includes('`data_id` = ?')) {
+      if (q.sql.includes('`data_id_hash` = ?') && q.sql.includes('`data_id` = ?')) {
         return {
           rows: [
             {
@@ -182,9 +188,17 @@ describe('TmpDataRepository OceanBase DDL & L0 SQL behavior', () => {
     const scalarText = await repo.findActiveByDataId({ dataId: 'scalar:text' });
     expect(scalarText?.data).toBe('plain-scalar');
     const scalarSelect = queries.find(
-      (q) => q.sql.startsWith('select ') && q.sql.includes('`data_id` = ?')
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`data_id_hash` = ?') &&
+        q.sql.includes('`data_id` = ?') &&
+        !q.sql.includes('JSON_CONTAINS_PATH')
     );
     expect(scalarSelect?.sql).toContain('CAST(`data` AS CHAR)');
+    expect(scalarSelect?.parameters).toEqual([
+      hashStr('scalar:text'),
+      Buffer.from('scalar:text', 'utf8')
+    ]);
 
     // findActiveDataIds validates rows via parseList (Warn & Skip malformed rows)
     expect(await repo.findActiveDataIds({ dataIds: ['valid-id', 'bad-id'] })).toEqual(['valid-id']);
@@ -1369,7 +1383,7 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           assertNoFullScanWithIndex(
             delPrefixPlans,
             (p) => p.sql.toLowerCase().startsWith('delete '),
-            'fg_tmp_datas_data_id'
+            'fg_tmp_datas_data_id_prefix'
           );
           return;
         }
@@ -1546,6 +1560,59 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key  ' })).toBe(1);
         expect(await repo.findActiveByDataId({ dataId: 'tmp-space-key' })).not.toBeNull();
         expect(await repo.deleteActiveByDataId({ dataId: 'tmp-space-key' })).toBe(1);
+      });
+
+      it('round-trips unbounded emoji (2049B) and >4KB dataId keys identically across both engines', async () => {
+        const samples = [
+          {
+            dataId: `a${'😀'.repeat(512)}`,
+            prefix: `a${'😀'.repeat(20)}`
+          },
+          {
+            dataId: `long\\data'"${'k'.repeat(4_097)} `,
+            prefix: `long\\data'"${'k'.repeat(200)}`
+          }
+        ];
+        for (const { dataId, prefix } of samples) {
+          const created = await repo.create({
+            data: { dataId, data: { code: 'init', attempts: 0 }, ttlMs: 60_000 }
+          });
+          expect(created.dataId).toBe(dataId);
+          expect((await repo.findActiveByDataId({ dataId }))?._id).toBe(created._id);
+          expect(await repo.findActiveDataIds({ dataIds: [dataId] })).toEqual([dataId]);
+
+          // Active createIfInactive must return null (unique conflict on data_id_hash)
+          expect(
+            await repo.createIfInactive({
+              data: { dataId, data: { code: 'blocked' }, ttlMs: 60_000 }
+            })
+          ).toBeNull();
+
+          const spacedVariant = dataId.endsWith(' ') ? dataId.trimEnd() : `${dataId} `;
+          expect(await repo.findActiveByDataId({ dataId: spacedVariant })).toBeNull();
+          expect(await repo.deleteActiveByDataId({ dataId: spacedVariant })).toBe(0);
+
+          expect(
+            await repo.updateIfActive({
+              data: { dataId, data: { code: 'upd', attempts: 0 }, ttlMs: 60_000 }
+            })
+          ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+          expect(
+            (await repo.incrementActiveAttempts({ data: { dataId, maxAttempts: 2 } }))?.data
+          ).toEqual({ code: 'upd', attempts: 1 });
+          expect(
+            (await repo.upsert({ data: { dataId, data: { code: 'upserted' }, ttlMs: 60_000 } }))._id
+          ).toBe(created._id);
+
+          expect(await repo.deleteActiveByDataId({ dataId })).toBe(1);
+          expect(await repo.findActiveByDataId({ dataId })).toBeNull();
+
+          await repo.create({
+            data: { dataId, data: { code: 'prefix-del' }, ttlMs: 60_000 }
+          });
+          expect(await repo.deleteByDataIdPrefix({ prefix })).toBe(1);
+          expect(await repo.findActiveByDataId({ dataId })).toBeNull();
+        }
       });
 
       if (backend.dialect === 'oceanbase') {

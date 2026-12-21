@@ -1,6 +1,7 @@
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError } from '../../../errors';
 import {
   escapeOceanBaseLikePattern,
@@ -171,6 +172,7 @@ export class OceanBaseTmpDataRepository
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
+    const dataIdHash = hashStr(parsed.dataId);
     const dataIdBytes = Buffer.from(parsed.dataId, 'utf8');
 
     return writeTx.run(async (activeExecutor, activeTx) => {
@@ -181,6 +183,8 @@ export class OceanBaseTmpDataRepository
           db
             .selectFrom(TmpDataTableName)
             .select(['_id', 'expire_at', sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')])
+            .where('data_id_hash', '=', dataIdHash)
+            // 生成列仅用于索引定位，叠加 MEDIUMBLOB 字节复验以防理论哈希碰撞、PAD SPACE 及 NO_BACKSLASH_ESCAPES。
             .where('data_id', '=', dataIdBytes)
       });
 
@@ -273,6 +277,7 @@ export class OceanBaseTmpDataRepository
     const parsed = CreateTmpDataWriteSchema.parse(data);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
+    const dataIdHash = hashStr(parsed.dataId);
     const dataIdBytes = Buffer.from(parsed.dataId, 'utf8');
 
     return writeTx.run(async (activeExecutor, activeTx) => {
@@ -281,7 +286,11 @@ export class OceanBaseTmpDataRepository
           tx: activeTx,
           skipLocked: false,
           buildQuery: (db) =>
-            db.selectFrom(TmpDataTableName).select(['_id']).where('data_id', '=', dataIdBytes)
+            db
+              .selectFrom(TmpDataTableName)
+              .select(['_id'])
+              .where('data_id_hash', '=', dataIdHash)
+              .where('data_id', '=', dataIdBytes)
         });
 
         const existing = lockedRows[0];
@@ -353,6 +362,7 @@ export class OceanBaseTmpDataRepository
         data: sqlOceanBaseJsonLiteral(parsed.data),
         expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
+      .where('data_id_hash', '=', hashStr(parsed.dataId))
       .where('data_id', '=', Buffer.from(parsed.dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
@@ -391,6 +401,7 @@ export class OceanBaseTmpDataRepository
         sql<number>`(\`data\` IS NULL)`.as('data_is_null'),
         'expire_at'
       ])
+      .where('data_id_hash', '=', hashStr(dataId))
       .where('data_id', '=', Buffer.from(dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`);
 
@@ -431,10 +442,17 @@ export class OceanBaseTmpDataRepository
         break;
       }
 
+      // chunk 默认 500 项，叠加 hash + 原值字节共 <= 1001 绑定参数（低于 1500 预算上限），
+      // 先经 data_id_hash IN 命中唯一索引，再由 data_id IN 做原值字节复验。
       const rows = await executor
         .selectFrom(TmpDataTableName)
         .select(['data_id'])
         .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
+        .where(
+          'data_id_hash',
+          'in',
+          chunk.map((item) => hashStr(item))
+        )
         .where(
           'data_id',
           'in',
@@ -471,6 +489,7 @@ export class OceanBaseTmpDataRepository
     const matchConditions = buildJsonMatchConditions(parsedMatch);
     const result = await executor
       .deleteFrom(TmpDataTableName)
+      .where('data_id_hash', '=', hashStr(dataId))
       .where('data_id', '=', Buffer.from(dataId, 'utf8'))
       .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
       .$if(matchConditions.length > 0, (qb) => qb.where((eb) => eb.and(matchConditions)))
@@ -517,6 +536,7 @@ export class OceanBaseTmpDataRepository
               'expire_at',
               sql<Date>`UTC_TIMESTAMP(3)`.as('__db_now')
             ])
+            .where('data_id_hash', '=', hashStr(parsed.dataId))
             .where('data_id', '=', Buffer.from(parsed.dataId, 'utf8'))
       });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   escapeOceanBaseLikePattern,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
@@ -24,6 +25,26 @@ import {
 import { TimerLockTableName, type TimerLockDatabase, type TimerLockOceanBaseRow } from './table';
 
 const TIMER_ID_UNIQUE_KEY = 'fg_timer_locks_timer_id';
+const MAX_REVERSED_TIMER_ID_INDEX_BYTES = 191;
+
+/**
+ * 将后缀 UTF-8 字节反转并截断至 `timer_id_rev` 列宽（191B），按字节转义 `!`/`%`/`_` 后追加 `%`，
+ * 供 `fg_timer_locks_timer_id_rev` 做范围初筛（仍须叠加原值 `timer_id LIKE '%...'` 精确复验完整后缀）。
+ */
+const buildReversedSuffixLikePattern = (suffix: string): Buffer => {
+  const revBytes = Buffer.from(suffix, 'utf8')
+    .reverse()
+    .subarray(0, MAX_REVERSED_TIMER_ID_INDEX_BYTES);
+  const escaped: number[] = [];
+  for (const byte of revBytes) {
+    if (byte === 0x21 || byte === 0x25 || byte === 0x5f) {
+      escaped.push(0x21);
+    }
+    escaped.push(byte);
+  }
+  escaped.push(0x25);
+  return Buffer.from(escaped);
+};
 
 /** TimerLock 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseTimerLockRepository
@@ -84,6 +105,8 @@ export class OceanBaseTimerLockRepository
     const row = await executor
       .selectFrom(TimerLockTableName)
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
+      .where('timer_id_hash', '=', hashStr(timerId))
+      // 生成列仅用于索引定位，叠加 MEDIUMBLOB 字节复验以防理论哈希碰撞、PAD SPACE 及 NO_BACKSLASH_ESCAPES。
       .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
       .executeTakeFirst();
 
@@ -102,6 +125,7 @@ export class OceanBaseTimerLockRepository
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
 
+    const timerIdHash = hashStr(parsed.timerId);
     const timerIdBytes = Buffer.from(parsed.timerId, 'utf8');
     const ownerTokenBytes = Buffer.from(ownerToken, 'utf8');
 
@@ -113,6 +137,7 @@ export class OceanBaseTimerLockRepository
         expired_time: utcTimestampOffsetExpr(parsed.ttlMs, 'add'),
         owner_token: ownerTokenBytes
       })
+      .where('timer_id_hash', '=', timerIdHash)
       .where('timer_id', '=', timerIdBytes)
       .where((eb) =>
         eb.or([
@@ -129,6 +154,7 @@ export class OceanBaseTimerLockRepository
       const preemptedRow = await executor
         .selectFrom(TimerLockTableName)
         .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
+        .where('timer_id_hash', '=', timerIdHash)
         .where('timer_id', '=', timerIdBytes)
         .where('owner_token', '=', ownerTokenBytes)
         .executeTakeFirst();
@@ -143,6 +169,7 @@ export class OceanBaseTimerLockRepository
       const existing = await executor
         .selectFrom(TimerLockTableName)
         .select(['_id'])
+        .where('timer_id_hash', '=', timerIdHash)
         .where('timer_id', '=', timerIdBytes)
         .executeTakeFirst();
       if (existing !== undefined) {
@@ -181,6 +208,7 @@ export class OceanBaseTimerLockRepository
       .selectFrom(TimerLockTableName)
       .select(['_id', 'timer_id', 'expired_time', 'owner_token'])
       .where('_id', '=', id)
+      .where('timer_id_hash', '=', timerIdHash)
       .where('timer_id', '=', timerIdBytes)
       .where('owner_token', '=', ownerTokenBytes)
       .executeTakeFirst();
@@ -207,6 +235,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
+      .where('timer_id_hash', '=', hashStr(timerId))
       .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
       .where('owner_token', '=', Buffer.from(ownerToken, 'utf8'))
       .executeTakeFirst();
@@ -222,6 +251,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
+      .where('timer_id_hash', '=', hashStr(timerId))
       .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
       .executeTakeFirst();
 
@@ -236,6 +266,7 @@ export class OceanBaseTimerLockRepository
 
     const result = await executor
       .deleteFrom(TimerLockTableName)
+      .where(sqlBinaryLikeWithEscape('timer_id_rev', buildReversedSuffixLikePattern(suffix)))
       .where(sqlBinaryLikeWithEscape('timer_id', `%${escapeOceanBaseLikePattern(suffix)}`))
       .executeTakeFirst();
 

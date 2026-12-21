@@ -774,6 +774,30 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
         );
         expect(await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: ['rel-space'] })).toBe(1);
         expect(await repo.findById({ id: imgNoSpace._id, teamId: teamA })).toBeNull();
+
+        // 超长 metadata.relatedId（2049B 4 字节 Emoji 与 >4KiB 含反斜杠/尾空格）须无 1406 并按精确字节删除
+        for (const largeRelatedId of [`a${'😀'.repeat(512)}`, `img\\rel'"${'k'.repeat(4_097)} `]) {
+          const createdLarge = await repo.create({
+            data: {
+              teamId: teamA,
+              binary: Buffer.from('large'),
+              metadata: { relatedId: largeRelatedId }
+            }
+          });
+          expect((await repo.findById({ id: createdLarge._id, teamId: teamA }))?.metadata).toEqual({
+            relatedId: largeRelatedId
+          });
+          const spacedLarge = largeRelatedId.endsWith(' ')
+            ? largeRelatedId.trimEnd()
+            : `${largeRelatedId} `;
+          expect(await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: [spacedLarge] })).toBe(
+            0
+          );
+          expect(
+            await repo.deleteByRelatedIds({ teamId: teamA, relatedIds: [largeRelatedId] })
+          ).toBe(1);
+          expect(await repo.findById({ id: createdLarge._id, teamId: teamA })).toBeNull();
+        }
       });
 
       it('filters expired images inline via DB server clock while preserving permanent/legacy docs and failing fast on corrupted rows', async () => {

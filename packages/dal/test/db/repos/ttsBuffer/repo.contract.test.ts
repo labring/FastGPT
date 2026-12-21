@@ -37,16 +37,20 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
     await closeDbRuntime();
   });
 
-  it('declares native OceanBase utf8mb4_bin DDL with SHA-256 generated column and fg_ indexes', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with SHA-256 generated columns and fg_ indexes', () => {
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `buffer_tts`');
-    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer_id` VARBINARY(2048) NOT NULL');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer_id` MEDIUMBLOB NOT NULL');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
+      '`buffer_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`buffer_id`, 256)) STORED NOT NULL'
+    );
+    expect(TTS_BUFFER_OCEANBASE_DDL).not.toContain('VARBINARY(');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`text` MEDIUMTEXT NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
       '`text_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`text`, 256)) STORED'
     );
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer` LONGBLOB NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
-      'KEY `fg_buffer_tts_key_create_time` (`buffer_id`, `text_hash`, `create_time`, `_id`)'
+      'KEY `fg_buffer_tts_key_create_time` (`buffer_id_hash`, `text_hash`, `create_time`, `_id`)'
     );
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('KEY `fg_buffer_tts_create_time` (`create_time`)');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
@@ -161,6 +165,8 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
     });
     expect(audio?.buffer.equals(audioBuf)).toBe(true);
     expect(readQueries).toHaveLength(1);
+    expect(readQueries[0]).toContain('`buffer_id_hash` = ?');
+    expect(readQueries[0]).toContain('`buffer_id` = ?');
     expect(readQueries[0]).toContain('`text_hash` = ?');
     expect(readQueries[0]).toContain('`create_time` > ?');
     expect(readQueries[0]).toContain('order by `create_time` desc, `_id` desc limit ?');
@@ -730,6 +736,36 @@ describe('TTSBufferRepository dual-engine live contract (MongoDB + optional Ocea
             text: '{"text":"rolled-back"}'
           })
         ).toBeNull();
+      });
+
+      it('round-trips unbounded bufferId (2049B and >4KB) identically across both engines', async () => {
+        const samples = [`a${'😀'.repeat(512)}`, `voice\\id'"${'k'.repeat(4_097)} `];
+        const audio = Buffer.from([0x49, 0x44, 0x33, 0x42]);
+        const oldCreateTime = new Date(Date.now() - 60_000);
+        for (const bufferId of samples) {
+          const created = await repo.create({
+            data: {
+              bufferId,
+              text: '{"text":"long-key"}',
+              buffer: audio,
+              createTime: oldCreateTime
+            }
+          });
+          expect(created.bufferId).toBe(bufferId);
+          expect((await repo.findById({ id: created._id }))?.bufferId).toBe(bufferId);
+          expect((await repo.findAudioByKey({ bufferId, text: '{"text":"long-key"}' }))?._id).toBe(
+            created._id
+          );
+
+          const spacedVariant = bufferId.endsWith(' ') ? bufferId.trimEnd() : `${bufferId} `;
+          expect(
+            await repo.findAudioByKey({ bufferId: spacedVariant, text: '{"text":"long-key"}' })
+          ).toBeNull();
+          expect(
+            await repo.deleteExpiredBefore({ before: new Date(oldCreateTime.getTime() + 1_000) })
+          ).toBe(1);
+          expect(await repo.findById({ id: created._id })).toBeNull();
+        }
       });
 
       it('enforces NO-PAD trailing-space distinction for bufferId and text lookups', async () => {
