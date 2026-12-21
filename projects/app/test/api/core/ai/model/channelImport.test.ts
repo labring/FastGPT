@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { MemberRateLimitPolicy } from '@fastgpt/service/common/rateLimit/interface/member';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
 const mocks = vi.hoisted(() => ({
   authUserPer: vi.fn(),
+  assertMemberRateLimit: vi.fn(),
   preview: vi.fn(),
   apply: vi.fn()
 }));
@@ -11,6 +13,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authUserPer: mocks.authUserPer
+}));
+vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/rateLimit/interface/member')>()),
+  assertMemberRateLimit: mocks.assertMemberRateLimit
 }));
 vi.mock('@fastgpt/service/support/permission/publish/authChat', () => ({ authOutLink: vi.fn() }));
 vi.mock('@fastgpt/service/support/permission/model/auth', () => ({ assertAuthModels: vi.fn() }));
@@ -29,6 +35,7 @@ describe('system channel import authorization', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.assertMemberRateLimit.mockResolvedValue(undefined);
     mocks.preview.mockResolvedValue({ items: [] });
     mocks.apply.mockResolvedValue({ results: [] });
   });
@@ -41,6 +48,7 @@ describe('system channel import authorization', () => {
     await expect(
       apply({ body } as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1])
     ).rejects.toBe(ModelErrEnum.rootOnlyPermit);
+    expect(mocks.assertMemberRateLimit).not.toHaveBeenCalled();
     expect(mocks.preview).not.toHaveBeenCalled();
     expect(mocks.apply).not.toHaveBeenCalled();
   });
@@ -73,6 +81,14 @@ describe('system channel import authorization', () => {
     await expect(
       apply({ body } as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1])
     ).resolves.toEqual({ results: [] });
+    expect(mocks.assertMemberRateLimit).toHaveBeenNthCalledWith(1, {
+      policy: MemberRateLimitPolicy.ModelManageQuery,
+      memberId: actor.tmbId
+    });
+    expect(mocks.assertMemberRateLimit).toHaveBeenNthCalledWith(2, {
+      policy: MemberRateLimitPolicy.ModelManageMutate,
+      memberId: actor.tmbId
+    });
     expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({
       channelId: 1,
       channelType: 'system',

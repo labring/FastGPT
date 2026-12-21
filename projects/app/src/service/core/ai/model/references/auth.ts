@@ -14,6 +14,10 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import {
+  assertMemberRateLimit,
+  type MemberRateLimitPolicy
+} from '@fastgpt/service/common/rateLimit/interface/member';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -28,9 +32,15 @@ const hasOwnerAccess = (
   (isRoot || member.permission?.isOwner || member.role === TeamMemberRoleEnum.owner);
 
 /** 当前会话必须锚定在活跃团队成员上，root 可以用代管团队的成员身份操作。 */
-export const authTeamModelReferences = async (req: ApiRequestProps) => {
+export const authTeamModelReferences = async (
+  req: ApiRequestProps,
+  options?: { rateLimitPolicy?: MemberRateLimitPolicy }
+) => {
   const { tmb, teamId, tmbId, isRoot } = await authUserPer({ req, authToken: true });
   if (String(tmb.teamId) !== teamId || !hasOwnerAccess(tmb, isRoot)) throw TeamErrEnum.unAuthTeam;
+  if (options?.rateLimitPolicy) {
+    await assertMemberRateLimit({ policy: options.rateLimitPolicy, memberId: String(tmbId) });
+  }
   return { teamId, tmbId, isRoot };
 };
 
