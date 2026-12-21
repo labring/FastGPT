@@ -303,4 +303,68 @@ describe('Channel ModelTest auto-start', () => {
       vi.useRealTimers();
     }
   });
+
+  it('waits for the next rate-limit slot when immediately re-testing a single row after 5 fast models finish', async () => {
+    vi.useFakeTimers();
+    try {
+      const fiveModels = Array.from({ length: 5 }, (_, idx) => ({
+        modelId: `retest-id-${idx + 1}`,
+        model: `retest-model-${idx + 1}`,
+        name: `Retest Model ${idx + 1}`,
+        provider: 'OpenAI'
+      }));
+      mocks.availableModels = fiveModels;
+
+      let windowExpiresAt = 0;
+      let windowCount = 0;
+      const executedIds: string[] = [];
+
+      mocks.testModel.mockImplementation(({ modelId }: { modelId: string }) => {
+        const now = Date.now();
+        if (now > windowExpiresAt) {
+          windowExpiresAt = now + 1000;
+          windowCount = 0;
+        }
+        windowCount++;
+        if (windowCount > 5) {
+          return Promise.reject(ERROR_ENUM.tooManyRequest);
+        }
+        executedIds.push(modelId);
+        return new Promise<void>((resolve) => {
+          setTimeout(resolve, 150);
+        });
+      });
+
+      await renderModal(fiveModels.map((item) => item.model));
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+
+      // 首批 5 个模型 150ms 完成，立即在 210ms 点击首行单行复测按钮。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(210);
+      });
+      const firstRowButton = container.querySelector<HTMLButtonElement>(
+        'button[data-testid="single-test"]'
+      );
+      expect(firstRowButton).not.toBeNull();
+
+      await act(async () => {
+        firstRowButton?.click();
+      });
+      // 额度未恢复前，首行应处于等待态而非立刻发出第 6 次请求命中 429。
+      expect(mocks.testModel).toHaveBeenCalledTimes(5);
+      expect(container.querySelector('tbody tr span')?.textContent?.trim()).toBe(
+        'config_model:waiting_test'
+      );
+
+      // 推进跨过 1.1s 派发窗口并完成复测，首行应执行第 6 次探测并保持成功。
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(mocks.testModel).toHaveBeenCalledTimes(6);
+      expect(executedIds).toEqual([...fiveModels.map((item) => item.modelId), 'retest-id-1']);
+      expect(container.querySelector('tbody tr span')?.textContent?.trim()).toBe('common:Success');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
