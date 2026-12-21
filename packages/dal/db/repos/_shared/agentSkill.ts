@@ -9,6 +9,8 @@ export const RuntimeSkillMetadataWriteSchema = RuntimeSkillMetadataSchema.extend
 
 /** `agentSkill.markDeletedByTeam` 默认单批软删数量。 */
 export const DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE = 500;
+/** 按父 ID 扫描直接子节点的单页上限（双引擎统一 ≤ 500，防止宽目录单次拉回无界子行）。 */
+export const DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE = 500;
 /** `agentSkill.markDeletedByTeam` 双引擎统一单批上限（对齐 MongoDB `MAX_MONGO_INSERT_CHUNK_SIZE`）。 */
 export const MAX_AGENT_SKILL_DELETE_BATCH_SIZE = 1000;
 

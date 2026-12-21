@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { Schema, Types, type Model } from 'mongoose';
+import { Query, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -43,6 +43,7 @@ import {
   createOceanBaseExplainCapture,
   type OceanBaseExplainPlanRule
 } from '../oceanbaseExplainTestHelpers';
+import { DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE } from '../../../../db/repos/_shared/agentSkill';
 import {
   AgentSkillCollectionName,
   agentSkillMongoCollection,
@@ -483,6 +484,144 @@ describe('AgentSkillRepository OceanBase DDL & L0 SQL behavior', () => {
     });
     expect(exactResult.map((node) => node._id)).toEqual(exactChainIds);
     expect(Object.hasOwn(exactResult[0], 'parentId')).toBe(false);
+  });
+
+  it('paginates findChildrenLinksByParentIds and findSubtree by child _id cursor with derived-table category join', async () => {
+    const teamId = createEntityId();
+    const rootId = createEntityId(Date.now() - 10_000);
+    const orderedChildIds = Array.from({ length: 501 }, () => createEntityId()).sort();
+    // 构造第 500 条（页尾）为已访问节点（与 rootId 同 ID），验证游标取自原始末行且不会跳过或死循环。
+    const cyclicPage1TailId = rootId;
+    const rawPage1Ids = [...orderedChildIds.slice(0, 499), cyclicPage1TailId];
+    const tailId = orderedChildIds[499];
+    const extraId = orderedChildIds[500];
+
+    const linkQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const { db: linkDb } = createMockOceanBaseKysely((q) => {
+      linkQueries.push({ sql: q.sql, parameters: q.parameters });
+      if (linkQueries.length === 1) {
+        return {
+          rows: orderedChildIds.slice(0, 500).map((id) => ({
+            _id: id,
+            parent_id: rootId,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 1
+          }))
+        };
+      }
+      return {
+        rows: [
+          {
+            _id: extraId,
+            parent_id: rootId,
+            type: AgentSkillTypeEnum.skill,
+            inherit_permission: 0
+          }
+        ]
+      };
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => linkDb
+    });
+    const links = await injectRepo(AgentSkillRepoToken).findChildrenLinksByParentIds({
+      teamId,
+      parentIds: [rootId]
+    });
+    expect(links).toHaveLength(501);
+    expect(linkQueries).toHaveLength(2);
+    expect(linkQueries[0].sql).toMatch(/order by `_id` asc limit \?/i);
+    expect(linkQueries[0].parameters.at(-1)).toBe(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+    expect(linkQueries[1].sql).toMatch(/`_id` > \?.*order by `_id` asc limit \?/is);
+    expect(linkQueries[1].parameters).toContain(tailId);
+    expect(linkQueries[1].parameters.at(-1)).toBe(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+
+    const subtreeQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const { db: subtreeDb } = createMockOceanBaseKysely((q) => {
+      subtreeQueries.push({ sql: q.sql, parameters: q.parameters });
+      if (q.sql.includes('where `agent_skills`.`_id` = ?')) {
+        return { rows: [{ _id: rootId, name: 'Root', category: AgentSkillCategoryEnum.tool }] };
+      }
+      if (subtreeQueries.length === 2) {
+        return {
+          rows: rawPage1Ids.flatMap((id, idx) =>
+            idx === 498
+              ? [
+                  {
+                    _id: id,
+                    parent_id: rootId,
+                    name: `c-${idx}`,
+                    category: AgentSkillCategoryEnum.tool as AgentSkillCategoryEnum | null
+                  },
+                  {
+                    _id: id,
+                    parent_id: rootId,
+                    name: `c-${idx}`,
+                    category: AgentSkillCategoryEnum.coding as AgentSkillCategoryEnum | null
+                  },
+                  {
+                    _id: id,
+                    parent_id: rootId,
+                    name: `c-${idx}`,
+                    category: AgentSkillCategoryEnum.tool as AgentSkillCategoryEnum | null
+                  }
+                ]
+              : [
+                  {
+                    _id: id,
+                    parent_id: rootId,
+                    name: `c-${idx}`,
+                    category: null as AgentSkillCategoryEnum | null
+                  }
+                ]
+          )
+        };
+      }
+      if (q.sql.includes('`_id` > ?')) {
+        return {
+          rows: [
+            {
+              _id: extraId,
+              parent_id: rootId,
+              name: 'c-500',
+              category: AgentSkillCategoryEnum.coding
+            }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => subtreeDb
+    });
+    const subtree = await injectRepo(AgentSkillRepoToken).findSubtree({
+      teamId,
+      skillId: rootId,
+      fields: ['name', 'category']
+    });
+    expect(subtree).toHaveLength(501);
+    expect(subtree.find((item) => item._id === orderedChildIds[498])?.category).toEqual([
+      AgentSkillCategoryEnum.tool,
+      AgentSkillCategoryEnum.coding,
+      AgentSkillCategoryEnum.tool
+    ]);
+    const childSqls = subtreeQueries.slice(1);
+    // depth1 首页 + depth1 续页 + depth2 空扫（500 个子节点恰好 1 个分片）
+    expect(childSqls).toHaveLength(3);
+    for (const childSql of childSqls) {
+      expect(childSql.sql).toMatch(
+        /from\s*\(\s*select\b[\s\S]*\blimit\s+\?\s*\)\s*as\s*`s`\s*left\s+join\s*`agent_skill_categories`/i
+      );
+      expect(childSql.sql).not.toMatch(/order by `agent_skill_categories`\.`position` asc limit/i);
+    }
+    expect(childSqls[0].parameters.at(-1)).toBe(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+    expect(childSqls[1].sql).toMatch(/`_id` > \?/);
+    expect(childSqls[1].parameters).toContain(cyclicPage1TailId);
   });
 
   it('keeps single-statement snapshot consistency under concurrent rename+recategory in sharded listActive and findSubtree', async () => {
@@ -1766,6 +1905,378 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           .executeTakeFirstOrThrow();
         expect(Number(remainingSkills.count)).toBe(0);
         expect(Number(remainingCategories.count)).toBe(0);
+      });
+
+      it('paginates wide single-parent and multi-parent child/subtree reads without truncating tail categories', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const now = new Date('2026-06-12T00:00:00.000Z');
+        const duplicateCategories = [
+          AgentSkillCategoryEnum.tool,
+          AgentSkillCategoryEnum.coding,
+          AgentSkillCategoryEnum.tool
+        ];
+        const sortedIds = (length: number): string[] =>
+          Array.from({ length }, () => createEntityId()).sort();
+
+        // 1. 单父宽目录：501 个活跃子项 + 1 个已软删子项，第 500 条活跃子项携带多条重复分类。
+        const wideRootId = createEntityId();
+        const singleIds = sortedIds(502);
+        const singleActiveIds = singleIds.slice(0, 501);
+        const singleTailId = singleActiveIds[499];
+        const singleDeletedId = singleIds[501];
+
+        // 2. 多父合并宽层：2 个目录各含 300 个子项（合计 600 个），交错 ID 使两目录均跨越首页与续页，第 500 条带多条重复分类。
+        const multiRootId = createEntityId();
+        const multiFolderIds = sortedIds(2);
+        const [folderAId, folderBId] = multiFolderIds;
+        const multiLeafIds = sortedIds(600);
+        const folderAChildIds = multiLeafIds.filter((_, idx) => idx % 2 === 0);
+        const folderBChildIds = multiLeafIds.filter((_, idx) => idx % 2 === 1);
+        const multiTailId = multiLeafIds[499];
+
+        const seedRows = [
+          {
+            _id: wideRootId,
+            parentId: null as string | null,
+            type: AgentSkillTypeEnum.folder,
+            name: 'wide-root',
+            categories: [] as AgentSkillCategoryEnum[],
+            deleteTime: null as Date | null
+          },
+          ...singleActiveIds.map((id, idx) => ({
+            _id: id,
+            parentId: wideRootId,
+            type: AgentSkillTypeEnum.skill,
+            name: `single-${idx}`,
+            categories:
+              id === singleTailId
+                ? duplicateCategories
+                : idx === 500
+                  ? [AgentSkillCategoryEnum.coding]
+                  : [AgentSkillCategoryEnum.tool],
+            deleteTime: null as Date | null
+          })),
+          {
+            _id: singleDeletedId,
+            parentId: wideRootId,
+            type: AgentSkillTypeEnum.skill,
+            name: 'single-deleted',
+            categories: [AgentSkillCategoryEnum.coding],
+            deleteTime: now
+          },
+          {
+            _id: multiRootId,
+            parentId: null as string | null,
+            type: AgentSkillTypeEnum.folder,
+            name: 'multi-root',
+            categories: [] as AgentSkillCategoryEnum[],
+            deleteTime: null as Date | null
+          },
+          ...multiFolderIds.map((id, idx) => ({
+            _id: id,
+            parentId: multiRootId,
+            type: AgentSkillTypeEnum.folder,
+            name: `multi-folder-${idx}`,
+            categories: [] as AgentSkillCategoryEnum[],
+            deleteTime: null as Date | null
+          })),
+          ...multiLeafIds.map((id, idx) => ({
+            _id: id,
+            parentId: idx % 2 === 0 ? folderAId : folderBId,
+            type: AgentSkillTypeEnum.skill,
+            name: `multi-leaf-${idx}`,
+            categories: id === multiTailId ? duplicateCategories : [AgentSkillCategoryEnum.tool],
+            deleteTime: null as Date | null
+          }))
+        ];
+
+        const expectedMultiOrder = [
+          multiRootId,
+          folderAId,
+          folderBId,
+          ...folderAChildIds,
+          ...folderBChildIds
+        ];
+
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<
+            AgentSkillMongoDoc,
+            Model<AgentSkillMongoDoc>
+          >(agentSkillMongoCollection);
+          await model.collection.insertMany(
+            seedRows.map((item) => ({
+              _id: new Types.ObjectId(item._id),
+              parentId: item.parentId ? new Types.ObjectId(item.parentId) : null,
+              type: item.type,
+              inheritPermission: true,
+              source: AgentSkillSourceEnum.personal,
+              name: item.name,
+              description: '',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              category: item.categories,
+              createTime: now,
+              updateTime: now,
+              deleteTime: item.deleteTime,
+              currentRuntimeSkills: [],
+              creationStatus: AgentSkillCreationStatusEnum.ready
+            }))
+          );
+
+          const limitSpy = vi.spyOn(Query.prototype, 'limit');
+          try {
+            const singleLinks = await repo.findChildrenLinksByParentIds({
+              teamId,
+              parentIds: [wideRootId]
+            });
+            expect(singleLinks.map((item) => item._id)).toEqual(singleActiveIds);
+            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+            ]);
+
+            limitSpy.mockClear();
+            const singleLinksWithDeleted = await repo.findChildrenLinksByParentIds({
+              teamId,
+              parentIds: [wideRootId],
+              includeDeleted: true
+            });
+            expect(singleLinksWithDeleted.map((item) => item._id)).toEqual(singleIds);
+            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+            ]);
+
+            limitSpy.mockClear();
+            const singleNarrowSubtree = await repo.findSubtree({
+              teamId,
+              skillId: wideRootId,
+              fields: ['parentId']
+            });
+            expect(singleNarrowSubtree.map((item) => item._id)).toEqual([
+              wideRootId,
+              ...singleActiveIds
+            ]);
+            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+            ]);
+
+            limitSpy.mockClear();
+            const singleCatSubtree = await repo.findSubtree({
+              teamId,
+              skillId: wideRootId,
+              fields: ['name', 'category']
+            });
+            expect(singleCatSubtree.map((item) => item._id)).toEqual([
+              wideRootId,
+              ...singleActiveIds
+            ]);
+            expect(singleCatSubtree.find((item) => item._id === singleTailId)?.category).toEqual(
+              duplicateCategories
+            );
+            expect(
+              singleCatSubtree.find((item) => item._id === singleActiveIds[500])?.category
+            ).toEqual([AgentSkillCategoryEnum.coding]);
+            expect(
+              limitSpy.mock.calls.every(
+                ([value]) => value <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+              )
+            ).toBe(true);
+
+            limitSpy.mockClear();
+            const multiLinks = await repo.findChildrenLinksByParentIds({
+              teamId,
+              parentIds: multiFolderIds
+            });
+            expect(multiLinks.map((item) => item._id)).toEqual(multiLeafIds);
+            expect(limitSpy.mock.calls.map(([value]) => value)).toEqual([
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
+              DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+            ]);
+
+            limitSpy.mockClear();
+            const multiSubtree = await repo.findSubtree({
+              teamId,
+              skillId: multiRootId,
+              fields: ['name', 'category']
+            });
+            expect(multiSubtree.map((item) => item._id)).toEqual(expectedMultiOrder);
+            expect(multiSubtree.find((item) => item._id === multiTailId)?.category).toEqual(
+              duplicateCategories
+            );
+            expect(
+              limitSpy.mock.calls.every(
+                ([value]) => value <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+              )
+            ).toBe(true);
+          } finally {
+            limitSpy.mockRestore();
+          }
+          return;
+        }
+
+        const obExecutor = getOceanBaseExecutor<AgentSkillDatabase>({
+          datasource: 'main'
+        });
+        for (let offset = 0; offset < seedRows.length; offset += 250) {
+          const slice = seedRows.slice(offset, offset + 250);
+          await obExecutor
+            .insertInto(AgentSkillTableName)
+            .values(
+              slice.map((item) => ({
+                _id: item._id,
+                parent_id: item.parentId,
+                type: item.type,
+                inherit_permission: 1,
+                source: AgentSkillSourceEnum.personal,
+                name: item.name,
+                description: '',
+                avatar: null,
+                team_id: teamId,
+                tmb_id: tmbId,
+                create_time: now,
+                update_time: now,
+                delete_time: item.deleteTime,
+                current_version_id: null,
+                current_runtime_skills_json: '[]',
+                creation_status: AgentSkillCreationStatusEnum.ready,
+                creation_error: null
+              }))
+            )
+            .execute();
+          const categoryValues = slice.flatMap((item) =>
+            item.categories.map((category, position) => ({
+              skill_id: item._id,
+              category,
+              position
+            }))
+          );
+          if (categoryValues.length > 0) {
+            await obExecutor
+              .insertInto(AgentSkillCategoryTableName)
+              .values(categoryValues)
+              .execute();
+          }
+        }
+
+        const captured: Array<{
+          sql: string;
+          parameters: readonly unknown[];
+          distinctIds: number;
+        }> = [];
+        const rawExecuteQuery = obExecutor
+          .getExecutor()
+          .executeQuery.bind(obExecutor.getExecutor());
+        const execSpy = vi
+          .spyOn(obExecutor.getExecutor(), 'executeQuery')
+          .mockImplementation(async (compiledQuery) => {
+            const res = await rawExecuteQuery(compiledQuery);
+            const ids = new Set(
+              res.rows
+                .map((row) =>
+                  row !== null && typeof row === 'object' && '_id' in row
+                    ? String(row._id)
+                    : undefined
+                )
+                .filter((id): id is string => id !== undefined)
+            );
+            captured.push({
+              sql: compiledQuery.sql,
+              parameters: compiledQuery.parameters,
+              distinctIds: ids.size
+            });
+            return res;
+          });
+        try {
+          const singleLinks = await repo.findChildrenLinksByParentIds({
+            teamId,
+            parentIds: [wideRootId]
+          });
+          expect(singleLinks.map((item) => item._id)).toEqual(singleActiveIds);
+          expect(captured).toHaveLength(2);
+          expect(
+            captured.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+          expect(
+            captured.every((q) => q.parameters.at(-1) === DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+          expect(captured[1].sql).toMatch(/`_id` > \?/);
+
+          captured.length = 0;
+          const singleLinksWithDeleted = await repo.findChildrenLinksByParentIds({
+            teamId,
+            parentIds: [wideRootId],
+            includeDeleted: true
+          });
+          expect(singleLinksWithDeleted.map((item) => item._id)).toEqual(singleIds);
+          expect(captured).toHaveLength(2);
+          expect(
+            captured.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+
+          captured.length = 0;
+          const singleCatSubtree = await repo.findSubtree({
+            teamId,
+            skillId: wideRootId,
+            fields: ['name', 'category']
+          });
+          expect(singleCatSubtree.map((item) => item._id)).toEqual([
+            wideRootId,
+            ...singleActiveIds
+          ]);
+          expect(singleCatSubtree.find((item) => item._id === singleTailId)?.category).toEqual(
+            duplicateCategories
+          );
+          expect(
+            singleCatSubtree.find((item) => item._id === singleActiveIds[500])?.category
+          ).toEqual([AgentSkillCategoryEnum.coding]);
+          const singleChildSqls = captured.filter((q) => q.sql.includes('`parent_id` in'));
+          // depth1 两页（500 + 1）+ depth2 两个父分片（500 + 1）
+          expect(singleChildSqls).toHaveLength(4);
+          expect(
+            singleChildSqls.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+          expect(
+            singleChildSqls.every((q) =>
+              /from\s*\(\s*select\b[\s\S]*\blimit\s+\?\s*\)\s*as\s*`s`\s*left\s+join\s*`agent_skill_categories`/i.test(
+                q.sql
+              )
+            )
+          ).toBe(true);
+          expect(singleChildSqls[1].sql).toMatch(/`_id` > \?/);
+
+          captured.length = 0;
+          const multiLinks = await repo.findChildrenLinksByParentIds({
+            teamId,
+            parentIds: multiFolderIds
+          });
+          expect(multiLinks.map((item) => item._id)).toEqual(multiLeafIds);
+          expect(captured).toHaveLength(2);
+          expect(
+            captured.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+
+          captured.length = 0;
+          const multiSubtree = await repo.findSubtree({
+            teamId,
+            skillId: multiRootId,
+            fields: ['name', 'category']
+          });
+          expect(multiSubtree.map((item) => item._id)).toEqual(expectedMultiOrder);
+          expect(multiSubtree.find((item) => item._id === multiTailId)?.category).toEqual(
+            duplicateCategories
+          );
+          const multiChildSqls = captured.filter((q) => q.sql.includes('`parent_id` in'));
+          expect(
+            multiChildSqls.every((q) => q.distinctIds <= DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          ).toBe(true);
+        } finally {
+          execSpy.mockRestore();
+        }
       });
 
       it('normalizes legacy nullish fields symmetrically with query predicates and isolates corrupted rows', async () => {
@@ -5764,6 +6275,370 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat & ex
       await expect(
         Array.fromAsync(repo.iterateDeletionRoots({ teamId: corruptParentTeam }))
       ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+      // 宽目录分页 SeekDB 实库 EXPLAIN：覆盖首页与续页（_id > ?）、单父/多父、带分类派生表 LEFT JOIN 与无分类窄投影。
+      const wideTeam = createEntityId();
+      const wideRootId = createEntityId();
+      const wideSingleIds = Array.from({ length: 502 }, () => createEntityId()).sort();
+      const wideSingleActiveIds = wideSingleIds.slice(0, 501);
+      const wideSingleTailId = wideSingleActiveIds[499];
+      const wideMultiRootId = createEntityId();
+      const wideMultiFolders = Array.from({ length: 2 }, () => createEntityId()).sort();
+      const wideMultiLeaves = Array.from({ length: 520 }, () => createEntityId()).sort();
+      const wideMultiTailId = wideMultiLeaves[499];
+      const wideNow = new Date('2026-06-12T00:00:00.000Z');
+      const wideDupCats = [
+        AgentSkillCategoryEnum.tool,
+        AgentSkillCategoryEnum.coding,
+        AgentSkillCategoryEnum.tool
+      ];
+      const wideRows = [
+        {
+          _id: wideRootId,
+          parentId: null as string | null,
+          type: AgentSkillTypeEnum.folder,
+          deleteTime: null as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        },
+        ...wideSingleActiveIds.map((id) => ({
+          _id: id,
+          parentId: wideRootId,
+          type: AgentSkillTypeEnum.skill,
+          deleteTime: null as Date | null,
+          cats: id === wideSingleTailId ? wideDupCats : [AgentSkillCategoryEnum.tool]
+        })),
+        {
+          _id: wideSingleIds[501],
+          parentId: wideRootId,
+          type: AgentSkillTypeEnum.skill,
+          deleteTime: wideNow,
+          cats: [AgentSkillCategoryEnum.coding]
+        },
+        {
+          _id: wideMultiRootId,
+          parentId: null as string | null,
+          type: AgentSkillTypeEnum.folder,
+          deleteTime: null as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        },
+        ...wideMultiFolders.map((id) => ({
+          _id: id,
+          parentId: wideMultiRootId,
+          type: AgentSkillTypeEnum.folder,
+          deleteTime: null as Date | null,
+          cats: [] as AgentSkillCategoryEnum[]
+        })),
+        ...wideMultiLeaves.map((id, idx) => ({
+          _id: id,
+          parentId: wideMultiFolders[idx % 2],
+          type: AgentSkillTypeEnum.skill,
+          deleteTime: null as Date | null,
+          cats: id === wideMultiTailId ? wideDupCats : [AgentSkillCategoryEnum.tool]
+        }))
+      ];
+      for (let offset = 0; offset < wideRows.length; offset += 250) {
+        const slice = wideRows.slice(offset, offset + 250);
+        await executor
+          .insertInto(AgentSkillTableName)
+          .values(
+            slice.map((item) => ({
+              _id: item._id,
+              parent_id: item.parentId,
+              type: item.type,
+              inherit_permission: 1,
+              source: AgentSkillSourceEnum.personal,
+              name: `wide-plan-${item._id.slice(-4)}`,
+              description: '',
+              avatar: null,
+              team_id: wideTeam,
+              tmb_id: tmbId,
+              create_time: wideNow,
+              update_time: wideNow,
+              delete_time: item.deleteTime,
+              current_version_id: null,
+              current_runtime_skills_json: '[]',
+              creation_status: AgentSkillCreationStatusEnum.ready,
+              creation_error: null
+            }))
+          )
+          .execute();
+        const catRows = slice.flatMap((item) =>
+          item.cats.map((category, position) => ({
+            skill_id: item._id,
+            category,
+            position
+          }))
+        );
+        if (catRows.length > 0) {
+          await executor.insertInto(AgentSkillCategoryTableName).values(catRows).execute();
+        }
+      }
+      await sql`ANALYZE TABLE agent_skills`.execute(executor);
+      await sql`ANALYZE TABLE agent_skill_categories`.execute(executor);
+
+      const wideLinksCaptured = await captureNonTx(async () => {
+        const res = await repo.findChildrenLinksByParentIds({
+          teamId: wideTeam,
+          parentIds: [wideRootId]
+        });
+        expect(res).toHaveLength(501);
+      });
+      await assertExplainEntries({
+        captured: wideLinksCaptured,
+        label: 'findChildrenLinksByParentIds(wide single parent)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findChildrenLinksByParentIds(wide single,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            label: 'findChildrenLinksByParentIds(wide single,page2)'
+          }
+        ]
+      });
+
+      const wideLinksIncDelCaptured = await captureNonTx(async () => {
+        const res = await repo.findChildrenLinksByParentIds({
+          teamId: wideTeam,
+          parentIds: [wideRootId],
+          includeDeleted: true
+        });
+        expect(res).toHaveLength(502);
+      });
+      await assertExplainEntries({
+        captured: wideLinksIncDelCaptured,
+        label: 'findChildrenLinksByParentIds(wide single includeDeleted)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findChildrenLinksByParentIds(wide incDel,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            label: 'findChildrenLinksByParentIds(wide incDel,page2)'
+          }
+        ]
+      });
+
+      const wideMultiLinksCaptured = await captureNonTx(async () => {
+        const res = await repo.findChildrenLinksByParentIds({
+          teamId: wideTeam,
+          parentIds: wideMultiFolders
+        });
+        expect(res).toHaveLength(520);
+      });
+      await assertExplainEntries({
+        captured: wideMultiLinksCaptured,
+        label: 'findChildrenLinksByParentIds(wide multi parent)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findChildrenLinksByParentIds(wide multi,page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            label: 'findChildrenLinksByParentIds(wide multi,page2)'
+          }
+        ]
+      });
+
+      const wideSubtreeNarrowCaptured = await captureNonTx(async () => {
+        const res = await repo.findSubtree({
+          teamId: wideTeam,
+          skillId: wideRootId,
+          fields: ['parentId', 'type', 'inheritPermission']
+        });
+        expect(res).toHaveLength(502);
+      });
+      await assertExplainEntries({
+        captured: wideSubtreeNarrowCaptured,
+        label: 'findSubtree(wide narrow)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: 'PRIMARY' }],
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide narrow,root)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /`_id` > \?|left\s+join/i,
+            label: 'findSubtree(wide narrow,depth1 page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /`_id` > \?.*order by `_id` asc limit \?/is,
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide narrow,depth1 page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide narrow,depth2 chunk1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] }],
+            sqlIncludes: /order by `_id` asc limit \?/i,
+            sqlExcludes: /left\s+join/i,
+            label: 'findSubtree(wide narrow,depth2 chunk2)'
+          }
+        ]
+      });
+
+      const wideSubtreeCatCaptured = await captureNonTx(async () => {
+        const res = await repo.findSubtree({
+          teamId: wideTeam,
+          skillId: wideRootId,
+          fields: ['name', 'category']
+        });
+        expect(res).toHaveLength(502);
+        expect(res.find((item) => item._id === wideSingleTailId)?.category).toEqual(wideDupCats);
+      });
+      await assertExplainEntries({
+        captured: wideSubtreeCatCaptured,
+        label: 'findSubtree(wide category)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'PRIMARY' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /left\s+join/i,
+            label: 'findSubtree(wide category,root)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findSubtree(wide category,depth1 page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /`_id` > \?[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide category,depth1 page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide category,depth2 chunk1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide category,depth2 chunk2)'
+          }
+        ]
+      });
+
+      const wideMultiSubtreeCatCaptured = await captureNonTx(async () => {
+        const res = await repo.findSubtree({
+          teamId: wideTeam,
+          skillId: wideMultiRootId,
+          fields: ['name', 'category']
+        });
+        expect(res).toHaveLength(523);
+        expect(res.find((item) => item._id === wideMultiTailId)?.category).toEqual(wideDupCats);
+      });
+      await assertExplainEntries({
+        captured: wideMultiSubtreeCatCaptured,
+        label: 'findSubtree(wide multi category)',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: 'PRIMARY' },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /left\s+join/i,
+            label: 'findSubtree(wide multi category,root)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide multi category,depth1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            sqlExcludes: /`_id` > \?/,
+            label: 'findSubtree(wide multi category,depth2 page1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /`_id` > \?[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide multi category,depth2 page2)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide multi category,depth3 chunk1)'
+          },
+          {
+            sqlPrefix: 'select',
+            scans: [
+              { table: AgentSkillTableName, index: ['fg_as_team_parent_del', 'PRIMARY'] },
+              { table: AgentSkillCategoryTableName, index: 'PRIMARY' }
+            ],
+            sqlIncludes: /from\s*\(\s*select[\s\S]*limit\s+\?\s*\)\s*as\s*`s`\s*left\s+join/i,
+            label: 'findSubtree(wide multi category,depth3 chunk2)'
+          }
+        ]
+      });
     } finally {
       await harness.close();
     }

@@ -36,6 +36,7 @@ import {
   assertValidAgentSkillDeleteBatchSize,
   assertValidAgentSkillSubtreeMaxDepth,
   collectOrderedSubtreeNodes,
+  DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
   DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
   normalizeAgentSkillPageLimit,
   normalizeAgentSkillPageOffset
@@ -1061,26 +1062,40 @@ export class OceanBaseAgentSkillRepository
 
     const results: AgentSkillTreeLinkDTO[] = [];
     for (const chunk of this.chunkBatch(uniqueParentIds)) {
-      const rows = await executor
-        .selectFrom(AgentSkillTableName)
-        .select(['_id', 'parent_id', 'type', 'inherit_permission'])
-        .where('team_id', '=', normalizedTeamId)
-        .where('parent_id', 'in', chunk)
-        .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-        .execute();
+      let lastScannedId: string | undefined;
+      for (;;) {
+        let query = executor
+          .selectFrom(AgentSkillTableName)
+          .select(['_id', 'parent_id', 'type', 'inherit_permission'])
+          .where('team_id', '=', normalizedTeamId)
+          .where('parent_id', 'in', chunk)
+          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null));
+        if (lastScannedId !== undefined) {
+          query = query.where('_id', '>', lastScannedId);
+        }
+        const rows = await query
+          .orderBy('_id', 'asc')
+          .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          .execute();
 
-      for (const row of rows) {
-        results.push(
-          this.parseRow(
-            {
-              _id: row._id,
-              parentId: row.parent_id,
-              type: row.type,
-              inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission)
-            },
-            AgentSkillTreeLinkReadSchema
-          )
-        );
+        for (const row of rows) {
+          results.push(
+            this.parseRow(
+              {
+                _id: row._id,
+                parentId: row.parent_id,
+                type: row.type,
+                inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission)
+              },
+              AgentSkillTreeLinkReadSchema
+            )
+          );
+        }
+
+        if (rows.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
+          break;
+        }
+        lastScannedId = rows[rows.length - 1]._id;
       }
     }
 
@@ -1198,51 +1213,66 @@ export class OceanBaseAgentSkillRepository
       return foldJoinedSkillRows(joinedRows)[0];
     };
 
-    const fetchChildEntries = async (
-      chunk: string[]
-    ): Promise<
-      Array<{
+    const fetchChildPage = async (
+      chunk: string[],
+      cursorId: string | undefined
+    ): Promise<{
+      entries: Array<{
         row: Partial<Selectable<AgentSkillOceanBaseRow>> & { _id: string };
         categories: string[];
-      }>
-    > => {
-      if (!needsCategory) {
-        const childRows = await executor
+      }>;
+      rawCount: number;
+      lastScannedId: string | undefined;
+    }> => {
+      const buildPageQuery = () => {
+        let query = executor
           .selectFrom(AgentSkillTableName)
           .select(queryColumns)
           .where('team_id', '=', normalizedTeamId)
           .where('parent_id', 'in', chunk)
-          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null))
-          .orderBy('_id', 'asc')
-          .execute();
-        return childRows.map((row) => ({ row, categories: [] }));
+          .$if(!includeDeleted, (qb) => qb.where('delete_time', 'is', null));
+        if (cursorId !== undefined) {
+          query = query.where('_id', '>', cursorId);
+        }
+        return query.orderBy('_id', 'asc').limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE);
+      };
+
+      if (!needsCategory) {
+        const childRows = await buildPageQuery().execute();
+        return {
+          entries: childRows.map((row) => ({ row, categories: [] })),
+          rawCount: childRows.length,
+          lastScannedId: childRows.length > 0 ? childRows[childRows.length - 1]._id : undefined
+        };
       }
 
+      // 先在派生表中按 _id 限量选出本页技能，再在外层 LEFT JOIN 分类子表，避免页尾节点的多条分类被 LIMIT 截断；
+      // 派生表固定 <= 500 行，显式引导 SeekDB/OceanBase 从 s 驱动并按 PRIMARY 批量回查分类表，避免中小表误选 MERGE OUTER JOIN 全表扫分类表。
       const joinedRows = await executor
-        .selectFrom(AgentSkillTableName)
-        .leftJoin(
-          AgentSkillCategoryTableName,
-          `${AgentSkillCategoryTableName}.skill_id`,
-          `${AgentSkillTableName}._id`
-        )
+        .selectFrom(buildPageQuery().as('s'))
+        .leftJoin(AgentSkillCategoryTableName, `${AgentSkillCategoryTableName}.skill_id`, 's._id')
         .select([
-          `${AgentSkillTableName}._id`,
-          `${AgentSkillTableName}.parent_id`,
+          sql<string>`/*+ LEADING(s agent_skill_categories) USE_NL(agent_skill_categories) */ ${sql.ref('s._id')}`.as(
+            '_id'
+          ),
+          's.parent_id',
           ...queryColumns
             .filter(
               (col): col is Exclude<keyof AgentSkillOceanBaseRow, '_id' | 'parent_id'> =>
                 col !== '_id' && col !== 'parent_id'
             )
-            .map((col) => `${AgentSkillTableName}.${col}` as const),
+            .map((col) => `s.${col}` as const),
           `${AgentSkillCategoryTableName}.category`
         ])
-        .where(`${AgentSkillTableName}.team_id`, '=', normalizedTeamId)
-        .where(`${AgentSkillTableName}.parent_id`, 'in', chunk)
-        .$if(!includeDeleted, (qb) => qb.where(`${AgentSkillTableName}.delete_time`, 'is', null))
-        .orderBy(`${AgentSkillTableName}._id`, 'asc')
+        .orderBy('s._id', 'asc')
         .orderBy(`${AgentSkillCategoryTableName}.position`, 'asc')
         .execute();
-      return foldJoinedSkillRows(joinedRows);
+      const entries = foldJoinedSkillRows(joinedRows);
+      return {
+        entries,
+        rawCount: entries.length,
+        lastScannedId: entries.length > 0 ? entries[entries.length - 1].row._id : undefined
+      };
     };
 
     const rootEntry = await fetchRootEntry();
@@ -1257,32 +1287,43 @@ export class OceanBaseAgentSkillRepository
     const visited = new Set<string>([parsedRoot._id]);
     const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    // 按层分批 IN 查询子节点并限制深度，避免 O(N) 串行查询或超深/损坏树拖垮请求。
+    // 按层分批 IN 并按子节点 _id 限量游标续读，防止宽目录单次拉回无界子行，同时限制深度防环。
     let frontier: string[] = [parsedRoot._id];
     let depth = 0;
     while (frontier.length > 0) {
       depth += 1;
       const nextFrontier: string[] = [];
       for (const chunk of this.chunkBatch(frontier)) {
-        const childEntries = await fetchChildEntries(chunk);
+        let lastScannedSkillId: string | undefined;
+        for (;;) {
+          const page = await fetchChildPage(chunk, lastScannedSkillId);
 
-        for (const { row: childRow, categories } of childEntries) {
-          const parentId = childRow.parent_id;
-          if (parentId === null || parentId === undefined || visited.has(childRow._id)) {
-            continue;
+          for (const { row: childRow, categories } of page.entries) {
+            const parentId = childRow.parent_id;
+            if (parentId === null || parentId === undefined || visited.has(childRow._id)) {
+              continue;
+            }
+            if (maxDepth !== null && depth > maxDepth) {
+              throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
+            }
+            const parsedChild = this.parseRow(mapNodePayload(childRow, categories), rowSchema);
+            visited.add(parsedChild._id);
+            const siblings = childrenByParent.get(parentId);
+            if (siblings !== undefined) {
+              siblings.push(parsedChild);
+            } else {
+              childrenByParent.set(parentId, [parsedChild]);
+            }
+            nextFrontier.push(parsedChild._id);
           }
-          if (maxDepth !== null && depth > maxDepth) {
-            throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
+
+          if (
+            page.rawCount < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE ||
+            page.lastScannedId === undefined
+          ) {
+            break;
           }
-          const parsedChild = this.parseRow(mapNodePayload(childRow, categories), rowSchema);
-          visited.add(parsedChild._id);
-          const siblings = childrenByParent.get(parentId);
-          if (siblings !== undefined) {
-            siblings.push(parsedChild);
-          } else {
-            childrenByParent.set(parentId, [parsedChild]);
-          }
-          nextFrontier.push(parsedChild._id);
+          lastScannedSkillId = page.lastScannedId;
         }
       }
       frontier = nextFrontier;

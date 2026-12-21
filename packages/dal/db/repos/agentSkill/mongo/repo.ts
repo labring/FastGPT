@@ -23,6 +23,7 @@ import {
   assertValidAgentSkillDeleteBatchSize,
   assertValidAgentSkillSubtreeMaxDepth,
   collectOrderedSubtreeNodes,
+  DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE,
   DEFAULT_AGENT_SKILL_DELETE_BATCH_SIZE,
   normalizeAgentSkillPageLimit,
   normalizeAgentSkillPageOffset
@@ -627,17 +628,41 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    return this.findManyStrictByInChunks({
-      values: parentOids,
-      buildFilter: (parentFilter) => ({
-        teamId: teamOid,
-        parentId: parentFilter,
-        ...(includeDeleted ? {} : { deleteTime: null })
-      }),
-      projection: AGENT_SKILL_TREE_LINK_PROJECTION,
-      readSchema: AgentSkillTreeLinkReadSchema,
-      readOpts
-    });
+    const parsedRows: AgentSkillTreeLinkDTO[] = [];
+    for (const chunk of this.chunkBatch(parentOids)) {
+      let lastScannedId: unknown;
+      for (;;) {
+        const docs = await this.model
+          .find(
+            {
+              teamId: teamOid,
+              parentId: buildEqOrInFilter(chunk),
+              ...(includeDeleted ? {} : { deleteTime: null }),
+              ...(lastScannedId !== undefined ? { _id: { $gt: lastScannedId } } : {})
+            },
+            AGENT_SKILL_TREE_LINK_PROJECTION,
+            readOpts
+          )
+          .sort({ _id: 1 })
+          .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+          .lean();
+
+        for (const doc of docs) {
+          parsedRows.push(this.parseRow(doc, AgentSkillTreeLinkReadSchema));
+        }
+
+        if (docs.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
+          break;
+        }
+        const tail = docs[docs.length - 1];
+        if (tail === undefined || tail._id === undefined || tail._id === null) {
+          break;
+        }
+        lastScannedId = tail._id;
+      }
+    }
+
+    return parsedRows;
   }
 
   /** 按显式字段集构建子树 Mongo 投影与对应窄 Zod Schema（始终包含 `_id` 用于环路守卫与递归展开）。 */
@@ -739,50 +764,64 @@ export class MongoAgentSkillRepository
     const visited = new Set<string>([root._id]);
     const childrenByParent = new Map<string, Array<Partial<AgentSkillDTO> & { _id: string }>>();
 
-    // 与 OceanBase 对齐：按层分批 $in 查询并按 _id 升序排列兄弟节点，防环且超限时 Fail-Fast 不返回残缺结果。
+    // 与 OceanBase 对齐：按层分批 $in 并按子节点 _id 升序限量游标续读，防宽目录无界拉取且防环超限 Fail-Fast。
     let frontier: Types.ObjectId[] = [rootOid];
     let depth = 0;
     while (frontier.length > 0) {
       depth += 1;
       const nextFrontier: Types.ObjectId[] = [];
       for (const chunk of this.chunkBatch(frontier)) {
-        const childDocs = await this.model
-          .find(
-            {
-              teamId: teamOid,
-              parentId: buildEqOrInFilter(chunk),
-              ...deleteFilter
-            },
-            childProjection,
-            readOpts
-          )
-          .sort({ _id: 1 })
-          .lean();
+        let lastScannedId: unknown;
+        for (;;) {
+          const childDocs = await this.model
+            .find(
+              {
+                teamId: teamOid,
+                parentId: buildEqOrInFilter(chunk),
+                ...deleteFilter,
+                ...(lastScannedId !== undefined ? { _id: { $gt: lastScannedId } } : {})
+              },
+              childProjection,
+              readOpts
+            )
+            .sort({ _id: 1 })
+            .limit(DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE)
+            .lean();
 
-        for (const doc of childDocs) {
-          const rawParentId = doc.parentId;
-          const parentId =
-            rawParentId !== undefined && rawParentId !== null ? String(rawParentId) : null;
-          const rawId =
-            doc._id !== undefined && doc._id !== null ? String(doc._id).toLowerCase() : undefined;
-          if (parentId === null || (rawId !== undefined && visited.has(rawId))) {
-            continue;
+          for (const doc of childDocs) {
+            const rawParentId = doc.parentId;
+            const parentId =
+              rawParentId !== undefined && rawParentId !== null ? String(rawParentId) : null;
+            const rawId =
+              doc._id !== undefined && doc._id !== null ? String(doc._id).toLowerCase() : undefined;
+            if (parentId === null || (rawId !== undefined && visited.has(rawId))) {
+              continue;
+            }
+            if (maxDepth !== null && depth > maxDepth) {
+              throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
+            }
+            const parsed = this.parseRow(doc, readSchema);
+            if (visited.has(parsed._id)) {
+              continue;
+            }
+            visited.add(parsed._id);
+            const siblings = childrenByParent.get(parentId);
+            if (siblings !== undefined) {
+              siblings.push(parsed);
+            } else {
+              childrenByParent.set(parentId, [parsed]);
+            }
+            nextFrontier.push(this.oid(parsed._id));
           }
-          if (maxDepth !== null && depth > maxDepth) {
-            throw new Error(`Agent skill subtree exceeded maximum depth (${maxDepth})`);
+
+          if (childDocs.length < DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE) {
+            break;
           }
-          const parsed = this.parseRow(doc, readSchema);
-          if (visited.has(parsed._id)) {
-            continue;
+          const tail = childDocs[childDocs.length - 1];
+          if (tail === undefined || tail._id === undefined || tail._id === null) {
+            break;
           }
-          visited.add(parsed._id);
-          const siblings = childrenByParent.get(parentId);
-          if (siblings !== undefined) {
-            siblings.push(parsed);
-          } else {
-            childrenByParent.set(parentId, [parsed]);
-          }
-          nextFrontier.push(this.oid(parsed._id));
+          lastScannedId = tail._id;
         }
       }
       frontier = nextFrontier;
