@@ -24,6 +24,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -45,7 +46,6 @@ import {
   DatasetCollectionTagV2TableName,
   type DatasetCollectionTagV2Database
 } from '../../../../db/repos/datasetCollectionTagV2/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const sha256 = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 

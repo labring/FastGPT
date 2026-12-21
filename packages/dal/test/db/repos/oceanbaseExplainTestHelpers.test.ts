@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from './oceanbaseExplainTestHelpers';
+import {
+  assertOceanBasePlanNoFullTableScan,
+  createMockOceanBaseKysely,
+  createOceanBaseExplainCapture
+} from '@fastgpt/dal/testing';
 
 type DemoDatabase = {
   demo_items: {
@@ -36,6 +39,8 @@ describe('createOceanBaseExplainCapture', () => {
       return { rows: [{ _id: '1' }] };
     });
 
+    const originalExecuteQuery = db.getExecutor().executeQuery;
+    const originalStream = db.getExecutor().stream;
     const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
       executor: db,
       repoToken: DemoRepoToken
@@ -44,11 +49,33 @@ describe('createOceanBaseExplainCapture', () => {
     const captured = await captureNonTx(async () => {
       await db.insertInto('demo_items').values({ _id: '1', name: 'a' }).execute();
       await db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute();
+      for await (const _chunk of db
+        .selectFrom('demo_items')
+        .select('_id')
+        .where('name', '=', 'beta')
+        .stream()) {
+        // consume stream
+      }
+      await db.selectFrom('demo_items').select('_id').where('name', '=', 'gamma').execute();
     });
-    expect(captured).toHaveLength(2);
+    expect(captured).toHaveLength(4);
+    expect(captured.map((query) => query.parameters)).toEqual([
+      ['1', 'a'],
+      ['alpha'],
+      ['beta'],
+      ['gamma']
+    ]);
 
     const plans = await explainQueries(captured);
     expect(plans).toEqual([
+      {
+        sql: 'select `_id` from `demo_items` where `name` = ?',
+        plan: 'TABLE RANGE SCAN\nidx: fg_demo_name'
+      },
+      {
+        sql: 'select `_id` from `demo_items` where `name` = ?',
+        plan: 'TABLE RANGE SCAN\nidx: fg_demo_name'
+      },
       {
         sql: 'select `_id` from `demo_items` where `name` = ?',
         plan: 'TABLE RANGE SCAN\nidx: fg_demo_name'
@@ -58,16 +85,25 @@ describe('createOceanBaseExplainCapture', () => {
       {
         sql: 'EXPLAIN select `_id` from `demo_items` where `name` = ?',
         parameters: ['alpha']
+      },
+      {
+        sql: 'EXPLAIN select `_id` from `demo_items` where `name` = ?',
+        parameters: ['beta']
+      },
+      {
+        sql: 'EXPLAIN select `_id` from `demo_items` where `name` = ?',
+        parameters: ['gamma']
       }
     ]);
 
-    // 异常时必须恢复 executeQuery spy，不能影响后续调用
+    // 异常时必须恢复 executeQuery 与 stream 方法，不能影响后续调用
     await expect(
       captureNonTx(async () => {
         throw new Error('non-tx boom');
       })
     ).rejects.toThrow('non-tx boom');
-    expect(vi.isMockFunction(db.getExecutor().executeQuery)).toBe(false);
+    expect(db.getExecutor().executeQuery).toBe(originalExecuteQuery);
+    expect(db.getExecutor().stream).toBe(originalStream);
   });
 
   it('rolls back captured tx via sentinel, keeps only the last attempt on retry, and rethrows unexpected errors', async () => {
@@ -92,6 +128,8 @@ describe('createOceanBaseExplainCapture', () => {
       }
     });
 
+    const originalExecuteQuery = db.getExecutor().executeQuery;
+    const originalStream = db.getExecutor().stream;
     const { captureRolledBackTx } = createOceanBaseExplainCapture<DemoDatabase>({
       executor: db,
       repoToken: DemoRepoToken
@@ -113,9 +151,10 @@ describe('createOceanBaseExplainCapture', () => {
     expect(txLifecycle).toEqual(['begin', 'rollback', 'begin', 'rollback']);
     expect(captured).toHaveLength(1);
     expect(captured[0]?.parameters).toEqual(['try-2']);
-    expect(vi.isMockFunction(db.getExecutor().executeQuery)).toBe(false);
+    expect(db.getExecutor().executeQuery).toBe(originalExecuteQuery);
+    expect(db.getExecutor().stream).toBe(originalStream);
 
-    // 非哨兵意外异常必须原样上抛且恢复 spy
+    // 非哨兵意外异常必须原样上抛且恢复执行器方法
     const unexpectedError = new Error('unexpected repo failure');
     await expect(
       captureRolledBackTx(async () => {
@@ -123,7 +162,8 @@ describe('createOceanBaseExplainCapture', () => {
         throw unexpectedError;
       })
     ).rejects.toBe(unexpectedError);
-    expect(vi.isMockFunction(db.getExecutor().executeQuery)).toBe(false);
+    expect(db.getExecutor().executeQuery).toBe(originalExecuteQuery);
+    expect(db.getExecutor().stream).toBe(originalStream);
 
     // 与哨兵同文案的普通 Error 也不能被误吞
     const sameMessageError = new Error('rollback explain capture');
@@ -132,5 +172,70 @@ describe('createOceanBaseExplainCapture', () => {
         throw sameMessageError;
       })
     ).rejects.toBe(sameMessageError);
+  });
+
+  it('rejects disallowed TABLE FULL SCAN plans and only allows explicit covering index scans without index back', async () => {
+    const coveringPlan = [
+      '|ID|OPERATOR         |NAME                                        |EST.ROWS|EST.TIME(us)|',
+      '|0 |SCALAR GROUP BY  |                                            |1       |40          |',
+      '|1 |└─TABLE FULL SCAN|bill_invoices(fg_bill_inv_status_create_id) |122     |35          |',
+      '1 - output([1]), is_index_back=false, access([bill_invoices.status])'
+    ].join('\n');
+    const bareBaseTablePlan = [
+      '|ID|OPERATOR        |NAME           |EST.ROWS|EST.TIME(us)|',
+      '|0 |TABLE FULL SCAN |bill_invoices  |122     |50          |',
+      '0 - output([bill_invoices._id]), is_index_back=false'
+    ].join('\n');
+    const indexBackPlan = coveringPlan.replace('is_index_back=false', 'is_index_back=true');
+
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan({
+        sql: 'SELECT count(*) FROM bill_invoices',
+        plan: coveringPlan
+      })
+    ).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: 'SELECT count(*) FROM bill_invoices', plan: bareBaseTablePlan },
+        {
+          allowedCoveringIndexes: [
+            { table: 'bill_invoices', indexNames: ['fg_bill_inv_status_create_id'] }
+          ]
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: 'SELECT count(*) FROM bill_invoices', plan: indexBackPlan },
+        {
+          allowedCoveringIndexes: [
+            { table: 'bill_invoices', indexNames: ['fg_bill_inv_status_create_id'] }
+          ]
+        }
+      )
+    ).toThrow(/is_index_back=false/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: 'SELECT count(*) FROM bill_invoices', plan: coveringPlan },
+        {
+          allowedCoveringIndexes: [
+            { table: 'bill_invoices', indexNames: ['fg_bill_inv_status_create_id'] }
+          ]
+        }
+      )
+    ).not.toThrow();
+
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return { rows: [{ 'Query Plan': bareBaseTablePlan }] };
+      }
+      return { rows: [] };
+    });
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(() => db.selectFrom('demo_items').select('_id').execute());
+    await expect(explainQueries(captured)).rejects.toThrow(/TABLE FULL SCAN/i);
   });
 });

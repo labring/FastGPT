@@ -14,6 +14,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext,
   type MongoTestHarness
@@ -33,7 +34,6 @@ import {
   DatasetSynonymMappingTableName,
   type DatasetSynonymMappingDatabase
 } from '../../../../db/repos/datasetSynonymMapping/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const READ_PROJECTION_KEYS = [
   '_id',

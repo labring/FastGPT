@@ -16,6 +16,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -27,7 +28,6 @@ import {
   OrgMemberTableName,
   type OrgMemberDatabase
 } from '../../../../db/repos/orgMember/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [orgMemberMongoCollection],

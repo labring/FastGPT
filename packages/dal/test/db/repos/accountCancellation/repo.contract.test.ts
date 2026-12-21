@@ -20,6 +20,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
@@ -33,7 +34,6 @@ import {
   AccountCancellationTableName,
   type AccountCancellationDatabase
 } from '../../../../db/repos/accountCancellation/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const makeHexId = (seed: string): string => seed.repeat(24).slice(0, 24);
 const USER_A = makeHexId('a');

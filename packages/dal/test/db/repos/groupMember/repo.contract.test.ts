@@ -23,6 +23,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -34,7 +35,6 @@ import {
   GroupMemberTableName,
   type GroupMemberDatabase
 } from '../../../../db/repos/groupMember/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [groupMemberMongoCollection],
