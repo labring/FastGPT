@@ -6,7 +6,7 @@ import {
 import type {
   AgentLoopLeafConcurrencyResult,
   AgentLoopLeafConcurrencyRunner
-} from '../../../ai/llm/agentLoop/interface';
+} from '../../../ai/llm/agentLoop/domain/runtime';
 
 /** 单个工作流请求（含嵌套并行/循环/子应用/Agent）默认的全局叶子并发上限。 */
 export const DEFAULT_WORKFLOW_MAX_CONCURRENCY = 10;
@@ -29,8 +29,6 @@ export type WorkflowLeafConcurrencyLimiter = {
     checkIsStopping?: () => boolean;
   }) => Promise<WorkflowLeafConcurrencyLease | undefined>;
 };
-
-export type WorkflowLeafConcurrencyResult<T> = AgentLoopLeafConcurrencyResult<T>;
 
 type ConcurrencyWaiter = {
   settled: boolean;
@@ -163,7 +161,7 @@ export const runWithWorkflowLeafConcurrency = async <T>({
   stopSignal?: AbortSignal;
   checkIsStopping?: () => boolean;
   childTracker?: StopChildSchedulerTracker;
-}): Promise<WorkflowLeafConcurrencyResult<T>> => {
+}): Promise<AgentLoopLeafConcurrencyResult<T>> => {
   const lease = await limiter.acquire({ stopSignal, checkIsStopping });
   if (!lease) {
     return { status: 'aborted' };

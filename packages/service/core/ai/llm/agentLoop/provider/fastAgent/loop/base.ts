@@ -44,10 +44,10 @@ import type {
   AgentLoopChildrenInteractiveParams,
   AgentLoopCompletionPolicy,
   AgentLoopInteractiveToolExecuteParams,
-  AgentLoopLeafConcurrencyRunner,
   AgentLoopToolExecutionResult,
   AgentLoopUsage
 } from './type';
+import type { AgentLoopLeafConcurrencyRunner } from '../../../domain/runtime';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { normalizeToolResponseContent } from '@fastgpt/global/core/ai/llm/utils';

@@ -26,11 +26,9 @@ import {
 import { createWorkflowAgentLoopRuntime } from '@fastgpt/service/core/workflow/dispatch/ai/agent/adapter/runtime';
 import { runToolCall } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/toolCall';
 import type { DispatchToolModuleProps } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/type';
-import {
-  AgentUsageModuleName,
-  runAgentLoop,
-  type AgentLoopEvent
-} from '@fastgpt/service/core/ai/llm/agentLoop/interface';
+import type { AgentLoopEvent } from '@fastgpt/service/core/ai/llm/agentLoop/domain/event';
+import { AgentUsageModuleName } from '@fastgpt/service/core/ai/llm/agentLoop/domain/usage';
+import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/interface/run';
 import {
   createNodeSummary,
   createWorkflowRuntimeSummary
@@ -75,16 +73,6 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', async (importOriginal) 
   countPromptTokens: vi.fn(async () => 20),
   countPromptTokensBatch: vi.fn(async (prompts: unknown[]) => prompts.map(() => 20))
 }));
-
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
 
 const createTestModel = (): LLMModelDataType => ({
   modelId: '68ad85a7463006c963799a66',
@@ -621,8 +609,20 @@ describe('workflow request-level leaf concurrency limit', () => {
     const stopController = new AbortController();
     const model = createTestModel();
 
-    const heldLease = await limiter.acquire();
-    expect(heldLease).toBeDefined();
+    let heldLeasePromise: ReturnType<typeof limiter.acquire> | undefined;
+    const l3Started = Promise.withResolvers<void>();
+    compressRequestMessagesMock.mockImplementationOnce(
+      async ({ messages }: { messages: ChatCompletionMessageParam[] }) => {
+        // L3 检查已持有唯一槽位，在其返回前排入外部占位申请，确保 L3 结束归还名额后立刻由外部占位接手，
+        // 从而让紧随其后的模型请求真正进入并发信号量排队。
+        heldLeasePromise = limiter.acquire();
+        l3Started.resolve();
+        return {
+          messages,
+          messageTokens: 20
+        };
+      }
+    );
 
     await runWithTestWorkflowContext(
       {
@@ -669,8 +669,12 @@ describe('workflow request-level leaf concurrency limit', () => {
           runtime
         });
 
-        // 等待 FastAgent 模型调用进入信号量排队
-        for (let i = 0; i < 10 && limiter.pendingCount === 0; i++) {
+        await l3Started.promise;
+        const heldLease = await heldLeasePromise;
+        expect(heldLease).toBeDefined();
+
+        // 等待 FastAgent 模型调用真正进入信号量排队
+        for (let i = 0; i < 20 && limiter.pendingCount === 0; i++) {
           await Promise.resolve();
         }
         expect(limiter.pendingCount).toBe(1);
@@ -681,6 +685,7 @@ describe('workflow request-level leaf concurrency limit', () => {
 
         const res = await loopPromise;
         expect(res.status).toBe('aborted');
+        expect(compressRequestMessagesMock).toHaveBeenCalledTimes(1);
         expect(createLLMResponseMock).not.toHaveBeenCalled();
         expect(limiter.activeCount).toBe(0);
         expect(limiter.pendingCount).toBe(0);
@@ -708,10 +713,10 @@ describe('workflow request-level leaf concurrency limit', () => {
     let injectedRetry2Block = false;
     let injectedToolBlock = false;
     let injectedL1Block = false;
-    const attempt1Queued = createDeferred();
-    const attempt2Queued = createDeferred();
-    const toolQueued = createDeferred();
-    const l1Queued = createDeferred();
+    const attempt1Queued = Promise.withResolvers<void>();
+    const attempt2Queued = Promise.withResolvers<void>();
+    const toolQueued = Promise.withResolvers<void>();
+    const l1Queued = Promise.withResolvers<void>();
 
     createLLMResponseMock.mockImplementation(
       async ({ onStreaming }: { onStreaming?: (e: { text: string }) => void }) => {

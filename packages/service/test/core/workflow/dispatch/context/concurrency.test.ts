@@ -7,20 +7,10 @@ import {
   runWithWorkflowLeafConcurrency
 } from '@fastgpt/service/core/workflow/dispatch/context/concurrency';
 
-const createDeferred = <T = void>() => {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 describe('workflow leaf concurrency limiter', () => {
   it('严格限制并发数、按 FIFO 顺序放行并在正常与异常路径下归还全部名额', async () => {
     const limiter = createWorkflowLeafConcurrencyLimiter(2);
-    const gates = [createDeferred(), createDeferred(), createDeferred(), createDeferred()];
+    const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
     const order: string[] = [];
     let current = 0;
     let peak = 0;
@@ -77,9 +67,9 @@ describe('workflow leaf concurrency limiter', () => {
 
   it('容器进入 childTracker.onActive 时提前归还名额，避免父容器占满名额后与子叶子死锁', async () => {
     const limiter = createWorkflowLeafConcurrencyLimiter(2);
-    const childGate = createDeferred();
+    const childGate = Promise.withResolvers<void>();
     let childStarted = 0;
-    const allChildrenStarted = createDeferred();
+    const allChildrenStarted = Promise.withResolvers<void>();
 
     const runParent = async (index: number) => {
       const parentTracker = createStopChildSchedulerTracker();
@@ -126,7 +116,7 @@ describe('workflow leaf concurrency limiter', () => {
   it('排队等待期间触发 stopSignal 时立即取消且不执行任务、不泄漏名额', async () => {
     const limiter = createWorkflowLeafConcurrencyLimiter(1);
     const controller = new AbortController();
-    const firstGate = createDeferred();
+    const firstGate = Promise.withResolvers<void>();
     const queuedTask = vi.fn(async () => 'should-not-run');
 
     const runner = createWorkflowLeafConcurrencyRunner({

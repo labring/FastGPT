@@ -14,13 +14,13 @@ import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
 import type { AgentToolOutputSpillStore } from '../../../domain/systemTool/toolOutput/store';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
+import type { AgentLoopLeafConcurrencyRunner } from '../../../domain/runtime';
 import type { StopChildSchedulerTracker } from '../../../../../../../common/system/abort';
 import type {
   AgentLoopChildrenInteractiveParams,
   AgentLoopCompletionPolicy,
   AgentLoopEvent,
   AgentLoopInteractiveToolExecuteParams,
-  AgentLoopLeafConcurrencyRunner,
   AgentLoopPause,
   AgentLoopReadFileExecutor,
   AgentLoopToolExecutionResult,
@@ -32,7 +32,6 @@ export type {
   AgentLoopCompletionPolicy,
   AgentLoopEvent,
   AgentLoopInteractiveToolExecuteParams,
-  AgentLoopLeafConcurrencyRunner,
   AgentLoopPause,
   AgentLoopToolExecutionResult,
   AgentLoopUsage
