@@ -35,7 +35,9 @@ export enum ModelErrEnum {
   channelModelMappingConflict = 'channelModelMappingConflict',
   channelWriteBusy = 'modelChannelWriteBusy',
   teamModelNotSupport = 'teamModelNotSupport',
-  invalidMedia = 'modelInvalidMedia'
+  invalidMedia = 'modelInvalidMedia',
+  teamModelLimitExceeded = 'teamModelLimitExceeded',
+  teamChannelLimitExceeded = 'teamChannelLimitExceeded'
 }
 
 const modelErrList: Array<{
@@ -207,6 +209,16 @@ const modelErrList: Array<{
   {
     statusText: ModelErrEnum.invalidMedia,
     message: i18nT('common:code_error.model_error.invalid_media'),
+    httpStatus: 400
+  },
+  {
+    statusText: ModelErrEnum.teamModelLimitExceeded,
+    message: i18nT('config_model:team_model_limit_exceeded'),
+    httpStatus: 400
+  },
+  {
+    statusText: ModelErrEnum.teamChannelLimitExceeded,
+    message: i18nT('config_model:team_channel_limit_exceeded'),
     httpStatus: 400
   }
 ];

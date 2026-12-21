@@ -703,6 +703,46 @@ describe('SystemInstanceDomainDocumentSchema', () => {
       })
     ).toThrow();
   });
+
+  it('defaults and validates resource.teamModel quota bounds', () => {
+    const defaults = parseSystemInstanceConfig({});
+    expect(defaults.resource.teamModel).toEqual({
+      maxModelsPerMember: 100,
+      maxChannelsPerMember: 20
+    });
+
+    const minConfig = parseSystemInstanceConfig({
+      resource: { teamModel: { maxModelsPerMember: 1, maxChannelsPerMember: 1 } }
+    });
+    expect(minConfig.resource.teamModel).toEqual({
+      maxModelsPerMember: 1,
+      maxChannelsPerMember: 1
+    });
+
+    const maxConfig = parseSystemInstanceConfig({
+      resource: { teamModel: { maxModelsPerMember: 1000, maxChannelsPerMember: 200 } }
+    });
+    expect(maxConfig.resource.teamModel).toEqual({
+      maxModelsPerMember: 1000,
+      maxChannelsPerMember: 200
+    });
+
+    for (const bad of [
+      { maxModelsPerMember: 0 },
+      { maxModelsPerMember: -1 },
+      { maxModelsPerMember: 1001 },
+      { maxModelsPerMember: 1.5 },
+      { maxChannelsPerMember: 0 },
+      { maxChannelsPerMember: -1 },
+      { maxChannelsPerMember: 201 },
+      { maxChannelsPerMember: 2.5 }
+    ]) {
+      expect(
+        () => parseDomainOverrides({ domain: 'resource', overrides: { teamModel: bad } }),
+        JSON.stringify(bad)
+      ).toThrow();
+    }
+  });
 });
 
 describe('systemInstanceConfigRegistry', () => {

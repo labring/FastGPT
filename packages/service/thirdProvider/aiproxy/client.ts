@@ -1,9 +1,12 @@
+import pLimit from 'p-limit';
 import { axiosWithoutSSRF } from '../../common/api/axios';
 import { isAiproxyNotFoundError } from './error';
 import { getAIProxyAdminConfig } from './config';
 import {
+  AIPROXY_BATCH_STATUS_CONCURRENCY,
   AIPROXY_LIST_PAGE_SIZE,
   AiproxyChannelModelsSchema,
+  MAX_AIPROXY_LIST_ALL_PAGES,
   type AddChannelData,
   type AiproxyChannel,
   type AiproxyChannelModel,
@@ -144,6 +147,11 @@ export class AIProxyClient {
         if (!Array.isArray(channels)) break;
         all.push(...channels);
         if (channels.length === 0 || all.length >= total) break;
+        if (page >= MAX_AIPROXY_LIST_ALL_PAGES) {
+          throw new Error(
+            `AIProxy channel list exceeded maximum page limit (${MAX_AIPROXY_LIST_ALL_PAGES})`
+          );
+        }
         page += 1;
       }
       return all;
@@ -180,8 +188,11 @@ export class AIProxyClient {
         this.post<void>(`${basePath}/channel/${id}/status`, { status }),
       batchUpdateStatus: async (ids: number[], status: ChannelStatus): Promise<void> => {
         if (ids.length === 0) return;
+        const limit = pLimit(AIPROXY_BATCH_STATUS_CONCURRENCY);
         await Promise.all(
-          ids.map((id) => this.post<void>(`${basePath}/channel/${id}/status`, { status }))
+          ids.map((id) =>
+            limit(() => this.post<void>(`${basePath}/channel/${id}/status`, { status }))
+          )
         );
       },
       test: (id: number, model: string): Promise<void> =>

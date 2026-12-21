@@ -16,6 +16,42 @@ const OptionalIntSchema = z.preprocess(
   IntSchema.optional()
 );
 
+const MAX_CHANNEL_NAME_LENGTH = 128;
+const MAX_CHANNEL_KEY_LENGTH = 4096;
+const MAX_CHANNEL_BASE_URL_LENGTH = 512;
+export const MAX_CHANNEL_MODELS_PER_WRITE = 2000;
+const MAX_CHANNEL_SETS_PER_WRITE = 50;
+export const MAX_CHANNEL_BATCH_IDS = 200;
+
+const ChannelModelMappingWriteSchema = z
+  .record(z.string(), z.string())
+  .refine((mapping) => Object.keys(mapping).length <= MAX_CHANNEL_MODELS_PER_WRITE, {
+    message: `model_mapping cannot exceed ${MAX_CHANNEL_MODELS_PER_WRITE} entries`
+  });
+
+// 写入侧收严长度与数组上限，读取侧继续沿用宽松的 ChannelConfigSchema / ChannelInfoSchema 兼容存量数据。
+const ChannelWriteFieldsSchema = ChannelConfigSchema.extend({
+  name: z.string().max(MAX_CHANNEL_NAME_LENGTH).meta({ description: '渠道名' }),
+  key: z.string().max(MAX_CHANNEL_KEY_LENGTH).meta({ description: 'aiproxy 原生 API Key 凭证' }),
+  base_url: z
+    .string()
+    .max(MAX_CHANNEL_BASE_URL_LENGTH)
+    .optional()
+    .meta({ description: '自定义端点覆盖' }),
+  models: z
+    .array(z.string())
+    .max(MAX_CHANNEL_MODELS_PER_WRITE)
+    .meta({ description: '渠道服务的上游模型名（与模型 model 字段匹配）' }),
+  model_mapping: ChannelModelMappingWriteSchema.optional().meta({
+    description: '公共名 → 上游实际名映射'
+  }),
+  sets: z
+    .array(z.string())
+    .max(MAX_CHANNEL_SETS_PER_WRITE)
+    .optional()
+    .meta({ description: '模型集合，默认 default' })
+});
+
 // AI Proxy 渠道管理 Schema
 // 渠道归属类型：system 为系统渠道，team 为团队成员渠道
 
@@ -27,7 +63,7 @@ const OptionalIntSchema = z.preprocess(
 // The caller declares the channel kind explicitly (channelType) — the server does
 // not infer it from the role, so root can create member channels too (root is
 // also a team admin). groupId is never sent; it is always derived from the session.
-export const CreateChannelBodySchema = ChannelConfigSchema.extend({
+export const CreateChannelBodySchema = ChannelWriteFieldsSchema.extend({
   channelType: ChannelTypeSchema.meta({
     description: 'system=系统渠道（root 专用）；team=本人所在团队的成员渠道'
   })
@@ -44,7 +80,7 @@ export type CreateChannelResponse = z.infer<typeof CreateChannelResponseSchema>;
 // AI Proxy 使用 patch 语义：未提供的字段保持不变，显式空值才会覆盖已有配置。
 // 渠道编辑场景优先使用增量字段（addModels/removeModels、setModelMapping/removeModelMappingKeys），
 // 在服务端锁内基于最新渠道快照合并，避免过期表单覆盖并发导入或手动绑定。
-export const UpdateChannelBodySchema = ChannelConfigSchema.partial()
+export const UpdateChannelBodySchema = ChannelWriteFieldsSchema.partial()
   .extend({
     id: z.number().int().meta({ example: 12, description: 'aiproxy 渠道 ID' }),
     channelType: ChannelTypeSchema.meta({
@@ -52,18 +88,20 @@ export const UpdateChannelBodySchema = ChannelConfigSchema.partial()
     }),
     addModels: z
       .array(z.string())
+      .max(MAX_CHANNEL_MODELS_PER_WRITE)
       .optional()
       .meta({ description: '增量追加的上游模型名，与 models 互斥' }),
     removeModels: z
       .array(z.string())
+      .max(MAX_CHANNEL_MODELS_PER_WRITE)
       .optional()
       .meta({ description: '增量移除的上游模型名，与 models 互斥' }),
-    setModelMapping: z
-      .record(z.string(), z.string())
-      .optional()
-      .meta({ description: '增量新增或更新的模型别名映射，与 model_mapping 互斥' }),
+    setModelMapping: ChannelModelMappingWriteSchema.optional().meta({
+      description: '增量新增或更新的模型别名映射，与 model_mapping 互斥'
+    }),
     removeModelMappingKeys: z
       .array(z.string())
+      .max(MAX_CHANNEL_MODELS_PER_WRITE)
       .optional()
       .meta({ description: '增量移除的模型别名键，与 model_mapping 互斥' })
   })
@@ -129,7 +167,11 @@ export type UpdateChannelStatusBody = z.infer<typeof UpdateChannelStatusBodySche
 // ═══ POST /api/core/ai/model/channel/batch ═══
 export const BatchDeleteChannelsBodySchema = z.object({
   action: z.literal('delete'),
-  ids: z.array(z.number().int()).min(1).meta({ description: '待删除的渠道 ID 列表' }),
+  ids: z
+    .array(z.number().int())
+    .min(1)
+    .max(MAX_CHANNEL_BATCH_IDS)
+    .meta({ description: `待删除的渠道 ID 列表，单次最多 ${MAX_CHANNEL_BATCH_IDS} 个` }),
   channelType: ChannelTypeSchema.meta({
     description: 'system=系统渠道（root 专用）；team=成员渠道'
   })
@@ -143,7 +185,11 @@ export type BatchDeleteChannelsResponse = z.infer<typeof BatchDeleteChannelsResp
 
 export const BatchUpdateChannelsStatusBodySchema = z.object({
   action: z.literal('status'),
-  ids: z.array(z.number().int()).min(1).meta({ description: '待更新状态的渠道 ID 列表' }),
+  ids: z
+    .array(z.number().int())
+    .min(1)
+    .max(MAX_CHANNEL_BATCH_IDS)
+    .meta({ description: `待更新状态的渠道 ID 列表，单次最多 ${MAX_CHANNEL_BATCH_IDS} 个` }),
   status: ChannelManualStatusSchema.meta({ description: '1=启用 / 2=禁用' }),
   channelType: ChannelTypeSchema.meta({
     description: 'system=系统渠道（root 专用）；team=成员渠道'
@@ -175,9 +221,9 @@ export type ChannelModelsResponse = z.infer<typeof ChannelModelsResponseSchema>;
 
 // ═══ GET /api/core/ai/model/channel/affectedModels ═══
 export const GetAffectedModelsQuerySchema = z.object({
-  ids: queryArrayParam(z.array(IntSchema).min(1)).meta({
+  ids: queryArrayParam(z.array(IntSchema).min(1).max(MAX_CHANNEL_BATCH_IDS)).meta({
     example: [12],
-    description: '待检查的渠道 ID 列表'
+    description: `待检查的渠道 ID 列表，单次最多 ${MAX_CHANNEL_BATCH_IDS} 个`
   }),
   channelType: ChannelTypeSchema
 });

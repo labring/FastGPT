@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import type {
   AddChannelData,
   AiproxyChannel,
@@ -15,6 +16,8 @@ import { resolveChannelForOperation, resolveChannelsForOperation } from './resol
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
 import { writeScopedModelAudit, type ModelAuditActor } from '../audit';
+const CHANNEL_BINDING_CONCURRENCY = 5;
+
 /** 从渠道配置中剔除指定模型名及其 model_mapping 条目；没有任何变化时返回 undefined。 */
 const stripModelsFromChannel = (
   channel: AiproxyChannel | AiproxyGroupChannel,
@@ -195,9 +198,10 @@ export const updateModelChannelBindings = async ({
       }
     });
 
+  const limit = pLimit(CHANNEL_BINDING_CONCURRENCY);
   const settled = await Promise.allSettled([
-    ...uniqueAddIds.map((channelId) => runBindingWrite(channelId, 'add')),
-    ...uniqueRemoveIds.map((channelId) => runBindingWrite(channelId, 'remove'))
+    ...uniqueAddIds.map((channelId) => limit(() => runBindingWrite(channelId, 'add'))),
+    ...uniqueRemoveIds.map((channelId) => limit(() => runBindingWrite(channelId, 'remove')))
   ]);
   const result: ModelChannelBindingResult = {
     addedChannelIds,
@@ -231,6 +235,117 @@ export const updateModelChannelBindings = async ({
   if (firstFailure) {
     throw firstFailure.reason;
   }
+};
+
+export type ChannelBatchAppendResult = {
+  addedModelsByChannel: Array<{
+    channelId: number;
+    channelName: string;
+    addedModels: string[];
+  }>;
+  failures: Array<{
+    channelId: number;
+    error: unknown;
+  }>;
+};
+
+/**
+ * 按渠道维度聚合追加多个模型：每个目标渠道仅获取一次写锁并提交一次全量合并 patch，
+ * 将批量创建/模板安装场景的渠道写入复杂度从 `M×N` 收敛为 `N`（并限制跨渠道并发）。
+ * 单个渠道已删除或写入失败不影响其余渠道，且在写锁内通过 `selectBindableModels` 复核有效模型。
+ */
+export const appendModelsToChannels = async ({
+  models,
+  channelIds,
+  channelType,
+  tmbId,
+  selectBindableModels
+}: {
+  models: readonly string[];
+  channelIds: readonly number[];
+  channelType: ChannelType;
+  tmbId: string;
+  selectBindableModels?: (models: string[]) => Promise<Set<string>>;
+}): Promise<ChannelBatchAppendResult> => {
+  const uniqueModels = Array.from(new Set(models.map((name) => name.trim()).filter(Boolean)));
+  const uniqueChannelIds = Array.from(new Set(channelIds));
+  if (uniqueModels.length === 0 || uniqueChannelIds.length === 0) {
+    return { addedModelsByChannel: [], failures: [] };
+  }
+
+  const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
+  const limit = pLimit(CHANNEL_BINDING_CONCURRENCY);
+
+  const outcomes = await Promise.all(
+    uniqueChannelIds.map((channelId) =>
+      limit(
+        async (): Promise<
+          | {
+              kind: 'added';
+              entry: ChannelBatchAppendResult['addedModelsByChannel'][number];
+            }
+          | { kind: 'noop' }
+          | { kind: 'failed'; entry: ChannelBatchAppendResult['failures'][number] }
+        > => {
+          try {
+            return await withChannelWriteLock({
+              channelId,
+              channelType,
+              tmbId,
+              fn: async ({ assertValid }) => {
+                const latestChannel = await resolveChannelForOperation({
+                  id: channelId,
+                  channelType,
+                  tmbId
+                });
+                const existingModels = new Set(latestChannel.models ?? []);
+                let candidateModels = uniqueModels.filter((model) => !existingModels.has(model));
+                if (candidateModels.length === 0) return { kind: 'noop' as const };
+
+                if (selectBindableModels) {
+                  const bindable = await selectBindableModels(candidateModels);
+                  candidateModels = candidateModels.filter((model) => bindable.has(model));
+                  if (candidateModels.length === 0) return { kind: 'noop' as const };
+                }
+
+                const patch = getChannelModelsBindingPatch({
+                  channel: latestChannel,
+                  models: candidateModels
+                });
+                if (!patch) return { kind: 'noop' as const };
+
+                assertValid();
+                await client.update(channelId, patch);
+                return {
+                  kind: 'added' as const,
+                  entry: {
+                    channelId,
+                    channelName: latestChannel.name?.trim() || String(channelId),
+                    addedModels: candidateModels
+                  }
+                };
+              }
+            });
+          } catch (error) {
+            return { kind: 'failed' as const, entry: { channelId, error } };
+          }
+        }
+      )
+    )
+  );
+
+  // 按输入渠道顺序汇总结果，保证并发执行下审计日志与返回顺序确定。
+  const addedModelsByChannel: ChannelBatchAppendResult['addedModelsByChannel'] = [];
+  const failures: ChannelBatchAppendResult['failures'] = [];
+  for (const outcome of outcomes) {
+    if (outcome.kind === 'added') {
+      addedModelsByChannel.push(outcome.entry);
+    } else if (outcome.kind === 'failed') {
+      failures.push(outcome.entry);
+    }
+  }
+
+  return { addedModelsByChannel, failures };
 };
 
 type ChannelReferenceScope = {

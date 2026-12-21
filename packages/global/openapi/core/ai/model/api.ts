@@ -530,8 +530,8 @@ export const CreateModelBodySchema = z.object({
     description: '模型配置；未声明字段及 sortOrder 会被忽略，modelId 始终由服务端生成'
   }),
   channelType: ModelChannelTypeSchema,
-  channelIds: z.array(IntSchema.positive()).optional().meta({
-    description: '可选：创建模型后同时关联追加的已有渠道 ID 列表'
+  channelIds: z.array(IntSchema.positive()).max(200).optional().meta({
+    description: '可选：创建模型后同时关联追加的已有渠道 ID 列表，最多 200 个'
   })
 });
 export type CreateModelBody = z.infer<typeof CreateModelBodySchema>;
@@ -642,8 +642,8 @@ export const CreateModelsFromTemplatesBodySchema = z.object({
     })
     .meta({ description: '本次选择的模板临时键' }),
   channelType: ModelChannelTypeSchema,
-  channelIds: z.array(IntSchema.positive()).optional().meta({
-    description: '可选：批量创建模型后同时关联追加的已有渠道 ID 列表'
+  channelIds: z.array(IntSchema.positive()).max(200).optional().meta({
+    description: '可选：批量创建模型后同时关联追加的已有渠道 ID 列表，最多 200 个'
   })
 });
 export type CreateModelsFromTemplatesBody = z.infer<typeof CreateModelsFromTemplatesBodySchema>;

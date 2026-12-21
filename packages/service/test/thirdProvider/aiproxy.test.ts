@@ -2,6 +2,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { AxiosError } from 'axios';
 import { AIProxyClient } from '../../thirdProvider/aiproxy/client';
 import {
+  AIPROXY_BATCH_STATUS_CONCURRENCY,
+  MAX_AIPROXY_LIST_ALL_PAGES
+} from '../../thirdProvider/aiproxy/type';
+import {
   isAiproxyNotFoundError,
   tolerateNotFound,
   normalizeRelayNoChannelError
@@ -162,6 +166,51 @@ describe('AIProxyClient', () => {
       mockAxiosWithoutSSRF.mockRejectedValueOnce(err404);
 
       await expect(client.system.channels.get(404)).rejects.toBe(err404);
+    });
+
+    it('caps listAll pagination at MAX_AIPROXY_LIST_ALL_PAGES even when upstream keeps reporting more rows', async () => {
+      let page = 0;
+      mockAxiosWithoutSSRF.mockImplementation(async () => {
+        page += 1;
+        return {
+          data: {
+            success: true,
+            data: {
+              channels: Array.from({ length: 100 }, (_, idx) => ({
+                id: (page - 1) * 100 + idx + 1,
+                name: `ch-${page}-${idx}`,
+                type: 1,
+                models: []
+              })),
+              total: 999999
+            }
+          }
+        };
+      });
+
+      await expect(client.system.channels.listAll()).rejects.toThrow(
+        `AIProxy channel list exceeded maximum page limit (${MAX_AIPROXY_LIST_ALL_PAGES})`
+      );
+      expect(page).toBe(MAX_AIPROXY_LIST_ALL_PAGES);
+    });
+
+    it('bounds batchUpdateStatus concurrency to AIPROXY_BATCH_STATUS_CONCURRENCY', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockAxiosWithoutSSRF.mockImplementation(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return { data: { success: true, data: null } };
+      });
+
+      const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+      await client.system.channels.batchUpdateStatus(ids, 2);
+
+      expect(mockAxiosWithoutSSRF).toHaveBeenCalledTimes(12);
+      expect(maxInFlight).toBeLessThanOrEqual(AIPROXY_BATCH_STATUS_CONCURRENCY);
+      expect(maxInFlight).toBeGreaterThan(1);
     });
   });
 

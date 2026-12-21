@@ -418,5 +418,7 @@
   "model.stt_output_price": "Çıkış fiyatı (puan)",
   "model.cache_price_tip": "Fiyat birimi: puan / M token, en fazla 2 ondalık basamak.",
   "replace_target_requires_audio": "Bilgi bankasının ses modelini değiştirmek için ses destekli bir dil modeli seçin.",
-  "replace_target_requires_video": "Bilgi bankasının video modelini değiştirmek için video destekli bir dil modeli seçin."
+  "replace_target_requires_video": "Bilgi bankasının video modelini değiştirmek için video destekli bir dil modeli seçin.",
+  "team_model_limit_exceeded": "Ekip modeli sınırına ulaşıldı. Kullanılmayan modelleri silin veya kota ayarı için yöneticiyle iletişime geçin.",
+  "team_channel_limit_exceeded": "Ekip kanalı sınırına ulaşıldı. Kullanılmayan kanalları silin veya kota ayarı için yöneticiyle iletişime geçin."
 }

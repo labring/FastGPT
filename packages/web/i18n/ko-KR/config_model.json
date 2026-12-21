@@ -418,5 +418,7 @@
   "model.stt_output_price": "출력 가격(포인트)",
   "model.cache_price_tip": "가격 단위: 포인트 / M 토큰, 소수점 이하 최대 2자리.",
   "replace_target_requires_audio": "데이터셋의 오디오 이해 모델을 교체하려면 오디오를 지원하는 언어 모델을 선택하세요.",
-  "replace_target_requires_video": "데이터셋의 비디오 이해 모델을 교체하려면 비디오를 지원하는 언어 모델을 선택하세요."
+  "replace_target_requires_video": "데이터셋의 비디오 이해 모델을 교체하려면 비디오를 지원하는 언어 모델을 선택하세요.",
+  "team_model_limit_exceeded": "팀 모델 개수 상한에 도달했습니다. 사용하지 않는 모델을 삭제하거나 관리자에게 할당량 조정을 요청하세요.",
+  "team_channel_limit_exceeded": "팀 채널 개수 상한에 도달했습니다. 사용하지 않는 채널을 삭제하거나 관리자에게 할당량 조정을 요청하세요."
 }

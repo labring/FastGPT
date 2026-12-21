@@ -149,6 +149,8 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
     'resource.uploadFileMaxSize',
     'resource.uploadFileMaxAmount',
     'resource.evaluationMaxRows',
+    'resource.teamModel.maxModelsPerMember',
+    'resource.teamModel.maxChannelsPerMember',
     'resource.systemMaxStringLengthM',
     'resource.exportDatasetLimitMinutes',
     'resource.websiteSyncLimitMinuted',

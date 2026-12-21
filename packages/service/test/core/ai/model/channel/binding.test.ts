@@ -30,6 +30,7 @@ vi.mock('@fastgpt/service/thirdProvider/aiproxy/client', () => ({
 }));
 
 import {
+  appendModelsToChannels,
   removeModelsFromChannels,
   syncModelNameInChannels,
   updateModelChannelBindings
@@ -391,6 +392,45 @@ describe('channel binding write serialization', () => {
 
     expect(channels.get(1)?.models).toEqual(['stay-model', 'fresh-model']);
     expect(channels.get(1)?.model_mapping).toEqual({ 'stay-model': 'upstream/stay' });
+  });
+
+  it('aggregates multiple models into a single write per channel (M×N -> N) and isolates per-channel failures', async () => {
+    setChannel(1, { name: 'Channel A', models: ['existing-a'] });
+    setChannel(2, { name: 'Channel B', models: ['existing-b', 'model-1'] });
+    setChannel(3, { name: 'Channel C', models: [] });
+
+    const baseUpdate = mocks.group.update.getMockImplementation()!;
+    mocks.group.update.mockImplementation(async (id, patch) => {
+      if (id === 3) throw new Error('channel 3 write failed');
+      return baseUpdate(id, patch);
+    });
+
+    const result = await appendModelsToChannels({
+      models: ['model-1', 'model-2', 'model-1', 'model-3'],
+      channelIds: [1, 2, 3, 1],
+      channelType: 'team',
+      tmbId: TMB_ID
+    });
+
+    expect(mocks.group.update).toHaveBeenCalledTimes(3);
+    expect(channels.get(1)?.models).toEqual(['existing-a', 'model-1', 'model-2', 'model-3']);
+    expect(channels.get(2)?.models).toEqual(['existing-b', 'model-1', 'model-2', 'model-3']);
+    expect(result.addedModelsByChannel).toEqual(
+      expect.arrayContaining([
+        {
+          channelId: 1,
+          channelName: 'Channel A',
+          addedModels: ['model-1', 'model-2', 'model-3']
+        },
+        {
+          channelId: 2,
+          channelName: 'Channel B',
+          addedModels: ['model-2', 'model-3']
+        }
+      ])
+    );
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toMatchObject({ channelId: 3 });
   });
 
   it('normalizes wait timeout to 409 UserError and Redis acquire error to 500 ServerConfigError without leaking keys', async () => {

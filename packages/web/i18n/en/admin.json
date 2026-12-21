@@ -1632,5 +1632,10 @@
   "invoice_post_notify_wecom_failed": "Invoice saved, but syncing WeCom invoice status failed (orders: {{orderIds}}). Do not resubmit; please check the WeCom channel.",
   "invoice_post_notify_both_failed": "Invoice saved, but syncing WeCom invoice status failed (orders: {{orderIds}}) and sending the email notification failed. Do not resubmit; please check both channels.",
   "team_model_requests_per_minute": "Team Model QPM",
-  "team_model_qpm_placeholder": "Empty or 0 disables"
+  "team_model_qpm_placeholder": "Empty or 0 disables",
+  "team_model_limits": "Team Model Limits",
+  "team_model_max_models_per_member": "Team models per member",
+  "team_model_max_models_per_member_tooltip": "Maximum number of private team models each member can install (default 100, max 1000). Takes effect immediately.",
+  "team_model_max_channels_per_member": "Team channels per member",
+  "team_model_max_channels_per_member_tooltip": "Maximum number of private model channels each member can create (default 20, max 200). Takes effect immediately."
 }

@@ -52,12 +52,16 @@ import {
   countResourcePermissionDocs,
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
+import {
+  createDefaultInstanceConfig,
+  getTestInstanceConfig
+} from '@test/utils/instanceConfigSnapshot';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
 // 只替换渠道 I/O 边界，模型、版本和 ACL 更新均执行真实数据库实现。
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
-  updateModelChannelBindings: proxy.append,
+  appendModelsToChannels: proxy.append,
   syncModelNameInChannels: proxy.rename,
   removeModelsFromChannels: proxy.remove
 }));
@@ -86,7 +90,8 @@ beforeEach(async () => {
     connectionMongo.connection.collection('model_status_probe_records').deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
-  proxy.append.mockReset().mockResolvedValue(undefined);
+  global.systemInstanceConfig = createDefaultInstanceConfig();
+  proxy.append.mockReset().mockResolvedValue({ addedModelsByChannel: [], failures: [] });
   proxy.rename.mockReset().mockResolvedValue(undefined);
   proxy.remove.mockReset().mockResolvedValue(undefined);
 });
@@ -296,8 +301,8 @@ describe('model lifecycle', () => {
     expect(stored).not.toHaveProperty('pendingChannelChanges');
     expect(proxy.append).toHaveBeenCalledWith(
       expect.objectContaining({
-        model: draft.model,
-        addChannelIds: [1],
+        models: [draft.model],
+        channelIds: [1],
         channelType: 'system',
         tmbId: ''
       })
@@ -317,7 +322,7 @@ describe('model lifecycle', () => {
     expect(proxy.rename).not.toHaveBeenCalled();
   });
 
-  it('binds already installed templates too and continues after one binding fails', async () => {
+  it('binds already installed templates too in one channel batch and tolerates partial channel failure', async () => {
     const templates = await import('@fastgpt/service/core/ai/model/template');
     const second = { ...draft, model: 'second' };
     const templateSpy = vi
@@ -325,14 +330,26 @@ describe('model lifecycle', () => {
       .mockResolvedValue([draft, second]);
     try {
       await createModel({ ...owner, modelData: draft });
-      proxy.append.mockRejectedValueOnce(new Error('first binding failed'));
+      proxy.append.mockResolvedValueOnce({
+        addedModelsByChannel: [
+          { channelId: 1, channelName: 'Channel 1', addedModels: ['original', 'second'] }
+        ],
+        failures: [{ channelId: 2, error: new Error('second channel failed') }]
+      });
       const result = await createModelsFromTemplates({
         ...owner,
         templates: [draft, second].map(({ model, type }) => ({ model, type })),
-        channelIds: [1]
+        channelIds: [1, 2]
       });
       expect(result.models.map(({ model }) => model)).toEqual(['second']);
-      expect(proxy.append.mock.calls.map(([arg]) => arg.model)).toEqual(['original', 'second']);
+      expect(proxy.append).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          models: ['original', 'second'],
+          channelIds: [1, 2],
+          channelType: 'system',
+          tmbId: ''
+        })
+      );
       expect(await countAIModelDocs({})).toBe(2);
     } finally {
       templateSpy.mockRestore();
@@ -488,30 +505,20 @@ describe('model lifecycle', () => {
       );
       await updateModel({ ...owner, modelId: created.modelId, modelData: draft });
 
-      // 3. 模板安装混合已安装模型与新模型：已安装模型透传 auditModel 记录追加渠道，新模型按实际成功绑定数记录 channelCount
+      // 3. 模板安装混合已安装模型与新模型：按渠道合并绑定后，已安装模型单独落更新审计，新模型按实际成功绑定数记录 channelCount
       addAuditSpy.mockClear();
+      proxy.append.mockClear();
       const second = { ...draft, model: 'template-new', name: 'Template New' };
       const templates = await import('@fastgpt/service/core/ai/model/template');
       const templateSpy = vi
         .spyOn(templates, 'refreshModelTemplates')
         .mockResolvedValue([draft, second]);
-      proxy.append.mockImplementation(async (args: any) => {
-        if (args.model === second.model) {
-          const partial = {
-            addedChannelIds: [1],
-            removedChannelIds: [],
-            addedChannels: ['Channel 1'],
-            removedChannels: []
-          };
-          args.onSettled?.(partial);
-          throw new Error('channel 2 failed');
-        }
-        return {
-          addedChannelIds: [1, 2],
-          removedChannelIds: [],
-          addedChannels: ['Channel 1', 'Channel 2'],
-          removedChannels: []
-        };
+      proxy.append.mockResolvedValueOnce({
+        addedModelsByChannel: [
+          { channelId: 1, channelName: 'Channel 1', addedModels: [draft.model, second.model] },
+          { channelId: 2, channelName: 'Channel 2', addedModels: [draft.model] }
+        ],
+        failures: [{ channelId: 2, error: new Error('channel 2 failed') }]
       });
       try {
         await createModelsFromTemplates({
@@ -523,11 +530,18 @@ describe('model lifecycle', () => {
           channelIds: [1, 2],
           audit
         });
-        expect(proxy.append).toHaveBeenCalledWith(
+        expect(proxy.append).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            model: draft.model,
-            audit,
-            auditModel: expect.objectContaining({ modelId: created.modelId })
+            models: [draft.model, second.model],
+            channelIds: [1, 2],
+            channelType: 'system',
+            tmbId: ''
+          })
+        );
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+            params: { addedChannels: ['Channel 1', 'Channel 2'] }
           })
         );
         expect(addAuditSpy).toHaveBeenCalledWith(
@@ -574,9 +588,10 @@ describe('model lifecycle', () => {
       expect(await countAIModelDocs({ model: 'legacy-is-active-template' })).toBe(1);
       expect(proxy.append).toHaveBeenCalledWith(
         expect.objectContaining({
-          model: 'legacy-is-active-template',
-          addChannelIds: [1],
-          channelType: 'system'
+          models: ['legacy-is-active-template'],
+          channelIds: [1],
+          channelType: 'system',
+          tmbId: ''
         })
       );
     } finally {
@@ -927,7 +942,14 @@ describe('team model writes', () => {
           channelIds: [1]
         });
         expect(result.models.map(({ model }) => model)).toEqual(['second']);
-        expect(proxy.append.mock.calls.map(([arg]) => arg.model)).toEqual(['custom', 'second']);
+        expect(proxy.append).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            models: ['custom', 'second'],
+            channelIds: [1],
+            channelType: 'team',
+            tmbId
+          })
+        );
         expect((await findAIModelDocById(installed.modelId))?.requestUrl).toBeUndefined();
       } finally {
         templateSpy.mockRestore();
@@ -1176,6 +1198,73 @@ describe('team model writes', () => {
       } finally {
         deliverSpy.mockRestore();
         leaseSpy.mockRestore();
+      }
+    });
+
+    it('enforces resource.teamModel.maxModelsPerMember per member across manual and template creation without limiting system models', async () => {
+      getTestInstanceConfig().resource.teamModel.maxModelsPerMember = 2;
+
+      await createModel({ ...owner, modelData: { ...draft, model: 'm-1' } });
+      await createModel({ ...owner, modelData: { ...draft, model: 'm-2' } });
+
+      // 达到上限后拒绝手动新建，但另一成员与系统作用域不受影响
+      await expect(
+        createModel({ ...owner, modelData: { ...draft, model: 'm-3' } })
+      ).rejects.toThrow(ModelErrEnum.teamModelLimitExceeded);
+      await expect(
+        createModel({
+          ...owner,
+          tmbId: new Types.ObjectId().toString(),
+          modelData: { ...draft, model: 'other-member-1' }
+        })
+      ).resolves.toMatchObject({ modelId: expect.any(String) });
+      await expect(
+        createModel({
+          channelType: 'system',
+          modelData: { ...draft, scope: ModelScopeEnum.system, model: 'sys-unlimited' }
+        })
+      ).resolves.toMatchObject({ modelId: expect.any(String) });
+
+      // 模板安装：若全部缺失项合计超出上限则整批原子拒绝；已安装项只绑定渠道不占新配额
+      const templateModule = await import('@fastgpt/service/core/ai/model/template');
+      const m1Tpl = { ...draft, model: 'm-1' };
+      const m3Tpl = { ...draft, model: 'm-3' };
+      const m4Tpl = { ...draft, model: 'm-4' };
+      const templateSpy = vi
+        .spyOn(templateModule, 'refreshModelTemplates')
+        .mockResolvedValue([m1Tpl, m3Tpl, m4Tpl]);
+      try {
+        // 已安装项不触发配额超限
+        const existingOnly = await createModelsFromTemplates({
+          ...owner,
+          templates: [{ type: m1Tpl.type, model: m1Tpl.model }]
+        });
+        expect(existingOnly.models).toEqual([]);
+
+        // 提高上限到 3，提交 2 个新模板（2 + 2 = 4 > 3）应整批原子拒绝，不落库任何 1 条
+        getTestInstanceConfig().resource.teamModel.maxModelsPerMember = 3;
+        await expect(
+          createModelsFromTemplates({
+            ...owner,
+            templates: [
+              { type: m3Tpl.type, model: m3Tpl.model },
+              { type: m4Tpl.type, model: m4Tpl.model }
+            ]
+          })
+        ).rejects.toThrow(ModelErrEnum.teamModelLimitExceeded);
+        expect(await countAIModelDocs({ scope: ModelScopeEnum.team, teamId, tmbId })).toBe(2);
+
+        // 提交 1 个已安装 + 1 个新模板（2 + 1 = 3 <= 3）应成功
+        const partial = await createModelsFromTemplates({
+          ...owner,
+          templates: [
+            { type: m1Tpl.type, model: m1Tpl.model },
+            { type: m3Tpl.type, model: m3Tpl.model }
+          ]
+        });
+        expect(partial.models.map((item) => item.model)).toEqual(['m-3']);
+      } finally {
+        templateSpy.mockRestore();
       }
     });
   });

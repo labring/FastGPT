@@ -19,6 +19,7 @@ import type {
   UpdateModelBody,
   UpdateModelOrderBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
+import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   diffModelUpdateAudit,
@@ -32,7 +33,7 @@ import { updatedReloadSystemModel } from './catalog/service';
 import { incrementModelCatalogRevision, runModelTransaction } from './catalog/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
 import {
-  updateModelChannelBindings,
+  appendModelsToChannels,
   syncModelNameInChannels,
   removeModelsFromChannels
 } from './channel/binding';
@@ -82,6 +83,20 @@ const getChannelScope = (owner: ModelMutationOwner) =>
   owner.channelType === 'team'
     ? { channelType: 'team' as const, tmbId: normalizeEntityId(String(owner.tmbId)) }
     : { channelType: 'system' as const, tmbId: '' };
+
+/** 团队模型创建配额校验：仅限制团队作用域的成员模型总量，系统模型不受此限额约束。 */
+const assertTeamModelQuota = ({
+  existingCount,
+  addCount
+}: {
+  existingCount: number;
+  addCount: number;
+}) => {
+  const maxModelsPerMember = getSystemInstanceConfig().resource.teamModel.maxModelsPerMember;
+  if (existingCount + addCount > maxModelsPerMember) {
+    throw new UserError(ModelErrEnum.teamModelLimitExceeded);
+  }
+};
 
 /** 提交后刷新本地目录；跨实例一致性由事务中的目录修订号负责，不再删除所有成员的权限缓存。 */
 const refreshMutationCatalog = async (context: ModelCatalogScope) => {
@@ -338,6 +353,10 @@ export const createModel = async ({
     if (await aiModelRepo.existsByModelNameInScope({ scope: filter, model: data.model, tx })) {
       throw new UserError(ModelErrEnum.alreadyExists);
     }
+    if (context.scope === ModelScopeEnum.team) {
+      const existingCount = (await aiModelRepo.listSortOrdersInScope({ scope: filter, tx })).length;
+      assertTeamModelQuota({ existingCount, addCount: 1 });
+    }
 
     return aiModelRepo.create({
       data: {
@@ -409,33 +428,67 @@ export const createModelsFromTemplates = async ({
     ).values()
   );
   const aiModelRepo = injectRepo(AIModelRepoToken);
-  const existing = await aiModelRepo.listSummariesByModelNamesInScope({
+  const precheckExisting = await aiModelRepo.listSummariesByModelNamesInScope({
     scope: filter,
     models: selected.map(({ model }) => model)
   });
-  const existingByModel = new Map(existing.map((item) => [item.model, item]));
-  const missing = selected.filter(({ model }) => !existingByModel.has(model));
-  // 已安装模型只追加渠道，不写入模板配置，因此仅校验实际待新建的端点。
-  if (context.scope === ModelScopeEnum.team) {
-    await Promise.all(missing.map((template) => assertTeamModelRequestUrlSafe(template)));
+  const precheckExistingSet = new Set(precheckExisting.map((item) => item.model));
+  const candidateMissing = selected.filter(({ model }) => !precheckExistingSet.has(model));
+  // 已安装模型只追加渠道，不写入模板配置，因此仅校验并仅允许事务内创建 candidateMissing 中的端点（URL 校验含 DNS 探测，留在事务外执行）。
+  if (context.scope === ModelScopeEnum.team && candidateMissing.length > 0) {
+    await Promise.all(candidateMissing.map((template) => assertTeamModelRequestUrlSafe(template)));
   }
 
-  const models = missing.length
-    ? await runModelTransaction(context, (tx) =>
-        aiModelRepo.createMany({
-          items: missing.map((template) => ({
-            ...(context.scope === ModelScopeEnum.team ? sanitizeTeamModelData(template) : template),
-            ...filter,
-            sortOrder: NEW_MODEL_SORT_ORDER,
-            isActive: false
-          })),
-          tx
-        })
-      )
-    : [];
+  const { models, existingByModel, insertedTemplates } =
+    candidateMissing.length === 0
+      ? {
+          models: [],
+          existingByModel: new Map(precheckExisting.map((item) => [item.model, item])),
+          insertedTemplates: [] as typeof selected
+        }
+      : await runModelTransaction(context, async (tx) => {
+          // 事务内重新读取已安装项与总量，防止并发模板安装绕过成员模型上限；仅插入已校验的 candidateMissing，不修改外部变量保持可重放。
+          const txExisting = await aiModelRepo.listSummariesByModelNamesInScope({
+            scope: filter,
+            models: selected.map(({ model }) => model),
+            tx
+          });
+          const txExistingMap = new Map(txExisting.map((item) => [item.model, item]));
+          const txMissing = candidateMissing.filter(({ model }) => !txExistingMap.has(model));
+          if (txMissing.length === 0) {
+            return {
+              models: [],
+              existingByModel: txExistingMap,
+              insertedTemplates: [] as typeof selected
+            };
+          }
+
+          if (context.scope === ModelScopeEnum.team) {
+            const existingCount = (await aiModelRepo.listSortOrdersInScope({ scope: filter, tx }))
+              .length;
+            assertTeamModelQuota({ existingCount, addCount: txMissing.length });
+          }
+
+          const createdModels = await aiModelRepo.createMany({
+            items: txMissing.map((template) => ({
+              ...(context.scope === ModelScopeEnum.team
+                ? sanitizeTeamModelData(template)
+                : template),
+              ...filter,
+              sortOrder: NEW_MODEL_SORT_ORDER,
+              isActive: false
+            })),
+            tx
+          });
+          return {
+            models: createdModels,
+            existingByModel: txExistingMap,
+            insertedTemplates: txMissing
+          };
+        });
   if (models.length > 0) await refreshMutationCatalog(context);
   const boundChannelCount = await bindCreatedModels({
-    models: [...existing, ...models],
+    models: [...existingByModel.values(), ...models],
     existing: existingByModel,
     channelIds,
     owner,
@@ -456,7 +509,7 @@ export const createModelsFromTemplates = async ({
         ...(models.length === 1
           ? {
               model: models[0].model,
-              modelType: missing[0].type,
+              modelType: insertedTemplates[0].type,
               provider: models[0].provider
             }
           : { count: String(models.length) }),
@@ -468,7 +521,7 @@ export const createModelsFromTemplates = async ({
   return {
     models: models.map((model, index) => ({
       modelId: model._id,
-      type: missing[index].type,
+      type: insertedTemplates[index].type,
       model: model.model
     }))
   };
@@ -559,45 +612,81 @@ const bindCreatedModels = async ({
   channelIds?: number[];
   owner: ModelMutationOwner;
   audit?: ModelAuditActor;
-}) => {
+}): Promise<number> => {
   if (!channelIds?.length) return 0;
   const scope = getChannelScope(owner);
-  const bound = new Set<number>();
-  for (const { _id: modelId, model } of models) {
-    const installed = existing?.get(model);
-    await updateModelChannelBindings({
+  const uniqueModels = Array.from(new Map(models.map((item) => [item.model, item])).values());
+  if (uniqueModels.length === 0) return 0;
+
+  const modelEntryByName = new Map(uniqueModels.map((item) => [item.model, item]));
+  const batchResult = await appendModelsToChannels({
+    ...scope,
+    models: uniqueModels.map((item) => item.model),
+    channelIds,
+    selectBindableModels: async (candidateNames) => {
+      const candidates = candidateNames
+        .map((name) => modelEntryByName.get(name))
+        .filter((item): item is { _id: string; model: string } => Boolean(item))
+        .map(({ _id, model }) => ({ modelId: _id, model }));
+      if (candidates.length === 0) return new Set<string>();
+      const validIds = await listCurrentBindingIds({ ...owner, models: candidates });
+      return new Set(
+        candidates.filter(({ modelId }) => validIds.has(modelId)).map(({ model }) => model)
+      );
+    }
+  }).catch((error) => {
+    logger.error('Failed to bind models to channels after creation', {
       ...scope,
-      model,
-      canBind: async () => {
-        const current = await listCurrentBindingIds({ ...owner, models: [{ modelId, model }] });
-        return current.has(modelId);
-      },
-      addChannelIds: channelIds,
-      // 已安装模型单独记更新审计，新建模型只统计实际追加成功的渠道。
-      ...(installed
-        ? {
-            audit,
-            auditModel: {
-              modelId: installed._id,
-              name: installed.name,
-              provider: installed.provider
-            }
-          }
-        : {
-            onSettled: ({ addedChannelIds }) => {
-              for (const id of addedChannelIds) bound.add(id);
-            }
-          })
-    }).catch((error) => {
-      logger.error('Failed to bind model to channels after creation', {
-        ...scope,
-        model,
-        channelIds,
-        error
-      });
+      models: uniqueModels.map((item) => item.model),
+      channelIds,
+      error
+    });
+    return { addedModelsByChannel: [], failures: [] };
+  });
+
+  for (const failure of batchResult.failures) {
+    logger.error('Failed to bind models to channel after creation', {
+      ...scope,
+      channelId: failure.channelId,
+      models: uniqueModels.map((item) => item.model),
+      error: failure.error
     });
   }
-  return bound.size;
+
+  const boundChannelIds = new Set<number>();
+  const addedChannelNamesByModel = new Map<string, string[]>();
+
+  for (const item of batchResult.addedModelsByChannel) {
+    for (const modelName of item.addedModels) {
+      if (existing?.has(modelName)) {
+        const list = addedChannelNamesByModel.get(modelName) ?? [];
+        list.push(item.channelName);
+        addedChannelNamesByModel.set(modelName, list);
+      } else {
+        boundChannelIds.add(item.channelId);
+      }
+    }
+  }
+
+  if (audit && existing) {
+    for (const [modelName, installed] of existing.entries()) {
+      const addedChannels = addedChannelNamesByModel.get(modelName);
+      if (!addedChannels?.length) continue;
+      await writeScopedModelAudit({
+        action: 'updateModel',
+        channelType: owner.channelType ?? 'system',
+        audit,
+        model: {
+          modelId: installed._id,
+          name: installed.name,
+          model: modelName,
+          provider: installed.provider
+        },
+        params: { addedChannels }
+      });
+    }
+  }
+  return boundChannelIds.size;
 };
 
 /** 普通编辑和 JSON 导入共用一次性改名同步，任何渠道错误都不改变已提交的名称。 */
