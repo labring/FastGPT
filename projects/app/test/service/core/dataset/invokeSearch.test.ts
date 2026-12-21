@@ -502,7 +502,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
       vectorModelId: EMBEDDING_MEMBER_MODEL_ID
     };
 
-    // 匿名访客：默认 Rerank 不在 authorizedModelIds 内时优雅降级为 undefined（不越权、不报错）
+    // 匿名访客：默认 Rerank 不在 authorizedModelIds 内时禁止回退成员 ACL，直接抛无权错误
     const anonymousNoRerank = createInvokeDatasetSearchRuntime({
       authorizedDatasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID],
       authorizedModelIds: [],
@@ -513,14 +513,50 @@ describe('createInvokeDatasetSearchRuntime', () => {
         findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
       }
     });
-    const degraded = await anonymousNoRerank.resolveModels({
-      actor,
-      datasets: [snapshotDatasetA, snapshotDatasetB],
-      rerank: { enabled: false },
-      queryExtension: { enabled: false },
-      allowAutoRerank: true
+    await expect(
+      anonymousNoRerank.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, snapshotDatasetB],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
     });
-    expect(degraded.rerank).toBeUndefined();
+
+    // 系统未配置默认 Rerank：直接抛配置错误
+    const noRerankHandle = createModelHandle({
+      models: [embeddingSnapshotModel, embeddingMemberModel, extensionLLMModel],
+      configuredDefaultModelIds: {
+        embedding: EMBEDDING_SNAPSHOT_MODEL_ID,
+        llm: LLM_MODEL_ID
+      },
+      revision: 1,
+      version: 'v1-no-rerank'
+    });
+    const noRerankRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID],
+      hasVerifiedMember: true,
+      modelHandle: noRerankHandle,
+      datasetRepo: { findActiveSearchTargetById: mocks.findActiveSearchTargetById },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+    await expect(
+      noRerankRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, snapshotDatasetB],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
+    });
 
     // 匿名访客：默认 Rerank 命中 authorizedModelIds 时自动启用
     const anonymousWithRerank = createInvokeDatasetSearchRuntime({
@@ -586,16 +622,20 @@ describe('createInvokeDatasetSearchRuntime', () => {
     });
     expect(memberModels.rerank).toEqual(rerankModel);
 
-    // 已认证成员：未命中快照且成员失效（unAuthTeam）时优雅降级 RRF，基础设施异常仍抛出
+    // 已认证成员：未命中快照且成员失效（unAuthTeam）时抛出无权错误，基础设施异常仍原样抛出
     mocks.getTmbInfoByTmbId.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
-    const degradedMemberModels = await memberRuntime.resolveModels({
-      actor,
-      datasets: [snapshotDatasetA, snapshotDatasetB],
-      rerank: { enabled: false },
-      queryExtension: { enabled: false },
-      allowAutoRerank: true
+    await expect(
+      memberRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, snapshotDatasetB],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
     });
-    expect(degradedMemberModels.rerank).toBeUndefined();
 
     const dbErr = new Error('mongo timeout');
     mocks.getTmbInfoByTmbId.mockRejectedValueOnce(dbErr);
@@ -653,7 +693,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
       vectorModelId: EMBEDDING_MEMBER_MODEL_ID
     };
 
-    // 成员仅有次选模型 B 权限，无全局系统默认 A 权限 -> 降级为 undefined，绝不选中 B。
+    // 成员仅有次选模型 B 权限，无全局系统默认 A 权限 -> 抛出无权错误，绝不选中 B。
     mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([SECONDARY_RERANK_MODEL_ID]));
     mocks.assertAuthModels.mockClear();
     const memberRuntime = createInvokeDatasetSearchRuntime({
@@ -666,14 +706,18 @@ describe('createInvokeDatasetSearchRuntime', () => {
       }
     });
 
-    const deniedModels = await memberRuntime.resolveModels({
-      actor,
-      datasets: [snapshotDatasetA, snapshotDatasetB],
-      rerank: { enabled: false },
-      queryExtension: { enabled: false },
-      allowAutoRerank: true
+    await expect(
+      memberRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDatasetA, snapshotDatasetB],
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        allowAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
     });
-    expect(deniedModels.rerank).toBeUndefined();
     expect(mocks.assertAuthModels).not.toHaveBeenCalled();
 
     // 成员有全局默认 A 权限 -> 仅校验并返回全局默认 A。

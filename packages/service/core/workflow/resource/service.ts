@@ -62,6 +62,7 @@ const getDynamicResourceTeamId = async ({
 export type WorkflowResourceUserInfo = {
   teamId: string;
   tmbId: string;
+  isAnonymousVisitor?: boolean;
 };
 
 type LoadWorkflowModelBaseParams = {
@@ -176,10 +177,10 @@ export const loadWorkflowModelResource = async <
 };
 
 /**
- * 跨 Embedding 模型知识库联合检索时，按「发布快照优先 → 运行人个人 ACL 回退 → 优雅降级 RRF」解析可选系统默认 Rerank：
+ * 跨 Embedding 模型知识库联合检索时，严格解析系统全局默认 Rerank（不再降级 RRF）：
  * 1. 先查应用目录默认 Rerank，命中当前 WorkflowResourceContext 快照且团队归属合法时直接放行（不依赖 userInfo.tmbId）；
- * 2. 未命中快照时（如动态引用变量传多库、老版本快照），若无运行人成员身份且非 root，直接返回 undefined 降级 RRF；
- * 3. 否则回退查运行人有权使用的默认 Rerank；成员失效/无权限（UserError / unAuthTeam / unAuthModel）降级为 undefined，基础设施异常继续上抛。
+ * 2. 未命中快照时：若为匿名外链访客（isAnonymousVisitor === true）或无运行人成员身份且非 root，禁止回退成员 ACL（直接抛权限错误）；
+ * 3. 否则回退校验运行人对全局系统默认 Rerank 的使用权；未配置默认模型或无权使用时直接抛出对应业务错误。
  */
 export const loadWorkflowAutoRerankModelResource = async ({
   appTeamId,
@@ -189,9 +190,11 @@ export const loadWorkflowAutoRerankModelResource = async ({
   appTeamId: string;
   userInfo: WorkflowResourceUserInfo;
   modelHandle?: ModelHandle;
-}): Promise<RerankModelDataType | undefined> => {
+}): Promise<RerankModelDataType> => {
   const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
   const context = getWorkflowResourceContext();
+  const allowMemberFallback =
+    !userInfo.isAnonymousVisitor && Boolean(userInfo.tmbId || context?.isRoot);
 
   return resolveAutoRerankModel({
     modelHandle: appHandle,
@@ -202,20 +205,19 @@ export const loadWorkflowAutoRerankModelResource = async ({
         type: 'model',
         id: normalizedModelId
       }),
-    loadMemberAuth:
-      userInfo.tmbId || context?.isRoot
-        ? async () => ({
-            actor: {
-              teamId: userInfo.teamId || appTeamId,
-              tmbId: userInfo.tmbId,
-              isRoot: context?.isRoot ?? false
-            },
-            handle:
-              !userInfo.teamId || userInfo.teamId === appTeamId
-                ? appHandle
-                : await getTeamModelHandle({ teamId: userInfo.teamId })
-          })
-        : undefined
+    loadMemberAuth: allowMemberFallback
+      ? async () => ({
+          actor: {
+            teamId: userInfo.teamId || appTeamId,
+            tmbId: userInfo.tmbId,
+            isRoot: context?.isRoot ?? false
+          },
+          handle:
+            !userInfo.teamId || userInfo.teamId === appTeamId
+              ? appHandle
+              : await getTeamModelHandle({ teamId: userInfo.teamId })
+        })
+      : undefined
   });
 };
 

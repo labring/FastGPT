@@ -641,7 +641,7 @@ public final class DatasetsListRes {
 
     /**
      * 数据集类型
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
      */
     @JsonProperty("type")
     public String type() {

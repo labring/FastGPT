@@ -44,7 +44,7 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const { isAutoReRank } = useAutoRerankAvailability({
+  const { isAutoReRank, autoRerankBlockReason } = useAutoRerankAvailability({
     hasMultiEmbeddingModels,
     searchMode,
     usingReRank
@@ -112,6 +112,18 @@ const SearchParamsTip = ({
                     <QuestionTip
                       ml={1}
                       label={t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}
+                    />
+                  </Flex>
+                ) : autoRerankBlockReason ? (
+                  <Flex alignItems={'center'} color={'red.600'}>
+                    {t('common:core.dataset.search.rerank_required_label')}
+                    <QuestionTip
+                      ml={1}
+                      label={
+                        autoRerankBlockReason === 'unauthorized'
+                          ? t('dataset:search_default_rerank_unauthorized')
+                          : t('dataset:search_default_rerank_not_configured')
+                      }
                     />
                   </Flex>
                 ) : (

@@ -36,6 +36,8 @@ import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { insertAppDoc } from '@test/utils/appFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import * as appResourcePerm from '@fastgpt/service/support/permission/app/resource';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -2212,5 +2214,190 @@ describe('prepareAppWorkflowResources', () => {
       modelHandle: multiRerankHandle
     });
     expect(invalidSelectedTypeResult.resources.some((r) => r.type === 'model')).toBe(false);
+
+    // 7. QA2 回归：独立工作流插件节点 selectDataset 输入绑定异构知识库 -> 快照补录全局默认重排模型
+    const standalonePluginNodes = [
+      {
+        nodeId: 'plugin-ds-tool',
+        name: 'Dataset Tool',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        pluginId: 'systemTool-dsTool',
+        inputs: [
+          {
+            key: 'datasets',
+            label: 'Datasets',
+            renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+            value: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const standalonePluginResult = await inspectAppResourcesWithToolModels({
+      nodes: standalonePluginNodes,
+      teamId,
+      tmbId,
+      isRoot: true,
+      modelHandle: multiRerankHandle
+    });
+    expect(standalonePluginResult.resources).toEqual(
+      expect.arrayContaining([
+        { type: 'dataset', id: String(dsA._id) },
+        { type: 'dataset', id: String(dsB._id) },
+        { type: 'model', id: systemDefaultRerankId }
+      ])
+    );
+
+    // 8. QA2 回归：Agent selectedTools[*].config 绑定 selectDataset 异构知识库 -> 快照补录全局默认重排模型
+    const getSystemToolDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
+    try {
+      getSystemToolDetailSpy.mockResolvedValue({
+        id: 'systemTool-dsTool',
+        version: '1.0.0',
+        status: 1,
+        source: 'system',
+        isToolSet: false,
+        avatar: '',
+        name: { en: 'Dataset Tool' },
+        intro: { en: 'Search datasets' },
+        author: 'FastGPT',
+        tags: [],
+        currentCost: 0,
+        systemKeyCost: 0,
+        hasTokenFee: false,
+        hasSystemSecret: false,
+        systemSecretStatus: 'none',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            datasets: {
+              type: 'array',
+              format: 'datasetIds',
+              items: { type: 'string' }
+            }
+          }
+        }
+      } as any);
+      const agentToolNodes = [
+        {
+          nodeId: 'agent-with-ds-tool',
+          name: 'Agent',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              label: 'Tools',
+              renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+              value: [
+                {
+                  id: 'systemTool-dsTool',
+                  source: 'system',
+                  version: '1.0.0',
+                  config: {
+                    datasets: [{ datasetId: String(dsA._id) }, { datasetId: String(dsB._id) }]
+                  }
+                }
+              ]
+            }
+          ],
+          outputs: []
+        }
+      ];
+      const agentToolResult = await inspectAppResourcesWithToolModels({
+        nodes: agentToolNodes,
+        teamId,
+        tmbId,
+        isRoot: true,
+        modelHandle: multiRerankHandle,
+        onToolDetailError: 'throw'
+      });
+      expect(agentToolResult.resources).toEqual(
+        expect.arrayContaining([
+          { type: 'dataset', id: String(dsA._id) },
+          { type: 'dataset', id: String(dsB._id) },
+          { type: 'model', id: systemDefaultRerankId }
+        ])
+      );
+    } finally {
+      getSystemToolDetailSpy.mockRestore();
+    }
+
+    // 9. 正式发布严格校验（requireAutoRerank=true）：系统未配置默认重排模型时直接阻断发布
+    await expect(
+      inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+        teamId,
+        tmbId,
+        isRoot: true,
+        modelHandle: createHandle(false),
+        requireAutoRerank: true
+      })
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
+    });
+
+    // 10. 正式发布严格校验：已配置默认重排模型但新发布者无权限 -> resolveAppResourcesByPermission 抛出默认重排无权错误；
+    //     若草稿基线已继承该默认重排模型 -> 协作者仅改其他配置时允许继续发布。
+    const strictExtracted = await inspectAppResourcesWithToolModels({
+      nodes: buildDatasetSearchNode({ datasets: [String(dsA._id), String(dsB._id)] }),
+      teamId,
+      tmbId,
+      isRoot: false,
+      modelHandle: multiRerankHandle,
+      authorizedIds: new Set([altRerankId]),
+      requireAutoRerank: true
+    });
+    expect(strictExtracted.autoRerankModelId).toBe(systemDefaultRerankId);
+
+    const checkPermSpy = vi
+      .spyOn(appResourcePerm, 'checkAppResourceReadPermissions')
+      .mockRejectedValueOnce(new UserError(ModelErrEnum.unAuthModel));
+    try {
+      await expect(
+        resolveAppResourcesByPermission({
+          appId: 'app-strict-rerank-unauth',
+          extracted: strictExtracted.resources,
+          autoRerankModelId: strictExtracted.autoRerankModelId,
+          tmbId,
+          teamId,
+          isRoot: false,
+          blockOnUnauthorized: true,
+          modelHandle: multiRerankHandle,
+          draftVersion: null
+        })
+      ).rejects.toMatchObject({
+        name: 'UserError',
+        message: ModelErrEnum.unAuthModel,
+        displayMessage: 'dataset:search_default_rerank_unauthorized'
+      });
+
+      checkPermSpy.mockClear();
+      const inheritedResources = await resolveAppResourcesByPermission({
+        appId: 'app-strict-rerank-inherited',
+        extracted: strictExtracted.resources,
+        autoRerankModelId: strictExtracted.autoRerankModelId,
+        tmbId,
+        teamId,
+        isRoot: false,
+        blockOnUnauthorized: true,
+        modelHandle: multiRerankHandle,
+        draftVersion: {
+          appId: 'app-strict-rerank-inherited',
+          nodes: [],
+          resources: [
+            { type: 'dataset', id: String(dsA._id) },
+            { type: 'dataset', id: String(dsB._id) },
+            { type: 'model', id: systemDefaultRerankId }
+          ]
+        }
+      });
+      expect(inheritedResources).toEqual(
+        expect.arrayContaining([{ type: 'model', id: systemDefaultRerankId }])
+      );
+      expect(checkPermSpy).not.toHaveBeenCalled();
+    } finally {
+      checkPermSpy.mockRestore();
+    }
   });
 });

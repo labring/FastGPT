@@ -193,12 +193,12 @@ const loadRerankCatalog = async ({
   version,
   rerankModelIds,
   defaultRerankId,
-  autoRerankAvailable
+  autoRerankStatus
 }: {
   version: string;
   rerankModelIds: string[];
   defaultRerankId?: string;
-  autoRerankAvailable: boolean;
+  autoRerankStatus: 'available' | 'unconfigured' | 'unauthorized';
 }) => {
   mocks.getUserModelCatalog.mockResolvedValueOnce({
     version,
@@ -206,7 +206,7 @@ const loadRerankCatalog = async ({
       models: rerankModelIds.map(makeRerankModel),
       providers: [],
       defaultModelIds: defaultRerankId ? { rerank: defaultRerankId } : {},
-      autoRerankAvailable
+      autoRerankStatus
     }
   });
   await ensureModelCatalog({ refresh: true });
@@ -228,7 +228,7 @@ describe('DatasetSelectModal', () => {
       version: 'v-default-rerank',
       rerankModelIds: ['default-rerank'],
       defaultRerankId: 'default-rerank',
-      autoRerankAvailable: true
+      autoRerankStatus: 'available'
     });
     mocks.statefulMode = false;
     mocks.hookStates = [];
@@ -487,22 +487,53 @@ describe('DatasetSelectModal', () => {
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 3. 目录明确返回 autoRerankAvailable=false（例如无可用全局默认重排）时隐藏自动重排提示
+    // 3. 系统未配置默认重排（autoRerankStatus=unconfigured）：展示告警条且点击确认时 toast 阻断（不调用 onChange/onClose）
     await loadRerankCatalog({
       version: 'v-no-auto-rerank',
       rerankModelIds: [],
-      autoRerankAvailable: false
+      autoRerankStatus: 'unconfigured'
     });
+    const onChangeBlocked = vi.fn();
+    const onCloseBlocked = vi.fn();
+    mocks.toast.mockClear();
     const noDefaultRerankMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
         defaultSelectedDatasets: legacySelectedDatasets,
-        onChange: mocks.onChange,
-        onClose: vi.fn()
+        onChange: onChangeBlocked,
+        onClose: onCloseBlocked
       })
     );
     expect(noDefaultRerankMarkup).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
+    expect(noDefaultRerankMarkup).toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unconfigured_tip'
+    );
+    await mocks.confirm?.();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'common:core.dataset.search.multi_embedding_select_rerank_unconfigured_toast'
+    });
+    expect(onChangeBlocked).not.toHaveBeenCalled();
+    expect(onCloseBlocked).not.toHaveBeenCalled();
+
+    // 3b. 已显式开启 usingReRank=true 时，即使未配置默认重排也放行确认且不显示告警条
+    const onChangeExplicit = vi.fn();
+    const onCloseExplicit = vi.fn();
+    const explicitRerankMarkup = renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: legacySelectedDatasets,
+        usingReRank: true,
+        onChange: onChangeExplicit,
+        onClose: onCloseExplicit
+      })
+    );
+    expect(explicitRerankMarkup).not.toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unconfigured_tip'
+    );
+    await mocks.confirm?.();
+    expect(onChangeExplicit).toHaveBeenCalledTimes(1);
+    expect(onCloseExplicit).toHaveBeenCalledTimes(1);
 
     // 4. 全选/取消全选回调可正常触发（不报错且选中态反映全部可选知识库）
     expect(typeof mocks.selectAllCheckboxOnChange).toBe('function');
@@ -552,7 +583,7 @@ describe('DatasetSelectModal', () => {
       version: 'v-r1-authorized',
       rerankModelIds: ['rerank-r1', 'rerank-r2'],
       defaultRerankId: 'rerank-r1',
-      autoRerankAvailable: true
+      autoRerankStatus: 'available'
     });
     const withDefaultMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
@@ -565,23 +596,34 @@ describe('DatasetSelectModal', () => {
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
 
-    // 2. 全局默认 R1 无权、成员仅有次选 R2 权限（defaultModelIds.rerank 回退为 R2，但 autoRerankAvailable=false）-> 隐藏自动重排提示
+    // 2. 全局默认 R1 无权、成员仅有次选 R2 权限（autoRerankStatus=unauthorized）-> 展示无权提示并在确认时 toast 阻断
     await loadRerankCatalog({
       version: 'v-r2-only',
       rerankModelIds: ['rerank-r2'],
       defaultRerankId: 'rerank-r2',
-      autoRerankAvailable: false
+      autoRerankStatus: 'unauthorized'
     });
+    const onChangeUnauth = vi.fn();
+    mocks.toast.mockClear();
     const r2OnlyMarkup = renderToStaticMarkup(
       React.createElement(DatasetSelectModal, {
         defaultSelectedDatasets: selected,
-        onChange: mocks.onChange,
+        onChange: onChangeUnauth,
         onClose: vi.fn()
       })
     );
     expect(r2OnlyMarkup).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_tip'
     );
+    expect(r2OnlyMarkup).toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unauthorized_tip'
+    );
+    await mocks.confirm?.();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'common:core.dataset.search.multi_embedding_select_rerank_unauthorized_toast'
+    });
+    expect(onChangeUnauth).not.toHaveBeenCalled();
   });
 
   it('retains backfilled vectorModel across folder switches and searches for multi-embedding detection', () => {

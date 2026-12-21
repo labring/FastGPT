@@ -836,6 +836,9 @@ describe('dispatchDatasetSearch', () => {
   it('normalizes and deduplicates uppercase 24-hex datasetIds before downstream search', async () => {
     const datasetId = '6b23a389681a1ecb8ac18a73';
     const quote = { id: 'chunk-1', q: 'ALPHA-9112', a: '', sourceName: 'doc' };
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: datasetId, vectorModel: 'embedding-model', vlmModel: 'vision-model' }
+    ]);
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [quote],
       embeddingTokens: 5,
@@ -1023,6 +1026,46 @@ describe('dispatchDatasetSearch', () => {
       rerankWeight: 1,
       similarity: undefined
     });
+  });
+
+  it('propagates isAnonymousVisitor to loadWorkflowAutoRerankModelResource and surfaces missing default rerank as node error', async () => {
+    const { embedA, embedB, modelHandle } = createMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockRejectedValueOnce(
+      new UserError('unAuthModel', 'dataset:search_default_rerank_unauthorized')
+    );
+
+    const result = await dispatchDatasetSearch({
+      runningAppInfo: { teamId: 'team_1' },
+      runningUserInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true },
+      externalProvider: {},
+      histories: [],
+      query: [],
+      node: { nodeId: 'node_1', name: 'Dataset Search' },
+      params: {
+        datasets: [{ datasetId: 'dataset_1' }, { datasetId: 'dataset_2' }],
+        similarity: 0.4,
+        limit: 5000,
+        userChatInput: 'anonymous multi-embedding query',
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    } as any);
+
+    expect(loadWorkflowAutoRerankModelResourceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appTeamId: 'team_1',
+        userInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true }
+      })
+    );
+    expect(result.rawError).toMatchObject({
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
+    expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
   });
 
   it('allows fullTextRecall when secondary dataset embedding model is disabled, while blocking embedding/mixedRecall and settling partial usage on stop', async () => {

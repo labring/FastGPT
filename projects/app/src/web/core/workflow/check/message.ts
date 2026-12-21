@@ -97,6 +97,9 @@ const workflowCheckMessageKeys = {
     'common:core.workflow.check.model_unavailable_short'
   ),
   [WorkflowCheckIssueCodeEnum.modelUpcomingDeprecation]: i18nT('common:model.upcoming_deprecation'),
+  [WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured]: i18nT(
+    'dataset:search_default_rerank_not_configured'
+  ),
   [WorkflowCheckIssueCodeEnum.modelRequired]: i18nT(
     'common:core.workflow.check.model_required_short'
   ),

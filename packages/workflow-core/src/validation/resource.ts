@@ -1,7 +1,20 @@
 import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  type AutoRerankStatus
+} from '@fastgpt/global/core/dataset/search/utils';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -135,10 +148,13 @@ export const checkAgentResourceIssues = ({
 export const checkWorkflowNodeResourceRules = ({
   data,
   sandbox,
+  autoRerankStatus,
   checkAgentResources = true
 }: {
   data: StoreNodeItemType & Pick<FlowNodeItemType, 'status'>;
   sandbox?: WorkflowSandboxCheckData;
+  /** 系统默认重排可用状态；仅在确认系统未配置默认重排时于前端直接阻断跨 Embedding 节点。 */
+  autoRerankStatus?: AutoRerankStatus;
   checkAgentResources?: boolean;
 }): WorkflowRuleIssue[] => {
   const issues: WorkflowRuleIssue[] = [];
@@ -219,6 +235,82 @@ export const checkWorkflowNodeResourceRules = ({
         hasSkills: isAgentNode && Array.isArray(skills) && skills.length > 0
       })
     );
+  }
+
+  // 系统未配置默认重排模型时，静态绑定多 Embedding 知识库且未显式开启重排的非全文节点直接在前端标红阻断。
+  if (autoRerankStatus === 'unconfigured') {
+    const isDatasetSearchOrAgent =
+      data.flowNodeType === FlowNodeTypeEnum.datasetSearchNode || isAgentNode;
+    if (isDatasetSearchOrAgent) {
+      const datasetsInput = inputs.get(NodeInputKeyEnum.datasetSelectList);
+      const searchModeInput = inputs.get(NodeInputKeyEnum.datasetSearchMode);
+      const usingReRankInput = inputs.get(NodeInputKeyEnum.datasetSearchUsingReRank);
+      const searchMode =
+        searchModeInput && !nodeInputIsReference(searchModeInput)
+          ? (searchModeInput.value ?? searchModeInput.defaultValue)
+          : undefined;
+      const usingReRank =
+        usingReRankInput && !nodeInputIsReference(usingReRankInput)
+          ? (usingReRankInput.value ?? usingReRankInput.defaultValue)
+          : undefined;
+      if (
+        datasetsInput &&
+        !nodeInputIsReference(datasetsInput) &&
+        Array.isArray(datasetsInput.value) &&
+        searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+        usingReRank !== true &&
+        hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
+      ) {
+        issues.push({
+          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+          inputKey: NodeInputKeyEnum.datasetSelectList
+        });
+      }
+    }
+
+    const datasetParamsInput = inputs.get(NodeInputKeyEnum.datasetParams);
+    if (
+      datasetParamsInput &&
+      !nodeInputIsReference(datasetParamsInput) &&
+      typeof datasetParamsInput.value === 'object' &&
+      datasetParamsInput.value !== null &&
+      !Array.isArray(datasetParamsInput.value)
+    ) {
+      const params = datasetParamsInput.value as {
+        datasets?: unknown;
+        searchMode?: unknown;
+        usingReRank?: unknown;
+      };
+      if (
+        Array.isArray(params.datasets) &&
+        params.searchMode !== DatasetSearchModeEnum.fullTextRecall &&
+        params.usingReRank !== true &&
+        hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(params.datasets))
+      ) {
+        issues.push({
+          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+          inputKey: NodeInputKeyEnum.datasetParams
+        });
+      }
+    }
+
+    for (const input of data.inputs) {
+      if (
+        nodeInputIsReference(input) ||
+        getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset ||
+        (isDatasetSearchOrAgent && input.key === NodeInputKeyEnum.datasetSelectList) ||
+        input.key === NodeInputKeyEnum.datasetParams ||
+        !Array.isArray(input.value)
+      ) {
+        continue;
+      }
+      if (hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(input.value))) {
+        issues.push({
+          code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+          inputKey: input.key
+        });
+      }
+    }
   }
 
   return issues;

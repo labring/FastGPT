@@ -147,6 +147,7 @@ export enum WorkflowCheckIssueCodeEnum {
   modelUnavailable = 'model_unavailable',
   modelUnavailableShort = 'model_unavailable_short',
   modelUpcomingDeprecation = 'model_upcoming_deprecation',
+  multiEmbeddingRerankUnconfigured = 'multi_embedding_rerank_unconfigured',
   noUpstream = 'no_upstream',
   requiredInputEmpty = 'required_input_empty',
   resourceMissing = 'resource_missing',

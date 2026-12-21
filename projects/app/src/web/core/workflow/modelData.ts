@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/common/workflow/model/parse';
 import { getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
 import {
+  getAutoRerankStatus,
   getModelDefault,
   getModelDetail,
   getModelReadIdentity,
@@ -180,7 +181,7 @@ export const getWorkflowModelCheckData = async ({
 
   const identity = getModelReadIdentity()?.key;
   const refs = [...references.values()];
-  const [details, defaultDetails] = await Promise.all([
+  const [details, defaultDetails, autoRerankStatus] = await Promise.all([
     Promise.all(
       refs.map(async (reference) => {
         const detail = await getModelDetail(reference);
@@ -189,7 +190,8 @@ export const getWorkflowModelCheckData = async ({
         return getModelDetail({ model: reference.modelId });
       })
     ),
-    Promise.all([...defaultTypes].map((modelType) => getModelDefault({ modelType })))
+    Promise.all([...defaultTypes].map((modelType) => getModelDefault({ modelType }))),
+    getAutoRerankStatus().catch(() => undefined)
   ]);
   const data: WorkflowModelCheckData = {
     // 默认模型只在需要展示下架告警时进入引用状态，普通默认 ID 继续单独保存。
@@ -210,7 +212,8 @@ export const getWorkflowModelCheckData = async ({
     ),
     defaultModelIds: Object.fromEntries(
       defaultDetails.flatMap((model) => (model ? [[model.type, model.modelId]] : []))
-    )
+    ),
+    ...(autoRerankStatus ? { autoRerankStatus } : {})
   };
   if (!appId) return data;
 

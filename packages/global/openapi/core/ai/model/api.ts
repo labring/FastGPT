@@ -23,6 +23,7 @@ import {
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
+import { optionalFallbackEnum } from '../../../../common/zod/enum';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { ModelDefaultIdsSchema } from '../../../../core/ai/model/default';
@@ -144,6 +145,12 @@ export const GetModelCatalogQuerySchema = z.object({
 });
 export type GetModelCatalogQuery = z.infer<typeof GetModelCatalogQuerySchema>;
 
+export const AutoRerankStatusSchema = optionalFallbackEnum([
+  'available',
+  'unconfigured',
+  'unauthorized'
+] as const);
+
 export const GetModelCatalogResponseSchema = z.object({
   version: z.string().meta({ description: '当前成员模型目录内容版本' }),
   data: z
@@ -151,10 +158,10 @@ export const GetModelCatalogResponseSchema = z.object({
       models: z.array(MyModelItemSchema),
       providers: z.array(ModelProviderSchema),
       defaultModelIds: ModelDefaultIdsSchema,
-      autoRerankAvailable: z.boolean().optional().meta({
-        example: true,
+      autoRerankStatus: AutoRerankStatusSchema.meta({
+        example: 'available',
         description:
-          '当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）'
+          '当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（available=可用，unconfigured=系统未配置默认重排模型，unauthorized=已配置但无使用权限；与服务端自动重排口径一致，不回退到次选重排模型）'
       })
     })
     .optional()

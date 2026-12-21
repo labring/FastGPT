@@ -1,7 +1,13 @@
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isAutoRerankAuthFallbackError } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  createMultiEmbeddingRerankError,
+  type AutoRerankStatus
+} from '@fastgpt/global/core/dataset/search/utils';
 import {
   assertAuthModels,
   getAuthorizedModelIds,
@@ -25,6 +31,25 @@ const hasNormalizedModelId = (
   return false;
 };
 
+/** 仅识别成员/模型权限类错误为 unauthorized；数据库/Redis 等基础设施异常原样上抛。 */
+const isAutoRerankAuthError = (error: unknown): boolean => {
+  if (error instanceof UserError) return true;
+  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
+  if (typeof error === 'object' && error !== null) {
+    const statusText = 'statusText' in error ? error.statusText : undefined;
+    const message = 'message' in error ? error.message : undefined;
+    if (
+      statusText === TeamErrEnum.unAuthTeam ||
+      statusText === ModelErrEnum.unAuthModel ||
+      message === TeamErrEnum.unAuthTeam ||
+      message === ModelErrEnum.unAuthModel
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 export type AutoRerankMemberAuth = {
   /** 运行人身份；缺失时仅能依赖调用方传入的 authorizedIds 或 isRoot 校验。 */
   actor?: ModelActor;
@@ -36,28 +61,16 @@ export type AutoRerankMemberAuth = {
   isRoot?: boolean;
   /**
    * 成员路径是否通过 `assertAuthModels` 执行单模型最终断言（默认 `true`）；
-   * 发布快照只读预检可设为 `false`，仅按 `isRoot` / `authorizedIds` 判定。
+   * 目录状态探测与发布快照只读预检可设为 `false`，仅按 `isRoot` / `authorizedIds` 判定。
    */
   verifyWithAssert?: boolean;
 };
 
-/**
- * 统一解析跨 Embedding 知识库检索的可选系统默认 Rerank 模型：
- *
- * 1. 先无 `authorizedIds` 读取全局系统默认 Rerank（绝不把 `authorizedIds` 传入
- *    `getDefaultModelData`，避免无权使用全局默认 A 时回退挑选次选模型 B 并对其计费）；
- * 2. 若命中应用发布快照（按 `normalizeEntityId` 规范化比对），直接返回全局默认 Rerank；
- * 3. 未命中快照时进入成员 ACL 校验路径，仅校验该全局默认模型的使用权：
- *    - `isRoot` 或 `authorizedIds` 命中时再按需调用 `assertAuthModels` 做单模型断言；
- *    - 成员无权或成员失效（`isAutoRerankAuthFallbackError`）优雅降级返回 `undefined`（走 RRF，零重排账单）；
- *    - 数据库/Redis 等基础设施异常原样上抛。
- */
-export const resolveAutoRerankModel = async ({
-  modelHandle,
-  teamBoundaryId,
-  isSnapshotAuthorized,
-  loadMemberAuth
-}: {
+export type AutoRerankInspectionResult =
+  | { status: 'available'; model: RerankModelDataType }
+  | { status: Exclude<AutoRerankStatus, 'available'> };
+
+export type AutoRerankResolveOptions = {
   modelHandle: ModelHandle;
   /** 团队隔离边界（存在时拒绝非本团队的团队模型，对系统默认作防御性校验）。 */
   teamBoundaryId?: string;
@@ -68,35 +81,52 @@ export const resolveAutoRerankModel = async ({
     | AutoRerankMemberAuth
     | undefined
     | Promise<AutoRerankMemberAuth | undefined>;
-}): Promise<RerankModelDataType | undefined> => {
+};
+
+/**
+ * 探测跨 Embedding 知识库检索所需的系统全局默认 Rerank 模型状态（只读，不抛出配置/权限错误）：
+ *
+ * 1. 先无 `authorizedIds` 读取全局系统默认 Rerank（绝不把 `authorizedIds` 传入 `getDefaultModelData`，
+ *    避免无权使用全局默认 A 时静默回退挑选次选模型 B 并对其计费）；未配置时返回 `unconfigured`；
+ * 2. 若命中应用发布快照（按 `normalizeEntityId` 规范化比对），直接返回 `available`；
+ * 3. 未命中快照时进入成员 ACL 校验路径，仅校验该全局默认模型的使用权：
+ *    - 成员无权、匿名访问无快照或成员失效返回 `unauthorized`；
+ *    - 数据库/Redis 等基础设施异常原样上抛。
+ */
+export const inspectAutoRerankModel = async ({
+  modelHandle,
+  teamBoundaryId,
+  isSnapshotAuthorized,
+  loadMemberAuth
+}: AutoRerankResolveOptions): Promise<AutoRerankInspectionResult> => {
   // 1. 严格读取全局系统默认 Rerank，不传 authorizedIds 杜绝回退到次选模型。
   const defaultRerank = modelHandle.getDefaultModelData('rerank', { optional: true });
   if (!defaultRerank) {
-    return undefined;
+    return { status: 'unconfigured' };
   }
   if (
     teamBoundaryId &&
     isTeamModel(defaultRerank) &&
-    String(defaultRerank.teamId) !== teamBoundaryId
+    normalizeEntityId(String(defaultRerank.teamId)) !== normalizeEntityId(String(teamBoundaryId))
   ) {
-    return undefined;
+    return { status: 'unauthorized' };
   }
 
   // 2. 发布快照优先放行（兼容匿名外链、定时任务、普通成员与发布者离职场景）。
   const normalizedDefaultId = normalizeEntityId(defaultRerank.modelId.trim());
   if (isSnapshotAuthorized?.(normalizedDefaultId)) {
-    return defaultRerank;
+    return { status: 'available', model: defaultRerank };
   }
 
   // 3. 成员 ACL 回退：只校验全局默认 A 的使用权，不改选次选模型。
   if (!loadMemberAuth) {
-    return undefined;
+    return { status: 'unauthorized' };
   }
 
   try {
     const memberAuth = await loadMemberAuth();
     if (!memberAuth) {
-      return undefined;
+      return { status: 'unauthorized' };
     }
 
     const authHandle = memberAuth.handle ?? modelHandle;
@@ -114,7 +144,7 @@ export const resolveAutoRerankModel = async ({
         !effectiveAuthorizedIds ||
         !hasNormalizedModelId(effectiveAuthorizedIds, defaultRerank.modelId, normalizedDefaultId)
       ) {
-        return undefined;
+        return { status: 'unauthorized' };
       }
     }
 
@@ -127,11 +157,25 @@ export const resolveAutoRerankModel = async ({
       });
     }
 
-    return defaultRerank;
+    return { status: 'available', model: defaultRerank };
   } catch (error) {
-    if (isAutoRerankAuthFallbackError(error)) {
-      return undefined;
+    if (isAutoRerankAuthError(error)) {
+      return { status: 'unauthorized' };
     }
     throw error;
   }
+};
+
+/**
+ * 严格解析跨 Embedding 知识库检索必须使用的系统全局默认 Rerank 模型：
+ * 未配置或无使用权限时直接抛出对应业务错误，不再降级 RRF。
+ */
+export const resolveAutoRerankModel = async (
+  options: AutoRerankResolveOptions
+): Promise<RerankModelDataType> => {
+  const result = await inspectAutoRerankModel(options);
+  if (result.status === 'available') {
+    return result.model;
+  }
+  throw createMultiEmbeddingRerankError(result.status);
 };

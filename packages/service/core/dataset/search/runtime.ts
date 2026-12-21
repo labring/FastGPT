@@ -87,7 +87,7 @@ export const createDatasetSearchRuntime = ({
         action: 'use'
       });
 
-      // 跨 Embedding 模型且未显式开启重排时，仅校验全局系统默认 Rerank；无配置或无权限时优雅降级为 RRF。
+      // 跨 Embedding 模型且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
       const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
       const autoRerankModel =
         !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings

@@ -37,6 +37,7 @@ import QuickCreateDatasetModal from '@/pageComponents/app/detail/components/Quic
 import { useUserStore } from '@/web/support/user/useUserStore';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
+import { getAutoRerankStatus } from '@/web/core/ai/model/modelData';
 import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 
 type SelectableDatasetListItem = DatasetListItemType & {
@@ -52,11 +53,13 @@ const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatas
 export const DatasetSelectModal = ({
   defaultSelectedDatasets = [],
   searchMode,
+  usingReRank = false,
   onChange,
   onClose
 }: {
   defaultSelectedDatasets: SelectedDatasetType[];
   searchMode?: `${DatasetSearchModeEnum}`;
+  usingReRank?: boolean;
   onChange: (e: SelectedDatasetType[]) => void;
   onClose: () => void;
 }) => {
@@ -220,11 +223,41 @@ export const DatasetSelectModal = ({
   const isRootEmpty = useMemo(() => {
     return datasets.length === 0 && paths.length === 0 && !searchKey && !isFetching;
   }, [datasets.length, isFetching, paths.length, searchKey]);
-  const { isAutoReRank: showAutoRerankTip } = useAutoRerankAvailability({
+  const {
+    isCandidate: isAutoRerankCandidate,
+    isAutoReRank: showAutoRerankTip,
+    autoRerankStatus,
+    autoRerankBlockReason
+  } = useAutoRerankAvailability({
     hasMultiEmbeddingModels,
     searchMode,
+    usingReRank,
     enabled: !isRootEmpty
   });
+
+  const handleConfirm = async () => {
+    if (isAutoRerankCandidate) {
+      const effectiveStatus =
+        autoRerankStatus ?? (await getAutoRerankStatus().catch(() => undefined));
+      if (effectiveStatus === 'unconfigured') {
+        toast({
+          status: 'warning',
+          title: t('common:core.dataset.search.multi_embedding_select_rerank_unconfigured_toast')
+        });
+        return;
+      }
+      if (effectiveStatus === 'unauthorized') {
+        toast({
+          status: 'warning',
+          title: t('common:core.dataset.search.multi_embedding_select_rerank_unauthorized_toast')
+        });
+        return;
+      }
+    }
+    // Close modal and return selected datasets
+    onClose();
+    onChange(enrichedSelectedDatasets);
+  };
 
   // Render component
   return (
@@ -635,16 +668,29 @@ export const DatasetSelectModal = ({
                     {t('common:core.dataset.search.multi_embedding_auto_rerank_tip')}
                   </Flex>
                 )}
+                {autoRerankBlockReason && (
+                  <Flex
+                    px={3}
+                    py={1.5}
+                    borderRadius={'sm'}
+                    bg={'red.50'}
+                    alignItems={'center'}
+                    fontSize={'11px'}
+                    color={'red.600'}
+                    gap={1}
+                  >
+                    <MyIcon name={'common/info'} w={3.5} flexShrink={0} />
+                    {autoRerankBlockReason === 'unauthorized'
+                      ? t('common:core.dataset.search.multi_embedding_rerank_unauthorized_tip')
+                      : t('common:core.dataset.search.multi_embedding_rerank_unconfigured_tip')}
+                  </Flex>
+                )}
                 <Button
                   px={3.5}
                   maxH={8}
                   flexShrink={0}
                   fontSize={'mini'}
-                  onClick={() => {
-                    // Close modal and return selected datasets
-                    onClose();
-                    onChange(enrichedSelectedDatasets);
-                  }}
+                  onClick={() => handleConfirm()}
                 >
                   {t('common:Confirm')}
                 </Button>

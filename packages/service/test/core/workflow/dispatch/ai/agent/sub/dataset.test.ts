@@ -971,6 +971,54 @@ describe('dispatchAgentDatasetSearch', () => {
     });
   });
 
+  it('propagates isAnonymousVisitor to loadWorkflowAutoRerankModelResource in agent dataset search', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockRejectedValueOnce(
+      new Error('dataset:search_default_rerank_unauthorized')
+    );
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['anonymous agent query'] }),
+      teamId: 'team_1',
+      tmbId: 'owner_tmb',
+      isAnonymousVisitor: true,
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.4,
+        usingReRank: false
+      }
+    });
+
+    expect(loadWorkflowAutoRerankModelResourceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appTeamId: 'team_1',
+        userInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true }
+      })
+    );
+    expect(result.errorMessage).toContain('Failed to search dataset:');
+    expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+  });
+
   it('allows fullTextRecall with a disabled secondary dataset embedding model while blocking embedding/mixedRecall, skips auto-rerank for pure-image, and settles billed usage once when aborted', async () => {
     countPromptTokensMock.mockResolvedValue(0);
     const { embedA, embedB, embedDisabled, modelHandle } = createAgentMultiEmbeddingTestCatalog();

@@ -5,7 +5,10 @@ import type {
   DatasetSearchTagCondition,
   DatasetSearchResult
 } from '@fastgpt/global/core/dataset/search/type';
-import { assertSearchEmbeddingModelLimit } from '@fastgpt/global/core/dataset/search/utils';
+import {
+  assertSearchEmbeddingModelLimit,
+  createMultiEmbeddingRerankError
+} from '@fastgpt/global/core/dataset/search/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetSearchProps, DatasetSearchUsage } from './type';
@@ -66,16 +69,18 @@ export const search = async ({
   }
 
   // 2. 解析本次模型快照：校验全部知识库 Embedding 模型；
-  // 区分「省略 rerank」与「显式 rerank: { enabled: false }」：仅未显式关闭且为跨模型非全文文本检索时允许自动重排。
+  // 跨不同 Embedding 模型的非全文文本检索强制要求重排模型（不再降级 RRF）：
+  // - 显式开启 rerank → 使用指定或默认重排模型；
+  // - 省略 rerank → 自动解析全局系统默认重排模型（未配置或无权使用直接报错）；
+  // - 显式传 rerank: { enabled: false } → 跨模型场景下直接报错拒绝。
   const rerank = input.rerank ?? { enabled: false as const };
   const isExplicitRerankDisabled = input.rerank?.enabled === false;
   const extension = input.queryExtension;
   const hasTextQuery = Boolean(input.query.text.trim());
+  const requiresRerankWhenMultiEmbedding =
+    input.retrieval.mode !== DatasetSearchModeEnum.fullTextRecall && hasTextQuery;
   const allowAutoRerank =
-    !rerank.enabled &&
-    !isExplicitRerankDisabled &&
-    input.retrieval.mode !== DatasetSearchModeEnum.fullTextRecall &&
-    hasTextQuery;
+    !rerank.enabled && !isExplicitRerankDisabled && requiresRerankWhenMultiEmbedding;
   const models = await deps.resolveModels({
     actor,
     datasets,
@@ -99,6 +104,14 @@ export const search = async ({
       : new Set(vectorModels.map((model) => normalizeEntityId(model.modelId))).size;
   assertSearchEmbeddingModelLimit(distinctEmbeddingModelCount);
   const isMultiEmbeddingSearch = distinctEmbeddingModelCount >= 2;
+  if (isMultiEmbeddingSearch && requiresRerankWhenMultiEmbedding) {
+    if (isExplicitRerankDisabled) {
+      throw createMultiEmbeddingRerankError('disabled');
+    }
+    if (!rerank.enabled && !models.rerank) {
+      throw createMultiEmbeddingRerankError('unconfigured');
+    }
+  }
   const rerankModel = models.rerank;
   const isAutoReRank = allowAutoRerank && isMultiEmbeddingSearch && Boolean(rerankModel);
   const effectiveUsingReRank = rerank.enabled || isAutoReRank;

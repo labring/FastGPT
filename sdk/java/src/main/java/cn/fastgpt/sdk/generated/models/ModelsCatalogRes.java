@@ -471,7 +471,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -820,7 +820,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1121,7 +1121,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1574,7 +1574,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -1965,7 +1965,7 @@ public final class ModelsCatalogRes {
 
     /**
      * 模型实例作用域
-     * Allowed values: "system", "team".
+     * Allowed values: "system", "team", "unknown".
      */
     @JsonProperty("scope")
     public String scope() {
@@ -2344,8 +2344,8 @@ public final class ModelsCatalogRes {
     @JsonProperty("defaultModelIds")
     private ModelsCatalogResDataDefaultModelIds defaultModelIds;
 
-    @JsonProperty("autoRerankAvailable")
-    private Boolean autoRerankAvailable;
+    @JsonProperty("autoRerankStatus")
+    private String autoRerankStatus;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -2367,11 +2367,12 @@ public final class ModelsCatalogRes {
     }
 
     /**
-     * 当前身份在无应用发布快照时是否有权使用系统全局默认重排模型（与服务端自动重排口径一致，不回退到次选重排模型）
+     * 当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（available=可用，unconfigured=系统未配置默认重排模型，unauthorized=已配置但无使用权限；与服务端自动重排口径一致，不回退到次选重排模型）
+     * Allowed values: "available", "unconfigured", "unauthorized".
      */
-    @JsonProperty("autoRerankAvailable")
-    public Boolean autoRerankAvailable() {
-      return autoRerankAvailable;
+    @JsonProperty("autoRerankStatus")
+    public String autoRerankStatus() {
+      return autoRerankStatus;
     }
 
     @JsonAnySetter

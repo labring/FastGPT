@@ -599,6 +599,7 @@ const EditForm = ({
             error: item.error
           }))}
           searchMode={appForm.dataset.searchMode}
+          usingReRank={appForm.dataset.usingReRank}
           onClose={onCloseKbSelect}
           onChange={(e) => {
             setAppForm((state) => ({

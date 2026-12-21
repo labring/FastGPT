@@ -1,16 +1,14 @@
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import {
-  getAutoRerankAvailability,
-  peekAutoRerankAvailability
-} from '@/web/core/ai/model/modelData';
+import type { AutoRerankStatus } from '@fastgpt/global/core/dataset/search/utils';
+import { getAutoRerankStatus, peekAutoRerankStatus } from '@/web/core/ai/model/modelData';
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 
 /**
- * 统一判断跨 Embedding 模型知识库检索是否会触发自动默认重排。
+ * 统一判断跨 Embedding 模型知识库检索时系统默认重排模型的可用状态。
  *
  * `DatasetSelectModal`、`DatasetParamsModal` 与 `SearchParamsTip` 共用同一口径：
  * - 仅在启用展示、未显式开启重排、存在 >=2 种不同 Embedding 模型且非 `fullTextRecall` 时按需查模型目录；
- * - 消费服务端按「全局系统默认 Rerank 权限」计算的 `autoRerankAvailable`（与 `resolveAutoRerankModel` 口径一致），
+ * - 消费服务端按「全局系统默认 Rerank 权限」计算的 `autoRerankStatus`（`available` / `unconfigured` / `unauthorized`），
  *   不把成员次选重排模型的默认回退结果误判为可自动重排。
  */
 export const useAutoRerankAvailability = ({
@@ -31,18 +29,32 @@ export const useAutoRerankAvailability = ({
     hasMultiEmbeddingModels &&
     searchMode !== DatasetSearchModeEnum.fullTextRecall;
 
-  const { data: queriedAutoRerankAvailable, error } = useModelQuery({
+  const {
+    data: queriedAutoRerankStatus,
+    error,
+    loading
+  } = useModelQuery({
     enabled: isCandidate,
-    queryKey: 'autoRerankAvailable',
-    read: getAutoRerankAvailability
+    queryKey: 'autoRerankStatus',
+    read: getAutoRerankStatus
   });
 
-  const hasDefaultRerankModel =
-    !error &&
-    Boolean(queriedAutoRerankAvailable ?? (isCandidate ? peekAutoRerankAvailability() : undefined));
+  const autoRerankStatus: AutoRerankStatus | undefined = !error
+    ? (queriedAutoRerankStatus ?? (isCandidate ? peekAutoRerankStatus() : undefined))
+    : undefined;
+
+  const hasDefaultRerankModel = autoRerankStatus === 'available';
+  const autoRerankBlockReason: Exclude<AutoRerankStatus, 'available'> | undefined =
+    isCandidate && (autoRerankStatus === 'unconfigured' || autoRerankStatus === 'unauthorized')
+      ? autoRerankStatus
+      : undefined;
 
   return {
+    isCandidate,
+    isLoading: isCandidate && loading && autoRerankStatus === undefined,
+    autoRerankStatus,
     hasDefaultRerankModel,
-    isAutoReRank: isCandidate && hasDefaultRerankModel
+    isAutoReRank: isCandidate && hasDefaultRerankModel,
+    autoRerankBlockReason
   };
 };

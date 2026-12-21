@@ -62,7 +62,9 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
     () => (Array.isArray(currentInput?.value) ? normalizeSelectedDatasets(currentInput.value) : []),
     [currentInput?.value]
   );
-  const datasetSearchMode = useMemo(() => getDatasetSearchParams(inputs).searchMode, [inputs]);
+  const datasetSearchParams = useMemo(() => getDatasetSearchParams(inputs), [inputs]);
+  const datasetSearchMode = datasetSearchParams.searchMode;
+  const datasetUsingReRank = datasetSearchParams.usingReRank;
 
   const updateDatasets = useCallback(
     (nextDatasets: SelectedDatasetType[]) => {
@@ -122,6 +124,7 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
             error: dataset.error
           }))}
           searchMode={datasetSearchMode}
+          usingReRank={datasetUsingReRank}
           onChange={updateDatasets}
           onClose={onCloseDatasetSelect}
         />

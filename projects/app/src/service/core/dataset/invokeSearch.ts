@@ -224,9 +224,9 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       }
 
-      // 跨 Embedding 模型未显式开启重排时尝试自动解析全局系统默认 Rerank：
+      // 跨 Embedding 模型未显式开启重排时严格解析全局系统默认 Rerank：
       // 统一先查快照白名单（命中 authorizedModelIdSet 时匿名外链与已认证成员均直接放行），
-      // 未命中且允许成员 ACL 回退时仅校验该全局默认模型的使用权，绝不回退次选模型；成员失效/无权限优雅降级 RRF，基础设施异常原样上抛。
+      // 未命中且允许成员 ACL 回退时仅校验该全局默认模型的使用权，绝不回退次选模型；未配置或无权限直接报错。
       const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
       const autoRerankModel =
         !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings

@@ -191,10 +191,10 @@ export const resolveModelDefault = <T extends ModelTypeEnum>(
 export const getModelDefault = async <T extends ModelTypeEnum>(options: ModelDefaultQuery<T>) =>
   resolveModelDefault(await ensureModelCatalog(options), options);
 
-/** 同步读取已校验目录中的自动重排可用性；目录未就绪或身份不匹配时返回 undefined。 */
-export const peekAutoRerankAvailability = (options: ModelReadOptions = {}) =>
-  peekModelCatalog(options)?.autoRerankAvailable;
+/** 同步读取已校验目录中的自动重排可用状态；目录未就绪或身份不匹配时返回 undefined。 */
+export const peekAutoRerankStatus = (options: ModelReadOptions = {}) =>
+  peekModelCatalog(options)?.autoRerankStatus;
 
-/** 读取当前身份在无应用发布快照时是否可使用系统全局默认重排模型（与服务端自动重排口径一致）。 */
-export const getAutoRerankAvailability = async (options: ModelReadOptions = {}) =>
-  (await ensureModelCatalog(options)).autoRerankAvailable;
+/** 读取当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（与服务端自动重排口径一致）。 */
+export const getAutoRerankStatus = async (options: ModelReadOptions = {}) =>
+  (await ensureModelCatalog(options)).autoRerankStatus;

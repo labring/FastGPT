@@ -105,10 +105,11 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg
     }
   } = props as DatasetSearchProps;
-  const { tmbId } = runningUserInfo;
+  const { tmbId, isAnonymousVisitor } = runningUserInfo;
   const userInfo = {
     teamId: runningUserInfo.teamId || teamId,
-    tmbId
+    tmbId,
+    ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
   };
 
   if (!Array.isArray(datasets)) {

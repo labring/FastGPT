@@ -14,7 +14,7 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getModelProviderMetadata } from '@fastgpt/service/core/ai/model/provider/controller';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
-import { resolveAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
+import { inspectAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 
@@ -43,8 +43,8 @@ export async function handler(
   const permissionVersion = hashStr(
     [modelHandle.version, ...[...authorizedIds].toSorted()].join('\n')
   );
-  // 默认目录新增 autoRerankAvailable 字段，升级响应版本以替换旧客户端持久缓存。
-  const runtimeVersion = `5:${modelHandle.version}:${permissionVersion}`;
+  // 默认目录新增 autoRerankStatus 字段，升级响应版本以替换旧客户端持久缓存。
+  const runtimeVersion = `6:${modelHandle.version}:${permissionVersion}`;
   const availableModels = modelHandle
     .getActiveModels()
     .filter((model) => authorizedIds.has(model.modelId));
@@ -92,18 +92,16 @@ export async function handler(
     : [];
   const memberModelMap = new Map(memberModels.map((model) => [model.modelId, model]));
 
-  // 与服务端跨 Embedding 自动重排共享同一权限口径：仅校验全局系统默认重排模型使用权，不回退到成员次选重排模型。
-  const autoRerankAvailable = Boolean(
-    await resolveAutoRerankModel({
-      modelHandle,
-      teamBoundaryId: catalogIdentity.teamId,
-      loadMemberAuth: () => ({
-        actor: catalogIdentity,
-        authorizedIds,
-        verifyWithAssert: false
-      })
+  // 与服务端跨 Embedding 自动重排共享同一权限口径：区分 available / unconfigured / unauthorized，不回退到成员次选重排模型。
+  const { status: autoRerankStatus } = await inspectAutoRerankModel({
+    modelHandle,
+    teamBoundaryId: catalogIdentity.teamId,
+    loadMemberAuth: () => ({
+      actor: catalogIdentity,
+      authorizedIds,
+      verifyWithAssert: false
     })
-  );
+  });
 
   return GetModelCatalogResponseSchema.parse({
     version,
@@ -111,7 +109,7 @@ export async function handler(
       models: desensitizedModels.map((model) => memberModelMap.get(model.modelId) ?? model),
       providers,
       defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
-      autoRerankAvailable
+      autoRerankStatus
     }
   });
 }

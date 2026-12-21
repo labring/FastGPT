@@ -137,6 +137,9 @@ public final class DatasetsCollectionsDetailRes {
   @JsonProperty("hashRawText")
   private String hashRawText;
 
+  @JsonProperty("parseIncomplete")
+  private Boolean parseIncomplete;
+
   @JsonProperty("metadata")
   private Map<String, Object> metadata;
 
@@ -366,7 +369,7 @@ public final class DatasetsCollectionsDetailRes {
 
   /**
    * 集合类型
-   * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images".
+   * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
    */
   @JsonProperty("type")
   public String type() {
@@ -494,6 +497,14 @@ public final class DatasetsCollectionsDetailRes {
   }
 
   /**
+   * 正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑
+   */
+  @JsonProperty("parseIncomplete")
+  public Boolean parseIncomplete() {
+    return parseIncomplete;
+  }
+
+  /**
    * 其他元数据
    */
   @JsonProperty("metadata")
@@ -518,9 +529,6 @@ public final class DatasetsCollectionsDetailRes {
     return trainingType;
   }
 
-  /**
-   * 知识库
-   */
   @JsonProperty("dataset")
   public DatasetsCollectionsDetailResDataset dataset() {
     return dataset;
@@ -608,7 +616,7 @@ public final class DatasetsCollectionsDetailRes {
 
   /**
    * 最慢训练阶段
-   * Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse".
+   * Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown".
    */
   @JsonProperty("slowestTrainingMode")
   public String slowestTrainingMode() {
@@ -617,7 +625,7 @@ public final class DatasetsCollectionsDetailRes {
 
   /**
    * 最慢训练阶段状态
-   * Allowed values: "running", "error", "ready".
+   * Allowed values: "running", "error", "ready", "unknown".
    */
   @JsonProperty("slowestTrainingStatus")
   public String slowestTrainingStatus() {
@@ -1607,9 +1615,6 @@ public final class DatasetsCollectionsDetailRes {
     }
   }
 
-  /**
-   * 知识库
-   */
   @JsonIgnoreProperties(ignoreUnknown = true)
   public static final class DatasetsCollectionsDetailResDataset {
     @JsonProperty("_id")
@@ -1833,7 +1838,7 @@ public final class DatasetsCollectionsDetailRes {
 
     /**
      * 数据集类型
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk".
+     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
      */
     @JsonProperty("type")
     public String type() {

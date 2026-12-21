@@ -19,7 +19,7 @@ For detailed parameters and internal logic, see: [FastGPT Dataset search](/en/gu
 
 ### Input - Select Dataset
 
-Select one or more Datasets for search, including Datasets with different embedding models (up to 10 distinct embedding models per search). When multiple embedding models are selected and reranking is not explicitly enabled, non-full-text search automatically fuses results with the default rerank model (falling back to RRF if unavailable) without applying the raw vector similarity threshold.
+Select one or more Datasets for search, including Datasets with different embedding models (up to 10 distinct embedding models per search). When multiple embedding models are selected and reranking is not explicitly enabled, non-full-text search requires the system default rerank model to fuse results (otherwise it prompts you to configure a default rerank model or enable reranking manually) without applying the raw vector similarity threshold.
 
 ### Input - Search Parameter Settings
 

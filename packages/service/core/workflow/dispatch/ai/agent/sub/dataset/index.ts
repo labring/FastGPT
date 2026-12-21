@@ -41,6 +41,7 @@ type DatasetSearchParams = {
   appTeamId?: string;
   teamId: string;
   tmbId: string;
+  isAnonymousVisitor?: boolean;
   args: string;
   llmModel: LLMModelDataType;
   userKey?: OpenaiAccountType;
@@ -190,6 +191,7 @@ export const dispatchAgentDatasetSearch = async ({
   appTeamId,
   teamId,
   tmbId,
+  isAnonymousVisitor,
   llmModel,
   userKey,
   userQuery,
@@ -256,7 +258,11 @@ export const dispatchAgentDatasetSearch = async ({
       : undefined;
 
     const effectiveAppTeamId = appTeamId || teamId;
-    const userInfo = { teamId, tmbId };
+    const userInfo = {
+      teamId,
+      tmbId,
+      ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
+    };
 
     // 全量加载并鉴权所有目标知识库；检索模型按搜索模式解析（纯全文仅解析首库模型，语义/混合严格校验全部库）。
     const resolvedDatasets = await loadWorkflowDatasetResources({

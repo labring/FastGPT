@@ -1,9 +1,40 @@
 import { ModelErrEnum } from '../../../common/error/code/model';
-import { TeamErrEnum } from '../../../common/error/code/team';
 import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
 import { SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
+
+/** 跨 Embedding 联合检索时系统默认重排模型的可用状态。 */
+export type AutoRerankStatus = 'available' | 'unconfigured' | 'unauthorized';
+
+export type MultiEmbeddingRerankErrorReason = 'unconfigured' | 'unauthorized' | 'disabled';
+
+/**
+ * 构造跨 Embedding 知识库检索缺少可用重排模型时的明确业务错误：
+ * - `unconfigured`：系统未配置全局默认重排模型（HTTP 400）；
+ * - `unauthorized`：系统已配置默认重排模型但当前身份无权使用且未命中应用快照（HTTP 403，保留 ModelErrEnum.unAuthModel）；
+ * - `disabled`：调用方显式禁用了重排（HTTP 400）。
+ */
+export const createMultiEmbeddingRerankError = (
+  reason: MultiEmbeddingRerankErrorReason
+): UserError => {
+  if (reason === 'unauthorized') {
+    return new UserError(
+      ModelErrEnum.unAuthModel,
+      i18nT('dataset:search_default_rerank_unauthorized')
+    );
+  }
+  if (reason === 'disabled') {
+    return new UserConfigError(
+      'Rerank model is required when searching across datasets with different embedding models',
+      i18nT('dataset:search_multi_embedding_rerank_required')
+    );
+  }
+  return new UserConfigError(
+    'System default rerank model is not configured',
+    i18nT('dataset:search_default_rerank_not_configured')
+  );
+};
 
 /** 单次知识库联合检索允许的最大异构 Embedding 模型分组数上限。 */
 export const MAX_SEARCH_EMBEDDING_MODEL_GROUPS = 10;
@@ -54,29 +85,6 @@ export const hasMultipleDatasetEmbeddingModels = (
     if (!modelKey) continue;
     modelKeys.add(modelKey);
     if (modelKeys.size >= 2) return true;
-  }
-  return false;
-};
-
-/**
- * 判断自动默认重排解析阶段抛出的异常是否属于可优雅降级为 RRF 的成员/模型权限异常。
- * 识别 UserError、权限错误枚举字符串以及 `{ statusText / message }` 形态的权限错误对象；
- * 数据库/Redis 等基础设施异常返回 false，由调用方继续上抛。
- */
-export const isAutoRerankAuthFallbackError = (error: unknown): boolean => {
-  if (error instanceof UserError) return true;
-  if (error === TeamErrEnum.unAuthTeam || error === ModelErrEnum.unAuthModel) return true;
-  if (typeof error === 'object' && error !== null) {
-    const statusText = 'statusText' in error ? error.statusText : undefined;
-    const message = 'message' in error ? error.message : undefined;
-    if (
-      statusText === TeamErrEnum.unAuthTeam ||
-      statusText === ModelErrEnum.unAuthModel ||
-      message === TeamErrEnum.unAuthTeam ||
-      message === ModelErrEnum.unAuthModel
-    ) {
-      return true;
-    }
   }
   return false;
 };

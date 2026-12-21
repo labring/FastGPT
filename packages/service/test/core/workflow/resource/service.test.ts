@@ -78,7 +78,6 @@ vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext
@@ -263,15 +262,14 @@ describe('workflow resource context', () => {
       { _id: datasetId, teamId: 'current-team' }
     ]);
 
-    const dataset = await runWithResourceContext(context, () =>
-      loadWorkflowDatasetResource({
-        datasetId: datasetId.toUpperCase(),
+    const datasets = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResources({
         datasetIds: [datasetId.toUpperCase()],
         tmbId: 'tmb-1'
       })
     );
 
-    expect(dataset).toEqual({ _id: datasetId, teamId: 'current-team' });
+    expect(datasets).toEqual([{ _id: datasetId, teamId: 'current-team' }]);
     expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
   });
 
@@ -819,7 +817,7 @@ describe('workflow resource context', () => {
       version: 'auto-rerank-a1-v1'
     });
 
-    // 1. 匿名外链（tmbId 为空）且默认 Rerank 命中快照 -> 直接放行，不查成员权限
+    // 1. 匿名外链（含 isAnonymousVisitor=true）且默认 Rerank 命中快照 -> 直接放行，不查成员权限
     const snapshotContext = createWorkflowResourceContext({
       resources: [{ type: 'model', id: defaultRerank.modelId }],
       teamId: 'team-1'
@@ -827,7 +825,7 @@ describe('workflow resource context', () => {
     const fromSnapshot = await runWithResourceContext(snapshotContext, () =>
       loadWorkflowAutoRerankModelResource({
         appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: '' },
+        userInfo: { teamId: 'team-1', tmbId: 'owner-tmb', isAnonymousVisitor: true },
         modelHandle
       })
     );
@@ -835,43 +833,78 @@ describe('workflow resource context', () => {
     expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
     expect(mocks.assertAuthModels).not.toHaveBeenCalled();
 
-    // 2. 未命中快照且无 tmbId（非 root）-> 优雅降级 undefined
+    // 2. QA1 回归：匿名外链（isAnonymousVisitor=true）未命中快照，即使携带 owner tmbId 也禁止回退成员 ACL，直接抛无权错误
     const emptyContext = createWorkflowResourceContext({
       resources: [],
       teamId: 'team-1'
     });
-    const anonMiss = await runWithResourceContext(emptyContext, () =>
-      loadWorkflowAutoRerankModelResource({
-        appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: '' },
-        modelHandle
-      })
-    );
-    expect(anonMiss).toBeUndefined();
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'owner-with-acl', isAnonymousVisitor: true },
+          modelHandle
+        })
+      )
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ModelErrEnum.unAuthModel,
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
     expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
 
-    // 3. 未命中快照且 tmbId 失效（抛 TeamErrEnum.unAuthTeam）-> 优雅降级 undefined 不崩溃
-    mocks.getAuthorizedModelIds.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
-    const unAuthTeamDegraded = await runWithResourceContext(emptyContext, () =>
-      loadWorkflowAutoRerankModelResource({
-        appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb' },
-        modelHandle
-      })
-    );
-    expect(unAuthTeamDegraded).toBeUndefined();
+    // 2b. 系统未配置全局默认 Rerank -> 直接抛 UserConfigError(search_default_rerank_not_configured)
+    const emptyModelHandle = createModelHandle({
+      models: [],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'auto-rerank-empty-v1'
+    });
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          modelHandle: emptyModelHandle
+        })
+      )
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
+    });
 
-    // 4. 未命中快照且 assertAuthModels 抛 ModelErrEnum.unAuthModel -> 优雅降级 undefined
+    // 3. 未命中快照且 tmbId 失效（抛 TeamErrEnum.unAuthTeam）-> 抛出默认重排无权错误
+    mocks.getAuthorizedModelIds.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'deleted-tmb' },
+          modelHandle
+        })
+      )
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ModelErrEnum.unAuthModel,
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
+
+    // 4. 未命中快照且 assertAuthModels 抛 ModelErrEnum.unAuthModel -> 抛出默认重排无权错误
     mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([defaultRerank.modelId]));
     mocks.assertAuthModels.mockRejectedValueOnce(ModelErrEnum.unAuthModel);
-    const unAuthModelDegraded = await runWithResourceContext(emptyContext, () =>
-      loadWorkflowAutoRerankModelResource({
-        appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: 'member-1' },
-        modelHandle
-      })
-    );
-    expect(unAuthModelDegraded).toBeUndefined();
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'member-1' },
+          modelHandle
+        })
+      )
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ModelErrEnum.unAuthModel,
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
 
     // 5. 基础设施异常（如 DB/Redis 连接中断）继续上抛
     const dbErr = new Error('Redis connection lost');
@@ -896,7 +929,7 @@ describe('workflow resource context', () => {
     const upperAnonHit = await runWithResourceContext(upperModelSnapshotContext, () =>
       loadWorkflowAutoRerankModelResource({
         appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: '' },
+        userInfo: { teamId: 'team-1', tmbId: '', isAnonymousVisitor: true },
         modelHandle
       })
     );
@@ -945,17 +978,22 @@ describe('workflow resource context', () => {
       teamId: 'team-1'
     });
 
-    // 成员仅有次选模型 B 权限，无全局默认 A 权限 -> 返回 undefined，且不触发 assertAuthModels。
+    // 成员仅有次选模型 B 权限，无全局默认 A 权限 -> 抛出无权错误，且不触发 assertAuthModels。
     mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([secondaryRerankB.modelId]));
     mocks.assertAuthModels.mockClear();
-    const denied = await runWithResourceContext(emptyContext, () =>
-      loadWorkflowAutoRerankModelResource({
-        appTeamId: 'team-1',
-        userInfo: { teamId: 'team-1', tmbId: 'member-only-b' },
-        modelHandle: realHandle
-      })
-    );
-    expect(denied).toBeUndefined();
+    await expect(
+      runWithResourceContext(emptyContext, () =>
+        loadWorkflowAutoRerankModelResource({
+          appTeamId: 'team-1',
+          userInfo: { teamId: 'team-1', tmbId: 'member-only-b' },
+          modelHandle: realHandle
+        })
+      )
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ModelErrEnum.unAuthModel,
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
     expect(mocks.assertAuthModels).not.toHaveBeenCalled();
 
     // 成员有全局默认 A 权限 -> 仅校验 A 并返回 A。

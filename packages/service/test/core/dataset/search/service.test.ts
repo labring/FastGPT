@@ -308,7 +308,7 @@ describe('member knowledge search orchestration', () => {
     });
   });
 
-  it('gracefully degrades to RRF when multi-embedding search has no default rerank model and skips auto-rerank in fullTextRecall', async () => {
+  it('rejects multi-embedding non-fullText search when no default rerank model is available while still allowing fullTextRecall', async () => {
     const embedding2 = { ...embedding, modelId: 'different-model', name: 'Embedding 2' };
     mocks.models.mockResolvedValue({
       embeddings: [embedding, embedding2],
@@ -316,13 +316,10 @@ describe('member knowledge search orchestration', () => {
     });
     mocks.recall.mockResolvedValue({
       searchRes: [],
-      embeddingTokens: 18,
-      embeddingUsages: [
-        { model: embedding, inputTokens: 8 },
-        { model: embedding2, inputTokens: 10 }
-      ],
+      embeddingTokens: 0,
+      embeddingUsages: [],
       reRankInputTokens: 0,
-      searchMode: 'embedding',
+      searchMode: 'fullTextRecall',
       limit: Infinity,
       similarity: 0.6,
       usingReRank: false,
@@ -330,26 +327,12 @@ describe('member knowledge search orchestration', () => {
     });
 
     const { deps, promise } = run();
-    const result = await promise;
-
-    expect(mocks.recall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        usingReRank: false,
-        isAutoReRank: false,
-        rerankModel: undefined,
-        rerankWeight: undefined
-      })
-    );
-    expect(result.meta).toMatchObject({
-      usingReRank: false,
-      usingSimilarityFilter: false
+    await expect(promise).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_default_rerank_not_configured'
     });
-    expect(deps.onUsage).toHaveBeenCalledWith({
-      items: [
-        expect.objectContaining({ phase: 'embedding', model: embedding, inputTokens: 8 }),
-        expect.objectContaining({ phase: 'embedding', model: embedding2, inputTokens: 10 })
-      ]
-    });
+    expect(mocks.recall).not.toHaveBeenCalled();
+    expect(deps.onUsage).not.toHaveBeenCalled();
 
     mocks.models.mockClear();
     await run({
@@ -662,7 +645,7 @@ describe('member knowledge search orchestration', () => {
     );
   });
 
-  it('3A: distinguishes omitted rerank (triggers auto-rerank) from explicit rerank: { enabled: false } (pure RRF, zero rerank billing)', async () => {
+  it('3A: distinguishes omitted rerank (triggers auto-rerank) from explicit rerank: { enabled: false } (rejects before recall)', async () => {
     const embeddingB = { ...embedding, modelId: 'embedding-model-b', model: 'embed-b' };
     mocks.models.mockImplementation(
       async ({ datasets, rerank: rerankConfig, allowAutoRerank }) => ({
@@ -717,30 +700,25 @@ describe('member knowledge search orchestration', () => {
       ])
     });
 
-    // 2. 显式 rerank: { enabled: false } -> 关闭自动重排，走纯 RRF 且不扣重排费
-    const explicitOffRun = run({
-      scope: { datasetIds: ids },
-      query: { text: 'multi model question' },
-      retrieval: { mode: DatasetSearchModeEnum.embedding },
-      rerank: { enabled: false }
+    // 2. 显式 rerank: { enabled: false } -> 跨模型非全文直接拒绝，不再降级 RRF
+    mocks.recall.mockClear();
+    const beforeSearch = vi.fn(async () => {});
+    await expect(
+      run(
+        {
+          scope: { datasetIds: ids },
+          query: { text: 'multi model question' },
+          retrieval: { mode: DatasetSearchModeEnum.embedding },
+          rerank: { enabled: false }
+        },
+        { deps: { beforeSearch } }
+      ).promise
+    ).rejects.toMatchObject({
+      name: 'UserConfigError',
+      displayMessage: 'dataset:search_multi_embedding_rerank_required'
     });
-    const explicitOffRes = await explicitOffRun.promise;
-    expect(mocks.models).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        rerank: { enabled: false },
-        allowAutoRerank: false
-      })
-    );
-    expect(mocks.recall).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        usingReRank: false,
-        isAutoReRank: false,
-        rerankModel: undefined
-      })
-    );
-    expect(explicitOffRes.meta.usingReRank).toBe(false);
-    const explicitOffUsage = vi.mocked(explicitOffRun.deps.onUsage).mock.calls[0]?.[0];
-    expect(explicitOffUsage?.items.some((item) => item.phase === 'rerank')).toBe(false);
+    expect(beforeSearch).not.toHaveBeenCalled();
+    expect(mocks.recall).not.toHaveBeenCalled();
   });
 
   it('5A: rejects searches with more than 10 distinct embedding models before beforeSearch and recall', async () => {
@@ -800,7 +778,7 @@ describe('member knowledge search orchestration', () => {
     );
   });
 
-  it('degrades to RRF with zero rerank billing when omitting rerank and member only has secondary rerank B', async () => {
+  it('rejects before recall when omitting rerank and member only has secondary rerank B', async () => {
     const embeddingA: EmbeddingModelDataType = {
       ...embedding,
       modelId: 'embed-a',
@@ -869,41 +847,17 @@ describe('member knowledge search orchestration', () => {
         };
       }
     );
-    mocks.recall.mockResolvedValueOnce({
-      searchRes: [],
-      embeddingTokens: 20,
-      embeddingUsages: [
-        { model: embeddingA, inputTokens: 8 },
-        { model: embeddingB, inputTokens: 12 }
-      ],
-      reRankInputTokens: 0,
-      searchMode: DatasetSearchModeEnum.embedding,
-      limit: 5000,
-      similarity: 0,
-      usingReRank: false,
-      usingSimilarityFilter: false
-    });
 
     const { deps, promise } = run({
       scope: { datasetIds: ids },
       query: { text: 'multi model without default rerank permission' },
       retrieval: { mode: DatasetSearchModeEnum.embedding }
     });
-    const res = await promise;
-
-    expect(mocks.recall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        usingReRank: false,
-        isAutoReRank: false,
-        rerankModel: undefined
-      })
-    );
-    expect(res.meta.usingReRank).toBe(false);
-    const usage = vi.mocked(deps.onUsage).mock.calls[0]?.[0];
-    expect(usage?.items.some((item) => item.phase === 'rerank')).toBe(false);
-    expect(usage?.items).toEqual([
-      expect.objectContaining({ phase: 'embedding', model: embeddingA, inputTokens: 8 }),
-      expect.objectContaining({ phase: 'embedding', model: embeddingB, inputTokens: 12 })
-    ]);
+    await expect(promise).rejects.toMatchObject({
+      name: 'UserError',
+      displayMessage: 'dataset:search_default_rerank_unauthorized'
+    });
+    expect(mocks.recall).not.toHaveBeenCalled();
+    expect(deps.onUsage).not.toHaveBeenCalled();
   });
 });

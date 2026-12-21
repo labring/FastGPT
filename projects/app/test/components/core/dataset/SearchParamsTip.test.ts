@@ -80,12 +80,12 @@ const loadRerankCatalog = async ({
   version,
   rerankModelIds,
   defaultRerankId,
-  autoRerankAvailable
+  autoRerankStatus
 }: {
   version: string;
   rerankModelIds: string[];
   defaultRerankId?: string;
-  autoRerankAvailable: boolean;
+  autoRerankStatus: 'available' | 'unconfigured' | 'unauthorized';
 }) => {
   mocks.getUserModelCatalog.mockResolvedValueOnce({
     version,
@@ -102,7 +102,7 @@ const loadRerankCatalog = async ({
       })),
       providers: [],
       defaultModelIds: defaultRerankId ? { rerank: defaultRerankId } : {},
-      autoRerankAvailable
+      autoRerankStatus
     }
   });
   await ensureModelCatalog({ refresh: true });
@@ -125,7 +125,7 @@ describe('SearchParamsTip', () => {
       version: 'v-default-rerank',
       rerankModelIds: ['default-rerank'],
       defaultRerankId: 'default-rerank',
-      autoRerankAvailable: true
+      autoRerankStatus: 'available'
     });
   });
   const render = (queryExtensionModel?: string, usingExtensionQuery = true) =>
@@ -183,13 +183,13 @@ describe('SearchParamsTip', () => {
     expect(fullTextMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
     expect(fullTextMarkup).toContain('common:core.app.whisper.Close');
 
-    // 成员无全局默认 R1 权限、仅有次选 R2 权限（defaultModelIds.rerank=R2，但 autoRerankAvailable=false）+ usingReRank=false：
-    // 不展示“自动”，仍隐藏无效的最低相关度阈值。
+    // 成员无全局默认 R1 权限（autoRerankStatus=unauthorized）+ usingReRank=false：
+    // 展示“需配置重排”告警态，仍隐藏无效的最低相关度阈值。
     await loadRerankCatalog({
       version: 'v-r2-only',
       rerankModelIds: ['rerank-r2'],
       defaultRerankId: 'rerank-r2',
-      autoRerankAvailable: false
+      autoRerankStatus: 'unauthorized'
     });
     const r2OnlyMarkup = renderToStaticMarkup(
       React.createElement(SearchParamsTip, {
@@ -200,7 +200,23 @@ describe('SearchParamsTip', () => {
       })
     );
     expect(r2OnlyMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
-    expect(r2OnlyMarkup).toContain('common:core.app.whisper.Close');
+    expect(r2OnlyMarkup).toContain('common:core.dataset.search.rerank_required_label');
     expect(r2OnlyMarkup).toContain('common:core.dataset.search.Nonsupport');
+
+    // 系统未配置默认重排（autoRerankStatus=unconfigured）+ usingReRank=false：同样展示“需配置重排”告警态
+    await loadRerankCatalog({
+      version: 'v-unconfigured',
+      rerankModelIds: [],
+      autoRerankStatus: 'unconfigured'
+    });
+    const unconfiguredMarkup = renderToStaticMarkup(
+      React.createElement(SearchParamsTip, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.6,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true
+      })
+    );
+    expect(unconfiguredMarkup).toContain('common:core.dataset.search.rerank_required_label');
   });
 });

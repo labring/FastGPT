@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { getModelDefault } from '@/web/core/ai/model/modelData';
+import { getAutoRerankStatus, getModelDefault } from '@/web/core/ai/model/modelData';
 import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
 import {
   Box,
@@ -171,7 +171,12 @@ const DatasetParamsModal = ({
 
   const showReRank = usingReRank !== undefined;
 
-  const { isAutoReRank } = useAutoRerankAvailability({
+  const {
+    isCandidate: isAutoRerankCandidate,
+    isAutoReRank,
+    autoRerankStatus,
+    autoRerankBlockReason
+  } = useAutoRerankAvailability({
     hasMultiEmbeddingModels,
     searchMode: searchModeWatch,
     usingReRank: usingReRankWatch,
@@ -209,8 +214,8 @@ const DatasetParamsModal = ({
             {t('common:Close')}
           </Button>
           <Button
-            onClick={() => {
-              handleSubmit((values) => {
+            onClick={() =>
+              handleSubmit(async (values) => {
                 if (
                   values.datasetSearchUsingExtensionQuery &&
                   isEmptyModelValue(values.datasetSearchExtensionModelId)
@@ -224,10 +229,25 @@ const DatasetParamsModal = ({
                   setCurrentTabType(SearchSettingTabEnum.queryExtension);
                   return;
                 }
+                if (showReRank && isAutoRerankCandidate) {
+                  const effectiveStatus =
+                    autoRerankStatus ?? (await getAutoRerankStatus().catch(() => undefined));
+                  if (effectiveStatus === 'unconfigured' || effectiveStatus === 'unauthorized') {
+                    toast({
+                      status: 'warning',
+                      title:
+                        effectiveStatus === 'unauthorized'
+                          ? t('dataset:search_default_rerank_unauthorized')
+                          : t('dataset:search_default_rerank_not_configured')
+                    });
+                    setCurrentTabType(SearchSettingTabEnum.searchMode);
+                    return;
+                  }
+                }
                 onSuccess(formatDatasetParamsForSubmit(values));
                 onClose();
-              })();
-            }}
+              })()
+            }
           >
             {t('common:Done')}
           </Button>
@@ -354,6 +374,19 @@ const DatasetParamsModal = ({
                         {t('common:core.dataset.search.auto_rerank_label')}
                       </Box>
                     )}
+                    {autoRerankBlockReason && (
+                      <Box
+                        px={2}
+                        py={0.5}
+                        borderRadius={'sm'}
+                        bg={'red.50'}
+                        color={'red.600'}
+                        fontSize={'xs'}
+                        fontWeight={'medium'}
+                      >
+                        {t('common:core.dataset.search.rerank_required_label')}
+                      </Box>
+                    )}
                     <Switch
                       {...register('usingReRank')}
                       onChange={async (event) => {
@@ -391,6 +424,26 @@ const DatasetParamsModal = ({
                 >
                   <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
                   <Box>{t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}</Box>
+                </Flex>
+              )}
+              {showReRank && autoRerankBlockReason && (
+                <Flex
+                  mt={2}
+                  px={3}
+                  py={2}
+                  borderRadius={'md'}
+                  bg={'red.50'}
+                  color={'red.600'}
+                  fontSize={'xs'}
+                  alignItems={'flex-start'}
+                  gap={1.5}
+                >
+                  <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
+                  <Box>
+                    {autoRerankBlockReason === 'unauthorized'
+                      ? t('common:core.dataset.search.multi_embedding_rerank_unauthorized_desc')
+                      : t('common:core.dataset.search.multi_embedding_rerank_unconfigured_desc')}
+                  </Box>
                 </Flex>
               )}
               {usingReRankWatch && (

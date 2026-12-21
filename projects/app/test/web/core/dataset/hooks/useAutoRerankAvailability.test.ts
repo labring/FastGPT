@@ -25,9 +25,9 @@ vi.mock('@/web/core/ai/model/catalogApi', async (importOriginal) => ({
 
 import {
   ensureModelCatalog,
-  getAutoRerankAvailability,
+  getAutoRerankStatus,
   getModelDefault,
-  peekAutoRerankAvailability
+  peekAutoRerankStatus
 } from '@/web/core/ai/model/modelData';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
 import { useAutoRerankAvailability } from '@/web/core/dataset/hooks/useAutoRerankAvailability';
@@ -56,7 +56,7 @@ describe('useAutoRerankAvailability', () => {
     useUserModelStore.getState().clearAllPersistedCaches();
   });
 
-  it('returns false when member only has secondary rerank R2 while preserving explicit R2 fallback in getModelDefault', async () => {
+  it('reports unauthorized block reason when member only has secondary rerank R2 while preserving explicit R2 fallback in getModelDefault', async () => {
     mocks.getUserModelCatalog.mockResolvedValueOnce({
       version: 'v-r2-only',
       data: {
@@ -74,7 +74,7 @@ describe('useAutoRerankAvailability', () => {
         ],
         providers: [],
         defaultModelIds: { rerank: 'rerank-r2' },
-        autoRerankAvailable: false
+        autoRerankStatus: 'unauthorized'
       }
     });
     await ensureModelCatalog({ refresh: true });
@@ -83,23 +83,52 @@ describe('useAutoRerankAvailability', () => {
     expect(await getModelDefault({ modelType: ModelTypeEnum.rerank })).toMatchObject({
       modelId: 'rerank-r2'
     });
-    expect(await getAutoRerankAvailability()).toBe(false);
-    expect(peekAutoRerankAvailability()).toBe(false);
+    expect(await getAutoRerankStatus()).toBe('unauthorized');
+    expect(peekAutoRerankStatus()).toBe('unauthorized');
 
-    // 自动重排可用性严格遵循服务端全局默认 R1 权限结论，返回 false。
     expect(
       renderHookResult({
         hasMultiEmbeddingModels: true,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
       })
-    ).toEqual({
+    ).toMatchObject({
+      isCandidate: true,
+      autoRerankStatus: 'unauthorized',
       hasDefaultRerankModel: false,
-      isAutoReRank: false
+      isAutoReRank: false,
+      autoRerankBlockReason: 'unauthorized'
     });
   });
 
-  it('returns true only when catalog marks autoRerankAvailable=true and search is a multi-embedding non-fullText candidate', async () => {
+  it('reports unconfigured block reason when system has no default rerank model', async () => {
+    mocks.getUserModelCatalog.mockResolvedValueOnce({
+      version: 'v-unconfigured',
+      data: {
+        models: [],
+        providers: [],
+        defaultModelIds: {},
+        autoRerankStatus: 'unconfigured'
+      }
+    });
+    await ensureModelCatalog({ refresh: true });
+
+    expect(
+      renderHookResult({
+        hasMultiEmbeddingModels: true,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      })
+    ).toMatchObject({
+      isCandidate: true,
+      autoRerankStatus: 'unconfigured',
+      hasDefaultRerankModel: false,
+      isAutoReRank: false,
+      autoRerankBlockReason: 'unconfigured'
+    });
+  });
+
+  it('returns isAutoReRank=true only when catalog marks autoRerankStatus=available and search is a multi-embedding non-fullText candidate', async () => {
     mocks.getUserModelCatalog.mockResolvedValueOnce({
       version: 'v-r1-ok',
       data: {
@@ -117,7 +146,7 @@ describe('useAutoRerankAvailability', () => {
         ],
         providers: [],
         defaultModelIds: { rerank: 'rerank-r1' },
-        autoRerankAvailable: true
+        autoRerankStatus: 'available'
       }
     });
     await ensureModelCatalog({ refresh: true });
@@ -128,9 +157,12 @@ describe('useAutoRerankAvailability', () => {
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
       })
-    ).toEqual({
+    ).toMatchObject({
+      isCandidate: true,
+      autoRerankStatus: 'available',
       hasDefaultRerankModel: true,
-      isAutoReRank: true
+      isAutoReRank: true,
+      autoRerankBlockReason: undefined
     });
 
     expect(
@@ -139,9 +171,11 @@ describe('useAutoRerankAvailability', () => {
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         usingReRank: false
       })
-    ).toEqual({
+    ).toMatchObject({
+      isCandidate: false,
       hasDefaultRerankModel: false,
-      isAutoReRank: false
+      isAutoReRank: false,
+      autoRerankBlockReason: undefined
     });
   });
 });

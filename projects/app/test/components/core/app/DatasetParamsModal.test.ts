@@ -147,12 +147,12 @@ const loadRerankCatalog = async ({
   version,
   rerankModelIds,
   defaultRerankId,
-  autoRerankAvailable
+  autoRerankStatus
 }: {
   version: string;
   rerankModelIds: string[];
   defaultRerankId?: string;
-  autoRerankAvailable: boolean;
+  autoRerankStatus: 'available' | 'unconfigured' | 'unauthorized';
 }) => {
   mocks.getUserModelCatalog.mockResolvedValueOnce({
     version,
@@ -169,7 +169,7 @@ const loadRerankCatalog = async ({
       })),
       providers: [],
       defaultModelIds: defaultRerankId ? { rerank: defaultRerankId } : {},
-      autoRerankAvailable
+      autoRerankStatus
     }
   });
   await ensureModelCatalog({ refresh: true });
@@ -196,7 +196,7 @@ describe('DatasetParamsModal', () => {
       version: 'v-default-rerank',
       rerankModelIds: ['rerank-id'],
       defaultRerankId: 'rerank-id',
-      autoRerankAvailable: true
+      autoRerankStatus: 'available'
     });
     mocks.rerankToggle = undefined;
     mocks.complete = undefined;
@@ -582,14 +582,16 @@ describe('DatasetParamsModal', () => {
       'common:core.dataset.search.multi_embedding_auto_rerank_desc'
     );
 
-    // 成员无全局默认 R1 权限、仅有次选 R2 权限（defaultModelIds.rerank=R2，但 autoRerankAvailable=false）+ usingReRank=false：
-    // 不展示“自动”和自动重排提示，但跨模型降级 RRF 仍保持隐藏无效的最低相关度阈值。
+    // 成员无全局默认 R1 权限、仅有次选 R2 权限（autoRerankStatus=unauthorized）+ usingReRank=false：
+    // 展示无权告警并在点击完成时阻断保存，仍保持隐藏无效的最低相关度阈值。
     await loadRerankCatalog({
       version: 'v-r2-only',
       rerankModelIds: ['rerank-r2'],
       defaultRerankId: 'rerank-r2',
-      autoRerankAvailable: false
+      autoRerankStatus: 'unauthorized'
     });
+    const onSuccessUnauth = vi.fn();
+    mocks.toast.mockClear();
     const r2OnlySearchTabHtml = renderToStaticMarkup(
       React.createElement(DatasetParamsModal, {
         searchMode: DatasetSearchModeEnum.embedding,
@@ -597,13 +599,48 @@ describe('DatasetParamsModal', () => {
         similarity: 0.6,
         hasMultiEmbeddingModels: true,
         onClose: vi.fn(),
-        onSuccess: vi.fn()
+        onSuccess: onSuccessUnauth
       })
     );
     expect(r2OnlySearchTabHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
-    expect(r2OnlySearchTabHtml).not.toContain(
-      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    expect(r2OnlySearchTabHtml).toContain('common:core.dataset.search.rerank_required_label');
+    expect(r2OnlySearchTabHtml).toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unauthorized_desc'
     );
+    await mocks.complete?.();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'dataset:search_default_rerank_unauthorized'
+    });
+    expect(onSuccessUnauth).not.toHaveBeenCalled();
+
+    // 系统未配置默认重排（autoRerankStatus=unconfigured）+ usingReRank=false：展示未配置告警并阻断保存
+    await loadRerankCatalog({
+      version: 'v-unconfigured',
+      rerankModelIds: [],
+      autoRerankStatus: 'unconfigured'
+    });
+    const onSuccessUnconfigured = vi.fn();
+    mocks.toast.mockClear();
+    const unconfiguredSearchTabHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        similarity: 0.6,
+        hasMultiEmbeddingModels: true,
+        onClose: vi.fn(),
+        onSuccess: onSuccessUnconfigured
+      })
+    );
+    expect(unconfiguredSearchTabHtml).toContain(
+      'common:core.dataset.search.multi_embedding_rerank_unconfigured_desc'
+    );
+    await mocks.complete?.();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'dataset:search_default_rerank_not_configured'
+    });
+    expect(onSuccessUnconfigured).not.toHaveBeenCalled();
 
     mocks.tab = 'limit';
     const r2OnlyLimitTabHtml = renderToStaticMarkup(
