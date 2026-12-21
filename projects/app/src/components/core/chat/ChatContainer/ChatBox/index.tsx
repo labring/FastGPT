@@ -41,9 +41,8 @@ import {
 } from './utils/interactive';
 import {
   canCollapseInterruptDock,
-  findAllActivePendingInteractives,
-  isInterruptDockCollapsed,
-  type DockInteractiveCard
+  getActivePendingInteractiveState,
+  isInterruptDockCollapsed
 } from './utils/interactiveCard';
 import { formatChatRequestVariables } from './utils/requestVariables';
 import { ChatInputWrapperStyle, ChatTypeEnum, HomeChatContentWrapperStyle } from './constants';
@@ -437,22 +436,25 @@ const ChatBox = ({
 
   const resumeTargetAiDataId = useMemo(() => getLastAiDataId(chatRecords), [chatRecords]);
 
-  // 单次解析当前末尾 AI 消息的全部活跃待办，统一派生 lastInteractive 与底部交互区列表，避免双跑 Zod 解析。
-  const { lastInteractive, dockInterruptCards } = useMemo(() => {
-    const activeCards = findAllActivePendingInteractives(chatRecords).map((item) => item.card);
-    return {
-      lastInteractive: activeCards[activeCards.length - 1],
-      dockInterruptCards: activeCards.filter(
-        (card): card is DockInteractiveCard => card.type !== 'paymentPause'
-      )
-    };
-  }, [chatRecords]);
+  // 单次解析末尾 AI 消息的全部活跃待办：
+  // - mountedDockCards 在欠费接管期间保持挂载，避免未提交表单草稿随 Dock 卸载丢失；
+  // - lastInteractive / dockInterruptCards 严格遵循服务端 priority=0 规则，欠费期间优先暴露欠费卡。
+  const { lastInteractive, hasPendingPaymentPause, mountedDockCards, dockInterruptCards } =
+    useMemo(() => {
+      const state = getActivePendingInteractiveState(chatRecords);
+      return {
+        lastInteractive: state.operablePending[state.operablePending.length - 1]?.card,
+        hasPendingPaymentPause: state.hasPendingPaymentPause,
+        mountedDockCards: state.mountedDockCards,
+        dockInterruptCards: state.operableDockCards
+      };
+    }, [chatRecords]);
   const effectiveActiveInterruptId = useMemo(() => {
-    if (dockInterruptCards.some((card) => card.interruptId === activeInterruptId)) {
+    if (mountedDockCards.some((card) => card.interruptId === activeInterruptId)) {
       return activeInterruptId;
     }
-    return dockInterruptCards[0]?.interruptId ?? '';
-  }, [dockInterruptCards, activeInterruptId]);
+    return mountedDockCards[0]?.interruptId ?? '';
+  }, [mountedDockCards, activeInterruptId]);
 
   const {
     chatForm,
@@ -707,21 +709,23 @@ const ChatBox = ({
 
   // 日志详情是历史回看场景，底部“内容由 AI 生成”合规提示与交互操作面板只在真实对话入口展示
   const isLogMode = chatType === ChatTypeEnum.log;
-  const hasActiveDockInterrupts = dockInterruptCards.length > 0;
+  const hasMountedDockInterrupts = mountedDockCards.length > 0;
   const hasPendingFormOrSelectInterrupt = useMemo(
     () => canCollapseInterruptDock(dockInterruptCards),
     [dockInterruptCards]
   );
-  const canRenderInterruptDock = Boolean(
-    !isLogMode && active && onStartChat && chatStarted && hasActiveDockInterrupts
+  const canMountInterruptDock = Boolean(
+    !isLogMode && active && onStartChat && chatStarted && hasMountedDockInterrupts
   );
+  const canFocusInterruptDock = canMountInterruptDock && !hasPendingPaymentPause;
   const isDockHidden =
-    canRenderInterruptDock &&
-    isInterruptDockCollapsed({
-      cards: dockInterruptCards,
-      collapsedInterruptIds
-    });
-  const isDockVisible = canRenderInterruptDock && !isDockHidden;
+    canMountInterruptDock &&
+    (hasPendingPaymentPause ||
+      isInterruptDockCollapsed({
+        cards: dockInterruptCards,
+        collapsedInterruptIds
+      }));
+  const isDockVisible = canMountInterruptDock && !isDockHidden;
   const canRenderChatInput = Boolean(onStartChat && chatStarted && active);
   // 单张 agentAsk 挂起时不阻断普通消息/气泡提问分发；展开态表单/选择/方案确认或多卡并行面板挡住输入框时拦截。
   const isBlockingDockVisible =
@@ -739,12 +743,16 @@ const ChatBox = ({
     isScrollToBottomButtonVisible;
 
   const handleCollapseDock = useMemoizedFn(() => {
-    if (!canCollapseInterruptDock(dockInterruptCards)) return;
+    if (hasPendingPaymentPause || !canCollapseInterruptDock(dockInterruptCards)) return;
     setCollapsedInterruptIds(new Set(dockInterruptCards.map((card) => card.interruptId)));
   });
 
   const focusInstanceInterrupt = useMemoizedFn((interruptId: string) => {
-    if (!dockInterruptCards.some((card) => card.interruptId === interruptId)) return;
+    if (
+      hasPendingPaymentPause ||
+      !dockInterruptCards.some((card) => card.interruptId === interruptId)
+    )
+      return;
     setActiveInterruptId(interruptId);
     setCollapsedInterruptIds(new Set());
   });
@@ -755,6 +763,7 @@ const ChatBox = ({
       questions: AgentAskQuestion[],
       answers: string[]
     ) => {
+      if (hasPendingPaymentPause) return;
       sendPromptWithDisabledGuard({
         select: {
           type: 'agentAsk',
@@ -770,6 +779,7 @@ const ChatBox = ({
   );
 
   const handleSubmitInterruptCard = useMemoizedFn(async (answer: WorkflowInterruptAnswerItem) => {
+    if (hasPendingPaymentPause) return;
     if (disabledSendTip) {
       toast({
         title: disabledSendTip,
@@ -998,6 +1008,7 @@ const ChatBox = ({
   );
 
   const handleCancelAllInterrupts = useMemoizedFn(async () => {
+    if (hasPendingPaymentPause) return;
     await cancelActiveInterrupts();
   });
 
@@ -1069,10 +1080,10 @@ const ChatBox = ({
       sendMessage: sendInstanceMessage,
       continueInteractive: continueInstanceInteractive,
       fillInput: fillInstanceInput,
-      focusInterrupt: canRenderInterruptDock ? focusInstanceInterrupt : undefined
+      focusInterrupt: canFocusInterruptDock ? focusInstanceInterrupt : undefined
     }),
     [
-      canRenderInterruptDock,
+      canFocusInterruptDock,
       continueInstanceInteractive,
       fillInstanceInput,
       focusInstanceInterrupt,
@@ -1343,22 +1354,24 @@ const ChatBox = ({
                         />
                       </Box>
 
-                      {/* 使用 display 控制显隐而非卸载，确保点收起露出 ChatInput 后再次点气泡胶囊展开时表单草稿不丢失。 */}
-                      {canRenderInterruptDock && (
+                      {/* 使用 display 控制显隐而非卸载，确保手动收起或欠费暂停接管期间保活未提交表单草稿。 */}
+                      {canMountInterruptDock && (
                         <Box
                           display={isDockHidden ? 'none' : undefined}
+                          aria-hidden={isDockHidden || undefined}
                           w={'100%'}
                           maxW={inputBodyProps?.maxW ?? ['100%', '780px']}
                           mx={inputBodyProps?.mx ?? inputBodyProps?.margin ?? 'auto'}
                           pb={inputBodyProps?.pb ?? ['calc(16px + env(safe-area-inset-bottom))', 4]}
                         >
                           <PendingInterruptDock
-                            cards={dockInterruptCards}
+                            cards={mountedDockCards}
                             activeInterruptId={effectiveActiveInterruptId}
                             onSelectInterruptId={setActiveInterruptId}
                             onCollapse={handleCollapseDock}
                             submittingIds={submittingInterruptIds}
                             isCancelling={isCancellingInterrupts}
+                            isSuspended={hasPendingPaymentPause}
                             hideAgentAskOptionDescription={
                               resolvedFeatures.hideAgentAskOptionDescription
                             }
