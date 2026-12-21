@@ -3,7 +3,8 @@
 本文面向编写或修改 **OceanBase（4.3+ / SeekDB，MySQL 兼容模式，`mysql2` + `Kysely`）** 领域仓储的研发，与 [DAL 设计规范](./dal.md)（核心五不变量与 Mongo 实现）互补，并与 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md) 及 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 保持单一事实源一致。
 
 - 架构背景与边界见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)；
-- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项。
+- 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项；
+- **非 DAL 任务过渡期放宽**：全量 OceanBase 改造收口前，普通业务 PR 新增集合或只读视图不强制同步实现 OceanBase（`inspectOceanBaseCoverage` 默认 `requireNewReposOceanBase = false`），待全量改造完成后统一切回 `true` 集中补齐；一旦 PR 主动新增/修改 `oceanbase/` 或涉及已适配 OceanBase 的存量仓储，本规范与五位一体守卫仍全量生效。
 
 ---
 

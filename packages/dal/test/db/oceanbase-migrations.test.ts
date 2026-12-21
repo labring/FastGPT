@@ -515,19 +515,89 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         }
       ];
 
-      // 未列入白名单的缺失 OB 新表会阻断；仅将 multiTableDomain 标记为未完成但实际已完成会提示收缩
-      const coverage = inspectOceanBaseCoverage({
-        reposRoot,
-        oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
-        oceanBaseMigrations: validMigrations,
-        pendingOceanBaseRepos: new Set(['multiTableDomain'])
-      });
-      expect(coverage.coveredTableRepos).toEqual(['multiTableDomain']);
-      expect(coverage.pendingTableRepos).toEqual(['newTableWithoutOb']);
-      expect(coverage.violations).toEqual([
-        'Remove OB-implemented repo "multiTableDomain" from PENDING_OCEANBASE_REPOS',
-        'Repo "newTableWithoutOb" is missing OceanBase implementation (new tables added during Phase 1B must implement OceanBase)'
-      ]);
+      // 过渡期默认（requireNewReposOceanBase=false）：纯 Mongo-only 新增物理表/CQRS 视图允许不入白名单，
+      // 但仍会归入 pendingTableRepos / pendingViewRepos 持续追踪，且已实现 OB 的域仍强制从白名单收缩。
+      const newViewWithoutOb = path.join(reposRoot, 'newViewWithoutOb');
+      fs.mkdirSync(path.join(newViewWithoutOb, 'mongo'), { recursive: true });
+      fs.writeFileSync(path.join(newViewWithoutOb, 'repo.type.ts'), 'export type V = {};\n');
+      fs.writeFileSync(
+        path.join(newViewWithoutOb, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const NewViewToken = defineRepoToken('NewView', { mongo: () => ({}) });\n"
+      );
+      try {
+        const relaxedCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+          oceanBaseMigrations: validMigrations,
+          cqrsReadViewRepos: new Set(['newViewWithoutOb']),
+          pendingOceanBaseRepos: new Set(['multiTableDomain'])
+        });
+        expect(relaxedCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+        expect(relaxedCoverage.pendingTableRepos).toEqual(['newTableWithoutOb']);
+        expect(relaxedCoverage.pendingViewRepos).toEqual(['newViewWithoutOb']);
+        expect(relaxedCoverage.violations).toEqual([
+          'Remove OB-implemented repo "multiTableDomain" from PENDING_OCEANBASE_REPOS'
+        ]);
+
+        // 严格模式（requireNewReposOceanBase=true）：未列入白名单的缺失 OB 新表与新视图都会阻断
+        const strictCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+          oceanBaseMigrations: validMigrations,
+          cqrsReadViewRepos: new Set(['newViewWithoutOb']),
+          pendingOceanBaseRepos: new Set(['multiTableDomain']),
+          requireNewReposOceanBase: true
+        });
+        expect(strictCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+        expect(strictCoverage.pendingTableRepos).toEqual(['newTableWithoutOb']);
+        expect(strictCoverage.pendingViewRepos).toEqual(['newViewWithoutOb']);
+        expect(strictCoverage.violations).toEqual([
+          'Remove OB-implemented repo "multiTableDomain" from PENDING_OCEANBASE_REPOS',
+          'Repo "newTableWithoutOb" is missing OceanBase implementation (new tables added during Phase 1B must implement OceanBase)',
+          'CQRS read-view "newViewWithoutOb" is missing OceanBase implementation (new read-views must implement OceanBase)'
+        ]);
+
+        // 过渡期放宽不豁免半套 OB 挂载：新表只写了 oceanbase/table.ts 或视图只写了 oceanbase/repo.ts 仍强制阻断
+        const partialObDomain = path.join(reposRoot, 'partialObDomain');
+        fs.mkdirSync(path.join(partialObDomain, 'mongo'), { recursive: true });
+        fs.mkdirSync(path.join(partialObDomain, 'oceanbase'), { recursive: true });
+        fs.writeFileSync(path.join(partialObDomain, 'repo.type.ts'), 'export type P = {};\n');
+        fs.writeFileSync(
+          path.join(partialObDomain, 'repo.ts'),
+          "import { defineRepoToken } from '../../container';\nexport const PartialRepoToken = defineRepoToken('Partial', { mongo: () => ({}) });\n"
+        );
+        fs.writeFileSync(
+          path.join(partialObDomain, 'mongo/schema.ts'),
+          "export const partialMongoCollection = defineMongoCollection({ name: 'partial' });\n"
+        );
+        fs.writeFileSync(
+          path.join(partialObDomain, 'oceanbase/table.ts'),
+          'export const PARTIAL_DDL = "CREATE TABLE IF NOT EXISTS `partial` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;";\n'
+        );
+        fs.mkdirSync(path.join(newViewWithoutOb, 'oceanbase'), { recursive: true });
+        fs.writeFileSync(
+          path.join(newViewWithoutOb, 'oceanbase/repo.ts'),
+          'export class ObNewViewRepo {}\n'
+        );
+        try {
+          const partialCoverage = inspectOceanBaseCoverage({
+            reposRoot,
+            oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+            oceanBaseMigrations: validMigrations,
+            cqrsReadViewRepos: new Set(['newViewWithoutOb'])
+          });
+          expect(partialCoverage.violations).toEqual([
+            'CQRS read-view "newViewWithoutOb" has partial OceanBase wiring (oceanbase/repo.ts=true, repo.ts provider=false)',
+            expect.stringContaining(
+              'Repo "partialObDomain" has incomplete or mismatched OceanBase wiring'
+            )
+          ]);
+        } finally {
+          fs.rmSync(partialObDomain, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(newViewWithoutOb, { recursive: true, force: true });
+      }
 
       // 仅在 down 引用建表 DDL、up 仅 SELECT 1 时必须判未覆盖
       const downOnlyCoverage = inspectOceanBaseCoverage({

@@ -9,8 +9,10 @@
 PR 命中以下任意一项（不含历史既有向量库 `packages/service/common/vectorDB/oceanbase/**`）即必须执行本清单：
 
 - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`；
-- 修改 `packages/dal/**` 或 `pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码（含 `coreOceanBaseDdls` / `proOceanBaseDdls` 注册表、`defineRepoToken({ mongo, oceanbase })` 双引擎挂载、OceanBase 运行时/连接池/事务/版本化迁移器、双引擎契约测试，或移除上层 Phase 1A 临时 `{ dialect: 'mongo' }` 事务方言收尾）；
+- 修改 `packages/dal/**` 或 `pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码（含 `coreOceanBaseDdls` / `proOceanBaseDdls` 注册表、`defineRepoToken({ mongo, oceanbase })` 双引擎挂载、OceanBase 运行时/连接池/事务/版本化迁移器、双引擎契约测试，或移除上层 Phase 1A 临时 `{ dialect: 'mongo' }` 事务方言收尾；不含纯 Phase 1A 注释与 `assertPhase1APureOceanBaseFailClosed`/`runPhase1AHybridVerification` 守卫单测）；
 - PR 显式带有 `oceanbase` 标签。
+
+> **非 DAL 业务 PR 过渡期豁免**：在全量 OceanBase 改造收口前，普通业务功能 PR 新增物理表或 CQRS 只读视图允许按 Mongo-only 形态落地（不要求同步创建 `oceanbase/`、登记 `coreOceanBaseDdls`/`proOceanBaseDdls` 与版本化建表迁移，也不必修改 `PENDING_OCEANBASE_REPOS`）；审查**不得**因此要求非 DAL PR 顺带补写 OceanBase 表。仅当 PR 主动引入/改动 `oceanbase/`，或修改**已适配 OceanBase 的存量仓储**导致其既有双引擎实现编译/契约失配时，才按本清单从严把关。
 
 **一审强制输出要求（同轮独立小节）**：命中本清单的 PR，一审必须在报告 `## 验证与摘要` 中**单列 `- **OceanBase 接入专项审核**：` 子项**（遵守主 skill 固定顶层二级标题约束，不自造新的顶层 `##` 标题），逐项给出以下五部分核验结论；违反任一红线直接列 `必须修复`：
 0. **架构整洁与防发散**：目录纯净度（仅 `table.ts`/`repo.ts`、无平行 `helpers.ts`）、对照 `packages/dal/db/oceanbase/base.ts` 的 `rg` 查重、无过度抽象与改动收敛度；
