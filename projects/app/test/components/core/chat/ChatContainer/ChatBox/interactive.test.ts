@@ -17,6 +17,7 @@ import {
 import {
   canCollapseInterruptDock,
   findAllActivePendingInteractives,
+  getActivePendingInteractiveState,
   isInterruptDockCollapsed
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactiveCard';
 
@@ -442,14 +443,24 @@ describe('parallel multi-interrupt card collection and batch rewrite', () => {
     ).toEqual(['int-a']);
   });
 
-  it('lets pending paymentPause take priority over early-pushed sibling cards without expiring them, and restores siblings once paymentPause resolves', () => {
+  it('lets pending paymentPause take priority over early-pushed sibling cards without expiring them, and restores siblings once paymentPause resolves', async () => {
     const selectA = createUserSelectInteractive({ interruptId: 'int-a' });
     const payCard = createPaymentPauseInteractive({ interruptId: 'int-pay' });
     const aiRecord = createAiRecord(undefined, {
       value: [{ interactive: selectA }, { interactive: payCard }]
     });
 
-    // 与服务端 priority=0 规则对齐：欠费卡优先接管，且与刷新后仅含 paymentPause 的派生结果一致
+    // 与服务端 priority=0 规则对齐：欠费卡优先接管，但业务待办仍保留在 mountedDockCards 以保活未提交表单草稿；
+    // 且 operableDockCards 为空、hasPendingFormOrSelectInterrupt 为 false，避免欠费期间 ChatInput 误触发自动取消业务断点。
+    const stateDuringPay = getActivePendingInteractiveState([aiRecord]);
+    expect(stateDuringPay.hasPendingPaymentPause).toBe(true);
+    expect(stateDuringPay.operablePending.map((item) => item.card.interruptId)).toEqual([
+      'int-pay'
+    ]);
+    expect(stateDuringPay.operableDockCards).toEqual([]);
+    expect(stateDuringPay.mountedDockCards.map((card) => card.interruptId)).toEqual(['int-a']);
+    expect(canCollapseInterruptDock(stateDuringPay.operableDockCards)).toBe(false);
+
     const duringPay = findAllActivePendingInteractives([aiRecord]);
     expect(duringPay.map((item) => item.card.interruptId)).toEqual(['int-pay']);
     expect(duringPay.filter((item) => item.card.type !== 'paymentPause')).toEqual([]);
@@ -463,10 +474,33 @@ describe('parallel multi-interrupt card collection and batch rewrite', () => {
       expect(aiRecord.value[0]?.interactive?.status).toBe('pending');
     }
 
+    // 欠费接管期间通过 ChatInput 发送消息（使用 operableDockCards 派生 hasPendingInterrupts=false）不误删有效业务断点
+    const sendPromptDuringPay = vi.fn();
+    const cancelDuringPay = vi.fn();
+    await sendChatInputWithAutoCancel({
+      input: { text: 'Continue', interactive: payCard, interruptId: 'int-pay' },
+      hasPendingInterrupts: canCollapseInterruptDock(stateDuringPay.operableDockCards),
+      isChatting: false,
+      captureSubmittedInput: vi.fn(),
+      cancelPendingInterrupts: cancelDuringPay,
+      sendPrompt: sendPromptDuringPay,
+      onEmptyInput: vi.fn(),
+      onBusy: vi.fn()
+    });
+    expect(cancelDuringPay).not.toHaveBeenCalled();
+    expect(sendPromptDuringPay).toHaveBeenCalledWith(
+      expect.objectContaining({ interruptId: 'int-pay', interactive: payCard })
+    );
+
     // 充值点击继续运行使 paymentPause 转为 submitted 或清除后，原业务待办自动恢复可见
     const afterPaySubmitted = createAiRecord(undefined, {
       value: [{ interactive: selectA }, { interactive: { ...payCard, status: 'submitted' } }]
     });
+    const stateAfterSubmitted = getActivePendingInteractiveState([afterPaySubmitted]);
+    expect(stateAfterSubmitted.hasPendingPaymentPause).toBe(false);
+    expect(stateAfterSubmitted.operableDockCards.map((card) => card.interruptId)).toEqual([
+      'int-a'
+    ]);
     expect(
       findAllActivePendingInteractives([afterPaySubmitted]).map((item) => item.card.interruptId)
     ).toEqual(['int-a']);

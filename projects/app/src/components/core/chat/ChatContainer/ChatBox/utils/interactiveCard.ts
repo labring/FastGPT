@@ -14,6 +14,19 @@ export type ActivePendingInteractive = {
   valueIndex: number;
 };
 
+export type ActivePendingInteractiveState = {
+  /** 当前末尾 AI 消息中所有仍处于 `pending` 态的原始待办项（按出现顺序去重）。 */
+  allPending: ActivePendingInteractive[];
+  /** 遵循服务端 `priority=0` 规则派生出的当前可操作待办项（存在 pending `paymentPause` 时仅暴露欠费卡）。 */
+  operablePending: ActivePendingInteractive[];
+  /** 是否存在 pending 态 `paymentPause` 正在优先接管当前轮次。 */
+  hasPendingPaymentPause: boolean;
+  /** 仍在等待需保持挂载的底部业务待办卡（剔除 `paymentPause`，在欠费接管期间保持挂载以保活未提交表单草稿）。 */
+  mountedDockCards: DockInteractiveCard[];
+  /** 当前允许可见/可操作的底部业务待办卡（欠费接管期间为空）。 */
+  operableDockCards: DockInteractiveCard[];
+};
+
 /** 解析扁平客户端交互卡片；结构损坏或旧脏数据时返回 undefined，避免阻断渲染和输入。 */
 export const parseClientInteractiveCard = (
   interactive: unknown
@@ -68,19 +81,27 @@ export const findActivePendingInteractive = (
 };
 
 /**
- * 收集当前会话末尾 AI 消息中所有仍处于待用户响应态的交互卡片（支持并行多卡共存）：
- * - 仅扫描最后一条消息且必须为 AI 消息，跳过 displayOnly 与已结束卡片；
- * - 遵循服务端 `priority=0` 规则：存在 pending 态 `paymentPause` 时由欠费暂停优先接管，
- *   仅对外暴露欠费卡而不篡改记录中其余业务卡的 `pending` 状态；
- * - 按出现顺序去重返回，供底部交互区与气泡渲染派生使用。
+ * 单次解析当前会话末尾 AI 消息中的全部 pending 交互卡片，并分离：
+ * - `mountedDockCards`（仍在等待需保持挂载的底部业务待办，防欠费暂停期间卸载丢失表单草稿）；
+ * - `operablePending` / `operableDockCards`（遵循服务端 `priority=0` 规则的当前可操作待办）。
  */
-export const findAllActivePendingInteractives = (
+export const getActivePendingInteractiveState = (
   histories: readonly (ChatItemObjItemType & { dataId?: string })[]
-): ActivePendingInteractive[] => {
+): ActivePendingInteractiveState => {
   const lastRecord = histories[histories.length - 1];
-  if (!lastRecord || lastRecord.obj !== ChatRoleEnum.AI) return [];
+  if (!lastRecord || lastRecord.obj !== ChatRoleEnum.AI) {
+    return {
+      allPending: [],
+      operablePending: [],
+      hasPendingPaymentPause: false,
+      mountedDockCards: [],
+      operableDockCards: []
+    };
+  }
 
-  const result: ActivePendingInteractive[] = [];
+  const allPending: ActivePendingInteractive[] = [];
+  const paymentPauseItems: ActivePendingInteractive[] = [];
+  const mountedDockCards: DockInteractiveCard[] = [];
   const seenIds = new Set<string>();
 
   for (let i = 0; i < lastRecord.value.length; i += 1) {
@@ -91,16 +112,37 @@ export const findAllActivePendingInteractives = (
     if (!card || !isPendingInteractiveCard(card) || seenIds.has(card.interruptId)) continue;
 
     seenIds.add(card.interruptId);
-    result.push({
+    const entry: ActivePendingInteractive = {
       card,
       chatItemDataId: lastRecord.dataId,
       valueIndex: i
-    });
+    };
+    allPending.push(entry);
+    if (card.type === 'paymentPause') {
+      paymentPauseItems.push(entry);
+    } else {
+      mountedDockCards.push(card);
+    }
   }
 
-  const paymentPauseItems = result.filter((item) => item.card.type === 'paymentPause');
-  return paymentPauseItems.length > 0 ? paymentPauseItems : result;
+  const hasPendingPaymentPause = paymentPauseItems.length > 0;
+  return {
+    allPending,
+    operablePending: hasPendingPaymentPause ? paymentPauseItems : allPending,
+    hasPendingPaymentPause,
+    mountedDockCards,
+    operableDockCards: hasPendingPaymentPause ? [] : mountedDockCards
+  };
 };
+
+/**
+ * 收集当前会话末尾 AI 消息中所有遵循服务端 `priority=0` 规则处于可操作态的交互卡片：
+ * - 仅扫描最后一条消息且必须为 AI 消息，跳过 displayOnly 与已结束卡片；
+ * - 存在 pending 态 `paymentPause` 时仅对外暴露欠费卡而不篡改记录中其余业务卡的 `pending` 状态。
+ */
+export const findAllActivePendingInteractives = (
+  histories: readonly (ChatItemObjItemType & { dataId?: string })[]
+): ActivePendingInteractive[] => getActivePendingInteractiveState(histories).operablePending;
 
 /**
  * 判断底部交互区当前是否处于用户手动收起态（收起后直接隐藏 Dock 并露出普通 `ChatInput`）：

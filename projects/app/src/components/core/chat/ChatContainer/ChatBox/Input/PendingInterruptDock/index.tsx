@@ -28,6 +28,8 @@ type PendingInterruptDockProps = {
   onCollapse: () => void;
   submittingIds: ReadonlySet<string>;
   isCancelling: boolean;
+  /** 被高优先级欠费暂停（priority=0）接管时置为 true：保持挂载保活草稿，但禁止提交或取消操作。 */
+  isSuspended?: boolean;
   hideAgentAskOptionDescription?: boolean;
   onSubmitCard: (answer: WorkflowInterruptAnswerItem) => Promise<void> | void;
   onSubmitAgentAsk: (
@@ -84,12 +86,14 @@ const DockFormCard = React.memo(function DockFormCard({
   isActive,
   isSubmitting,
   isCancelling,
+  isSuspended,
   onSubmitSingle
 }: {
   card: Extract<DockInteractiveCard, { type: 'userInput' }>;
   isActive: boolean;
   isSubmitting: boolean;
   isCancelling: boolean;
+  isSuspended: boolean;
   onSubmitSingle: (interruptId: string, payload: Record<string, unknown>) => void;
 }) {
   const { t } = useSafeTranslation();
@@ -104,14 +108,17 @@ const DockFormCard = React.memo(function DockFormCard({
       <FormInputComponent
         interactiveParams={card.params}
         defaultValues={defaultValues}
-        isDisabled={isSubmitting || isCancelling}
+        isDisabled={isSubmitting || isCancelling || isSuspended}
         SubmitButton={({ onSubmit, isFileUploading, hasFileError }) => (
           <Button
             type={'button'}
             size={'sm'}
             isLoading={isSubmitting}
-            isDisabled={isSubmitting || isCancelling || isFileUploading || hasFileError}
+            isDisabled={
+              isSubmitting || isCancelling || isSuspended || isFileUploading || hasFileError
+            }
             onClick={onSubmit((data) => {
+              if (isSuspended) return;
               onSubmitSingle(card.interruptId, data);
             })}
           >
@@ -136,6 +143,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   onCollapse,
   submittingIds,
   isCancelling,
+  isSuspended = false,
   hideAgentAskOptionDescription = false,
   onSubmitCard,
   onSubmitAgentAsk,
@@ -150,15 +158,16 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
   });
 
   const handleRequestCancelAll = useCallback(() => {
-    if (!onCancelAll || isCancelling) return;
+    if (!onCancelAll || isCancelling || isSuspended) return;
     openCancelConfirm({ onConfirm: () => onCancelAll() })();
-  }, [isCancelling, onCancelAll, openCancelConfirm]);
+  }, [isCancelling, isSuspended, onCancelAll, openCancelConfirm]);
 
   const handleSubmitSingleForm = useCallback(
     (interruptId: string, payload: Record<string, unknown>) => {
+      if (isSuspended) return;
       void onSubmitCard({ interruptId, payload });
     },
-    [onSubmitCard]
+    [isSuspended, onSubmitCard]
   );
 
   const activeIndex = useMemo(() => {
@@ -188,7 +197,10 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
         key={activeCard.interruptId}
         questions={parsedAsk.questions}
         showOptionValue={!hideAgentAskOptionDescription}
-        onSubmit={(answers) => onSubmitAgentAsk(activeCard, parsedAsk.questions, answers)}
+        onSubmit={(answers) => {
+          if (isSuspended) return;
+          onSubmitAgentAsk(activeCard, parsedAsk.questions, answers);
+        }}
       />
     );
   }
@@ -322,7 +334,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
               <DockIconButton
                 label={t('chat:interactive.dock.cancel')}
                 iconName={'common/closeLight'}
-                isDisabled={isCancelling}
+                isDisabled={isCancelling || isSuspended}
                 onClick={handleRequestCancelAll}
               />
             )}
@@ -337,6 +349,7 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
               isActive={activeCard.interruptId === card.interruptId}
               isSubmitting={submittingIds.has(card.interruptId)}
               isCancelling={isCancelling}
+              isSuspended={isSuspended}
               onSubmitSingle={handleSubmitSingleForm}
             />
           ))}
@@ -345,8 +358,9 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
             <SelectOptionsComponent
               key={activeCard.interruptId}
               interactiveParams={activeCard.params}
-              isDisabled={isActiveSubmitting || isCancelling}
+              isDisabled={isActiveSubmitting || isCancelling || isSuspended}
               onSelect={(value) => {
+                if (isSuspended) return;
                 void onSubmitCard({ interruptId: activeCard.interruptId, payload: value });
               }}
             />
@@ -361,7 +375,10 @@ const PendingInterruptDock = React.memo(function PendingInterruptDock({
                   key={activeCard.interruptId}
                   questions={parsedAsk.questions}
                   showOptionValue={!hideAgentAskOptionDescription}
-                  onSubmit={(answers) => onSubmitAgentAsk(activeCard, parsedAsk.questions, answers)}
+                  onSubmit={(answers) => {
+                    if (isSuspended) return;
+                    onSubmitAgentAsk(activeCard, parsedAsk.questions, answers);
+                  }}
                 />
               );
             })()}
