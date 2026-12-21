@@ -8,10 +8,16 @@ import {
 } from '@fastgpt/global/core/ai/skill/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
+import { unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
+import type { DbDialect, DbSession } from '@fastgpt/dal/db/types';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import {
   ChatRoleEnum,
@@ -26,8 +32,13 @@ import {
   insertAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import { clearChatCollection, countChatDocs, insertChatDoc } from '@test/utils/chatFixture';
-import { countChatItemDocs, insertChatItemDoc } from '@test/utils/chatItemFixture';
 import {
+  clearChatItemCollection,
+  countChatItemDocs,
+  insertChatItemDoc
+} from '@test/utils/chatItemFixture';
+import {
+  clearChatItemResponseCollection,
   countChatItemResponseDocs,
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
@@ -352,15 +363,264 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     };
   };
 
+  type MockOceanBaseExecutor = ReturnType<typeof createMockOceanBaseKysely>['db'];
+
+  const CHAT_OCEANBASE_TABLE_SPECS = [
+    { token: ChatRepoToken, table: 'chats', sourceTypeCol: 'source_type', sourceIdCol: 'app_id' },
+    {
+      token: ChatItemRepoToken,
+      table: 'chatitems',
+      sourceTypeCol: 'source_type',
+      sourceIdCol: 'app_id'
+    },
+    {
+      token: ChatItemResponseRepoToken,
+      table: 'chat_item_responses',
+      sourceTypeCol: 'source_type',
+      sourceIdCol: 'app_id'
+    },
+    {
+      token: ChatSubagentItemRepoToken,
+      table: 'chat_subagent_items',
+      sourceTypeCol: 'root_source_type',
+      sourceIdCol: 'root_source_id'
+    },
+    {
+      token: ChatCheckpointRepoToken,
+      table: 'chat_checkpoints',
+      sourceTypeCol: 'source_type',
+      sourceIdCol: 'source_id'
+    }
+  ] as const satisfies ReadonlyArray<{
+    token: {
+      supportsDialect: (dialect: DbDialect) => boolean;
+      resolveFactory: (dialect: DbDialect) => (runtime: DbRuntime) => object;
+    };
+    table:
+      | 'chats'
+      | 'chatitems'
+      | 'chat_item_responses'
+      | 'chat_subagent_items'
+      | 'chat_checkpoints';
+    sourceTypeCol: 'source_type' | 'root_source_type';
+    sourceIdCol: 'app_id' | 'root_source_id' | 'source_id';
+  }>;
+
+  type ChatOceanBaseTableSpec = (typeof CHAT_OCEANBASE_TABLE_SPECS)[number];
+  type ChatOceanBaseTableName = ChatOceanBaseTableSpec['table'];
+
+  const mockChatTokensMongoOnly = () => {
+    for (const spec of CHAT_OCEANBASE_TABLE_SPECS) {
+      vi.spyOn(spec.token, 'supportsDialect').mockImplementation(
+        (dialect: DbDialect) => dialect !== 'oceanbase'
+      );
+    }
+  };
+
+  const spyChatTokenOceanBaseCapability = (spec: ChatOceanBaseTableSpec) => {
+    const token = spec.token as {
+      supportsDialect: (dialect: DbDialect) => boolean;
+      resolveFactory: (dialect: DbDialect) => (runtime: DbRuntime) => object;
+    };
+    if (token.supportsDialect('oceanbase')) {
+      return;
+    }
+    const originalResolveFactory = token.resolveFactory.bind(token);
+    vi.spyOn(token, 'supportsDialect').mockReturnValue(true);
+    vi.spyOn(token, 'resolveFactory').mockImplementation((dialect: DbDialect) => {
+      if (dialect !== 'oceanbase') {
+        return originalResolveFactory(dialect);
+      }
+      return (runtime: DbRuntime) => ({
+        deleteBySource: async ({
+          sourceType,
+          sourceId,
+          limit,
+          tx
+        }: {
+          sourceType: ChatSourceTypeEnum;
+          sourceId: string;
+          limit?: number;
+          tx?: DbSession;
+        }): Promise<number> => {
+          const executor = (unwrapNativeDbSession<MockOceanBaseExecutor>(tx, {
+            dialect: 'oceanbase',
+            datasource: 'main'
+          }) ??
+            runtime.getOceanBaseExecutorResolver()({
+              datasource: 'main'
+            })) as MockOceanBaseExecutor;
+          const rows = await executor
+            .selectFrom(spec.table)
+            .select('_id')
+            .where(spec.sourceTypeCol, '=', sourceType)
+            .where(spec.sourceIdCol, '=', sourceId)
+            .limit(limit ?? 2000)
+            .execute();
+          if (rows.length === 0) {
+            return 0;
+          }
+          const res = await executor
+            .deleteFrom(spec.table)
+            .where(
+              '_id',
+              'in',
+              rows.map((row) => String(row._id))
+            )
+            .where(spec.sourceTypeCol, '=', sourceType)
+            .where(spec.sourceIdCol, '=', sourceId)
+            .executeTakeFirst();
+          return Number(res.numDeletedRows ?? 0n);
+        }
+      });
+    });
+  };
+
+  const enableOceanBaseChatCapabilityIfMissing = () => {
+    for (const spec of CHAT_OCEANBASE_TABLE_SPECS) {
+      spyChatTokenOceanBaseCapability(spec);
+    }
+  };
+
+  const configureOceanBaseSkillAndChatRuntime = async ({
+    skillId,
+    avatar,
+    populated
+  }: {
+    skillId: string;
+    avatar: string | null;
+    populated: boolean;
+  }) => {
+    const obChatTables: Record<ChatOceanBaseTableName, Set<string>> = {
+      chats: new Set(populated ? [createEntityId()] : []),
+      chatitems: new Set(populated ? [createEntityId()] : []),
+      chat_item_responses: new Set(populated ? [createEntityId()] : []),
+      chat_subagent_items: new Set(populated ? [createEntityId()] : []),
+      chat_checkpoints: new Set(populated ? [createEntityId()] : [])
+    };
+    const counts = {
+      agentSkills: 1,
+      agentSkillsVersions: 1,
+      resourcePermissions: 1
+    };
+    const insertedS3Ttls: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const deleteChatSqlRegex =
+      /^\s*delete\s+from\s+`(chats|chatitems|chat_item_responses|chat_subagent_items|chat_checkpoints)`/i;
+    const selectChatSqlRegex =
+      /^\s*select\b[\s\S]*\bfrom\s+`(chats|chatitems|chat_item_responses|chat_subagent_items|chat_checkpoints)`/i;
+
+    const { queries, obTxSpy } = await configureHybridRuntime((q) => {
+      const normalizedSql = q.sql.toLowerCase();
+
+      const deleteChatMatch = deleteChatSqlRegex.exec(q.sql);
+      if (deleteChatMatch) {
+        const table = deleteChatMatch[1].toLowerCase() as ChatOceanBaseTableName;
+        expect(q.parameters).toContain(ChatSourceTypeEnum.skillEdit);
+        expect(q.parameters).toContain(skillId);
+        const rows = obChatTables[table];
+        const matchedIds = q.parameters.filter(
+          (param): param is string => typeof param === 'string' && rows.has(param)
+        );
+        const deleted = matchedIds.length > 0 ? matchedIds.length : rows.size;
+        if (matchedIds.length > 0) {
+          for (const id of matchedIds) {
+            rows.delete(id);
+          }
+        } else {
+          rows.clear();
+        }
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+
+      const selectChatMatch = selectChatSqlRegex.exec(q.sql);
+      if (selectChatMatch) {
+        const table = selectChatMatch[1].toLowerCase() as ChatOceanBaseTableName;
+        expect(q.parameters).toContain(ChatSourceTypeEnum.skillEdit);
+        expect(q.parameters).toContain(skillId);
+        return { rows: [...obChatTables[table]].map((_id) => ({ _id })) };
+      }
+
+      if (normalizedSql.includes('from `s3_ttls`')) {
+        return { rows: [] };
+      }
+      if (normalizedSql.includes('update `s3_ttls`')) {
+        return { rows: [], numAffectedRows: 0n };
+      }
+      if (normalizedSql.includes('insert into `s3_ttls`')) {
+        insertedS3Ttls.push({ sql: q.sql, parameters: q.parameters });
+        return { rows: [], numAffectedRows: 1n };
+      }
+
+      if (normalizedSql.includes('delete from `agent_skills_versions`')) {
+        const deleted = counts.agentSkillsVersions;
+        counts.agentSkillsVersions = 0;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (normalizedSql.includes('delete from `resource_permissions`')) {
+        const deleted = counts.resourcePermissions;
+        counts.resourcePermissions = 0;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (normalizedSql.includes('delete from `agent_skills`')) {
+        const deleted = counts.agentSkills;
+        counts.agentSkills = 0;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (normalizedSql.includes('from `agent_skills`')) {
+        if (counts.agentSkills === 0) {
+          return { rows: [] };
+        }
+        if (normalizedSql.includes('where `_id` = ?')) {
+          return {
+            rows: [
+              {
+                _id: skillId,
+                parent_id: null,
+                type: AgentSkillTypeEnum.skill,
+                avatar
+              }
+            ]
+          };
+        }
+        if (normalizedSql.includes('`delete_time` is not null')) {
+          return { rows: [{ _id: skillId }] };
+        }
+        if (normalizedSql.includes('for update')) {
+          return { rows: [{ _id: skillId }] };
+        }
+        return { rows: [] };
+      }
+
+      return { rows: [], numAffectedRows: 1n };
+    });
+
+    const getChatCounts = () => ({
+      chats: obChatTables.chats.size,
+      chatitems: obChatTables.chatitems.size,
+      chat_item_responses: obChatTables.chat_item_responses.size,
+      chat_subagent_items: obChatTables.chat_subagent_items.size,
+      chat_checkpoints: obChatTables.chat_checkpoints.size
+    });
+
+    return { queries, obTxSpy, insertedS3Ttls, counts, getChatCounts };
+  };
+
   const cleanupSkillChatInMongo = async (skillId: string) => {
-    const db = connectionMongo.connection.db!;
-    const appId = new Types.ObjectId(skillId);
+    const sourceType = ChatSourceTypeEnum.skillEdit;
     await Promise.all([
-      clearChatCollection({ appId }),
-      db.collection('chatitems').deleteMany({ appId }),
-      db.collection('chatitemresponses').deleteMany({ appId }),
-      db.collection('chat_subagent_items').deleteMany({ rootSourceId: appId }),
-      db.collection('chat_checkpoints').deleteMany({ sourceId: appId })
+      clearChatCollection({ appId: skillId }),
+      clearChatItemCollection({ appId: skillId }),
+      clearChatItemResponseCollection({ appId: skillId }),
+      injectRepo(ChatSubagentItemRepoToken).deleteBySource({
+        sourceType,
+        sourceId: skillId,
+        limit: 100
+      }),
+      chatCheckpointService.deleteBySource({
+        sourceType,
+        sourceId: skillId,
+        limit: 100
+      })
     ]);
   };
 
@@ -453,6 +713,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       const seededChat = populated ? await seedSkillChatInMongo({ teamId, tmbId, skillId }) : null;
 
       try {
+        mockChatTokensMongoOnly();
         const { obTxSpy } = await configureHybridRuntime((q) => {
           if (q.sql.includes('from `agent_skills`')) {
             if (q.sql.includes('where `_id` = ?')) {
@@ -502,6 +763,21 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
             subagentRuns: 1,
             hasCheckpoint: true
           });
+          await cleanupSkillChatInMongo(skillId);
+          expect(
+            await readSkillChatCountsInMongo({
+              teamId,
+              skillId,
+              chatId: seededChat.chatId,
+              subSessionId: seededChat.subSessionId
+            })
+          ).toEqual({
+            chats: 0,
+            chatItems: 0,
+            chatItemResponses: 0,
+            subagentRuns: 0,
+            hasCheckpoint: false
+          });
         }
       } finally {
         await closeDbRuntime();
@@ -520,6 +796,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const seededChat = await seedSkillChatInMongo({ teamId, tmbId, skillId });
 
     try {
+      mockChatTokensMongoOnly();
       await configureHybridRuntime(() => ({ rows: [], numAffectedRows: 0n }));
 
       await expect(
@@ -550,11 +827,192 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         subagentRuns: 1,
         hasCheckpoint: true
       });
+      await cleanupSkillChatInMongo(skillId);
+      expect(
+        await readSkillChatCountsInMongo({
+          teamId,
+          skillId,
+          chatId: seededChat.chatId,
+          subSessionId: seededChat.subSessionId
+        })
+      ).toEqual({
+        chats: 0,
+        chatItems: 0,
+        chatItemResponses: 0,
+        subagentRuns: 0,
+        hasCheckpoint: false
+      });
     } finally {
       await closeDbRuntime();
       configureDalRuntime({ dialect: 'mongo' });
       await cleanupSkillChatInMongo(skillId);
     }
+  });
+
+  it.each([
+    { label: 'no avatar, empty chat', avatar: null, populated: false },
+    {
+      label: 'S3 avatar, empty chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: false
+    },
+    { label: 'no avatar, populated chat', avatar: null, populated: true },
+    {
+      label: 'S3 avatar, populated chat',
+      avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: true
+    }
+  ])(
+    'completes non-folder skill hard delete on OceanBase when all five chat repos support OceanBase ($label)',
+    async ({ avatar, populated }) => {
+      const teamId = createEntityId();
+      const skillId = createEntityId();
+      const deleteSandboxesSpy = vi
+        .spyOn(sandboxSourceCleanup, 'deleteSkillEditSandboxes')
+        .mockResolvedValue(undefined);
+      const realAvatarSource = new s3AvatarSource.S3AvatarSource();
+      vi.spyOn(s3AvatarSource, 'getS3AvatarSource').mockReturnValue(realAvatarSource);
+      const baseChatSource = s3ChatSource.getS3ChatSource();
+      vi.spyOn(s3ChatSource, 'getS3ChatSource').mockReturnValue(baseChatSource);
+      const scheduleChatFilesDeletionByPrefixSpy = vi
+        .spyOn(baseChatSource, 'scheduleChatFilesDeletionByPrefix')
+        .mockResolvedValue(undefined);
+      vi.spyOn(s3LifecycleDispatcher, 'flushS3TtlRecords').mockResolvedValue(undefined);
+
+      enableOceanBaseChatCapabilityIfMissing();
+      const { queries, obTxSpy, insertedS3Ttls, counts, getChatCounts } =
+        await configureOceanBaseSkillAndChatRuntime({
+          skillId,
+          avatar,
+          populated
+        });
+
+      const job = { data: { teamId, skillId } } as Job<AgentSkillDeleteJobData>;
+      await expect(agentSkillDeleteProcessor(job)).resolves.toBeUndefined();
+
+      expect(deleteSandboxesSpy).toHaveBeenCalledTimes(1);
+      expect(deleteSandboxesSpy).toHaveBeenCalledWith([skillId]);
+      expect(obTxSpy).toHaveBeenCalledTimes(2);
+      for (const call of obTxSpy.mock.calls) {
+        expect(call[0]).not.toHaveProperty('timeoutScope', 'commit');
+      }
+
+      for (const spec of CHAT_OCEANBASE_TABLE_SPECS) {
+        expect(
+          queries.some((q) => new RegExp(`\\bfrom\\s+\`${spec.table}\``, 'i').test(q.sql))
+        ).toBe(true);
+        if (populated) {
+          expect(
+            queries.some((q) =>
+              new RegExp(`^\\s*delete\\s+from\\s+\`${spec.table}\``, 'i').test(q.sql)
+            )
+          ).toBe(true);
+        }
+      }
+      expect(getChatCounts()).toEqual({
+        chats: 0,
+        chatitems: 0,
+        chat_item_responses: 0,
+        chat_subagent_items: 0,
+        chat_checkpoints: 0
+      });
+
+      expect(
+        queries.some((q) => q.sql.toLowerCase().includes('delete from `agent_skills_versions`'))
+      ).toBe(true);
+      expect(
+        queries.some((q) => q.sql.toLowerCase().includes('delete from `resource_permissions`'))
+      ).toBe(true);
+      expect(queries.some((q) => q.sql.toLowerCase().includes('delete from `agent_skills`'))).toBe(
+        true
+      );
+      expect(counts).toEqual({
+        agentSkills: 0,
+        agentSkillsVersions: 0,
+        resourcePermissions: 0
+      });
+
+      expect(scheduleChatFilesDeletionByPrefixSpy).toHaveBeenCalledWith({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        tx: expect.objectContaining({ dialect: 'oceanbase' })
+      });
+      expect(
+        insertedS3Ttls.some((entry) =>
+          entry.parameters.includes(
+            buildToolOutputSpillPrefix({
+              sourceType: ChatSourceTypeEnum.skillEdit,
+              sourceId: skillId
+            })
+          )
+        )
+      ).toBe(true);
+      expect(
+        insertedS3Ttls.some((entry) =>
+          entry.parameters.includes(getSkillPackagePrefix({ teamId, skillId }))
+        )
+      ).toBe(true);
+      if (avatar !== null) {
+        expect(
+          insertedS3Ttls.some((entry) => entry.parameters.includes('avatar/team/my-avatar.png'))
+        ).toBe(true);
+      }
+    }
+  );
+
+  it('completes deleteChatResourcesBySource(skillEdit) on OceanBase when all five chat repos support OceanBase', async () => {
+    const skillId = createEntityId();
+    const baseChatSource = s3ChatSource.getS3ChatSource();
+    vi.spyOn(s3ChatSource, 'getS3ChatSource').mockReturnValue(baseChatSource);
+    const scheduleChatFilesDeletionByPrefixSpy = vi
+      .spyOn(baseChatSource, 'scheduleChatFilesDeletionByPrefix')
+      .mockResolvedValue(undefined);
+    vi.spyOn(s3LifecycleDispatcher, 'flushS3TtlRecords').mockResolvedValue(undefined);
+
+    enableOceanBaseChatCapabilityIfMissing();
+    const { queries, obTxSpy, insertedS3Ttls, getChatCounts } =
+      await configureOceanBaseSkillAndChatRuntime({
+        skillId,
+        avatar: null,
+        populated: true
+      });
+
+    await expect(
+      deleteChatResourcesBySource({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId
+      })
+    ).resolves.toBeUndefined();
+
+    expect(obTxSpy).toHaveBeenCalledTimes(1);
+    expect(obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    for (const spec of CHAT_OCEANBASE_TABLE_SPECS) {
+      expect(
+        queries.some((q) => new RegExp(`^\\s*delete\\s+from\\s+\`${spec.table}\``, 'i').test(q.sql))
+      ).toBe(true);
+    }
+    expect(getChatCounts()).toEqual({
+      chats: 0,
+      chatitems: 0,
+      chat_item_responses: 0,
+      chat_subagent_items: 0,
+      chat_checkpoints: 0
+    });
+    expect(scheduleChatFilesDeletionByPrefixSpy).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: skillId,
+      tx: expect.objectContaining({ dialect: 'oceanbase' })
+    });
+    expect(
+      insertedS3Ttls.some((entry) =>
+        entry.parameters.includes(
+          buildToolOutputSpillPrefix({
+            sourceType: ChatSourceTypeEnum.skillEdit,
+            sourceId: skillId
+          })
+        )
+      )
+    ).toBe(true);
   });
 
   it.each([
