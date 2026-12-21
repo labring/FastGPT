@@ -349,9 +349,25 @@ const mapProjectedRow = (
   return mapped;
 };
 
+const sqlAdminFeedbackIsTruthy = () =>
+  sql<number>`CASE
+    WHEN admin_feedback IS NULL THEN 0
+    WHEN JSON_TYPE(admin_feedback) = 'NULL' THEN 0
+    WHEN JSON_TYPE(admin_feedback) = 'BOOLEAN' THEN IF(admin_feedback = CAST('true' AS JSON), 1, 0)
+    WHEN JSON_TYPE(admin_feedback) IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL') THEN IF(CAST(admin_feedback AS DOUBLE) = 0, 0, 1)
+    ELSE 1
+  END`;
+
+const isAdminFeedbackTruthy = (value: unknown): boolean =>
+  value !== null && value !== undefined && value !== false && value !== 0 && !Number.isNaN(value);
+
 const sumFiniteResponseDataPoints = (rawResponseData: unknown, jsonType: unknown): number => {
   const parsed = decodeOceanBaseThreeStateJson(rawResponseData, jsonType);
-  if (!Array.isArray(parsed)) return 0;
+  if (parsed === undefined || parsed === null) return 0;
+  if (!Array.isArray(parsed)) {
+    // 对齐 Mongo `$reduce({ input: { $ifNull: ['$responseData', []] } })`：仅缺失和 null 归零，其余非数组拒绝。
+    throw new TypeError(`Invalid legacy inline responseData: expected array, got ${typeof parsed}`);
+  }
   let total = 0;
   for (const node of parsed) {
     if (!isPlainRecord(node)) continue;
@@ -2599,11 +2615,7 @@ export class OceanBaseChatItemRepository
           sql<number | string | null>`SUM(CASE WHEN obj = 'AI' THEN 1 ELSE 0 END)`.as(
             'aiMessageCount'
           ),
-          sql<
-            number | string | null
-          >`SUM(CASE WHEN admin_feedback IS NOT NULL AND JSON_TYPE(admin_feedback) != 'NULL' THEN 1 ELSE 0 END)`.as(
-            'adminMark'
-          ),
+          sql<number | string | null>`SUM(${sqlAdminFeedbackIsTruthy()})`.as('adminMark'),
           sql<
             number | string | null
           >`SUM(CASE WHEN user_good_feedback IS NOT NULL THEN 1 ELSE 0 END)`.as('goodFeedback'),
@@ -2820,7 +2832,7 @@ export class OceanBaseChatItemRepository
             row.admin_feedback_json_type
           );
           // 对齐 Mongo `$filter` + `$ifNull`：仅排除缺失/null/false/0，保留空串与 JSON 语法字符串。
-          if (af !== null && af !== undefined && af !== false && af !== 0 && !Number.isNaN(af)) {
+          if (isAdminFeedbackTruthy(af)) {
             bucket.markItems.push({ _id: itemId, adminFeedback: af });
           }
         }

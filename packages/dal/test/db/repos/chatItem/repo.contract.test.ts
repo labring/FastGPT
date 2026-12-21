@@ -1957,6 +1957,61 @@ describe('ChatItemRepository behavioral contract suite', () => {
             needAnnotated: false
           })
         ).rejects.toThrow();
+
+        // Must-Fix 2: 非数组历史内联 responseData（例如字符串 '[]'）在两类积分聚合中均与 Mongo `$reduce` 一致拒绝。
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-bad-str',
+              dataId: 'pts-bad-str',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: '[]',
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-bad-str',
+              data_id: 'pts-bad-str',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify('[]'),
+              delete_time: null
+            }
+          });
+        }
+        await expect(
+          repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad-str']
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.aggregateAppLogExportStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad-str'],
+            needResponseTime: false,
+            needPoints: true,
+            needFeedback: false,
+            needCustomFeedback: false,
+            needAnnotated: false
+          })
+        ).rejects.toThrow();
       });
 
       it('enforces atomic Workflow Builder version CAS and task reference queries', async () => {
@@ -2693,25 +2748,6 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 tmbId,
                 sourceType: ChatSourceTypeEnum.app,
                 sourceId: appId,
-                chatId: 'explain-ci',
-                dataId: 'ci-e1',
-                obj: ChatRoleEnum.AI,
-                value: [
-                  {
-                    text: { content: 'ok' },
-                    contextCheckpoint: 'ckpt-1',
-                    plan: { steps: [] },
-                    workflowBuilderVersion: makeWorkflowBuilderVersion(2)
-                  }
-                ],
-                citeCollectionIds: ['col-1'],
-                userGoodFeedback: 'nice'
-              },
-              {
-                teamId,
-                tmbId,
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId: appId,
                 chatId: 'explain-ci-del',
                 dataId: 'ci-del-1',
                 obj: ChatRoleEnum.AI
@@ -2736,6 +2772,73 @@ describe('ChatItemRepository behavioral contract suite', () => {
               }
             ]
           });
+          // 按严格递增 _id 顺序插入 ci-e0 < ci-e1 < ci-e2，确保 existsInIdDirection / findPairedIdByDataIdAndRole / interactive 真实命中。
+          const [ciE0] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: 'q0' } }]
+              }
+            ]
+          });
+          const [ciE1] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI,
+                value: [
+                  {
+                    text: { content: 'ok' },
+                    contextCheckpoint: 'ckpt-1',
+                    plan: { steps: [] },
+                    workflowBuilderVersion: makeWorkflowBuilderVersion(2)
+                  }
+                ],
+                citeCollectionIds: ['col-1'],
+                userGoodFeedback: 'nice',
+                customFeedbacks: ['cf-1']
+              }
+            ]
+          });
+          const [ciE2] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e2',
+                obj: ChatRoleEnum.AI,
+                value: [
+                  {
+                    text: { content: 'wait' },
+                    interactive: {
+                      type: 'userSelect',
+                      params: {
+                        description: 'Pick',
+                        userSelectOptions: [{ key: 'a', value: 'A' }]
+                      },
+                      interruptId: 'int-explain',
+                      status: 'pending'
+                    }
+                  }
+                ]
+              }
+            ]
+          });
+          const explainWbVersion = makeWorkflowBuilderVersion(3);
           await sql`ANALYZE TABLE chatitems`.execute(obDb);
           const scope = {
             sourceType: ChatSourceTypeEnum.app,
@@ -2756,13 +2859,78 @@ describe('ChatItemRepository behavioral contract suite', () => {
               await repo.findByDataId({ ...scope, dataId: 'ci-e1', fields: ['dataId'] })
             ).not.toBeNull();
             expect(
+              await repo.findActiveRefByDataId({
+                ...scope,
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI
+              })
+            ).toMatchObject({ _id: ciE1!._id, dataId: 'ci-e1' });
+            expect(await repo.findTimeByDataId({ ...scope, dataId: 'ci-e1' })).not.toBeNull();
+            expect(
+              await repo.findAiInlineResponseByDataId({ ...scope, dataId: 'ci-e1' })
+            ).not.toBeNull();
+            expect(
+              await repo.findAiUserFeedbackByDataId({ ...scope, dataId: 'ci-e1' })
+            ).not.toBeNull();
+            expect(await repo.findLogPushItemById({ id: ciE1!._id })).toMatchObject({
+              _id: ciE1!._id,
+              dataId: 'ci-e1'
+            });
+            expect(
+              await repo.findActiveAiForInteractiveUpdate({ ...scope, dataId: 'ci-e2' })
+            ).toMatchObject({ _id: ciE2!._id });
+            expect(await repo.findLatestActiveInteractiveTail(scope)).toMatchObject({
+              _id: ciE2!._id
+            });
+            expect(
+              await repo.findActiveValueByScope({
+                ...scope,
+                teamId,
+                tmbId,
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI
+              })
+            ).not.toBeNull();
+            expect(await repo.countByChat(scope)).toBe(3);
+            expect(
+              await repo.findPairedIdByDataIdAndRole({
+                ...scope,
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                direction: 'before',
+                anchorId: ciE1!._id
+              })
+            ).toBe(ciE0!._id);
+            expect(
+              await repo.existsInIdDirection({
+                ...scope,
+                direction: 'before',
+                anchorId: ciE1!._id
+              })
+            ).toBe(true);
+            expect(
+              await repo.existsInIdDirection({
+                ...scope,
+                obj: ChatRoleEnum.AI,
+                direction: 'after',
+                anchorId: ciE1!._id
+              })
+            ).toBe(true);
+            expect(
+              await repo.findExistingDataId({
+                ...scope,
+                dataIds: ['ci-e1'],
+                obj: ChatRoleEnum.AI
+              })
+            ).toBe('ci-e1');
+            expect(
               await repo.listByChat({
                 ...scope,
                 fields: ['dataId'],
                 sortDirection: 'desc',
                 limit: 20
               })
-            ).toHaveLength(1);
+            ).toHaveLength(3);
             expect(
               await repo.findLatestContextCheckpoint({ ...scope, fields: ['dataId'] })
             ).not.toBeNull();
@@ -2779,7 +2947,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
                   chatIds: ['explain-ci']
                 })
               ).get('explain-ci')?.messageCount
-            ).toBe(1);
+            ).toBe(3);
             expect(
               (
                 await repo.aggregateAppLogExportStats({
@@ -2793,7 +2961,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
                   needAnnotated: true
                 })
               ).get('explain-ci')?.messageCount
-            ).toBe(1);
+            ).toBe(3);
             expect(
               await repo.listWorkflowBuilderTaskReferenceItems({
                 ...scope,
@@ -2835,6 +3003,95 @@ describe('ChatItemRepository behavioral contract suite', () => {
               })
             ).toBe(true);
             expect(
+              await repo.updateAdminFeedback({
+                ...scope,
+                dataId: 'ci-e1',
+                adminFeedback: {
+                  q: 'q-ex',
+                  a: 'a-ex',
+                  feedbackDataId: 'fb-ex',
+                  datasetId: createEntityId(),
+                  collectionId: createEntityId()
+                },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateFeedbackReadStatus({
+                ...scope,
+                dataId: 'ci-e1',
+                isRead: true,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.removeCustomFeedbackAtIndex({
+                ...scope,
+                dataId: 'ci-e1',
+                index: 0,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.setAiErrorMsg({
+                ...scope,
+                dataId: 'ci-e1',
+                errorMsg: 'explain error',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateInteractiveCardStatus({
+                ...scope,
+                aiChatItemDataId: 'ci-e2',
+                interruptIds: ['int-explain'],
+                fromStatus: 'pending',
+                toStatus: 'submitted',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.patchValueInteractiveEntries({
+                id: ciE2!._id,
+                updates: [{ index: 0, interactive: null }],
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateInteractiveAiItem({
+                id: ciE2!._id,
+                expectedVersion: 0,
+                data: { value: [{ text: { content: 'wait-updated' } }], durationSeconds: 1 },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.finalizePreparedItem({
+                ...scope,
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                data: { value: [{ text: { content: 'q0-final' } }] },
+                tx
+              })
+            ).toBe(ciE0!._id);
+            expect(
+              await repo.prependWorkflowBuilderVersionIfAbsent({
+                ...scope,
+                tmbId,
+                dataId: 'ci-e2',
+                version: explainWbVersion,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.commitWorkflowBuilderVersionApplied({
+                id: ciE2!._id,
+                checksum: explainWbVersion.checksum,
+                appliedVersion: { ...explainWbVersion, appliedAt: '2026-12-01T00:05:00.000Z' },
+                tx
+              })
+            ).toBe(true);
+            expect(
               await repo.softDeleteByDataIds({
                 ...multiScope,
                 dataIds: ['ci-m1', 'ci-m2'],
@@ -2849,7 +3106,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
                 toChatId: 'explain-ci-rebound',
                 tx
               })
-            ).toBe(1);
+            ).toBe(3);
             expect(
               await repo.deleteBySource({
                 sourceType: ChatSourceTypeEnum.app,
@@ -2861,27 +3118,33 @@ describe('ChatItemRepository behavioral contract suite', () => {
             ).toBe(1);
           });
           const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
-          expect(plans.length).toBeGreaterThanOrEqual(17);
+          expect(plans.length).toBeGreaterThanOrEqual(45);
           for (const { sql: qSql, plan } of plans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            const whereIdx = qSql.search(/\bwhere\b/i);
+            const whereClause = whereIdx >= 0 ? qSql.slice(whereIdx) : '';
             const expectedIndex = (() => {
-              if (/has_context_checkpoint/i.test(qSql)) return /fg_ci_src_chat_ckpt_id/i;
-              if (/has_plan/i.test(qSql)) return /fg_ci_src_chat_plan_id/i;
-              if (/has_workflow_builder_version/i.test(qSql)) {
+              if (
+                /^\s*(?:select\b[\s\S]*\bfrom|update)\s+`?chatitems`?\b.*\bwhere\s+`_id`\s*=/i.test(
+                  qSql
+                )
+              ) {
+                return /PRIMARY|range_key\(\[chatitems\._id\]\)/i;
+              }
+              if (/has_context_checkpoint/i.test(whereClause)) return /fg_ci_src_chat_ckpt_id/i;
+              if (/has_plan/i.test(whereClause)) return /fg_ci_src_chat_plan_id/i;
+              if (/has_workflow_builder_version/i.test(whereClause)) {
                 return /fg_ci_src_chat_wbv_id|fg_ci_src_chat_del_id/i;
               }
-              if (/data_id_hash/i.test(qSql)) {
-                return /delete_time.*is\s+null/i.test(qSql)
+              if (/data_id_hash/i.test(whereClause)) {
+                return /delete_time.*is\s+null/i.test(whereClause)
                   ? /fg_ci_src_chat_data|fg_ci_src_chat_del_id/i
                   : /fg_ci_src_chat_data/i;
-              }
-              if (/^\s*update\s+`?chatitems`?.*where\s+`_id`\s*=/i.test(qSql)) {
-                return /PRIMARY|range_key\(\[chatitems\._id\]\)/i;
               }
               if (/^\s*delete\s+from\s+`?chatitems`?/i.test(qSql)) {
                 return /PRIMARY|range_key\(\[chatitems\._id\]\)|fg_ci_src_chat_data|fg_ci_src_chat_del_id/i;
               }
-              if (/delete_time.*is\s+null/i.test(qSql)) {
+              if (/delete_time.*is\s+null/i.test(whereClause)) {
                 return /fg_ci_src_chat_del_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_data/i;
               }
               return /fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
@@ -3311,6 +3574,93 @@ describe('ChatItemRepository behavioral contract suite', () => {
             .map((item) => [item.dataId, item.adminFeedback])
         );
         expect(actualMarkItems).toStrictEqual(expectedMarkItems);
+        expect(actualMarkItems.size).toBe(11);
+
+        // Must-Fix 1: 同一 15 样本会话的列表 adminMark 与导出 markItems 计数必须 1:1 一致（均为 11）。
+        const pageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: [chatId]
+        });
+        expect(pageStats.get(chatId)?.adminMark).toBe(11);
+
+        // 单独核验原生 JSON false / 0 / 0.0 在列表和导出两端均为 0。
+        const falsyCases: ReadonlyArray<{ suffix: string; value: unknown }> = [
+          { suffix: 'bool-false', value: false },
+          { suffix: 'int-zero', value: 0 },
+          { suffix: 'double-zero', value: 0.0 }
+        ];
+        const falsyChatIds: string[] = [];
+        for (const fc of falsyCases) {
+          const fcChatId = `${chatId}-${fc.suffix}`;
+          falsyChatIds.push(fcChatId);
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                chatId: fcChatId,
+                dataId: `fb-solo-${fc.suffix}`,
+                obj: ChatRoleEnum.AI,
+                value: [],
+                deleteTime: null,
+                adminFeedback: fc.value
+              }
+            });
+          } else {
+            const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+              datasource: 'main',
+              useReadReplica: false
+            }) as import('kysely').Kysely<ChatItemDatabase>;
+            await obDb
+              .insertInto(ChatItemTableName)
+              .values({
+                _id: createEntityId(),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: appId,
+                chat_id: Buffer.from(fcChatId, 'utf8'),
+                data_id: `fb-solo-${fc.suffix}`,
+                obj: ChatRoleEnum.AI,
+                value: sqlOceanBaseJson([]),
+                admin_feedback:
+                  fc.suffix === 'double-zero'
+                    ? sql<string>`CAST('0.0' AS JSON)`
+                    : sqlOceanBaseJson(fc.value),
+                user_good_feedback_is_null: 0,
+                user_bad_feedback_is_null: 0,
+                has_context_checkpoint: 0,
+                has_plan: 0,
+                has_workflow_builder_version: 0,
+                delete_time: null
+              })
+              .execute();
+          }
+        }
+        const falsyPageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: falsyChatIds
+        });
+        const falsyExportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: falsyChatIds,
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: false,
+          needCustomFeedback: false,
+          needAnnotated: true
+        });
+        for (const fcChatId of falsyChatIds) {
+          expect(falsyPageStats.get(fcChatId)?.adminMark, fcChatId).toBe(0);
+          expect(falsyExportStats.get(fcChatId)?.markItems ?? [], fcChatId).toHaveLength(0);
+        }
       });
 
       if (backend.dialect === 'oceanbase') {

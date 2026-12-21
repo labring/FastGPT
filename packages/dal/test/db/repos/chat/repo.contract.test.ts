@@ -1820,6 +1820,18 @@ describe('ChatRepository live contract', () => {
             chatId: 'expired-page-2',
             updateTime: new Date(now.getTime() - 5000)
           });
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.workflowBuilder,
+              sourceId: appId,
+              chatId: 'explain-wb-chat',
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.test },
+              source: ChatSourceEnum.test,
+              now
+            }
+          });
           await sql`ANALYZE TABLE chats`.execute(obDb);
 
           const capture = createOceanBaseExplainCapture({
@@ -1827,6 +1839,9 @@ describe('ChatRepository live contract', () => {
             repoToken: ChatRepoToken
           });
           let expiredBatch: Awaited<ReturnType<typeof repo.listExpiredForCleanup>> = [];
+          let publishGuard: Awaited<ReturnType<typeof repo.findPublishSourceGuardBySourceChatId>> =
+            null;
+          const cleanupSampleId = pendingCleanupRows[0]!.cleanup_id;
           const nonTxCaptured = await capture.captureNonTx(async () => {
             expect(
               await repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 2 })
@@ -1838,6 +1853,8 @@ describe('ChatRepository live contract', () => {
                 limit: 2
               })
             ).toHaveLength(2);
+            // 6 log-chat-* + 101 pendingCleanupRows + 2 expired-page-* share appId inside the time window.
+            expect(await repo.countAppLogs({ filter })).toBe(109);
             const exported = await Array.fromAsync(
               repo.openAppLogExportStream({
                 filter,
@@ -1854,11 +1871,90 @@ describe('ChatRepository live contract', () => {
                 limit: 5
               })
             ).toMatchObject({ total: expect.any(Number) });
-            await repo.findInitDetailBySourceChatId({
+            expect(
+              await repo.findInitDetailBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0'
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.findLogPushBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0'
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.existsByScope({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                teamId,
+                tmbId,
+                activeOnly: true
+              })
+            ).toBe(true);
+            expect(
+              await repo.findAuthCheckBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0'
+              })
+            ).not.toBeNull();
+            publishGuard = await repo.findPublishSourceGuardBySourceChatId({
               sourceType: ChatSourceTypeEnum.app,
               sourceId: appId,
               chatId: 'log-chat-0'
             });
+            expect(publishGuard).not.toBeNull();
+            expect(
+              await repo.findVariablesBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0'
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.findMetadataBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                teamId,
+                tmbId,
+                activeOnly: true
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.findTitleStateBySourceChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0'
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.findWorkflowBuilderTaskSlot({
+                sourceId: appId,
+                teamId,
+                tmbId,
+                chatId: 'explain-wb-chat',
+                taskHashKey: 'hash_explain'
+              })
+            ).not.toBeNull();
+            expect(
+              (
+                await repo.listActiveChatIdsByHistoryScope({
+                  scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId }
+                })
+              ).length
+            ).toBeGreaterThanOrEqual(6);
+            expect(
+              await repo.listCleanupBatch({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                cleanupId: cleanupSampleId
+              })
+            ).toHaveLength(1);
             const exp1 = await repo.listExpiredForCleanup({ teamId, before: now, limit: 1 });
             expect(exp1).toHaveLength(1);
             expiredBatch = exp1;
@@ -1905,6 +2001,119 @@ describe('ChatRepository live contract', () => {
                 tx
               })
             ).toBe(true);
+            expect(
+              await repo.updateHistoryFields({
+                scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+                chatId: 'log-chat-0',
+                data: { customTitle: 'explain-custom', top: true, updateTime: now },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateInteractiveRound({
+                data: {
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'log-chat-0',
+                  updateTime: now,
+                  llmInputTokensDelta: 1,
+                  llmOutputTokensDelta: 1,
+                  errorCountDelta: 0
+                },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.markRoundFailed({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                updateTime: now,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateGeneratedTitle({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                title: 'explain-title',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.syncFeedbackFlags({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'log-chat-0',
+                flags: {
+                  hasGoodFeedback: true,
+                  hasBadFeedback: false,
+                  hasUnreadGoodFeedback: true,
+                  hasUnreadBadFeedback: false
+                },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.compareAndSetPublishSource({
+                data: {
+                  id: publishGuard!._id,
+                  teamId,
+                  guardMode: 'publishSourceAndUser',
+                  expectedPublishSource: publishGuard!.publishSource,
+                  expectedOutLinkUid: publishGuard!.outLinkUid,
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatId: 'log-chat-0',
+                  tmbId,
+                  publishSource: { type: ChatSourceEnum.online },
+                  source: ChatSourceEnum.online,
+                  now
+                },
+                tx
+              })
+            ).toBe(true);
+            const explainWbTask = { taskId: 'wb-task-explain', state: 'running' };
+            expect(
+              await repo.compareAndSetWorkflowBuilderTask({
+                sourceId: appId,
+                teamId,
+                tmbId,
+                chatId: 'explain-wb-chat',
+                taskHashKey: 'hash_explain',
+                task: explainWbTask,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.clearWorkflowBuilderCurrentTask({
+                sourceId: appId,
+                teamId,
+                tmbId,
+                chatId: 'explain-wb-chat',
+                expectedTask: explainWbTask,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.softDeleteByHistoryScope({
+                scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
+                chatId: 'log-chat-1',
+                deleteTime: now,
+                tx
+              })
+            ).toBe(1);
+            expect(
+              await repo.markCleanupBatch({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                scope: { teamId },
+                chatIds: ['log-chat-2'],
+                cleanupId: createEntityId(),
+                tx
+              })
+            ).toBe(1);
             expect(
               await repo.finalizeRound({
                 data: {
@@ -1954,14 +2163,18 @@ describe('ChatRepository live contract', () => {
           const tablePlans = plans.filter(
             ({ sql: qSql }) => !/^\s*select\s+utc_timestamp\(/i.test(qSql)
           );
-          expect(tablePlans.length).toBeGreaterThanOrEqual(19);
+          expect(tablePlans.length).toBeGreaterThanOrEqual(40);
           for (const { sql: qSql, plan } of tablePlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
             const whereIdx = qSql.search(/\bwhere\b/i);
             const whereClause = whereIdx >= 0 ? qSql.slice(whereIdx) : '';
             const expectedIndex = (() => {
               if (/^\s*select\s+`cleanup_id`/i.test(qSql)) return /fg_chats_pending_cleanup/i;
+              if (/`cleanup_id`\s*=\s*\?/i.test(whereClause)) return /fg_chats_src_cleanup/i;
               if (/^\s*select\s+distinct\s+`team_id`/i.test(qSql)) return /fg_chats_utime_team/i;
+              if (/`_id`\s*=\s*\?/i.test(whereClause)) {
+                return /PRIMARY|range_key\(\[chats\._id\]\)/i;
+              }
               if (/`team_id`\s*=\s*\?\s+and\s+`update_time`\s*<\s*\?/i.test(whereClause)) {
                 return /fg_chats_retention_cursor/i;
               }
@@ -1981,7 +2194,9 @@ describe('ChatRepository live contract', () => {
                 return /fg_chats_app_tmb_utime/i;
               }
               if (/`update_time`\s+is\s+not\s+null/i.test(whereClause)) {
-                return /fg_chats_app_utime_id/i;
+                return /^\s*select\s+count\(\*\)/i.test(qSql)
+                  ? /fg_chats_app_utime_id|fg_chats_src_app_chat_u/i
+                  : /fg_chats_app_utime_id/i;
               }
               if (/^\s*delete\s+from\s+`?chats`?/i.test(qSql)) {
                 return /PRIMARY|range_key\(\[chats\._id\]\)|fg_chats_src_app_chat_u/i;
