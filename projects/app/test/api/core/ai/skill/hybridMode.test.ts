@@ -26,6 +26,10 @@ import {
   updateOneAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
+import {
+  createHybridAuthReadOnlyMockExecutor,
+  type HybridAuthOwnerIdentity
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,6 +45,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
   });
 
   const enableHybridRuntime = async ({
+    owner,
     inheritPermission = false,
     skillId,
     teamId,
@@ -51,6 +56,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     txInheritPermission,
     flipOnMoveUpdate = false
   }: {
+    /** OB-15 后鉴权查询会访问 OceanBase 身份/团队表；传入后复用共享只读鉴权夹具。 */
+    owner: HybridAuthOwnerIdentity;
     inheritPermission?: boolean;
     skillId?: string;
     teamId?: string;
@@ -62,9 +69,10 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     txInheritPermission?: boolean;
     /** 若为 true，模拟复核 SELECT 之后、moveById UPDATE 之前发生并发翻转（CAS 命中 0 行）。 */
     flipOnMoveUpdate?: boolean;
-  } = {}) => {
+  }) => {
     let inTx = false;
-    const { db, queries } = createMockOceanBaseKysely((q) => {
+    const authMock = createHybridAuthReadOnlyMockExecutor(undefined, { owner });
+    const { db, queries } = createMockOceanBaseKysely(async (q) => {
       if (q.sql.includes('from `agent_skills`')) {
         if (!skillId || !teamId || !tmbId) {
           return { rows: [] };
@@ -100,6 +108,15 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       }
       if (flipOnMoveUpdate && q.sql.startsWith('update `agent_skills` set `parent_id`')) {
         return { rows: [], numAffectedRows: 0n };
+      }
+      const lowerSql = q.sql.trim().toLowerCase();
+      if (
+        lowerSql.startsWith('select') &&
+        (lowerSql.includes('from `team_members`') ||
+          lowerSql.includes('from `teams`') ||
+          lowerSql.includes('from `users`'))
+      ) {
+        return authMock.db.executeQuery(q);
       }
       return { rows: [], numAffectedRows: 1n };
     });
@@ -142,7 +159,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       tmbId: owner.tmbId
     });
 
-    const { obTxSpy } = await enableHybridRuntime();
+    const { obTxSpy } = await enableHybridRuntime({ owner });
 
     const saveRes = await Call(publishHandler, {
       auth: owner,
@@ -179,7 +196,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       tmbId: owner.tmbId
     });
     const skillId = createEntityId();
-    const { obTxSpy } = await enableHybridRuntime();
+    const { obTxSpy } = await enableHybridRuntime({ owner });
 
     const res = await Call(publishHandler, {
       auth: owner,
@@ -214,7 +231,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
   it('creates a skill directly on OceanBase without commit-only timeoutScope in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
-    const { obTxSpy, queries } = await enableHybridRuntime();
+    const { obTxSpy, queries } = await enableHybridRuntime({ owner });
 
     const res = await Call(createHandler, {
       auth: owner,
@@ -273,6 +290,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 1. 非继承态仅声明 [AgentSkillRepoToken]，直接走 OceanBase 事务成功
     const nonInheritMock = await enableHybridRuntime({
+      owner,
       skillId: String(independentSkill._id),
       teamId,
       tmbId,
@@ -291,6 +309,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 2. 继承态依赖 [AgentSkillRepoToken, ResourcePermissionRepoToken]，OB-14 合入后全链路走 OceanBase 且不传 timeoutScope: 'commit'
     const inheritMock = await enableHybridRuntime({
+      owner,
       skillId: String(inheritingSkill._id),
       teamId,
       tmbId,
@@ -309,6 +328,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 3. TOCTOU：预读非继承态但事务内复核变为继承态时拒绝写入 parent_id，且返回静态 i18n 文案
     const toctouMock = await enableHybridRuntime({
+      owner,
       skillId: String(independentSkill._id),
       teamId,
       tmbId,
@@ -330,6 +350,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 4. CAS：复核 SELECT 之后、moveById UPDATE 之前发生并发翻转，条件更新命中 0 行并中止移动
     const casMock = await enableHybridRuntime({
+      owner,
       skillId: String(independentSkill._id),
       teamId,
       tmbId,
@@ -381,6 +402,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 1. 仅改名仅声明 AgentSkillRepoToken，直接在 OceanBase 成功
     const renameMock = await enableHybridRuntime({
+      owner,
       skillId: String(independentSkill._id),
       teamId,
       tmbId,
@@ -398,6 +420,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     // 2. 非继承移动 + 改名均只依赖 OceanBase 仓储，两步均可成功
     const moveRenameMock = await enableHybridRuntime({
+      owner,
       skillId: String(independentSkill._id),
       teamId,
       tmbId,
@@ -421,6 +444,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     // 3. 非继承态移动 + 头像（含空串清空语义）在 OB-2 适配 S3TtlRepoToken 后全链路走 OceanBase 成功
     for (const avatar of ['/api/system/img/avatar/new.png', '']) {
       const moveAvatarMock = await enableHybridRuntime({
+        owner,
         skillId: String(independentSkill._id),
         teamId,
         tmbId,
@@ -467,6 +491,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       }
     ]);
     const inheritAvatarMock = await enableHybridRuntime({
+      owner,
       skillId: String(inheritingSkill._id),
       teamId,
       tmbId,
@@ -507,6 +532,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const childId = createEntityId();
 
     const childMock = await enableHybridRuntime({
+      owner,
       skillId: childId,
       teamId,
       tmbId,
@@ -527,6 +553,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     ).toBe(true);
 
     const rootMock = await enableHybridRuntime({
+      owner,
       skillId: childId,
       teamId,
       tmbId,
