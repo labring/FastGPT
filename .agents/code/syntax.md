@@ -1,12 +1,31 @@
 # 代码规范
 
-本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。已由 [eslint.config.mjs](../../eslint.config.mjs)（`pnpm lint:diff`）强制校验的语法与导入边界红线不再在此重复；方案取舍见[工程设计原则与质量把控](./design-principles.md)。
+## 代码自查清单
 
-按改动查阅：[模块分层](#模块边界与目录分层) · [契约与兼容](#契约类型与兼容) · [异步、权限与资源清理](#状态闭环与安全边界) · [数据库](#数据库与持久化访问) · [DAL 仓储设计](./dal.md) · [前端](#前端组件规范) · [翻译](#i18n-与翻译规范) · [包导出与类型检查](#typescript-编译性能与-composite-规范)。
+按 [AGENTS.md](../../AGENTS.md#开发约定) 逐项核对本轮代码与测试，按调用链展开所有适用章节。清单提供入口，正文和 [ESLint](../../eslint.config.mjs) 的强制规则仍须全部遵守。存量代码随相关改动渐进对齐，不借机重构无关模块。
+
+- [ ] **导入**　追到定义文件，核对[依赖方向与实例边界](#分层架构)，排除[转导](#禁止-re-export)和未公开包路径。
+- [ ] **复用**　新增 helper、Hook、Schema、常量映射或测试夹具前检索同类实现，按[工程设计原则](./design-principles.md#3-复用优先自研限定在差异点)优先复用。
+- [ ] **导出**　逐个找到新增导出的实际业务调用方，仅被自身测试引用不算。
+- [ ] **函数**　独立参数不超过 2 个，按[写法惯例](#写法惯例)核对 helper 归属、职责说明及关键分支注释。
+- [ ] **输入**　沿外部数据进入业务的路径核对[运行时校验](#类型守卫与-unknown-收窄)，实现与测试均不得强转绕过 `unknown`。
+
+| 本轮触及 | 检查动作与通过依据 |
+| --- | --- |
+| API 或共享类型 | 对照[契约](#契约类型与兼容)和 [OpenAPI](#zod-schema-与-openapi-风格)，确认调用方与服务端复用同一来源 |
+| 公开字段、包导入或导出 | 查[主仓、Pro 和 SDK 消费方](#契约兼容与跨仓联动)，验证[声明与类型检查](#typescript-编译性能与-composite-规范) |
+| 存量数据或局部写入 | 对照[增量更新语义](#空值缺省与增量更新语义)，检查缺省值、清空与零值。枚举或判别联合另查[历史兼容](#zod-枚举变更与历史兼容) |
+| 异步、重试或资源分配 | 验证[失败、取消和结果未知](#状态闭环与安全边界)时调用方能收到正确结果，重放不重复生效、资源能释放 |
+| 出入参、权限或关键操作 | 逐个资源核对[权限、凭据和输入边界](#权限凭据与输入安全)，按规定在编码前确认审计范围 |
+| 服务端错误或日志 | 按[错误分类与统一日志](#错误分类与统一日志)检查异常分类与脱敏，禁用 `console.*` |
+| 持久化、批量处理或 S3 | 排除 DAL 边界外直接使用 Model 或数据库驱动。查[事务、投影、分页及批次](#数据库与持久化访问)，验证中断恢复和提交后副作用 |
+| 集合、表或索引 | 按[数据库与索引规范](../../AGENTS.md#数据库与索引规范)核对显式声明、命名、双引擎要求和退役时序 |
+| 页面与交互 | 按[前端组件规范](#前端组件规范)检查键盘、焦点和截断，按[行为验证](../../AGENTS.md#行为验证)实测真实页面 |
+| 用户可见文案 | 核对 [i18n](#i18n-与翻译规范) 静态注册、全语言资源和品牌变量 |
 
 ## 模块边界与目录分层
 
-采用 DDD 分层架构与领域仓储边界，跨实例协作遵循依赖倒置：下层不感知上层，同层实例互不引用，所需其他实例能力由上层以函数参数注入。
+采用 DDD 分层，下层不依赖上层，同层实例互不引用。
 
 ### 分层架构
 
@@ -23,7 +42,7 @@
 分层与文件纯度约束：
 
 - **单向依赖**：只能向下依赖，禁止反向依赖上层；原子层与实例业务层禁止 import 其他实例的 `schema.ts`、`entity.ts`、`service.ts`。
-- **操作函数注入**：跨实例依赖优先传操作函数，不传其他实例的模块对象、Model 或整个 service；函数签名由使用方在本实例用 `type` 声明最小契约，不用 `typeof` 引用其他实例实现。单实例用例由 API 层直接调实例业务层，不新增纯透传编排函数。
+- 实例业务层不引入其他实例。需要跨实例协作时，由上层[注入操作函数](#跨实例依赖通过函数注入)，不传其他实例的模块对象、Model 或整个 service。使用方在本实例用 `type` 声明最小函数契约，禁用 `typeof` 引用其他实例实现。单实例用例由 API 层直接调实例业务层，不新增纯透传编排函数。
 - **鉴权与事务归属**：`auth.ts` 仅由 API 层或编排层入口调用，实例业务层接收已确认的 `teamId`、`tmbId` 等可信参数；事务由发起组合的层通过 `runInTransaction` 开启并逐层显式传入 `tx?: DbSession`（见[数据写操作支持可选 `tx?: DbSession` 显式事务参数](#数据写操作支持可选-tx-dbsession-显式事务参数)）。
 - **包与持久化隔离**：`global/core/` 严禁声明物理表名/集合名，实体 ID 统一用 `@fastgpt/global/common/string/entityId`；除 `**/mongo/**`、`**/oceanbase/**` 与 `packages/dal/db/**` 外，业务与 API 代码严禁直接引用数据库驱动或裸 `MongoXxx` Model。
 - **文件职责纯度**：`type.ts` 仅放类型声明与对应 Zod Schema，不塞入业务解析或通用工具函数；`utils.ts` 纯函数禁止原地修改（mutate）调用方传入的对象或数组；仅用于单次迁移的过渡 Schema 留在迁移目录，不污染 `packages/global`；不新增 `controller.ts`（存量按职责渐进迁入上述各层）。
@@ -135,7 +154,7 @@ export const deleteAppWithRelations = (appId: string) =>
   );
 
 // pages/api/core/app/del.ts —— API 层：鉴权、校验入参后调用编排层
-const { appId } = parseApiInput({ req, query: DeleteAppQuerySchema });
+const { appId } = parseApiInput({ req, querySchema: DeleteAppQuerySchema }).query;
 await authApp({ req, appId, per: OwnerPermissionVal });
 await deleteAppWithRelations(appId);
 ```
@@ -144,11 +163,7 @@ await deleteAppWithRelations(appId);
 
 ### 禁止 re-export
 
-禁止使用 `export { ... } from '...'`、`export type { ... } from '...'` 或 `export * from '...'` 转导其他模块的成员，包括 `index.ts` barrel、目录聚合入口和兼容旧路径的转发文件。
-
-- 每个导出只能由其实际定义文件提供，使用方直接从定义模块导入。
-- `index.ts` 可以包含自身的实现和定义，但不能聚合导出其他文件。
-- 移动定义时直接修改全部使用方的 import，确认旧路径无引用后删除旧文件；不为缩短路径、隐藏目录或兼容旧路径新增转导层。
+只有定义模块能导出成员，使用方从该模块直接导入。禁止转导其他模块的成员，包括目录聚合、缩短路径及兼容旧路径。`index.ts` 只能导出本文件定义。移动定义时更新全部 import，确认旧路径无引用后删除旧文件。
 
 ```typescript
 // ❌ 不好的实践：通过目录入口转导其他模块
@@ -162,8 +177,6 @@ import type { LLMResponse } from '@fastgpt/global/core/ai/llm/type';
 ```
 
 ## 契约、类型与兼容
-
-坚持契约单一事实源：**一次定义 → 跨层复用 → 边界收窄 → 兼容演进**。
 
 ### 类型声明与契约单一来源
 
@@ -224,13 +237,13 @@ const version = (lastVersion?.version ?? -1) + 1;
 
 ### Zod Schema 与 OpenAPI 风格
 
-Zod schema 同时承担运行时校验、TypeScript 类型推导和 OpenAPI 生成来源。新增或调整 API 时遵守：
+外部请求的 body、query、params 用 `parseApiInput` 校验。业务响应、数据库记录和模型输出用对应的 `Schema.parse`。Zod Schema 同时用于运行时校验、类型推导和 OpenAPI 生成。
 
 - **业务结构归属业务目录**：通用结构放在 `packages/global/core/**/type.ts` 等业务归属目录；`packages/global/openapi/**` 只声明接口 query/body/response/path、接口专用兼容 wrapper（须在旁注释原因）与文档元信息，不复制通用业务类型。
 - **优先复用并就地补 `meta`**：OpenAPI schema 直接复用业务 schema；通用字段说明写在业务 schema 的 `meta`，单接口视角说明用 `SomeSchema.shape.field.meta(...)` 补充；每个对外字段补齐 `description`，关键入参与返回值补 `example`。
-- **不定义占位 Schema 与多余信封**：response schema 默认只声明业务 `data`，不重复声明统一响应 envelope（`code`、`statusText`），仅路由直接返回这些字段时才声明。无 query/body/params 时不建 `z.object({})` 且不调 `parseApiInput`；无业务返回数据时不建 `z.undefined()` / `z.null()` / `z.object({})`，handler 直接返回 `undefined`（统一中间件包成 `data: null`）。存在实际业务数据时仍须在 API 边界做 Zod 校验。
+- 无 query/body/params 时不建 `z.object({})`，不调 `parseApiInput`。无业务返回值时不建 `z.undefined()`、`z.null()` 或空对象 Schema，handler 直接返回 `undefined`，由中间件包装成 `data: null`。响应 Schema 默认只声明业务 `data`，仅路由直接返回 `code`、`statusText` 时才声明这些信封字段。
 - **容错数值与布尔**：API 入参、客户端传输结构与配置字段优先用 `@fastgpt/global/common/zod` 的 `BoolSchema`、`NumSchema`、`IntSchema`；普通数值用 `NumSchema`，非负整数/数量/分页用 `IntSchema`，布尔用 `BoolSchema`（仅明确拒绝字符串形态时保留 `z.number()` / `z.boolean()`）。仅客户端使用的 API 也须按客户端实际传参形态定义 schema。
-- **废弃标记与 Tag 归属**：废弃字段用 `.meta({ deprecated: true })` 标记（不单靠 `@deprecated` 或文案，已发布字段的弃用流程见[契约兼容与跨仓联动](#契约兼容与跨仓联动)）；通用能力被业务复用时挂通用 + 业务双 tag，业务私有接口只挂业务 tag；仅实际开放接口加 apikey tag。
+- 废弃字段按[契约兼容与跨仓联动](#契约兼容与跨仓联动)用 Schema 元信息标记，不能只写 `@deprecated` 或文案。通用能力被业务复用时挂通用与业务双 tag，业务私有接口只挂业务 tag。仅实际开放接口加 apikey tag。
 
 ```typescript
 import { BoolSchema, IntSchema, NumSchema } from '@fastgpt/global/common/zod';
@@ -251,7 +264,8 @@ export const UpdateConfigSchema = z.object({
 - **不使用 `.strict()`**：新增 Schema 一律使用默认的 `z.object`（未知字段自动剔除），不使用 `.strict()` 或 `z.strictObject`。新版服务端、`pro` 或客户端增加字段是滚动升级的常态，`.strict()` 会让旧版本直接解析失败。存量 `.strict()` 在修改相关 Schema 时移除，不批量改造。
 - **已发布字段只弃用不删除**：已发布版本（以 `document/content/self-host/upgrading/` 的发布状态为准）的 API、OpenAPI、SDK 或持久化 Schema 字段，不得直接删除、重命名或改变类型；用 `.meta({ deprecated: true })` 标记弃用并保留读取兼容，替代字段与旧字段并存，在后续版本经迁移确认无消费者后再移除。仍在开发中、未发布的字段可以直接调整。
 - **读宽写严与迁移窗口保护**：写入 Schema 的约束（整数、必填、长度、新增枚举值等）不得直接复用为列表、详情或历史数据的读取 Schema；读取侧单独派生宽松 Schema，容忍历史 `null`、缺省或旧字段（在读取归一化边界兜底，避免单条旧记录阻断整页列表），新写入保持严格校验。回填迁移完成前，常规表单编辑与导入导出不得静默覆盖待回填字段。
-- **跨包与 `pro` / `sdk` 消费方同步**：修改 `packages/*` 公开签名、错误信封、工作流运行时字段或 OpenAPI Schema 时，必须同步检索主仓、`pro/` 与 `sdk/` 全部消费方；引用 workspace 包子路径时，目标包声明了 `package.json` `exports`（如 `@fastgpt/dal`、`@fastgpt/workflow-core`）则只能使用其中声明的公开入口，未声明 `exports` 的包按现有模块边界与类型检查验证。
+- 修改 `packages/*` 公开签名、共享契约、错误信封、工作流运行时字段或 OpenAPI Schema 时，必须同步检索主仓、`pro/` 与 `sdk/` 全部消费方。即使 gitlink 未变，也须查对应提交的 `pro` 代码，不能以未初始化的空目录判定无引用。
+- 引用 workspace 包子路径时，目标包声明了 `package.json` 的 `exports`（如 `@fastgpt/dal`、`@fastgpt/workflow-core`）则只能使用公开入口，未声明时按模块边界与类型检查验证。
 
 ### Zod 枚举变更与历史兼容
 
@@ -300,16 +314,17 @@ const CreatePlanLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
 
 ### 局部表达惯例
 
+- 单一调用方的 helper 优先放在调用函数内部。跨函数复用、需独立导出测试或属于模块公共能力时放到模块级，并说明职责和边界。
 - **可选链调用回调**：用 `onProgress?.({ phase: 'creatingContainer' })` 取代 `if (onProgress) onProgress(...)`。
 - **IIFE 取代可变 `let` + `if/else` 赋值**：条件计算单一值时用 `const value = (() => { ... })();` 保持不可变绑定。
 - **解构重命名**：多来源同名字段在解构时直接重命名（如 `const { usage: guidanceUsage } = ...;`），避免 `r1` / `r2` 临时变量。
 
 ### 按处理步骤分段，使用空行和注释说明流程
 
-多步骤业务函数按职责分段，不同步骤之间留一个空行，同一步骤内紧密语句保持相邻：
+导出函数、核心业务函数、Hook 和复杂工具优先用 `/** ... */` 说明职责与输入输出。多步骤业务函数按职责分段，步骤间留一个空行，步骤内紧密语句保持相邻。
 
 - 每个主要步骤前加简短中文注释说明职责或关键约定，顺序明确的长流程可用 `// 1. ...`、`// 2. ...` 标注，调整流程时同步更新编号；简单自解释代码不强行注释，避免复述语句的无效注释。
-- 对并发校验、事务提交、回滚、资源清理等易误解边界，说明执行顺序与原因（如提交成功前保留旧资源）。函数级 `/** ... */` 说明整体职责与契约，步骤注释说明局部流程，两者不重复。
+- 在计费、权限、并发、重试、事务提交、回滚和资源清理等易误解分支旁用中文说明顺序和原因（如提交成功前保留旧资源），不重复函数说明。
 
 ```typescript
 // 1. 读取索引快照，保留版本以便提交时检查并发修改。
@@ -330,8 +345,6 @@ await cleanupReplacedVectors(oldVectorIds);
 ```
 
 ## 状态闭环与安全边界
-
-适用于新增或修改的业务链路；不借此改造未改动的存量组件。
 
 ### 异步控制、异常传播与清理
 
@@ -549,7 +562,7 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 
-开启 `declaration: true` 后，TS 必须为每个导出符号生成可移植的 `.d.ts`。IDE 默认读取普通 `tsconfig.json`，不会提前报 `TS2883` / `TS7056`，改动 `packages/*` 导出签名后必须运行 `pnpm --filter @fastgpt/app typecheck` 验证。
+开启 `declaration: true` 后，每个导出符号都须生成可移植的 `.d.ts`。IDE 使用普通 `tsconfig.json`，无法提前发现 `TS2883` / `TS7056`。改动 `packages/*` 导出签名必须执行 [AGENTS.md 指定的应用类型检查](../../AGENTS.md#测试)。
 
 - **避免泄露 pnpm 传递依赖类型**：导出函数不得隐式返回未直接声明在当前包 `package.json` 的内部类型（如 `mongoose` 底层的 `mongodb.DeleteResult`、`multer` 底层的 `@types/express`、`lodash-es` 底层的 `@types/lodash`）。
 - **Mongo 返回值复用统一导出类型**：`packages/service` 中直接返回 `deleteOne` / `deleteMany` / `bulkWrite` / `collection.find` / `GridFS` 流的导出函数，统一标注 `packages/service/common/mongo` 导出的真实类型别名（`MongoDeleteResult`、`MongoBulkWriteResult`、`MongoFindCursor`、`MongoGridFSBucketReadStream`），不手写局部结构镜像，也不弱化为 `Record<string, unknown>`。
