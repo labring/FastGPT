@@ -756,14 +756,54 @@ describe('MySelect menu width', () => {
     }
   });
 
-  it('converts viewport maxWidth into local canvas coordinates and updates on zoom changes', async () => {
+  it('converts viewport maxWidth and clamps horizontal bounds in local canvas coordinates across zoom, pan, and resize', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     const offsetWidthSpy = vi
       .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
       .mockImplementation(function (this: HTMLElement) {
-        return this.tagName === 'BUTTON' ? 240 : 0;
+        if (this.tagName === 'BUTTON') return 240;
+        if (this.getAttribute('role') === 'menu' || this.hasAttribute('data-preserve-width')) {
+          const viewport = host.querySelector<HTMLElement>('.react-flow__viewport');
+          const scale = Number.parseFloat(
+            (viewport?.style.transform ?? '').match(/scale\(([^,)]+)/)?.[1] ?? '1'
+          );
+          return Math.min(500, (window.innerWidth - 24) / scale);
+        }
+        return 0;
+      });
+    const makeRect = (left: number, top: number, width: number, height: number) => ({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      toJSON: () => ({})
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const viewport = host.querySelector<HTMLElement>('.react-flow__viewport');
+        const transform = viewport?.style.transform ?? '';
+        const tx = Number.parseFloat(transform.match(/translate\(([^,p]+)/)?.[1] ?? '0');
+        const scale = Number.parseFloat(transform.match(/scale\(([^,)]+)/)?.[1] ?? '1');
+        if (this.classList.contains('react-flow__viewport')) {
+          return makeRect(tx, 50, 1024 * scale, 768 * scale);
+        }
+        if (this.tagName === 'BUTTON') {
+          return makeRect(tx + 110 * scale, 100 * scale, 240 * scale, 40 * scale);
+        }
+        if (this.getAttribute('role') === 'menu' || this.hasAttribute('data-preserve-width')) {
+          const width = this.hasAttribute('data-preserve-width')
+            ? Math.min(500, (window.innerWidth - 24) / scale)
+            : 500;
+          return makeRect(tx + 110 * scale, 140 * scale, width * scale, 120 * scale);
+        }
+        return makeRect(0, 0, 0, 0);
       });
     const originalInnerWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', {
@@ -780,7 +820,10 @@ describe('MySelect menu width', () => {
             null,
             React.createElement(
               'div',
-              { className: 'react-flow__viewport', style: { transform: 'scale(2)' } },
+              {
+                className: 'react-flow__viewport',
+                style: { transform: 'translate(34px, 50px) scale(2)' }
+              },
               React.createElement(MySelect, {
                 value: 'long',
                 list: [
@@ -798,22 +841,70 @@ describe('MySelect menu width', () => {
 
       const trigger = host.querySelector('button')!;
       await act(async () => trigger.click());
+      await act(async () => {
+        await Promise.resolve();
+      });
 
       const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const popperRoot = menuList.closest<HTMLElement>('[data-preserve-width="true"]')!;
+      const getVisualBounds = (
+        popperEl: HTMLElement,
+        tx: number,
+        scale: number,
+        localWidth: number
+      ) => {
+        const match = popperEl.style.transform.match(/translate(?:3d)?\(([^,]+)px,/);
+        const rawX = Number.parseFloat(match?.[1] ?? 'NaN');
+        // Popper 在 flip 到 *-end 时会把 right 设为 0px，此时局部左边缘为 rawX - localWidth。
+        const anchoredRight = popperEl.style.right === '0px' || popperEl.style.right === '0';
+        const localX = anchoredRight ? rawX - localWidth : rawX;
+        const left = tx + localX * scale;
+        return { left, right: left + localWidth * scale };
+      };
+
       expect(getComputedStyle(menuList).maxWidth).toBe('500px');
       expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 500px)');
+      const boundsAt2x = await vi.waitFor(() => {
+        const bounds = getVisualBounds(popperRoot, 34, 2, 500);
+        expect(bounds.left).toBe(12);
+        return bounds;
+      });
+      expect(boundsAt2x.left).toBe(12);
+      expect(boundsAt2x.right).toBe(1012);
 
       const viewport = host.querySelector<HTMLElement>('.react-flow__viewport')!;
       await act(async () => {
-        viewport.style.transform = 'scale(1)';
+        viewport.style.transform = 'translate(34px, 50px) scale(1)';
         await Promise.resolve();
       });
 
       expect(getComputedStyle(menuList).maxWidth).toBe('1000px');
       expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 1000px)');
+
+      await act(async () => {
+        viewport.style.transform = 'translate(180px, 50px) scale(2)';
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: 900
+        });
+        window.dispatchEvent(new Event('resize'));
+        await Promise.resolve();
+      });
+
+      expect(getComputedStyle(menuList).maxWidth).toBe('438px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 438px)');
+      const boundsAt900 = await vi.waitFor(() => {
+        const bounds = getVisualBounds(popperRoot, 180, 2, 438);
+        expect(bounds.left).toBe(12);
+        return bounds;
+      });
+      expect(boundsAt900.left).toBe(12);
+      expect(boundsAt900.right).toBe(888);
     } finally {
       await act(async () => root.unmount());
       offsetWidthSpy.mockRestore();
+      rectSpy.mockRestore();
       Object.defineProperty(window, 'innerWidth', {
         configurable: true,
         writable: true,
