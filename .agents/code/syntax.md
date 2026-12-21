@@ -2,7 +2,7 @@
 
 ## 代码自查清单
 
-按 [AGENTS.md](../../AGENTS.md#开发约定) 逐项核对本轮代码与测试，按调用链展开所有适用章节。清单提供入口，正文和 [ESLint](../../eslint.config.mjs) 的强制规则仍须全部遵守。存量代码随相关改动渐进对齐，不借机重构无关模块。
+逐项核对本轮改动的代码与测试，沿调用链检查所有适用章节。正文和 [ESLint](../../eslint.config.mjs) 的强制规则均须遵守。存量代码随相关改动渐进对齐，不借机重构无关模块。
 
 - [ ] **导入**　追到定义文件，核对[依赖方向与实例边界](#分层架构)，排除[转导](#禁止-re-export)和未公开包路径。
 - [ ] **复用**　新增 helper、Hook、Schema、常量映射或测试夹具前检索同类实现，按[工程设计原则](./design-principles.md#3-复用优先自研限定在差异点)优先复用。
@@ -19,8 +19,8 @@
 | 出入参、权限或关键操作 | 逐个资源核对[权限、凭据和输入边界](#权限凭据与输入安全)，按规定在编码前确认审计范围 |
 | 服务端错误或日志 | 按[错误分类与统一日志](#错误分类与统一日志)检查异常分类与脱敏，禁用 `console.*` |
 | 持久化、批量处理或 S3 | 排除 DAL 边界外直接使用 Model 或数据库驱动。查[事务、投影、分页及批次](#数据库与持久化访问)，验证中断恢复和提交后副作用 |
-| 集合、表或索引 | 按[数据库与索引规范](../../AGENTS.md#数据库与索引规范)核对显式声明、命名、双引擎要求和退役时序 |
-| 页面与交互 | 按[前端组件规范](#前端组件规范)检查键盘、焦点和截断，按[行为验证](../../AGENTS.md#行为验证)实测真实页面 |
+| 集合、表或索引 | 核对索引显式声明、命名和退役时序。涉及 `oceanbase/` 或已适配 OceanBase 的仓储时，验证双引擎编译通过、契约一致 |
+| 页面与交互 | 按[前端组件规范](#前端组件规范)在实际页面验证键盘操作、焦点和文本截断 |
 | 用户可见文案 | 核对 [i18n](#i18n-与翻译规范) 静态注册、全语言资源和品牌变量 |
 
 ## 模块边界与目录分层
@@ -562,7 +562,7 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 
-开启 `declaration: true` 后，每个导出符号都须生成可移植的 `.d.ts`。IDE 使用普通 `tsconfig.json`，无法提前发现 `TS2883` / `TS7056`。改动 `packages/*` 导出签名必须执行 [AGENTS.md 指定的应用类型检查](../../AGENTS.md#测试)。
+开启 `declaration: true` 后，每个导出符号都须生成可移植的 `.d.ts`。IDE 使用普通 `tsconfig.json`，无法提前发现 `TS2883` / `TS7056`。改动 `packages/*` 导出签名后必须运行 `pnpm --filter @fastgpt/app typecheck`。
 
 - **避免泄露 pnpm 传递依赖类型**：导出函数不得隐式返回未直接声明在当前包 `package.json` 的内部类型（如 `mongoose` 底层的 `mongodb.DeleteResult`、`multer` 底层的 `@types/express`、`lodash-es` 底层的 `@types/lodash`）。
 - **Mongo 返回值复用统一导出类型**：`packages/service` 中直接返回 `deleteOne` / `deleteMany` / `bulkWrite` / `collection.find` / `GridFS` 流的导出函数，统一标注 `packages/service/common/mongo` 导出的真实类型别名（`MongoDeleteResult`、`MongoBulkWriteResult`、`MongoFindCursor`、`MongoGridFSBucketReadStream`），不手写局部结构镜像，也不弱化为 `Record<string, unknown>`。
