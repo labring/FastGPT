@@ -160,6 +160,70 @@ describe('workflow leaf concurrency limiter', () => {
     expect(limiter.pendingCount).toBe(0);
   });
 
+  it('名额移交后 await 微任务恢复前触发 abort 时，不执行任务并立即归还名额', async () => {
+    const limiter = createWorkflowLeafConcurrencyLimiter(1);
+    const controller = new AbortController();
+    const queuedTask = vi.fn(async () => 'should-not-run');
+
+    const heldLease = await limiter.acquire();
+    expect(heldLease).toBeDefined();
+
+    const queued = runWithWorkflowLeafConcurrency({
+      limiter,
+      stopSignal: controller.signal,
+      task: queuedTask
+    });
+
+    await Promise.resolve();
+    expect(limiter.activeCount).toBe(1);
+    expect(limiter.pendingCount).toBe(1);
+
+    // 同步依次移交名额并立即触发 abort，模拟移交与微任务恢复重叠的停止竞态
+    heldLease!.release();
+    controller.abort();
+
+    await expect(queued).resolves.toEqual({ status: 'aborted' });
+    expect(queuedTask).not.toHaveBeenCalled();
+    expect(limiter.activeCount).toBe(0);
+    expect(limiter.pendingCount).toBe(0);
+  });
+
+  it('仅传 checkIsStopping 回调时，排队期间回调变为 true 会自动撤出且不执行任务', async () => {
+    vi.useFakeTimers();
+    try {
+      const limiter = createWorkflowLeafConcurrencyLimiter(1);
+      let stopping = false;
+      const queuedTask = vi.fn(async () => 'should-not-run');
+
+      const heldLease = await limiter.acquire();
+      expect(heldLease).toBeDefined();
+
+      const queued = runWithWorkflowLeafConcurrency({
+        limiter,
+        checkIsStopping: () => stopping,
+        task: queuedTask
+      });
+
+      await Promise.resolve();
+      expect(limiter.activeCount).toBe(1);
+      expect(limiter.pendingCount).toBe(1);
+
+      stopping = true;
+      await vi.advanceTimersByTimeAsync(120);
+
+      await expect(queued).resolves.toEqual({ status: 'aborted' });
+      expect(limiter.pendingCount).toBe(0);
+
+      heldLease!.release();
+      await Promise.resolve();
+      expect(queuedTask).not.toHaveBeenCalled();
+      expect(limiter.activeCount).toBe(0);
+      expect(limiter.pendingCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('非法并发上限配置回退到默认值 DEFAULT_WORKFLOW_MAX_CONCURRENCY', () => {
     expect(createWorkflowLeafConcurrencyLimiter(0).maxConcurrency).toBe(
       DEFAULT_WORKFLOW_MAX_CONCURRENCY

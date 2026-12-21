@@ -20,6 +20,7 @@ import type {
   AgentLoopCompletionPolicy,
   AgentLoopEvent,
   AgentLoopInteractiveToolExecuteParams,
+  AgentLoopLeafConcurrencyRunner,
   AgentLoopPause,
   AgentLoopReadFileExecutor,
   AgentLoopToolExecutionResult,
@@ -31,6 +32,7 @@ export type {
   AgentLoopCompletionPolicy,
   AgentLoopEvent,
   AgentLoopInteractiveToolExecuteParams,
+  AgentLoopLeafConcurrencyRunner,
   AgentLoopPause,
   AgentLoopToolExecutionResult,
   AgentLoopUsage
@@ -67,10 +69,7 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   runInToolSchedulerScope?: <T>(
     fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
   ) => Promise<T>;
-  runWithLeafConcurrency?: <T>(params: {
-    task: () => Promise<T>;
-    childTracker?: StopChildSchedulerTracker;
-  }) => Promise<{ status: 'completed'; value: T } | { status: 'aborted' }>;
+  runWithLeafConcurrency?: AgentLoopLeafConcurrencyRunner;
   systemTools?: AgentLoopSystemTools;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (e: {

@@ -1,4 +1,12 @@
-import { isStopRequested, type StopChildSchedulerTracker } from '../../../../common/system/abort';
+import {
+  createPollingAbortSignal,
+  isStopRequested,
+  type StopChildSchedulerTracker
+} from '../../../../common/system/abort';
+import type {
+  AgentLoopLeafConcurrencyResult,
+  AgentLoopLeafConcurrencyRunner
+} from '../../../ai/llm/agentLoop/interface';
 
 /** 单个工作流请求（含嵌套并行/循环/子应用/Agent）默认的全局叶子并发上限。 */
 export const DEFAULT_WORKFLOW_MAX_CONCURRENCY = 10;
@@ -22,17 +30,11 @@ export type WorkflowLeafConcurrencyLimiter = {
   }) => Promise<WorkflowLeafConcurrencyLease | undefined>;
 };
 
-export type WorkflowLeafConcurrencyResult<T> =
-  | { status: 'completed'; value: T }
-  | { status: 'aborted' };
-
-export type WorkflowLeafConcurrencyRunner = <T>(params: {
-  task: () => Promise<T>;
-  childTracker?: StopChildSchedulerTracker;
-}) => Promise<WorkflowLeafConcurrencyResult<T>>;
+export type WorkflowLeafConcurrencyResult<T> = AgentLoopLeafConcurrencyResult<T>;
 
 type ConcurrencyWaiter = {
   settled: boolean;
+  isStopped: () => boolean;
   resolve: (lease: WorkflowLeafConcurrencyLease | undefined) => void;
   cleanup: () => void;
 };
@@ -64,13 +66,17 @@ export const createWorkflowLeafConcurrencyLimiter = (
         if (released) return;
         released = true;
 
-        // 直接把名额移交给队首未取消的等待者，保持 activeCount 恒定且不超过上限。
+        // 直接把名额移交给队首未取消且未进入停止态的等待者，保持 activeCount 恒定且不超过上限。
         while (waiters.length > 0) {
           const waiter = waiters.shift()!;
           if (waiter.settled) continue;
           waiter.settled = true;
           pendingCount = Math.max(0, pendingCount - 1);
           waiter.cleanup();
+          if (waiter.isStopped()) {
+            waiter.resolve(undefined);
+            continue;
+          }
           waiter.resolve(createLease());
           return;
         }
@@ -100,10 +106,16 @@ export const createWorkflowLeafConcurrencyLimiter = (
       }
 
       return new Promise<WorkflowLeafConcurrencyLease | undefined>((resolve) => {
+        const polling = createPollingAbortSignal({ stopSignal, checkIsStopping });
+        const effectiveSignal = polling.signal;
+        const isStopped = () => isStopRequested({ stopSignal: effectiveSignal, checkIsStopping });
         const waiter: ConcurrencyWaiter = {
           settled: false,
+          isStopped,
           resolve,
-          cleanup: () => {}
+          cleanup: () => {
+            polling.cleanup();
+          }
         };
         const onAbort = () => {
           if (waiter.settled) return;
@@ -112,10 +124,11 @@ export const createWorkflowLeafConcurrencyLimiter = (
           waiter.cleanup();
           resolve(undefined);
         };
-        if (stopSignal) {
-          stopSignal.addEventListener('abort', onAbort, { once: true });
+        if (effectiveSignal) {
+          effectiveSignal.addEventListener('abort', onAbort, { once: true });
           waiter.cleanup = () => {
-            stopSignal.removeEventListener('abort', onAbort);
+            effectiveSignal.removeEventListener('abort', onAbort);
+            polling.cleanup();
           };
         }
 
@@ -123,7 +136,7 @@ export const createWorkflowLeafConcurrencyLimiter = (
         pendingCount += 1;
 
         // 挂载监听后复核停止态，闭合极端同步中止竞态。
-        if (isStopRequested({ stopSignal, checkIsStopping })) {
+        if (isStopped()) {
           onAbort();
         }
       });
@@ -156,14 +169,20 @@ export const runWithWorkflowLeafConcurrency = async <T>({
     return { status: 'aborted' };
   }
 
-  const unsubscribeTracker = childTracker?.subscribe({
-    onActive: () => lease.release()
-  });
-  if (childTracker && childTracker.activeCount > 0) {
-    lease.release();
-  }
-
+  let unsubscribeTracker: (() => void) | undefined;
   try {
+    // 闭合“名额刚移交、await 微任务恢复前触发停止”的竞态：停止后不再启动 task，由 finally 归还名额。
+    if (isStopRequested({ stopSignal, checkIsStopping })) {
+      return { status: 'aborted' };
+    }
+
+    unsubscribeTracker = childTracker?.subscribe({
+      onActive: () => lease.release()
+    });
+    if (childTracker && childTracker.activeCount > 0) {
+      lease.release();
+    }
+
     const value = await task();
     return { status: 'completed', value };
   } finally {
@@ -181,7 +200,7 @@ export const createWorkflowLeafConcurrencyRunner = ({
   limiter: WorkflowLeafConcurrencyLimiter;
   stopSignal?: AbortSignal;
   checkIsStopping?: () => boolean;
-}): WorkflowLeafConcurrencyRunner => {
+}): AgentLoopLeafConcurrencyRunner => {
   return ({ task, childTracker }) =>
     runWithWorkflowLeafConcurrency({
       limiter,
