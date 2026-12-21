@@ -148,6 +148,7 @@ const Header = ({
   );
 
   const isWebSite = datasetDetail?.type === DatasetTypeEnum.websiteDataset;
+  const showActionButtons = hasTrainingError || canWriteCurrentFolder;
   const isIndexModelAvailable = datasetDetail.vectorModel?.isActive === true;
   const blockMissingIndexModel = (onClick?: () => void) => () => {
     if (isIndexModelAvailable) return onClick?.();
@@ -158,8 +159,14 @@ const Header = ({
   };
 
   return (
-    <MyBox display={['block', 'flex']} alignItems={'center'} gap={3}>
-      <HStack flex={1} minW={0} gap={3}>
+    <MyBox display={'flex'} flexDir={['column', 'row']} alignItems={['stretch', 'center']} gap={3}>
+      <Flex
+        flex={[null, 1]}
+        minW={0}
+        flexDir={['column', 'row']}
+        alignItems={['stretch', 'center']}
+        gap={3}
+      >
         <Box flex={'0 1 auto'} minW={0} maxW={'100%'} fontWeight={'500'} color={'myGray.900'}>
           <FolderPath
             paths={paths.map((path, i) => ({
@@ -176,7 +183,9 @@ const Header = ({
                 color={'myGray.600'}
               >
                 <Flex align={'center'}>
-                  {!isWebSite && <MyIcon name="common/list" mr={2} w={'20px'} color={'black'} />}
+                  {!isWebSite && (
+                    <MyIcon name="common/list" mr={2} w={'20px'} color={'black'} flexShrink={0} />
+                  )}
                   {t(getDatasetTypeMeta(datasetDetail.type).collectionLabel)}({total})
                 </Flex>
                 {/* Website sync */}
@@ -236,154 +245,297 @@ const Header = ({
         {datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
           datasetDetail.type !== UNKNOWN_ENUM_VALUE &&
           feConfigs?.isPlus && <DatasetTagFilter />}
-      </HStack>
+      </Flex>
 
-      {hasTrainingError && (
-        <Button
-          variant={'whiteBase'}
-          h={'36px'}
-          px={'14px'}
-          color={'red.400'}
-          borderColor={'red.400'}
-          _hover={{
-            color: 'red.400',
-            borderColor: 'red.400'
-          }}
-          onClick={onOpenTrainingErrorModal}
-        >
-          {t('dataset:training_error_list')}
-        </Button>
-      )}
-      {datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
-        datasetDetail.type !== UNKNOWN_ENUM_VALUE &&
-        canWriteCurrentFolder &&
-        feConfigs?.isPlus && (
-          <Button
-            h={'36px'}
-            px={'14px'}
-            variant={'primaryOutline'}
-            color={'primary.700'}
-            leftIcon={<MyIcon name={'core/dataset/tag'} w={'18px'} h={'18px'} />}
-            onClick={onOpenTagManageModal}
-          >
-            {t('dataset:tag.manage')}
-          </Button>
-        )}
-
-      {/* diff collection button */}
-      {canWriteCurrentFolder && !permissionSwitch && (
-        <Box mt={[3, 0]}>
-          {datasetDetail?.type === DatasetTypeEnum.dataset && (
-            <MyMenu
-              offset={[0, 5]}
-              Button={
-                <HeaderImportButton>
-                  {t('common:dataset.collections.Create And Import')}
-                </HeaderImportButton>
-              }
-              menuList={[
-                {
-                  children: [
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'common/folderFill'} w={'20px'} mr={2} />
-                          {t('common:Folder')}
-                        </Flex>
-                      ),
-                      onClick: () => setEditFolderData({})
-                    },
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'core/dataset/fileCollection'} mr={2} w={'20px'} />
-                          {t('common:core.dataset.Text collection')}
-                        </Flex>
-                      ),
-                      onClick: blockMissingIndexModel(onOpenFileSourceSelector)
-                    },
-                    ...(feConfigs?.isPlus
-                      ? [
-                          {
-                            label: (
-                              <Flex>
-                                <MyIcon name={'image'} mr={2} w={'20px'} />
-                                {t('dataset:core.dataset.Image collection')}
-                              </Flex>
-                            ),
-                            onClick: blockMissingIndexModel(() =>
-                              router.replace({
-                                query: {
-                                  ...router.query,
-                                  currentTab: TabEnum.import,
-                                  source: ImportDataSourceEnum.imageDataset
-                                }
-                              })
-                            )
-                          }
-                        ]
-                      : []),
-
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'core/dataset/manualCollection'} mr={2} w={'20px'} />
-                          {t('dataset:empty_collection')}
-                        </Flex>
-                      ),
-                      onClick: blockMissingIndexModel(() => {
-                        onOpenCreateVirtualFileModal({
-                          defaultVal: '',
-                          onSuccess: (name) =>
-                            onCreateCollection({ name, type: DatasetCollectionTypeEnum.virtual })
-                        });
-                      })
-                    }
-                  ]
-                },
-                {
-                  children: [
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'common/layer'} w={'20px'} mr={2} />
-                          {t('dataset:template_dataset')}
-                        </Flex>
-                      ),
-                      onClick: blockMissingIndexModel(onOpenTemplateImportModal)
-                    },
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'backup'} mr={2} w={'20px'} />
-                          {t('dataset:backup_dataset')}
-                        </Flex>
-                      ),
-                      onClick: blockMissingIndexModel(onOpenBackupImportModal)
-                    }
-                  ]
-                }
-              ]}
-            />
+      {showActionButtons && (
+        <Flex alignItems={'center'} flexWrap={['wrap', 'nowrap']} gap={3} flexShrink={0}>
+          {hasTrainingError && (
+            <Button
+              variant={'whiteBase'}
+              h={'36px'}
+              px={'14px'}
+              color={'red.400'}
+              borderColor={'red.400'}
+              _hover={{
+                color: 'red.400',
+                borderColor: 'red.400'
+              }}
+              onClick={onOpenTrainingErrorModal}
+            >
+              {t('dataset:training_error_list')}
+            </Button>
           )}
-          {datasetDetail?.type === DatasetTypeEnum.websiteDataset && (
-            <>
-              {datasetDetail?.websiteConfig?.url ? (
+          {datasetDetail.type !== DatasetTypeEnum.websiteDataset &&
+            datasetDetail.type !== UNKNOWN_ENUM_VALUE &&
+            canWriteCurrentFolder &&
+            feConfigs?.isPlus && (
+              <Button
+                h={'36px'}
+                px={'14px'}
+                variant={'primaryOutline'}
+                color={'primary.700'}
+                leftIcon={<MyIcon name={'core/dataset/tag'} w={'18px'} h={'18px'} />}
+                onClick={onOpenTagManageModal}
+              >
+                {t('dataset:tag.manage')}
+              </Button>
+            )}
+
+          {/* diff collection button */}
+          {canWriteCurrentFolder && !permissionSwitch && (
+            <Box>
+              {datasetDetail?.type === DatasetTypeEnum.dataset && (
+                <MyMenu
+                  offset={[0, 5]}
+                  Button={
+                    <HeaderImportButton>
+                      {t('common:dataset.collections.Create And Import')}
+                    </HeaderImportButton>
+                  }
+                  menuList={[
+                    {
+                      children: [
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'common/folderFill'} w={'20px'} mr={2} />
+                              {t('common:Folder')}
+                            </Flex>
+                          ),
+                          onClick: () => setEditFolderData({})
+                        },
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'core/dataset/fileCollection'} mr={2} w={'20px'} />
+                              {t('common:core.dataset.Text collection')}
+                            </Flex>
+                          ),
+                          onClick: blockMissingIndexModel(onOpenFileSourceSelector)
+                        },
+                        ...(feConfigs?.isPlus
+                          ? [
+                              {
+                                label: (
+                                  <Flex>
+                                    <MyIcon name={'image'} mr={2} w={'20px'} />
+                                    {t('dataset:core.dataset.Image collection')}
+                                  </Flex>
+                                ),
+                                onClick: blockMissingIndexModel(() =>
+                                  router.replace({
+                                    query: {
+                                      ...router.query,
+                                      currentTab: TabEnum.import,
+                                      source: ImportDataSourceEnum.imageDataset
+                                    }
+                                  })
+                                )
+                              }
+                            ]
+                          : []),
+
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'core/dataset/manualCollection'} mr={2} w={'20px'} />
+                              {t('dataset:empty_collection')}
+                            </Flex>
+                          ),
+                          onClick: blockMissingIndexModel(() => {
+                            onOpenCreateVirtualFileModal({
+                              defaultVal: '',
+                              onSuccess: (name) =>
+                                onCreateCollection({
+                                  name,
+                                  type: DatasetCollectionTypeEnum.virtual
+                                })
+                            });
+                          })
+                        }
+                      ]
+                    },
+                    {
+                      children: [
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'common/layer'} w={'20px'} mr={2} />
+                              {t('dataset:template_dataset')}
+                            </Flex>
+                          ),
+                          onClick: blockMissingIndexModel(onOpenTemplateImportModal)
+                        },
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'backup'} mr={2} w={'20px'} />
+                              {t('dataset:backup_dataset')}
+                            </Flex>
+                          ),
+                          onClick: blockMissingIndexModel(onOpenBackupImportModal)
+                        }
+                      ]
+                    }
+                  ]}
+                />
+              )}
+              {datasetDetail?.type === DatasetTypeEnum.websiteDataset && (
+                <>
+                  {datasetDetail?.websiteConfig?.url ? (
+                    <>
+                      {datasetDetail.status === DatasetStatusEnum.active && (
+                        <HStack gap={2}>
+                          <Button
+                            onClick={onOpenWebsiteModal}
+                            leftIcon={<MyIcon name="change" w={'1rem'} />}
+                          >
+                            {t('dataset:params_config')}
+                          </Button>
+                          {feConfigs?.isPlus && (
+                            <Button
+                              variant={'whitePrimary'}
+                              onClick={openDatasetSyncConfirm}
+                              leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
+                              isDisabled={hasTrainingData}
+                            >
+                              {t('dataset:immediate_sync')}
+                            </Button>
+                          )}
+                        </HStack>
+                      )}
+                      {datasetDetail.status === DatasetStatusEnum.syncing && (
+                        <MyTag
+                          colorSchema="purple"
+                          showDot
+                          px={3}
+                          h={'36px'}
+                          DotStyles={{
+                            w: '8px',
+                            h: '8px',
+                            animation: 'zoomStopIcon 0.5s infinite alternate'
+                          }}
+                        >
+                          {t('common:core.dataset.status.syncing')}
+                        </MyTag>
+                      )}
+                      {datasetDetail.status === DatasetStatusEnum.waiting && (
+                        <MyTag
+                          colorSchema="gray"
+                          showDot
+                          px={3}
+                          h={'36px'}
+                          DotStyles={{
+                            w: '8px',
+                            h: '8px',
+                            animation: 'zoomStopIcon 0.5s infinite alternate'
+                          }}
+                        >
+                          {t('common:core.dataset.status.waiting')}
+                        </MyTag>
+                      )}
+                      {datasetDetail.status === DatasetStatusEnum.error && (
+                        <MyTag colorSchema="red" showDot px={3} h={'36px'}>
+                          <HStack spacing={1}>
+                            <Box>{t('dataset:status_error')}</Box>
+                            <QuestionTip color={'red.500'} label={datasetDetail.errorMsg} />
+                          </HStack>
+                        </MyTag>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      onClick={onOpenWebsiteModal}
+                      leftIcon={<MyIcon name="common/setting" w={'18px'} />}
+                    >
+                      {t('common:core.dataset.Set Website Config')}
+                    </Button>
+                  )}
+                </>
+              )}
+              {datasetDetail?.type === DatasetTypeEnum.externalFile && (
+                <MyMenu
+                  offset={[0, 5]}
+                  Button={
+                    <HeaderImportButton>
+                      {t('common:dataset.collections.Create And Import')}
+                    </HeaderImportButton>
+                  }
+                  menuList={[
+                    {
+                      children: [
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'common/folderFill'} w={'20px'} mr={2} />
+                              {t('common:Folder')}
+                            </Flex>
+                          ),
+                          onClick: () => setEditFolderData({})
+                        },
+                        {
+                          label: (
+                            <Flex>
+                              <MyIcon name={'core/dataset/fileCollection'} mr={2} w={'20px'} />
+                              {t('common:core.dataset.Text collection')}
+                            </Flex>
+                          ),
+                          onClick: blockMissingIndexModel(() =>
+                            router.replace({
+                              query: {
+                                ...router.query,
+                                currentTab: TabEnum.import,
+                                source: ImportDataSourceEnum.externalFile
+                              }
+                            })
+                          )
+                        }
+                      ]
+                    }
+                  ]}
+                />
+              )}
+              {/* apiDataset */}
+              {isApiDatasetType(datasetDetail.type) && (
                 <>
                   {datasetDetail.status === DatasetStatusEnum.active && (
                     <HStack gap={2}>
-                      <Button
-                        onClick={onOpenWebsiteModal}
-                        leftIcon={<MyIcon name="change" w={'1rem'} />}
+                      <Flex
+                        px={3.5}
+                        py={2}
+                        borderRadius={'sm'}
+                        cursor={'pointer'}
+                        bg={'primary.500'}
+                        overflow={'hidden'}
+                        color={'white'}
+                        onClick={blockMissingIndexModel(() =>
+                          router.replace({
+                            query: {
+                              ...router.query,
+                              currentTab: TabEnum.import,
+                              source: ImportDataSourceEnum.apiDataset
+                            }
+                          })
+                        )}
                       >
-                        {t('dataset:params_config')}
-                      </Button>
-                      {feConfigs?.isPlus && (
+                        <Flex h={'20px'} alignItems={'center'}>
+                          <MyIcon
+                            name={'common/folderImport'}
+                            mr={2}
+                            w={'18px'}
+                            h={'18px'}
+                            color={'white'}
+                          />
+                        </Flex>
+                        <Box h={'20px'} fontSize={'sm'} fontWeight={'500'}>
+                          {t('dataset:add_file')}
+                        </Box>
+                      </Flex>
+                      {!hasTrainingData && feConfigs?.isPlus && (
                         <Button
                           variant={'whitePrimary'}
                           onClick={openDatasetSyncConfirm}
                           leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
-                          isDisabled={hasTrainingData}
                         >
                           {t('dataset:immediate_sync')}
                         </Button>
@@ -429,146 +581,10 @@ const Header = ({
                     </MyTag>
                   )}
                 </>
-              ) : (
-                <Button
-                  onClick={onOpenWebsiteModal}
-                  leftIcon={<MyIcon name="common/setting" w={'18px'} />}
-                >
-                  {t('common:core.dataset.Set Website Config')}
-                </Button>
               )}
-            </>
+            </Box>
           )}
-          {datasetDetail?.type === DatasetTypeEnum.externalFile && (
-            <MyMenu
-              offset={[0, 5]}
-              Button={
-                <HeaderImportButton>
-                  {t('common:dataset.collections.Create And Import')}
-                </HeaderImportButton>
-              }
-              menuList={[
-                {
-                  children: [
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'common/folderFill'} w={'20px'} mr={2} />
-                          {t('common:Folder')}
-                        </Flex>
-                      ),
-                      onClick: () => setEditFolderData({})
-                    },
-                    {
-                      label: (
-                        <Flex>
-                          <MyIcon name={'core/dataset/fileCollection'} mr={2} w={'20px'} />
-                          {t('common:core.dataset.Text collection')}
-                        </Flex>
-                      ),
-                      onClick: blockMissingIndexModel(() =>
-                        router.replace({
-                          query: {
-                            ...router.query,
-                            currentTab: TabEnum.import,
-                            source: ImportDataSourceEnum.externalFile
-                          }
-                        })
-                      )
-                    }
-                  ]
-                }
-              ]}
-            />
-          )}
-          {/* apiDataset */}
-          {isApiDatasetType(datasetDetail.type) && (
-            <>
-              {datasetDetail.status === DatasetStatusEnum.active && (
-                <HStack gap={2}>
-                  <Flex
-                    px={3.5}
-                    py={2}
-                    borderRadius={'sm'}
-                    cursor={'pointer'}
-                    bg={'primary.500'}
-                    overflow={'hidden'}
-                    color={'white'}
-                    onClick={blockMissingIndexModel(() =>
-                      router.replace({
-                        query: {
-                          ...router.query,
-                          currentTab: TabEnum.import,
-                          source: ImportDataSourceEnum.apiDataset
-                        }
-                      })
-                    )}
-                  >
-                    <Flex h={'20px'} alignItems={'center'}>
-                      <MyIcon
-                        name={'common/folderImport'}
-                        mr={2}
-                        w={'18px'}
-                        h={'18px'}
-                        color={'white'}
-                      />
-                    </Flex>
-                    <Box h={'20px'} fontSize={'sm'} fontWeight={'500'}>
-                      {t('dataset:add_file')}
-                    </Box>
-                  </Flex>
-                  {!hasTrainingData && feConfigs?.isPlus && (
-                    <Button
-                      variant={'whitePrimary'}
-                      onClick={openDatasetSyncConfirm}
-                      leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
-                    >
-                      {t('dataset:immediate_sync')}
-                    </Button>
-                  )}
-                </HStack>
-              )}
-              {datasetDetail.status === DatasetStatusEnum.syncing && (
-                <MyTag
-                  colorSchema="purple"
-                  showDot
-                  px={3}
-                  h={'36px'}
-                  DotStyles={{
-                    w: '8px',
-                    h: '8px',
-                    animation: 'zoomStopIcon 0.5s infinite alternate'
-                  }}
-                >
-                  {t('common:core.dataset.status.syncing')}
-                </MyTag>
-              )}
-              {datasetDetail.status === DatasetStatusEnum.waiting && (
-                <MyTag
-                  colorSchema="gray"
-                  showDot
-                  px={3}
-                  h={'36px'}
-                  DotStyles={{
-                    w: '8px',
-                    h: '8px',
-                    animation: 'zoomStopIcon 0.5s infinite alternate'
-                  }}
-                >
-                  {t('common:core.dataset.status.waiting')}
-                </MyTag>
-              )}
-              {datasetDetail.status === DatasetStatusEnum.error && (
-                <MyTag colorSchema="red" showDot px={3} h={'36px'}>
-                  <HStack spacing={1}>
-                    <Box>{t('dataset:status_error')}</Box>
-                    <QuestionTip color={'red.500'} label={datasetDetail.errorMsg} />
-                  </HStack>
-                </MyTag>
-              )}
-            </>
-          )}
-        </Box>
+        </Flex>
       )}
 
       {/* modal */}
