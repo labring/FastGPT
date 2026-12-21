@@ -180,6 +180,7 @@ const MultiTagFilter = ({
       hasArrow={false}
       offset={offset}
       w={'320px'}
+      maxW={'calc(100vw - 16px)'}
       closeOnBlur={true}
       trigger={'click'}
       onOpenFunc={onOpen}
