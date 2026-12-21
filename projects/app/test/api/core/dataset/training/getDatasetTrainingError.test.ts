@@ -25,6 +25,7 @@ import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { Types } from '@fastgpt/service/common/mongo';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
@@ -110,7 +111,8 @@ describe('dataset training error list test', () => {
     // 同一篇受限文档，跨团队管理员通过鉴权后，异常标识、按库和按篇列表均应能定位。
     const other = await getUser('training-error-admin');
     const admin = { ...other, isRoot: true };
-    expect((await Call(handler, { auth: other, body: { datasetId } })).code).not.toBe(200);
+    const denied = await Call(handler, { auth: other, body: { datasetId } });
+    expect(denied.error).toBe(DatasetErrEnum.unAuthDataset);
     expect((await Call(hasErrorHandler, { auth: admin, query: { datasetId } })).data).toEqual({
       hasError: true
     });
