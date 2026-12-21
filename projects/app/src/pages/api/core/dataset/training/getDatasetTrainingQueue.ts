@@ -16,7 +16,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingQueueRes
     querySchema: GetDatasetTrainingQueueQuerySchema
   }).query;
 
-  const { teamId, dataset } = await authDataset({
+  const { dataset } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
@@ -29,7 +29,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingQueueRes
       collectionPermissionTask: dataset.collectionPermissionTask
     }),
     ...(dataset.collectionPermissionEnabled && { collectionPermissionEnabled: true }),
-    ...(await getDatasetTrainingStatus({ teamId, datasetId }))
+    ...(await getDatasetTrainingStatus({ teamId: dataset.teamId, datasetId: dataset._id }))
   });
 }
 

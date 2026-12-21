@@ -47,7 +47,6 @@ export const getDatasetTrainingErrorReadScope = async ({
 
 /** 从已鉴权的知识库取得批量重试范围，集合权限启用时显式限定可写文档。 */
 export const getDatasetTrainingWriteScope = async ({
-  teamId,
   tmbId,
   isRoot,
   dataset
@@ -56,8 +55,10 @@ export const getDatasetTrainingWriteScope = async ({
   datasetId: string;
   collectionIds?: string[];
 }> => {
+  // 系统管理员可以跨团队重试，任务的团队取自已鉴权的库，操作人仍是登录成员。
+  const teamId = String(dataset.teamId);
   const datasetId = String(dataset._id);
-  const scope = { teamId: String(teamId), datasetId };
+  const scope = { teamId, datasetId };
   if (
     isRoot ||
     dataset.collectionPermissionEnabled !== true ||

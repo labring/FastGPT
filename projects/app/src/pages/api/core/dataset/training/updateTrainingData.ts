@@ -41,10 +41,10 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
 
   // 不传 dataId 时是批量重试：collectionId 和 datasetId 分别限定不同的重试范围。
   if (!body.dataId) {
-    const { retryMatch, retryTeamId, tmbId, datasetName, collectionName, auditResource } =
+    const { retryMatch, operatorTmbId, datasetName, collectionName, auditResource } =
       await (async () => {
         if (body.collectionId) {
-          const { collection, teamId, tmbId } = await authDatasetCollection({
+          const { collection, tmbId } = await authDatasetCollection({
             req,
             authToken: true,
             authApiKey: true,
@@ -58,8 +58,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
               datasetId: collection.datasetId,
               collectionId: collection._id
             },
-            retryTeamId: String(teamId),
-            tmbId,
+            operatorTmbId: tmbId,
             datasetName: collection.dataset.name,
             collectionName: collection.name as string | undefined,
             auditResource: buildCollectionAuditResource(collection)
@@ -73,7 +72,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
           datasetId: body.datasetId!,
           per: WritePermissionVal
         });
-        const { teamId, tmbId, dataset } = auth;
+        const { tmbId, dataset } = auth;
         const writeScope = await getDatasetTrainingWriteScope(auth);
 
         return {
@@ -82,8 +81,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
             datasetId: writeScope.datasetId,
             collectionIds: writeScope.collectionIds
           },
-          retryTeamId: String(teamId),
-          tmbId,
+          operatorTmbId: tmbId,
           datasetName: dataset.name,
           collectionName: undefined,
           auditResource: buildDatasetAuditResource(dataset)
@@ -111,8 +109,8 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
     // 重试粒度由请求参数决定：带 collectionId 是集合级，否则是知识库级。
     if (body.collectionId) {
       addAuditLog({
-        tmbId,
-        teamId: retryTeamId,
+        tmbId: operatorTmbId,
+        teamId: retryMatch.teamId,
         event: DatasetAuditEventEnum.DATASET_COLLECTION_TRAINING_RETRY,
         resources: [auditResource],
         params: {
@@ -122,8 +120,8 @@ async function handler(req: ApiRequestProps): Promise<UpdateTrainingDataResponse
       });
     } else {
       addAuditLog({
-        tmbId,
-        teamId: retryTeamId,
+        tmbId: operatorTmbId,
+        teamId: retryMatch.teamId,
         event: DatasetAuditEventEnum.DATASET_TRAINING_RETRY,
         resources: [auditResource],
         params: {
