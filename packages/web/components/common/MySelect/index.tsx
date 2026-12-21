@@ -432,7 +432,6 @@ const SelectMenu = React.memo(function SelectMenu({
         strategy="fixed"
         placement={menuPlacement}
         modifiers={canvasModifiers}
-        matchWidth
       >
         <MenuButton {...selectButtonProps} as={SelectButton}>
           {buttonContent}
@@ -442,8 +441,9 @@ const SelectMenu = React.memo(function SelectMenu({
           <CanvasMenuList
             ref={MenuListRef}
             className={props.className}
-            w="100%"
-            minW={menuWidth ? `${menuWidth}px` : undefined}
+            w="max-content"
+            minW={menuWidth ? `min(${menuWidth}px, calc(100vw - 24px))` : undefined}
+            maxW="calc(100vw - 24px)"
             px="6px"
             py="6px"
             border="1px solid #fff"
@@ -458,7 +458,6 @@ const SelectMenu = React.memo(function SelectMenu({
               {
                 'data-preserve-width': true,
                 style: {
-                  width: menuWidth ? `${menuWidth}px` : undefined,
                   visibility: 'visible',
                   pointerEvents: isOpen ? undefined : 'none'
                 }

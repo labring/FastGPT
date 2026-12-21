@@ -659,3 +659,57 @@ describe('MySelect trigger overflow tooltip', () => {
     }
   });
 });
+
+describe('MySelect menu width', () => {
+  it('allows the menu list to grow to content width while respecting trigger minWidth and viewport maxWidth', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 92 : 0;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              value: 'user',
+              list: [
+                {
+                  label: 'User',
+                  value: 'user',
+                  description: 'Strong constraints & cache hit first (recommended)'
+                },
+                {
+                  label: 'System',
+                  value: 'system',
+                  description: 'Chat history continuity first'
+                }
+              ]
+            })
+          )
+        );
+      });
+
+      const trigger = host.querySelector('button')!;
+      await act(async () => trigger.click());
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const popperRoot = menuList.closest<HTMLElement>('[data-preserve-width="true"]')!;
+      const menuStyles = getComputedStyle(menuList);
+
+      expect(popperRoot.style.width).toBe('');
+      expect(menuStyles.width).toBe('max-content');
+      expect(menuStyles.minWidth).toBe('min(92px, calc(100vw - 24px))');
+      expect(menuStyles.maxWidth).toBe('calc(100vw - 24px)');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+    }
+  });
+});
