@@ -1185,7 +1185,7 @@ describe('createApiDatasetCollection', () => {
   });
 
   describe('混合模式事务 repos 声明与标签快照', () => {
-    it('无标签导入走伴生 Mongo 且保留提交超时；带 V2/旧版标签时在回调前拒绝且零账单写入', async () => {
+    it('无标签与带 V2/旧版标签导入因包含 OB-capable ResourcePermissionRepoToken 均在回调前拒绝且零账单写入', async () => {
       const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
       const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
       const mongoTxSpy = vi.fn(async ({ execute }) => {
@@ -1225,18 +1225,20 @@ describe('createApiDatasetCollection', () => {
           }
         });
 
-        await call({ apiFiles: [apiFile('tagless-file', 'file')] });
-        expect(callbackExecuted).toBe(true);
-        expect(mongoTxSpy).toHaveBeenCalledTimes(1);
+        await expect(call({ apiFiles: [apiFile('tagless-file', 'file')] })).rejects.toThrow(
+          DbConfigurationError
+        );
+        expect(callbackExecuted).toBe(false);
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoTxSpy).not.toHaveBeenCalled();
         expect(capturedOptions[0]).toMatchObject({
+          repos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
           timeoutMs: 5 * 60 * 1000,
           timeoutScope: 'commit'
         });
-        expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(1);
+        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
 
         callbackExecuted = false;
-        mockCreateApiFileCollectionsBatch.mockClear();
         const objectTags = [{ tag: 'category', value: ['alpha'] }];
         await expect(
           call({ apiFiles: [apiFile('tagged-v2-file', 'file')], tags: objectTags })
@@ -1244,7 +1246,7 @@ describe('createApiDatasetCollection', () => {
         expect(callbackExecuted).toBe(false);
         expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-        expect(mongoTxSpy).toHaveBeenCalledTimes(1);
+        expect(mongoTxSpy).not.toHaveBeenCalled();
 
         callbackExecuted = false;
         await expect(
@@ -1253,7 +1255,7 @@ describe('createApiDatasetCollection', () => {
         expect(callbackExecuted).toBe(false);
         expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-        expect(mongoTxSpy).toHaveBeenCalledTimes(1);
+        expect(mongoTxSpy).not.toHaveBeenCalled();
       } finally {
         await closeDbRuntime();
       }

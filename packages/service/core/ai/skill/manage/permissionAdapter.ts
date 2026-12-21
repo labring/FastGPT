@@ -15,6 +15,7 @@ export const createAgentSkillTreePermissionAdapter = (
     >;
   } = {}
 ): WritableResourceTreePermissionAdapter => ({
+  txRepos: [AgentSkillRepoToken],
   findDirectChildren: async ({ teamId, parentIds, tx }) => {
     if (parentIds.length === 0) {
       return [];

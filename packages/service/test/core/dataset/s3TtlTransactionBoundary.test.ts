@@ -7,6 +7,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { closeDbRuntime, getConfiguredDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
@@ -156,24 +157,36 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     const { calls: txCalls } = spyOnRunInTransaction();
 
     await withHybridOceanBaseMongoRuntime(async () => {
-      // 1. 纯 Mongo 目录在混合模式下声明不含 S3TtlRepoToken 的显式 repos 并成功落库。
-      const [folder] = await createCollections({
-        collections: [
-          {
-            teamId,
-            tmbId,
-            datasetId,
-            name: 'hybrid-folder',
-            type: DatasetCollectionTypeEnum.folder
-          }
-        ]
-      });
-      expect(folder.name).toBe('hybrid-folder');
+      // 1. 纯 Mongo 目录不声明 S3TtlRepoToken，但因声明了 OB-capable ResourcePermissionRepoToken 在混合模式下 fail-closed，零 Mongo 写入。
+      await expect(
+        createCollections({
+          collections: [
+            {
+              teamId,
+              tmbId,
+              datasetId,
+              name: 'hybrid-folder',
+              type: DatasetCollectionTypeEnum.folder
+            }
+          ]
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls[0]?.callbackRan).toBe(false);
       expect(txCalls[0]?.options).not.toHaveProperty('dialect');
       expect(txCalls[0]?.repos).toEqual(
-        expect.arrayContaining([DatasetCollectionRepoToken, DatasetRepoToken])
+        expect.arrayContaining([
+          DatasetCollectionRepoToken,
+          DatasetRepoToken,
+          ResourcePermissionRepoToken
+        ])
       );
       expect(txCalls[0]?.repos).not.toContain(S3TtlRepoToken);
+      expect(
+        await connectionMongo.connection.collection('dataset_collections').countDocuments({
+          datasetId: new Types.ObjectId(datasetId),
+          name: 'hybrid-folder'
+        })
+      ).toBe(0);
 
       // 2. 携带自有 S3 文件的集合声明 S3TtlRepoToken，在混合模式下进入回调前即 fail-closed 拒绝，零 Mongo 写入。
       await expect(
@@ -201,7 +214,19 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       ).toBe(0);
     });
 
-    // 3. 纯 Mongo 模式下同一 S3 文件集合创建成功并原子移除 S3 TTL。
+    // 3. 纯 Mongo 模式下目录与 S3 文件集合均创建成功并原子移除 S3 TTL。
+    const [folder] = await createCollections({
+      collections: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'mongo-folder',
+          type: DatasetCollectionTypeEnum.folder
+        }
+      ]
+    });
+    expect(folder.name).toBe('mongo-folder');
     const [created] = await createCollections({
       collections: [
         {
@@ -251,31 +276,48 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     };
 
     await withHybridOceanBaseMongoRuntime(async () => {
-      // 1. needsParse 的 link 集合无 S3 fileId：不声明 S3TtlRepoToken，混合模式成功。
-      const linkResult = await createCollectionAndInsertData({
-        dataset,
-        createCollectionParams: {
-          ...baseCollectionParams,
-          type: DatasetCollectionTypeEnum.link,
-          name: 'hybrid-link',
-          rawLink: 'https://example.com'
-        }
-      });
-      expect(linkResult.collectionId).toBeTruthy();
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      // 1. needsParse 的 link 集合无 S3 fileId：不声明 S3TtlRepoToken，但因含 OB-capable ResourcePermissionRepoToken 在混合模式 fail-closed。
+      //    事务前模型校验可能触发独立的纯 Mongo 事务，因此按 DatasetCollectionRepoToken 筛选目标建档事务。
+      const linkStart = txCalls.length;
+      await expect(
+        createCollectionAndInsertData({
+          dataset,
+          createCollectionParams: {
+            ...baseCollectionParams,
+            type: DatasetCollectionTypeEnum.link,
+            name: 'hybrid-link',
+            rawLink: 'https://example.com'
+          }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      const linkCreateTxs = txCalls
+        .slice(linkStart)
+        .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
+      expect(linkCreateTxs).toHaveLength(1);
+      expect(linkCreateTxs[0]?.callbackRan).toBe(false);
+      expect(linkCreateTxs[0]?.repos).toContain(ResourcePermissionRepoToken);
+      expect(linkCreateTxs[0]?.repos).not.toContain(S3TtlRepoToken);
 
-      // 2. 纯文本 virtual 集合：不声明 S3TtlRepoToken，混合模式成功。
-      const textResult = await createCollectionAndInsertData({
-        dataset,
-        rawText: 'plain text content without s3 images',
-        createCollectionParams: {
-          ...baseCollectionParams,
-          type: DatasetCollectionTypeEnum.virtual,
-          name: 'hybrid-plain-text'
-        }
-      });
-      expect(textResult.results.insertLen).toBe(1);
-      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      // 2. 纯文本 virtual 集合：不声明 S3TtlRepoToken，但因含 OB-capable ResourcePermissionRepoToken 在混合模式 fail-closed。
+      const textStart = txCalls.length;
+      await expect(
+        createCollectionAndInsertData({
+          dataset,
+          rawText: 'plain text content without s3 images',
+          createCollectionParams: {
+            ...baseCollectionParams,
+            type: DatasetCollectionTypeEnum.virtual,
+            name: 'hybrid-plain-text'
+          }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      const textCreateTxs = txCalls
+        .slice(textStart)
+        .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
+      expect(textCreateTxs).toHaveLength(1);
+      expect(textCreateTxs[0]?.callbackRan).toBe(false);
+      expect(textCreateTxs[0]?.repos).toContain(ResourcePermissionRepoToken);
+      expect(textCreateTxs[0]?.repos).not.toContain(S3TtlRepoToken);
 
       // 3. 携带 S3 fileId 的集合：声明 S3TtlRepoToken，混合模式进回调前失败，零写入。
       const fileFailStart = txCalls.length;
@@ -319,7 +361,29 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       ).toBe(0);
     });
 
-    // 5. 纯 Mongo 模式下上述 S3 fileId 与分块内嵌图集合均成功落库。
+    // 5. 纯 Mongo 模式下 link、纯文本、S3 fileId 与分块内嵌图集合均成功落库。
+    const linkResult = await createCollectionAndInsertData({
+      dataset,
+      createCollectionParams: {
+        ...baseCollectionParams,
+        type: DatasetCollectionTypeEnum.link,
+        name: 'mongo-link-ok',
+        rawLink: 'https://example.com'
+      }
+    });
+    expect(linkResult.collectionId).toBeTruthy();
+
+    const textResult = await createCollectionAndInsertData({
+      dataset,
+      rawText: 'plain text content without s3 images',
+      createCollectionParams: {
+        ...baseCollectionParams,
+        type: DatasetCollectionTypeEnum.virtual,
+        name: 'mongo-plain-text-ok'
+      }
+    });
+    expect(textResult.results.insertLen).toBe(1);
+
     const fileOk = await createCollectionAndInsertData({
       dataset,
       createCollectionParams: {

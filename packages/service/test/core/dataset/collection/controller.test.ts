@@ -963,7 +963,7 @@ describe('createCollections / createOneCollection', () => {
     expect(mockCreateMany).not.toHaveBeenCalled();
   });
 
-  it('无标签创建可走伴生 Mongo，带非空标签在混合模式下于回调前 fail-closed', async () => {
+  it('无标签与带非空标签创建因包含 OB-capable ResourcePermissionRepoToken 均在混合模式下于回调前 fail-closed', async () => {
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
     const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
     const prevMongoUri = process.env.MONGODB_URI;
@@ -977,14 +977,19 @@ describe('createCollections / createOneCollection', () => {
         transactionRunner: oceanBaseTxSpy
       });
 
-      const created = await createCollections({
-        collections: [{ ...collectionParams, name: 'tagless-mixed', tags: [] }]
-      });
-      expect(created).toHaveLength(1);
+      await expect(
+        createCollections({
+          collections: [{ ...collectionParams, name: 'tagless-mixed', tags: [] }]
+        })
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbConfigurationError &&
+          error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
+      );
       expect(mockCreateOrGetCollectionTags).not.toHaveBeenCalled();
+      expect(mockCreateMany).not.toHaveBeenCalled();
       expect(oceanBaseTxSpy).not.toHaveBeenCalled();
 
-      mockCreateMany.mockClear();
       await expect(
         createCollections({
           collections: [{ ...collectionParams, name: 'tagged-mixed', tags: ['mixed-tag'] }]

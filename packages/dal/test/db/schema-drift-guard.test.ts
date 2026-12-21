@@ -69,7 +69,6 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'opsPerfEvent',
   'outLink',
   'pluginToolSecret',
-  'resourcePermission',
   'systemInstanceConfig',
   'systemMigrationFailedRecord',
   'systemMigrationState',
@@ -109,13 +108,14 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
     expect(inspectReport.extraManagedIndexes).toEqual([]);
   });
 
+  // 27 张核心表（含多索引与生成列）在 SeekDB 实库双轮建表/迁移耗时已逼近 120s，预留充足超时预算。
   it('executes coreOceanBaseDdls idempotently against real OceanBase/SeekDB when FASTGPT_TEST_OCEANBASE_URI is provided', async () => {
     await verifyOceanBaseDdlsIdempotent({
       ddls: coreOceanBaseDdls,
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 120_000);
+  }, 240_000);
 
   it('validates coreOceanBaseDdlMigrations registry and executes them idempotently against OceanBase/SeekDB when URI is provided', async () => {
     await verifyOceanBaseDdlMigrationsIdempotent({
@@ -124,7 +124,7 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 120_000);
+  }, 240_000);
 
   it('enforces whole-repo registration, repo.type.ts presence, frozen partial-repo allowlist, and OceanBase DDL completeness', () => {
     const violations = inspectDalRegistryCompleteness({

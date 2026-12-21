@@ -32,6 +32,7 @@ import {
 } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import { assertUniqueTeamCollaboratorTargets } from '../../_shared/resourcePermission';
 import {
   ResourcePermissionCollaboratorIdWriteSchema,
   ResourcePermissionCollaboratorResourceItemReadSchema,
@@ -1174,15 +1175,19 @@ export class MongoResourcePermissionRepository
     }
 
     const teamOid = this.oid(EntityIdStringSchema.parse(teamId));
-    const docs = collaborators.map((collaborator) => {
-      const parsed = ResourcePermissionCollaboratorWriteSchema.parse(collaborator);
-      return this.buildInsertDoc({
+    const parsedCollaborators = collaborators.map((collaborator) =>
+      ResourcePermissionCollaboratorWriteSchema.parse(collaborator)
+    );
+    // 在删除旧团队快照前按归一化主体判重，与 OceanBase fg_rp_uniq_res_clb 保持一致。
+    assertUniqueTeamCollaboratorTargets(parsedCollaborators);
+    const docs = parsedCollaborators.map((parsed) =>
+      this.buildInsertDoc({
         teamOid,
         resourceType: PerResourceTypeEnum.team,
         collaborator: resolveCollaboratorField(parsed),
         permission: parsed.permission
-      });
-    });
+      })
+    );
 
     await this.deleteManyCount(
       {

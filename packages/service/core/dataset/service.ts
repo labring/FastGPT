@@ -15,6 +15,7 @@ type DatasetResourceTreePermissionRepo = Pick<
 export const createDatasetResourceTreePermissionAdapter = (
   getRepo: () => DatasetResourceTreePermissionRepo = () => injectRepo(DatasetRepoToken)
 ): WritableResourceTreePermissionAdapter => ({
+  txRepos: [DatasetRepoToken],
   findDirectChildren: async ({ teamId, parentIds, tx }) =>
     getRepo().listDirectTreeChildren({
       teamId: String(teamId),

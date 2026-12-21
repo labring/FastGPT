@@ -16,14 +16,18 @@ import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/p
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/db/testing';
+import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -472,7 +476,7 @@ describe('createTeamDefaultGroup', () => {
     ).rejects.toBe(TeamErrEnum.unAuthTeam);
   });
 
-  it('routes all-OB combinations to OceanBase and rejects mixed createTeamDefaultGroup fail-closed in hybrid mode', async () => {
+  it('routes all-OB combinations to OceanBase, executes createTeamDefaultGroup atomically without external tx, and rejects genuinely mixed repos fail-closed in hybrid mode', async () => {
     const teamId = String(new Types.ObjectId());
     await closeDbRuntime();
 
@@ -493,26 +497,32 @@ describe('createTeamDefaultGroup', () => {
       expect(getDbRuntime().dialect).toBe('oceanbase');
       expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-      // 1. 全适配组合（MemberGroup+GroupMember / Org+OrgMember）在混合模式下自动路由 OceanBase
+      // 1. 全适配组合（MemberGroup+GroupMember / Org+OrgMember / MemberGroup+ResourcePermission）在混合模式下自动路由 OceanBase
       const groupDialect = await runInTransaction(async (tx) => tx.dialect, {
         repos: [MemberGroupRepoToken, GroupMemberRepoToken]
       });
       const orgDialect = await runInTransaction(async (tx) => tx.dialect, {
         repos: [OrgRepoToken, OrgMemberRepoToken]
       });
+      const defaultGroupDialect = await runInTransaction(async (tx) => tx.dialect, {
+        repos: [MemberGroupRepoToken, ResourcePermissionRepoToken]
+      });
       expect(groupDialect).toBe('oceanbase');
       expect(orgDialect).toBe('oceanbase');
-      expect(obTxSpy).toHaveBeenCalledTimes(2);
+      expect(defaultGroupDialect).toBe('oceanbase');
+      expect(obTxSpy).toHaveBeenCalledTimes(3);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
 
-      // 2. createTeamDefaultGroup 混合了 OB-capable MemberGroup 与 Mongo-only ResourcePermission：在写前即拒绝
-      const mixedAttempt = createTeamDefaultGroup({ teamId });
+      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 TeamRepository：在写前即拒绝
+      const mixedAttempt = runInTransaction(async () => undefined, {
+        repos: [MemberGroupRepoToken, TeamRepoToken]
+      });
       await expect(mixedAttempt).rejects.toThrow(DbConfigurationError);
       await expect(mixedAttempt).rejects.toThrow(
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
-      await expect(mixedAttempt).rejects.toThrow(/ResourcePermissionRepository/);
-      expect(obTxSpy).toHaveBeenCalledTimes(2);
+      await expect(mixedAttempt).rejects.toThrow(/TeamRepository/);
+      expect(obTxSpy).toHaveBeenCalledTimes(3);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     } finally {
       mongoStartSessionSpy.mockRestore();
@@ -520,8 +530,148 @@ describe('createTeamDefaultGroup', () => {
       configureDalRuntime({ dialect: 'mongo' });
     }
 
-    // 3. 恢复 Mongo 模式后 createTeamDefaultGroup 正常完成
+    // 3. 真实 OceanBase（纯 OB 与 hybrid OB+Mongo）：无外部 tx 时原子提交默认组及可选基础权限，失败时双表同步回滚
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+    if (!obUri) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_OCEANBASE_URI is required when FASTGPT_TEST_REQUIRED_OCEANBASE=1'
+        );
+      }
+      const created = await createTeamDefaultGroup({ teamId });
+      expect(created.name).toBe(DefaultGroupName);
+      return;
+    }
+
+    const requiredTables = ['team_member_groups', 'resource_permissions'] as const;
+    const requiredTableSet = new Set<string>(requiredTables);
+    const requiredDdls = coreOceanBaseDdls.filter((ddl) =>
+      extractOceanBaseCreateTableNames(ddl).some((name) => requiredTableSet.has(name))
+    );
+    const obHarness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [...requiredTables],
+      ddls: requiredDdls
+    });
+
+    const originalMongoUri = process.env.MONGODB_URI;
+    try {
+      const dbRow = await obHarness.db
+        .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
+        .executeTakeFirstOrThrow();
+      const parsedUrl = new URL(obUri);
+      parsedUrl.pathname = `/${dbRow.db}`;
+      const obUrl = parsedUrl.toString();
+
+      for (const mode of ['pure-oceanbase', 'hybrid'] as const) {
+        if (mode === 'pure-oceanbase') {
+          delete process.env.MONGODB_URI;
+        } else {
+          if (!originalMongoUri) {
+            throw new Error('MONGODB_URI must be set by test setup to verify hybrid mode');
+          }
+          process.env.MONGODB_URI = originalMongoUri;
+        }
+        await closeDbRuntime();
+        configureDalRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: obUrl,
+          ...(mode === 'hybrid' ? { requireLegacyMongo: true } : {})
+        });
+        if (mode === 'pure-oceanbase') {
+          expect(() => getDbRuntime('mongo')).toThrow(DbConfigurationError);
+        } else {
+          expect(getDbRuntime('mongo').dialect).toBe('mongo');
+        }
+
+        // 3a. 关闭基础权限：仅提交默认组
+        const queryDb = getOceanBaseExecutor<Record<string, any>>();
+        setDefaultPermissionsEnabled(false);
+        const disabledTeamId = String(new Types.ObjectId());
+        const disabledGroup = await createTeamDefaultGroup({ teamId: disabledTeamId });
+        expect(disabledGroup.name).toBe(DefaultGroupName);
+        expect(
+          await queryDb
+            .selectFrom('team_member_groups')
+            .select('_id')
+            .where('team_id', '=', disabledTeamId)
+            .execute()
+        ).toHaveLength(1);
+        expect(
+          await queryDb
+            .selectFrom('resource_permissions')
+            .select('_id')
+            .where('team_id', '=', disabledTeamId)
+            .execute()
+        ).toHaveLength(0);
+
+        // 3b. 启用基础权限：无外部 tx 下默认组与基础权限原子提交
+        setDefaultPermissionsEnabled(true);
+        const commitTeamId = String(new Types.ObjectId());
+        const committedGroup = await createTeamDefaultGroup({ teamId: commitTeamId });
+        expect(committedGroup.name).toBe(DefaultGroupName);
+        const committedPerms = await injectRepo(ResourcePermissionRepoToken).findByResource({
+          teamId: commitTeamId,
+          resourceType: PerResourceTypeEnum.team
+        });
+        expect(committedPerms).toHaveLength(1);
+        expect(committedPerms[0]).toMatchObject({
+          teamId: commitTeamId,
+          groupId: committedGroup._id,
+          permission: defaultBasicRole
+        });
+
+        // 3c. 基础权限写入失败：先透传真实写入（验证事务内已落库），再抛错验证默认组与权限行一同回滚
+        const rollbackTeamId = String(new Types.ObjectId());
+        const realUpdateTeamCollaborator =
+          resourcePermissionService.updateTeamCollaborator.bind(resourcePermissionService);
+        const updateSpy = vi
+          .spyOn(resourcePermissionService, 'updateTeamCollaborator')
+          .mockImplementationOnce(async (params) => {
+            await realUpdateTeamCollaborator(params);
+            const activeTxDb = getOceanBaseExecutor<Record<string, any>>({ tx: params.tx });
+            expect(
+              await activeTxDb
+                .selectFrom('resource_permissions')
+                .select('_id')
+                .where('team_id', '=', rollbackTeamId)
+                .execute()
+            ).toHaveLength(1);
+            throw new Error('injected permission failure');
+          });
+        await expect(createTeamDefaultGroup({ teamId: rollbackTeamId })).rejects.toThrow(
+          'injected permission failure'
+        );
+        updateSpy.mockRestore();
+        expect(
+          await queryDb
+            .selectFrom('team_member_groups')
+            .select('_id')
+            .where('team_id', '=', rollbackTeamId)
+            .execute()
+        ).toHaveLength(0);
+        expect(
+          await queryDb
+            .selectFrom('resource_permissions')
+            .select('_id')
+            .where('team_id', '=', rollbackTeamId)
+            .execute()
+        ).toHaveLength(0);
+      }
+    } finally {
+      if (originalMongoUri === undefined) {
+        delete process.env.MONGODB_URI;
+      } else {
+        process.env.MONGODB_URI = originalMongoUri;
+      }
+      setDefaultPermissionsEnabled(false);
+      await closeDbRuntime();
+      await obHarness.close();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    // 4. 恢复 Mongo 模式后 createTeamDefaultGroup 正常完成
     const created = await createTeamDefaultGroup({ teamId });
     expect(created.name).toBe(DefaultGroupName);
-  });
+  }, 120_000);
 });

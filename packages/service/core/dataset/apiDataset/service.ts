@@ -609,7 +609,10 @@ export const createApiDatasetCollection = async ({
     // ACL 迁移必须先于 parentId 写入（要读变更前的父级），两者同一事务
     const correctionResult = await runInTransaction(
       (tx) => bulkMoveCollectionsParent({ teamId, items: corrections, tx }),
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
+      }
     );
 
     if (correctionResult.failedIds.length) {

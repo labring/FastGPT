@@ -15,6 +15,7 @@ import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCo
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
@@ -92,7 +93,18 @@ async function deleteDatasetContents(scope: { teamId: string; datasetId: string 
         await collections.deleteByIds({ teamId, collectionIds, includeDeleting: true, tx });
         return false;
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [
+          DatasetDataRepoToken,
+          VectorTaskRepoToken,
+          DatasetCollectionRepoToken,
+          DatasetQaTrainingRepoToken,
+          ImageRepoToken,
+          S3TtlRepoToken,
+          ResourcePermissionRepoToken
+        ],
+        timeoutScope: 'commit'
+      }
     );
     if (done) return;
   }

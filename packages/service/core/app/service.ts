@@ -15,6 +15,7 @@ type AppResourceTreePermissionRepo = Pick<
 export const createAppResourceTreePermissionAdapter = (
   getRepo: () => AppResourceTreePermissionRepo = () => injectRepo(AppRepoToken)
 ): WritableResourceTreePermissionAdapter => ({
+  txRepos: [AppRepoToken],
   findDirectChildren: async ({ teamId, parentIds, tx }) =>
     getRepo().listDirectTreeChildren({
       teamId: String(teamId),

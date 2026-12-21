@@ -1,3 +1,4 @@
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ManageRoleVal,
@@ -168,6 +169,7 @@ describe('applyCollectionPermissionStates', () => {
       },
       resourceType: expect.anything(),
       resourceTreeAdapter: {
+        txRepos: [DatasetCollectionRepoToken],
         findCollectionDatasetId: expect.any(Function),
         findDirectChildren: expect.any(Function)
       },
