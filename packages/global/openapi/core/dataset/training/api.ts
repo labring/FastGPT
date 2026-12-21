@@ -298,11 +298,20 @@ export type GetDatasetTrainingQueueQuery = z.infer<typeof GetDatasetTrainingQueu
 export const GetDatasetTrainingQueueResponseSchema = z.object({
   rebuild: z
     .object({
-      affectedDataCount: z.number().int().nonnegative().meta({ description: '已标记的分块数' }),
-      updatedAt: z.coerce.date().meta({ description: '最近一次提交准备进度的时间' })
+      affectedDataCount: z
+        .number()
+        .int()
+        .nonnegative()
+        .meta({ example: 1000, description: '已标记的分块数' }),
+      updatedAt: z.coerce
+        .date()
+        .meta({ example: '2026-12-21T10:00:00.000Z', description: '最近一次提交准备进度的时间' })
     })
     .optional()
-    .meta({ description: '仅索引重建准备期间返回' }),
+    .meta({
+      example: { affectedDataCount: 1000, updatedAt: '2026-12-21T10:00:00.000Z' },
+      description: '仅索引重建准备期间返回'
+    }),
   collectionPermissionTask: DatasetItemSchema.shape.collectionPermissionTask,
   collectionPermissionEnabled: DatasetItemSchema.shape.collectionPermissionEnabled,
   hasTrainingTask: DatasetItemSchema.shape.hasTrainingTask

@@ -730,7 +730,7 @@ export type DatasetRebuildTask = z.infer<typeof DatasetRebuildTaskSchema>;
 export const DatasetRebuildRowSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  rebuildTask: DatasetRebuildTaskSchema.and(z.object({ updatedAt: z.date() }))
+  rebuildTask: DatasetRebuildTaskSchema.and(z.object({ updatedAt: PersistedDateSchema }))
 });
 type RebuildScope = { teamId: string; datasetId: string };
 

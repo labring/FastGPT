@@ -739,6 +739,23 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       await repo.lockCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
     ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
 
+    // 权限字段本身损坏时，读和加锁都应返回带记录定位信息的仓储错误。
+    const badFlag = { teamId, datasetId: createEntityId() };
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(badFlag.datasetId),
+        teamId: new Types.ObjectId(teamId),
+        collectionPermissionEnabled: 'broken'
+      }
+    });
+    await expect(repo.findCollectionPermissionFlag(badFlag)).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+    await expect(repo.lockCollectionPermissionFlag(badFlag)).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
     // 历史无类型 Object 存量兼容：apiDatasetServer 含 null 子字段/半截子配置、空 websiteConfig 或废弃顶层字段脏值时，
     // 读路径必须宽容归一化，避免 findById 500 或 list/ACL 传播静默跳行；顶层非对象脏值仍必须 Fail-Fast。
     const legacyNullServerParentId = createEntityId();

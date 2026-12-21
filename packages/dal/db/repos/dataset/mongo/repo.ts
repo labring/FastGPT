@@ -1872,7 +1872,7 @@ export class MongoDatasetRepository
       .lean();
     return doc
       ? {
-          ...DatasetCollectionPermissionFlagReadSchema.parse(doc),
+          ...this.parseRow(doc, DatasetCollectionPermissionFlagReadSchema),
           ...(doc.rebuildTask && { rebuilding: true })
         }
       : null;
