@@ -48,8 +48,10 @@ export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
 
 const FULL_CI_SHARD_COUNTS = {
   service: 3,
-  app: 3
+  app: 3,
+  admin: 2
 };
+const APP_TESTS_PER_SHARD = 150;
 
 const globToRegExp = (pattern) => {
   const escaped = pattern
@@ -1944,7 +1946,15 @@ export const formatActionOutputs = (plan) => {
     }
 
     if (scopeName in FULL_CI_SHARD_COUNTS) {
-      const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
+      // 大批量 App 增量复用全量的并发上限，小增量与其他包只安装一次依赖。
+      const shardCount = (() => {
+        if (scopePlan.mode === 'full') return FULL_CI_SHARD_COUNTS[scopeName];
+        if (scopeName !== 'app' || scopePlan.mode !== 'incremental') return 1;
+        return Math.min(
+          FULL_CI_SHARD_COUNTS.app,
+          Math.ceil(scopePlan.selectedTests.length / APP_TESTS_PER_SHARD)
+        );
+      })();
       outputs[`shard_count_${key}`] = String(shardCount);
       outputs[`shards_${key}`] = JSON.stringify(
         Array.from({ length: shardCount }, (_, idx) => idx + 1)

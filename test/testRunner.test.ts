@@ -253,6 +253,26 @@ describe('resolveTestPlan', () => {
     }
   });
 
+  it('passes the same incremental filters to Vitest on every shard', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'fastgpt-test-runner-shard-'));
+    try {
+      const planFileValue = join(tempDir, 'test-plan.json');
+      const selectedTests = ['test/a.test.ts', 'test/b.test.ts', 'test/c.test.ts'];
+      const app = { mode: 'incremental', selectedTests, needsMongo: true };
+      writeFileSync(planFileValue, JSON.stringify({ scopes: { app } }));
+
+      for (const shardValue of ['1/2', '2/2']) {
+        const [command] = resolveTestPlan({ scopeValue: 'app', planFileValue, shardValue });
+        expect(command.args[0]).toBe('./scripts/test/withMongo.mjs');
+        expect(command.args).toContain(`--shard=${shardValue}`);
+        expect(command.args).not.toContain('--passWithNoTests');
+        expect(command.args.slice(-selectedTests.length)).toEqual(selectedTests);
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('supports FASTGPT_TEST_SHARD for single-workspace sharded full runs and drops --concurrency=1 for Mongo-free workspaces', () => {
     const shardedPlan = resolveTestPlan({ scopeValue: 'service', shardValue: '2/3' });
     expect(shardedPlan).toEqual([
@@ -276,6 +296,14 @@ describe('resolveTestPlan', () => {
     expect(() => resolveTestPlan({ scopeValue: 'global,service', shardValue: '1/2' })).toThrow(
       'FASTGPT_TEST_SHARD requires a single unit workspace'
     );
+    const [admin] = resolveTestPlan({
+      scopeValue: 'admin',
+      shardValue: '2/2',
+      noCoverageValue: '1'
+    });
+    expect(admin.args).toContain('./scripts/test/withMongo.mjs');
+    expect(admin.args).toContain('pro/admin');
+    expect(admin.args.slice(-2)).toEqual(['--shard=2/2', '--coverage.enabled=false']);
 
     const mongoFreeMulti = resolveTestPlan({ scopeValue: 'global,web,cli' });
     expect(mongoFreeMulti[0]?.command).toBe('pnpm');

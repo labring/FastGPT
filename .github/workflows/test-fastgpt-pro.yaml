@@ -66,6 +66,7 @@ jobs:
     outputs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
+      shards_admin: ${{ steps.plan.outputs.shards_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
       run_pro_lint_diff: ${{ steps.plan.outputs.run_pro_lint_diff }}
       base_sha: ${{ steps.base.outputs.base_sha }}
@@ -200,6 +201,10 @@ jobs:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.run_admin == 'true' || needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.detect-changes.outputs.shards_admin || '[1]') }}
 
     permissions:
       contents: read
@@ -300,6 +305,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Verify Incremental Planner & Pro FS Guard
+        if: matrix.shard == 1
         run: |
           set -euo pipefail
           # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
@@ -323,7 +329,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run Pro Diff ESLint
-        if: ${{ needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
+        if: ${{ matrix.shard == 1 && needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
@@ -361,7 +367,7 @@ jobs:
           fi
 
       - name: Verify DAL & Pro Schema Guard
-        if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}
+        if: ${{ matrix.shard == 1 && (needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full') }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
         run: |
@@ -410,6 +416,7 @@ jobs:
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
+          FASTGPT_TEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.shard, strategy.job-total) || '' }}
           FASTGPT_TEST_NO_COVERAGE: '1'
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
         run: |

@@ -410,8 +410,25 @@ describe('affected test planner', () => {
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
     expect(i18nIncrementalOutputs.run_light).toBe('true');
     expect(i18nIncrementalOutputs.light_needs_plan).toBe('true');
-    expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
-    expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
+
+    // 固定边界样本，避免测试总数或 i18n 依赖图变化影响分片断言。
+    for (const [count, shards] of [
+      [150, 1],
+      [151, 2],
+      [300, 2],
+      [301, 3],
+      [450, 3]
+    ]) {
+      const selectedTests = Array.from({ length: count }, (_, index) => `test/${index}.test.ts`);
+      const incremental = { ...i18nChange.scopes.app, selectedTests };
+      const outputs = formatActionOutputs({
+        ...i18nChange,
+        scopes: { app: incremental, service: incremental }
+      });
+      expect(outputs.shard_count_app).toBe(String(shards));
+      expect(JSON.parse(outputs.shards_app)).toEqual([1, 2, 3].slice(0, shards));
+      expect(outputs.shards_service).toBe('[1]');
+    }
 
     const i18nChangeUpgrade = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
@@ -543,7 +560,7 @@ describe('affected test planner', () => {
     }
   });
 
-  it('skips Mongo only for exact Pro unit tests from the target checkout', () => {
+  it('shards only full Pro runs and skips Mongo only for exact Pro unit tests', () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-admin-units-'));
     try {
       const admin = path.join(repoRoot, 'pro/admin');
@@ -553,9 +570,9 @@ describe('affected test planner', () => {
       mkdirSync(path.join(admin, 'test'), { recursive: true });
       writeFileSync(path.join(admin, 'package.json'), '{}');
       for (const file of [unit, db]) writeFileSync(path.join(repoRoot, file), '');
-      const plan = (...changedFiles: string[]) =>
-        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true })
-          .scopes.admin;
+      const adminPlan = (...changedFiles: string[]) =>
+        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true });
+      const plan = (...changedFiles: string[]) => adminPlan(...changedFiles).scopes.admin;
 
       // 旧子模块没有清单，损坏的清单也不能让数据库用例跳过初始化。
       expect(plan(unit).needsMongo).toBe(true);
@@ -566,6 +583,9 @@ describe('affected test planner', () => {
       expect(plan(unit, db)).toMatchObject({ mode: 'incremental', needsMongo: true });
       expect(plan(manifest).mode).toBe('full');
       expect(plan('test/setup.unit.ts').mode).toBe('full');
+      expect(formatActionOutputs(adminPlan(manifest)).shards_admin).toBe('[1,2]');
+      expect(formatActionOutputs(adminPlan(unit)).shards_admin).toBe('[1]');
+      expect(formatActionOutputs(adminPlan()).shards_admin).toBe('[1]');
     } finally {
       rmSync(repoRoot, { recursive: true, force: true });
     }
