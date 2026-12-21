@@ -357,6 +357,7 @@ const deleteBatchWithChildren = async ({
   idColumn,
   candidateIds,
   cutoff,
+  batchSize,
   childTables,
   assertBatchCanContinue
 }: {
@@ -366,15 +367,16 @@ const deleteBatchWithChildren = async ({
   idColumn: string;
   candidateIds: readonly string[];
   cutoff: Date;
+  batchSize: number;
   childTables: readonly OceanBaseTtlChildTable[];
   assertBatchCanContinue: () => void;
-}): Promise<{ parentDeleted: number; childDeleted: number }> => {
+}): Promise<{ parentDeleted: number; childDeleted: number; hasMoreChildren: boolean }> => {
   const parentSelectColumns = Array.from(
     new Set([idColumn, ...childTables.map((child) => child.parentColumn ?? idColumn)])
   );
 
   // 通过 DAL 事务入口执行短事务：确定回滚冲突自动重试，提交结果未知原样上抛且不重放；
-  // 事务内先加行锁并复核 timeColumn <= cutoff，防止误删并发续期父行及其关联子行。
+  // 事务内先加行锁并复核 timeColumn <= cutoff，按 batchSize 预算分批删除子行，仅当全部子表清空后才删父行。
   return runInTransaction(
     async (tx) => {
       assertBatchCanContinue();
@@ -397,7 +399,7 @@ const deleteBatchWithChildren = async ({
       assertBatchCanContinue();
 
       if (lockedRows.length === 0) {
-        return { parentDeleted: 0, childDeleted: 0 };
+        return { parentDeleted: 0, childDeleted: 0, hasMoreChildren: false };
       }
 
       // 统一以携带有效主键的父行集合作为子表与父表删除的权威来源，防止异常行导致只删子表不删父表。
@@ -409,11 +411,14 @@ const deleteBatchWithChildren = async ({
         }
       }
       if (validLockedRows.length === 0) {
-        return { parentDeleted: 0, childDeleted: 0 };
+        return { parentDeleted: 0, childDeleted: 0, hasMoreChildren: false };
       }
 
       const lockedIds = validLockedRows.map((entry) => entry.id);
+      let remainingChildBudget = batchSize;
       let childDeleted = 0;
+      let hasMoreChildren = false;
+
       for (const child of childTables) {
         assertBatchCanContinue();
         const parentColumn = child.parentColumn ?? idColumn;
@@ -428,11 +433,48 @@ const deleteBatchWithChildren = async ({
           continue;
         }
 
-        const childDeleteResult = await trx
-          .deleteFrom(child.table)
-          .where(child.foreignKeyColumn, 'in', Array.from(seenKeys))
-          .executeTakeFirst();
-        childDeleted += Number(childDeleteResult?.numDeletedRows ?? 0n);
+        const fkValues = Array.from(seenKeys);
+        const childTableRef = sql.table(child.table);
+        const fkColumnRef = sql.ref(child.foreignKeyColumn);
+        const hasRemainingChildRows = async (): Promise<boolean> => {
+          const probe =
+            await sql`SELECT 1 AS \`_ttl_exists\` FROM ${childTableRef} WHERE ${fkColumnRef} IN (${sql.join(fkValues)}) LIMIT 1`.execute(
+              trx
+            );
+          return probe.rows.length > 0;
+        };
+
+        // 本事务子行删除预算已耗尽时，仅探查后续子表是否仍有残留，避免越界删除或误删仍有子行的父行。
+        if (remainingChildBudget <= 0) {
+          if (await hasRemainingChildRows()) {
+            hasMoreChildren = true;
+            break;
+          }
+          continue;
+        }
+
+        const deleteLimit = remainingChildBudget;
+        const childDeleteResult =
+          await sql`DELETE FROM ${childTableRef} WHERE ${fkColumnRef} IN (${sql.join(fkValues)}) LIMIT ${deleteLimit}`.execute(
+            trx
+          );
+        const deletedCount = Number(childDeleteResult.numAffectedRows ?? 0n);
+        childDeleted += deletedCount;
+        remainingChildBudget = Math.max(0, remainingChildBudget - deletedCount);
+
+        // 命中 LIMIT 上限时补做 LIMIT 1 探查；仅当无剩余子行时才放行删除父行（恰满 batchSize 时可同事务收尾）。
+        if (deletedCount >= deleteLimit && (await hasRemainingChildRows())) {
+          hasMoreChildren = true;
+          break;
+        }
+      }
+
+      if (hasMoreChildren) {
+        return {
+          parentDeleted: 0,
+          childDeleted,
+          hasMoreChildren: true
+        };
       }
 
       assertBatchCanContinue();
@@ -443,7 +485,8 @@ const deleteBatchWithChildren = async ({
 
       return {
         parentDeleted: Number(parentDeleteResult?.numDeletedRows ?? 0n),
-        childDeleted
+        childDeleted,
+        hasMoreChildren: false
       };
     },
     {
@@ -459,7 +502,7 @@ const deleteBatchWithChildren = async ({
  *
  * - 支持 `deadline`、`fixed_retention` 与 `dynamic_retention_hours` 三类保留策略；
  * - 删除条件始终二次校验 `time_col <= cutoff`，避免并发续期行在扫描与删除间隙被误删；
- * - 配置 `childTables` 时在单批短事务内先锁父表复核过期、再删子表、最后删父表。
+ * - 配置 `childTables` 时在短事务内先锁父表复核过期，并按 `batchSize` 预算跨批提交子行删除，仅当全部子表清空后才删除父行。
  */
 export const runOceanBaseTtlPolicy = async ({
   policy,
@@ -622,8 +665,7 @@ export const runOceanBaseTtlPolicy = async ({
     }
 
     const candidateIds = Array.from(new Set(rows.map((row) => row.id)));
-    let batchParentDeleted = 0;
-    let batchChildDeleted = 0;
+    let batchScannedCounted = false;
 
     const toOutcomeUnknownIfAmbiguous = (
       error: unknown,
@@ -636,30 +678,110 @@ export const runOceanBaseTtlPolicy = async ({
           : new DbTransactionOutcomeUnknownError(error)
         : error;
 
-    if (candidateIds.length > 0) {
-      if (policy.childTables !== undefined && policy.childTables.length > 0) {
+    const recordCommittedBatch = ({
+      parentDeleted,
+      childDeleted
+    }: {
+      parentDeleted: number;
+      childDeleted: number;
+    }): void => {
+      // 仅在当前批确认提交成功后累加进度并通知上层；同一组候选父行分多批清子表时只计一次 scannedRows。
+      if (!batchScannedCounted) {
+        scannedRows += rows.length;
+        batchScannedCounted = true;
+      }
+      deletedRows += parentDeleted;
+      childDeletedRows += childDeleted;
+      batchesExecuted += 1;
+      onBatchCommitted?.({
+        cutoff,
+        scannedRows,
+        deletedRows,
+        childDeletedRows,
+        batchesExecuted
+      });
+    };
+
+    const waitBeforeNextBatch = async (): Promise<boolean> => {
+      // 下一批前再次校验批数、取消信号与剩余预算；剩余时间不足一次限流等待时直接收尾，避免空等占租约。
+      const remainingMs = maxDurationMs - (Date.now() - startedAt);
+      if (
+        batchesExecuted >= maxBatchesPerRun ||
+        Boolean(signal?.aborted) ||
+        remainingMs <= 0 ||
+        (batchPauseMs > 0 && remainingMs <= batchPauseMs)
+      ) {
+        return false;
+      }
+
+      if (batchPauseMs > 0) {
+        const aborted = await sleepWithAbort({
+          ms: batchPauseMs,
+          signals: [signal, lease?.signal]
+        });
+        lease?.assertValid();
+        if (aborted || isBudgetOrSignalStopped()) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (
+      candidateIds.length > 0 &&
+      policy.childTables !== undefined &&
+      policy.childTables.length > 0
+    ) {
+      let abortedOrCapped = false;
+      for (;;) {
+        let deleted: { parentDeleted: number; childDeleted: number; hasMoreChildren: boolean };
         try {
-          const deleted = await deleteBatchWithChildren({
+          deleted = await deleteBatchWithChildren({
             policy,
             physicalDatasource,
             runtime: activeRuntime,
             idColumn,
             candidateIds,
             cutoff,
+            batchSize,
             childTables: policy.childTables,
             assertBatchCanContinue
           });
-          batchParentDeleted = deleted.parentDeleted;
-          batchChildDeleted = deleted.childDeleted;
         } catch (error) {
           if (error instanceof OceanBaseTtlBatchAbortedError) {
-            reachedBatchLimit = true;
+            abortedOrCapped = true;
             break;
           }
           // 级联事务提交前的断连会触发服务端回滚，此处仅透传 COMMIT 阶段或 4012/6225 的未知结果。
           throw toOutcomeUnknownIfAmbiguous(error);
         }
-      } else {
+
+        recordCommittedBatch({
+          parentDeleted: deleted.parentDeleted,
+          childDeleted: deleted.childDeleted
+        });
+
+        if (!deleted.hasMoreChildren) {
+          break;
+        }
+        // 防御性兜底：若仍报告有剩余子行却未取得任何删除进展，立即收尾为 capped 防止空转。
+        if (deleted.childDeleted === 0 && deleted.parentDeleted === 0) {
+          abortedOrCapped = true;
+          break;
+        }
+        if (!(await waitBeforeNextBatch())) {
+          abortedOrCapped = true;
+          break;
+        }
+      }
+
+      if (abortedOrCapped) {
+        reachedBatchLimit = true;
+        break;
+      }
+    } else {
+      let batchParentDeleted = 0;
+      if (candidateIds.length > 0) {
         try {
           const deleteResult = await db
             .deleteFrom(policy.table)
@@ -672,20 +794,8 @@ export const runOceanBaseTtlPolicy = async ({
           throw toOutcomeUnknownIfAmbiguous(error, { includeNetworkDisconnect: true });
         }
       }
+      recordCommittedBatch({ parentDeleted: batchParentDeleted, childDeleted: 0 });
     }
-
-    // 仅在当前批确认提交成功后累加进度并通知上层，确保失败/中止/未知提交绝不虚增已确认统计。
-    scannedRows += rows.length;
-    deletedRows += batchParentDeleted;
-    childDeletedRows += batchChildDeleted;
-    batchesExecuted += 1;
-    onBatchCommitted?.({
-      cutoff,
-      scannedRows,
-      deletedRows,
-      childDeletedRows,
-      batchesExecuted
-    });
 
     const lastRow = rows[rows.length - 1];
     if (rows.length < batchSize || lastRow === undefined) {
@@ -703,28 +813,9 @@ export const runOceanBaseTtlPolicy = async ({
     }
     cursor = nextCursor;
 
-    // 下一批前再次校验批数、取消信号与剩余预算；剩余时间不足一次限流等待时直接收尾，避免空等占租约。
-    const remainingMs = maxDurationMs - (Date.now() - startedAt);
-    if (
-      batchesExecuted >= maxBatchesPerRun ||
-      Boolean(signal?.aborted) ||
-      remainingMs <= 0 ||
-      (batchPauseMs > 0 && remainingMs <= batchPauseMs)
-    ) {
+    if (!(await waitBeforeNextBatch())) {
       reachedBatchLimit = true;
       break;
-    }
-
-    if (batchPauseMs > 0) {
-      const aborted = await sleepWithAbort({
-        ms: batchPauseMs,
-        signals: [signal, lease?.signal]
-      });
-      lease?.assertValid();
-      if (aborted || isBudgetOrSignalStopped()) {
-        reachedBatchLimit = true;
-        break;
-      }
     }
   }
 

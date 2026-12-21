@@ -2944,4 +2944,311 @@ describe('OceanBase TTL batch cleanup framework (L1 live SeekDB)', () => {
       await harness.close();
     }
   }, 90_000);
+
+  it('bounds child table deletes per batchSize transaction, probes secondary child tables at exact budget, and resumes after interruption', async () => {
+    const now = new Date('2026-12-21T10:00:00.000Z');
+    const expiredAt = new Date('2026-11-01T00:00:00.000Z');
+    const parentId = createEntityId();
+
+    // 1. Mock single parent with 1,001 children (batchSize=500): commits 500, 500, 1 and deletes parent only on batch 3.
+    let childRemaining = 1_001;
+    let parentAlive = true;
+    let txCommitted = 0;
+    const txSnapshots: Array<{ childDeleted: number; parentDeleted: number }> = [];
+    const { db: baseDb } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('`_ttl_id`')) {
+        return { rows: parentAlive ? [{ _ttl_id: parentId, _ttl_time: expiredAt }] : [] };
+      }
+      return { rows: [] };
+    });
+    const { db: txDb } = createMockOceanBaseKysely((q) => {
+      const lower = q.sql.toLowerCase();
+      if (lower.includes('for update')) {
+        return { rows: parentAlive ? [{ _id: parentId }] : [] };
+      }
+      if (lower.startsWith('delete from `child_items`')) {
+        const limit = Number(q.parameters[q.parameters.length - 1]);
+        const deleted = Math.min(limit, childRemaining);
+        childRemaining -= deleted;
+        txSnapshots[txSnapshots.length - 1]!.childDeleted += deleted;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (lower.includes('`_ttl_exists`') && q.sql.includes('`child_items`')) {
+        return { rows: childRemaining > 0 ? [{ _ttl_exists: 1 }] : [] };
+      }
+      if (lower.startsWith('delete from `parent_items`')) {
+        const deleted = parentAlive ? 1 : 0;
+        parentAlive = false;
+        txSnapshots[txSnapshots.length - 1]!.parentDeleted += deleted;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      return { rows: [] };
+    });
+    const mockRuntime = createMockOceanBaseTtlRuntime({
+      baseDb,
+      transactionRunner: async ({ execute }) => {
+        txSnapshots.push({ childDeleted: 0, parentDeleted: 0 });
+        const result = await execute(txDb);
+        txCommitted += 1;
+        return result;
+      }
+    });
+    try {
+      const policy: OceanBaseTtlPolicy = {
+        id: 'core.bounded_child_test',
+        table: 'parent_items',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' },
+        childTables: [{ table: 'child_items', foreignKeyColumn: 'parent_id' }],
+        batchSize: 500
+      };
+
+      const capped = await runOceanBaseTtlPolicy({
+        runtime: mockRuntime,
+        policy: { ...policy, maxBatchesPerRun: 1 },
+        physicalDatasource: 'main',
+        now
+      });
+      expect(capped).toMatchObject({
+        status: 'capped',
+        reachedBatchLimit: true,
+        scannedRows: 1,
+        deletedRows: 0,
+        childDeletedRows: 500,
+        batchesExecuted: 1
+      });
+      expect(parentAlive).toBe(true);
+      expect(childRemaining).toBe(501);
+
+      const resumed = await runOceanBaseTtlPolicy({
+        runtime: mockRuntime,
+        policy: { ...policy, maxBatchesPerRun: 5 },
+        physicalDatasource: 'main',
+        now
+      });
+      expect(resumed).toMatchObject({
+        status: 'completed',
+        reachedBatchLimit: false,
+        scannedRows: 1,
+        deletedRows: 1,
+        childDeletedRows: 501,
+        batchesExecuted: 2
+      });
+      expect(parentAlive).toBe(false);
+      expect(childRemaining).toBe(0);
+      expect(txCommitted).toBe(3);
+      expect(txSnapshots).toEqual([
+        { childDeleted: 500, parentDeleted: 0 },
+        { childDeleted: 500, parentDeleted: 0 },
+        { childDeleted: 1, parentDeleted: 1 }
+      ]);
+    } finally {
+      await mockRuntime.close();
+    }
+
+    // 2. Multi-child exact budget: child_a consumes full batchSize=2 and empties, child_b still has 1 row -> must defer parent delete.
+    let childARemaining = 2;
+    let childBRemaining = 1;
+    let multiParentAlive = true;
+    const multiTxSnapshots: Array<{ childDeleted: number; parentDeleted: number }> = [];
+    const { db: multiBaseDb } = createMockOceanBaseKysely((q) =>
+      q.sql.includes('`_ttl_id`')
+        ? { rows: multiParentAlive ? [{ _ttl_id: parentId, _ttl_time: expiredAt }] : [] }
+        : { rows: [] }
+    );
+    const { db: multiTxDb } = createMockOceanBaseKysely((q) => {
+      const lower = q.sql.toLowerCase();
+      if (lower.includes('for update')) {
+        return { rows: multiParentAlive ? [{ _id: parentId }] : [] };
+      }
+      if (lower.startsWith('delete from `child_a`')) {
+        const limit = Number(q.parameters[q.parameters.length - 1]);
+        const deleted = Math.min(limit, childARemaining);
+        childARemaining -= deleted;
+        multiTxSnapshots[multiTxSnapshots.length - 1]!.childDeleted += deleted;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (lower.includes('`_ttl_exists`') && q.sql.includes('`child_a`')) {
+        return { rows: childARemaining > 0 ? [{ _ttl_exists: 1 }] : [] };
+      }
+      if (lower.startsWith('delete from `child_b`')) {
+        const limit = Number(q.parameters[q.parameters.length - 1]);
+        const deleted = Math.min(limit, childBRemaining);
+        childBRemaining -= deleted;
+        multiTxSnapshots[multiTxSnapshots.length - 1]!.childDeleted += deleted;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      if (lower.includes('`_ttl_exists`') && q.sql.includes('`child_b`')) {
+        return { rows: childBRemaining > 0 ? [{ _ttl_exists: 1 }] : [] };
+      }
+      if (lower.startsWith('delete from `multi_parent`')) {
+        const deleted = multiParentAlive ? 1 : 0;
+        multiParentAlive = false;
+        multiTxSnapshots[multiTxSnapshots.length - 1]!.parentDeleted += deleted;
+        return { rows: [], numAffectedRows: BigInt(deleted) };
+      }
+      return { rows: [] };
+    });
+    const multiRuntime = createMockOceanBaseTtlRuntime({
+      baseDb: multiBaseDb,
+      transactionRunner: async ({ execute }) => {
+        multiTxSnapshots.push({ childDeleted: 0, parentDeleted: 0 });
+        return execute(multiTxDb);
+      }
+    });
+    try {
+      const report = await runOceanBaseTtlPolicy({
+        runtime: multiRuntime,
+        policy: {
+          id: 'core.multi_child_budget',
+          table: 'multi_parent',
+          datasource: 'main',
+          timeColumn: 'expired_time',
+          retention: { mode: 'deadline' },
+          childTables: [
+            { table: 'child_a', foreignKeyColumn: 'parent_id' },
+            { table: 'child_b', foreignKeyColumn: 'parent_id' }
+          ],
+          batchSize: 2,
+          maxBatchesPerRun: 5
+        },
+        physicalDatasource: 'main',
+        now
+      });
+      expect(report).toMatchObject({
+        status: 'completed',
+        scannedRows: 1,
+        deletedRows: 1,
+        childDeletedRows: 3,
+        batchesExecuted: 2
+      });
+      expect(multiTxSnapshots).toEqual([
+        { childDeleted: 2, parentDeleted: 0 },
+        { childDeleted: 1, parentDeleted: 1 }
+      ]);
+      expect(multiParentAlive).toBe(false);
+    } finally {
+      await multiRuntime.close();
+    }
+
+    // 3. Live SeekDB verification: 1,001 children deleted in 500 -> 500 -> 1 batches with interrupt/resume and sibling isolation.
+    if (REQUIRE_OB && LIVE_OB_URI.length === 0) {
+      throw new Error(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    }
+    if (LIVE_OB_URI.length === 0) {
+      return;
+    }
+
+    const parentDdl = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_big_parent\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`expired_time\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_test_ttl_big_parent_exp\` (\`expired_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    const childDdl = `CREATE TABLE IF NOT EXISTS \`_fg_test_ttl_big_child\` (
+  \`parent_id\` VARCHAR(24) NOT NULL,
+  \`sort_order\` INT NOT NULL,
+  PRIMARY KEY (\`parent_id\`, \`sort_order\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+
+    const harness = await createOceanBaseTestHarness({
+      uri: LIVE_OB_URI,
+      tables: ['_fg_test_ttl_big_parent', '_fg_test_ttl_big_child'],
+      ddls: [parentDdl, childDdl]
+    });
+    try {
+      const obDb = harness.db;
+      const expiredParentId = createEntityId();
+      const liveSiblingId = createEntityId();
+      const liveFuture = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      await harness.insertRawRow({
+        table: '_fg_test_ttl_big_parent',
+        row: { _id: expiredParentId, expired_time: new Date(Date.now() - 3_600_000) }
+      });
+      await harness.insertRawRow({
+        table: '_fg_test_ttl_big_parent',
+        row: { _id: liveSiblingId, expired_time: liveFuture }
+      });
+      const childRows = Array.from({ length: 1_001 }, (_, idx) => ({
+        parent_id: expiredParentId,
+        sort_order: idx
+      }));
+      await obDb.insertInto('_fg_test_ttl_big_child').values(childRows.slice(0, 500)).execute();
+      await obDb.insertInto('_fg_test_ttl_big_child').values(childRows.slice(500, 1_000)).execute();
+      await obDb.insertInto('_fg_test_ttl_big_child').values(childRows.slice(1_000)).execute();
+      await harness.insertRawRow({
+        table: '_fg_test_ttl_big_child',
+        row: { parent_id: liveSiblingId, sort_order: 0 }
+      });
+
+      const livePolicy: OceanBaseTtlPolicy = {
+        id: 'core.live_big_child',
+        table: '_fg_test_ttl_big_parent',
+        datasource: 'main',
+        timeColumn: 'expired_time',
+        retention: { mode: 'deadline' },
+        childTables: [{ table: '_fg_test_ttl_big_child', foreignKeyColumn: 'parent_id' }],
+        batchSize: 500
+      };
+
+      const pass1 = await runOceanBaseTtlPolicy({
+        runtime: getDbRuntime('oceanbase'),
+        policy: { ...livePolicy, maxBatchesPerRun: 1 },
+        physicalDatasource: 'main'
+      });
+      expect(pass1).toMatchObject({
+        status: 'capped',
+        reachedBatchLimit: true,
+        scannedRows: 1,
+        deletedRows: 0,
+        childDeletedRows: 500,
+        batchesExecuted: 1
+      });
+      const midChildren = await obDb
+        .selectFrom('_fg_test_ttl_big_child')
+        .select((eb) => eb.fn.countAll<string>().as('cnt'))
+        .where('parent_id', '=', expiredParentId)
+        .executeTakeFirstOrThrow();
+      expect(Number(midChildren.cnt)).toBe(501);
+      expect(
+        await obDb
+          .selectFrom('_fg_test_ttl_big_parent')
+          .select('_id')
+          .where('_id', '=', expiredParentId)
+          .execute()
+      ).toEqual([{ _id: expiredParentId }]);
+
+      const pass2 = await runOceanBaseTtlPolicy({
+        runtime: getDbRuntime('oceanbase'),
+        policy: { ...livePolicy, maxBatchesPerRun: 5 },
+        physicalDatasource: 'main'
+      });
+      expect(pass2).toMatchObject({
+        status: 'completed',
+        reachedBatchLimit: false,
+        scannedRows: 1,
+        deletedRows: 1,
+        childDeletedRows: 501,
+        batchesExecuted: 2
+      });
+      expect(
+        await obDb
+          .selectFrom('_fg_test_ttl_big_parent')
+          .select('_id')
+          .orderBy('_id', 'asc')
+          .execute()
+      ).toEqual([{ _id: liveSiblingId }]);
+      expect(
+        await obDb
+          .selectFrom('_fg_test_ttl_big_child')
+          .select(['parent_id', 'sort_order'])
+          .execute()
+      ).toEqual([{ parent_id: liveSiblingId, sort_order: 0 }]);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });
