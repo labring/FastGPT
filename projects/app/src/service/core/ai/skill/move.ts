@@ -135,6 +135,7 @@ export const moveSkill = async ({
   const moveRepos: readonly DialectAwareRepoToken[] = inheritsPermission
     ? [AgentSkillRepoToken, ResourcePermissionRepoToken]
     : [AgentSkillRepoToken];
+  const moveDialect = resolveTransactionDialect(moveRepos);
 
   if (extraTxRepos !== undefined && extraTxRepos.length > 0) {
     // 组合请求在首次写入前统一核验全部参与仓储方言，避免移动先提交后再于后续更新阶段失败。
@@ -227,14 +228,11 @@ export const moveSkill = async ({
         throw new UserError(i18nT('common:error.inheritPermissionError'));
       }
     },
-    inheritsPermission
-      ? {
-          repos: moveRepos,
-          timeoutScope: 'commit'
-        }
-      : {
-          repos: moveRepos
-        }
+    {
+      repos: moveRepos,
+      // OceanBase 事务暂不支持 commit-only timeoutScope，仅在 Mongo 方言下保留。
+      ...(moveDialect === 'mongo' ? { timeoutScope: 'commit' as const } : {})
+    }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

@@ -4,7 +4,7 @@ import {
   PerResourceTypeEnum,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
@@ -53,6 +53,8 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
       });
 
   // Create the folder within a transaction and copy collaborators from parent
+  const createRepos = [AgentSkillRepoToken, ResourcePermissionRepoToken] as const;
+  const createDialect = resolveTransactionDialect(createRepos);
   const folderId = await runInTransaction(
     async (tx) => {
       const folder = await createSkillFolder(
@@ -77,7 +79,11 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
 
       return folder._id.toString();
     },
-    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken], timeoutScope: 'commit' }
+    {
+      repos: createRepos,
+      // OceanBase 事务暂不支持 commit-only timeoutScope，仅在 Mongo 方言下保留。
+      ...(createDialect === 'mongo' ? { timeoutScope: 'commit' as const } : {})
+    }
   );
 
   updateParentFoldersUpdateTime({ parentId });

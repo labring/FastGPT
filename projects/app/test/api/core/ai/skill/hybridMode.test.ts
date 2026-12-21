@@ -212,9 +212,9 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(obTxSpy).not.toHaveBeenCalled();
   });
 
-  it('fails closed before callback when creating a skill in hybrid mode (mixed with ResourcePermission)', async () => {
+  it('creates a skill directly on OceanBase without commit-only timeoutScope in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
-    const { obTxSpy } = await enableHybridRuntime();
+    const { obTxSpy, queries } = await enableHybridRuntime();
 
     const res = await Call(createHandler, {
       auth: owner,
@@ -224,12 +224,14 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       }
     });
 
-    expect(res.code).not.toBe(200);
-    expect(String(res.error)).toMatch(/Cannot mix oceanbase-capable and mongo-only repositories/);
-    expect(obTxSpy).not.toHaveBeenCalled();
+    expect(res.code, JSON.stringify(res)).toBe(200);
+    expect(obTxSpy).toHaveBeenCalledTimes(1);
+    expect(obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    expect(queries.some((q) => q.sql.startsWith('insert into `agent_skills`'))).toBe(true);
+    expect(queries.some((q) => q.sql.startsWith('insert into `resource_permissions`'))).toBe(true);
   });
 
-  it('moves non-inheriting skill on OceanBase, fails closed for inheriting skill, and catches TOCTOU flip in hybrid mode', async () => {
+  it('moves non-inheriting and inheriting skills on OceanBase, and catches TOCTOU flip in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -287,7 +289,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       nonInheritMock.queries.some((q) => q.sql.startsWith('update `agent_skills` set `parent_id`'))
     ).toBe(true);
 
-    // 2. 继承态声明 [AgentSkillRepoToken, ResourcePermissionRepoToken]，进入回调前 fail-closed
+    // 2. 继承态依赖 [AgentSkillRepoToken, ResourcePermissionRepoToken]，OB-14 合入后全链路走 OceanBase 且不传 timeoutScope: 'commit'
     const inheritMock = await enableHybridRuntime({
       skillId: String(inheritingSkill._id),
       teamId,
@@ -298,11 +300,12 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       auth: owner,
       body: { skillId: String(inheritingSkill._id), parentId: null }
     });
-    expect(inheritRes.code).not.toBe(200);
-    expect(String(inheritRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
-    );
-    expect(inheritMock.obTxSpy).not.toHaveBeenCalled();
+    expect(inheritRes.code, JSON.stringify(inheritRes)).toBe(200);
+    expect(inheritMock.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(inheritMock.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    expect(
+      inheritMock.queries.some((q) => q.sql.startsWith('update `agent_skills` set `parent_id`'))
+    ).toBe(true);
 
     // 3. TOCTOU：预读非继承态但事务内复核变为继承态时拒绝写入 parent_id，且返回静态 i18n 文案
     const toctouMock = await enableHybridRuntime({
@@ -351,7 +354,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(casUpdate?.parameters).toContain(0);
   });
 
-  it('handles rename-only, move+rename, and move+avatar on OceanBase, and preflight-rejects inheriting move+avatar in hybrid mode', async () => {
+  it('handles rename-only, move+rename, move+avatar, and inheriting move+avatar on OceanBase in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -446,7 +449,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       ).toBe(true);
     }
 
-    // 4. 继承态移动 + 头像仍因包含 Mongo-only ResourcePermissionRepoToken 在首次写入前 fail-closed
+    // 4. 继承态移动 + 头像（OB-2 + OB-14 + OB-18 均已适配）全链路走 OceanBase 成功且不传 timeoutScope: 'commit'
     const inheritingSkill = await insertAgentSkillDoc({
       teamId,
       tmbId,
@@ -474,23 +477,29 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       body: {
         skillId: String(inheritingSkill._id),
         parentId: null,
-        name: 'Should Not Move',
+        name: 'Moved With Avatar',
         avatar: '/api/system/img/avatar/new.png'
       }
     });
-    expect(inheritAvatarRes.code).not.toBe(200);
-    expect(String(inheritAvatarRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
+    expect(inheritAvatarRes.code, JSON.stringify(inheritAvatarRes)).toBe(200);
+    expect(inheritAvatarMock.obTxSpy).toHaveBeenCalledTimes(2);
+    expect(inheritAvatarMock.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty(
+      'timeoutScope',
+      'commit'
     );
-    expect(inheritAvatarMock.obTxSpy).not.toHaveBeenCalled();
     expect(
       inheritAvatarMock.queries.some((q) =>
         q.sql.startsWith('update `agent_skills` set `parent_id`')
       )
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      inheritAvatarMock.queries.some((q) =>
+        q.sql.startsWith('update `agent_skills` set `update_time`')
+      )
+    ).toBe(true);
   });
 
-  it('fails closed before callback on non-root resumeInheritPermission and succeeds for root skill in hybrid mode', async () => {
+  it('runs non-root and root resumeInheritPermission on OceanBase in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -508,11 +517,14 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       auth: owner,
       query: { skillId: childId }
     });
-    expect(childRes.code).not.toBe(200);
-    expect(String(childRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
-    );
-    expect(childMock.obTxSpy).not.toHaveBeenCalled();
+    expect(childRes.code, JSON.stringify(childRes)).toBe(200);
+    expect(childMock.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(childMock.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    expect(
+      childMock.queries.some((q) =>
+        q.sql.startsWith('update `agent_skills` set `inherit_permission`')
+      )
+    ).toBe(true);
 
     const rootMock = await enableHybridRuntime({
       skillId: childId,
