@@ -11,7 +11,7 @@ import type {
   SkillPackageType
 } from '@fastgpt/global/core/ai/skill/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 import { getS3AvatarSource } from '../../../../common/s3/sources/avatar';
 import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
@@ -71,6 +71,13 @@ export async function importSkill({
     extension: 'zip'
   });
 
+  const importRepos = [
+    AgentSkillRepoToken,
+    AgentSkillsVersionRepoToken,
+    ResourcePermissionRepoToken,
+    S3TtlRepoToken
+  ] as const;
+  const importDialect = resolveTransactionDialect(importRepos);
   return runInTransaction(
     async (tx) => {
       const now = new Date();
@@ -128,13 +135,9 @@ export async function importSkill({
       return newSkillId;
     },
     {
-      repos: [
-        AgentSkillRepoToken,
-        AgentSkillsVersionRepoToken,
-        ResourcePermissionRepoToken,
-        S3TtlRepoToken
-      ],
-      timeoutScope: 'commit'
+      repos: importRepos,
+      // OceanBase 事务暂不支持 commit-only timeoutScope，仅在 Mongo 方言下保留。
+      ...(importDialect === 'mongo' ? { timeoutScope: 'commit' as const } : {})
     }
   );
 }
