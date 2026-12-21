@@ -695,13 +695,6 @@ export const schedulingCases = {
         ]
       }
     });
-    form.outputs.push({
-      id: 'ref',
-      key: 'ref',
-      label: '批次',
-      type: 'static',
-      valueType: 'string'
-    });
     const graph = topology(
       [
         choose('Route', 'n', 1),
@@ -800,6 +793,7 @@ export const schedulingCases = {
     graph.chatConfig.variables.push({
       key: 'lines',
       label: 'Lines',
+      description: '',
       valueType: 'arrayString',
       type: 'internal',
       defaultValue: ['A', 'B']

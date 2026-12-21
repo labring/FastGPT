@@ -304,7 +304,7 @@
           ],
           "label": "",
           "valueType": "string",
-          "value": "system"
+          "value": "user"
         },
         {
           "key": "quoteTemplate",

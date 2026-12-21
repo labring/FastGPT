@@ -94,9 +94,8 @@
           "required": true,
           "label": "workflow:loop_run_input_array",
           "value": [
-            0,
-            false,
-            ""
+            "VARIABLE_NODE_ID",
+            "items"
           ]
         },
         {
@@ -475,6 +474,19 @@
             1
           ]
         },
+        "required": false
+      },
+      {
+        "key": "items",
+        "label": "items",
+        "description": "",
+        "type": "internal",
+        "valueType": "arrayAny",
+        "defaultValue": [
+          0,
+          false,
+          ""
+        ],
         "required": false
       }
     ]

@@ -67,9 +67,8 @@
           "required": true,
           "label": "workflow:loop_input_array",
           "value": [
-            0,
-            false,
-            ""
+            "VARIABLE_NODE_ID",
+            "items"
           ]
         },
         {
@@ -207,18 +206,18 @@
       ],
       "outputs": [
         {
+          "id": "loopStartInput",
+          "key": "loopStartInput",
+          "label": "workflow:Array_element",
+          "type": "static",
+          "valueType": "any"
+        },
+        {
           "id": "loopStartIndex",
           "key": "loopStartIndex",
           "label": "workflow:Array_element_index",
           "type": "static",
           "valueType": "number"
-        },
-        {
-          "id": "loopStartInput",
-          "key": "loopStartInput",
-          "label": "Current item",
-          "type": "static",
-          "valueType": "any"
         }
       ],
       "nodeId": "BodyStart",
@@ -441,6 +440,19 @@
             1
           ]
         },
+        "required": false
+      },
+      {
+        "key": "items",
+        "label": "items",
+        "description": "",
+        "type": "internal",
+        "valueType": "arrayAny",
+        "defaultValue": [
+          0,
+          false,
+          ""
+        ],
         "required": false
       }
     ]

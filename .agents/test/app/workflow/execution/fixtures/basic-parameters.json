@@ -85,6 +85,48 @@
       }
     },
     {
+      "id": "textEditor",
+      "templateType": "tools",
+      "flowNodeType": "textEditor",
+      "showSourceHandle": true,
+      "showTargetHandle": true,
+      "avatar": "core/workflow/template/textConcat",
+      "avatarLinear": "core/workflow/template/textConcatLinear",
+      "colorSchema": "orange",
+      "name": "Mixed",
+      "intro": "workflow:intro_text_concatenation",
+      "isTool": true,
+      "courseUrl": "/guide/build/workflow/nodes/text_editor",
+      "inputs": [
+        {
+          "key": "system_textareaInput",
+          "renderTypeList": [
+            "textarea"
+          ],
+          "valueType": "string",
+          "canAgentGenerated": false,
+          "required": true,
+          "label": "workflow:concatenation_text",
+          "placeholder": "workflow:input_variable_list",
+          "value": "q={{$Start.userChatInput$}}|a={{a}}"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "system_text",
+          "key": "system_text",
+          "label": "workflow:concatenation_result",
+          "type": "static",
+          "valueType": "string"
+        }
+      ],
+      "nodeId": "Mixed",
+      "position": {
+        "x": 600,
+        "y": 0
+      }
+    },
+    {
       "id": "code",
       "templateType": "tools",
       "flowNodeType": "code",
@@ -154,13 +196,16 @@
         {
           "key": "literal",
           "label": "literal",
-          "value": "LITERAL",
+          "value": [
+            "VARIABLE_NODE_ID",
+            "literal"
+          ],
           "valueType": "string",
           "renderTypeList": [
-            "input",
-            "reference"
+            "reference",
+            "input"
           ],
-          "selectedType": "input",
+          "selectedType": "reference",
           "canEdit": true
         },
         {
@@ -196,49 +241,61 @@
         {
           "key": "mixed",
           "label": "mixed",
-          "value": "q={{$Start.userChatInput$}}|a={{a}}",
+          "value": [
+            "Mixed",
+            "system_text"
+          ],
           "valueType": "string",
           "renderTypeList": [
-            "input",
-            "reference"
+            "reference",
+            "input"
           ],
-          "selectedType": "input",
+          "selectedType": "reference",
           "canEdit": true
         },
         {
           "key": "num",
           "label": "num",
-          "value": "7",
+          "value": [
+            "VARIABLE_NODE_ID",
+            "num"
+          ],
           "valueType": "number",
           "renderTypeList": [
-            "input",
-            "reference"
+            "reference",
+            "input"
           ],
-          "selectedType": "input",
+          "selectedType": "reference",
           "canEdit": true
         },
         {
           "key": "flag",
           "label": "flag",
-          "value": false,
+          "value": [
+            "VARIABLE_NODE_ID",
+            "off"
+          ],
           "valueType": "boolean",
           "renderTypeList": [
-            "input",
-            "reference"
+            "reference",
+            "input"
           ],
-          "selectedType": "input",
+          "selectedType": "reference",
           "canEdit": true
         },
         {
           "key": "obj",
           "label": "obj",
-          "value": "{\"items\":[1,2]}",
+          "value": [
+            "VARIABLE_NODE_ID",
+            "jsonObject"
+          ],
           "valueType": "object",
           "renderTypeList": [
-            "input",
-            "reference"
+            "reference",
+            "input"
           ],
-          "selectedType": "input",
+          "selectedType": "reference",
           "canEdit": true
         },
         {
@@ -319,7 +376,7 @@
       ],
       "nodeId": "Probe",
       "position": {
-        "x": 600,
+        "x": 900,
         "y": 0
       }
     },
@@ -356,7 +413,7 @@
       "outputs": [],
       "nodeId": "Reply",
       "position": {
-        "x": 900,
+        "x": 1200,
         "y": 0
       }
     }
@@ -370,8 +427,14 @@
     },
     {
       "source": "Source",
-      "target": "Probe",
+      "target": "Mixed",
       "sourceHandle": "Source-source-right",
+      "targetHandle": "Mixed-target-left"
+    },
+    {
+      "source": "Mixed",
+      "target": "Probe",
+      "sourceHandle": "Mixed-source-right",
       "targetHandle": "Probe-target-left"
     },
     {
@@ -448,6 +511,42 @@
             1
           ]
         },
+        "required": false
+      },
+      {
+        "key": "literal",
+        "label": "literal",
+        "description": "",
+        "type": "internal",
+        "valueType": "string",
+        "defaultValue": "LITERAL",
+        "required": false
+      },
+      {
+        "key": "num",
+        "label": "num",
+        "description": "",
+        "type": "internal",
+        "valueType": "any",
+        "defaultValue": "7",
+        "required": false
+      },
+      {
+        "key": "off",
+        "label": "off",
+        "description": "",
+        "type": "internal",
+        "valueType": "boolean",
+        "defaultValue": false,
+        "required": false
+      },
+      {
+        "key": "jsonObject",
+        "label": "jsonObject",
+        "description": "",
+        "type": "internal",
+        "valueType": "any",
+        "defaultValue": "{\"items\":[1,2]}",
         "required": false
       }
     ]

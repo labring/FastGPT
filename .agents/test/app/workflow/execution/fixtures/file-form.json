@@ -77,6 +77,8 @@
               "key": "first",
               "label": "first",
               "type": "fileSelect",
+              "valueType": "arrayString",
+              "canSelectFile": true,
               "required": true,
               "maxFiles": 2
             },
@@ -84,6 +86,8 @@
               "key": "second",
               "label": "second",
               "type": "fileSelect",
+              "valueType": "arrayString",
+              "canSelectFile": true,
               "required": true,
               "maxFiles": 2
             }
@@ -99,6 +103,20 @@
           "description": "workflow:form_input_result_tip",
           "valueType": "object",
           "type": "static"
+        },
+        {
+          "id": "first",
+          "key": "first",
+          "type": "static",
+          "valueType": "arrayString",
+          "label": "first"
+        },
+        {
+          "id": "second",
+          "key": "second",
+          "type": "static",
+          "valueType": "arrayString",
+          "label": "second"
         }
       ],
       "nodeId": "FileForm",
