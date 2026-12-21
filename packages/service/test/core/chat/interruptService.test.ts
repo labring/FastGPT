@@ -3,7 +3,11 @@ import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/re
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatRoleEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import {
@@ -15,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   findByChat: vi.fn(),
   deleteByChat: vi.fn(),
   clearActiveRun: vi.fn(),
+  findByDataId: vi.fn(),
+  findLatestActiveInteractiveTail: vi.fn(),
   getChatGenerationLeaseState: vi.fn(),
   tryStartChatGenerationLease: vi.fn(),
   setAgentRuntimeStop: vi.fn(),
@@ -26,12 +32,24 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@fastgpt/dal/db/transaction', () => ({
   runInTransaction: mocks.runInTransaction
 }));
-vi.mock('@fastgpt/dal/db/container', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/dal/db/container')>()),
-  injectRepo: vi.fn(() => ({
-    clearActiveRun: mocks.clearActiveRun
-  }))
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: vi.fn((token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token === ChatCheckpointRepoToken) {
+        return { clearActiveRun: mocks.clearActiveRun };
+      }
+      if (token === ChatItemRepoToken) {
+        return {
+          findByDataId: mocks.findByDataId,
+          findLatestActiveInteractiveTail: mocks.findLatestActiveInteractiveTail
+        };
+      }
+      return actual.injectRepo(token);
+    })
+  };
+});
 vi.mock('@fastgpt/service/core/workflow/checkpoint/service', () => ({
   chatCheckpointService: {
     findByChat: mocks.findByChat,
@@ -84,6 +102,9 @@ describe('chat interrupt service', () => {
       leaseLostSignal: new AbortController().signal
     });
     mocks.clearActiveRun.mockResolvedValue(undefined);
+    mocks.findByDataId.mockResolvedValue(null);
+    mocks.findLatestActiveInteractiveTail.mockResolvedValue(null);
+    mocks.sealLegacyTailInteractiveInTx.mockResolvedValue([]);
   });
 
   it('formats single and multi-card interrupt answers for moderation and unwraps compat select object payload', () => {
@@ -124,7 +145,7 @@ describe('chat interrupt service', () => {
         .mockResolvedValueOnce({
           status: ChatGenerateStatusEnum.done
         });
-      mocks.findByChat.mockResolvedValueOnce({
+      const activeCheckpoint = {
         _id: createEntityId(),
         teamId,
         sourceType: ChatSourceTypeEnum.app,
@@ -138,7 +159,10 @@ describe('chat interrupt service', () => {
         ],
         createdAt: new Date(),
         updatedAt: new Date()
-      });
+      };
+      mocks.findByChat
+        .mockResolvedValueOnce(activeCheckpoint)
+        .mockResolvedValueOnce(activeCheckpoint);
 
       const pending = cancelChatActiveInterrupts({
         sourceType: ChatSourceTypeEnum.app,
@@ -206,6 +230,476 @@ describe('chat interrupt service', () => {
         expirePendingCards: true
       })
     );
+
+    // 残余无断点 pending 卡被 sealLegacyTailInteractiveInTx 收口时返回实际过期 ID 且 cancelled=true
+    mocks.findByChat.mockResolvedValueOnce(null);
+    mocks.sealLegacyTailInteractiveInTx.mockResolvedValueOnce(['stale-pending-1']);
+    const sealedResult = await cancelChatActiveInterrupts({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId: 'chat-stale-pending'
+    });
+    expect(sealedResult).toEqual({
+      cancelled: true,
+      expiredInterruptIds: ['stale-pending-1']
+    });
+  });
+
+  it('captures hot-running expired cards (including late early-push) when worker self-finalizes and deletes checkpoint, and stays idempotent on repeat cancel', async () => {
+    vi.useFakeTimers();
+    try {
+      const sourceId = createEntityId();
+      const teamId = createEntityId();
+      const aiItemId = createEntityId();
+
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-hot-1'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        })
+        // 第二次重复取消：空闲态
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+
+      // 停止前快照：热态空外壳仅登记了早推卡 hot_fast_id，AI 消息尚为空占位；
+      // 等租约期间 Worker 晚到早推 hot_fast_id_2，随后自删断点并把两张卡落库为 expired。
+      mocks.findByChat
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-hot-cancel',
+          aiChatItemDataId: 'ai-hot-1',
+          scopes: {},
+          pendingInterrupts: [],
+          activeRun: {
+            runId: 'run-hot-1',
+            activeInterrupts: [makeInterrupt({ interruptId: 'hot_fast_id' })],
+            consumedInterruptIds: [],
+            queuedAnswers: []
+          },
+          createdAt: new Date(),
+          updatedAt: new Date()
+        })
+        // 事务内断点已被 Worker 停机收尾物理删除
+        .mockResolvedValueOnce(null)
+        // 第二次重复取消仍无断点
+        .mockResolvedValueOnce(null);
+
+      mocks.findByDataId
+        // 停止前 AI 占位为空
+        .mockResolvedValueOnce({
+          _id: aiItemId,
+          dataId: 'ai-hot-1',
+          obj: ChatRoleEnum.AI,
+          value: []
+        })
+        // 停机后 Worker 落盘了早推卡、晚到早推卡及一条 displayOnly 展示卡
+        .mockResolvedValueOnce({
+          _id: aiItemId,
+          dataId: 'ai-hot-1',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'hot_fast_id',
+                status: 'expired',
+                params: { description: 'Fast', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'hot_fast_id_2',
+                status: 'expired',
+                params: { description: 'Late', userSelectOptions: [] }
+              }
+            },
+            {
+              displayOnly: true,
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'display_only_card',
+                status: 'expired',
+                params: { description: 'DisplayOnly', userSelectOptions: [] }
+              }
+            }
+          ]
+        });
+
+      const firstPending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-hot-cancel',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      const firstResult = await firstPending;
+      expect(firstResult).toEqual({
+        cancelled: true,
+        expiredInterruptIds: ['hot_fast_id', 'hot_fast_id_2']
+      });
+
+      const secondResult = await cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-hot-cancel',
+        teamId
+      });
+      expect(secondResult).toEqual({
+        cancelled: false,
+        expiredInterruptIds: []
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('excludes already-submitted cards and pre-existing historical expired cards on reused AI items during hot cancel', async () => {
+    vi.useFakeTimers();
+    try {
+      const sourceId = createEntityId();
+      const teamId = createEntityId();
+      const aiReuseId = createEntityId();
+
+      // 场景 1：多轮冷续跑复用同一 aiChatItemDataId（旧轮已有 cardOld=expired），
+      // 本轮热提交成功 cardA=submitted，未提交 cardB=expired，新早推 cardC=expired -> 仅返回 [cardB, cardC]
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-reuse-1'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+      mocks.findByChat
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-reuse',
+          aiChatItemDataId: 'ai-reuse',
+          scopes: {},
+          pendingInterrupts: [
+            makeInterrupt({ interruptId: 'cardA' }),
+            makeInterrupt({ interruptId: 'cardB' })
+          ],
+          activeRun: {
+            runId: 'run-reuse-1',
+            activeInterrupts: [makeInterrupt({ interruptId: 'cardB' })],
+            consumedInterruptIds: ['cardA'],
+            queuedAnswers: []
+          },
+          createdAt: new Date(),
+          updatedAt: new Date()
+        })
+        .mockResolvedValueOnce(null);
+
+      mocks.findByDataId
+        // 停止前基线：cardOld 已经处于 expired，cardA / cardB 处于 pending
+        .mockResolvedValueOnce({
+          _id: aiReuseId,
+          dataId: 'ai-reuse',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardOld',
+                status: 'expired',
+                params: { description: 'Old', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardA',
+                status: 'pending',
+                params: { description: 'A', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardB',
+                status: 'pending',
+                params: { description: 'B', userSelectOptions: [] }
+              }
+            }
+          ]
+        })
+        // 停机后终态：cardOld 仍为 expired、cardA 变为 submitted、cardB 与新早推 cardC 变为 expired
+        .mockResolvedValueOnce({
+          _id: aiReuseId,
+          dataId: 'ai-reuse',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardOld',
+                status: 'expired',
+                params: { description: 'Old', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardA',
+                status: 'submitted',
+                params: { description: 'A', userSelectOptions: [], userSelectedVal: 'Yes' }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardB',
+                status: 'expired',
+                params: { description: 'B', userSelectOptions: [] }
+              }
+            },
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardC',
+                status: 'expired',
+                params: { description: 'C', userSelectOptions: [] }
+              }
+            }
+          ]
+        });
+
+      const reusePending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-reuse',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await reusePending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: ['cardB', 'cardC']
+      });
+
+      // 场景 2：仅有一张 cardA 且已在停机前提交为 submitted，即使 preStopCheckpoint 尚含 cardA 也绝不误报
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-sub-only'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+      mocks.findByChat
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-sub-only',
+          aiChatItemDataId: 'ai-sub-only',
+          scopes: {},
+          pendingInterrupts: [],
+          activeRun: {
+            runId: 'run-sub-only',
+            activeInterrupts: [makeInterrupt({ interruptId: 'cardA' })],
+            consumedInterruptIds: [],
+            queuedAnswers: []
+          },
+          createdAt: new Date(),
+          updatedAt: new Date()
+        })
+        .mockResolvedValueOnce(null);
+      mocks.findByDataId
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          dataId: 'ai-sub-only',
+          obj: ChatRoleEnum.AI,
+          value: []
+        })
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          dataId: 'ai-sub-only',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'cardA',
+                status: 'submitted',
+                params: { description: 'A', userSelectOptions: [], userSelectedVal: 'Yes' }
+              }
+            }
+          ]
+        });
+
+      const subOnlyPending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-sub-only',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await subOnlyPending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: []
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards against historical expired cards when fresh rounds stop early or roll back, and falls back to unconsumed activeRun IDs on unpersisted worker crash', async () => {
+    vi.useFakeTimers();
+    try {
+      const sourceId = createEntityId();
+      const teamId = createEntityId();
+
+      // 场景 1：新普通轮尚未插入新 AI 占位即被热取消，尾部仍是上一轮带旧 expired 卡的 AI 消息 -> 差集为 []
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-no-placeholder'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+      mocks.findByChat.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      const prevRoundAi = {
+        _id: '000000000000000000000001',
+        dataId: 'ai-prev',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              interruptId: 'prev_expired',
+              status: 'expired',
+              params: { description: 'Prev', userSelectOptions: [] }
+            }
+          }
+        ]
+      };
+      mocks.findLatestActiveInteractiveTail
+        .mockResolvedValueOnce(prevRoundAi)
+        .mockResolvedValueOnce(prevRoundAi);
+
+      const earlyStopPending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-early-stop',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await earlyStopPending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: []
+      });
+
+      // 场景 2：新轮预建空 AI 占位（_id 更大）在停机期间被软删回滚，停机后尾部退回旧轮 AI 消息 -> 按 _id 守卫绝不误捞 prev_expired
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-rollback'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+      mocks.findByChat.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      mocks.findLatestActiveInteractiveTail
+        .mockResolvedValueOnce({
+          _id: '000000000000000000000002',
+          dataId: 'ai-new-placeholder',
+          obj: ChatRoleEnum.AI,
+          value: []
+        })
+        .mockResolvedValueOnce(prevRoundAi);
+
+      const rollbackPending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-rollback-guard',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await rollbackPending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: []
+      });
+
+      // 场景 3：极端未落库故障（AI 占位仍空 value: []），回退 activeRun 未消费中断且剔除 queuedAnswers
+      mocks.getChatGenerationLeaseState
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.generating,
+          runId: 'run-crash'
+        })
+        .mockResolvedValueOnce({
+          status: ChatGenerateStatusEnum.done
+        });
+      mocks.findByChat
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'chat-crash',
+          aiChatItemDataId: 'ai-crash',
+          scopes: {},
+          pendingInterrupts: [],
+          activeRun: {
+            runId: 'run-crash',
+            activeInterrupts: [
+              makeInterrupt({ interruptId: 'hot_unpersisted' }),
+              makeInterrupt({ interruptId: 'hot_queued_submit' })
+            ],
+            consumedInterruptIds: [],
+            queuedAnswers: [
+              {
+                interruptId: 'hot_queued_submit',
+                payload: 'Yes',
+                submittedAt: new Date()
+              }
+            ]
+          },
+          createdAt: new Date(),
+          updatedAt: new Date()
+        })
+        .mockResolvedValueOnce(null);
+      mocks.findByDataId
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          dataId: 'ai-crash',
+          obj: ChatRoleEnum.AI,
+          value: []
+        })
+        .mockResolvedValueOnce({
+          _id: createEntityId(),
+          dataId: 'ai-crash',
+          obj: ChatRoleEnum.AI,
+          value: []
+        });
+
+      const crashPending = cancelChatActiveInterrupts({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId: 'chat-crash',
+        teamId
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await crashPending).toEqual({
+        cancelled: true,
+        expiredInterruptIds: ['hot_unpersisted']
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses to delete checkpoint when concurrent submit grabs the lease or active worker fails to release before timeout', async () => {

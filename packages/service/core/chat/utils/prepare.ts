@@ -7,6 +7,7 @@ import {
 import { supportsChatGenerationEpoch } from '../generationEpoch';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   ChatGenerateStatusEnum,
@@ -353,7 +354,10 @@ export const prepareChatRound = async (
   };
 };
 
-/** 追加新普通轮次前仅投影交互子字段定格尾部升级前无 status 旧卡（并清理损坏非对象值），按下标更新以保留兄弟字段并避免大字段回传。 */
+/**
+ * 追加新普通轮次或取消活跃交互前仅投影交互子字段定格尾部升级前无 status 旧卡（并清理损坏非对象值），
+ * 按下标更新以保留兄弟字段并避免大字段回传；返回本次实际由 `pending` 置为 `expired` 的非展示型 `interruptId` 列表。
+ */
 export const sealLegacyTailInteractiveInTx = async ({
   sourceType,
   sourceId,
@@ -364,7 +368,7 @@ export const sealLegacyTailInteractiveInTx = async ({
   chatId: string;
   tx?: DbSession;
   expirePendingCards?: boolean;
-}) => {
+}): Promise<string[]> => {
   const chatItemRepo = injectRepo(ChatItemRepoToken);
   const tailItem = await chatItemRepo.findLatestActiveInteractiveTail({
     sourceType,
@@ -372,20 +376,37 @@ export const sealLegacyTailInteractiveInTx = async ({
     chatId,
     tx
   });
-  if (!tailItem) return;
+  if (!tailItem) return [];
 
   const updates = buildTailInteractiveSealPatches({
     tailItem,
     expireOpenCards: false,
     expirePendingCards
   });
-  if (updates.length > 0) {
-    await chatItemRepo.patchValueInteractiveEntries({
-      id: tailItem._id,
-      updates,
-      tx
-    });
+  if (updates.length === 0) return [];
+
+  const patched = await chatItemRepo.patchValueInteractiveEntries({
+    id: tailItem._id,
+    updates,
+    tx
+  });
+  if (!patched) return [];
+
+  const expiredIds = new Set<string>();
+  for (const patch of updates) {
+    if (patch.interactive?.status !== 'expired') continue;
+    const rawEntry = tailItem.value?.[patch.index];
+    if (
+      !isPlainRecord(rawEntry) ||
+      rawEntry.displayOnly ||
+      !isPlainRecord(rawEntry.interactive) ||
+      rawEntry.interactive.status !== 'pending'
+    ) {
+      continue;
+    }
+    expiredIds.add(patch.interactive.interruptId);
   }
+  return Array.from(expiredIds);
 };
 
 /** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 tx，免整条消息读写）。 */
