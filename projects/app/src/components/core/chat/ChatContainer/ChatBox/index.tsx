@@ -41,6 +41,7 @@ import {
   sendChatInputWithAutoCancel
 } from './utils/interactive';
 import {
+  canCollapseInterruptDock,
   findAllActivePendingInteractives,
   isInterruptDockCollapsed,
   type DockInteractiveCard
@@ -728,8 +729,7 @@ const ChatBox = ({
   const isLogMode = chatType === ChatTypeEnum.log;
   const hasActiveDockInterrupts = dockInterruptCards.length > 0;
   const hasPendingFormOrSelectInterrupt = useMemo(
-    () =>
-      dockInterruptCards.some((card) => card.type === 'userInput' || card.type === 'userSelect'),
+    () => canCollapseInterruptDock(dockInterruptCards),
     [dockInterruptCards]
   );
   const canRenderInterruptDock = Boolean(
@@ -743,10 +743,12 @@ const ChatBox = ({
     });
   const isDockVisible = canRenderInterruptDock && !isDockHidden;
   const canRenderChatInput = Boolean(onStartChat && chatStarted && active);
-  // agentAsk 挂起时不阻断普通消息/气泡提问分发；仅在展开态表单/选择/方案确认面板挡住输入框时拦截。
+  // 单张 agentAsk 挂起时不阻断普通消息/气泡提问分发；展开态表单/选择/方案确认或多卡并行面板挡住输入框时拦截。
   const isBlockingDockVisible =
     isDockVisible &&
-    (hasPendingFormOrSelectInterrupt || lastInteractive?.type === 'workflowBuilderPreview');
+    (hasPendingFormOrSelectInterrupt ||
+      dockInterruptCards.length > 1 ||
+      dockInterruptCards.some((card) => card.type === 'workflowBuilderPreview'));
   const canSendPrompt =
     canRenderChatInput && !isBlockingDockVisible && !isRoundPending && !isCancellingInterrupts;
   const canRenderScrollToBottomButton =
@@ -757,6 +759,7 @@ const ChatBox = ({
     isScrollToBottomButtonVisible;
 
   const handleCollapseDock = useMemoizedFn(() => {
+    if (!canCollapseInterruptDock(dockInterruptCards)) return;
     setCollapsedInterruptIds(new Set(dockInterruptCards.map((card) => card.interruptId)));
   });
 
@@ -1117,7 +1120,7 @@ const ChatBox = ({
   /** 快捷回复点击：直接发送选项文本，并保留输入框原有内容。 */
   const handleQuickReplyClick = useMemoizedFn((text: string) => {
     const trimmedText = text.trim();
-    if (!trimmedText) return;
+    if (!trimmedText || isBlockingDockVisible) return;
 
     void handleChatInputSend({
       text: trimmedText,
@@ -1344,7 +1347,9 @@ const ChatBox = ({
                         <ChatInput
                           onSendMessage={handleChatInputSend}
                           lastInteractive={
-                            hasPendingFormOrSelectInterrupt ? undefined : lastInteractive
+                            isBlockingDockVisible || hasPendingFormOrSelectInterrupt
+                              ? undefined
+                              : lastInteractive
                           }
                           onStopChat={requestStopChat}
                           enableInputGuide={resolvedFeatures.inputGuide}

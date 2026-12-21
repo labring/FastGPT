@@ -416,6 +416,38 @@ describe('AIResponseBox interactive history compatibility', () => {
       }
     };
     expect(render(pendingPreview)).toContain('data-pending=');
+
+    // 早推 userSelect(pending) 后同消息追加 paymentPause(pending) 时，欠费卡优先接管并隐藏业务胶囊，
+    // 且不篡改业务卡 pending 状态；待 paymentPause 转为 submitted 后原业务胶囊自动恢复可点击
+    mockContext.focusInterrupt = vi.fn();
+    mockContext.chatRecords = [
+      {
+        obj: ChatRoleEnum.AI,
+        dataId: 'ai-1',
+        value: [{ interactive: pendingSelect }, { interactive: pendingPay }]
+      }
+    ];
+    expect(render(pendingSelect)).toBe('<span>Answer text</span>');
+    expect(pendingSelect.status).toBe('pending');
+    const activePayHtml = render(pendingPay);
+    expect(activePayHtml).toContain('chat:insufficient_points');
+    expect(activePayHtml).toContain('chat:continue_run');
+
+    mockContext.chatRecords = [
+      {
+        obj: ChatRoleEnum.AI,
+        dataId: 'ai-1',
+        value: [
+          { interactive: pendingSelect },
+          { interactive: { ...pendingPay, status: 'submitted' } }
+        ]
+      }
+    ];
+    const restoredSelectHtml = render(pendingSelect);
+    expect(restoredSelectHtml).toContain('审批分支');
+    expect(restoredSelectHtml).toContain('chat:interactive.pill.pending_action');
+    clickLastButton();
+    expect(mockContext.focusInterrupt).toHaveBeenCalledWith('int-select-1');
   });
 
   it('keeps bubble interactive renderers strictly read-only and hydrates submitted userInput from matching responseData', () => {

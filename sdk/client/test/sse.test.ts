@@ -523,5 +523,69 @@ describe('ChatStream & Multi-Event SSE Parser', () => {
     });
     const allDoneFinal = await allDoneStream.finalResult();
     expect(isInteractivePending(allDoneFinal)).toBe(false);
+
+    // 服务端 priority=0 规则：后到的 pending paymentPause 优先接管早推的业务待办卡；
+    // 当 paymentPause 转为 submitted 后回退暴露仍 pending 的业务待办卡
+    const payPending = {
+      type: 'paymentPause',
+      interruptId: 'int_pay',
+      status: 'pending',
+      params: { description: 'Insufficient balance' }
+    };
+    const paySubmitted = { ...payPending, status: 'submitted' };
+
+    const nonStreamWithPay = {
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: [{ interactive: int1Pending }, { interactive: payPending }]
+          }
+        }
+      ]
+    };
+    expect(extractInteractive(nonStreamWithPay)?.type).toBe('paymentPause');
+    expect(extractInteractive(nonStreamWithPay)?.interruptId).toBe('int_pay');
+
+    const nonStreamPayResolved = {
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: [{ interactive: int1Pending }, { interactive: paySubmitted }]
+          }
+        }
+      ]
+    };
+    expect(extractInteractive(nonStreamPayResolved)?.interruptId).toBe('int_1');
+    expect(isInteractivePending(nonStreamPayResolved)).toBe(true);
+
+    const payTakeoverStream = new ChatStream({
+      body: createByteStreamFromChunks([
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int1Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: payPending })}\n\n`,
+        'data: [DONE]\n\n'
+      ]),
+      response: mockResponseInfo,
+      controller: new AbortController()
+    });
+    const payTakeoverFinal = await payTakeoverStream.finalResult();
+    expect(extractInteractive(payTakeoverFinal)?.type).toBe('paymentPause');
+    expect(extractInteractive(payTakeoverFinal)?.interruptId).toBe('int_pay');
+    expect(isInteractivePending(payTakeoverFinal)).toBe(true);
+
+    const payResolvedStream = new ChatStream({
+      body: createByteStreamFromChunks([
+        `event: interactive\ndata: ${JSON.stringify({ interactive: int1Pending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: payPending })}\n\n`,
+        `event: interactive\ndata: ${JSON.stringify({ interactive: paySubmitted })}\n\n`,
+        'data: [DONE]\n\n'
+      ]),
+      response: mockResponseInfo,
+      controller: new AbortController()
+    });
+    const payResolvedFinal = await payResolvedStream.finalResult();
+    expect(extractInteractive(payResolvedFinal)?.interruptId).toBe('int_1');
+    expect(isInteractivePending(payResolvedFinal)).toBe(true);
   });
 });

@@ -31,6 +31,7 @@ import { useMemoizedFn } from 'ahooks';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import {
   findAllActivePendingInteractives,
+  isBubbleInteractivePillCard,
   isPendingInteractiveCard,
   parseClientInteractiveCard
 } from '../../ChatContainer/ChatBox/utils/interactiveCard';
@@ -91,15 +92,24 @@ const AIResponseBox = ({
     effectiveShowInteractive && 'interactive' in value && value.interactive
       ? parseClientInteractiveCard(value.interactive)
       : undefined;
-  // 展示专用内容可能跟在交互后面，待确认状态应与底部确认区使用同一份会话记录；非 pending 交互直接短路订阅。
-  const isActivePendingInterrupt = useContextSelector(ChatRecordContext, (v) => {
-    if (!interactive || !isPendingInteractiveCard(interactive)) return false;
-    return findAllActivePendingInteractives(v.chatRecords).some(
-      (item) =>
-        (item.chatItemDataId ?? '') === chatItemDataId &&
-        item.card.interruptId === interactive.interruptId
+  // 展示专用内容可能跟在交互后面，待确认状态与 priority=0 欠费接管均与底部交互区共用同一份派生源；非 pending 直接短路。
+  const pendingInterruptVisibility = useContextSelector(ChatRecordContext, (v) => {
+    if (!interactive || !isPendingInteractiveCard(interactive)) return 'inactive' as const;
+    const sameRecordActive = findAllActivePendingInteractives(v.chatRecords).filter(
+      (item) => (item.chatItemDataId ?? '') === chatItemDataId
     );
+    if (sameRecordActive.some((item) => item.card.interruptId === interactive.interruptId)) {
+      return 'active' as const;
+    }
+    if (
+      interactive.type !== 'paymentPause' &&
+      sameRecordActive.some((item) => item.card.type === 'paymentPause')
+    ) {
+      return 'superseded' as const;
+    }
+    return 'inactive' as const;
   });
+  const isActivePendingInterrupt = pendingInterruptVisibility === 'active';
   const { sendMessage, fillInput, focusInterrupt } = useChatInstanceActions();
   const onSendQuestion = useMemoizedFn((text: string) => sendMessage({ text }));
   const onEditQuestion = useMemoizedFn((text: string) => fillInput({ text }));
@@ -237,11 +247,8 @@ const AIResponseBox = ({
     );
   }
 
-  if (interactive) {
-    if (
-      isPendingInteractiveCard(interactive) &&
-      (interactive.type === 'userSelect' || interactive.type === 'userInput')
-    ) {
+  if (interactive && pendingInterruptVisibility !== 'superseded') {
+    if (isPendingInteractiveCard(interactive) && isBubbleInteractivePillCard(interactive)) {
       responseBlocks.push(
         <InteractivePendingPill
           key="interactive"

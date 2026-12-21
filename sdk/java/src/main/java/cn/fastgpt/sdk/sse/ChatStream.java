@@ -7,6 +7,7 @@ import cn.fastgpt.sdk.errors.FastGPTException;
 import cn.fastgpt.sdk.errors.FastGPTNetworkException;
 import cn.fastgpt.sdk.errors.SecretRedactor;
 import cn.fastgpt.sdk.interactive.InteractivePayload;
+import cn.fastgpt.sdk.interactive.InteractiveType;
 import cn.fastgpt.sdk.transport.JsonCodec;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
@@ -455,19 +456,26 @@ public final class ChatStream implements Iterable<ChatSseEvent>, AutoCloseable {
   }
 
   private ChatStreamFinalResult snapshotLocked() {
-    InteractivePayload resolvedInteractive = interactive;
-    JsonNode resolvedRawInteractive = rawInteractive;
+    StreamInteractiveEntry paymentPausePending = null;
+    StreamInteractiveEntry firstPending = null;
     for (StreamInteractiveEntry entry : interactiveCards.values()) {
       InteractivePayload candidate =
           entry.interactive() != null
               ? entry.interactive()
               : InteractivePayload.parse(entry.raw());
-      if (candidate != null && candidate.isPending()) {
-        resolvedInteractive = entry.interactive();
-        resolvedRawInteractive = entry.raw();
+      if (candidate == null || !candidate.isPending()) continue;
+      if (candidate.type() == InteractiveType.PAYMENT_PAUSE) {
+        paymentPausePending = entry;
         break;
       }
+      if (firstPending == null) {
+        firstPending = entry;
+      }
     }
+    StreamInteractiveEntry chosen =
+        paymentPausePending != null ? paymentPausePending : firstPending;
+    InteractivePayload resolvedInteractive = chosen != null ? chosen.interactive() : interactive;
+    JsonNode resolvedRawInteractive = chosen != null ? chosen.raw() : rawInteractive;
     return new ChatStreamFinalResult(
         textBuilder.toString(),
         reasoningBuilder.toString(),

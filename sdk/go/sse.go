@@ -933,15 +933,32 @@ func (s *ChatStream) buildFinalResultSnapshotLocked() *ChatStreamFinalResult {
 	if s.variables != nil {
 		varsCopy = maps.Clone(s.variables)
 	}
-	resolvedInteractive := s.interactive
-	resolvedRawInteractive := s.rawInteractive
+	var paymentPauseEntry *streamInteractiveEntry
+	var firstPendingEntry *streamInteractiveEntry
 	for _, key := range s.interactiveOrder {
 		entry := s.interactiveByKey[key]
-		if isInteractivePayloadPending(resolveOrParseInteractive(entry.interactive, entry.raw)) {
-			resolvedInteractive = entry.interactive
-			resolvedRawInteractive = entry.raw
+		resolved := resolveOrParseInteractive(entry.interactive, entry.raw)
+		if !isInteractivePayloadPending(resolved) {
+			continue
+		}
+		if resolved.Type == InteractiveTypePaymentPause {
+			e := entry
+			paymentPauseEntry = &e
 			break
 		}
+		if firstPendingEntry == nil {
+			e := entry
+			firstPendingEntry = &e
+		}
+	}
+	resolvedInteractive := s.interactive
+	resolvedRawInteractive := s.rawInteractive
+	if paymentPauseEntry != nil {
+		resolvedInteractive = paymentPauseEntry.interactive
+		resolvedRawInteractive = paymentPauseEntry.raw
+	} else if firstPendingEntry != nil {
+		resolvedInteractive = firstPendingEntry.interactive
+		resolvedRawInteractive = firstPendingEntry.raw
 	}
 	return &ChatStreamFinalResult{
 		Text:            s.text.String(),

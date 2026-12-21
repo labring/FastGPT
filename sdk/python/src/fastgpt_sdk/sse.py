@@ -424,20 +424,23 @@ async def aiterate_raw_sse_frames(
         yield frame
 
 
-def _raw_interactive_meta(raw: Any) -> tuple[str, bool]:
+def _raw_interactive_meta(raw: Any) -> tuple[str, bool, bool]:
     if isinstance(raw, FastGPTModel):
         interrupt_id = getattr(raw, "interrupt_id", None) or ""
         status = getattr(raw, "status", None) or ""
+        card_type = getattr(raw, "type", None) or ""
     elif isinstance(raw, dict):
         raw_id = raw["interrupt_id"] if "interrupt_id" in raw else raw.get("interruptId")
         interrupt_id = raw_id if isinstance(raw_id, str) else ""
         raw_status = raw.get("status")
         status = raw_status if isinstance(raw_status, str) else ""
+        raw_type = raw.get("type")
+        card_type = raw_type if isinstance(raw_type, str) else ""
     else:
-        return ("", False)
+        return ("", False, False)
     key = interrupt_id.strip()
     norm_status = status.strip()
-    return (key, not norm_status or norm_status == "pending")
+    return (key, not norm_status or norm_status == "pending", card_type.strip() == "paymentPause")
 
 
 class _BaseChatStreamState:
@@ -538,7 +541,7 @@ class _BaseChatStreamState:
             return
         if isinstance(event, InteractiveSseEvent):
             self._interactive = event.interactive
-            key, _ = _raw_interactive_meta(event.interactive)
+            key, _, _ = _raw_interactive_meta(event.interactive)
             self._interactive_cards[key] = event.interactive
             return
         if isinstance(event, UpdateVariablesSseEvent):
@@ -558,11 +561,22 @@ class _BaseChatStreamState:
                     self._quotes.extend(quote_list)
 
     def _build_final_result_snapshot(self) -> ChatStreamFinalResult:
-        resolved_interactive = self._interactive
+        payment_pause_pending: Any = None
+        first_pending: Any = None
         for card in self._interactive_cards.values():
-            if _raw_interactive_meta(card)[1]:
-                resolved_interactive = card
+            _, is_pending, is_payment_pause = _raw_interactive_meta(card)
+            if not is_pending:
+                continue
+            if is_payment_pause:
+                payment_pause_pending = card
                 break
+            if first_pending is None:
+                first_pending = card
+        resolved_interactive = (
+            payment_pause_pending
+            if payment_pause_pending is not None
+            else first_pending if first_pending is not None else self._interactive
+        )
         return ChatStreamFinalResult(
             text="".join(self._text_parts),
             reasoning_text="".join(self._reasoning_parts),

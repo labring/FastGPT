@@ -270,6 +270,7 @@ def extract_interactive(result: Any) -> InteractivePayload | None:
     msg = first.get("message") if isinstance(first, Mapping) else getattr(first, "message", None)
     content = msg.get("content") if isinstance(msg, Mapping) else getattr(msg, "content", None)
     if isinstance(content, list):
+        first_pending: InteractivePayload | None = None
         first_card: InteractivePayload | None = None
         for item in content:
             raw = (
@@ -279,10 +280,13 @@ def extract_interactive(result: Any) -> InteractivePayload | None:
             )
             if (parsed := _parse_interactive_payload(raw)) is not None:
                 if parsed.status is None or parsed.status == "pending":
-                    return parsed
+                    if parsed.type == "paymentPause":
+                        return parsed
+                    if first_pending is None:
+                        first_pending = parsed
                 if first_card is None:
                     first_card = parsed
-        return first_card
+        return first_pending if first_pending is not None else first_card
     return None
 
 

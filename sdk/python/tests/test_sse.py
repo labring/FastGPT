@@ -697,3 +697,80 @@ def test_parallel_interactive_stream_and_extract_prioritize_pending_card() -> No
             card = extract_interactive(final_res)
             assert card is not None and card.interrupt_id == "int_1"
             assert is_interactive_pending(final_res) is True
+
+    # priority=0: 后到的 pending paymentPause 优先接管早推业务卡；submitted 后回退仍 pending 业务卡
+    pay_pending = {
+        "type": "paymentPause",
+        "interruptId": "int_pay",
+        "status": "pending",
+        "params": {"description": "Insufficient balance"},
+    }
+    pay_submitted = {**pay_pending, "status": "submitted"}
+
+    with_pay = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int1_pending}, {"interactive": pay_pending}],
+                }
+            }
+        ]
+    }
+    pay_card = extract_interactive(with_pay)
+    assert pay_card is not None and pay_card.type == "paymentPause" and pay_card.interrupt_id == "int_pay"
+
+    pay_done = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"interactive": int1_pending}, {"interactive": pay_submitted}],
+                }
+            }
+        ]
+    }
+    fallback_card = extract_interactive(pay_done)
+    assert fallback_card is not None and fallback_card.interrupt_id == "int_1"
+    assert is_interactive_pending(pay_done) is True
+
+    pay_bodies = [
+        (
+            f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_pending})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode("utf-8"),
+        (
+            f"event: interactive\ndata: {json.dumps({'interactive': int1_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_pending})}\n\n"
+            f"event: interactive\ndata: {json.dumps({'interactive': pay_submitted})}\n\n"
+            "data: [DONE]\n\n"
+        ).encode("utf-8"),
+    ]
+    idx = 0
+
+    def pay_handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal idx
+        body = pay_bodies[idx]
+        idx += 1
+        return httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=body,
+        )
+
+    with FastGPT(
+        base_url="https://api.example.com",
+        api_key="fastgpt-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(pay_handler)),
+    ) as client:
+        with client.chat.completions_v2_stream(chat_id="pay-takeover") as stream:
+            res = stream.final_result()
+            card = extract_interactive(res)
+            assert card is not None and card.type == "paymentPause" and card.interrupt_id == "int_pay"
+            assert is_interactive_pending(res) is True
+        with client.chat.completions_v2_stream(chat_id="pay-resolved") as stream:
+            res = stream.final_result()
+            card = extract_interactive(res)
+            assert card is not None and card.interrupt_id == "int_1"
+            assert is_interactive_pending(res) is True

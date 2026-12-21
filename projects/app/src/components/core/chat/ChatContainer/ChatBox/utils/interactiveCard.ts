@@ -36,6 +36,16 @@ export const getInteractiveFallbackLabelKey = (type: DockInteractiveCard['type']
   }
 };
 
+/** 判断卡片是否在气泡内渲染可点击重开胶囊（仅 pending 态 userInput / userSelect）。 */
+export const isBubbleInteractivePillCard = (
+  card: ClientInteractiveCard
+): card is Extract<ClientInteractiveCard, { type: 'userInput' | 'userSelect' }> =>
+  card.type === 'userInput' || card.type === 'userSelect';
+
+/** 判断当前底部待办组是否允许收起：仅当组内存在至少一张可在气泡点击重开的胶囊卡时允许收起。 */
+export const canCollapseInterruptDock = (cards: readonly DockInteractiveCard[]): boolean =>
+  cards.some(isBubbleInteractivePillCard);
+
 /** 判断扁平交互卡片是否处于待用户响应状态（过滤已提交与已过期卡片）。 */
 export const isPendingInteractiveCard = (card: ClientInteractiveCard): boolean => {
   if (card.status !== 'pending') return false;
@@ -60,6 +70,8 @@ export const findActivePendingInteractive = (
 /**
  * 收集当前会话末尾 AI 消息中所有仍处于待用户响应态的交互卡片（支持并行多卡共存）：
  * - 仅扫描最后一条消息且必须为 AI 消息，跳过 displayOnly 与已结束卡片；
+ * - 遵循服务端 `priority=0` 规则：存在 pending 态 `paymentPause` 时由欠费暂停优先接管，
+ *   仅对外暴露欠费卡而不篡改记录中其余业务卡的 `pending` 状态；
  * - 按出现顺序去重返回，供底部交互区与气泡渲染派生使用。
  */
 export const findAllActivePendingInteractives = (
@@ -86,12 +98,14 @@ export const findAllActivePendingInteractives = (
     });
   }
 
-  return result;
+  const paymentPauseItems = result.filter((item) => item.card.type === 'paymentPause');
+  return paymentPauseItems.length > 0 ? paymentPauseItems : result;
 };
 
 /**
  * 判断底部交互区当前是否处于用户手动收起态（收起后直接隐藏 Dock 并露出普通 `ChatInput`）：
- * - 单张 `agentAsk` / `workflowBuilderPreview` 渲染原生独立面板，不支持收起；
+ * - 仅当待办组内存在可点击气泡重开胶囊（`userInput` / `userSelect`）时允许收起；
+ *   纯追问/方案确认组合（单卡或多卡）或剩余纯追问卡时强制保持面板可见；
  * - 仅当当前全部待办卡均已记录在 `collapsedInterruptIds` 中时返回 `true`，新待办抵达时自动重新展开。
  */
 export const isInterruptDockCollapsed = ({
@@ -101,12 +115,6 @@ export const isInterruptDockCollapsed = ({
   cards: readonly DockInteractiveCard[];
   collapsedInterruptIds: ReadonlySet<string>;
 }): boolean => {
-  if (cards.length === 0) return false;
-  if (
-    cards.length === 1 &&
-    (cards[0].type === 'agentAsk' || cards[0].type === 'workflowBuilderPreview')
-  ) {
-    return false;
-  }
+  if (cards.length === 0 || !canCollapseInterruptDock(cards)) return false;
   return cards.every((card) => collapsedInterruptIds.has(card.interruptId));
 };
