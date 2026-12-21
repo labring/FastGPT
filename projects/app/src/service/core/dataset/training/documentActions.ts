@@ -1,5 +1,8 @@
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { lockDatasetForIndexWrite } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  lockDatasetCollectionForChunkWrite,
+  lockDatasetForIndexWrite
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -317,8 +320,14 @@ const executeCancelDocumentTrainingTask = async (
   tx: DbSession
 ): Promise<boolean> => {
   const { teamId, datasetId, collectionId } = scope;
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  // 解析任务可在同步清旧前取消。其他任务可能删除分块，须同时与同步清旧和重建登记互斥。
+  if (cancelParse) {
+    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
+  } else {
+    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
+  }
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelIndex = cancelParse
     ? null
     : await datasetDataRepo.findTrainingTaskById({
@@ -434,6 +443,7 @@ export const cancelDocumentTrainingTask = async (
     (activeTx) => executeCancelDocumentTrainingTask({ scope, taskId }, activeTx),
     {
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,

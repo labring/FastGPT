@@ -8,6 +8,7 @@ import indexUpdateHandler from '@/pages/api/core/dataset/data/index/update';
 import insertDataHandler from '@/pages/api/core/dataset/data/insertData';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import updateDataHandler from '@/pages/api/core/dataset/data/update';
+import deleteTrainingDataHandler from '@/pages/api/core/dataset/training/deleteTrainingData';
 import updateTrainingDataHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import {
   deleteDatasetData,
@@ -2462,6 +2463,12 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         );
 
         // API 入口层（authDatasetData assertWritable=true）拦截全部编辑/删除/自定义索引变更并返回 409
+        const cancelChunk = await Call(deleteTrainingDataHandler, {
+          auth: root,
+          body: { collectionId: syncTarget.collectionId, dataId: String(existingDoc._id) }
+        });
+        expect(cancelChunk.error).toMatchObject({ statusCode: 409 });
+
         const updateContentRes = await Call(updateDataHandler, {
           auth: root,
           body: { dataId: String(existingDoc._id), q: 'Blocked content edit during sync' }
@@ -2670,16 +2677,11 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       ).toBe(DatasetCollectionSyncResultEnum.success);
       await assertAllChunkWritesBlockedWith409();
 
-      expect(
-        await cancelDocumentTrainingTask({
-          scope: {
-            teamId: String(root.teamId),
-            datasetId,
-            collectionId: syncTarget.collectionId
-          },
-          taskId: syncTarget.collectionId
-        })
-      ).toBe(true);
+      const cancelParse = await Call(deleteTrainingDataHandler, {
+        auth: root,
+        body: { collectionId: syncTarget.collectionId, dataId: syncTarget.collectionId }
+      });
+      expect(cancelParse.code).toBe(200);
 
       const pushAfterCancel = await Call(pushHandler, {
         auth: root,

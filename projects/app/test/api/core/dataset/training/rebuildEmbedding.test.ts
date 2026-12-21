@@ -1,3 +1,5 @@
+import cancelHandler from '@/pages/api/core/dataset/training/deleteTrainingData';
+import { cancelDocumentTrainingTask } from '@/service/core/dataset/training/documentActions';
 import statusHandler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -22,12 +24,14 @@ import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
+  DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
+  clearDatasetDataCollection,
   findDatasetDataDocById,
   insertDatasetDataDoc,
   insertDatasetDataDocs,
@@ -607,9 +611,13 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     expect(await claimDatasetTrainingRun({ collectionId: large._id, runId: 'new' })).toBeTruthy();
   });
 
-  it.each([1000, 1001])(
-    '首篇 %i 个分块，在第一批后读取断点，即使删除首篇也能继续下一篇',
-    async (size) => {
+  it.each([
+    { size: 1000, remove: '文档' },
+    { size: 1001, remove: '文档' },
+    { size: 1001, remove: '尾块' }
+  ])(
+    '首篇 $size 个分块，第一批后移除$remove，仅给就绪的活跃文档建账和投递',
+    async ({ size, remove }) => {
       const { root, dataset, collection } = await createDatasetContext();
       const scope = { teamId: String(root.teamId), datasetId: dataset._id };
       const tmbId = String(root.tmbId);
@@ -625,11 +633,22 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
           }
         ]
       });
-      await insertDatasetDataDocs(
+      const keepDocument = remove === '尾块';
+      const oldUsageId = new Types.ObjectId().toHexString();
+      const collections = connectionMongo.connection.db!.collection('dataset_collections');
+      const filter = { _id: new Types.ObjectId(collection._id) };
+      if (keepDocument) {
+        await collections.updateOne(filter, {
+          $set: { training: { status: 'active', revision: 1, usageId: oldUsageId } }
+        });
+      }
+      const chunks = await insertDatasetDataDocs(
         Array.from({ length: size + 1 }, (_, i) => ({
           ...scope,
           tmbId,
           collectionId: i === size ? next._id : collection._id,
+          ...(keepDocument &&
+            i === size - 1 && { indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed }),
           q: 'chunk',
           indexes: []
         }))
@@ -665,14 +684,34 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       const publish = vi.mocked(datasetTrainingMQService.enqueueBatch);
       expect(publish.mock.calls).toEqual(size === 1000 ? [[[collection._id]]] : []);
       publish.mockClear();
-      await connectionMongo.connection
-        .db!.collection('dataset_collections')
-        .updateOne(
-          { _id: new Types.ObjectId(collection._id) },
-          { $set: { deleteTime: new Date() } }
+      if (!keepDocument) {
+        await collections.updateOne(filter, { $set: { deleteTime: new Date() } });
+      } else {
+        const taskId = String(chunks[size - 1]._id);
+        const collectionId = collection._id;
+        await expect(
+          cancelDocumentTrainingTask({ scope: { ...scope, collectionId }, taskId })
+        ).rejects.toMatchObject({ statusCode: 409 });
+        const cancel = await Call(cancelHandler, {
+          auth: root,
+          body: { collectionId, dataId: taskId }
+        });
+        expect(cancel.error).toMatchObject({ statusCode: 409 });
+        expect(await findDatasetDataDocById(taskId)).toBeTruthy();
+        // 模拟升级前留下的断点，尾块已被旧实例删除，前 1000 块仍要按新模型建账。
+        expect((await clearDatasetDataCollection({ _id: chunks[size - 1]._id })).deletedCount).toBe(
+          1
         );
+      }
       expect(await runRebuild({ scope, task: saved! })).toBe(1001);
-      expect(publish.mock.calls).toEqual([[[next._id]]]);
+      const ready = keepDocument ? [collection._id, next._id] : [next._id];
+      expect(publish.mock.calls).toEqual([[ready]]);
+      if (keepDocument) {
+        const training = (await docs.findById({ id: collection._id }))?.training;
+        expect(training?.revision).toBe(2);
+        expect(training?.usageId).toBeTruthy();
+        expect(training?.usageId).not.toBe(oldUsageId);
+      }
       expect(
         await countDatasetDataDocs({
           ...scope,

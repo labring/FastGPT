@@ -145,6 +145,8 @@ async function preparePage(scope: Scope, task: DatasetRebuildTask, tx: DbSession
   const cursor = lookahead ? last?.collectionId : page.at(-1)?._id;
   const visited = page.filter((doc) => cursor && doc._id <= cursor);
   const touched = new Set(batch.map((item) => item.collectionId));
+  // 断点表明上批已标记过这篇文档。即使续跑前尾块消失，仍要为活跃文档开启轮次。
+  if (task.dataId && task.collectionId) touched.add(task.collectionId);
   const ready = visited.filter((doc) => touched.has(doc._id) && doc._id !== partial?.collectionId);
   const disableImageIndex = task.kind === 'embedding' && task.disableImageIndex;
   const reset = visited.filter(
