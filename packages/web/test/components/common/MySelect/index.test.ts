@@ -659,3 +659,313 @@ describe('MySelect trigger overflow tooltip', () => {
     }
   });
 });
+
+describe('MySelect menu width', () => {
+  it('allows the menu list to grow to content width while respecting trigger minWidth and viewport maxWidth', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 92 : 0;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              value: 'user',
+              list: [
+                {
+                  label: 'User',
+                  value: 'user',
+                  description: 'Strong constraints & cache hit first (recommended)'
+                },
+                {
+                  label: 'System',
+                  value: 'system',
+                  description: 'Chat history continuity first'
+                }
+              ]
+            })
+          )
+        );
+      });
+
+      const trigger = host.querySelector('button')!;
+      await act(async () => trigger.click());
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const popperRoot = menuList.closest<HTMLElement>('[data-preserve-width="true"]')!;
+      const menuStyles = getComputedStyle(menuList);
+
+      expect(popperRoot.style.width).toBe('');
+      expect(menuStyles.width).toBe('max-content');
+      expect(menuStyles.minWidth).toBe('min(92px, calc(100vw - 24px))');
+      expect(menuStyles.maxWidth).toBe('calc(100vw - 24px)');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+    }
+  });
+
+  it('measures trigger width when opened via ref.focus() on first open', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const selectRef = React.createRef<HTMLSelectElement>();
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'BUTTON' ? 360 : 0;
+      });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(MySelect, {
+              ref: selectRef,
+              placeholder: 'Select provider',
+              list: [
+                { label: 'OpenAI', value: 'openai' },
+                { label: 'Anthropic', value: 'anthropic' }
+              ]
+            })
+          )
+        );
+      });
+
+      await act(async () => {
+        selectRef.current?.focus();
+      });
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const menuStyles = getComputedStyle(menuList);
+      expect(menuStyles.minWidth).toBe('min(360px, calc(100vw - 24px))');
+      expect(menuStyles.maxWidth).toBe('calc(100vw - 24px)');
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+    }
+  });
+
+  it('converts viewport maxWidth and clamps horizontal bounds across zoom, pan, resize, and transformed node ancestors', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const nodeLocalOffsetX = 110;
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'BUTTON' || this.classList.contains('react-flow__node')) return 240;
+        if (this.classList.contains('react-flow__viewport')) return 1024;
+        if (this.getAttribute('role') === 'menu' || this.hasAttribute('data-preserve-width')) {
+          const viewport = host.querySelector<HTMLElement>('.react-flow__viewport');
+          const scale = Number.parseFloat(
+            (viewport?.style.transform ?? '').match(/scale\(([^,)]+)/)?.[1] ?? '1'
+          );
+          return Math.min(500, (window.innerWidth - 24) / scale);
+        }
+        return 0;
+      });
+    const makeRect = (left: number, top: number, width: number, height: number) => ({
+      x: left,
+      y: top,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      toJSON: () => ({})
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const viewport = host.querySelector<HTMLElement>('.react-flow__viewport');
+        const transform = viewport?.style.transform ?? '';
+        const tx = Number.parseFloat(transform.match(/translate\(([^,p]+)/)?.[1] ?? '0');
+        const scale = Number.parseFloat(transform.match(/scale\(([^,)]+)/)?.[1] ?? '1');
+        const nodeLeft = tx + nodeLocalOffsetX * scale;
+        if (this.classList.contains('react-flow__viewport')) {
+          return makeRect(tx, 50, 1024 * scale, 768 * scale);
+        }
+        if (this.classList.contains('react-flow__node')) {
+          return makeRect(nodeLeft, 50 + 50 * scale, 240 * scale, 80 * scale);
+        }
+        if (this.tagName === 'BUTTON') {
+          return makeRect(nodeLeft, 50 + 50 * scale, 240 * scale, 40 * scale);
+        }
+        if (this.getAttribute('role') === 'menu' || this.hasAttribute('data-preserve-width')) {
+          const width = this.hasAttribute('data-preserve-width')
+            ? Math.min(500, (window.innerWidth - 24) / scale)
+            : 500;
+          return makeRect(nodeLeft, 50 + 90 * scale, width * scale, 120 * scale);
+        }
+        return makeRect(0, 0, 0, 0);
+      });
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('react-flow__node')) return 80;
+        if (this.tagName === 'BUTTON') return 40;
+        if (this.classList.contains('react-flow__viewport')) return 768;
+        return 120;
+      });
+    const originalGetComputedStyle = window.getComputedStyle;
+    const computedStyleSpy = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el: Element, pseudo?: string | null) => {
+        const style = originalGetComputedStyle.call(window, el, pseudo);
+        const isNode = el instanceof HTMLElement && el.classList.contains('react-flow__node');
+        const isViewport =
+          el instanceof HTMLElement && el.classList.contains('react-flow__viewport');
+        return new Proxy(style, {
+          get: (target, prop) => {
+            // jsdom 默认返回空串而非 'none'，会让 Popper 把普通祖先误判为 transform containing block。
+            if (prop === 'transform') {
+              if (isNode) return 'matrix(1, 0, 0, 1, 110, 50)';
+              if (isViewport) return el.style.transform || 'none';
+              return 'none';
+            }
+            if (prop === 'perspective' || prop === 'contain' || prop === 'filter') return 'none';
+            if (prop === 'willChange') return 'auto';
+            return Reflect.get(target, prop, target);
+          }
+        });
+      });
+    const offsetParentSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetParent', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute('data-preserve-width') || this.tagName === 'BUTTON') {
+          return host.querySelector<HTMLElement>('.react-flow__node');
+        }
+        return host.querySelector<HTMLElement>('.react-flow__viewport');
+      });
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            null,
+            React.createElement(
+              'div',
+              {
+                className: 'react-flow__viewport',
+                style: { transform: 'translate(34px, 50px) scale(2)' }
+              },
+              React.createElement(
+                'div',
+                {
+                  className: 'react-flow__node',
+                  style: { transform: `translate(${nodeLocalOffsetX}px, 50px)` }
+                },
+                React.createElement(MySelect, {
+                  value: 'long',
+                  list: [
+                    {
+                      label: 'Option',
+                      value: 'long',
+                      description: 'A'.repeat(60)
+                    }
+                  ]
+                })
+              )
+            )
+          )
+        );
+      });
+
+      const trigger = host.querySelector('button')!;
+      await act(async () => trigger.click());
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
+      const popperRoot = menuList.closest<HTMLElement>('[data-preserve-width="true"]')!;
+      const getVisualBounds = (
+        popperEl: HTMLElement,
+        tx: number,
+        scale: number,
+        localWidth: number
+      ) => {
+        const match = popperEl.style.transform.match(/translate(?:3d)?\(([^,]+)px,/);
+        const rawX = Number.parseFloat(match?.[1] ?? 'NaN');
+        // Popper 在 flip 到 *-end 时会把 right 设为 0px，此时局部左边缘为 rawX - localWidth。
+        const anchoredRight = popperEl.style.right === '0px' || popperEl.style.right === '0';
+        const localX = anchoredRight ? rawX - localWidth : rawX;
+        // 菜单相对独立平移的 .react-flow__node 定位，屏幕原点是 nodeLeft 而非 viewportLeft。
+        const nodeLeft = tx + nodeLocalOffsetX * scale;
+        const left = nodeLeft + localX * scale;
+        return { left, right: left + localWidth * scale };
+      };
+
+      expect(getComputedStyle(menuList).maxWidth).toBe('500px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 500px)');
+      const boundsAt2x = await vi.waitFor(() => {
+        const bounds = getVisualBounds(popperRoot, 34, 2, 500);
+        expect(bounds.left).toBe(12);
+        return bounds;
+      });
+      expect(boundsAt2x.left).toBe(12);
+      expect(boundsAt2x.right).toBe(1012);
+
+      const viewport = host.querySelector<HTMLElement>('.react-flow__viewport')!;
+      await act(async () => {
+        viewport.style.transform = 'translate(34px, 50px) scale(1)';
+        await Promise.resolve();
+      });
+
+      expect(getComputedStyle(menuList).maxWidth).toBe('1000px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 1000px)');
+
+      await act(async () => {
+        viewport.style.transform = 'translate(180px, 50px) scale(2)';
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: 900
+        });
+        window.dispatchEvent(new Event('resize'));
+        await Promise.resolve();
+      });
+
+      expect(getComputedStyle(menuList).maxWidth).toBe('438px');
+      expect(getComputedStyle(menuList).minWidth).toBe('min(240px, 438px)');
+      const boundsAt900 = await vi.waitFor(() => {
+        const bounds = getVisualBounds(popperRoot, 180, 2, 438);
+        expect(bounds.left).toBe(12);
+        return bounds;
+      });
+      expect(boundsAt900.left).toBe(12);
+      expect(boundsAt900.right).toBe(888);
+    } finally {
+      await act(async () => root.unmount());
+      offsetWidthSpy.mockRestore();
+      rectSpy.mockRestore();
+      offsetParentSpy.mockRestore();
+      offsetHeightSpy.mockRestore();
+      computedStyleSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth
+      });
+    }
+  });
+});
