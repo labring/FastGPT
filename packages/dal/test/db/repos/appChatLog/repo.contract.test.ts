@@ -2270,6 +2270,80 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
 
+          // 补齐 userIdSearch（REGEXP_LIKE）三组核心分支 EXPLAIN：纯搜索、单片 OR、跨片 NOT 互补。
+          let aggSearchRes: Awaited<ReturnType<typeof repo.aggregateUsers>> | undefined;
+          const aggSearchQueries = await explainCapture.captureNonTx(async () => {
+            aggSearchRes = await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart,
+              dateEnd,
+              userIdSearch: 'U1'
+            });
+          });
+          expect(aggSearchRes?.total).toBe(2);
+          expect(aggSearchRes?.list.map((u) => u.userId)).toEqual(['u1 ', 'u1']);
+          const aggSearchPlans = await explainCapture.explainQueries(aggSearchQueries);
+          expect(aggSearchPlans).toHaveLength(2);
+          for (const entry of aggSearchPlans) {
+            expect(entry.sql).toMatch(/REGEXP_LIKE/i);
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          let aggSearchOrRes: Awaited<ReturnType<typeof repo.aggregateUsers>> | undefined;
+          const aggSearchOrQueries = await explainCapture.captureNonTx(async () => {
+            aggSearchOrRes = await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart,
+              dateEnd,
+              userIdSearch: 'U1',
+              matchedUserIds: ['u1', ' ']
+            });
+          });
+          expect(aggSearchOrRes?.total).toBe(3);
+          expect(aggSearchOrRes?.list.map((u) => u.userId)).toEqual([' ', 'u1 ', 'u1']);
+          const aggSearchOrPlans = await explainCapture.explainQueries(aggSearchOrQueries);
+          expect(aggSearchOrPlans).toHaveLength(2);
+          for (const entry of aggSearchOrPlans) {
+            expect(entry.sql).toMatch(/REGEXP_LIKE/i);
+            expect(entry.sql).toMatch(/\bOR\b/i);
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
+          let aggSearchCrossChunkRes: Awaited<ReturnType<typeof repo.aggregateUsers>> | undefined;
+          const aggSearchCrossChunkQueries = await explainCapture.captureNonTx(async () => {
+            aggSearchCrossChunkRes = await repo.aggregateUsers({
+              teamId,
+              appId,
+              dateStart,
+              dateEnd,
+              userIdSearch: 'U1',
+              matchedUserIds
+            });
+          });
+          expect(aggSearchCrossChunkRes?.total).toBe(4);
+          expect(aggSearchCrossChunkRes?.list.map((u) => u.userId)).toEqual([
+            ' ',
+            'u1 ',
+            '\t',
+            'u1'
+          ]);
+          const aggSearchCrossChunkPlans = await explainCapture.explainQueries(
+            aggSearchCrossChunkQueries
+          );
+          expect(aggSearchCrossChunkPlans).toHaveLength(6);
+          expect(
+            aggSearchCrossChunkPlans.filter((entry) => /NOT\s*\(\s*REGEXP_LIKE/i.test(entry.sql))
+          ).toHaveLength(4);
+          for (const entry of aggSearchCrossChunkPlans) {
+            expect(entry.sql).toMatch(/REGEXP_LIKE/i);
+            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          }
+
           let totalRes: Awaited<ReturnType<typeof repo.getTotalStats>> | undefined;
           const totalQueries = await explainCapture.captureNonTx(async () => {
             totalRes = await repo.getTotalStats({ teamId, appId });
