@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { addOrRequeueFailedJob } from '../job-recovery';
 import { QueueNames } from '../names';
@@ -35,11 +36,15 @@ export class SkillDeleteMQService {
 
   /** 投递以 teamId-skillId 去重的 Skill 删除任务。 */
   addJob(data: AgentSkillDeleteJobData) {
-    const jobId = `${String(data.teamId)}-${String(data.skillId)}`;
+    const normalizedData: AgentSkillDeleteJobData = {
+      teamId: normalizeEntityId(String(data.teamId)),
+      skillId: normalizeEntityId(String(data.skillId))
+    };
+    const jobId = `${normalizedData.teamId}-${normalizedData.skillId}`;
     return addOrRequeueFailedJob({
       queue: this.getQueue(),
       name: 'delete_agent_skill',
-      data,
+      data: normalizedData,
       opts: {
         jobId,
         delay: 1000

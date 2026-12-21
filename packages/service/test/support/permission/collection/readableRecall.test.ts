@@ -6,7 +6,10 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
+import {
+  getReadableCollectionIds,
+  resolveReadableCollectionIds
+} from '@fastgpt/service/support/permission/collection/auth';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -331,5 +334,50 @@ describe.sequential('resolveReadableCollectionIds', () => {
         tmbId: String(users.members[0].tmbId)
       })
     ).resolves.toEqual([String(validFile._id)]);
+  });
+
+  it('does not bypass collection permission filtering when datasetId is uppercase 24-hex', async () => {
+    const users = await getFakeUsers(2);
+    const teamId = String(users.owner.teamId);
+    const dataset = await createDataset({ user: users.owner });
+    const datasetId = String(dataset._id);
+    const readableFile = await createCollection({ user: users.owner, datasetId, name: 'readable' });
+    await createCollection({ user: users.owner, datasetId, name: 'hidden' });
+
+    await enableDatasetCollectionPermissions({ teamId, datasetId });
+    await grantCollectionRead({
+      teamId,
+      collectionId: String(readableFile._id),
+      tmbId: String(users.members[0].tmbId)
+    });
+
+    await expect(
+      resolveReadableCollectionIds({
+        teamId: teamId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        tmbId: String(users.members[0].tmbId).toUpperCase()
+      })
+    ).resolves.toEqual([String(readableFile._id)]);
+
+    await expect(
+      getReadableCollectionIds({
+        collections: [
+          {
+            _id: String(readableFile._id).toUpperCase(),
+            tmbId: String(readableFile.tmbId),
+            parentId: readableFile.parentId,
+            inheritPermission: readableFile.inheritPermission,
+            type: readableFile.type,
+            datasetId: datasetId.toUpperCase()
+          }
+        ],
+        teamId: teamId.toUpperCase(),
+        tmbId: String(users.members[0].tmbId).toUpperCase(),
+        groupIds: [],
+        orgIds: [],
+        datasetPermission: ReadRoleVal,
+        collectionPermissionEnabled: true
+      })
+    ).resolves.toEqual([String(readableFile._id)]);
   });
 });

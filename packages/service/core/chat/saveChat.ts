@@ -21,10 +21,12 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
@@ -44,7 +46,7 @@ import {
   stripUserContentFileUrls,
   updateChatItemInteractiveCardStatus
 } from './utils/prepare';
-import { persistChatFiles } from './utils/persistChatFiles';
+import { collectPersistChatFileKeys, persistChatFiles } from './utils/persistChatFiles';
 import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -477,6 +479,18 @@ export const finalizeChatRound = async (props: Props) => {
     aiContent
   });
   const now = new Date();
+  const finalizeRepos: DialectAwareRepoToken[] = [
+    ChatRepoToken,
+    ChatItemRepoToken,
+    ChatCheckpointRepoToken,
+    ...(collectPersistChatFileKeys({
+      contents: processedContent,
+      variables,
+      variableList
+    }).length > 0
+      ? [S3TtlRepoToken]
+      : [])
+  ];
 
   await runInTransaction(
     async (tx) => {
@@ -589,7 +603,7 @@ export const finalizeChatRound = async (props: Props) => {
         });
       }
     },
-    { dialect: 'mongo' }
+    { repos: finalizeRepos }
   );
 
   // App 统计日志不是主链路强依赖，失败只记录日志，不影响 chat item 和 chat 主数据保存。
@@ -854,6 +868,19 @@ export const updateInteractiveChat = async ({
       : durationSeconds;
   }
 
+  const interactiveRepos: DialectAwareRepoToken[] = [
+    ChatRepoToken,
+    ChatItemRepoToken,
+    ChatCheckpointRepoToken,
+    ...(collectPersistChatFileKeys({
+      contents: [userContent, aiContent],
+      variables,
+      variableList
+    }).length > 0
+      ? [S3TtlRepoToken]
+      : [])
+  ];
+
   await runInTransaction(
     async (tx) => {
       const updated = await chatItemRepo.updateInteractiveAiItem({
@@ -917,7 +944,7 @@ export const updateInteractiveChat = async ({
         tx
       });
     },
-    { dialect: 'mongo' }
+    { repos: interactiveRepos }
   );
 
   // Push app chat data logs

@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { parseEnv } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRedisProxy } from './redis-proxy.mjs';
@@ -34,9 +35,8 @@ export async function startPrivateEnvironment({
     'mongoose'
   ).mongo;
   const { request } = req('@playwright/test');
-  const dotenv = createRequire(appReq.resolve('next/package.json'))('dotenv');
-  const inherited = dotenv.parse(await readFile(sourceEnv, 'utf8'));
-  const proInherited = dotenv.parse(await readFile(proSourceEnv, 'utf8'));
+  const inherited = parseEnv(await readFile(sourceEnv, 'utf8'));
+  const proInherited = parseEnv(await readFile(proSourceEnv, 'utf8'));
   if (!inherited.PRO_TOKEN || inherited.PRO_TOKEN !== proInherited.PRO_TOKEN) {
     throw Error('主站与 Pro 的认证配置不一致');
   }
@@ -160,6 +160,17 @@ export async function startPrivateEnvironment({
 
     const teamId = new ObjectId(),
       now = new Date();
+    // 上传和预览链接必须回到本轮主站，文件签名从实例配置读取站点地址。
+    const baseUrl = `http://127.0.0.1:${port}`;
+    await db.collection('system_instance_configs').insertOne({
+      domain: 'site',
+      schemaVersion: 1,
+      revision: 1,
+      overrides: { publicUrl: baseUrl },
+      explicitDefaultPaths: [],
+      createdAt: now,
+      updatedAt: now
+    });
     const actors = {};
     for (const role of ['owner', 'A', 'B', 'N']) {
       const userId = new ObjectId(),
@@ -260,8 +271,6 @@ export async function startPrivateEnvironment({
       MONGODB_LOG_URI: logUri,
       REDIS_URL: proxyUri.toString(),
       PG_URL: pgUri,
-      // 上传和预览链接必须回到本轮主站，不能沿用共享 Dev 的 3000 端口。
-      FE_DOMAIN: `http://127.0.0.1:${port}`,
       AGENT_USERS: '',
       SYNC_INDEX: 'false'
     };
@@ -297,7 +306,6 @@ export async function startPrivateEnvironment({
       env,
       log: 'app.log'
     });
-    const baseUrl = 'http://127.0.0.1:' + port;
     const proUrl = 'http://127.0.0.1:' + proPort;
     for (let index = 0; index < 180; index++) {
       if (app.exitCode !== null) throw Error('私有主站已退出，见 app.log');

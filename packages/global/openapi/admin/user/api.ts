@@ -1,4 +1,5 @@
 import z from 'zod';
+import { NormalizedIdSchema } from '../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalEmptyToUndefined } from '../../../common/zod';
 import { optionalFallbackEnum } from '../../../common/zod/enum';
@@ -99,7 +100,7 @@ export type AddUserResponseType = z.infer<typeof AddUserResponseSchema>;
 
 // updateUser
 export const UpdateUserBodySchema = z.object({
-  _id: z.string().min(1).meta({ description: '用户ID' }),
+  _id: NormalizedIdSchema.meta({ description: '用户ID' }),
   username: z.string().min(1).optional().meta({ description: '新用户名' }),
   password: z.string().min(1).optional().meta({ description: '新密码' }),
   status: UserStatusWriteSchema.optional().meta({ description: '用户状态' })

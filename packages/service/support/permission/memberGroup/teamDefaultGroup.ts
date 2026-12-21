@@ -61,7 +61,6 @@ export async function createTeamDefaultGroup({
   return tx
     ? create(tx)
     : runInTransaction(create, {
-        repos: [MemberGroupRepoToken, ResourcePermissionRepoToken],
-        timeoutScope: 'commit'
+        repos: [MemberGroupRepoToken, ResourcePermissionRepoToken]
       });
 }

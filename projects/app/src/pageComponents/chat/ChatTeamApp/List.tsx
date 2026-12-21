@@ -8,6 +8,7 @@ import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useContextSelector } from 'use-context-selector';
 import { AppListContext } from '@/pageComponents/dashboard/agent/context';
 import { AppTypeEnum, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import AppTypeTag from '@/pageComponents/chat/ChatTeamApp/TypeTag';
 
@@ -27,10 +28,11 @@ const List = ({ appType }: { appType: AppTypeEnum | 'all' }) => {
     v.myApps.filter(
       (app) =>
         appType === 'all' ||
-        [
-          appType,
-          ToolTypeList.includes(appType) ? AppTypeEnum.toolFolder : AppTypeEnum.folder
-        ].includes(app.type)
+        (isKnownAppType(app.type) &&
+          [
+            appType,
+            ToolTypeList.includes(appType) ? AppTypeEnum.toolFolder : AppTypeEnum.folder
+          ].includes(app.type))
     )
   );
   const handlePaneChange = useContextSelector(ChatPageContext, (v) => v.handlePaneChange);
@@ -49,12 +51,17 @@ const List = ({ appType }: { appType: AppTypeEnum | 'all' }) => {
         alignItems={'stretch'}
       >
         {myApps.map((app) => {
+          const isKnownType = isKnownAppType(app.type);
           return (
             <MyTooltip
               key={app._id}
               h="100%"
               label={
-                app.type === AppTypeEnum.folder ? t('common:open_folder') : t('app:go_to_chat')
+                !isKnownType
+                  ? t('app:unknown_app_type_tip')
+                  : app.type === AppTypeEnum.folder
+                    ? t('common:open_folder')
+                    : t('app:go_to_chat')
               }
             >
               <MyBox
@@ -63,7 +70,8 @@ const List = ({ appType }: { appType: AppTypeEnum | 'all' }) => {
                 pt={5}
                 pb={3}
                 px={5}
-                cursor={'pointer'}
+                cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                opacity={isKnownType ? 1 : 0.7}
                 border={'base'}
                 bg={'white'}
                 borderRadius={'lg'}
@@ -71,16 +79,21 @@ const List = ({ appType }: { appType: AppTypeEnum | 'all' }) => {
                 display={'flex'}
                 flexDirection={'column'}
                 minW={0}
-                _hover={{
-                  borderColor: 'primary.300',
-                  '& .more': {
-                    display: 'flex'
-                  },
-                  '& .time': {
-                    display: ['flex', 'none']
-                  }
-                }}
+                _hover={
+                  isKnownType
+                    ? {
+                        borderColor: 'primary.300',
+                        '& .more': {
+                          display: 'flex'
+                        },
+                        '& .time': {
+                          display: ['flex', 'none']
+                        }
+                      }
+                    : undefined
+                }
                 onClick={() => {
+                  if (!isKnownType) return;
                   if (app.type === AppTypeEnum.folder) {
                     router.push({
                       query: {

@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import type { TmpDataDataMatch } from '@fastgpt/dal/db/repos/tmpData/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import {
   VerificationTtlSeconds,
   type AccountVerificationPurpose,
@@ -58,6 +58,16 @@ export type VerificationConsumeParams<T extends Type> = {
 export type VerificationConsumeContext<T extends Type> = {
   material: VerificationMaterial<T>;
   tx: DbSession;
+};
+
+export type VerificationConsumeOptions = {
+  /**
+   * 声明事务回调内（含被调函数）实际访问的仓储 Token。
+   * 将与 TmpDataRepoToken 合并后交给 runInTransaction 推导事务方言：
+   * - 纯材料消费（未传额外 repos）仍由 [TmpDataRepoToken] 推导为 Mongo；
+   * - 若包含已迁 OceanBase 的双引擎仓储，混合模式下在回调前 fail-closed 抛 DbConfigurationError。
+   */
+  repos?: readonly DialectAwareRepoToken[];
 };
 
 /** 与 params 逐位绑定的材料元组类型，消费回调无需靠下标断言恢复元素类型。 */
@@ -164,15 +174,22 @@ const toMaterialTupleFor = <Types extends readonly Type[]>(
 };
 
 /**
- * 在同一 Mongo 事务内消费多个互相绑定的验证材料。
+ * 在同一事务内消费多个互相绑定的验证材料。
+ * 事务方言由 TmpDataRepoToken 与调用方声明的 options.repos 共同推导：
+ * 纯材料消费仍走 Mongo，混合模式下若回调涉及已迁 OceanBase 的仓储会在进入回调前拒绝。
  * 任一材料不存在、过期或已被并发请求消费，整个事务都会回滚。
  * params 与回调 materials 按位置逐位绑定类型，交换 params 顺序会在编译期报错。
  */
 const consumeManyInTransaction = async <Types extends readonly Type[], R>(
   params: { [K in keyof Types]: VerificationConsumeParams<Types[K]> },
-  handler: (context: VerificationConsumeManyContextFor<Types>) => Promise<R>
-): Promise<R> =>
-  runInTransaction(
+  handler: (context: VerificationConsumeManyContextFor<Types>) => Promise<R>,
+  options?: VerificationConsumeOptions
+): Promise<R> => {
+  const repos = options?.repos?.length
+    ? Array.from(new Set([TmpDataRepoToken, ...options.repos]))
+    : [TmpDataRepoToken];
+
+  return runInTransaction(
     async (tx) => {
       // MongoDB 不允许在同一事务会话上并行执行操作，按材料顺序串行读取。
       const records: (VerificationRecord | null)[] = [];
@@ -201,9 +218,9 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
 
       return result;
     },
-    // 回调可能操作 User/Team 等外域仓储，固定为 Mongo 事务。
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos, timeoutScope: 'commit' }
   );
+};
 
 /**
  * 身份验证材料的临时存取包装。
@@ -298,17 +315,21 @@ export const verification = {
     return results[0] ?? null;
   },
 
-  /** 在同一 Mongo 事务内读取材料、执行业务回调，并在回调成功后消费材料。 */
+  /** 在同一事务内读取材料、执行业务回调，并在回调成功后消费材料；事务方言由 TmpData 与 options.repos 共同推导。 */
   consumeInTransaction: async <T extends Type, R>(
     params: VerificationConsumeParams<T>,
-    handler: (context: VerificationConsumeContext<T>) => Promise<R>
+    handler: (context: VerificationConsumeContext<T>) => Promise<R>,
+    options?: VerificationConsumeOptions
   ): Promise<R> => {
     // 显式声明单元素元组，保证 materials[0] 的类型与 params 绑定，无需断言。
-    return consumeManyInTransaction<[T], R>([params], async (ctx) =>
-      handler({
-        material: ctx.materials[0],
-        tx: ctx.tx
-      })
+    return consumeManyInTransaction<[T], R>(
+      [params],
+      async (ctx) =>
+        handler({
+          material: ctx.materials[0],
+          tx: ctx.tx
+        }),
+      options
     );
   },
 

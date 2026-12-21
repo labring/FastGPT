@@ -498,7 +498,7 @@ describe('validateWorkflow reference policy', () => {
   });
 
   it.each(['error', 'asEmpty'] as const)(
-    'leaves invalid inline expressions to the editor under the %s policy',
+    'checks explicit text references without mutating the expression under the %s policy',
     (invalidReferencePolicy) => {
       const document = makeDocument({
         selectedType: FlowNodeInputTypeEnum.textarea,
@@ -509,7 +509,16 @@ describe('validateWorkflow reference policy', () => {
       const before = structuredClone(document);
 
       expect(resolveWorkflowReferenceDocument({ document, invalidReferencePolicy })).toBe(document);
-      expect(validateWorkflow(document, { invalidReferencePolicy })).toEqual([]);
+      expect(
+        validateWorkflow(document, { invalidReferencePolicy }).map((issue) => issue.code)
+      ).toEqual(
+        invalidReferencePolicy === 'error'
+          ? [
+              WorkflowDiagnosticCodeEnum.referenceOutputNotFound,
+              WorkflowDiagnosticCodeEnum.referenceOutputNotFound
+            ]
+          : []
+      );
       expect(document).toEqual(before);
     }
   );

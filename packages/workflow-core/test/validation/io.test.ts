@@ -113,10 +113,10 @@ describe('validateNodeIO', () => {
         logic: DatasetTagFilterLogicEnum.OR,
         conditions: [
           {
-            tag: 'price',
-            op: '$gte',
+            tag: 'session',
+            op: '$eq',
             valueMode: DatasetTagFilterValueModeEnum.reference,
-            value: [VARIABLE_NODE_ID, 'price']
+            value: [VARIABLE_NODE_ID, 'chatId']
           }
         ]
       }
@@ -137,6 +137,33 @@ describe('validateNodeIO', () => {
     const before = structuredClone(node);
     expect(check(node)).toEqual([]);
     expect(node).toEqual(before);
+  });
+
+  it('reports deleted variables in structured dataset tag references before formatting the filter', () => {
+    const input = makeInput({
+      key: NodeInputKeyEnum.collectionFilterMatch,
+      renderTypeList: [FlowNodeInputTypeEnum.datasetTagFilter],
+      value: {
+        logic: DatasetTagFilterLogicEnum.OR,
+        conditions: [
+          {
+            tag: 'price',
+            op: '$gte',
+            valueMode: DatasetTagFilterValueModeEnum.reference,
+            value: [VARIABLE_NODE_ID, 'price']
+          }
+        ]
+      }
+    });
+    expect(
+      check(makeNode({ flowNodeType: FlowNodeTypeEnum.datasetSearchNode, inputs: [input] }))
+    ).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.referenceOutputNotFound,
+        inputKey: input.key,
+        params: { sourceNodeId: VARIABLE_NODE_ID, outputKey: 'price' }
+      })
+    ]);
   });
 
   it.each([
@@ -954,6 +981,20 @@ describe('validateNodeIO', () => {
     expect(check(node).map((item) => [item.inputKey, item.code])).toEqual([
       ['missing', WorkflowDiagnosticCodeEnum.codeInputIncomplete],
       ['label', WorkflowDiagnosticCodeEnum.codeInputIncomplete]
+    ]);
+  });
+
+  it('rejects different output keys sharing one runtime reference ID', () => {
+    const node = makeNode({
+      outputs: ['answer', 'reasoning'].map((key) => ({
+        id: 'same-id',
+        key,
+        label: key,
+        type: FlowNodeOutputTypeEnum.static
+      }))
+    });
+    expect(check(node)).toMatchObject([
+      { code: WorkflowDiagnosticCodeEnum.outputKeyDuplicated, params: { outputKey: 'reasoning' } }
     ]);
   });
 

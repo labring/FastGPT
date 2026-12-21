@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   isAuthorizedChatFileS3Key,
   isChatFileS3KeyForChat,
@@ -218,6 +219,14 @@ describe('authorized S3 object key helpers', () => {
     });
     expect(isAuthorizedDatasetFileS3Key({ key, datasetId: 'dataset-1' })).toBe(true);
     expect(isAuthorizedDatasetFileS3Key({ key, datasetId: 'dataset-2' })).toBe(false);
+
+    const hexDatasetId = '6b23a389681a1ecb8ac18a73';
+    expect(
+      isAuthorizedDatasetFileS3Key({
+        key: `dataset/${hexDatasetId}/file/demo.png`,
+        datasetId: [hexDatasetId.toUpperCase()]
+      })
+    ).toBe(true);
   });
 
   it('authorizes temp file keys by exact team path segment', () => {
@@ -228,5 +237,52 @@ describe('authorized S3 object key helpers', () => {
     expect(isAuthorizedTempFileS3Key({ key: 'dataset/team-1/demo.pdf', teamId: 'team-1' })).toBe(
       false
     );
+
+    const hexTeamId = '6b23a389681a1ecb8ac18a01';
+    expect(
+      isAuthorizedTempFileS3Key({
+        key: `temp/${hexTeamId}/query.png`,
+        teamId: hexTeamId.toUpperCase()
+      })
+    ).toBe(true);
+    expect(
+      isAuthorizedTempFileS3Key({
+        key: `temp/${hexTeamId}/query.png`,
+        teamId: '6b23a389681a1ecb8ac18a02'
+      })
+    ).toBe(false);
+  });
+
+  it('normalizes 24-hex sourceId and uid in chat file S3 key checks while keeping non-hex case-sensitive', () => {
+    const appId = '6b23a389681a1ecb8ac18b01';
+    const uid = '6b23a389681a1ecb8ac18b02';
+    const key = `chat/app/${appId}/${uid}/chat-1/demo.png`;
+
+    expect(
+      isAuthorizedChatFileS3Key({
+        key,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId.toUpperCase(),
+        uid: uid.toUpperCase(),
+        chatId: 'chat-1'
+      })
+    ).toBe(true);
+    expect(
+      isChatFileS3KeyForChat({
+        key: `chat/app/${appId.toUpperCase()}/${uid}/chat-1/demo.png`,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'chat-1'
+      })
+    ).toBe(true);
+    expect(
+      isAuthorizedChatFileS3Key({
+        key: 'chat/app/Share-Id/OutLink-User/chat-1/demo.png',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'share-id',
+        uid: 'outlink-user',
+        chatId: 'chat-1'
+      })
+    ).toBe(false);
   });
 });

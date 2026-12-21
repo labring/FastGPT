@@ -6,7 +6,7 @@ import {
   type WorkflowRunResultPayload
 } from '@fastgpt/dal/redis/workflow/runPayload';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   ChatFileTypeEnum,
   ChatGenerateStatusEnum,
@@ -270,6 +270,33 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect(mocks.dispatchWorkFlow).toHaveBeenCalledOnce();
     }
   );
+
+  it('reports a rejected schedule to the stream without turning node errors into terminal errors', async () => {
+    const message = 'common:api_error.workflow_dead_loop';
+    for (const rejected of [false, true]) {
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [],
+        newVariables: {},
+        durationSeconds: 0,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: { errorCount: 1, errorText: message },
+        ...(rejected ? { scheduleError: new UserError(message) } : {})
+      });
+      const { frames } = await runAppChat({
+        runId: 'schedule-' + rejected,
+        shouldGenerateTitle: false
+      });
+      expect(frames.at(-1)).toMatchObject({
+        kind: 'terminal',
+        payload: rejected
+          ? { status: 'error', error: { message, isUserError: true } }
+          : { status: 'completed', finalError: message }
+      });
+    }
+    expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(2);
+    expect(mocks.failChatRound).not.toHaveBeenCalled();
+  });
 
   it('scopes v1 stop-signal strictly by runId so disconnect never leaks across rounds on the same chatId', async () => {
     expect(buildWorkflowRunStopSignalChatId('run-42')).toBe('run:run-42');

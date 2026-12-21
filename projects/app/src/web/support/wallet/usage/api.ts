@@ -13,13 +13,21 @@ import type {
   UsageFilterOptionsBody,
   UsageFilterOptionsResponse
 } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import type { UsageFilterContext } from '@fastgpt/global/support/wallet/usage/filter';
+import {
+  UsageFilterNoticeSchema,
+  UsageFilterScopeReadSchema,
+  type UsageFilterContext
+} from '@fastgpt/global/support/wallet/usage/filter';
 import { UsageSourceReadSchema } from '@fastgpt/global/support/wallet/usage/type';
 
 const normalizeUsageFilterContext = (context: UsageFilterContext): UsageFilterContext => {
   const valid = assertResponseObject(context, 'usage filter context');
   return {
     ...valid,
+    scope: UsageFilterScopeReadSchema.parse(valid.scope),
+    notices: normalizeArrayResponse(valid.notices, (notice) =>
+      UsageFilterNoticeSchema.parse(notice)
+    ),
     selectedItems: normalizeArrayResponse(valid.selectedItems, (item) =>
       normalizeSourceMember(item, 'usage selectedItem')
     )

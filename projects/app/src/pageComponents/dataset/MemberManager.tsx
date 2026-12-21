@@ -6,7 +6,13 @@ import CollaboratorContextProvider, {
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useTranslation } from 'next-i18next';
 
-function MemberManager({ managePer }: { managePer: MemberManagerInputPropsType }) {
+function MemberManager({
+  managePer,
+  disabled
+}: {
+  managePer: MemberManagerInputPropsType;
+  disabled?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <Box>
@@ -21,12 +27,14 @@ function MemberManager({ managePer }: { managePer: MemberManagerInputPropsType }
                 <Flex gap={2}>
                   <Box>
                     <MyIcon
-                      onClick={onOpenManageModal}
+                      onClick={disabled ? undefined : onOpenManageModal}
+                      aria-disabled={disabled}
+                      opacity={disabled ? 0.5 : 1}
                       name="common/setting"
                       w={'1rem'}
                       h={'1rem'}
                       color={'myGray.600'}
-                      cursor={'pointer'}
+                      cursor={disabled ? 'not-allowed' : 'pointer'}
                       _hover={{ color: 'primary.500' }}
                     />
                   </Box>

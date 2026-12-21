@@ -23,7 +23,7 @@ async function prepareNestedChild(c, { mode, runId }) {
     fixtureEdge({ source: 'Input', target: 'Failure' }),
     {
       ...fixtureEdge({ source: 'Failure', target: 'Output' }),
-      sourceHandle: 'Failure-source_catch-right'
+      ...(failure.catchError && { sourceHandle: 'Failure-source_catch-right' })
     }
   ];
   const toolId = await c.create(`nested-tool-${mode}`, { ...tool, type: 'plugin' });
@@ -39,24 +39,26 @@ async function nestedFailure(c, mode) {
   const root = await c.load('child-parent', { __CHILD_APP_ID__: childId });
   const call = root.nodes.find((node) => node.nodeId === 'Child');
   call.catchError = mode === 'outer';
-  call.outputs.push({
-    id: 'system_error_text',
-    key: 'system_error_text',
-    label: 'errorText',
-    type: 'error',
-    valueType: 'string'
-  });
-  root.nodes.push(
-    fixtureNode({
-      kind: 'answer',
-      id: 'Recovered',
-      values: { text: 'RECOVERED:{{$Child.system_error_text$}}' }
-    })
-  );
-  root.edges.push({
-    ...fixtureEdge({ source: 'Child', target: 'Recovered' }),
-    sourceHandle: 'Child-source_catch-right'
-  });
+  if (call.catchError) {
+    call.outputs.push({
+      id: 'system_error_text',
+      key: 'system_error_text',
+      label: 'errorText',
+      type: 'error',
+      valueType: 'string'
+    });
+    root.nodes.push(
+      fixtureNode({
+        kind: 'answer',
+        id: 'Recovered',
+        values: { text: 'RECOVERED:{{$Child.system_error_text$}}' }
+      })
+    );
+    root.edges.push({
+      ...fixtureEdge({ source: 'Child', target: 'Recovered' }),
+      sourceHandle: 'Child-source_catch-right'
+    });
+  }
   const appId = await c.create(`nested-root-${mode}`, root);
   const response = await c.complete(appId, { chatId, question: chatId, stream: true });
   const stored = await c.persisted(appId, chatId);
@@ -234,7 +236,7 @@ await runNodeCase('FG-APP-WORKFLOW-062', {
       const graph = await c.load('loop-container');
       const container = graph.nodes.find((node) => node.nodeId === 'Container');
       container.catchError = caught;
-      container.inputs.find((input) => input.key === 'loopRunInputArray').value = [0, 'fail', 2];
+      graph.chatConfig.variables.find((v) => v.key === 'items').defaultValue = [0, 'fail', 2];
       container.inputs.find((input) => input.key === 'childrenNodeIdList').value = [
         'BodyStart',
         'Branch',
@@ -283,8 +285,7 @@ await runNodeCase('FG-APP-WORKFLOW-062', {
             system_httpReqUrl: `${c.fixture.workflowRuntime.gateUrl}/fail`,
             system_httpJsonBody: JSON.stringify({ runId, node: 'Failure' })
           }
-        }),
-        fixtureNode({ kind: 'answer', id: 'Caught', values: { text: 'LOOP-CAUGHT' } })
+        })
       );
       graph.edges = graph.edges.filter(
         (edge) => edge.source !== 'BodyUpdate' && edge.target !== 'BodyUpdate'
@@ -293,12 +294,17 @@ await runNodeCase('FG-APP-WORKFLOW-062', {
         fixtureEdge({ source: 'BodyStart', target: 'Branch' }),
         fixtureEdge({ source: 'Branch', target: 'Failure', handle: 'bad' }),
         fixtureEdge({ source: 'Branch', target: 'Count', handle: 'ELSE' }),
-        fixtureEdge({ source: 'Count', target: 'BodyEnd' }),
-        {
+        fixtureEdge({ source: 'Count', target: 'BodyEnd' })
+      );
+      if (caught) {
+        graph.nodes.push(
+          fixtureNode({ kind: 'answer', id: 'Caught', values: { text: 'LOOP-CAUGHT' } })
+        );
+        graph.edges.push({
           ...fixtureEdge({ source: 'Container', target: 'Caught' }),
           sourceHandle: 'Container-source_catch-right'
-        }
-      );
+        });
+      }
       const appId = await c.create(`loop-failure-${caught}`, graph);
       const response = await c.complete(appId, { chatId: runId, question: runId, stream: true });
       const stored = await c.persisted(appId, runId);

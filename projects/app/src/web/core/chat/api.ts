@@ -1,5 +1,6 @@
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 import { assertResponseObject } from '@/web/common/api/readBoundary';
+import { normalizeInitChatAppField } from '@/web/core/app/readBoundary';
 import type {
   InitOutLinkChatQueryType,
   InitOutLinkChatResponseType
@@ -31,11 +32,11 @@ export const getRecentlyUsedApps = () =>
   });
 
 /**
- * 获取初始化聊天内容，并在读边界归一化跨版本数字生成态。
+ * 获取初始化聊天内容，并在读边界归一化跨版本数字生成态、应用类型与语音播报模式。
  */
 export const getInitChatInfo = async (data: InitChatQueryType): Promise<InitChatResponseType> =>
   normalizeOptionalChatGenerateStatusField(
-    assertResponseObject(
+    normalizeInitChatAppField(
       await GET<InitChatResponseType>({ url: `/core/chat/init`, params: data }),
       'init chat'
     )
@@ -44,7 +45,7 @@ export const getInitOutLinkChatInfo = async (
   data: InitOutLinkChatQueryType
 ): Promise<InitOutLinkChatResponseType> =>
   normalizeOptionalChatGenerateStatusField(
-    assertResponseObject(
+    normalizeInitChatAppField(
       await GET<InitOutLinkChatResponseType>({
         url: `/core/chat/outLink/init`,
         params: toChatAuthQueryInput(data)

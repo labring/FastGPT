@@ -1,6 +1,6 @@
 import React from 'react';
 import { useRouter } from 'next/router';
-import { Box, Flex, type FlexProps } from '@chakra-ui/react';
+import { Box, Button, Flex, Spinner, type FlexProps } from '@chakra-ui/react';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import dynamic from 'next/dynamic';
@@ -60,6 +60,47 @@ const Detail = ({ datasetId, currentTab }: Props) => {
     (v) => v.collectionFolderAccessMode
   );
 
+  const permissionSwitch = useContextSelector(DatasetPageContext, (v) => v.permissionSwitch);
+  const refreshStatus = useContextSelector(DatasetPageContext, (v) => v.refetchDatasetTraining);
+  const isRefreshingStatus = useContextSelector(DatasetPageContext, (v) => v.isRefreshingStatus);
+  const checking = permissionSwitch?.phase === 'checking';
+  const switchingNotice = permissionSwitch && (
+    <Flex
+      role="status"
+      alignItems="center"
+      gap="2"
+      px="4"
+      py="2"
+      mx="3"
+      mt="2"
+      flexShrink={0}
+      borderRadius="md"
+      bg={checking ? 'yellow.50' : 'primary.50'}
+      color={checking ? 'yellow.800' : 'primary.700'}
+      fontSize="sm"
+    >
+      <Spinner size="sm" flexShrink={0} />
+      <Box flex={1}>
+        {checking
+          ? t('common:permission.collection_checking')
+          : permissionSwitch.enable
+            ? t('common:permission.collection_preparing')
+            : t('common:permission.collection_clearing')}
+        {permissionSwitch.phase === 'background' && t('common:permission.collection_background')}
+      </Box>
+      {permissionSwitch.phase !== 'submitting' && (
+        <Button
+          size="sm"
+          variant="link"
+          color="inherit"
+          isDisabled={isRefreshingStatus}
+          onClick={() => refreshStatus()}
+        >
+          {t('common:refresh')}
+        </Button>
+      )}
+    </Flex>
+  );
   const queryParentId = router.query.parentId;
   const parentId = typeof queryParentId === 'string' ? queryParentId : '';
 
@@ -89,6 +130,7 @@ const Detail = ({ datasetId, currentTab }: Props) => {
         <Flex h={'100%'} py={3} pl={1} pr={3} gap={2}>
           <Flex flex={1} w={0} bg={'white'} flexDir={'column'} boxShadow={'2'} borderRadius={'md'}>
             {currentTab !== TabEnum.import && <NavBar currentTab={currentTab} />}
+            {switchingNotice}
             <Box flex={'1'} overflowY={'auto'}>
               {currentTab === TabEnum.collectionCard && (
                 <CollectionPageContextProvider>
@@ -130,6 +172,7 @@ const Detail = ({ datasetId, currentTab }: Props) => {
         <PageContainer insertProps={{ bg: 'white' }}>
           <MyBox display={'flex'} flexDirection={'column'} h={'100%'} pt={1}>
             <NavBar currentTab={currentTab} />
+            {switchingNotice}
 
             {!!datasetDetail._id && (
               <Box flex={'1 0 0'} pb={0} overflow={'auto'}>

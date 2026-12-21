@@ -1,3 +1,6 @@
+import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { workflowScheduleMessages } from './schedule/messages';
 import type {
   AuthorizedFileManifestItem,
   WorkflowRunEntryModerationState
@@ -22,7 +25,7 @@ import type {
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DispatchFlowResponse, WorkflowDebugResponse, RunWorkflowProps } from './type';
+import type { DispatchFlowResponse, RunWorkflowProps } from './type';
 import { rewriteRuntimeWorkFlow, filterOrphanEdges } from './utils/index';
 import { getEntryPointRuntimeVariables, WorkflowVariableState } from './context/variables';
 import { getUserChatInfo } from '../../../support/user/team/utils';
@@ -54,7 +57,8 @@ import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowMaxRunTimes } from '../constants';
+import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
+import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
 import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
@@ -93,7 +97,7 @@ type Props = Pick<
   runtimeEdges: RuntimeEdgeItemType[];
   req?: IncomingMessage;
   res?: NodeHttpResponse; // 仅供入口 SSE 校验和 v1 断连检测使用，不传入 runtime 或节点执行上下文。
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
+  debugSchedule?: RunWorkflowProps['debugSchedule'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
@@ -226,8 +230,7 @@ export async function dispatchWorkFlow({
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 0,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -371,6 +374,12 @@ export async function dispatchWorkFlow({
 
     const activeCheckpointContext = checkpointContext ?? createWorkflowCheckpointContext();
     const maxRunTimes = getWorkflowMaxRunTimes();
+    // 默认按 10 限制整条工作流的叶子并发；若管理员在后台显式调高了并行节点并发上限，则同步放宽总上限避免静默降速。
+    const configuredParallelMax = getWorkflowParallelMaxConcurrency();
+    const maxLeafConcurrency = Math.max(
+      DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+      Number.isFinite(configuredParallelMax) ? configuredParallelMax : 0
+    );
     const persistSubagent =
       Boolean(chatId && responseChatItemId) &&
       nodeResponseWriteConfig?.persistToDb !== false &&
@@ -382,6 +391,7 @@ export async function dispatchWorkFlow({
           mode,
           appId: runningAppInfo.sourceId,
           maxRunTimes,
+          maxLeafConcurrency,
           persistSubagent,
           leafStopGraceMs
         }),
@@ -478,19 +488,19 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
   try {
     if (currentWorkflowDepth > 20) {
-      const depthErrorText = 'Workflow maximum nesting depth (20) exceeded';
+      const depthErrorText = workflowScheduleMessages.depthLimit;
       workflowRuntimeSummary.errorCount += 1;
       if (!workflowRuntimeSummary.errorText) {
         workflowRuntimeSummary.errorText = depthErrorText;
       }
       return {
+        scheduleError: new UserError(depthErrorText),
         flowUsages: [],
         debugResponse: {
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 1,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -534,6 +544,11 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           },
           async (workflowSpan) => {
             const startTime = Date.now();
+            // 仅预检执行边。旧断点中的工具挂载边可能指向尚未展开的 MCP 子工具。
+            assertWorkflowDocumentStructure({
+              nodes: data.runtimeNodes,
+              edges: filterWorkflowEdges(data.runtimeEdges)
+            });
             await rewriteRuntimeWorkFlow({
               teamId: data.runningAppInfo.teamId,
               tmbId: data.runningUserInfo.tmbId,
@@ -565,43 +580,22 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             const priorDagCursor =
               runtimeControl.mode === 'debug' ? undefined : activeCheckpointContext.readDagCursor();
 
-            const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
-              logger.debug('Workflow run start', {
-                remainingSteps: runtimeControl.budget.remainingSteps,
-                ...getWorkflowSource(data.runningAppInfo)
-              });
-              const workflowQueue = new WorkflowQueue({
-                data,
-                resolve,
-                workflowRuntimeSummary,
-                stopSignal: bridgedSignal,
-                defaultSkipNodeQueue: data.defaultSkipNodeQueue,
-                checkpointContext: activeCheckpointContext,
-                priorDagCursor
-              });
-
-              const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
-              if (resumeNodeIds.length > 0) {
-                resumeNodeIds.forEach((nodeId) => {
-                  workflowQueue.addActiveNode(nodeId);
-                });
-              } else if (workflowQueue.hasPriorDagCursor()) {
-                resolve(workflowQueue);
-              } else if (entryNodes.length > 0) {
-                const debugResumeNodeIds =
-                  runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
-                entryNodes.forEach((node) => {
-                  workflowQueue.addActiveNode(
-                    node.nodeId,
-                    debugResumeNodeIds?.includes(node.nodeId)
-                  );
-                });
-              } else {
-                resolve(workflowQueue);
-              }
+            logger.debug('Workflow run start', {
+              remainingSteps: runtimeControl.budget.remainingSteps,
+              ...getWorkflowSource(data.runningAppInfo)
             });
-
-            await workflowQueue.flushUsage();
+            const workflowQueue = new WorkflowQueue({
+              data,
+              workflowRuntimeSummary,
+              stopSignal: bridgedSignal,
+              checkpointContext: activeCheckpointContext,
+              priorDagCursor
+            });
+            try {
+              await workflowQueue.run(entryNodes.map((node) => node.nodeId));
+            } finally {
+              await workflowQueue.flushUsage();
+            }
             const isStoppingNow = isStopRequested({
               stopSignal: bridgedSignal,
               checkIsStopping: context.checkIsStopping
@@ -609,6 +603,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             // 收口本层断点（仅根层向客户端发射扁平 ClientInteractiveCard SSE 与挂载卡片）。
             const suspendResult = !isStoppingNow ? workflowQueue.finalizeSuspension() : undefined;
 
+            workflowQueue.releaseLocalOutputs();
             const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
 
             workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
@@ -635,6 +630,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
             return {
               flowUsages: workflowQueue.chatNodeUsages,
+              ...(workflowQueue.scheduleError
+                ? { scheduleError: workflowQueue.scheduleError }
+                : {}),
               debugResponse: workflowQueue.getDebugResponse(),
               workflowInteractiveResponse: suspendResult?.clientCard,
               workflowSuspendResult: suspendResult,

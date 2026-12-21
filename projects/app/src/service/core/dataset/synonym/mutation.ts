@@ -1,7 +1,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import type { DatasetSynonymDomainDTO } from '@fastgpt/dal/db/repos/datasetSynonym/repo.type';
+import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { NormalizedSynonymMappingType } from '@fastgpt/global/core/dataset/synonym';
@@ -50,6 +57,18 @@ type DatasetSynonymMutationProps = {
       expectedFileVersion: number;
     }
 );
+
+/** 同义词切换事务实际触及的全部仓储（含训练阻塞校验、重建标记、账单与历史映射回收）。 */
+const DATASET_SYNONYM_MUTATION_TX_REPOS = [
+  DatasetRepoToken,
+  DatasetCollectionRepoToken,
+  DatasetDataRepoToken,
+  DatasetQaTrainingRepoToken,
+  UsageRepoToken,
+  UsageItemRepoToken,
+  DatasetSynonymRepoToken,
+  DatasetSynonymMappingRepoToken
+] as const;
 
 /**
  * 原子切换当前同义词 matcher，并创建独立的同义词重建任务。
@@ -235,7 +254,7 @@ export const createDatasetSynonymMutation = async ({
       tx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
       return result;
     },
-    { dialect: 'mongo' }
+    { repos: DATASET_SYNONYM_MUTATION_TX_REPOS }
   );
   await enqueueDatasetTrainingBatch({ teamId, collectionIds });
 

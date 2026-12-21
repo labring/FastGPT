@@ -11,6 +11,7 @@ import type { AppTemplateTypeRepository } from '@fastgpt/dal/db/repos/appTemplat
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
 const mocks = vi.hoisted(() => ({
@@ -443,5 +444,176 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       ],
       tx: capturedSessions[1]
     });
+  });
+
+  it('normalizes unknown template type, userGuide.type, and tags from plugin and DB records without breaking the list', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'valid',
+        name: 'Valid Community',
+        intro: 'valid',
+        avatar: '/v.png',
+        tags: ['agent'],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [] }
+      },
+      {
+        templateId: 'future',
+        name: 'Future Community',
+        intro: 'future',
+        avatar: '/f.png',
+        tags: ['agent'],
+        type: 'future_app_type',
+        isActive: true,
+        promoteTags: ['wecom', 'future_tag'],
+        hideTags: ['future_hide'],
+        userGuide: { type: 'video', link: 'https://example.com/video' },
+        workflow: { nodes: [], edges: [] }
+      }
+    ]);
+    vi.mocked(appTemplateRepo.listAll).mockResolvedValueOnce([
+      {
+        _id: '000000000000000000000010',
+        templateId: 'commercial-future',
+        name: 'Future Commercial',
+        intro: 'commercial future',
+        avatar: '/c.png',
+        tags: ['agent'],
+        type: 'future_commercial_type',
+        isActive: true,
+        userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' },
+        workflow: { nodes: [], edges: [] }
+      }
+    ]);
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async () => undefined
+    });
+
+    const templates = await data.get();
+    expect(templates.map((item) => item.templateId)).toEqual([
+      'community-valid',
+      'community-future',
+      'commercial-future'
+    ]);
+    expect(templates.find((item) => item.templateId === 'community-future')).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      hideTags: [],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/video' }
+    });
+    expect(templates.find((item) => item.templateId === 'commercial-future')).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' }
+    });
+  });
+
+  it('migrates mixed template batches with valid and future TTS modes without aborting the batch or synthesizing defaults', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'tts-none',
+        name: 'TTS None',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'none' } } }
+      },
+      {
+        templateId: 'tts-web',
+        name: 'TTS Web',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'web' } } }
+      },
+      {
+        templateId: 'tts-model',
+        name: 'TTS Model',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: { chatConfig: { ttsConfig: { type: 'model', model: 'tts-1', voice: 'alloy' } } }
+      },
+      {
+        templateId: 'tts-future-workflow',
+        name: 'TTS Future Workflow',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: {
+          nodes: [],
+          edges: [],
+          chatConfig: { ttsConfig: { type: 'future', model: 'future-tts' } }
+        }
+      },
+      {
+        templateId: 'tts-future-simple',
+        name: 'TTS Future Simple',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: {
+          chatConfig: { ttsConfig: { type: 'future', voice: 'nova' } }
+        }
+      },
+      {
+        templateId: 'tts-omitted',
+        name: 'TTS Omitted',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: {} }
+      }
+    ]);
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async () => undefined
+    });
+
+    const templates = await data.get();
+    expect(templates).toHaveLength(6);
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-none')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'none' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-web')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'web' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-model')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'model', model: 'tts-1', voice: 'alloy' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-workflow')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', model: 'future-tts' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-simple')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', voice: 'nova' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-omitted')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toBeUndefined();
   });
 });

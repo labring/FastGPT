@@ -26,7 +26,7 @@ import { ModelProviderSchema } from './api';
 const ModelIdSchema = z.string().trim().min(1);
 const StableModelIdSchema = ModelIdSchema.overwrite(normalizeEntityId);
 export const ModelImpactQuerySchema = z.object({
-  modelIds: queryArrayParam(z.array(ModelIdSchema).min(1)).meta({
+  modelIds: queryArrayParam(z.array(StableModelIdSchema).min(1)).meta({
     example: ['model-a', 'model-b'],
     description: '模型 ID，支持单值、逗号分隔和重复查询参数'
   })

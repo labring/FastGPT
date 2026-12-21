@@ -32,6 +32,7 @@ import {
 } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import { assertUniqueTeamCollaboratorTargets } from '../../_shared/resourcePermission';
 import {
   ResourcePermissionCollaboratorIdWriteSchema,
   ResourcePermissionCollaboratorResourceItemReadSchema,
@@ -379,6 +380,35 @@ export class MongoResourcePermissionRepository
       )
       .lean();
     return this.parseList(docs.map(normalizePermissionDoc));
+  }
+
+  async listResourcePage({
+    teamId,
+    resourceType,
+    resourceId,
+    afterId,
+    limit,
+    tx,
+    useReadReplica
+  }: Parameters<ResourcePermissionRepository['listResourcePage']>[0]) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const team = this.tryOid(teamId);
+    const resource = this.tryOid(resourceId);
+    if (!team || !resource) return { items: [] };
+    return this.findKeysetPage({
+      filter: applyKeysetCursor({
+        filter: { teamId: team, resourceType, resourceId: resource },
+        ...(afterId !== undefined ? { cursor: { id: afterId } } : {})
+      }),
+      projection: RESOURCE_PERMISSION_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_COLLABORATOR_PAGE_LIMIT,
+      maxLimit: MAX_COLLABORATOR_PAGE_LIMIT,
+      cursorSchema: CollaboratorResourceCursorSchema,
+      transformRaw: normalizePermissionDoc,
+      readOpts
+    });
   }
 
   async findByResourceIds({
@@ -1145,15 +1175,19 @@ export class MongoResourcePermissionRepository
     }
 
     const teamOid = this.oid(EntityIdStringSchema.parse(teamId));
-    const docs = collaborators.map((collaborator) => {
-      const parsed = ResourcePermissionCollaboratorWriteSchema.parse(collaborator);
-      return this.buildInsertDoc({
+    const parsedCollaborators = collaborators.map((collaborator) =>
+      ResourcePermissionCollaboratorWriteSchema.parse(collaborator)
+    );
+    // 在删除旧团队快照前按归一化主体判重，与 OceanBase fg_rp_uniq_res_clb 保持一致。
+    assertUniqueTeamCollaboratorTargets(parsedCollaborators);
+    const docs = parsedCollaborators.map((parsed) =>
+      this.buildInsertDoc({
         teamOid,
         resourceType: PerResourceTypeEnum.team,
         collaborator: resolveCollaboratorField(parsed),
         permission: parsed.permission
-      });
-    });
+      })
+    );
 
     await this.deleteManyCount(
       {
@@ -1404,11 +1438,13 @@ export class MongoResourcePermissionRepository
     teamId,
     resourceType,
     resourceIds,
+    limit,
     tx
   }: {
     teamId: string;
     resourceType: PerResourceTypeEnum;
     resourceIds: readonly string[];
+    limit?: number;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
@@ -1417,6 +1453,15 @@ export class MongoResourcePermissionRepository
       return 0;
     }
 
+    if (limit !== undefined) {
+      if (resourceOids.length > RESOURCE_PERMISSION_CHUNK_SIZE)
+        throw new RangeError('Too many resources for one deletion page');
+      return this.deleteManyPage({
+        filter: { teamId: teamOid, resourceType, resourceId: { $in: resourceOids } },
+        limit,
+        txOpts
+      });
+    }
     return this.deleteManyByInChunks({
       values: resourceOids,
       chunkSize: RESOURCE_PERMISSION_CHUNK_SIZE,
@@ -1593,12 +1638,10 @@ export class MongoResourcePermissionRepository
     const collectTeamIds = async (filter: FilterQuery<ResourcePermissionMongoDoc>) => {
       // 使用聚合 $group 替代 distinct()，兼容 MongoDB 多文档事务并避免单结果集 16MB 限制。
       const rows = await this.model
-        .aggregate<{ _id: unknown }>(
-          [
-            { $match: filter },
-            { $project: { _id: 0, teamId: 1 } },
-            { $group: { _id: '$teamId' } }
-          ],
+        .aggregate<{
+          _id: unknown;
+        }>(
+          [{ $match: filter }, { $project: { _id: 0, teamId: 1 } }, { $group: { _id: '$teamId' } }],
           readOpts
         )
         .exec();

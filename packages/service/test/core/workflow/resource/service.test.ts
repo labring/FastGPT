@@ -71,7 +71,9 @@ vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
 }));
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext
@@ -244,6 +246,28 @@ describe('workflow resource context', () => {
       ids: ['local', 'foreign'],
       teamId: 'current-team'
     });
+  });
+
+  it('hits workflow dataset snapshot and resolves entities when called with uppercase 24-hex IDs', async () => {
+    const datasetId = '65f0000000000000000000ab';
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'dataset', id: datasetId }],
+      teamId: 'current-team'
+    });
+    mocks.listActiveDatasetsByIds.mockResolvedValueOnce([
+      { _id: datasetId, teamId: 'current-team' }
+    ]);
+
+    const dataset = await runWithResourceContext(context, () =>
+      loadWorkflowDatasetResource({
+        datasetId: datasetId.toUpperCase(),
+        datasetIds: [datasetId.toUpperCase()],
+        tmbId: 'tmb-1'
+      })
+    );
+
+    expect(dataset).toEqual({ _id: datasetId, teamId: 'current-team' });
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
   });
 
   it('preserves root access to same-team dynamic datasets and blocks other teams', async () => {
@@ -599,6 +623,136 @@ describe('workflow resource context', () => {
       ).rejects.toBeInstanceOf(WorkflowResourceError)
     );
   });
+
+  it('dedupes mixed-case dataset IDs before authorization and normalizes teamId comparisons', async () => {
+    const teamId = '65f000000000000000000010';
+    const foreignTeamId = '65f000000000000000000011';
+    const datasetId = '65f000000000000000000020';
+    const foreignDatasetId = '65f000000000000000000021';
+
+    mocks.authDatasetByTmbId.mockImplementation(async ({ datasetId: requestedId }) => ({
+      dataset: {
+        _id: requestedId,
+        teamId: requestedId === foreignDatasetId ? foreignTeamId : teamId
+      }
+    }));
+
+    const context = createWorkflowResourceContext({
+      resources: [],
+      teamId: teamId.toUpperCase()
+    });
+    await runWithResourceContext(context, async () => {
+      await expect(
+        loadWorkflowDatasetResource({
+          datasetId: datasetId.toUpperCase(),
+          datasetIds: [datasetId.toUpperCase(), datasetId.toLowerCase()],
+          tmbId: 'member'
+        })
+      ).resolves.toEqual({ _id: datasetId, teamId });
+
+      expect(mocks.authDatasetByTmbId).toHaveBeenCalledTimes(1);
+      expect(mocks.authDatasetByTmbId).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
+
+      await expect(
+        loadWorkflowDatasetResource({
+          datasetId: foreignDatasetId.toUpperCase(),
+          tmbId: 'member'
+        })
+      ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    });
+  });
+
+  it('normalizes uppercase teamId across loadWorkflowModelResource and falls back to authorized system default model', async () => {
+    const teamId = '65f000000000000000000012';
+    const tmbId = '65f000000000000000000014';
+    const foreignTeamId = '65f000000000000000000013';
+    const foreignTmbId = '65f000000000000000000015';
+    const teamModelId = '65f000000000000000000022';
+    const systemDefaultModelId = '65f000000000000000000023';
+    const foreignModelId = '65f000000000000000000024';
+
+    const sameTeamModel = AIModelDataSchema.parse({
+      scope: 'team',
+      teamId,
+      tmbId,
+      modelId: teamModelId,
+      model: 'team-model',
+      name: 'Team Model',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const systemDefaultModel = AIModelDataSchema.parse({
+      scope: 'system',
+      modelId: systemDefaultModelId,
+      model: 'system-default-llm',
+      name: 'System Default LLM',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const foreignTeamModel = AIModelDataSchema.parse({
+      scope: 'team',
+      teamId: foreignTeamId,
+      tmbId: foreignTmbId,
+      modelId: foreignModelId,
+      model: 'foreign-model',
+      name: 'Foreign Model',
+      provider: 'OpenAI',
+      type: 'llm',
+      isActive: true,
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const modelHandle = createModelHandle({
+      models: [sameTeamModel, systemDefaultModel, foreignTeamModel],
+      configuredDefaultModelIds: { llm: systemDefaultModelId },
+      revision: 1,
+      version: 'workflow-model-case-norm'
+    });
+
+    const context = createWorkflowResourceContext({
+      resources: [{ type: 'model', id: teamModelId }],
+      teamId: teamId.toUpperCase()
+    });
+    await runWithResourceContext(context, async () => {
+      await expect(
+        loadWorkflowModelResource({
+          modelId: teamModelId,
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
+          modelHandle
+        })
+      ).resolves.toMatchObject({ modelId: teamModelId, scope: 'team' });
+
+      mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set([systemDefaultModelId]));
+      await expect(
+        loadWorkflowModelResource({
+          modelId: 'missing-model',
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
+          fallbackToDefault: true,
+          modelHandle
+        })
+      ).resolves.toMatchObject({ modelId: systemDefaultModelId, scope: 'system' });
+      expect(mocks.getAuthorizedModelIds).toHaveBeenCalledExactlyOnceWith({
+        actor: { teamId, tmbId, isRoot: false },
+        handle: modelHandle
+      });
+      // 动态回退后验证大小写不同的同团队运行人直接复用了 appHandle，未额外加载目录
+      expect(mocks.getSystemModelHandle).not.toHaveBeenCalled();
+
+      await expect(
+        loadWorkflowModelResource({
+          modelId: foreignModelId,
+          appTeamId: teamId,
+          userInfo: { teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
+          modelHandle
+        })
+      ).rejects.toMatchObject({ message: ModelErrEnum.unAuthModel });
+    });
+  });
 });
 
 describe('loadWorkflowSkillResources', () => {
@@ -635,7 +789,7 @@ describe('loadWorkflowSkillResources', () => {
     });
     await runWithResourceContext(resourceContext, async () => {
       const resources = await loadWorkflowSkillResources({
-        skillIds: [skillId, skillId],
+        skillIds: [skillId, skillId.toUpperCase()],
         tmbId: member.tmbId
       });
       expect(resources.map((skill) => String(skill._id))).toEqual([skillId]);

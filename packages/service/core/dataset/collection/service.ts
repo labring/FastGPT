@@ -17,6 +17,7 @@ export const createDatasetCollectionResourceTreePermissionAdapter = (
   getRepo: () => DatasetCollectionResourceTreePermissionRepo = () =>
     injectRepo(DatasetCollectionRepoToken)
 ): WritableResourceTreePermissionAdapter => ({
+  txRepos: [DatasetCollectionRepoToken],
   findCollectionDatasetId: async ({ teamId, collectionId, tx }) =>
     getRepo().findDatasetIdById({
       teamId: String(teamId),

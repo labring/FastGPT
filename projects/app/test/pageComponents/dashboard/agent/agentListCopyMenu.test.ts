@@ -74,8 +74,8 @@ vi.mock('@/pageComponents/dashboard/ResourceCardSkeleton', () => ({ default: () 
 vi.mock('@/pageComponents/dashboard/ResourceListCard', async () => {
   const React = await import('react');
   return {
-    default: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', null, children)
+    default: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) =>
+      React.createElement('div', { 'data-testid': 'resource-list-card', onClick }, children)
   };
 });
 vi.mock('@/pageComponents/dashboard/agent/context', async () => {
@@ -129,6 +129,7 @@ vi.mock('@chakra-ui/react', async (importOriginal) => {
   };
 });
 
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppListItemType } from '@fastgpt/global/core/app/type';
 import { AppListContext } from '@/pageComponents/dashboard/agent/context';
@@ -250,5 +251,20 @@ describe('dashboard 资源列表的复制菜单', () => {
     ]);
 
     expect(menuLabels).toContain('app:copy_one_app');
+  });
+
+  it('未知类型的应用隐藏写操作菜单且点击卡片不触发跳转', async () => {
+    mocks.router.push.mockClear();
+    const menuLabels = await renderList([
+      buildApp({ _id: 'unknown-app', name: 'Future App', type: UNKNOWN_ENUM_VALUE })
+    ]);
+
+    expect(menuLabels).toBe('');
+    const card = container.querySelector<HTMLDivElement>('[data-testid="resource-list-card"]');
+    expect(card).not.toBeNull();
+    await act(async () => {
+      card?.click();
+    });
+    expect(mocks.router.push).not.toHaveBeenCalled();
   });
 });

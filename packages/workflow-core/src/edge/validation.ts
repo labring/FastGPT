@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/core/workflow/type/edge';
 
 import {
+  isInteractiveNodeType,
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
@@ -118,7 +119,7 @@ const isConditionalExecutionSource = ({
     )
   )
     return false;
-  return node.catchError === true;
+  return node.catchError === true || isInteractiveNodeType(node.flowNodeType);
 };
 
 type ConnectionCandidate = {
@@ -135,34 +136,86 @@ type ConnectionGraphEdge = {
   targetHandle?: string | null;
 };
 
-/** 仅用于校验的拓扑信息；条件出口由真实端口和节点配置推导，不写回连线。 */
-type ConnectionTopologyEdge = ConnectionGraphEdge & { conditional: boolean };
-
 export type ExecutionConnectionResult =
   | { allowed: true }
   | { allowed: false; reason: WorkflowDiagnostic };
 
-/**
- * 唯一的执行连线判定入口：画布显隐、提交、Core 命令和整图检查共用。
- * 同时接受画布 handle 和语义端口；历史边只提取拓扑和条件出口，避免无关旧 handle 阻断编辑。
- * 默认检查重复边；检查文档中已有边时关闭该项，其余规则完全一致。检查不修改节点或连线。
- */
+type ConnectionGraph = {
+  edges: (ConnectionGraphEdge | WorkflowExecutionEdge)[];
+  getNodeById: (nodeId: string) => StoreNodeItemType | undefined;
+};
+
+const isExecutionEdge = (
+  item: ConnectionCandidate | WorkflowExecutionEdge
+): item is WorkflowExecutionEdge => typeof item.source === 'object' && item.source !== null;
+
+/** 按本次快照解析真实出口。只有不经过条件出口的边参与串行回环搜索。 */
+const buildConnectionTopology = ({ edges, getNodeById }: ConnectionGraph) => {
+  const executionTargets = new Map<string, string[]>();
+  const graphEdges = edges.map((item): ConnectionGraphEdge => {
+    const topology = isExecutionEdge(item)
+      ? {
+          source: item.source.nodeId,
+          target: item.target.nodeId,
+          targetHandle:
+            item.target.kind === 'selectedTools' ? NodeOutputKeyEnum.selectedTools : undefined
+        }
+      : item;
+    const node = getNodeById(topology.source);
+    const conditional = (() => {
+      if (!node) return false;
+      if (isExecutionEdge(item)) return isConditionalExecutionSource({ node, source: item.source });
+      if (!item.sourceHandle) return false;
+      try {
+        const source = decompileStoreSourcePort({
+          edge: { source: item.source, sourceHandle: item.sourceHandle },
+          document: { nodes: [node] }
+        });
+        return isConditionalExecutionSource({ node, source });
+      } catch (error) {
+        // 旧图中无关的未知 handle 不阻断编辑，但也不能作为条件分支绕过回环限制。
+        if (error instanceof WorkflowCommandError) return false;
+        throw error;
+      }
+    })();
+    if (!conditional) {
+      const targets = executionTargets.get(topology.source) ?? [];
+      targets.push(topology.target);
+      executionTargets.set(topology.source, targets);
+    }
+    return topology;
+  });
+  return { graphEdges, executionTargets };
+};
+
+type ConnectionCheckOptions = ConnectionGraph & { checkDuplicate?: boolean };
+
+/** 单次拖线返回可展示的拒绝原因，未知历史端口的处理与整图校验一致。 */
 export const checkExecutionConnection = ({
   connection,
+  ...options
+}: ConnectionCheckOptions & {
+  connection: ConnectionCandidate | WorkflowExecutionEdge;
+}): ExecutionConnectionResult => {
+  try {
+    const check = createExecutionEdgeValidator(options);
+    check(connection);
+    return { allowed: true };
+  } catch (error) {
+    if (error instanceof WorkflowCommandError)
+      return { allowed: false, reason: error.diagnostics[0] };
+    throw error;
+  }
+};
+
+/** 复用范围仅限当前检查。拖线按请求独立创建，整图检查的所有已有边共享同一份拓扑。 */
+export const createExecutionEdgeValidator = ({
   edges,
   getNodeById,
   checkDuplicate = true
-}: {
-  connection: ConnectionCandidate | WorkflowExecutionEdge;
-  edges: (ConnectionGraphEdge | WorkflowExecutionEdge)[];
-  getNodeById: (nodeId: string) => StoreNodeItemType | undefined;
-  checkDuplicate?: boolean;
-}): ExecutionConnectionResult => {
-  try {
-    /** 两种端口表示只在边界归一化，后面的规则只处理语义端口。 */
-    const isExecutionEdge = (
-      item: ConnectionCandidate | WorkflowExecutionEdge
-    ): item is WorkflowExecutionEdge => typeof item.source === 'object' && item.source !== null;
+}: ConnectionCheckOptions) => {
+  let topology: ReturnType<typeof buildConnectionTopology> | undefined;
+  return (connection: ConnectionCandidate | WorkflowExecutionEdge) => {
     const sourceId = isExecutionEdge(connection) ? connection.source.nodeId : connection.source;
     const targetId = isExecutionEdge(connection) ? connection.target.nodeId : connection.target;
     const sourceNode = sourceId ? getNodeById(sourceId) : undefined;
@@ -195,36 +248,8 @@ export const checkExecutionConnection = ({
         document
       );
     })();
-    const graphEdges = edges.map((item): ConnectionTopologyEdge => {
-      const topology = isExecutionEdge(item)
-        ? {
-            source: item.source.nodeId,
-            target: item.target.nodeId,
-            targetHandle:
-              item.target.kind === 'selectedTools' ? NodeOutputKeyEnum.selectedTools : undefined
-          }
-        : item;
-      const node = getNodeById(topology.source);
-      const conditional = (() => {
-        if (!node) return false;
-        if (isExecutionEdge(item))
-          return isConditionalExecutionSource({ node, source: item.source });
-        if (!item.sourceHandle) return false;
-        try {
-          const source = decompileStoreSourcePort({
-            edge: { source: item.source, sourceHandle: item.sourceHandle },
-            document: { nodes: [node] }
-          });
-          return isConditionalExecutionSource({ node, source });
-        } catch (error) {
-          // 旧图中无关的未知 handle 不阻断编辑，但也不能作为条件分支绕过回环限制。
-          if (error instanceof WorkflowCommandError) return false;
-          throw error;
-        }
-      })();
-      return { ...topology, conditional };
-    });
-    const compiled = assertExecutionEdgeRules({ document, edge, graphEdges, getNodeById });
+    topology ??= buildConnectionTopology({ edges, getNodeById });
+    const compiled = assertExecutionEdgeRules({ document, edge, topology, getNodeById });
 
     // 历史普通端口按投影后的方向判重，同时保留真实命名出口和工具端口的区别。
     const duplicated =
@@ -245,28 +270,26 @@ export const checkExecutionConnection = ({
         { code: WorkflowDiagnosticCodeEnum.edgeDuplicated, severity: 'error', params: { edge } }
       ]);
     }
-    return { allowed: true };
-  } catch (error) {
-    if (error instanceof WorkflowCommandError)
-      return { allowed: false, reason: error.diagnostics[0] };
-    throw error;
-  }
+  };
 };
 
-/** 规则只在此处定义；对外通过 checkExecutionConnection 返回拒绝原因。 */
+/** 对语义端口执行连线规则，拒绝时报告具体原因。 */
 const assertExecutionEdgeRules = ({
   document,
   edge,
-  graphEdges,
+  topology: { graphEdges, executionTargets },
   getNodeById
 }: {
   document: Pick<WorkflowDocument, 'nodes'>;
   edge: WorkflowExecutionEdge;
-  graphEdges: ConnectionTopologyEdge[];
-  getNodeById: (nodeId: string) => StoreNodeItemType | undefined;
+  topology: ReturnType<typeof buildConnectionTopology>;
+  getNodeById: ConnectionGraph['getNodeById'];
 }) => {
   const [sourceNode, targetNode] = document.nodes;
-  if (sourceNode.nodeId === targetNode.nodeId) {
+  // 用户选择返回自身会重新挂起等待下一次回答，仍需通过下方真实分支端口校验。
+  const returnsToMenu =
+    sourceNode.flowNodeType === FlowNodeTypeEnum.userSelect && edge.source.kind === 'branch';
+  if (sourceNode.nodeId === targetNode.nodeId && !returnsToMenu) {
     throw new WorkflowCommandError([
       {
         code: WorkflowDiagnosticCodeEnum.edgeSelfConnection,
@@ -412,13 +435,6 @@ const assertExecutionEdgeRules = ({
   // 只禁止不经过条件出口的串行回环：条件分支、捕获错误后的成功/异常出口都受运行结果控制。
   // 从图中排除这些出口后，若 target 仍能走回 source，就存在绕过条件的串行环。
   // 候选边本身也是条件出口时允许回流；自连和跨工具边界仍由前面的规则独立限制。
-  const executionTargets = new Map<string, string[]>();
-  for (const item of graphEdges) {
-    if (item.conditional) continue;
-    const targets = executionTargets.get(item.source) ?? [];
-    targets.push(item.target);
-    executionTargets.set(item.source, targets);
-  }
   const visited = new Set<string>();
   const pending = isConditionalExecutionSource({ node: sourceNode, source: edge.source })
     ? []
@@ -460,17 +476,6 @@ const assertExecutionEdgeRules = ({
     }
   }
   return compiled;
-};
-
-/** 整图检查已有边时不把自身当作重复边，其余规则与拖线完全相同。 */
-export const assertExecutionEdge = (document: WorkflowDocument, edge: WorkflowExecutionEdge) => {
-  const result = checkExecutionConnection({
-    connection: edge,
-    edges: document.executionEdges,
-    getNodeById: (nodeId) => document.nodes.find((node) => node.nodeId === nodeId),
-    checkDuplicate: false
-  });
-  if (!result.allowed) throw new WorkflowCommandError([result.reason]);
 };
 
 /** 命令写入前复用相同判定，只把拒绝结果转换为领域异常。 */

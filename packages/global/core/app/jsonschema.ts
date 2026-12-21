@@ -19,6 +19,7 @@ import type { OpenAPIV3 } from 'openapi-types';
 import type { OpenApiJsonSchema } from './tool/httpTool/type';
 import { i18nT, selectPluginText } from '../../common/i18n/utils';
 import z from 'zod';
+import { strictEnum } from '../../common/zod/enum';
 import { parseOpenAPISchemaString } from '../../common/string/swagger';
 import { cloneDeep, isEqual } from 'lodash-es';
 import { getToolInputManualRenderType } from './formEdit/utils';
@@ -183,15 +184,13 @@ export const JsonSchemaPropertiesItemSchema = z
   .catchall(z.any());
 export type JsonSchemaPropertiesItemType = z.infer<typeof JsonSchemaPropertiesItemSchema>;
 
-const ToolParamJsonSchemaTypeSchema = z.enum([
-  'string',
-  'number',
-  'integer',
-  'boolean',
-  'object',
-  'array',
-  'null'
-]);
+const ToolParamJsonSchemaTypeSchema = strictEnum(
+  ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'] as const,
+  {
+    reason:
+      '手工工具参数 JSON Schema 协议强校验，仅允许标准 JSON Schema 原始类型关键字以保证后续结构校验准确'
+  }
+);
 
 /** 手工工具参数使用的严格 JSON Schema，递归校验每一层的 type 和结构关系。 */
 export const ToolParamJsonSchemaSchema: z.ZodType<JsonSchemaPropertiesItemType> = z.lazy(() =>

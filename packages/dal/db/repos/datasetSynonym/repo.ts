@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
 import type { DatasetSynonymRepository } from './repo.type';
 import { MongoDatasetSynonymRepository } from './mongo/repo';
+import { OceanBaseDatasetSynonymRepository } from './oceanbase/repo';
 
-/** DatasetSynonym 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。 */
+/** DatasetSynonym 仓储 DI Token。 */
 export const DatasetSynonymRepoToken = defineRepoToken<DatasetSynonymRepository>(
   'DatasetSynonymRepository',
   {
-    mongo: (runtime) => new MongoDatasetSynonymRepository(runtime)
+    mongo: (runtime) => new MongoDatasetSynonymRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseDatasetSynonymRepository(runtime)
   }
 );

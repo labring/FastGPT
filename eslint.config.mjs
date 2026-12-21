@@ -4,7 +4,6 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import { fastgptEslintPlugin } from './scripts/eslint/fastgptPlugin.mjs';
-import { legacyZodEnumFiles } from './scripts/eslint/zodEnumBaseline.mjs';
 import { DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS } from './packages/dal/privateBoundary.mjs';
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
@@ -130,9 +129,9 @@ const DAL_DB_SHARED_SYNTAX_REDLINES = [
   },
   {
     selector:
-      'ExpressionStatement > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/], ExpressionStatement > UnaryExpression[operator="void"] > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/]',
+      'ExpressionStatement > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb|prepareWriteTx)$/], ExpressionStatement > UnaryExpression[operator="void"] > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb|prepareWriteTx)$/]',
     message:
-      '禁止丢弃 this.txOpts / this.readOpts / this.db / this.readDb 的返回值，请用局部变量接收并在当前方法透传给底层调用。'
+      '禁止丢弃 this.txOpts / this.readOpts / this.db / this.readDb / this.prepareWriteTx 的返回值，请用局部变量接收并在当前方法透传给底层调用。'
   }
 ];
 
@@ -254,7 +253,8 @@ export default defineConfig([
       'packages/**/*.{ts,tsx,mts,cts}',
       'projects/**/*.{ts,tsx,mts,cts}',
       'cli/**/*.{ts,tsx,mts,cts}',
-      'sdk/**/*.{ts,tsx,mts,cts}'
+      'sdk/**/*.{ts,tsx,mts,cts}',
+      'pro/**/*.{ts,tsx,mts,cts}'
     ],
     ignores: [
       'packages/global/common/zod/enum.ts',
@@ -268,32 +268,6 @@ export default defineConfig([
       'fastgpt/no-raw-zod-enum': 'error'
     }
   },
-  {
-    // pro/ 子模块尚未生成存量基线，先以 warn 提示不阻断 CI；补齐 pro 基线后合并进上方 error 门禁。
-    name: 'fastgpt/zod-enum-fallback-pro',
-    files: ['pro/**/*.{ts,tsx,mts,cts}'],
-    ignores: [
-      '**/test/**',
-      '**/tests/**',
-      '**/__tests__/**',
-      '**/*.test.{ts,tsx}',
-      '**/*.spec.{ts,tsx}'
-    ],
-    rules: {
-      'fastgpt/no-raw-zod-enum': 'warn'
-    }
-  },
-  ...(legacyZodEnumFiles.length > 0
-    ? [
-        {
-          name: 'fastgpt/zod-enum-fallback-baseline',
-          files: legacyZodEnumFiles,
-          rules: {
-            'fastgpt/no-raw-zod-enum': 'warn'
-          }
-        }
-      ]
-    : []),
   {
     name: 'fastgpt/chat-source-semantics',
     files: ['packages/**/*.{ts,tsx}', 'projects/**/*.{ts,tsx}', 'pro/**/*.{ts,tsx}'],

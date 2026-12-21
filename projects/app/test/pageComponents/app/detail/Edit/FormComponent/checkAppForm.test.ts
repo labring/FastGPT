@@ -15,7 +15,7 @@ import {
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import type { TFunction } from 'next-i18next';
-import * as resourceChecks from '@/web/core/workflow/check/resource';
+import * as resourceChecks from '@fastgpt/workflow-core/validation/resource';
 import { agentForm2AppWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 
 afterEach(() => vi.restoreAllMocks());

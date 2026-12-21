@@ -139,6 +139,11 @@ describe('openapi auth', () => {
       parsedAppId
     });
 
+    expect(resolveOpenApiCredential(`fastgpt-team-${parsedAppId.toUpperCase()}`)).toEqual({
+      apikey: 'fastgpt-team',
+      parsedAppId
+    });
+
     expect(resolveOpenApiCredential('fastgpt-team-app1')).toEqual({
       apikey: 'fastgpt-team-app1',
       parsedAppId: ''

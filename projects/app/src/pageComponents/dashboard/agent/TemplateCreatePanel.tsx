@@ -9,6 +9,7 @@ import {
   useBreakpointValue
 } from '@chakra-ui/react';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -181,8 +182,13 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
                 </Box>
               ))
             : templateData?.list.map((item, index) => {
+                const canUseTemplate = isKnownAppType(item.type);
+                const templateIcon = isKnownAppType(item.type)
+                  ? appTypeTagMap[item.type]?.icon
+                  : 'common/info';
                 const experienceUrl = getSafeExperienceUrl(item.experienceUrl);
                 const onCreate = () => {
+                  if (!canUseTemplate) return;
                   if (!creatingTemplateId) {
                     handleCreateFromTemplate(item.templateId);
                   }
@@ -223,7 +229,7 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
                     border={'1px solid'}
                     borderColor={'myGray.200'}
                     boxShadow={'none'}
-                    cursor={experienceUrl ? 'default' : 'pointer'}
+                    cursor={experienceUrl || !canUseTemplate ? 'default' : 'pointer'}
                     position={'relative'}
                     overflow={'hidden'}
                     bgImage={item.isPromoted ? "url('/imgs/app/templateCreateBg.svg')" : 'none'}
@@ -233,7 +239,7 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
                     _hover={cardRevealStyles}
                     sx={{ '&:has(:focus-visible)': cardRevealStyles }}
                     isLoading={creatingTemplateId === item.templateId}
-                    onClick={experienceUrl ? undefined : onCreate}
+                    onClick={experienceUrl || !canUseTemplate ? undefined : onCreate}
                     display={'flex'}
                     gap={2}
                     alignItems={'center'}
@@ -278,14 +284,9 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
                               </Box>
                             )}
                           </Flex>
-                          <MyIcon
-                            name={
-                              appTypeTagMap[item.type as keyof typeof appTypeTagMap]?.icon as any
-                            }
-                            w={4}
-                            color={'myGray.900'}
-                            flexShrink={0}
-                          />
+                          {templateIcon && (
+                            <MyIcon name={templateIcon} w={4} color={'myGray.900'} flexShrink={0} />
+                          )}
                         </Flex>
                         <Box
                           fontSize={item.isPromoted ? '16px' : '14px'}
@@ -326,15 +327,17 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
                           {t('app:templateMarket.online_preview')}
                         </Flex>
                       )}
-                      <Flex
-                        {...actionBtnProps}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCreate();
-                        }}
-                      >
-                        {t('app:templateMarket.Use')}
-                      </Flex>
+                      {canUseTemplate && (
+                        <Flex
+                          {...actionBtnProps}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCreate();
+                          }}
+                        >
+                          {t('app:templateMarket.Use')}
+                        </Flex>
+                      )}
                     </Flex>
                   </MyBox>
                 );

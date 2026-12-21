@@ -11,9 +11,11 @@ import {
   DatasetCollectionTypeEnum,
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type {
-  DatasetCollectionParsePayload,
-  DatasetCollectionTrainingPausedStatus
+import {
+  ChunkSettingsSchema,
+  DatasetRetrainSettingsSchema,
+  type DatasetCollectionParsePayload,
+  type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -38,7 +40,6 @@ import {
   DatasetCollectionArchiveItemReadSchema,
   DatasetCollectionAuditDisplayReadSchema,
   DatasetCollectionBasicMetaReadSchema,
-  DatasetCollectionChunkImageScopeReadSchema,
   DatasetCollectionCleanupTargetReadSchema,
   DatasetCollectionDatasetIdReadSchema,
   DatasetCollectionDeleteDetailReadSchema,
@@ -78,7 +79,6 @@ import {
   type DatasetCollectionApiSyncStateRowDTO,
   type DatasetCollectionArchiveItemDTO,
   type DatasetCollectionAuditDisplayDTO,
-  type DatasetCollectionChunkImageScopeDTO,
   type DatasetCollectionDTO,
   type DatasetCollectionIdDatasetDTO,
   type DatasetCollectionIdParentDTO,
@@ -183,11 +183,6 @@ const DELETE_DETAIL_PROJECTION = {
   parentId: 1,
   apiFileId: 1,
   apiFileParentId: 1
-} as const;
-const CHUNK_IMAGE_SCOPE_PROJECTION = {
-  _id: 0,
-  datasetId: 1,
-  chunkImagePrefixId: 1
 } as const;
 const CHUNK_IMAGE_PREFIX_ONLY_PROJECTION = {
   _id: 0,
@@ -315,7 +310,19 @@ const TRAINING_STATUS_RUNNING_PROJECTION = {
   'training.runId': 1,
   'training.runningItems': 1
 } as const;
-const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, fileId: 1, training: 1 } as const;
+// 准入、追加训练与取消只需训练状态、账单和回收信息，不加载待执行参数或运行明细。
+const TRAINING_ADMISSION_PROJECTION = {
+  _id: 1,
+  name: 1,
+  fileId: 1,
+  'training.status': 1,
+  'training.usageId': 1,
+  'training.revision': 1,
+  'training.parse.status': 1,
+  'training.parse.clearBeforePromote': 1,
+  'training.parse.rawTextS3Key': 1,
+  'training.parse.parseRunId': 1
+} as const;
 const TRAINING_RECONCILE_PROJECTION = { _id: 1, teamId: 1, datasetId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_LOCK_PROJECTION = { _id: 1, training: 1 } as const;
 const TRAINING_RETRY_LOCK_PROJECTION = { _id: 1, training: 1, autoIndexes: 1 } as const;
@@ -1453,11 +1460,13 @@ export class MongoDatasetCollectionRepository
   async resetInheritPermissionByDataset({
     teamId,
     datasetId,
+    ids,
     onlyInheriting = false,
     tx
   }: {
     teamId: string;
     datasetId: string;
+    ids?: readonly string[];
     onlyInheriting?: boolean;
   } & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
@@ -1471,6 +1480,7 @@ export class MongoDatasetCollectionRepository
       {
         teamId: teamOid,
         datasetId: datasetOid,
+        ...(ids ? { _id: { $in: this.validUniqueOids(ids) } } : {}),
         ...(onlyInheriting ? { inheritPermission: { $ne: false } } : {})
       },
       { $set: { inheritPermission: true } },
@@ -2068,72 +2078,6 @@ export class MongoDatasetCollectionRepository
       )
       .lean();
     return row !== null;
-  }
-
-  async findChunkImagePrefixId({
-    teamId,
-    datasetId,
-    collectionId,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-  } & DbReadOptions): Promise<{ exists: boolean; chunkImagePrefixId?: string }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const colOid = this.tryOid(collectionId);
-    if (teamOid === null || datasetOid === null || colOid === null) {
-      return { exists: false };
-    }
-
-    const row = await this.model
-      .findOne(
-        { _id: colOid, teamId: teamOid, datasetId: datasetOid },
-        { _id: 1, chunkImagePrefixId: 1 },
-        readOpts
-      )
-      .lean();
-    if (row === null) {
-      return { exists: false };
-    }
-    return {
-      exists: true,
-      ...(typeof row.chunkImagePrefixId === 'string'
-        ? { chunkImagePrefixId: row.chunkImagePrefixId }
-        : {})
-    };
-  }
-
-  async listChunkImageScopesByIds({
-    teamId,
-    collectionIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; collectionIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionChunkImageScopeDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const oids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || oids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: CHUNK_IMAGE_SCOPE_PROJECTION,
-      readSchema: DatasetCollectionChunkImageScopeReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        teamId: teamOid,
-        _id: idFilter,
-        chunkImagePrefixId: { $exists: true }
-      })
-    });
   }
 
   async listParseRawTextKeysByIds({
@@ -3489,10 +3433,7 @@ export class MongoDatasetCollectionRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(
-      normalizeRawTrainingRunningItems(row),
-      DatasetCollectionTrainingAdmissionReadSchema
-    );
+    return this.parseNullable(row, DatasetCollectionTrainingAdmissionReadSchema);
   }
 
   async listTrainingAdmissionsByIds({
@@ -3527,10 +3468,7 @@ export class MongoDatasetCollectionRepository
           readOpts
         )
         .lean();
-      for (const row of this.parseList(
-        docs.map(normalizeRawTrainingRunningItems),
-        DatasetCollectionTrainingAdmissionReadSchema
-      )) {
+      for (const row of this.parseList(docs, DatasetCollectionTrainingAdmissionReadSchema)) {
         results.push(row);
       }
     }
@@ -3902,22 +3840,10 @@ export class MongoDatasetCollectionRepository
     runId,
     parseRunId,
     stagedCount,
+    retrainSettings,
     update,
     tx
-  }: {
-    collectionId: string;
-    runId: string;
-    parseRunId: string;
-    stagedCount: number;
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-    };
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<DatasetCollectionRepository['commitTrainingParseStaging']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
     if (
@@ -3932,8 +3858,18 @@ export class MongoDatasetCollectionRepository
 
     // hashRawText 仅代表正式表已完整落地的版本，提交暂存时先寄存于 training.parse.pendingHashRawText，
     // 直到末页转正或空批清旧完结时才原子发布到集合顶层，避免清旧前失败/取消污染判重基准。
+    // 重训配置与整批暂存一起生效，切换模式时清掉已不适用的旧参数（如 QA 提示词）。
+    const settings = retrainSettings && DatasetRetrainSettingsSchema.parse(retrainSettings);
+    const unsetSettings = settings
+      ? Object.fromEntries(
+          ChunkSettingsSchema.keyof()
+            .options.filter((key) => settings[key] === undefined)
+            .map((key) => [key, ''])
+        )
+      : {};
     const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
     const setFields: Record<string, unknown> = {
+      ...settings,
       ...this.buildParseCollectionUpdateFields(nonHashUpdate),
       'training.parse.parseRunId': parseRunId,
       'training.parse.stagedCount': stagedCount,
@@ -3956,6 +3892,8 @@ export class MongoDatasetCollectionRepository
       {
         $set: setFields,
         $unset: {
+          ...unsetSettings,
+          'training.parse.retrainSettings': '',
           'training.parse.rawTextS3Key': '',
           'training.parse.pendingName': ''
         },
@@ -4367,7 +4305,10 @@ export class MongoDatasetCollectionRepository
       status: 'active' as const,
       ...(parsePayload?.rawTextS3Key ? { rawTextS3Key: parsePayload.rawTextS3Key } : {}),
       ...(parsePayload?.pendingName !== undefined ? { pendingName: parsePayload.pendingName } : {}),
-      ...(parsePayload?.clearBeforePromote ? { clearBeforePromote: true } : {})
+      ...(parsePayload?.clearBeforePromote ? { clearBeforePromote: true } : {}),
+      ...(parsePayload?.retrainSettings
+        ? { retrainSettings: DatasetRetrainSettingsSchema.parse(parsePayload.retrainSettings) }
+        : {})
     });
 
     if (mode.kind === 'bump') {

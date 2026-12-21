@@ -28,7 +28,7 @@ import {
   VerificationMaterialError
 } from '../../../../tmpData/verification';
 import { maskAccount } from '../../utils';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { withUserLock } from '../../../lock';
 
 export type LoginChallengeMaterial = VerificationMaterial<'loginChallenge'>;
@@ -207,11 +207,21 @@ export const sendLoginVerificationCode = async ({
 };
 
 /**
- * 在同一 Mongo 事务中消费登录 Challenge 和 Pro 创建的邮箱或短信验证码。
+ * 在同一事务中消费登录 Challenge 和 Pro 创建的邮箱或短信验证码。
+ * 事务方言由 TmpData 与调用方传入的 repos 共同推导。
  * 验证码错误、Challenge 过期或并发重复提交均不会消费任何一份有效材料。
  */
 export const consumeLoginVerification = async <T>(
-  { challenge, code }: { challenge: string; code: string },
+  {
+    challenge,
+    code,
+    repos
+  }: {
+    challenge: string;
+    code: string;
+    /** 声明业务回调实际通过 `tx` 访问的仓储 Token，确保混合模式在回调前拒绝。 */
+    repos?: readonly DialectAwareRepoToken[];
+  },
   handler: LoginVerificationHandler<T>
 ): Promise<T> => {
   await assertLoginVerificationEnabled();
@@ -245,7 +255,8 @@ export const consumeLoginVerification = async <T>(
             challenge: materials[0],
             tx
           });
-        }
+        },
+        repos ? { repos } : undefined
       )
     );
   } catch (error) {

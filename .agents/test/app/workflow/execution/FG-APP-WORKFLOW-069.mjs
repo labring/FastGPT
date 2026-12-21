@@ -57,11 +57,23 @@ await runNodeCase('FG-APP-WORKFLOW-069', {
     });
     await runProbe(c, { name: 'parameter-types', graph, expected });
     const inputs = graph.nodes.find((node) => node.nodeId === 'Probe').inputs;
-    const obj = inputs.find((input) => input.key === 'obj');
-    obj.value = ['VARIABLE_NODE_ID', 'obj'];
-    obj.selectedType = 'reference';
-    inputs.find((input) => input.key === 'arr').value = '[0,false,""]';
-    inputs.find((input) => input.key === 'num').value = '0';
+    inputs.find((input) => input.key === 'obj').value = ['VARIABLE_NODE_ID', 'obj'];
+    graph.chatConfig.variables.find((v) => v.key === 'num').defaultValue = '0';
+    graph.chatConfig.variables.push({
+      key: 'jsonArray',
+      label: 'jsonArray',
+      description: '',
+      type: 'internal',
+      valueType: 'any',
+      defaultValue: '[0,false,""]'
+    });
+    Object.assign(
+      inputs.find((input) => input.key === 'arr'),
+      {
+        selectedType: 'reference',
+        value: ['VARIABLE_NODE_ID', 'jsonArray']
+      }
+    );
     await runProbe(c, {
       name: 'parameter-types-reference',
       graph,

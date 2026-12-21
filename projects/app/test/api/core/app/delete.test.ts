@@ -1,9 +1,13 @@
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest';
+import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { Job, Queue, QueueOptions } from '@fastgpt/dal/redis/bullmq/types';
 import type { AppDeleteJobData } from '@fastgpt/service/core/app/delete';
 import { addAppDeleteJob } from '@fastgpt/service/core/app/delete';
 import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
+import { deleteApp } from '@/service/core/app/delete';
 import handler from '@/pages/api/core/app/del';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   APP_COLLECTION_NAME,
   countAppDocs,
@@ -53,32 +57,67 @@ import { countOutLinksByAppId } from '@test/utils/outLinkFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   countResourcePermissionDocs,
   deleteResourcePermissionDocs,
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
-import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import {
+  restoreMongoRuntime,
+  withHybridOceanBaseMongoRuntime,
+  type SeededPermissionRow
+} from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
+
+type AppDeleteQueueAdd = (
+  name: Parameters<Queue<AppDeleteJobData>['add']>[0],
+  data: Parameters<Queue<AppDeleteJobData>['add']>[1],
+  opts?: Parameters<Queue<AppDeleteJobData>['add']>[2]
+) => Promise<Pick<Job<AppDeleteJobData>, 'id'>>;
+
+type AppDeleteQueueStub = {
+  add: AppDeleteQueueAdd;
+};
+
+const queueMocks = vi.hoisted(() => ({
+  getQueue:
+    vi.fn<(name: QueueNames, opts?: Omit<QueueOptions, 'connection'>) => AppDeleteQueueStub>(),
+  getWorker: vi.fn()
+}));
+
+const createMockAppDeleteQueue = (jobId: string): AppDeleteQueueStub => {
+  const queue: AppDeleteQueueStub = {
+    add: vi.fn<AppDeleteQueueAdd>().mockResolvedValue({ id: jobId })
+  };
+  queueMocks.getQueue.mockReturnValue(queue);
+  return queue;
+};
 
 // Mock dependencies for queue functionality
-vi.mock('@fastgpt/dal/redis/bullmq', () => {
+vi.mock('@fastgpt/dal/redis/bullmq', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/redis/bullmq')>();
   const bullMQ = {
-    getQueue: vi.fn(),
-    getWorker: vi.fn()
+    getQueue: queueMocks.getQueue,
+    getWorker: queueMocks.getWorker
   };
 
   return {
+    ...actual,
     bullMQ,
     appDeleteMQService: {
       addJob: (data: AppDeleteJobData) =>
         bullMQ
-          .getQueue('appDelete', {
+          .getQueue(actual.QueueNames.appDelete, {
             defaultJobOptions: {
               attempts: 10,
               backoff: {
@@ -94,9 +133,7 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => {
             delay: 1000
           })
     },
-    QueueNames: {
-      appDelete: 'appDelete'
-    }
+    QueueNames: actual.QueueNames
   };
 });
 
@@ -112,9 +149,9 @@ vi.mock('@fastgpt/service/common/file/image/controller', () => ({
 }));
 
 // Import mocked modules for type access
-import { bullMQ, QueueNames } from '@fastgpt/dal/redis/bullmq';
+import { QueueNames } from '@fastgpt/dal/redis/bullmq';
 
-const mockGetQueue = vi.mocked(bullMQ.getQueue);
+const mockGetQueue = queueMocks.getQueue;
 
 describe('App Delete Queue', () => {
   beforeEach(() => {
@@ -127,10 +164,7 @@ describe('App Delete Queue', () => {
 
   describe('addAppDeleteJob', () => {
     it('should add job to queue with correct parameters', async () => {
-      const mockQueue = {
-        add: vi.fn().mockResolvedValue({ id: 'job-123' })
-      };
-      mockGetQueue.mockReturnValue(mockQueue as any);
+      const mockQueue = createMockAppDeleteQueue('job-123');
 
       const jobData: AppDeleteJobData = {
         teamId: 'team-123',
@@ -160,10 +194,7 @@ describe('App Delete Queue', () => {
     });
 
     it('should use correct jobId format for preventing duplicates', async () => {
-      const mockQueue = {
-        add: vi.fn().mockResolvedValue({ id: 'job-456' })
-      };
-      mockGetQueue.mockReturnValue(mockQueue as any);
+      const mockQueue = createMockAppDeleteQueue('job-456');
 
       const jobData: AppDeleteJobData = {
         teamId: 'team-xyz',
@@ -184,11 +215,15 @@ describe('App Delete Queue', () => {
 });
 
 describe('App Delete API Integration', () => {
-  let rootUser: any;
+  let rootUser: Awaited<ReturnType<typeof getRootUser>>;
 
   beforeEach(async () => {
     // Get root user for testing
     rootUser = await getRootUser();
+  });
+
+  afterEach(async () => {
+    await restoreMongoRuntime();
   });
 
   it('should successfully delete an app and mark it for deletion', async () => {
@@ -269,10 +304,7 @@ describe('App Delete API Integration', () => {
     ).toContain(String(testApp._id));
 
     // Mock the queue to avoid actual background deletion
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-123' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    const mockQueue = createMockAppDeleteQueue('job-123');
 
     // Call the delete API
     const result = await Call(handler, {
@@ -335,10 +367,7 @@ describe('App Delete API Integration', () => {
       deleteTime: null
     });
 
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-legacy-subtree' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-legacy-subtree');
 
     const delRes = await Call(handler, {
       auth: rootUser,
@@ -348,9 +377,8 @@ describe('App Delete API Integration', () => {
     expect(delRes.data).toEqual([String(legacyChildId)]);
 
     await appDeleteProcessor({
-      data: { teamId: rootUser.teamId, appId: String(folder._id) },
-      id: 'job-legacy-subtree'
-    } as Parameters<typeof appDeleteProcessor>[0]);
+      data: { teamId: rootUser.teamId, appId: String(folder._id) }
+    });
 
     expect(await findOneAppDoc({ _id: folder._id })).toBeNull();
     expect(await findOneAppDoc({ _id: legacyChildId })).toBeNull();
@@ -376,10 +404,7 @@ describe('App Delete API Integration', () => {
     });
 
     // Mock the queue
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-folder' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-folder');
 
     // Call the delete API
     const result = await Call(handler, {
@@ -423,10 +448,7 @@ describe('App Delete API Integration', () => {
       }
     });
 
-    const mockQueue = {
-      add: vi.fn().mockResolvedValue({ id: 'job-workflow-tool' })
-    };
-    mockGetQueue.mockReturnValue(mockQueue as any);
+    createMockAppDeleteQueue('job-workflow-tool');
 
     const result = await Call(handler, {
       auth: rootUser,
@@ -454,11 +476,176 @@ describe('App Delete API Integration', () => {
     expect(result.code).toBe(500);
     expect(result.error).toBe('appUnExist');
   });
+
+  it('rejects deleteApp before callback in OceanBase+fallbackMongo hybrid mode and completes normally after restoring Mongo mode', async () => {
+    const teamId = String(rootUser.teamId);
+    const tmbId = String(rootUser.tmbId);
+    const testApp = await insertAppDoc({
+      name: 'Hybrid Mode Protected App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(testApp._id);
+
+    const outLinkRepo = injectRepo(OutLinkRepoToken);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const chatFavouriteAppRepo = injectRepo(ChatFavouriteAppRepoToken);
+    const chatSettingRepo = injectRepo(ChatSettingRepoToken);
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const defaultGroup = await memberGroupRepo.ensureDefaultGroup({ teamId });
+
+    await outLinkRepo.create({
+      data: {
+        appId,
+        teamId,
+        tmbId,
+        name: 'Hybrid Share Link',
+        shareId: `hybrid_share_${Date.now()}`,
+        type: PublishChannelEnum.share,
+        allowAnonymous: true
+      }
+    });
+    await openApiRepo.create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        appId,
+        teamId,
+        tmbId,
+        apiKey: `hybrid_api_${Date.now()}`
+      }
+    });
+    await chatFavouriteAppRepo.upsertManyByTeamAndApp({
+      teamId,
+      items: [{ appId, order: 0 }]
+    });
+    await chatSettingRepo.deleteByTeam({ teamId });
+    await chatSettingRepo.create({
+      data: {
+        teamId,
+        appId: createEntityId(),
+        quickAppIds: [appId]
+      }
+    });
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        name: 'Hybrid MCP Key',
+        teamId,
+        tmbId,
+        apps: [
+          {
+            appId,
+            appName: 'Hybrid App',
+            toolName: 'hybridTool',
+            description: 'Hybrid Tool'
+          }
+        ]
+      }
+    });
+    await appRecordService.recordUsage({ appId, tmbId, teamId });
+
+    const mockQueue = createMockAppDeleteQueue('job-hybrid-reject');
+
+    const { req: baseReq } = createNextHttpContext();
+    const req: ApiRequestProps = Object.assign(baseReq, {
+      auth: rootUser
+    });
+
+    const appPermissionRow: SeededPermissionRow = {
+      _id: createEntityId(),
+      team_id: teamId,
+      resource_type: PerResourceTypeEnum.app,
+      resource_id: appId,
+      resource_name: '',
+      collaborator_type: 'tmb',
+      collaborator_id: tmbId,
+      permission: OwnerRoleVal
+    };
+    const mockOb = createMockOceanBaseKysely((query) =>
+      query.sql.toLowerCase().startsWith('select')
+        ? { rows: [] }
+        : { rows: [], numAffectedRows: BigInt(1) }
+    );
+    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
+    try {
+      await withHybridOceanBaseMongoRuntime(
+        async () => {
+          expect(getDbRuntime().dialect).toBe('oceanbase');
+          expect(getDbRuntime('mongo').dialect).toBe('mongo');
+
+          const deleteAttempt = deleteApp({ req, appId });
+          await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
+          await expect(deleteAttempt).rejects.toThrow(
+            /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+          );
+
+          expect(obTxSpy).not.toHaveBeenCalled();
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(mockOb.queries).toHaveLength(0);
+          expect(mockQueue.add).not.toHaveBeenCalled();
+
+          // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
+          expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
+          expect(await countOutLinksByAppId(testApp._id)).toBe(1);
+          expect(await countOpenApiDocs({ appId })).toBe(1);
+          expect(
+            (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
+          ).toContain(appId);
+        },
+        {
+          seededPermissionRows: [appPermissionRow],
+          defaultGroup,
+          owner: { userId: rootUser.userId, teamId, tmbId },
+          ownerOptions: { memberName: 'Root', teamName: 'Root Team', username: 'root' },
+          transactionRunner: obTxSpy
+        }
+      );
+
+      // 切回 Mongo 模式后，先核实双引擎仓储中原本的 Mongo 测试数据同样未被修改，再验证完整删除流程正常通过。
+      expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).toContain(appId);
+      expect((await chatSettingRepo.findByTeam({ teamId }))?.quickAppIds).toContain(appId);
+      expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+        appId
+      );
+
+      const deletedIds = await deleteApp({ req, appId });
+      expect(deletedIds).toEqual([appId]);
+      expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).not.toBeNull();
+      expect(await countOutLinksByAppId(testApp._id)).toBe(0);
+      expect(await countOpenApiDocs({ appId })).toBe(0);
+      expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).not.toContain(appId);
+      expect((await chatSettingRepo.findByTeam({ teamId }))?.quickAppIds).not.toContain(appId);
+      expect(
+        (await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)
+      ).not.toContain(appId);
+      expect(
+        (await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)
+      ).not.toContain(appId);
+      expect(mockQueue.add).toHaveBeenCalledTimes(1);
+      expect(mockQueue.add).toHaveBeenCalledWith(
+        'delete_app',
+        { teamId, appId },
+        { jobId: `${teamId}-${appId}`, delay: 1000 }
+      );
+    } finally {
+      mongoStartSessionSpy.mockRestore();
+      await deleteOneAppDoc({ _id: testApp._id });
+      await outLinkRepo.deleteByTeamAndApps({ teamId, appIds: [appId] });
+      await openApiRepo.deleteAppKeysByApps({ teamId, appIds: [appId] });
+      await chatFavouriteAppRepo.deleteByTeamAndApps({ teamId, appIds: [appId] });
+      await chatSettingRepo.deleteByTeam({ teamId });
+      await mcpKeyRepo.deleteById({ id: mcpKey._id });
+      await appRecordService.deleteByTeamAndAppIds({ teamId, appIds: [appId] });
+    }
+  });
 });
 
 describe('App Delete Data Cleanup Verification', () => {
-  let rootUser: any;
-  let testApp: any;
+  let rootUser: Awaited<ReturnType<typeof getRootUser>>;
+  let testApp: Awaited<ReturnType<typeof insertAppDoc>>;
   let teamId: string;
   let appId: string;
 
@@ -494,12 +681,9 @@ describe('App Delete Data Cleanup Verification', () => {
       await updateOneAppDoc({ filter: { _id: appId }, update: { deleteTime: new Date() } });
 
       // 3. 执行删除处理器（模拟队列任务执行）
-      const mockJob = {
-        data: { teamId, appId },
-        id: 'test-job-id'
-      };
-
-      await appDeleteProcessor(mockJob);
+      await appDeleteProcessor({
+        data: { teamId, appId }
+      });
 
       // 4. 验证所有相关数据都被删除
       await verifyAllDataDeleted(appId, teamId);
@@ -536,12 +720,9 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       // 执行删除（应该级联删除子应用）
-      const mockJob = {
-        data: { teamId, appId: String(parentApp._id) },
-        id: 'test-nested-job'
-      };
-
-      await appDeleteProcessor(mockJob);
+      await appDeleteProcessor({
+        data: { teamId, appId: String(parentApp._id) }
+      });
 
       // 验证父应用和子应用都被删除
       expect(await countAppDocs({ _id: parentApp._id })).toBe(0);
@@ -575,8 +756,7 @@ describe('App Delete Data Cleanup Verification', () => {
 
       await expect(
         appDeleteProcessor({
-          data: { teamId, appId: String(parentApp._id) },
-          id: 'test-delete-safety-job'
+          data: { teamId, appId: String(parentApp._id) }
         })
       ).rejects.toThrow('App delete safety check mismatch');
 
@@ -604,12 +784,9 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       // 删除第一个应用
-      const mockJob1 = {
-        data: { teamId, appId },
-        id: 'test-batch-job-1'
-      };
-
-      await appDeleteProcessor(mockJob1);
+      await appDeleteProcessor({
+        data: { teamId, appId }
+      });
 
       // 验证第一个应用的数据被删除
       await verifyAllDataDeleted(appId, teamId);
@@ -651,8 +828,7 @@ describe('App Delete Data Cleanup Verification', () => {
       });
 
       await appDeleteProcessor({
-        data: { teamId, appId: workflowToolAppId },
-        id: 'test-workflow-tool-cleanup-job'
+        data: { teamId, appId: workflowToolAppId }
       });
 
       const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
@@ -732,8 +908,7 @@ describe('App Delete Data Cleanup Verification', () => {
         });
 
         await appDeleteProcessor({
-          data: { teamId: ownerAuth.teamId, appId: targetAppId },
-          id: 'test-cross-team-log-keys-job'
+          data: { teamId: ownerAuth.teamId, appId: targetAppId }
         });
 
         expect(

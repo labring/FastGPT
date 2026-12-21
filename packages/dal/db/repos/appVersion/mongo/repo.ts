@@ -1,6 +1,16 @@
 import type { FilterQuery, Types } from 'mongoose';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import { AppResourcesSchema, type AppResource } from '@fastgpt/global/core/app/type';
+import {
+  createEntityId,
+  EntityIdSchema,
+  isValidEntityId,
+  normalizeEntityId,
+  toUniqueNormalizedIds
+} from '@fastgpt/global/common/string/entityId';
+import {
+  AppResourcesSchema,
+  type AppResource,
+  type AppResourceType
+} from '@fastgpt/global/core/app/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
@@ -765,12 +775,21 @@ export class MongoAppVersionRepository
     }
 
     const matcherFilters: FilterQuery<AppVersionMongoDoc>[] = [];
+    const targetIdsByType = new Map<AppResourceType, Set<string>>();
+    let hasEntityId = false;
+
     for (const rawMatcher of matchers) {
       const matcher = AppVersionResourceMatcherSchema.parse(rawMatcher);
-      const uniqueIds = dedupeNonEmptyStrings(matcher.ids);
+      const uniqueIds = toUniqueNormalizedIds(matcher.ids);
       if (uniqueIds.length === 0) {
         continue;
       }
+      if (uniqueIds.some((id) => isValidEntityId(id))) {
+        hasEntityId = true;
+      }
+      const typeTargets = targetIdsByType.get(matcher.type) ?? new Set<string>();
+      uniqueIds.forEach((id) => typeTargets.add(id));
+      targetIdsByType.set(matcher.type, typeTargets);
       matcherFilters.push({
         resources: {
           $elemMatch: {
@@ -785,16 +804,31 @@ export class MongoAppVersionRepository
       return [];
     }
 
-    return this.findManyByInChunks<Types.ObjectId, typeof AppVersionResourcesReadSchema>({
-      values: idOids,
-      buildFilter: (idFilter) =>
+    const parsedRows: AppVersionResourcesDTO[] = [];
+    for (const chunk of this.chunkBatch(idOids)) {
+      const filter: FilterQuery<AppVersionMongoDoc> =
         matcherFilters.length === 1
-          ? { _id: idFilter, ...matcherFilters[0] }
-          : { _id: idFilter, $or: matcherFilters },
-      projection: APP_VERSION_RESOURCES_PROJECTION,
-      readSchema: AppVersionResourcesReadSchema,
-      readOpts
-    });
+          ? { _id: buildEqOrInFilter(chunk), ...matcherFilters[0] }
+          : { _id: buildEqOrInFilter(chunk), $or: matcherFilters };
+      const query = this.model.find(filter, APP_VERSION_RESOURCES_PROJECTION, readOpts);
+      if (hasEntityId) {
+        // 含 24-hex 实体 ID 时按不区分大小写候选检索，兼容存量未归一的大写/混写快照；非实体键在回读后精确过滤。
+        query.collation(MODEL_RESOURCE_COLLATION);
+      }
+      const docs = await query.lean();
+      for (const row of this.parseList(docs, AppVersionResourcesReadSchema)) {
+        if (
+          !hasEntityId ||
+          (row.resources ?? []).some((resource) =>
+            targetIdsByType.get(resource.type)?.has(normalizeEntityId(resource.id))
+          )
+        ) {
+          parsedRows.push(row);
+        }
+      }
+    }
+
+    return parsedRows;
   }
 
   async updateVersionNameByIdAndAppId({

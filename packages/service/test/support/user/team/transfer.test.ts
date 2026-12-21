@@ -31,6 +31,7 @@ import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillF
 import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -38,10 +39,15 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import {
   countResourcePermissionDocs,
@@ -74,8 +80,10 @@ vi.mock('@fastgpt/dal/db/container', async () => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   resetDalRepoOverrides(datasetRepoOverrides);
+  await closeDbRuntime();
+  configureDalRuntime({ dialect: 'mongo' });
 });
 
 const ownerOf = async (id: unknown) =>
@@ -413,11 +421,11 @@ describe('transferTeamMemberResources', () => {
     expect(String(remaining[0].resourceId)).toBe(String(managedCol._id));
     expect(remaining[0].permission).toBe(WritePermissionVal);
 
-    const targetPerms: Array<[Record<string, unknown>, number | null]> = [
+    const targetPerms: Array<[Record<string, unknown>, number | null | undefined]> = [
       [{ resourceType: PerResourceTypeEnum.app, resourceId: ownedApp._id }, OwnerRoleVal],
       [
         { resourceType: PerResourceTypeEnum.app, resourceId: ownerApp._id },
-        sumPer(WritePermissionVal, ReadPermissionVal, AppReadChatLogRoleVal)
+        sumPer(WritePermissionVal, ReadPermissionVal, AppReadChatLogRoleVal) ?? null
       ],
       [{ resourceType: PerResourceTypeEnum.app, resourceId: deniedApp._id }, null],
       [{ resourceType: PerResourceTypeEnum.app, resourceId: groupManagedApp._id }, null],
@@ -782,5 +790,116 @@ describe('transferTeamMemberResources', () => {
     expect(await ownerOf(deletedUnknownId)).toBe(target.tmbId);
     expect(await ownerOf(stringDeletedAppId)).toBe(target.tmbId);
     expect(result.transferredResources).toEqual([{ kind: 'agent', name: 'Active App' }]);
+  });
+
+  it('rejects transferTeamMemberResources before callback in OceanBase+fallbackMongo hybrid mode and completes normally after restoring Mongo mode', async () => {
+    const {
+      owner,
+      members: [leaving, target]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+    const seed = createTeamHelpers(teamId);
+
+    const app = await seed.app(leaving.tmbId, 'Hybrid Protected Transfer App');
+    const personalKey = await seed.key(leaving.tmbId, ApiKeyTypeEnum.personal, 'Hybrid Personal');
+    const appKey = await seed.key(leaving.tmbId, ApiKeyTypeEnum.app, 'Hybrid App', app._id);
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'Hybrid Protected MCP',
+        apps: []
+      }
+    });
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const orgRepo = injectRepo(OrgRepoToken);
+    const orgMemberRepo = injectRepo(OrgMemberRepoToken);
+
+    const group = await memberGroupRepo.create({
+      data: { teamId, name: 'Hybrid Leaving Group' }
+    });
+    await groupMemberRepo.create({
+      data: { groupId: group._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
+    });
+    const org = await orgRepo.create({
+      data: { teamId, name: 'Hybrid Dept', path: '/hybrid-dept', pathId: 'hybrid-dept' }
+    });
+    await orgMemberRepo.createMany({
+      items: [{ teamId, orgId: org._id, tmbId: leaving.tmbId }]
+    });
+
+    await closeDbRuntime();
+    const mockOb = createMockOceanBaseKysely((query) =>
+      query.sql.toLowerCase().startsWith('select')
+        ? { rows: [] }
+        : { rows: [], numAffectedRows: BigInt(1) }
+    );
+    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+
+    try {
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        transactionRunner: obTxSpy
+      });
+      expect(getDbRuntime().dialect).toBe('oceanbase');
+      expect(getDbRuntime('mongo').dialect).toBe('mongo');
+
+      const transferAttempt = transferTeamMemberResources({
+        teamId,
+        fromTmbId: leaving.tmbId,
+        toTmbId: target.tmbId
+      });
+      await expect(transferAttempt).rejects.toThrow(DbConfigurationError);
+      await expect(transferAttempt).rejects.toThrow(
+        /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+      );
+      await expect(transferAttempt).rejects.toThrow(/TmpDataRepository/);
+
+      expect(obTxSpy).not.toHaveBeenCalled();
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      expect(mockOb.queries).toHaveLength(0);
+      expect(await ownerOf(app._id)).toBe(leaving.tmbId);
+    } finally {
+      mongoStartSessionSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    expect(await ownerOf(app._id)).toBe(leaving.tmbId);
+    const personalBeforeRestore = await openApiRepo.findById({ id: personalKey._id });
+    expect(personalBeforeRestore?.disabled).toBe(false);
+    expect(personalBeforeRestore?.tmbId).toBe(leaving.tmbId);
+    expect((await openApiRepo.findById({ id: appKey._id }))?.tmbId).toBe(leaving.tmbId);
+    expect(await mcpKeyRepo.findById({ id: mcpKey._id })).not.toBeNull();
+    // 混合模式拒绝发生在事务回调前，群组所有权与组织关系均未被部分写入
+    expect(
+      (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: leaving.tmbId }))?.role
+    ).toBe(GroupMemberRole.owner);
+    expect(
+      await orgMemberRepo.listOrgIdsByTeamAndTmb({ teamId, tmbId: leaving.tmbId })
+    ).toHaveLength(1);
+
+    const result = await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leaving.tmbId,
+      toTmbId: target.tmbId
+    });
+    expect(result).toMatchObject({
+      targetTmbId: target.tmbId,
+      disabledPersonalApiKeyCount: 1,
+      deletedMcpKeyCount: 1
+    });
+    expect(await ownerOf(app._id)).toBe(target.tmbId);
+    expect((await openApiRepo.findById({ id: personalKey._id }))?.disabled).toBe(true);
+    expect((await openApiRepo.findById({ id: appKey._id }))?.tmbId).toBe(target.tmbId);
+    expect(await mcpKeyRepo.findById({ id: mcpKey._id })).toBeNull();
+    expect(
+      (await groupMemberRepo.findByGroupAndTmb({ groupId: group._id, tmbId: target.tmbId }))?.role
+    ).toBe(GroupMemberRole.owner);
   });
 });

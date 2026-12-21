@@ -25,6 +25,7 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 import { initSystemConfig } from '@/service/common/system';
 import { syncSiteAvatarLifecycle } from '@/service/common/system/syncSiteAvatarLifecycle';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import {
   getS3AvatarSource,
   SiteAvatarReferenceUnavailableError
@@ -182,7 +183,8 @@ async function handler(
       ...(nextAuthPart.sso ? { sso: nextAuthPart.sso } : {})
     };
     const previousRefs = getSiteAvatarRefs(previousAvatarFields);
-    const newRefs = [...getSiteAvatarRefs(nextAvatarFields)].filter(
+    const nextRefs = getSiteAvatarRefs(nextAvatarFields);
+    const newRefs = [...nextRefs].filter(
       (avatar) => !previousRefs.has(avatar) && isSiteAvatarUrl(avatar)
     );
     const replacements = new Map<string, string>();
@@ -225,6 +227,7 @@ async function handler(
     actor: { actor: 'admin' as const, userId: auth.userId },
     ...(shouldSyncSiteAvatars
       ? {
+          afterWriteRepos: [S3TtlRepoToken],
           afterWrite: async ({ results: committedConfigs, tx }) => {
             const currentSite = committedConfigs.find((result) => result.domain === 'site');
             const currentAuth = committedConfigs.find((result) => result.domain === 'auth');

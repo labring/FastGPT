@@ -6,6 +6,8 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -1083,5 +1085,63 @@ describe('loginByPassword API', () => {
       });
       expect(numberRes.code).toBe(500);
     });
+  });
+
+  it('fails closed before callback in hybrid mode without consuming pre-login material or writing data', async () => {
+    // 独立账号避免消耗其他用例共用的账号级登录限流配额。
+    const username = 'hybrid-login-user';
+    const hybridUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username,
+        password: 'testpassword',
+        status: UserStatusEnum.active
+      }
+    });
+    await saveLoginCode(username);
+
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(
+          loginApi.default,
+          {
+            body: {
+              username: hybridUser.username,
+              password: 'testpassword',
+              code: '123456',
+              language: 'en'
+            }
+          }
+        );
+
+        expect(res.code).toBe(500);
+        expect(res.error).toBeInstanceOf(DbConfigurationError);
+        expect(String(res.error.message)).toContain(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(hasCallbackExecuted()).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries.every((q) => q.sql.toLowerCase().startsWith('select'))).toBe(true);
+        expect(setCookie).not.toHaveBeenCalled();
+      },
+      {
+        onQuery: (query) => {
+          const lower = query.sql.toLowerCase();
+          if (lower.startsWith('select') && lower.includes('from `users`')) {
+            return { rows: [{ _id: String(hybridUser._id), username: hybridUser.username }] };
+          }
+          return { rows: [] };
+        }
+      }
+    );
+
+    await expect(
+      getTmpDataCollection().findOne({
+        dataId: getDataId({ scene: 'login', type: 'password', key: hybridUser.username })
+      })
+    ).resolves.toMatchObject({ data: { preLoginCode: '123456' } });
+    await expect(
+      injectRepo(UserRepoToken).findLoginById({ id: hybridUser._id })
+    ).resolves.not.toMatchObject({ language: 'en' });
   });
 });

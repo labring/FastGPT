@@ -1,13 +1,11 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it } from 'vitest';
 import { parseWorkflowImportConfig } from '@/pageComponents/dashboard/agent/utils/appTemplateParse';
 import {
   migrateWorkflowForEditor,
   migrateWorkflowToCurrent
 } from '@fastgpt/global/common/workflow/migration';
-import {
-  hydrateWorkflowEditor,
-  serializeWorkflowEditor
-} from '@fastgpt/global/common/workflow/editor/protocol';
+import { serializeWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { getToolInputDisplayRenderTypeList } from '@fastgpt/global/core/app/formEdit/utils';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';

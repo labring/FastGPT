@@ -583,7 +583,7 @@ export type EnableCollectionPermissionResponse = z.infer<
   typeof EnableCollectionPermissionResponseSchema
 >;
 
-/** 关闭 collection 级权限：清理该 dataset 全部 collection 权限配置后置位开关。 */
+/** 关闭 collection 级权限：先关闭开关，再分批清理该 dataset 的 collection 权限配置。 */
 export const DisableCollectionPermissionBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',

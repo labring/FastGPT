@@ -22,7 +22,9 @@ const deleteApps = async ({ teamId, apps }: { teamId: string; apps: AppDeleteNod
   return results.flat();
 };
 
-export const appDeleteProcessor: Processor<AppDeleteJobData> = async (job) => {
+export type AppDeleteProcessorJob = Pick<Parameters<Processor<AppDeleteJobData>>[0], 'data'>;
+
+export const appDeleteProcessor = (async (job: AppDeleteProcessorJob) => {
   const { teamId, appId } = job.data;
   const startTime = Date.now();
 
@@ -78,4 +80,4 @@ export const appDeleteProcessor: Processor<AppDeleteJobData> = async (job) => {
     logger.error('App delete failed', { teamId, appId, error });
     throw error;
   }
-};
+}) satisfies Processor<AppDeleteJobData>;

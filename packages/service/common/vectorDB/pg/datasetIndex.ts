@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import {
   DATASET_VECTOR_INDEX_MIN_ROWS,
@@ -94,8 +95,8 @@ export const removePgDatasetIndex = async (scope: PgDatasetIndexScope) => {
 
 /** 共用索引归属核验与独立会话；删除模式不统计行数，维护模式沿用双阈值决策。 */
 const maintainPgDatasetIndex = async ({
-  teamId,
-  datasetId,
+  teamId: rawTeamId,
+  datasetId: rawDatasetId,
   onBuilding,
   onRemoving,
   onProgress,
@@ -107,6 +108,8 @@ const maintainPgDatasetIndex = async ({
     /** 清理任务不能因旧通知在行数回涨后开始建图。 */
     allowCreate?: boolean;
   }): Promise<{ pgIndex: 'ready' | 'none'; created: boolean }> => {
+  const datasetId = ObjectIdSchema.parse(rawDatasetId);
+  const teamId = normalizeEntityId(String(rawTeamId));
   const indexName = getPgDatasetIndexName(datasetId);
 
   // 普通池有 60 秒 query_timeout；建图使用独立会话，不能把连接池查询配置改为无限等待。
@@ -137,7 +140,11 @@ const maintainPgDatasetIndex = async ({
   try {
     await client.connect();
     if (removeOnly) {
-      logger.info('PG dataset FP16 index removal started', { teamId, datasetId, indexName });
+      logger.info('PG dataset FP16 index removal started', {
+        teamId,
+        datasetId,
+        indexName
+      });
       // 即使目录里暂时没有表/索引，也先等在途建图结束，再读取最终目录状态。
       await waitForPgIndexMaintenanceLock({ client });
     }

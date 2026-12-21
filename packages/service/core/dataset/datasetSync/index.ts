@@ -161,9 +161,9 @@ export async function reconcileDatasetSyncSchedulers(assertValid: () => void) {
     assertValid();
     const stale = new Set(ids);
     for await (const row of repo.iterateAutoSyncSchedules(ids)) stale.delete(row._id);
-    for (const datasetId of stale) {
+    for (const schedulerKey of stale) {
       assertValid();
-      await datasetSyncMQService.removeScheduler(datasetId);
+      await datasetSyncMQService.removeSchedulerByKey(schedulerKey);
     }
   }
 }

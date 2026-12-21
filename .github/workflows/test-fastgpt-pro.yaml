@@ -66,7 +66,9 @@ jobs:
     outputs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
+      shards_admin: ${{ steps.plan.outputs.shards_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
+      run_pro_lint_diff: ${{ steps.plan.outputs.run_pro_lint_diff }}
       base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
@@ -197,8 +199,12 @@ jobs:
 
   test:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_admin == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_admin == 'true' || needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.detect-changes.outputs.shards_admin || '[1]') }}
 
     permissions:
       contents: read
@@ -210,7 +216,7 @@ jobs:
             github.event.pull_request.head.sha || github.ref }}
           repository: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.repo.full_name || github.repository }}
-          fetch-depth: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && 50 || 1 }}
+          fetch-depth: ${{ (needs.detect-changes.outputs.mode_admin == 'incremental' || needs.detect-changes.outputs.run_pro_lint_diff == 'true') && 50 || 1 }}
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 
@@ -219,6 +225,7 @@ jobs:
           BASE_REPO: ${{ github.repository }}
           TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
@@ -231,7 +238,7 @@ jobs:
             "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
           git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
 
-          if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
+          if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
             git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
           fi
 
@@ -239,6 +246,7 @@ jobs:
         env:
           PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
@@ -250,7 +258,7 @@ jobs:
             AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
             git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
 
-            if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ]; then
+            if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ]; then
               MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
               OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
               NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
@@ -272,7 +280,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
+
+      # 复用 setup-node 的 pnpm key，只读恢复，避免分片结束后重复打包和争抢保存。
+      - name: Resolve pnpm store
+        id: pnpm-store
+        run: |
+          set -euo pipefail
+          STORE_PATH="$(pnpm store path --silent)"
+          echo "path=${STORE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Generate local-only incremental test plan
         if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
@@ -297,6 +319,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Verify Incremental Planner & Pro FS Guard
+        if: matrix.shard == 1
         run: |
           set -euo pipefail
           # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
@@ -319,8 +342,46 @@ jobs:
       - name: Install Deps
         run: pnpm install --frozen-lockfile
 
+      - name: Run Pro Diff ESLint
+        if: ${{ matrix.shard == 1 && needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RESOLVED_BASE}" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" != "incremental" ]; then
+              echo "[pro-lint-diff] Skipping diff ESLint on manual full workflow_dispatch (no diff base)."
+              exit 0
+            fi
+            echo "::error::[pro-lint-diff] Failed to resolve base commit for Pro diff ESLint. Retry the workflow or rebase onto main."
+            exit 1
+          fi
+          MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+          OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+          NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+          if [ -z "${OLD_PRO_SHA}" ] || [ -z "${NEW_PRO_SHA}" ]; then
+            echo "::error::[pro-lint-diff] Failed to resolve pro submodule gitlink commits for diff ESLint."
+            exit 1
+          fi
+          if [ "${OLD_PRO_SHA}" = "${NEW_PRO_SHA}" ]; then
+            echo "[pro-lint-diff] No pro submodule commit diff to lint."
+            exit 0
+          fi
+          if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::[pro-lint-diff] Base pro commit is unavailable for diff ESLint. Rebase onto main and retry."
+            exit 1
+          fi
+          # 兼容尚未同步 main 的旧 PR：仅在 PR 分支支持子仓两点增量脱敏参数时执行全 Pro 增量 ESLint。
+          if grep -q -- '--git-root' scripts/eslint/diff.mjs && grep -q -- '--redact-paths' scripts/eslint/diff.mjs && grep -q -- '--two-dot' scripts/eslint/diff.mjs; then
+            pnpm lint:diff --git-root pro --two-dot --base "${OLD_PRO_SHA}" --head "${NEW_PRO_SHA}" --redact-paths
+          else
+            echo "[pro-lint-diff] Skipping on pre-migration branch without --git-root/--two-dot/--redact-paths support."
+          fi
+
       - name: Verify DAL & Pro Schema Guard
-        if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}
+        if: ${{ matrix.shard == 1 && (needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full') }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
         run: |
@@ -369,6 +430,7 @@ jobs:
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
+          FASTGPT_TEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.shard, strategy.job-total) || '' }}
           FASTGPT_TEST_NO_COVERAGE: '1'
           MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
         run: |

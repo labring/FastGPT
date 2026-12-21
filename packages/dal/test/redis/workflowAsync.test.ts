@@ -133,6 +133,40 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
     );
   });
 
+  it('normalizes uppercase 24-hex appId and publishedVersionId while preserving non-hex case', async () => {
+    const upperAppId = '65F000000000000000000A04';
+    const lowerAppId = upperAppId.toLowerCase();
+    const upperVersionId = '65F000000000000000000B09';
+    const lowerVersionId = upperVersionId.toLowerCase();
+    const slotTime = 1765872000000;
+    const expectedJobId = `workflow-schedule-${lowerAppId}-${slotTime}`;
+
+    expect(buildWorkflowScheduleJobId({ appId: upperAppId, slotTime })).toBe(expectedJobId);
+    expect(buildWorkflowScheduleJobId({ appId: 'CustomApp-Case', slotTime })).toBe(
+      `workflow-schedule-CustomApp-Case-${slotTime}`
+    );
+
+    await workflowAsyncMQService.enqueueScheduleTrigger({
+      appId: upperAppId,
+      slotTime,
+      publishedVersionId: upperVersionId
+    });
+
+    expect(mocks.add).toHaveBeenCalledWith(
+      WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+      {
+        kind: 'scheduleTrigger',
+        appId: lowerAppId,
+        slotTime,
+        publishedVersionId: lowerVersionId
+      },
+      {
+        jobId: expectedJobId,
+        deduplication: { id: expectedJobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
+      }
+    );
+  });
+
   it('configures workflowAsync worker with default concurrency 10 and overrides BullMQBinding stall/lock defaults', () => {
     expect(WORKFLOW_ASYNC_DEFAULT_CONCURRENCY).toBe(10);
     const processor = vi.fn();

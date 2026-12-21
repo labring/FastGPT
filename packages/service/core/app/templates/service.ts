@@ -13,10 +13,13 @@ import { isProduction } from '@fastgpt/global/common/system/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import type {
-  AppTemplateSchemaType,
-  AppTemplateStorageSchemaType
+import {
+  AppTemplateUserGuideOptionalReadSchema,
+  AppTypeReadSchema,
+  type AppTemplateSchemaType,
+  type AppTemplateStorageSchemaType
 } from '@fastgpt/global/core/app/type';
+import { UserTagsReadSchema } from '@fastgpt/global/support/user/type';
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
 import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -40,11 +43,23 @@ type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
   >;
 
 const getFileTemplates = async (): Promise<AppTemplateSchemaType[]> => {
-  return (await pluginClient.listWorkflows()).map((template) => ({
-    ...template,
-    avatar: template.avatar ?? '',
-    intro: template.intro ?? ''
-  })) as AppTemplateSchemaType[];
+  return (await pluginClient.listWorkflows()).map((template) => {
+    const raw = template as Record<string, unknown>;
+    const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(raw.userGuide);
+    const normalizedPromoteTags = UserTagsReadSchema.parse(raw.promoteTags);
+    const normalizedHideTags = UserTagsReadSchema.parse(raw.hideTags);
+    const { userGuide: _userGuide, promoteTags: _promoteTags, hideTags: _hideTags, ...rest } = raw;
+
+    return {
+      ...rest,
+      type: AppTypeReadSchema.parse(template.type),
+      avatar: template.avatar ?? '',
+      intro: template.intro ?? '',
+      ...(normalizedUserGuide !== undefined ? { userGuide: normalizedUserGuide } : {}),
+      ...(normalizedPromoteTags !== undefined ? { promoteTags: normalizedPromoteTags } : {}),
+      ...(normalizedHideTags !== undefined ? { hideTags: normalizedHideTags } : {})
+    };
+  }) as AppTemplateSchemaType[];
 };
 
 /**
@@ -178,15 +193,21 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
 
     const commercialTemplates: AppTemplateSchemaType[] = dbTemplates
       .filter((t) => isCommercialTemaplte(t.templateId))
-      .map((t) => ({
-        ...t,
-        name: t.name ?? '',
-        intro: t.intro ?? '',
-        avatar: t.avatar ?? '',
-        tags: t.tags ?? [],
-        type: t.type ?? '',
-        workflow: t.workflow ?? { nodes: [], edges: [] }
-      }));
+      .map((t) => {
+        const { userGuide: rawUserGuide, ...rest } = t;
+        const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(rawUserGuide);
+
+        return {
+          ...rest,
+          name: t.name ?? '',
+          intro: t.intro ?? '',
+          avatar: t.avatar ?? '',
+          tags: t.tags ?? [],
+          type: AppTypeReadSchema.parse(t.type),
+          ...(normalizedUserGuide !== undefined ? { userGuide: normalizedUserGuide } : {}),
+          workflow: t.workflow ?? { nodes: [], edges: [] }
+        };
+      });
 
     return [...communityTemplateConfig, ...commercialTemplates]
       .map((template) => ({

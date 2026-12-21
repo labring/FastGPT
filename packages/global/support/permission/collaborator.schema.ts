@@ -52,7 +52,12 @@ export const CollaboratorUpdateListSchema = z
     const seenIds = new Set<string>();
 
     collaborators.forEach((collaborator, index) => {
-      const collaboratorId = collaborator.tmbId ?? collaborator.groupId ?? collaborator.orgId;
+      // 保留既有裸 ID 跨类型互斥语义，仅按小写归一化判重，阻止同一 24-hex ObjectId 的大小写变体绕过入口校验。
+      const collaboratorId = (
+        collaborator.tmbId ??
+        collaborator.groupId ??
+        collaborator.orgId
+      )?.toLowerCase();
       if (!collaboratorId || seenIds.has(collaboratorId)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

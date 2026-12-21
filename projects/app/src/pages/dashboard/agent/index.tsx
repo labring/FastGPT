@@ -15,6 +15,7 @@ import { delAppById, resumeInheritPer } from '@/web/core/app/api';
 import { AppRoleList } from '@fastgpt/global/support/permission/app/constant';
 import { getCollaboratorList, postUpdateAppCollaborators } from '@/web/core/app/api/collaborator';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isStandardAppFolderType } from '@fastgpt/global/core/app/type';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import JsonImportModal from '@/pageComponents/dashboard/agent/JsonImportModal';
@@ -77,7 +78,7 @@ const MyApps = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
     onClose: onCloseJsonImportModal
   } = useDisclosure();
   const hasCreatePer = parentId
-    ? Boolean(folderDetail?.permission.hasWritePer && folderDetail.type !== AppTypeEnum.httpPlugin)
+    ? Boolean(folderDetail?.permission.hasWritePer && isStandardAppFolderType(folderDetail.type))
     : userInfo?.team.permission.hasAppCreatePer;
 
   //if there is a workflow url in the session storage, open the json import modal and import the workflow

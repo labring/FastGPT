@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   HNSW_EF_SEARCH_MIN,
@@ -254,7 +255,11 @@ export const embeddingRecall = async ({
   }
 
   const collectionIdList = Array.from(
-    new Set(recallResults.map((item) => item.results.map((item) => item.collectionId)).flat())
+    new Set(
+      recallResults
+        .map((item) => item.results.map((hit) => normalizeEntityId(String(hit.collectionId))))
+        .flat()
+    )
   );
   const indexDataIds = Array.from(
     new Set(recallResults.map((item) => item.results.map((item) => item.id?.trim())).flat())
@@ -262,8 +267,11 @@ export const embeddingRecall = async ({
 
   // 结果回查防御（NFR-8）：数据回查再附加权限过滤集合，防止向量库过滤失效时越权取出 data。
   // 全快照模型下 filterCollectionIdList 已含权限 ∩ metadata 的有效集合；无过滤时保持原集合。
-  const recallFilterCollectionIdList = filterCollectionIdList
-    ? collectionIdList.filter((id) => filterCollectionIdList.includes(id))
+  const normalizedFilterCollectionIdSet = filterCollectionIdList
+    ? new Set(filterCollectionIdList.map((id) => normalizeEntityId(String(id))))
+    : undefined;
+  const recallFilterCollectionIdList = normalizedFilterCollectionIdSet
+    ? collectionIdList.filter((id) => normalizedFilterCollectionIdSet.has(id))
     : collectionIdList;
 
   const [dataMaps, collectionMaps] = await trackDatasetSearchStage('vectorHydrate', () =>
@@ -296,7 +304,7 @@ export const embeddingRecall = async ({
           const map = new Map<string, DatasetCollectionRecallSourceDTO>();
 
           res.forEach((item) => {
-            map.set(String(item._id), item);
+            map.set(normalizeEntityId(String(item._id)), item);
           });
 
           return map;
@@ -317,7 +325,7 @@ export const embeddingRecall = async ({
     const list = (
       await Promise.all(
         recallResult.results.map((item, index) => {
-          const collection = collectionMaps.get(String(item.collectionId));
+          const collection = collectionMaps.get(normalizeEntityId(String(item.collectionId)));
           if (!collection) {
             logger.warn('Dataset collection not found during recall', {
               collectionId: item.collectionId,

@@ -51,8 +51,8 @@ baseline: "37b271c759eda4e3134c88d98939f81f053a8553"
 
 | 子场景 | 类型与起始状态 | 输入与操作 |
 | --- | --- | --- |
-| C1 | 基础；`basic-parameters` 原图 | 完整执行 Start → Source → Probe → Reply。对照 literal、question、source、mixed：Source 的输出 `id=source-output-id`，但 `key=system_text`，Probe 使用输出 ID 引用；mixed 同时包含节点插值与 `{{a}}`。 |
-| C2 | 类型边界；每变体恢复原图 | 读取 Probe 的 num、flag、obj、arr、pair、refs 的实际类型。再把 obj 改为对全局 obj 的 reference，arr 改为 JSON 文本 `[0,false,""]`，num 改为字符串 `"0"`。普通二元素数组 pair 保持手输模式，refs 保持引用模式。 |
+| C1 | 基础；`basic-parameters` 原图 | 完整执行 Start → Source → Mixed → Probe → Reply。对照 literal、question、source、mixed：Source 的输出 `id=source-output-id`，但 `key=system_text`，Probe 使用输出 ID 引用；literal 引用内部变量，mixed 引用 Mixed 文本节点对当前问题和 `{{a}}` 的插值结果。 |
+| C2 | 类型边界；每变体恢复原图 | 读取 Probe 的 num、flag、obj、arr、pair、refs 的实际类型。原图的 num 和 obj 引用内部变量中的数字字符串与 JSON 文本。再把 obj 的引用改为全局 obj，arr 改为引用 JSON 文本 `[0,false,""]`，num 的源值改为字符串 `"0"`。普通二元素数组 pair 保持手输模式，refs 保持引用模式。 |
 | C3 | 基础；恢复原图，随后使用 `basic-http` | 给 Probe 增加可编辑输入 extra，选 reference 指向 Source 输出；增加同名自定义输入 `userSelectOptions`，也引用 Source 输出，Probe 的 main 原样回显。HTTP 变体传 `text` 含中文、双引号、反斜杠及换行，n=7、obj={items:[1,2]}；执行 Echo → Observe → Reply，读取外部实际收到的 body/header/query。 |
 | C4 | 输出边界；恢复 `basic-http` | `/echo` 返回 nil=null、zero=0、flag=false、empty=""，不返回 absent/optional。保持 Echo 中 required absent 的默认 FALLBACK、非 required optional 的默认 MUST-NOT-FILL；Observe 通过不同输出 ID 引用各 JSONPath 结果，回显到 Reply。追加可选 any 全局变量 missing、不设置默认值，Observe 增加 any 输入引用它；main 返回 `{observed:{...inputs,missingIsUndefined:inputs.missing===undefined}}`。 |
 | C5 | 工具输入边界；两图已发布，每变体新会话 | 父 Tool 原图传 label=当前问题、amount=0、enabled=false；再移除父 Tool 的这三个输入，使用子 Input 的 defaultValue；最后父 Tool 显式传 label=""、amount=0、enabled=false。记录子 Input、Output、父 Tool 与最终 Reply。 |

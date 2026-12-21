@@ -808,6 +808,42 @@ describe('dispatchDatasetSearch', () => {
     expect(mockLogger.error).toHaveBeenCalledWith('Dataset search dispatch failed', { error });
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
+
+  it('normalizes and deduplicates uppercase 24-hex datasetIds before downstream search', async () => {
+    const datasetId = '6b23a389681a1ecb8ac18a73';
+    const quote = { id: 'chunk-1', q: 'ALPHA-9112', a: '', sourceName: 'doc' };
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [quote],
+      embeddingTokens: 5,
+      reRankInputTokens: 0,
+      usingReRank: false
+    });
+    const result = await runSearch({
+      datasets: [{ datasetId: datasetId.toUpperCase() }, { datasetId }]
+    });
+
+    expect(loadWorkflowDatasetResourceMock).toHaveBeenCalledWith({
+      datasetId,
+      datasetIds: [datasetId],
+      tmbId: 'tmb_1'
+    });
+    expect(getDatasetSearchVlmModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'team_1',
+        datasetIds: [datasetId]
+      })
+    );
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [datasetId]
+      })
+    );
+    expect(pushTrack.datasetSearch).toHaveBeenCalledWith({
+      teamId: 'team_1',
+      datasetIds: [datasetId]
+    });
+    expect(result[DispatchNodeResponseKeyEnum.nodeResponse]?.quoteList).toEqual([quote]);
+  });
 });
 
 describe('isDatasetResourceMissingError', () => {

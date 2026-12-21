@@ -11,7 +11,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import {
+  DatasetCollectionTrainingWriteSchema,
+  type DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -47,6 +50,27 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
 
   beforeEach(async () => {
     await ctx.clearAll();
+  });
+
+  it('分批恢复文档继承仅影响指定 ID，空页不更新整库', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const tmbId = createEntityId();
+    const [first, second] = await repo.createMany({
+      items: ['first', 'second'].map((name) => ({
+        ...scope,
+        tmbId,
+        name,
+        nameSortKey: name,
+        type: DatasetCollectionTypeEnum.file,
+        inheritPermission: false
+      }))
+    });
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [] });
+    const read = async (id: string) => (await repo.findById({ id }))?.inheritPermission;
+    expect(await read(first._id)).toBe(false);
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [first._id] });
+    expect(await read(first._id)).toBe(true);
+    expect(await read(second._id)).toBe(false);
   });
 
   it('includes marked rows only for whole dataset cleanup and reads just the legacy image reference', async () => {
@@ -214,12 +238,6 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         chunkImagePrefixId: presetId
       })
     ).toBe(true);
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: presetId })
-    ).toEqual({ exists: true, chunkImagePrefixId: presetId });
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: createEntityId() })
-    ).toEqual({ exists: false });
   });
 
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {
@@ -1022,12 +1040,58 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(deletedCount).toBe(total);
   });
 
+  it.each(['future_unknown_mode', null])(
+    'keeps pending retraining readable and cancellable with stored split mode %s',
+    async (chunkSplitMode) => {
+      const _id = new Types.ObjectId();
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = String(_id);
+      const retrainSettings = { chunkSplitMode, chunkSize: 500, autoIndexes: false };
+      await ctx.insertRawRow({
+        table: DatasetColCollectionName,
+        row: {
+          _id,
+          teamId: new Types.ObjectId(teamId),
+          datasetId: new Types.ObjectId(datasetId),
+          tmbId: new Types.ObjectId(),
+          name: 'Pending retrain',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'active',
+            usageId: new Types.ObjectId(),
+            revision: 1,
+            parse: { status: 'active', clearBeforePromote: true, retrainSettings }
+          }
+        }
+      });
+
+      const lookup = { teamId, datasetId, id: collectionId };
+      const doc = await repo.findById(lookup);
+      expect(doc?.training?.parse?.retrainSettings).toEqual(retrainSettings);
+      expect(DatasetCollectionTrainingWriteSchema.safeParse(doc?.training).success).toBe(false);
+      const admission = await repo.findTrainingAdmissionById(lookup);
+      expect(admission?.training?.parse).toEqual({ status: 'active', clearBeforePromote: true });
+      const run = await repo.claimTrainingRun({ collectionId, runId: 'retrain-run' });
+      expect(run?.training).toMatchObject({ runId: 'retrain-run', parse: { retrainSettings } });
+      expect(
+        await repo.cancelTrainingTask({ teamId, datasetId, collectionId, cancelParse: true })
+      ).toBe(true);
+      expect((await repo.findById(lookup))?.training?.parse).toBeUndefined();
+    }
+  );
+
   it('enforces parse staging commit pointer (parseRunId) invariants across state transitions, cancel, and team quota pause', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const datasetId = createEntityId();
     const usageId = createEntityId();
 
+    const retrainSettings = {
+      trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+      autoIndexes: false,
+      customPdfParse: false
+    };
     const [promotingDoc, plainParseDoc] = await repo.createMany({
       items: [
         {
@@ -1037,11 +1101,14 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
           type: DatasetCollectionTypeEnum.file,
           name: 'Promoting Doc',
           nameSortKey: '0:p:1:promoting doc',
+          trainingType: DatasetCollectionDataProcessModeEnum.qa,
+          qaPrompt: 'old QA prompt',
+          customPdfParse: true,
           training: {
             status: 'active',
             usageId,
             revision: 1,
-            parse: { status: 'active' }
+            parse: { status: 'active', retrainSettings }
           }
         },
         {
@@ -1081,6 +1148,12 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
+    expect(await repo.findById({ id: promotingDoc._id, teamId })).toMatchObject({
+      trainingType: DatasetCollectionDataProcessModeEnum.qa,
+      qaPrompt: 'old QA prompt',
+      customPdfParse: true,
+      training: { parse: { retrainSettings } }
+    });
     // 提交暂存指针、预期总数并回写文档元信息；非法 stagedCount 或重复提交必须拒绝
     expect(
       await repo.commitTrainingParseStaging({
@@ -1096,6 +1169,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         runId,
         parseRunId,
         stagedCount: 1200,
+        retrainSettings,
         update: {
           name: 'Renamed After Parse',
           nameSortKey: '0:r:1:renamed after parse',
@@ -1133,6 +1207,9 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     });
     // 提交暂存阶段不提前覆写顶层 hashRawText，仅寄存于 training.parse.pendingHashRawText
     const committedBeforePromote = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(committedBeforePromote).toMatchObject(retrainSettings);
+    expect(committedBeforePromote?.qaPrompt).toBeUndefined();
+    expect(committedBeforePromote?.training?.parse?.retrainSettings).toBeUndefined();
     expect(committedBeforePromote?.hashRawText).toBeUndefined();
     expect(committedBeforePromote?.training?.parse?.pendingHashRawText).toBe('hash-1');
 

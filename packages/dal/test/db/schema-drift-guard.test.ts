@@ -31,12 +31,12 @@ const CQRS_READ_VIEW_REPOS = new Set([
 const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
 
 /**
- * Phase 1B 待补齐 OceanBase 实现的存量仓储白名单（仅允许逐域移除实现后的仓储，严禁新增未实现 OB 的新表）：
- * 涵盖 75 张存量开源业务表（`appRegistration` 已就绪）+ 3 个开源 CQRS 只读视图。
+ * Phase 1B 待补齐 OceanBase 实现的存量仓储白名单（仅允许逐域移除实现后的仓储）：
+ * - 涵盖存量待适配的开源业务表与 3 个开源 CQRS 只读视图；
+ * - 过渡期放宽非 DAL 业务 PR 新增物理表/只读视图（由 `inspectOceanBaseCoverage` 默认 `requireNewReposOceanBase = false` 控制），
+ *   新增纯 Mongo-only 仓储无需同步补 OceanBase 实现，也无需修改本白名单，待全量 OceanBase 改造收口后切回 `true` 统一补齐。
  */
 const PENDING_OCEANBASE_REPOS = new Set([
-  'accountCancellation',
-  'adminTeamSelector',
   'agentSkill',
   'agentSkillsVersion',
   'aiModel',
@@ -50,57 +50,35 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'appVersion',
   'chat',
   'chatCheckpoint',
-  'chatFavouriteApp',
   'chatInputGuide',
   'chatItem',
   'chatItemResponse',
-  'chatSetting',
   'chatSubagentItem',
   'countLimit',
   'dataset',
   'datasetCollection',
-  'datasetCollectionTagV2',
   'datasetData',
   'datasetParseChunk',
   'datasetQaTraining',
-  'datasetSynonym',
-  'datasetSynonymMapping',
   'datasetTrainingError',
-  'evalItem',
-  'evaluation',
   'evaluationRecovery',
-  'groupMember',
   'image',
   'llmRequestRecord',
-  'mcpKey',
-  'memberGroup',
   'modelStatusProbeRecord',
-  'moderationRecord',
-  'openApi',
-  'openApiTag',
   'opsEvent',
   'opsPerfBucket',
   'opsPerfEvent',
-  'org',
-  'orgMember',
   'outLink',
   'pluginToolSecret',
-  'resourcePermission',
-  's3DownloadAlias',
-  's3Ttl',
-  's3UploadSession',
-  'sandboxInstance',
   'systemInstanceConfig',
   'systemMigrationFailedRecord',
   'systemMigrationState',
   'systemModerationPlugin',
   'systemPluginTool',
   'systemPluginToolTag',
-  'team',
   'teamAudit',
   'teamDiscountCoupon',
   'teamInstalledPlugin',
-  'teamMember',
   'teamSubCoupon',
   'teamSubscription',
   'timerLock',
@@ -110,8 +88,6 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'usage',
   'usageItem',
   'usageTask',
-  'user',
-  'userAccount',
   'vectorTask'
 ]);
 
@@ -129,13 +105,14 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
     expect(inspectReport.extraManagedIndexes).toEqual([]);
   });
 
+  // 27 张核心表（含多索引与生成列）在 SeekDB 实库双轮建表/迁移耗时已逼近 120s，预留充足超时预算。
   it('executes coreOceanBaseDdls idempotently against real OceanBase/SeekDB when FASTGPT_TEST_OCEANBASE_URI is provided', async () => {
     await verifyOceanBaseDdlsIdempotent({
       ddls: coreOceanBaseDdls,
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 120_000);
+  }, 240_000);
 
   it('validates coreOceanBaseDdlMigrations registry and executes them idempotently against OceanBase/SeekDB when URI is provided', async () => {
     await verifyOceanBaseDdlMigrationsIdempotent({
@@ -144,7 +121,7 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
-  }, 120_000);
+  }, 240_000);
 
   it('enforces whole-repo registration, repo.type.ts presence, frozen partial-repo allowlist, and OceanBase DDL completeness', () => {
     const violations = inspectDalRegistryCompleteness({

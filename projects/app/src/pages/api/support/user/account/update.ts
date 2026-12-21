@@ -60,7 +60,7 @@ async function handler(
         await getS3AvatarSource().refreshAvatar(avatar, tmb?.avatar, tx);
       }
     },
-    { repos: [TeamMemberRepoToken, UserRepoToken, S3TtlRepoToken], timeoutScope: 'commit' }
+    { repos: [TeamMemberRepoToken, UserRepoToken, S3TtlRepoToken] }
   );
 
   return UpdateUserAccountResponseSchema.parse({});

@@ -5,7 +5,10 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import {
   API_FILE_FILE_COMMIT_TIMEOUT_MS,
+  COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+  cloneCollectionTagLabels,
   createApiFileCollectionsBatch,
+  resolveCollectionCreateTxRepos,
   bulkInsertFolderCollections,
   bulkMoveCollectionsParent,
   type BulkMoveCollectionParentItem,
@@ -606,7 +609,10 @@ export const createApiDatasetCollection = async ({
     // ACL 迁移必须先于 parentId 写入（要读变更前的父级），两者同一事务
     const correctionResult = await runInTransaction(
       (tx) => bulkMoveCollectionsParent({ teamId, items: corrections, tx }),
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
+      }
     );
 
     if (correctionResult.failedIds.length) {
@@ -650,6 +656,12 @@ export const createApiDatasetCollection = async ({
   }
 
   if (writable.length > 0) {
+    // 事务前快照标签入参并据此声明完整 repos，防止外层固定 Mongo 事务在回调内撞方言冲突。
+    const requestedTags = cloneCollectionTagLabels(body.tags);
+    const txRepos = resolveCollectionCreateTxRepos({
+      baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+      tagLists: [requestedTags]
+    });
     let createdCollectionIds: string[] = [];
     try {
       const result = await runInTransaction(
@@ -668,6 +680,7 @@ export const createApiDatasetCollection = async ({
             })),
             createCollectionParams: {
               ...body,
+              tags: requestedTags,
               teamId,
               tmbId,
               type: DatasetCollectionTypeEnum.apiFile,
@@ -677,7 +690,7 @@ export const createApiDatasetCollection = async ({
             tx
           }),
         // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        { dialect: 'mongo', timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
+        { repos: txRepos, timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
       );
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;

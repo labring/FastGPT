@@ -10,6 +10,7 @@ import type {
 } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getTeamModelHandle } from '../ai/model/catalog/service';
 import { computeDatasetModelIssues, createReferenceModelLookup } from '../ai/model/issue';
 import type { DatasetModelAuthContext } from './collection/controller';
@@ -119,7 +120,11 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   tx?: DbSession;
 }) => {
   const datasetIds = Array.from(
-    new Set(resources.filter((resource) => resource.type === 'dataset').map(({ id }) => id))
+    new Set(
+      resources
+        .filter((resource) => resource.type === 'dataset')
+        .map(({ id }) => normalizeEntityId(String(id)))
+    )
   );
   const embeddingModels = new Map<string, EmbeddingModelDataType>();
   if (datasetIds.length === 0) return embeddingModels;
@@ -128,7 +133,7 @@ export const assertAppDatasetIndexModelsAvailable = async ({
 
   datasets.forEach((dataset) => {
     embeddingModels.set(
-      String(dataset._id),
+      normalizeEntityId(String(dataset._id)),
       modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
         type: 'embedding',
         authorizedIds
@@ -147,7 +152,7 @@ export const getAssertedDatasetEmbeddingModel = (
   embeddingModels: ReadonlyMap<string, EmbeddingModelDataType>,
   datasetId: string
 ) => {
-  const model = embeddingModels.get(datasetId);
+  const model = embeddingModels.get(normalizeEntityId(String(datasetId)));
   if (!model) throw new UserError(ModelErrEnum.unExist);
   return model;
 };

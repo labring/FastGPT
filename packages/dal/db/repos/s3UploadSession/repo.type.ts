@@ -110,7 +110,11 @@ export const CreateS3UploadSessionWriteSchema = z
     maxSize: PositiveSafeIntegerSchema,
     uploadPolicy: S3UploadPolicyBaseSchema,
     fileHint: UploadFileHintSchema.optional(),
-    metadata: z.record(z.string(), z.string()).optional(),
+    // 与 Mongo/Mongoose 默认 minimize 一致：写入空对象 {} 时归一为 undefined，避免 OceanBase 落库 '{}' 后创建/回读出现 DTO 差异。
+    metadata: z
+      .record(z.string(), z.string())
+      .transform((v) => (Object.keys(v).length === 0 ? undefined : v))
+      .optional(),
     createTime: PersistedDateSchema.optional(),
     expiresAt: PersistedDateSchema,
     usedAt: PersistedDateSchema.optional(),

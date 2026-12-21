@@ -28,7 +28,7 @@ import {
   type JSONSchemaInputType
 } from '@fastgpt/global/core/app/jsonschema';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { SubAppInitType } from '../type';
 import {
   filterToolConfiguredParams,
@@ -59,7 +59,7 @@ import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool
 import { Output_Template_Error_Message } from '@fastgpt/global/core/workflow/template/output';
 import {
   type NodeToolConfigType,
-  HttpToolSetRuntimeConfigSchema
+  HttpToolSetRuntimeConfigReadSchema
 } from '@fastgpt/global/core/workflow/type/node';
 import { getMCPChildren } from '../../../../../../app/mcp';
 import { filterWorkflowToolList } from '../../../../context/resource';
@@ -795,14 +795,14 @@ export const getAgentRuntimeTools = async ({
                   context: resourceContext,
                   appId: String(toolSetApp._id),
                   tools:
-                    HttpToolSetRuntimeConfigSchema.safeParse(
+                    HttpToolSetRuntimeConfigReadSchema.safeParse(
                       (await getVersionNodes({ app: toolSetApp, versionId: undefined })).nodes[0]
                         ?.toolConfig?.httpToolSet
                     ).data?.toolList ?? []
                 })
               : [];
             const runtimeToolSetId = toolSetId || toolNode.pluginId || pluginId;
-            const children = toolList.map((tool: HttpToolConfigType, index) => {
+            const children = toolList.map((tool: HttpToolConfigReadType, index) => {
               const newToolNode = getHTTPToolRuntimeNode({
                 tool,
                 nodeId: `${runtimeToolSetId}${index}`,

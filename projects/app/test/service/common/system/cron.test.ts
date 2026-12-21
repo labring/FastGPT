@@ -1,10 +1,25 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { startCron } from '@/service/common/system/cron';
 
+type CronTaskStub = {
+  id?: string;
+  stop: () => void | Promise<void>;
+  destroy: () => void | Promise<void>;
+};
+
+const createCronTaskStub = (): CronTaskStub => ({
+  stop: vi.fn(),
+  destroy: vi.fn().mockResolvedValue(undefined)
+});
+
 const mocks = vi.hoisted(() => ({
-  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => void>(),
+  setCron: vi.fn<(params: { time: string; cb: () => void | Promise<void> }) => CronTaskStub>(),
   recovery: vi.fn(),
+  recoverPermissionSwitches: vi.fn(),
+  enqueueDatasetPermissionSync: vi.fn(),
   scheduleTriggerLock:
     vi.fn<(params: { timerId: string; lockMinuted: number }) => Promise<boolean>>(),
   s3: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -33,6 +48,12 @@ vi.mock('@fastgpt/service/common/system/timerLock/utils', () => ({
     return Promise.resolve(false);
   }
 }));
+vi.mock('@fastgpt/service/support/permission/collection/enable', () => ({
+  recoverPermissionSwitches: mocks.recoverPermissionSwitches
+}));
+vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
+  enqueueDatasetPermissionSync: mocks.enqueueDatasetPermissionSync
+}));
 vi.mock('@fastgpt/service/common/system/mqRecovery', async (original) => ({
   ...(await original<typeof import('@fastgpt/service/common/system/mqRecovery')>()),
   startMqRecovery: mocks.recovery
@@ -57,6 +78,7 @@ const flushAsyncTasks = () => new Promise<void>((resolve) => setImmediate(resolv
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.setCron.mockImplementation(() => createCronTaskStub());
   mocks.scheduleTriggerLock.mockResolvedValue(false);
   mocks.getScheduleTriggerApp.mockResolvedValue(undefined);
   mocks.s3.mockResolvedValue(undefined);
@@ -77,6 +99,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       modelIssueScan: expect.any(Function),
       wechatPolling: expect.any(Function),
       teamDelete: expect.any(Function),
+      collectionPermissions: expect.any(Function),
       collectionDelete: expect.any(Function),
       datasetDelete: expect.any(Function),
       appDelete: expect.any(Function),
@@ -85,8 +108,18 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       skillDelete: expect.any(Function)
     }
   });
+  const assertValid = vi.fn();
+  await mocks.recovery.mock.calls[0][0].tasks.collectionPermissions(assertValid);
+  expect(mocks.recoverPermissionSwitches).toHaveBeenCalledExactlyOnceWith(
+    assertValid,
+    mocks.enqueueDatasetPermissionSync
+  );
   const ticks = mocks.setCron.mock.calls.map(([cron]) => cron);
   expect(ticks.some(({ time }) => time === '*/30 * * * *')).toBe(false);
+  const ttlTick = ticks.find(({ time }) => time === '*/5 * * * *');
+  expect(ttlTick).toBeDefined();
+  expect(() => ttlTick!.cb()).not.toThrow();
+  await flushAsyncTasks();
   await Promise.all(ticks.filter(({ time }) => time === '*/10 * * * *').map(({ cb }) => cb()));
   expect(mocks.vector).toHaveBeenCalledOnce();
   expect(mocks.s3).not.toHaveBeenCalled();
@@ -207,5 +240,60 @@ it('catches timer lock and scan rejections on startup and hourly ticks without u
     expect(unhandledRejections).toEqual([]);
   } finally {
     process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it('destroys replaced OceanBase TTL cron tasks across repeated startCron() calls in node-cron getTasks()', async () => {
+  const nodeCronEntry = path.resolve(
+    import.meta.dirname,
+    '../../../../../../packages/service/node_modules/node-cron/dist/node-cron.js'
+  );
+  const realNodeCron = (await import(pathToFileURL(nodeCronEntry).href)).default as {
+    schedule: (
+      time: string,
+      cb: () => void
+    ) => { id: string; stop: () => void | Promise<void>; destroy: () => void | Promise<void> };
+    getTasks: () => Map<string, unknown>;
+  };
+
+  const ttlTasks: Array<{
+    id: string;
+    stop: () => void | Promise<void>;
+    destroy: () => void | Promise<void>;
+  }> = [];
+  mocks.setCron.mockImplementation(({ time, cb }) => {
+    if (time === '*/5 * * * *') {
+      const task = realNodeCron.schedule(time, () => {
+        void cb();
+      });
+      ttlTasks.push(task);
+      return task;
+    }
+    return createCronTaskStub();
+  });
+
+  try {
+    startCron();
+    expect(ttlTasks).toHaveLength(1);
+    const task1Id = ttlTasks[0]!.id;
+    expect(realNodeCron.getTasks().has(task1Id)).toBe(true);
+
+    startCron();
+    expect(ttlTasks).toHaveLength(2);
+    const task2Id = ttlTasks[1]!.id;
+    expect(task2Id).not.toBe(task1Id);
+    expect(realNodeCron.getTasks().has(task1Id)).toBe(false);
+    expect(realNodeCron.getTasks().has(task2Id)).toBe(true);
+
+    startCron();
+    expect(ttlTasks).toHaveLength(3);
+    const task3Id = ttlTasks[2]!.id;
+    expect(realNodeCron.getTasks().has(task2Id)).toBe(false);
+    expect(realNodeCron.getTasks().has(task3Id)).toBe(true);
+  } finally {
+    mocks.setCron.mockReset();
+    for (const task of ttlTasks) {
+      await Promise.resolve(task.destroy()).catch(() => undefined);
+    }
   }
 });

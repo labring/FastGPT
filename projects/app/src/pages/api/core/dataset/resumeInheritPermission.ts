@@ -7,6 +7,8 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { resumeInheritPermission } from '@fastgpt/service/support/permission/inheritPermission';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -79,7 +81,10 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
           tx
         });
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
+      }
     );
   } else {
     await datasetRepo.setInheritPermission({

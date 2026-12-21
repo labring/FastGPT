@@ -68,7 +68,7 @@ export type S3DownloadAliasRepository = {
     items: CreateS3DownloadAliasWriteInput[];
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO[]>;
-  /** 批量单调续租下载别名 `purgeAt`，同步刷新 `lastIssuedAt` 与 `updateTime`。 */
+  /** 批量单调续租未过期下载别名 `purgeAt`，同步刷新 `lastIssuedAt` 与 `updateTime`。 */
   touchLeases: (params: {
     items: TouchS3DownloadAliasLeaseInput[];
     tx?: DbSession;

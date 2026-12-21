@@ -883,7 +883,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         datasetId,
         collectionId: colId,
         q: `Chunked read ${idx}`,
-        imageId: `img-${idx}`,
         indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: `chunk-vec-${idx}`, text: 't' }]
       }))
     });
@@ -907,18 +906,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       ids
     });
     expect(synonyms).toHaveLength(total);
-
-    await repo.createMany({
-      items: [{ teamId, tmbId, datasetId, collectionId: collectionIds[0], q: 'text only' }]
-    });
-    const images = { teamId, datasetIds: [datasetId], collectionIds };
-    expect(await repo.listImageRefsByCollections({ ...images, teamId: 'invalid' })).toEqual([]);
-    expect(
-      await repo.listImageRefsByCollections({ ...images, datasetIds: [createEntityId()] })
-    ).toEqual([]);
-    expect(await repo.listImageRefsByCollections({ ...images, collectionIds: [] })).toEqual([]);
-    const imageRefs = await repo.listImageRefsByCollections(images);
-    expect(imageRefs).toHaveLength(total);
   }, 60_000);
 
   it('supports quote window pagination, listPage search, and AbortSignal cursor cancellation', async () => {
@@ -1388,18 +1375,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       expect(explainListPage.explain.hasCollscan).toBe(false);
       expect(explainListPage.explain.hasStage('IXSCAN')).toBe(true);
 
-      const images = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: () =>
-          repoInstance.listImageRefsByCollections({
-            teamId,
-            datasetIds: [datasetId],
-            collectionIds: [collectionId]
-          })
-      });
-      expect(images.explain.hasStage('IXSCAN')).toBe(true);
-
       const explainInitialQuotes = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1628,14 +1603,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         );
         await assertRejectsOceanBaseTx((tx) =>
           repoInstance.deleteBatch({ teamId: 'invalid', datasetId, ids: [], tx })
-        );
-        await assertRejectsOceanBaseTx((tx) =>
-          repoInstance.listImageRefsByCollections({
-            teamId,
-            datasetIds: [datasetId],
-            collectionIds: [],
-            tx
-          })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.findById({ id: 'invalid', tx: obTx })

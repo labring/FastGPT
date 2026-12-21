@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import type { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { Types } from '@fastgpt/service/common/mongo';
 
 const {
+  actualRunInTransaction,
   mockListFiles,
   mockCreateApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
@@ -18,6 +23,9 @@ const {
   mockLoggerWarn,
   mockLoggerError
 } = vi.hoisted(() => ({
+  actualRunInTransaction: {
+    current: undefined as typeof import('@fastgpt/dal/db/transaction').runInTransaction | undefined
+  },
   mockListFiles: vi.fn(),
   mockCreateApiFileCollectionsBatch: vi.fn(),
   mockBulkInsertFolderCollections: vi.fn(),
@@ -35,6 +43,7 @@ const {
 
 vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  actualRunInTransaction.current = actual.runInTransaction;
   return {
     ...actual,
     runInTransaction: mockRunInTransaction
@@ -84,18 +93,26 @@ vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', () => ({
   enqueueDatasetPermissionSync: mockEnqueueDatasetPermissionSync
 }));
 
-vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
-  createApiFileCollectionsBatch: mockCreateApiFileCollectionsBatch,
-  bulkInsertFolderCollections: mockBulkInsertFolderCollections,
-  bulkMoveCollectionsParent: mockBulkMoveCollectionsParent,
-  // 整批事务的提交上限；数值本身由 controller 的单测覆盖，这里只要求被显式传入
-  API_FILE_FILE_COMMIT_TIMEOUT_MS: 5 * 60 * 1000
-}));
+vi.mock('@fastgpt/service/core/dataset/collection/controller', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/dataset/collection/controller')>();
+  return {
+    COLLECTION_ASYNC_STAGING_BASE_TX_REPOS: actual.COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+    cloneCollectionTagLabels: actual.cloneCollectionTagLabels,
+    resolveCollectionCreateTxRepos: actual.resolveCollectionCreateTxRepos,
+    createApiFileCollectionsBatch: mockCreateApiFileCollectionsBatch,
+    bulkInsertFolderCollections: mockBulkInsertFolderCollections,
+    bulkMoveCollectionsParent: mockBulkMoveCollectionsParent,
+    // 整批事务的提交上限；数值本身由 controller 的单测覆盖，这里只要求被显式传入
+    API_FILE_FILE_COMMIT_TIMEOUT_MS: 5 * 60 * 1000
+  };
+});
 
 vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
   enqueueDatasetTrainingBatch: vi.fn()
 }));
 
+import { COLLECTION_ASYNC_STAGING_BASE_TX_REPOS } from '@fastgpt/service/core/dataset/collection/controller';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
 
@@ -392,7 +409,7 @@ describe('createApiDatasetCollection', () => {
     // 不再按 200 分批：一个事务、一次批量调用覆盖全部文件，且沿用仅提交阶段超时作用域
     expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
     expect(mockRunInTransaction).toHaveBeenCalledWith(expect.any(Function), {
-      dialect: 'mongo',
+      repos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
       timeoutMs: 5 * 60 * 1000,
       timeoutScope: 'commit'
     });
@@ -1164,6 +1181,84 @@ describe('createApiDatasetCollection', () => {
       await call({ apiFiles: [apiFile('doc', 'file')] });
 
       expect(mockEnqueueDatasetPermissionSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('混合模式事务 repos 声明与标签快照', () => {
+    it('无标签与带 V2/旧版标签导入因包含 OB-capable ResourcePermissionRepoToken 均在回调前拒绝且零账单写入', async () => {
+      const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+      const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+      const mongoTxSpy = vi.fn(async ({ execute }) => {
+        const managed = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: {}
+        });
+        try {
+          return await execute(managed.session);
+        } finally {
+          managed.dispose('committed');
+        }
+      });
+
+      const origRun = actualRunInTransaction.current!;
+      const capturedOptions: Array<Parameters<typeof runInTransaction>[1]> = [];
+      let callbackExecuted = false;
+      mockRunInTransaction.mockImplementation((callback, options) => {
+        capturedOptions.push(options);
+        return origRun(async (tx) => {
+          callbackExecuted = true;
+          return callback(tx);
+        }, options);
+      });
+
+      try {
+        await closeDbRuntime();
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+          oceanBaseExecutorResolver: () => mockOb.db,
+          transactionRunner: oceanBaseTxSpy,
+          fallbackMongo: {
+            mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+            transactionRunner: mongoTxSpy
+          }
+        });
+
+        await expect(call({ apiFiles: [apiFile('tagless-file', 'file')] })).rejects.toThrow(
+          DbConfigurationError
+        );
+        expect(callbackExecuted).toBe(false);
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoTxSpy).not.toHaveBeenCalled();
+        expect(capturedOptions[0]).toMatchObject({
+          repos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+          timeoutMs: 5 * 60 * 1000,
+          timeoutScope: 'commit'
+        });
+        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+
+        callbackExecuted = false;
+        const objectTags = [{ tag: 'category', value: ['alpha'] }];
+        await expect(
+          call({ apiFiles: [apiFile('tagged-v2-file', 'file')], tags: objectTags })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(callbackExecuted).toBe(false);
+        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoTxSpy).not.toHaveBeenCalled();
+
+        callbackExecuted = false;
+        await expect(
+          call({ apiFiles: [apiFile('tagged-v1-file', 'file')], tags: ['legacy-tag'] })
+        ).rejects.toThrow(DbConfigurationError);
+        expect(callbackExecuted).toBe(false);
+        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoTxSpy).not.toHaveBeenCalled();
+      } finally {
+        await closeDbRuntime();
+      }
     });
   });
 });

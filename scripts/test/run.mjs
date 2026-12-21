@@ -83,6 +83,7 @@ const buildIncrementalWorkspaceCommand = ({
   selectedTests,
   changedCoverageFiles,
   disableCoverage = false,
+  shard,
   needsMongo
 }) => {
   const config = SCOPE_CONFIGS[scope];
@@ -106,7 +107,8 @@ const buildIncrementalWorkspaceCommand = ({
       'run',
       '-c',
       config.configFile,
-      '--passWithNoTests',
+      // 先按同一份选测列表过滤，交给 Vitest 分片。分片为空时让 CI 报错。
+      ...(shard ? [`--shard=${shard}`] : ['--passWithNoTests']),
       ...coverageArgs,
       ...selectedTests
     ]
@@ -229,6 +231,7 @@ export const resolveTestPlan = ({
 
   // 1. 若通过测试计划文件或显式测试文件清单进入差量模式，仅针对单个 workspace 精确执行。
   const trimmedPlanFile = planFileValue?.trim();
+  const trimmedShard = shardValue?.trim();
   const explicitTestFiles = parseListValue(testFilesValue);
 
   if (trimmedPlanFile || explicitTestFiles.length > 0) {
@@ -257,6 +260,7 @@ export const resolveTestPlan = ({
             selectedTests: scopePlan.selectedTests,
             changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
             disableCoverage,
+            shard: trimmedShard,
             needsMongo: scopePlan.needsMongo
           })
         ];
@@ -268,13 +272,13 @@ export const resolveTestPlan = ({
           scope: targetScope,
           selectedTests: explicitTestFiles,
           changedCoverageFiles: parseListValue(coverageFilesValue),
+          shard: trimmedShard,
           disableCoverage
         })
       ];
     }
   }
 
-  const trimmedShard = shardValue?.trim();
   if (trimmedShard) {
     if (selectedWorkspaces.length !== 1 || unitScopes.includes('repo') || mode !== 'unit') {
       throw new Error('FASTGPT_TEST_SHARD requires a single unit workspace FASTGPT_TEST_SCOPE');

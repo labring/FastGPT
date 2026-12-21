@@ -70,7 +70,8 @@ import {
   buildShutdownInterruptedFields,
   commitWorkerChatRound,
   loadWorkerPersistedHistories,
-  runRealtimeWorkerLifecycle
+  runRealtimeWorkerLifecycle,
+  getScheduleFailure
 } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { updateApiKeyUsageById } from '@fastgpt/service/support/openapi/tools';
 import { addOutLinkUsage, pushResult2Remote } from '@fastgpt/service/support/outLink/tools';
@@ -415,8 +416,11 @@ export const executeAppChatRealtimeRun = async ({
       }
       titleSender.close();
 
+      const scheduleFailure = input.stream
+        ? getScheduleFailure(dispatchRes, input.responseChatItemId)
+        : undefined;
       const shouldStoreResultPayload =
-        !input.stream || (!input.shouldPersistChatRound && input.detail);
+        !input.stream || (!scheduleFailure && !input.shouldPersistChatRound && input.detail);
       if (shouldStoreResultPayload) {
         await setResult({
           runId: input.runId,
@@ -437,10 +441,11 @@ export const executeAppChatRealtimeRun = async ({
         0
       );
       return {
-        writeBeforeTerminal: input.stream
-          ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
-          : undefined,
-        terminalPayload: {
+        writeBeforeTerminal:
+          input.stream && !scheduleFailure
+            ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
+            : undefined,
+        terminalPayload: scheduleFailure ?? {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: input.detail ? SseResponseEventEnum.answer : undefined,
           ...(finalErrorText !== undefined ? { finalError: finalErrorText } : {}),
@@ -621,6 +626,8 @@ export const executeAppTestRealtimeRun = async ({
         markFinalized
       });
 
+      const scheduleFailure = getScheduleFailure(dispatchRes, input.responseChatItemId);
+      if (scheduleFailure) return { terminalPayload: scheduleFailure };
       return {
         writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),
         terminalPayload: {

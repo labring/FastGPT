@@ -30,7 +30,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getMCPChildren, MCPClient } from '../../../app/mcp';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '../../utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { McpToolConfigType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import {
   HttpToolSetNodeConfigSchema,
@@ -741,7 +741,7 @@ export const rewriteRuntimeWorkFlow = async ({
             const savedDescriptionMap = new Map(
               (httpToolsetVal.toolList ?? []).map((tool) => [tool.name, tool.description])
             );
-            toolList.forEach((tool: HttpToolConfigType, index: number) => {
+            toolList.forEach((tool: HttpToolConfigReadType, index: number) => {
               const runtimeTool = {
                 ...tool,
                 description: getToolSetChildDescription(
@@ -845,7 +845,7 @@ export const rewriteRuntimeWorkFlow = async ({
         )
       )
     ).filter((toolset): toolset is NonNullable<typeof toolset> => !!toolset);
-    const toolListMap = new Map<string, HttpToolConfigType[]>();
+    const toolListMap = new Map<string, HttpToolConfigReadType[]>();
     await Promise.all(
       toolsets.map(async (toolset) => {
         toolListMap.set(String(toolset._id), await getHTTPToolList(toolset));

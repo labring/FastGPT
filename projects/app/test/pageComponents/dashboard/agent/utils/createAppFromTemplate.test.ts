@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
@@ -135,5 +136,66 @@ describe('createAppFromTemplate', () => {
     const payload = postCreateAppMock.mock.calls[0][0];
     expect(payload.nodes.length).toBeGreaterThan(0);
     expect(payload.chatConfig).toEqual({});
+  });
+
+  it('fails closed without calling postCreateApp when template type is unknown', async () => {
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-unknown-arg',
+        type: UNKNOWN_ENUM_VALUE,
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(getTemplateMarketItemDetailMock).not.toHaveBeenCalled();
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+
+    getTemplateMarketItemDetailMock.mockResolvedValueOnce(
+      makeTemplateDetail({
+        type: UNKNOWN_ENUM_VALUE,
+        workflow: { nodes: [], edges: [] }
+      })
+    );
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-unknown-detail',
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+    expect(useAppTemplateMock).not.toHaveBeenCalled();
+
+    // 列表传入旧已知类型（advanced），但最新拉取的模板详情为 unknown：必须以详情为准并终止创建。
+    getTemplateMarketItemDetailMock.mockResolvedValueOnce(
+      makeTemplateDetail({
+        type: UNKNOWN_ENUM_VALUE,
+        workflow: { nodes: [], edges: [] }
+      })
+    );
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-stale-list-type',
+        type: AppTypeEnum.workflow,
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+    expect(useAppTemplateMock).not.toHaveBeenCalled();
+
+    // 列表传入类型与详情最新类型冲突时同样 fail-closed。
+    getTemplateMarketItemDetailMock.mockResolvedValueOnce(
+      makeTemplateDetail({
+        type: AppTypeEnum.simple,
+        workflow: getDefaultAppForm()
+      })
+    );
+    await expect(
+      createAppFromTemplate({
+        templateId: 'tpl-conflict-type',
+        type: AppTypeEnum.workflow,
+        t
+      })
+    ).rejects.toThrow('app:unknown_app_type_tip');
+    expect(postCreateAppMock).not.toHaveBeenCalled();
+    expect(useAppTemplateMock).not.toHaveBeenCalled();
   });
 });

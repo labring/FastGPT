@@ -9,6 +9,7 @@ import SelectOneResource, {
 } from '../common/folder/SelectOneResource';
 import { getMyAppsV2 } from '@/web/core/app/api';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 
 const AppSelect = ({ value, onSelect }: { value: string; onSelect: (id: string) => void }) => {
@@ -32,7 +33,7 @@ const AppSelect = ({ value, onSelect }: { value: string; onSelect: (id: string) 
           name: item.name,
           avatar: item.avatar,
           isFolder: item.type === AppTypeEnum.folder,
-          disabled: item.hasInteractiveNode
+          disabled: item.hasInteractiveNode || !isKnownAppType(item.type)
         }))
       })),
     []

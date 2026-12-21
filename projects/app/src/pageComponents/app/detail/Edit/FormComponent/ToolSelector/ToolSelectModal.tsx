@@ -11,11 +11,14 @@ import {
   type NodeTemplateListItemType
 } from '@fastgpt/global/core/workflow/type/node';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import {
   getNewToolPreviewNode,
   getAppToolTemplates,
   getAppToolPaths,
-  getTeamAppTemplatesV2
+  getTeamAppTemplatesV2,
+  isUnknownTeamAppTemplate,
+  type TeamAppTemplateListItemType
 } from '@/web/core/app/api/tool';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
@@ -130,10 +133,8 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
   );
 
   useEffect(() => {
-    (
-      teamTemplates as (NodeTemplateListItemType & { appType?: AppTypeEnum })[] | undefined
-    )?.forEach(({ id, appType }) => {
-      if (appType) parentTypes.current.set(id, appType);
+    teamTemplates?.forEach(({ id, appType }) => {
+      if (isKnownAppType(appType)) parentTypes.current.set(id, appType);
     });
   }, [teamTemplates]);
 
@@ -313,7 +314,7 @@ const RenderList = React.memo(function RenderList({
   gridRef,
   renderVirtualGridItems
 }: Props & {
-  templates: NodeTemplateListItemType[];
+  templates: TeamAppTemplateListItemType[];
   type: TemplateTypeEnum;
   parentId: ParentIdType;
   searchKey: string;
@@ -322,7 +323,7 @@ const RenderList = React.memo(function RenderList({
   isPaginated?: boolean;
   gridRef?: React.RefObject<HTMLDivElement>;
   renderVirtualGridItems?: (
-    renderItem: (template: NodeTemplateListItemType) => React.ReactNode
+    renderItem: (template: TeamAppTemplateListItemType) => React.ReactNode
   ) => React.ReactNode;
 }) {
   const { i18n } = useTranslation();
@@ -338,7 +339,8 @@ const RenderList = React.memo(function RenderList({
   const isTooltipEnabled = tooltipEnabledScopeKey === listScopeKey;
 
   const { runAsync: onClickAdd, loading: isLoading } = useRequest(
-    async (template: NodeTemplateListItemType) => {
+    async (template: TeamAppTemplateListItemType) => {
+      if (isUnknownTeamAppTemplate(template)) return;
       const res = await getNewToolPreviewNode({
         appId: template.id,
         source: template.source
@@ -364,13 +366,15 @@ const RenderList = React.memo(function RenderList({
     }
   );
 
-  const renderTemplate = useMemoizedFn((template: NodeTemplateListItemType) => {
+  const renderTemplate = useMemoizedFn((template: TeamAppTemplateListItemType) => {
     const isSystemTool = type === TemplateTypeEnum.systemTools;
+    const isUnknownAppType = isUnknownTeamAppTemplate(template);
     const templateKey = getAgentToolIdentityKey(template);
     const selected = selectedTools.some((tool) => getAgentToolIdentityKey(tool) === templateKey);
     const name = t(selectPluginText(template.name, i18n.language));
-    const intro =
-      t(selectPluginText(template.intro, i18n.language)) || t('common:core.workflow.Not intro');
+    const intro = isUnknownAppType
+      ? t('app:unknown_app_type_tip')
+      : t(selectPluginText(template.intro, i18n.language)) || t('common:core.workflow.Not intro');
     const isDebugTool = isDebugToolSource(template.source);
     const isSystemSource = template.source === 'system';
 
@@ -451,6 +455,17 @@ const RenderList = React.memo(function RenderList({
                 variant={'whiteDanger'}
                 icon={<MyIcon name={'delete'} w={'13px'} />}
                 onClick={() => onRemoveTool(template)}
+              />
+            ) : isUnknownAppType ? (
+              <IconButton
+                aria-label={t('common:Add')}
+                size={'xsSquare'}
+                minW={'24px'}
+                w={'24px'}
+                h={'24px'}
+                variant={'whiteBase'}
+                icon={<MyIcon name={'common/addLight'} w={'13px'} />}
+                isDisabled
               />
             ) : template.flowNodeType === 'toolSet' ? (
               <>

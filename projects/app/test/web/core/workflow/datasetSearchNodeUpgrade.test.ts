@@ -5,7 +5,7 @@ import { DatasetTagFilterVersionEnum } from '@fastgpt/global/core/dataset/consta
 import {
   getDatasetSearchFilterVersion,
   upgradeLegacyDatasetSearchInputs
-} from '@/web/core/workflow/datasetSearchNodeUpgrade';
+} from '@/global/core/workflow/datasetFilter';
 
 const datasetInput = {
   key: NodeInputKeyEnum.datasetSelectList,

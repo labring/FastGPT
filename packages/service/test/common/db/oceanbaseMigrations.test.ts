@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '../../../common/db/dalRuntime';
@@ -50,13 +51,28 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       }
     });
 
+    const expectedMainMigrationIds = coreOceanBaseDdlMigrations
+      .filter((migration) => migration.datasource === 'main')
+      .map((migration) => migration.id);
+    expect(expectedMainMigrationIds).toEqual(
+      expect.arrayContaining([
+        '20261208_0001_app_registrations',
+        '20261215_0200_s3_moderation',
+        '20261215_0600_openapi_mcp_chat_pref',
+        '20261215_0800_dataset_tags_synonyms',
+        '20261215_1100_eval_sandbox',
+        '20261215_1300_cancel_group_org',
+        '20261215_1400_resource_permissions',
+        '20261215_1500_identity_team_core'
+      ])
+    );
     expect(report).toEqual({
       scope: 'core',
       logMode: 'shared',
       datasources: [
         {
           datasource: 'main',
-          applied: ['20261208_0001_app_registrations'],
+          applied: expectedMainMigrationIds,
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -66,5 +82,27 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(acquiredKeys).toEqual(['ob-ddl-migration:core:main']);
     expect(executedSql.some((s) => s.includes('`_fg_migrations`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`app_registrations`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_download_aliases`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_upload_sessions`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_synonym_mappings`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`eval_items`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`evals`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`agent_sandbox_instances_v3`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`account_cancellation`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_member_groups`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_group_members`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_orgs`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_org_members`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`resource_permissions`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`users`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`teams`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`team_members`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`user_external_accounts`'))).toBe(true);
   });
 });

@@ -72,6 +72,8 @@ export type ResourceTreePermissionDescendant = Pick<
 
 /** 资源树权限同步端口（DB 无关）：由已迁移领域仓储注入，替代裸 Mongoose `Model`。 */
 export type ResourceTreePermissionAdapter = {
+  /** 适配器回调访问的仓储 Token，供自开事务与会话校验合并推导方言。 */
+  txRepos?: readonly DialectAwareRepoToken[];
   /** 按层读取指定父节点列表的直接子节点（最小树字段）。 */
   findDirectChildren: (params: {
     teamId: string;
@@ -121,6 +123,16 @@ const resolvePermissionTxRepos = (
     ? RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS
     : RESOURCE_PERMISSION_BASE_REPOS;
 
+const mergePermissionTxRepos = (
+  baseRepos: readonly DialectAwareRepoToken[],
+  extraRepos?: readonly DialectAwareRepoToken[]
+): readonly DialectAwareRepoToken[] => {
+  if (!extraRepos || extraRepos.length === 0) {
+    return baseRepos;
+  }
+  return Array.from(new Set([...baseRepos, ...extraRepos]));
+};
+
 /**
  * 权限域事务会话校验单一入口（同步断言，`fastgpt/no-parallel-tx-session` 已识别 `assertDbSession`）：
  * - 传入 `operationName` 时为必填模式：缺省 `tx` 抛出 `${operationName} requires tx`，并校验方言与数据源；
@@ -152,17 +164,22 @@ export const assertDbSession = ({
 const runWithValidatedPermissionTx = <T>({
   tx,
   includeModelCacheInvalidation = false,
+  extraRepos,
   fn
 }: {
   tx?: DbSession;
   includeModelCacheInvalidation?: boolean;
+  extraRepos?: readonly DialectAwareRepoToken[];
   fn: (activeTx: DbSession) => Promise<T>;
 }): Promise<T> => {
   if (tx !== undefined) {
     return fn(tx);
   }
   return runInTransaction(fn, {
-    repos: resolvePermissionTxRepos(includeModelCacheInvalidation)
+    repos: mergePermissionTxRepos(
+      resolvePermissionTxRepos(includeModelCacheInvalidation),
+      extraRepos
+    )
   });
 };
 
@@ -1240,7 +1257,14 @@ export class ResourcePermissionService {
     stopResourceIds?: ReadonlySet<string>;
     tx: DbSession;
   } & ResourceTreePermissionSource): Promise<void> {
-    assertDbSession({ tx, operationName: 'syncResourceTreePermissions' });
+    assertDbSession({
+      tx,
+      operationName: 'syncResourceTreePermissions',
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
+    });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'syncResourceTreePermissions'
@@ -1286,7 +1310,10 @@ export class ResourcePermissionService {
     assertDbSession({
       tx,
       operationName: 'updateResourceCollaborators',
-      repos: resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType }))
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
     });
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1363,7 +1390,10 @@ export class ResourcePermissionService {
     assertDbSession({
       tx,
       operationName: 'moveResourcePermissions',
-      repos: resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType }))
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
     });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1439,7 +1469,11 @@ export class ResourcePermissionService {
     tx?: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
     const touchesModel = affectsModelResourcePermission({ resourceType });
-    assertDbSession({ tx, repos: resolvePermissionTxRepos(touchesModel) });
+    const extraRepos = resourceTreeAdapter?.txRepos;
+    assertDbSession({
+      tx,
+      repos: mergePermissionTxRepos(resolvePermissionTxRepos(touchesModel), extraRepos)
+    });
     // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1453,6 +1487,7 @@ export class ResourcePermissionService {
     await runWithValidatedPermissionTx({
       tx,
       includeModelCacheInvalidation: touchesModel,
+      extraRepos,
       fn: async (activeTx) => {
         const parentCollaborators = effectiveParentId
           ? await this.resourcePermissionRepo.findByResource({

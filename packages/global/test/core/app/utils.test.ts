@@ -123,6 +123,13 @@ describe('getAppType', () => {
     expect(result).toBe('');
   });
 
+  it('should return empty string for non-object config values without throwing TypeError', () => {
+    expect(getAppType(123)).toBe('');
+    expect(getAppType(null)).toBe('');
+    expect(getAppType([])).toBe('');
+    expect(getAppType('workflow')).toBe('');
+  });
+
   it('should prioritize workflow type over workflowTool when both exist', () => {
     const config = {
       nodes: [

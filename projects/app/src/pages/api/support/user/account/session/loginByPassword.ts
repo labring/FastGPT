@@ -9,6 +9,7 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
 import {
   assertPasswordLoginUser,
+  COMPLETE_PASSWORD_LOGIN_TX_REPOS,
   completePasswordLogin,
   finishPasswordLogin
 } from '@fastgpt/service/support/user/account/login/service';
@@ -83,7 +84,8 @@ async function handler(
           fastgpt_sem,
           tx
         });
-      }
+      },
+      { repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS }
     );
 
   const loginResult = userIdForLock

@@ -6,6 +6,7 @@ import {
 } from '@fastgpt/dal/redis/caches/lease';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import { getLogger, LogCategories } from '../../../../common/logger';
 
@@ -39,7 +40,8 @@ export const withChannelWriteLock = async <T>({
   waitTimeoutMs = CHANNEL_WRITE_LOCK_WAIT_TIMEOUT_MS,
   fn
 }: ChannelWriteLockParams<T>): Promise<T> => {
-  const channelOwner = channelType === 'team' ? `team:${tmbId}` : 'system';
+  const normalizedTmbId = normalizeEntityId(String(tmbId));
+  const channelOwner = channelType === 'team' ? `team:${normalizedTmbId}` : 'system';
   try {
     return await channelWriteLease.withConcurrency({
       key: `model-channel-write:${channelOwner}:${channelId}`,

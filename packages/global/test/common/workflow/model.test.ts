@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { addModelNamesToWorkflow } from '@fastgpt/global/common/workflow/model/export';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
-import { isWorkflowModelExpression } from '@fastgpt/global/common/workflow/model/parse';
+import {
+  findWorkflowModelReference,
+  isWorkflowModelExpression,
+  type WorkflowModelCatalogItem
+} from '@fastgpt/global/common/workflow/model/parse';
+import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model/walk';
 import {
   FlowNodeInputTypeEnum,
@@ -1311,5 +1317,121 @@ describe('formatModels', () => {
         modelReferencePolicy: 'validate'
       })
     ).toThrow('Model model is unavailable');
+  });
+
+  it('matches and canonicalizes uppercase 24-hex modelId across format, parse, and export', () => {
+    const otherLlmId = '6b23a389681a1ecb8ac18a70';
+    const llmId = '6b23a389681a1ecb8ac18a73';
+    const rerankId = '6b23a389681a1ecb8ac18a74';
+    const ttsId = '6b23a389681a1ecb8ac18a75';
+    const hexModels: WorkflowModelCatalogItem[] = [
+      { modelId: otherLlmId, model: 'other-llm', type: ModelTypeEnum.llm, isSystem: true },
+      { modelId: llmId, model: 'deepseek-v4.1-flash', type: ModelTypeEnum.llm, isSystem: true },
+      { modelId: rerankId, model: 'bge-reranker', type: ModelTypeEnum.rerank, isSystem: true },
+      { modelId: ttsId, model: 'tts-1', type: ModelTypeEnum.tts, isSystem: true }
+    ];
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'chat-hex',
+        flowNodeType: FlowNodeTypeEnum.chatNode,
+        name: 'Chat Hex',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.aiModelId,
+            label: '',
+            value: llmId.toUpperCase(),
+            renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'agent-hex',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        name: 'Agent Hex',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetParams,
+            label: '',
+            value: {
+              datasets: [{ datasetId: '6b23a389681a1ecb8ac18a99' }],
+              usingReRank: true,
+              rerankModelId: rerankId.toUpperCase()
+            },
+            renderTypeList: [FlowNodeInputTypeEnum.hidden]
+          }
+        ],
+        outputs: []
+      }
+    ];
+    const chatConfig: AppChatConfigType = {
+      ttsConfig: { type: 'model', modelId: ttsId.toUpperCase() }
+    };
+
+    expect(() =>
+      formatModels({
+        nodes,
+        chatConfig,
+        models: hexModels,
+        defaultModelIds: { [ModelTypeEnum.llm]: llmId.toUpperCase() },
+        modelReferencePolicy: 'validate'
+      })
+    ).not.toThrow();
+    expect(nodes[0].inputs[0].value).toBe(llmId);
+    expect((nodes[1].inputs[0].value as Record<string, unknown>).rerankModelId).toBe(rerankId);
+    expect(chatConfig.ttsConfig?.modelId).toBe(ttsId);
+
+    const fallbackNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'chat-fallback',
+        flowNodeType: FlowNodeTypeEnum.chatNode,
+        name: 'Chat Fallback',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.aiModelId,
+            label: '',
+            value: 'missing-model',
+            renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+          }
+        ],
+        outputs: []
+      }
+    ];
+    formatModels({
+      nodes: fallbackNodes,
+      models: hexModels,
+      defaultModelIds: { [ModelTypeEnum.llm]: llmId.toUpperCase() },
+      modelReferencePolicy: 'fallback'
+    });
+    expect(fallbackNodes[0].inputs[0].value).toBe(llmId);
+
+    expect(
+      findWorkflowModelReference({
+        references: [{ modelId: llmId, type: ModelTypeEnum.llm }],
+        type: ModelTypeEnum.llm,
+        modelId: llmId.toUpperCase()
+      })
+    ).toMatchObject({ modelId: llmId });
+
+    const exportNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'chat-export',
+        flowNodeType: FlowNodeTypeEnum.chatNode,
+        name: 'Chat Export',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.aiModelId,
+            label: '',
+            value: llmId.toUpperCase(),
+            renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+          }
+        ],
+        outputs: []
+      }
+    ];
+    addModelNamesToWorkflow({ nodes: exportNodes, models: hexModels });
+    expect(exportNodes[0].inputs.find((i) => i.key === NodeInputKeyEnum.aiModel)?.value).toBe(
+      'deepseek-v4.1-flash'
+    );
   });
 });

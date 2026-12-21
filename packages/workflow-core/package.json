@@ -48,6 +48,10 @@
       "types": "./dist/domain/defaults.d.ts",
       "import": "./dist/domain/defaults.js"
     },
+    "./editor/runtime": {
+      "types": "./dist/editor/runtime.d.ts",
+      "import": "./dist/editor/runtime.js"
+    },
     "./edge/compiler": {
       "types": "./dist/edge/compiler.d.ts",
       "import": "./dist/edge/compiler.js"
@@ -139,6 +143,18 @@
     "./validation": {
       "types": "./dist/validation.d.ts",
       "import": "./dist/validation.js"
+    },
+    "./validation/document": {
+      "types": "./dist/validation/document.d.ts",
+      "import": "./dist/validation/document.js"
+    },
+    "./validation/issues": {
+      "types": "./dist/validation/issues.d.ts",
+      "import": "./dist/validation/issues.js"
+    },
+    "./validation/resource": {
+      "types": "./dist/validation/resource.d.ts",
+      "import": "./dist/validation/resource.js"
     },
     "./validation/model": {
       "types": "./dist/validation/model.d.ts",

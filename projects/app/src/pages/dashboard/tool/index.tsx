@@ -15,6 +15,7 @@ import { delAppById, resumeInheritPer } from '@/web/core/app/api';
 import { AppRoleList } from '@fastgpt/global/support/permission/app/constant';
 import { getCollaboratorList, postUpdateAppCollaborators } from '@/web/core/app/api/collaborator';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isStandardAppFolderType } from '@fastgpt/global/core/app/type';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import JsonImportModal from '@/pageComponents/dashboard/agent/JsonImportModal';
@@ -70,7 +71,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
   const folderDepthLimitTip = t('common:folder_depth_limit_tip');
   // 与 Agent 列表一致：目录内只看该目录的写权限，避免详情未返回时退回团队创建权限。
   const hasCreatePer = parentId
-    ? Boolean(folderDetail?.permission.hasWritePer && folderDetail.type !== AppTypeEnum.httpPlugin)
+    ? Boolean(folderDetail?.permission.hasWritePer && isStandardAppFolderType(folderDetail.type))
     : Boolean(userInfo?.team.permission.hasAppCreatePer);
 
   const {

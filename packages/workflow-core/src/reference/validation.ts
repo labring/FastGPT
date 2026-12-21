@@ -134,8 +134,8 @@ const createInputReferenceCheck = ({
 
 /**
  * 统一检查输入引用的格式、来源、类型和作用域，兼容 Document 的 output key 与画布的 output id。
- * 只返回诊断，不修改输入；严格校验和客户端的有效值归一化共用此规则。
- * 调用方传入引用选择器或旧版整项标签筛选引用；文本插值由编辑器独立提示。
+ * 只返回诊断，不修改输入。严格校验和 CLI 本地试运行共用此规则。
+ * 调用方按字段语义传入结构化引用或从文本提取出的引用列表。
  */
 export const getWorkflowInputReferenceDiagnostics = (
   context: InputReferenceContext
@@ -166,7 +166,7 @@ export const createDynamicOptionReferenceCheck = (context: InputReferenceContext
 };
 
 /**
- * 按检查场景生成有效值快照：AI 保留失效引用报错，客户端将普通引用视为未引用，多引用只保留有效项。
+ * 按检查场景生成有效值快照：发布和 AI 校验保留失效引用报错，显式选择 asEmpty 时仅保留有效项。
  * 处理引用选择器和旧版整项标签筛选引用；文本插值及结构化 Secret 引用原样保留。
  * 调用方必须显式传入策略，避免共享入口因遗漏场景而使用错误语义。
  * 清空失效默认引用时同时移除 defaultValue，避免后续必填、模型和资源检查再次回退到旧值。

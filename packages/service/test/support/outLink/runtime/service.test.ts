@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+import { createServerTranslator } from '@fastgpt/service/common/i18n/server';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -490,7 +492,7 @@ describe('runOutlinkRuntime', () => {
     vi.useFakeTimers();
     try {
       const resolveQuery = vi.fn();
-      const respond: OutlinkResponder = vi.fn(async () => new Promise(() => {}));
+      const respond: OutlinkResponder = vi.fn(async () => new Promise<void>(() => {}));
       respond.startTimeoutMs = 1000;
 
       const result = runOutlinkRuntime({
@@ -601,6 +603,48 @@ describe('runOutlinkRuntime', () => {
     );
   });
 
+  it('translates a scheduling error before delivering the final Wechat reply', async () => {
+    const key = 'common:api_error.workflow_step_limit';
+    const client = new ILinkClient('https://ilinkai.weixin.qq.com', 'bot-token');
+    const send = vi.spyOn(client, 'sendMessage').mockResolvedValue(undefined);
+    const adapter = createWechatOutlinkAdapter({
+      client,
+      appId: 'app-id',
+      jobData: {
+        shareId: outLinkConfig.shareId,
+        userId: message.chatUserId,
+        contextToken: 'context-1',
+        lastMsgId: message.messageId,
+        items: [{ type: 1, text_item: { text: 'hello' } }]
+      }
+    });
+    const dispatch = vi.mocked(dispatchWorkFlow).getMockImplementation()!;
+    vi.mocked(dispatchWorkFlow).mockImplementationOnce(async (props) => {
+      const result = await dispatch(props);
+      return {
+        ...result,
+        scheduleError: new UserError(key),
+        workflowRuntimeSummary: { ...result.workflowRuntimeSummary, errorCount: 1, errorText: key }
+      };
+    });
+    const { t } = await createServerTranslator({
+      resourceLoaders: generatedLoaders,
+      locale: 'en',
+      namespaces: []
+    });
+    const english = 'The workflow reached its step limit. Check the loop logic.';
+    await runOutlinkRuntime({
+      outLinkConfig,
+      message: await adapter.normalizeMessage(),
+      respond: adapter.respond,
+      translateError: t
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'App run error: ' + english })
+    );
+  });
+
   it('does not retry sendMessage or log errmsg across the real Wechat responder chain on -14', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -678,7 +722,7 @@ describe('dispatchOutlinkProviderMessage', () => {
       onMessage: vi.fn().mockResolvedValue({ status: 'duplicate' }),
       outLinkConfig: outLinkConfig as any,
       message,
-      respond: vi.fn(),
+      respond: vi.fn<OutlinkResponder>(),
       onProcessingError: vi.fn(),
       onResponseError: vi.fn(),
       onMessageResult

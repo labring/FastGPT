@@ -47,8 +47,9 @@ const getEntityId = (value: unknown, specificKey?: string) =>
   (specificKey ? getStringValue(getObjectValue(value, specificKey)) : undefined) ??
   getStringValue(getObjectValue(value, 'id'));
 
-/** 资源快照统一按 type + id 去重。 */
-export const getAppResourceKey = (resource: AppResource) => `${resource.type}:${resource.id}`;
+/** 资源快照统一按 type + 规范化 id 去重。 */
+export const getAppResourceKey = (resource: AppResource) =>
+  `${resource.type}:${normalizeEntityId(resource.id)}`;
 
 /** 从应用资源快照读取规范化后的稳定模型 ID。 */
 export const getAppResourceModelIds = (resources: unknown): string[] =>
@@ -92,7 +93,12 @@ const normalizeToolNames = (toolNames?: string[]) => {
 };
 
 const normalizeAppResource = (resource: AppResource): AppResource => {
-  if (resource.type !== 'tool') return resource;
+  if (resource.type !== 'tool') {
+    return {
+      ...resource,
+      id: normalizeEntityId(resource.id)
+    };
+  }
 
   // MCP/HTTP 节点保存的是 child tool id，但权限主体是 toolset app。
   // 快照落库和读取都统一到 parent id，避免同一资源在差量比较时被拆成两条。
@@ -105,7 +111,7 @@ const normalizeAppResource = (resource: AppResource): AppResource => {
   ]);
   return {
     type: 'tool',
-    id: normalizedTool?.id ?? resource.id,
+    id: normalizeEntityId(normalizedTool?.id ?? resource.id),
     ...(toolNames ? { data: { toolNames } } : {})
   };
 };
@@ -128,7 +134,10 @@ export const mergeAppResources = (resources: AppResourcesType): AppResourcesType
       resourceMap.set(key, { type: 'tool', id: normalizedResource.id });
       return;
     }
-    if (!current.data?.toolNames) return;
+    if (!current.data?.toolNames) {
+      resourceMap.set(key, { type: 'tool', id: normalizedResource.id });
+      return;
+    }
 
     resourceMap.set(key, {
       type: 'tool',
@@ -250,7 +259,7 @@ export const extractAppResources = ({
   const addModelReference = (modelId: unknown) => {
     const canonicalId = extractStaticModelId(modelId);
     if (canonicalId) {
-      addResource({ type: 'model', id: normalizeEntityId(canonicalId) });
+      addResource({ type: 'model', id: canonicalId });
     }
   };
 
@@ -386,7 +395,10 @@ export const resolveStoredAppResources = ({
   });
   return mergeAppResources([
     ...extracted,
-    ...getLegacySkillIds(resourceRefs).map((id) => ({ type: 'skill' as const, id }))
+    ...getLegacySkillIds(resourceRefs).map((id) => ({
+      type: 'skill' as const,
+      id
+    }))
   ]);
 };
 

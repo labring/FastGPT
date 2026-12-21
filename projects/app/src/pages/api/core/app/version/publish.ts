@@ -1,9 +1,13 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
-import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import {
+  assertWorkflowDocumentStructure,
+  getWorkflowDraftEdges
+} from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
@@ -37,7 +41,8 @@ import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/data
 import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
-  normalizeAppWorkflow,
+  normalizeAppWorkflowForWrite,
+  resolveChatConfigTtsForSave,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -51,7 +56,7 @@ import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
-import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
+import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import {
   assertNodesTeamSecretAccess,
   type TeamSecretInspectableNode
@@ -79,10 +84,11 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       edges = [],
       chatConfig,
       referenceSnapshots,
-      isPublish,
+      isPublish: requestedPublish,
       versionName,
       autoSave,
-      returnWorkflow
+      returnWorkflow,
+      sourceVersionId
     }
   } = parseApiInput({
     req,
@@ -97,12 +103,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   const teamId = String(app.teamId);
   const normalizedWorkflow =
     app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
-      ? normalizeAppWorkflow({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
+      ? normalizeAppWorkflowForWrite({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
       : migrateWorkflowToCurrent({ nodes, edges, chatConfig, referenceSnapshots });
-  assertWorkflowDocumentStructure(normalizedWorkflow);
-  if (isPublish && hasDebugToolInNodes(normalizedWorkflow.nodes)) {
-    return Promise.reject(i18nT('app:publish_remove_debug_tool_tip'));
-  }
+  // 自动保存优先于发布标记。编辑中的图可能暂时不完整，只有正式发布才要求可执行。
+  const isPublish = !autoSave && !!requestedPublish;
+  if (isPublish) assertWorkflowDocumentStructure(normalizedWorkflow);
+  else normalizedWorkflow.edges = getWorkflowDraftEdges(normalizedWorkflow);
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({
     actor: { teamId, tmbId, isRoot },
@@ -141,13 +147,22 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       teamId,
       tmbId
     });
-    const compactedSnapshots = compactWorkflowReferenceSnapshots({
+    // 与保存共用同一份快照。旧客户端省略快照时，不能把已删除的 ID 误绑到同名新输出。
+    const snapshots =
+      referenceSnapshots === undefined
+        ? (draftVersion?.referenceSnapshots ?? [])
+        : normalizedWorkflow.referenceSnapshots;
+    // 旧引用转换只作用于本次尝试的节点副本，事务重试仍从原请求解析。
+    const workflow = {
       ...normalizedWorkflow,
-      referenceSnapshots:
-        referenceSnapshots === undefined
-          ? (draftVersion?.referenceSnapshots ?? [])
-          : normalizedWorkflow.referenceSnapshots
-    });
+      nodes: isPublish ? structuredClone(normalizedWorkflow.nodes) : normalizedWorkflow.nodes,
+      referenceSnapshots: snapshots
+    };
+    if (isPublish) {
+      const error = prepareWorkflowPublication(workflow, app.type);
+      if (error) throw new UserConfigError(error);
+    }
+    const compactedSnapshots = compactWorkflowReferenceSnapshots(workflow);
     const resources = await resolveAppResourcesByPermission({
       appId,
       extracted,
@@ -155,19 +170,36 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       tmbId,
       teamId,
       isRoot,
-      blockOnUnauthorized: !autoSave && !!isPublish,
+      blockOnUnauthorized: isPublish,
       modelHandle,
       tx,
       draftVersion
     });
-    return { referenceSnapshots: compactedSnapshots, resources };
+    const chatConfigToPersist = await resolveChatConfigTtsForSave({
+      appId,
+      publishedVersionId: app.publishedVersionId,
+      sourceVersionId,
+      draftVersion,
+      nextChatConfig: normalizedWorkflow.chatConfig,
+      tx
+    });
+    return {
+      nodes: workflow.nodes,
+      referenceSnapshots: compactedSnapshots,
+      resources,
+      chatConfig: chatConfigToPersist
+    };
   };
 
-  /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
+  /** 从本次写入的快照构造回执，始终返回最新 versionId 供客户端推进来源基线；仅在 returnWorkflow 时补全工作流详情。 */
   const createSaveResponse = async (
     savedVersion: AppVersionWorkflowInput | undefined
   ): Promise<PublishAppResponseType> => {
     if (!savedVersion) return;
+    const versionId = String(savedVersion._id);
+    if (!returnWorkflow) {
+      return PublishAppResponseSchema.parse({ versionId });
+    }
 
     const workflow = normalizeAppVersionWorkflow(savedVersion, app.type);
     await rewriteAppWorkflowToDetail({
@@ -179,7 +211,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ workflow });
+    return PublishAppResponseSchema.parse({ versionId, workflow });
   };
 
   if (autoSave) {
@@ -190,9 +222,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           data: {
             tmbId,
             appId,
-            nodes: normalizedWorkflow.nodes,
             edges: normalizedWorkflow.edges,
-            chatConfig: normalizedWorkflow.chatConfig,
             versionName: i18nT('app:auto_save'),
             time: new Date(),
             ...metadata
@@ -206,7 +236,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           tx
         });
         if (!updated) throw AppErrEnum.unExist;
-        return returnWorkflow ? version : undefined;
+        return version;
       },
       {
         repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
@@ -250,9 +280,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       const version = await injectRepo(AppVersionRepoToken).create({
         data: {
           appId,
-          nodes: normalizedWorkflow.nodes,
           edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
           isPublish,
           versionName,
           tmbId,
@@ -289,7 +317,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx
       });
       if (!updated) throw AppErrEnum.unExist;
-      return returnWorkflow ? version : undefined;
+      return version;
     },
     {
       repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],

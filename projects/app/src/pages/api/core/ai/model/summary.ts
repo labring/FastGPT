@@ -1,5 +1,6 @@
 import { authModelViewer } from '@/service/core/ai/model/auth';
 import { NextAPI } from '@/service/middleware/entry';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   GetModelSummariesBodySchema,
   GetModelSummariesResponseSchema,
@@ -47,7 +48,7 @@ export async function handler(
       const baseline = await getAppDraftResourceBaseline({ appId, modelHandle });
       baseline.forEach((resource) => {
         if (resource.type === 'model') {
-          appBaselineModelIds.add(resource.id);
+          appBaselineModelIds.add(normalizeEntityId(resource.id));
         }
       });
     } catch (error) {
@@ -60,7 +61,9 @@ export async function handler(
     models: modelIds.map((modelId) => {
       const model = modelHandle.findModelData({ modelId });
       if (!model) return { modelId, status: 'deleted' };
-      const isPermitted = authorizedIds.has(modelId) || appBaselineModelIds.has(modelId);
+      const canonicalModelId = normalizeEntityId(model.modelId);
+      const isPermitted =
+        authorizedIds.has(canonicalModelId) || appBaselineModelIds.has(canonicalModelId);
       return {
         modelId,
         isUpcomingDeprecation: isSystemModel(model) ? model.isUpcomingDeprecation : undefined,

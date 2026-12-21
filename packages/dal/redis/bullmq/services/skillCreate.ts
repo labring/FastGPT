@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import { defaultRemoveOnComplete, defaultRemoveOnFail, defaultWorkerOptions } from '../options';
@@ -34,7 +35,13 @@ export class SkillCreateMQService {
 
   /** 投递以 skillId 去重的 Skill 创建任务，并清理已经完成的旧任务。 */
   async addJob(data: AgentSkillCreateJobData) {
-    const skillId = String(data.skillId);
+    const skillId = normalizeEntityId(String(data.skillId));
+    const normalizedData: AgentSkillCreateJobData = {
+      ...data,
+      skillId,
+      teamId: normalizeEntityId(String(data.teamId)),
+      tmbId: normalizeEntityId(String(data.tmbId))
+    };
     const queue = this.getQueue();
     const existingJob = await queue.getJob(skillId);
     if (existingJob) {
@@ -45,7 +52,7 @@ export class SkillCreateMQService {
       await existingJob.remove();
     }
 
-    return queue.add(skillId, data, {
+    return queue.add(skillId, normalizedData, {
       jobId: skillId
     });
   }

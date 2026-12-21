@@ -77,7 +77,8 @@ export const getAIApi = (props?: {
       baseURL: baseUrl,
       apiKey,
       timeout,
-      maxRetries: 2,
+      // 统一关闭 OpenAI SDK 默认重试，由 AI Proxy / 上层业务按需控制重试，避免多层重试叠加放大请求和日志。
+      maxRetries: 0,
       defaultHeaders:
         defaultHeaders && Object.keys(defaultHeaders).length > 0 ? defaultHeaders : undefined,
       ...(guardedLegacyEndpoint ? { fetch: safeLegacyFetch } : {})
@@ -108,7 +109,7 @@ export const getAxiosConfig = (props?: { userKey?: OpenaiAccountType }) => {
  */
 export type AiproxyScopeModelInput =
   | AIModelDataType
-  | { isSystem?: boolean; tmbId?: string | null; scope?: string }
+  | { isSystem?: boolean; tmbId?: string | null; scope?: string; requestUrl?: string }
   | undefined;
 
 export const getAiproxyScopeHeaders = (

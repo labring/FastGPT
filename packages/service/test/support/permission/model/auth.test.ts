@@ -636,6 +636,33 @@ describe('assertAuthModels', () => {
       displayMessage: 'Model type mismatch: Custom'
     });
   });
+
+  it('deduplicates resolved models across mixed-case 24-hex duplicates in assertAuthModels while preserving raw denied keys in authModels', async () => {
+    const first = await createModel({ ...owner, modelData: draft });
+    const second = await createModel({
+      ...owner,
+      modelData: { ...draft, model: 'second-model' }
+    });
+    const forbidden = await createModel({
+      ...owner,
+      tmbId: otherTmbId,
+      modelData: { ...draft, model: 'forbidden-model' }
+    });
+
+    const { models } = await assertAuthModels({
+      actor,
+      modelIds: [first.modelId, second.modelId, first.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(models.map((item) => item.modelId)).toEqual([first.modelId, second.modelId]);
+
+    const denied = await authModels({
+      actor,
+      modelIds: [first.modelId, forbidden.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(denied).toEqual([forbidden.modelId.toUpperCase()]);
+  });
 });
 
 describe('getAuthorizedModelIds', () => {
@@ -689,5 +716,68 @@ describe('getAuthorizedModelIds', () => {
       await getAuthorizedModelIds({ actor: outLinkActor, handle, includeInactive: true })
     ).toEqual(new Set());
     expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(cached);
+  });
+
+  it('normalizes teamId and tmbId in member model cache across warmup and clearing', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    const upperActor = {
+      ...actor,
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase()
+    };
+
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(
+      await getTmpDataCollection().countDocuments({
+        dataId: new RegExp(`^my_models--${teamId}--${tmbId}$`, 'i')
+      })
+    ).toBe(1);
+    const cached = await getTmpDataCollection().findOne({
+      dataId: `my_models--${teamId}--${tmbId}`
+    });
+    expect(cached?.data).toMatchObject({ teamId, tmbId });
+
+    await grant(created.modelId, tmbId);
+    const clearedLower = await clearMemberModelsCache({ teamId });
+    expect(clearedLower.deletedCount).toBe(1);
+
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual(
+      []
+    );
+
+    const clearedUpper = await clearMemberModelsCache({ teamId: teamId.toUpperCase() });
+    expect(clearedUpper.deletedCount).toBe(1);
+  });
+
+  it('normalizes uppercase 24-hex modelIds when reading member model cache', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    await grant(created.modelId, tmbId);
+
+    // 模拟历史脏缓存中包含大写 24-hex modelId
+    await getTmpDataCollection().insertOne({
+      dataId: `my_models--${teamId}--${tmbId}`,
+      data: {
+        teamId,
+        tmbId,
+        modelIds: [created.modelId.toUpperCase()],
+        catalogVersion: handle.version,
+        hasManagePer: false
+      },
+      expireAt: new Date(Date.now() + 60_000)
+    });
+
+    const authorizedIds = await getAuthorizedModelIds({ actor, handle });
+    expect(authorizedIds.has(created.modelId)).toBe(true);
+    expect(await authModels({ actor, modelIds: [created.modelId.toUpperCase()], handle })).toEqual(
+      []
+    );
   });
 });

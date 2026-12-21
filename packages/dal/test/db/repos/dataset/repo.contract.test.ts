@@ -44,6 +44,54 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
+  it('权限任务只接受本库当前批次，普通查询仅返回切换方向', async () => {
+    const teamId = createEntityId();
+    const { _id: datasetId } = await repo.create({
+      data: { teamId, tmbId: createEntityId(), name: 'switch' }
+    });
+    const scope = { teamId, datasetId };
+    const task = {
+      enable: true,
+      progress: { runId: createEntityId(), step: 0, managed: { patch: { permissionSync: true } } }
+    };
+    expect(
+      await repo.advancePermissionTask({ ...scope, teamId: createEntityId(), next: task })
+    ).toBe(false);
+    expect(await repo.advancePermissionTask({ ...scope, datasetId: 'bad-id', next: task })).toBe(
+      false
+    );
+    expect(await repo.advancePermissionTask({ ...scope, teamId: 'bad-id', next: task })).toBe(
+      false
+    );
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(true);
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
+    expect((await repo.findById({ id: datasetId }))?.collectionPermissionTask).toEqual({
+      enable: true
+    });
+    expect(await repo.findCollectionPermissionFlag(scope)).toEqual({
+      _id: datasetId,
+      collectionPermissionEnabled: false,
+      collectionPermissionTask: { enable: true }
+    });
+    expect((await repo.iteratePermissionTasks(600000).next()).done).toBe(true);
+    const next = {
+      enable: true,
+      progress: { ...task.progress, step: 1, building: true, source: 'snapshot' }
+    };
+    expect(await repo.advancePermissionTask({ ...scope, expected: task, next })).toBe(true);
+    expect(await repo.advancePermissionTask({ ...scope, expected: task })).toBe(false);
+    expect(
+      await repo.advancePermissionTask({ ...scope, expected: { ...next, enable: false } })
+    ).toBe(false);
+    expect(await repo.advancePermissionTask({ ...scope, expected: next })).toBe(true);
+    expect(await repo.findCollectionPermissionFlag(scope)).toEqual({
+      _id: datasetId,
+      collectionPermissionEnabled: true
+    });
+    await repo.markDeleted({ teamId, datasetIds: [datasetId], deleteTime: new Date() });
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
+  });
+
   it('creates datasets preserving optional avatar/ancestorIds invariants, updates partial config/apiDatasetServer, and clears VLM', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1257,6 +1305,17 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         true
       );
 
+      const tasks = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          const pending = [];
+          for await (const row of repo.iteratePermissionTasks(600000)) pending.push(row);
+          return pending;
+        }
+      });
+      expect(tasks.explain.usesIndex('fg_dataset_permission_task')).toBe(true);
+
       const explainAncestor = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1305,6 +1364,9 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         );
         expect(created.name).toBe('Hybrid Dataset');
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.advancePermissionTask({ teamId: 'invalid', datasetId: 'invalid', tx })
+        );
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
         await assertRejectsOceanBaseTx((tx) =>
           repo.consumeWebsiteRebuild({ teamId, datasetId: 'invalid', updateTime: new Date(), tx })

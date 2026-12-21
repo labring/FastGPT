@@ -452,7 +452,11 @@ export class MongoS3DownloadAliasRepository
       await this.model.bulkWrite(
         chunk.map((item) => ({
           updateOne: {
-            filter: { aliasId: item.aliasId },
+            filter: {
+              aliasId: item.aliasId,
+              // 与读路径统一按服务端 $$NOW 判活，防止 TTL 后台尚未清理的已过期别名通过续租复活。
+              ...ACTIVE_PURGE_AT_EXPR
+            },
             update: {
               $set: {
                 updateTime: item.lastIssuedAt,

@@ -25,7 +25,7 @@ import {
 } from '../../src/reference/service';
 import { validateWorkflow } from '../../src/validation/index';
 import { addNodeFromTemplate } from '../../src/node/add';
-import { assertExecutionEdge } from '../../src/edge/validation';
+import { assertExecutionEdge } from '../edge/assertion';
 import aiWorkflow from '../fixtures/basic-ai/workflow.json';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createEmptyTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';

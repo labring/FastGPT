@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { QueueNames } from '../names';
 import {
@@ -29,7 +30,7 @@ export const buildWorkflowScheduleJobId = ({
 }: {
   appId: string;
   slotTime: number;
-}): string => `workflow-schedule-${appId}-${slotTime}`;
+}): string => `workflow-schedule-${normalizeEntityId(String(appId))}-${slotTime}`;
 
 /**
  * 后台异步工作流队列服务（定时触发等非实时工作流，与在线实时对话队列物理隔离）。
@@ -74,7 +75,9 @@ export class WorkflowAsyncMQService {
     slotTime: number;
     publishedVersionId?: string;
   }): Promise<Job<WorkflowAsyncJobData>> {
-    const normalizedAppId = String(appId);
+    const normalizedAppId = normalizeEntityId(String(appId));
+    const normalizedPublishedVersionId =
+      publishedVersionId !== undefined ? normalizeEntityId(String(publishedVersionId)) : undefined;
     const jobId = buildWorkflowScheduleJobId({
       appId: normalizedAppId,
       slotTime
@@ -83,7 +86,9 @@ export class WorkflowAsyncMQService {
       kind: 'scheduleTrigger',
       appId: normalizedAppId,
       slotTime,
-      ...(publishedVersionId !== undefined ? { publishedVersionId } : {})
+      ...(normalizedPublishedVersionId !== undefined
+        ? { publishedVersionId: normalizedPublishedVersionId }
+        : {})
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME, payload, {

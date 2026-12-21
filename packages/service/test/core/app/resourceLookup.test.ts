@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { APP_COLLECTION_NAME, deleteAppDocs } from '@test/utils/appFixture';
 import { deleteAppVersionDocs, getAppVersionCollection } from '@test/utils/appVersionFixture';
 import {
   countTeamAppsByPublishedResourceGroups,
   findPublishedAppVersionNames,
+  findPublishedVersionModelResources,
   findTeamAppsByPublishedResource,
-  getAppPublishedResourceType
+  getAppPublishedResourceType,
+  iteratePublishedVersionModelResources
 } from '@fastgpt/service/core/app/resourceLookup';
 
 const teamId = new Types.ObjectId('65f000000000000000000071');
@@ -309,5 +314,265 @@ describe('findTeamAppsByPublishedResource', () => {
 
     expect(apps.map((app) => String(app._id))).toEqual([String(appId)]);
     expect(counts.get('tool-with-null-name')).toBe(1);
+  });
+
+  it('normalizes uppercase and mixed-case dataset IDs in persisted snapshots so reverse lookup hits regardless of order', async () => {
+    const cases = [
+      { label: 'upper-only', order: (id: string) => [id.toUpperCase()] },
+      { label: 'upper-then-lower', order: (id: string) => [id.toUpperCase(), id] },
+      { label: 'lower-then-upper', order: (id: string) => [id, id.toUpperCase()] }
+    ];
+
+    for (const item of cases) {
+      const dsId = new Types.ObjectId().toHexString();
+      const targetAppId = new Types.ObjectId();
+      const targetVersionId = new Types.ObjectId();
+      const rawDatasets = item.order(dsId).map((datasetId) => ({ datasetId }));
+      const nodes = [
+        {
+          nodeId: `ds-${item.label}`,
+          name: 'Dataset Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          inputs: [{ key: NodeInputKeyEnum.datasetSelectList, value: rawDatasets }],
+          outputs: []
+        }
+      ];
+
+      const resources = extractAppResources({ nodes });
+      expect(resources).toEqual([{ type: 'dataset', id: dsId }]);
+      // 保留节点原始输入，仅在持久化资源快照中归一 ID
+      expect(nodes[0].inputs[0].value).toEqual(rawDatasets);
+
+      await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertOne({
+        _id: targetAppId,
+        teamId,
+        tmbId,
+        name: `App ${item.label}`,
+        type: 'workflow',
+        publishedVersionId: targetVersionId,
+        deleteTime: null
+      });
+      await getAppVersionCollection().insertOne({
+        _id: targetVersionId,
+        appId: targetAppId,
+        tmbId,
+        time: new Date(),
+        isPublish: true,
+        resources
+      });
+
+      const { apps, counts } = await findTeamAppsByPublishedResource({
+        teamId: String(teamId),
+        type: 'dataset',
+        ids: dsId
+      });
+      expect(apps.map((app) => String(app._id))).toEqual([String(targetAppId)]);
+      expect(counts.get(dsId)).toBe(1);
+
+      const upperQuery = await findTeamAppsByPublishedResource({
+        teamId: String(teamId).toUpperCase(),
+        type: 'dataset',
+        ids: dsId.toUpperCase()
+      });
+      expect(upperQuery.apps.map((app) => String(app._id))).toEqual([String(targetAppId)]);
+      expect(upperQuery.counts.get(dsId.toUpperCase())).toBe(1);
+
+      const groupCounts = await countTeamAppsByPublishedResourceGroups({
+        teamId: String(teamId),
+        resourceGroups: [{ id: dsId, isOwner: true, resources: [{ type: 'dataset', id: dsId }] }]
+      });
+      expect(groupCounts.get(dsId)).toBe(1);
+
+      const upperGroupCounts = await countTeamAppsByPublishedResourceGroups({
+        teamId: String(teamId).toUpperCase(),
+        resourceGroups: [
+          {
+            id: dsId.toUpperCase(),
+            isOwner: true,
+            resources: [{ type: 'dataset', id: dsId.toUpperCase() }]
+          }
+        ]
+      });
+      expect(upperGroupCounts.get(dsId.toUpperCase())).toBe(1);
+    }
+  });
+
+  it('matches published model resources across hex and non-hex modelIds while preserving non-hex case sensitivity', async () => {
+    const modelId = new Types.ObjectId().toHexString();
+    const secondAppId = new Types.ObjectId();
+    const secondVersionId = new Types.ObjectId();
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany([
+      {
+        _id: appId,
+        teamId,
+        tmbId,
+        name: 'App using hex model',
+        type: 'workflow',
+        publishedVersionId,
+        deleteTime: null
+      },
+      {
+        _id: secondAppId,
+        teamId,
+        tmbId,
+        name: 'App using non-hex model',
+        type: 'workflow',
+        publishedVersionId: secondVersionId,
+        deleteTime: null
+      }
+    ]);
+    await getAppVersionCollection().insertMany([
+      {
+        _id: publishedVersionId,
+        appId,
+        tmbId,
+        time: new Date('2026-08-22T00:00:00.000Z'),
+        isPublish: true,
+        resources: [
+          { type: 'model', id: modelId },
+          { type: 'skill', id: 'Skill-Exact' }
+        ]
+      },
+      {
+        _id: secondVersionId,
+        appId: secondAppId,
+        tmbId,
+        time: new Date('2026-08-22T00:00:00.000Z'),
+        isPublish: true,
+        resources: [{ type: 'model', id: 'GPT-4o' }]
+      }
+    ]);
+
+    const versionIds = [String(publishedVersionId), String(secondVersionId)];
+    const collectIterated = async (modelIds: string[]) => {
+      const items: unknown[] = [];
+      for await (const resources of iteratePublishedVersionModelResources({
+        versionIds,
+        modelIds
+      })) {
+        items.push(resources);
+      }
+      return items;
+    };
+
+    const nonHexOnly = await findPublishedVersionModelResources({
+      versionIds,
+      modelIds: ['GPT-4o']
+    });
+    expect([...nonHexOnly.keys()]).toEqual([String(secondVersionId)]);
+    expect(await collectIterated(['GPT-4o'])).toHaveLength(1);
+
+    const mixedFound = await findPublishedVersionModelResources({
+      versionIds,
+      modelIds: [modelId.toUpperCase(), 'GPT-4o']
+    });
+    expect([...mixedFound.keys()].sort()).toEqual([...versionIds].sort());
+    expect(await collectIterated([modelId.toUpperCase(), 'GPT-4o'])).toHaveLength(2);
+
+    // 非 24-hex 资源 ID 保持大小写敏感
+    const nonHexMismatch = await findTeamAppsByPublishedResource({
+      teamId: String(teamId),
+      type: 'skill',
+      ids: 'skill-exact'
+    });
+    expect(nonHexMismatch.apps).toHaveLength(0);
+  });
+
+  it('matches legacy uppercase and mixed-case 24-hex published snapshots in both list and group lookups while keeping non-hex exact', async () => {
+    const dsId = new Types.ObjectId().toHexString();
+    const mixedDsId = `${dsId.slice(0, 12).toUpperCase()}${dsId.slice(12)}`;
+    const upperAppId = new Types.ObjectId();
+    const upperVersionId = new Types.ObjectId();
+    const mixedAppId = new Types.ObjectId();
+    const mixedVersionId = new Types.ObjectId();
+    const skillAppId = new Types.ObjectId();
+    const skillVersionId = new Types.ObjectId();
+
+    await connectionMongo.connection.collection(APP_COLLECTION_NAME).insertMany([
+      {
+        _id: upperAppId,
+        teamId,
+        tmbId,
+        name: 'Legacy upper snapshot app',
+        type: 'workflow',
+        publishedVersionId: upperVersionId,
+        deleteTime: null
+      },
+      {
+        _id: mixedAppId,
+        teamId,
+        tmbId,
+        name: 'Legacy mixed snapshot app',
+        type: 'workflow',
+        publishedVersionId: mixedVersionId,
+        deleteTime: null
+      },
+      {
+        _id: skillAppId,
+        teamId,
+        tmbId,
+        name: 'Exact skill app',
+        type: 'workflow',
+        publishedVersionId: skillVersionId,
+        deleteTime: null
+      }
+    ]);
+    await getAppVersionCollection().insertMany([
+      {
+        _id: upperVersionId,
+        appId: upperAppId,
+        tmbId,
+        time: new Date('2026-08-23T00:00:00.000Z'),
+        isPublish: true,
+        resources: [{ type: 'dataset', id: dsId.toUpperCase() }]
+      },
+      {
+        _id: mixedVersionId,
+        appId: mixedAppId,
+        tmbId,
+        time: new Date('2026-08-23T00:00:00.000Z'),
+        isPublish: true,
+        resources: [{ type: 'dataset', id: mixedDsId }]
+      },
+      {
+        _id: skillVersionId,
+        appId: skillAppId,
+        tmbId,
+        time: new Date('2026-08-23T00:00:00.000Z'),
+        isPublish: true,
+        resources: [{ type: 'skill', id: 'Skill-Exact' }]
+      }
+    ]);
+
+    const expectedAppIds = [String(upperAppId), String(mixedAppId)].sort();
+    for (const queryId of [dsId, dsId.toUpperCase(), mixedDsId]) {
+      const res = await findTeamAppsByPublishedResource({
+        teamId: String(teamId),
+        type: 'dataset',
+        ids: queryId
+      });
+      expect(res.apps.map((app) => String(app._id)).sort()).toEqual(expectedAppIds);
+      expect(res.counts.get(queryId)).toBe(2);
+    }
+
+    const groupCounts = await countTeamAppsByPublishedResourceGroups({
+      teamId: String(teamId),
+      resourceGroups: [
+        { id: dsId, isOwner: true, resources: [{ type: 'dataset', id: dsId }] },
+        {
+          id: dsId.toUpperCase(),
+          isOwner: true,
+          resources: [{ type: 'dataset', id: dsId.toUpperCase() }]
+        },
+        {
+          id: 'non-hex-mismatch',
+          isOwner: true,
+          resources: [{ type: 'skill', id: 'skill-exact' }]
+        }
+      ]
+    });
+    expect(groupCounts.get(dsId)).toBe(2);
+    expect(groupCounts.get(dsId.toUpperCase())).toBe(2);
+    expect(groupCounts.get('non-hex-mismatch')).toBe(0);
   });
 });

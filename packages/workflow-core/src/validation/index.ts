@@ -1,5 +1,15 @@
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isWorkflowToolSetUnconfigured } from './resourceRules';
+import { findAutomaticLoops } from './cycles';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
-import { NodeInputKeyEnum, VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
+import {
+  NodeInputKeyEnum,
+  VARIABLE_NODE_ID,
+  type WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum,
@@ -13,13 +23,15 @@ import {
   type WorkflowDocument
 } from '@fastgpt/global/core/workflow/type/document';
 import { WorkflowCommandError, type WorkflowDiagnostic } from '../domain/diagnostic';
-import { assertExecutionEdge } from '../edge/validation';
+import { createExecutionEdgeValidator } from '../edge/validation';
+import type { ConditionListItemType } from '@fastgpt/global/core/workflow/template/system/ifElse/type';
 import { VariableConditionEnum } from '@fastgpt/global/core/workflow/template/system/ifElse/constant';
 import { assertParentAssignment } from '../nesting/service';
 import { resolveWorkflowDocumentOutput } from '../reference/codec';
 import { getWorkflowReferenceValues } from '../reference/service';
 import {
   createDynamicOptionReferenceCheck,
+  getWorkflowInputReferenceDiagnostics,
   resolveWorkflowReferenceDocument,
   type WorkflowInvalidReferencePolicy
 } from '../reference/validation';
@@ -29,29 +41,33 @@ import { checkWorkflowModels } from './model';
 import { isVariableUpdateInputMissing } from '@fastgpt/global/common/workflow/variableUpdate';
 import { getWorkflowGlobalVariables } from '@fastgpt/global/common/workflow/editor/variables';
 import {
+  getWorkflowReferenceItemsFromValue,
+  areWorkflowValueTypesCompatible,
   isWorkflowReferenceItem,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
 import { isReferenceOptionFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import type { FormInputConfigItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
-/** 多个入口共享一次图遍历；嵌套起点与工具输入节点遵循 Web 的入口语义。 */
-const getReachableNodeIds = (document: WorkflowDocument, startNodeIds: string[]) => {
-  const outgoing = new Map<string, string[]>();
-  for (const edge of document.executionEdges) {
-    const targets = outgoing.get(edge.source.nodeId) ?? [];
-    targets.push(edge.target.nodeId);
-    outgoing.set(edge.source.nodeId, targets);
-  }
-  const reachable = new Set(startNodeIds);
-  const pending = [...reachable];
+/**
+ * 发布从全部入口开始，编辑器从受影响区的入口及上游边界开始。
+ * 已知可达的节点保留在集合中，无需重复遍历。
+ */
+export const getReachableNodeIds = ({
+  starts,
+  getTargets,
+  reachable = new Set<string>()
+}: {
+  starts: string[];
+  getTargets: (nodeId: string) => readonly string[];
+  reachable?: Set<string>;
+}) => {
+  const pending = [...starts];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    for (const target of outgoing.get(current) ?? []) {
-      if (reachable.has(target)) continue;
-      reachable.add(target);
-      pending.push(target);
-    }
+    if (reachable.has(current)) continue;
+    reachable.add(current);
+    for (const target of getTargets(current)) if (!reachable.has(target)) pending.push(target);
   }
   return reachable;
 };
@@ -61,6 +77,50 @@ const reachabilityIgnoredNodeTypes = new Set<FlowNodeTypeEnum>([
   FlowNodeTypeEnum.globalVariable,
   FlowNodeTypeEnum.emptyNode
 ]);
+
+const entryTypes = new Set([
+  FlowNodeTypeEnum.workflowStart,
+  FlowNodeTypeEnum.pluginInput,
+  FlowNodeTypeEnum.nestedStart,
+  FlowNodeTypeEnum.loopRunStart
+]);
+
+export const isWorkflowEntry = (node: StoreNodeItemType) => entryTypes.has(node.flowNodeType);
+
+/** 编辑器使用增量可达集合。发布只承认校验通过的边。 */
+export function getNodeConnectionDiagnostic({
+  node,
+  reachableNodeIds,
+  hasIncoming,
+  connected
+}: {
+  node: StoreNodeItemType;
+  reachableNodeIds: ReadonlySet<string>;
+  hasIncoming: boolean;
+  connected: boolean;
+}): WorkflowDiagnostic | undefined {
+  if (reachabilityIgnoredNodeTypes.has(node.flowNodeType)) return;
+  if (!isWorkflowEntry(node) && !reachableNodeIds.has(node.nodeId))
+    return {
+      code: WorkflowDiagnosticCodeEnum.nodeNotReachable,
+      severity: 'error',
+      nodeId: node.nodeId,
+      params: { reason: hasIncoming ? 'unreachable_from_start' : 'no_upstream' }
+    };
+  if (!connected)
+    return {
+      code: WorkflowDiagnosticCodeEnum.nodeIsolated,
+      severity: 'error',
+      nodeId: node.nodeId
+    };
+}
+
+/** 编辑时只检查受影响的节点，整图校验也从这里执行同一份节点规则。 */
+export const validateWorkflowNode = (context: Parameters<typeof validateNodeIO>[0]) => {
+  validateNodeIO(context);
+  validateSpecialNode(context);
+  validateContainer(context);
+};
 
 const validateContainer = ({
   document,
@@ -167,17 +227,34 @@ const validateSpecialNode = ({
     });
   }
 
-  if (node.flowNodeType === FlowNodeTypeEnum.variableUpdate) {
-    const variables = getWorkflowGlobalVariables({ chatConfig: document.chatConfig });
-    /** Core 文档同时兼容输出的稳定 key 和旧 id。 */
-    const resolveTarget = (value: unknown) => {
-      if (!isWorkflowReferenceItem(value)) return;
-      const [nodeId, outputKey] = value;
-      if (nodeId === VARIABLE_NODE_ID) return variables.find(({ key }) => key === outputKey);
-      const source = document.nodes.find((item) => item.nodeId === nodeId);
-      return source && resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
-    };
+  // 行内的变量和引用值也服从普通输入的来源、作用域和类型规则。路径与编辑器字段一致。
+  const checkRowReference = (key: string, value: unknown, valueType?: WorkflowIOValueTypeEnum) => {
+    diagnostics.push(
+      ...getWorkflowInputReferenceDiagnostics({
+        document,
+        nodeId: node.nodeId,
+        input: {
+          key,
+          label: '',
+          renderTypeList: [FlowNodeInputTypeEnum.reference],
+          value,
+          valueType
+        }
+      })
+    );
+  };
+  const resolveTarget = (value: unknown) => {
+    if (!isWorkflowReferenceItem(value)) return;
+    const [nodeId, outputKey] = value;
+    if (nodeId === VARIABLE_NODE_ID)
+      return getWorkflowGlobalVariables({ chatConfig: document.chatConfig }).find(
+        ({ key }) => key === outputKey
+      );
+    const source = document.nodes.find((item) => item.nodeId === nodeId);
+    return source && resolveWorkflowDocumentOutput(source.outputs, outputKey).output;
+  };
 
+  if (node.flowNodeType === FlowNodeTypeEnum.variableUpdate) {
     const updateList = getInputValue(NodeInputKeyEnum.updateList);
     if (!Array.isArray(updateList) || updateList.length === 0) {
       diagnostics.push(
@@ -209,31 +286,54 @@ const validateSpecialNode = ({
           return;
         }
 
+        const prefix = `${NodeInputKeyEnum.updateList}[${index}]`;
         const target = resolveTarget(item.variable);
-        if (!target) {
+        const missingField = (field: 'variable' | 'value', brokenReference: boolean) => {
           diagnostics.push({
-            code: WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing,
+            code:
+              field === 'variable'
+                ? WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing
+                : WorkflowDiagnosticCodeEnum.variableUpdateValueMissing,
             severity: 'error',
             nodeId: node.nodeId,
-            inputKey: NodeInputKeyEnum.updateList,
-            params: { index, field: 'variable' }
+            inputKey: brokenReference ? prefix + '.' + field : NodeInputKeyEnum.updateList,
+            params: { index, field, ...(brokenReference ? { reason: 'invalid_reference' } : {}) }
+          });
+        };
+        if (target) checkRowReference(prefix + '.variable', item.variable);
+        else missingField('variable', isWorkflowReferenceItem(item.variable));
+
+        if (item.renderType === FlowNodeInputTypeEnum.reference) {
+          const references = getWorkflowReferenceValues(item.value);
+          const invalid = references?.find((reference) => !resolveTarget(reference));
+          if (!references?.length || invalid) {
+            missingField('value', isWorkflowReferenceItem(invalid));
+            return;
+          }
+        } else if (isVariableUpdateInputMissing(item, target)) {
+          missingField('value', false);
+          return;
+        }
+        if (
+          target &&
+          item.valueType &&
+          !areWorkflowValueTypesCompatible({ actual: item.valueType, expected: target.valueType })
+        ) {
+          diagnostics.push({
+            code: WorkflowDiagnosticCodeEnum.referenceTypeMismatch,
+            severity: 'error',
+            nodeId: node.nodeId,
+            inputKey: prefix + '.variable',
+            params: { expected: target.valueType, actual: item.valueType }
           });
         }
-        const missing = (() => {
-          if (item.renderType === FlowNodeInputTypeEnum.reference) {
-            const references = getWorkflowReferenceValues(item.value);
-            return !references?.length || references.some((reference) => !resolveTarget(reference));
-          }
-          return isVariableUpdateInputMissing(item, target);
-        })();
-        if (missing) {
-          diagnostics.push({
-            code: WorkflowDiagnosticCodeEnum.variableUpdateValueMissing,
-            severity: 'error',
-            nodeId: node.nodeId,
-            inputKey: NodeInputKeyEnum.updateList,
-            params: { index, field: 'value' }
+        if (item.renderType === FlowNodeInputTypeEnum.reference) {
+          checkRowReference(prefix + '.value', item.value, target?.valueType);
+        } else {
+          const references = getWorkflowReferenceItemsFromValue(item.value, {
+            includeCanonicalReferences: false
           });
+          if (references.length) checkRowReference(prefix + '.value', references);
         }
       });
     }
@@ -241,31 +341,37 @@ const validateSpecialNode = ({
 
   if (node.flowNodeType === FlowNodeTypeEnum.ifElseNode) {
     const branches = getInputValue(NodeInputKeyEnum.ifElseList);
-    const invalid =
-      !Array.isArray(branches) ||
-      branches.length === 0 ||
-      branches.some((branch) => {
-        if (!branch || typeof branch !== 'object') return true;
-        const list = (branch as { list?: unknown }).list;
-        return (
-          !Array.isArray(list) ||
-          list.length === 0 ||
-          list.some((condition) => {
-            if (!condition || typeof condition !== 'object') return true;
-            const value = condition as {
-              variable?: unknown;
-              condition?: VariableConditionEnum;
-              value?: unknown;
-            };
-            return (
-              value.variable === undefined ||
-              value.condition === undefined ||
-              (value.value === undefined &&
-                value.condition !== VariableConditionEnum.isEmpty &&
-                value.condition !== VariableConditionEnum.isNotEmpty)
-            );
-          })
-        );
+    let invalid = !Array.isArray(branches) || !branches.length;
+    if (Array.isArray(branches))
+      branches.forEach((branch, branchIndex) => {
+        if (!Array.isArray(branch?.list) || !branch.list.length) {
+          invalid = true;
+          return;
+        }
+        branch.list.forEach((condition: unknown, index: number) => {
+          if (!condition || typeof condition !== 'object') {
+            invalid = true;
+            return;
+          }
+          const row = condition as Partial<ConditionListItemType>;
+          const needsValue =
+            row.condition !== VariableConditionEnum.isEmpty &&
+            row.condition !== VariableConditionEnum.isNotEmpty;
+          const prefix = `${NodeInputKeyEnum.ifElseList}[${branchIndex}].list[${index}]`;
+          if (
+            !row.condition ||
+            !isWorkflowReferenceItem(row.variable) ||
+            (needsValue &&
+              (row.value === undefined ||
+                (row.valueType === 'reference' && !isWorkflowReferenceItem(row.value))))
+          ) {
+            invalid = true;
+            return;
+          }
+          checkRowReference(prefix + '.variable', row.variable);
+          if (needsValue && row.valueType === 'reference')
+            checkRowReference(prefix + '.value', row.value, resolveTarget(row.variable)?.valueType);
+        });
       });
     if (invalid) {
       diagnostics.push({
@@ -386,6 +492,18 @@ const validateSpecialNode = ({
     }
   }
 
+  if (
+    node.flowNodeType === FlowNodeTypeEnum.toolSet &&
+    !node.pluginId &&
+    isWorkflowToolSetUnconfigured(node.toolConfig)
+  ) {
+    diagnostics.push({
+      code: WorkflowDiagnosticCodeEnum.toolSetNotConfigured,
+      severity: 'error',
+      nodeId: node.nodeId
+    });
+  }
+
   if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
     const hasTool = document.executionEdges.some(
       (edge) => edge.source.kind === 'selectedTools' && edge.source.nodeId === node.nodeId
@@ -412,9 +530,11 @@ const validateSpecialNode = ({
 export const validateWorkflow = (
   sourceDocument: WorkflowDocument,
   {
+    requireBindings = false,
     modelCheck,
     invalidReferencePolicy
   }: {
+    requireBindings?: boolean;
     modelCheck?: Omit<Parameters<typeof checkWorkflowModels>[0], 'document'>;
     invalidReferencePolicy: WorkflowInvalidReferencePolicy;
   }
@@ -434,40 +554,54 @@ export const validateWorkflow = (
     invalidReferencePolicy
   });
   const diagnostics: WorkflowDiagnostic[] = [];
-  const nodeIds = new Set<string>();
+  const nodesById = new Map<string, StoreNodeItemType>();
   for (const node of document.nodes) {
-    if (nodeIds.has(node.nodeId)) {
+    if (nodesById.has(node.nodeId)) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.nodeIdDuplicated,
         severity: 'error',
         nodeId: node.nodeId
       });
+      continue;
     }
-    nodeIds.add(node.nodeId);
+    nodesById.set(node.nodeId, node);
+  }
+
+  // AI 候选尚未经过画布建图，先复用草稿的节点身份和父链约束。语义边由下方逐条诊断。
+  if (nodesById.size === document.nodes.length) {
+    try {
+      assertWorkflowDocumentStructure({ nodes: document.nodes, edges: [] });
+    } catch (error) {
+      if (!(error instanceof UserConfigError)) throw error;
+      return [
+        {
+          code: WorkflowDiagnosticCodeEnum.schemaInvalid,
+          severity: 'error',
+          path: ['nodes'],
+          params: { reason: error.message }
+        }
+      ];
+    }
   }
 
   for (const node of document.nodes) {
-    if (node.parentNodeId && !nodeIds.has(node.parentNodeId)) {
+    if (node.parentNodeId && !nodesById.has(node.parentNodeId)) {
       diagnostics.push({
         code: WorkflowDiagnosticCodeEnum.parentNodeNotFound,
         severity: 'error',
         nodeId: node.nodeId,
         params: { parentNodeId: node.parentNodeId }
       });
-    }
-    if (node.parentNodeId) {
-      const parent = document.nodes.find((item) => item.nodeId === node.parentNodeId);
-      if (parent) {
-        try {
-          assertParentAssignment({
-            document,
-            node,
-            parentNodeId: node.parentNodeId,
-            allowSystemChild: isNestedChildSystemNodeType(node.flowNodeType)
-          });
-        } catch (error) {
-          if (error instanceof WorkflowCommandError) diagnostics.push(...error.diagnostics);
-        }
+    } else if (node.parentNodeId) {
+      try {
+        assertParentAssignment({
+          document,
+          node,
+          parentNodeId: node.parentNodeId,
+          allowSystemChild: isNestedChildSystemNodeType(node.flowNodeType)
+        });
+      } catch (error) {
+        if (error instanceof WorkflowCommandError) diagnostics.push(...error.diagnostics);
       }
     } else if (
       node.flowNodeType === FlowNodeTypeEnum.loopRunBreak ||
@@ -479,9 +613,13 @@ export const validateWorkflow = (
         nodeId: node.nodeId
       });
     }
-    validateNodeIO({ document, node, diagnostics });
-    validateSpecialNode({ document, node, diagnostics });
-    validateContainer({ document, node, diagnostics });
+    validateWorkflowNode({
+      document,
+      node,
+      diagnostics,
+      strictReferences: invalidReferencePolicy === 'error',
+      requireBindings
+    });
   }
 
   const startNodes = document.nodes.filter(
@@ -489,7 +627,16 @@ export const validateWorkflow = (
       node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
       node.flowNodeType === FlowNodeTypeEnum.pluginInput
   );
-  if (startNodes.length !== 1) {
+  const appType = document.app.appType;
+  const expectedEntry =
+    appType === AppTypeEnum.workflowTool
+      ? FlowNodeTypeEnum.pluginInput
+      : appType === AppTypeEnum.workflow ||
+          appType === AppTypeEnum.simple ||
+          appType === AppTypeEnum.chatAgent
+        ? FlowNodeTypeEnum.workflowStart
+        : undefined;
+  if (startNodes.length !== 1 || (expectedEntry && startNodes[0].flowNodeType !== expectedEntry)) {
     diagnostics.push({
       code: WorkflowDiagnosticCodeEnum.startCountInvalid,
       severity: 'error',
@@ -497,7 +644,13 @@ export const validateWorkflow = (
     });
   }
 
+  const checkEdge = createExecutionEdgeValidator({
+    edges: document.executionEdges,
+    getNodeById: (id) => nodesById.get(id),
+    checkDuplicate: false // 已有边按下方的 edgeKeys 判重，不能与自身比较。
+  });
   const edgeKeys = new Set<string>();
+  const serialCycles: WorkflowDocument['executionEdges'] = [];
   const validEdges: WorkflowDocument['executionEdges'] = [];
   for (const edge of document.executionEdges) {
     const edgeKey = JSON.stringify(edge);
@@ -510,10 +663,17 @@ export const validateWorkflow = (
     }
     edgeKeys.add(edgeKey);
     try {
-      assertExecutionEdge(document, edge);
+      checkEdge(edge);
       validEdges.push(edge);
     } catch (error) {
       if (error instanceof WorkflowCommandError) {
+        // 单边规则会提前拒绝串行环，仍保留这些边以便整图诊断定位确定性死循环。
+        if (
+          error.diagnostics.some(
+            (issue) => issue.code === WorkflowDiagnosticCodeEnum.edgeCreatesCycle
+          )
+        )
+          serialCycles.push(edge);
         diagnostics.push(
           ...error.diagnostics.map((diagnostic) => ({
             ...diagnostic,
@@ -530,46 +690,63 @@ export const validateWorkflow = (
     }
   }
 
-  const entryTypes = new Set([
-    FlowNodeTypeEnum.workflowStart,
-    FlowNodeTypeEnum.pluginInput,
-    FlowNodeTypeEnum.nestedStart,
-    FlowNodeTypeEnum.loopRunStart
-  ]);
-  const entryNodeIds = document.nodes
-    .filter((node) => entryTypes.has(node.flowNodeType))
-    .map((node) => node.nodeId);
+  if (nodesById.size === document.nodes.length) {
+    for (const nodeId of findAutomaticLoops(document.nodes, [...validEdges, ...serialCycles])) {
+      diagnostics.push({ code: WorkflowDiagnosticCodeEnum.deadLoop, severity: 'error', nodeId });
+    }
+  }
+
+  const entryNodeIds = document.nodes.filter(isWorkflowEntry).map((node) => node.nodeId);
   // 非法端口/作用域已单独报错，不能再让这些边把不可达节点伪装成已连通。
-  const reachableNodeIds = getReachableNodeIds(
-    { ...document, executionEdges: validEdges },
-    entryNodeIds
-  );
+  const outgoing = new Map<string, string[]>();
+  for (const edge of validEdges) {
+    const targets = outgoing.get(edge.source.nodeId) ?? [];
+    targets.push(edge.target.nodeId);
+    outgoing.set(edge.source.nodeId, targets);
+  }
+  const reachableNodeIds = getReachableNodeIds({
+    starts: entryNodeIds,
+    getTargets: (nodeId) => outgoing.get(nodeId) ?? []
+  });
   // 普通孤立节点已由不可达检查阻断；入口天然可达，需要单独检查，避免重复诊断。
-  const connectedNodeIds = new Set(
-    validEdges.flatMap((edge) => [edge.source.nodeId, edge.target.nodeId])
-  );
   const incomingNodeIds = new Set(validEdges.map((edge) => edge.target.nodeId));
   for (const node of document.nodes) {
-    if (reachabilityIgnoredNodeTypes.has(node.flowNodeType)) continue;
-    if (!entryTypes.has(node.flowNodeType) && !reachableNodeIds.has(node.nodeId)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.nodeNotReachable,
-        severity: 'error',
-        nodeId: node.nodeId,
-        params: {
-          reason: incomingNodeIds.has(node.nodeId) ? 'unreachable_from_start' : 'no_upstream'
-        }
-      });
-    } else if (!connectedNodeIds.has(node.nodeId)) {
-      diagnostics.push({
-        code: WorkflowDiagnosticCodeEnum.nodeIsolated,
-        severity: 'error',
-        nodeId: node.nodeId
-      });
-    }
+    const issue = getNodeConnectionDiagnostic({
+      node,
+      reachableNodeIds,
+      hasIncoming: incomingNodeIds.has(node.nodeId),
+      connected: outgoing.has(node.nodeId) || incomingNodeIds.has(node.nodeId)
+    });
+    if (issue) diagnostics.push(issue);
   }
 
   return modelCheck
     ? [...diagnostics, ...checkWorkflowModels({ document, ...modelCheck })]
     : diagnostics;
+};
+
+/** AI 最终交付、CLI 和发布共用静态规则。画布调试时允许临时工具，正式发布由调用方再次确认。 */
+export const validateWorkflowForPublication = (
+  document: WorkflowDocument,
+  {
+    modelCheck,
+    allowDebugTools = false
+  }: {
+    modelCheck?: Omit<Parameters<typeof checkWorkflowModels>[0], 'document'>;
+    allowDebugTools?: boolean;
+  } = {}
+) => {
+  const issues = validateWorkflow(document, {
+    invalidReferencePolicy: 'error',
+    requireBindings: true,
+    modelCheck
+  });
+  if (
+    !allowDebugTools &&
+    !issues.some((issue) => issue.code === WorkflowDiagnosticCodeEnum.schemaInvalid) &&
+    hasDebugToolInNodes(document.nodes)
+  ) {
+    issues.push({ code: WorkflowDiagnosticCodeEnum.debugToolNotAllowed, severity: 'error' });
+  }
+  return issues;
 };

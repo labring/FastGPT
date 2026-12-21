@@ -1,8 +1,9 @@
 # DAL 设计规范
 
-本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 实现另按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
+本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 编码与防发散架构约束按 [OceanBase 编码与架构规范](./oceanbase.md)，审查与对抗验证按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
+- **Phase 1B 过渡期边界**：全量 OceanBase 改造收口前，非 DAL/非 OceanBase 业务功能 PR 新增集合或只读视图允许以 Mongo-only 形态落地（仅补齐 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts` 挂载 `mongo`、`registry.ts` Mongo 注册与 `exports`，不强制同步建 OceanBase 表/仓储/迁移或改 `PENDING_OCEANBASE_REPOS`），待全量 OceanBase 改造完成后集中补齐；但若 PR 修改了**已适配 OceanBase 的存量仓储**或主动涉及 `oceanbase/`，仍须保持其既有双引擎实现编译通过与契约一致。
 - `fastgpt/dal-db-kernel-redlines`、`fastgpt/dal-db-repo-redlines`、`fastgpt/dal-contract-purity` 与 `privateBoundary.mjs` 已强制的语法和导入红线不在此重复。
 - 跨层通用约束（`tx` 透传、S3 事务一致性、投影与分页）见 [代码规范 · 数据库与持久化访问](./syntax.md#数据库与持久化访问)。
 
@@ -106,13 +107,15 @@ async listDeletionBatch({ teamId, datasetId, tx }: { teamId: string; datasetId: 
 Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始 BSON 执行。读出口把缺省或 `null` 归一为默认值的字段，服务端谓词与聚合也必须按同一语义处理，否则会出现「列表显示为默认态，计数、抢占或汇总却漏掉」：
 
 - 求和、比较使用 `$ifNull: ['$field', fallback]`，不用 `{ $ne: ['$field', null] }`（缺失字段在聚合表达式中与 `null` 判等结果不同）；
-- 布尔默认值使用 `{ $in: [false, null] }` 或 `{ $ne: true }`；数组字段在 `$filter`、`$map`、`$size` 前用 `$isArray` 兜底为 `[]`。
+- 布尔默认值使用 `{ $in: [false, null] }` 或 `{ $ne: true }`；数组字段在 `$filter`、`$map`、`$size` 前用 `$isArray` 兜底为 `[]`；
+- 标量枚举过滤警惕 Mongo 数组展开：`{ field: { $in: [...] } }` 与查询谓词 `{ field: { $type: 'string' } }` 都会命中历史数组脏值（如 `['valid']`），凡需与 `ReadSchema` 标量语义保持严格一致的过滤（如白名单枚举聚合/筛选），应在 `$expr` 中使用标量 `{ $in: ['$field', [...]] }`（需判型时用聚合表达式 `{ $eq: [{ $type: '$field' }, 'string'] }`）；
 - 迁移类 PR 只对旧逻辑本就按默认态处理的字段做对称，不得借此把精确相等查询扩写为 `{ $in: [value, null] }`。
 
 ### 3.6 复用基类原语，保持有界
 
+- **公共原语单一收口，禁止平行造轮子**：跨多个仓储或跨主仓/`pro` 复用的底层能力（隐式写事务封装、列/文档双态解析、服务端时钟读取、模式转义、唯一冲突映射）必须沉淀到 `@fastgpt/dal` 对应方言基类（`MongoRepositoryBase` / `OceanBaseRepositoryBase`）；严禁在单个业务域或 `pro/admin/src/dal/` 内复制平行 `helpers.ts`，更不得覆写唯一冲突的 `constraint` / `table` 归因语义导致同一仓储内不同写方法行为分裂。
 - 分片读写、分页与批量写入优先复用基类：`findManyByInChunks`、`deleteManyByInChunks`、`chunkBatch`、`insertChunked` / `insertChunkedCount`、`findOffsetPage`、`findKeysetPage`、`findAllByIdCursor`、`bulkUpsertChunked`、`upsertRow`、`deleteExpiredBatch`。基类只抽象被 2–3 个以上仓储复用或具备复杂并发状态机的原语，不新增单调用方薄壳。
-- 数据规模由用户决定的读写必须分批（游标或固定批大小），排序附带 `_id` 副键；列表与回表显式投影，不拉取 `content`、`vectorData`、`fileContent` 等大字段。
+- 数据规模由用户决定的读写必须分批（游标或固定批大小），排序附带 `_id` 副键；多分支 `OR` / 复合 `IN` 批处理必须按**单条查询累计参数或总条目预算**切批，严禁仅按外层分支数切批导致乘积突破数据库占位符上限或租户内存上限；列表与回表显式投影，不拉取 `content`、`vectorData`、`fileContent` 等大字段。
 - 过期、租期与「当前时间」判断统一使用数据库服务端时钟（查询中的 `$$NOW` 或 `this.getServerTime()`），不使用应用进程时钟。
 - 活跃事务内不得在同一会话上并发查询，需要两次读取时使用 `this.runMongoReadPair` 串行。
 - 沿 `parentId`、`path` 等持久化引用遍历树或图时，按层迭代并记录已访问节点、设置深度上限；历史成环数据只能终止遍历，不得引发无限查询。
@@ -137,6 +140,7 @@ Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始
 - **决定写入的读取必须在同一事务或原子条件内**：「先查状态再写」的判断（存在性、余额、所有者、路径、版本）要么在同一 `tx` 内读取，要么把预期状态写进更新过滤条件（compare-and-set），并以 `matchedCount` / 返回值判断是否抢占成功。不得在事务外读取后在事务内无条件写入；仓储不为资金、所有权、状态流转提供无条件覆写方法。
 - **事务内的辅助校验同样透传 `tx`**：限额、注销状态、套餐、根节点等校验函数在事务内被调用时接收 `tx?: DbSession` 并用它读取，不走事务外连接或 Redis 缓存捷径；同一事务内需要多次读取时串行执行。
 - **决定不可逆动作的读取走主库**：删除数据、关单退券、发放权益前的判断读取不得使用 `useReadReplica`，事务内读取不得绕开 `tx` 读从库。从库只服务展示、导出等可容忍滞后的读取。
+- **主从/父子拆表非事务读禁止并行造成撕裂**：同一聚合根在关系库拆为父表与子表时，无 `tx` 的聚合读取必须按「先查父表，命中后再查子表」顺序执行（在 `READ COMMITTED` 下只要父行可见，同事务初始子行必已提交可见），严禁无事务用 `runReadPair` / `Promise.all` 并行读父子表，避免与 `create()` 并发时拼出 `{ ...parent, children: [] }` 撕裂态，同时避免对不存在 ID 多发一次子表查询。
 - **跨请求互斥使用租约锁**：同一团队或资源的并发结构性写入（组织树移动、退款与开票等）使用既有租约（如 `withTeamLock`、`with*Lease`），未持锁的入口在需要补建或修复时也必须获取同一把锁再复查；租约到期可自动释放，不使用需要人工清理的永久锁标记。
 
 ```typescript
@@ -159,7 +163,8 @@ await runInTransaction(async (tx) => {
 
 `runInTransaction` 会在写冲突时重跑回调，也可能在回调执行完后整体回滚。回调必须满足「执行多次或被丢弃，世界状态不变」：
 
-- **只访问已声明的仓储**：`{ repos }` 列表须覆盖回调内（含被调函数）实际注入的全部 `RepoToken`。`runInTransaction` 只根据 `repos` 推导事务方言（回调执行期不会校验实际访问的仓储是否全部列出）：同方言下漏声明可能静默通过，混合模式下则会选错事务方言、延迟到具体方法因方言不匹配或缺少实现报错。因此不能以「事务跑通」判定声明完整，审查与测试须沿回调及被调函数核对 Token 或直接断言 `options.repos`。
+- **只访问已声明的仓储（含动态裁剪防 TOCTOU 与反过渡封装）**：`{ repos }` 列表须覆盖回调内（含被调函数）实际注入的全部 `RepoToken`。`runInTransaction` 只根据 `repos` 推导事务方言（回调执行期不会校验实际访问的仓储是否全部列出）：同方言下漏声明可能静默通过，混合模式下则会选错事务方言、延迟到具体方法因方言不匹配或缺少实现报错。**低频/管理写路径优先静态声明完整 `{ repos }`，严禁自造泛化的动态扩容回滚重试封装向纯 Mongo/OB 注入额外预读与无关域扩散**；确需按事务外预读快照动态裁剪 `repos` 时，在事务内重读最新状态后一旦可能访问未声明仓储，必须在事务内校验并中止/重试，不得带着过期预读结果在事务中途撞方言错误；同事务涉及仓储全量适配 OceanBase 后须同步清理静态 `*_TX_REPOS` 与 `{ dialect: 'mongo' }`。审查与测试须沿回调及被调函数核对 Token 或直接断言 `options.repos`。
+- **导出服务外传 `tx` 与自开事务行为等价**：接收可选 `tx?: DbSession` 的公开服务函数在调整事务边界或预读位置时，外传 `tx` 分支与自开事务分支写入的业务字段、版本标记与状态必须保持等价，不得仅在 `!tx` 分支加载依赖上下文（如版本快照、开关配置）导致外传 `tx` 调用方静默漏写字段。
 - **不产生回调外可见的效果**：不修改闭包或模块级的内存状态（`Set`、`Map`、计数器、进度对象），不嵌套 `retryFn` 或自建重试，不执行 HTTP、SMTP、Webhook、模型调用与 S3 物理操作（租约保护区内同理，外部 I/O 在释放租约后执行）。需要随提交生效的效果（缓存失效、审计、入队、内存登记）挂入 `tx.afterCommit(...)`，或由回调返回结果、提交后在外层处理；S3 走 `s3_ttls`、向量删除走 `vector_tasks` Outbox。
 - **外部 `tx` 下的异常原样上抛**：函数接收调用方传入的 `tx` 时，写入失败不得吞掉，也不得在事务外回查补救，由外层统一回滚与重试；只有函数自行开启事务时才能按批兜底。
 - **同一业务变更的多表写入同属一个事务**：例如标签定义与引用它的集合字段，不得只在部分路由包事务；长流程按 [3.6](#36-复用基类原语保持有界) 分片提交时，每批自身完整且可重放。
@@ -233,7 +238,7 @@ if (EntityIdStringSchema.parse(body.toTmbId) === rootTmbId) throw new UserError(
 
 - **契约测试**：每个仓储在 `packages/dal/test/db/repos/<domain>/repo.contract.test.ts`（Pro 在 `pro/admin/test/dal/db/repos/`）使用 `createContractBackends` 与真实 Mongo 副本集运行，新增或修改语义的公开方法至少覆盖：正常路径、空输入与非法 ID、历史脏形态、软删样本（如适用）、外方言事务被拒绝（`runPhase1AHybridVerification`）、新查询的 `explain` 索引命中，以及分片读写的 `CHUNK_SIZE + 1` 跨片样本。
 - **断言限定在目标资源**：注册表、索引同步等全局断言按当前集合名过滤，测试库名使用 `buildWorkerIsolatedDatabaseName`，不硬编码全局条数。
-- **Service 单测**：注入假仓储验证业务分支，不连接数据库；涉及事务提交顺序、`afterCommit` 与外部通知的断言，在通知桩内用独立读取确认数据已提交。
+- **Service 单测与混合模式测试隔离**：注入假仓储验证业务分支，不连接数据库；涉及事务提交顺序、`afterCommit` 与外部通知的断言，在通知桩内用独立读取确认数据已提交。使用 `createHybridOceanBaseMongoTestHarness`（无 `oceanBaseExecutorResolver`）测试 API/Service 预检或降级时，须 mock 无关上游鉴权/读服务（如 `assertAuthModels`），避免并行 PR 将权限域适配 OceanBase 后触发未注册执行器报错。
 - **门禁**：`pnpm --filter @fastgpt/dal typecheck`、受影响应用 `typecheck`、`pnpm typecheck:test`，以及 `packages/dal/test/db/package-exports.test.ts`、`schema-drift-guard.test.ts`（Pro 改动加跑 Pro 守卫）。命令见 [开发命令](./commands.md#测试)。
 
 ## 8. 评审速查清单
@@ -248,8 +253,8 @@ if (EntityIdStringSchema.parse(body.toTmbId) === rootTmbId) throw new UserError(
 | 4 | I5 | 下游「剩余为 0」放行条件与清理范围口径一致，新资源已接入团队注销与删除清单 | 主记录硬删后子记录、权限、图片残留；注销残留新资源 |
 | 5 | I1 | 服务端谓词、汇总与读归一化对称，同源视图宽容度一致 | `$ne: null` 漏算缺失字段；计数有数、列表为空 |
 | 6 | I1 / I4 | 历史形态在全部对称入口一致处理，单对象等非标结构不被静默覆盖，退役字段清理绕开 `strict` | 只修仓储读，迁移任务仍被阻断；CAS 覆盖手工索引；`$unset` 被剥离，注销后敏感字段残留 |
-| 7 | I2 | 决定写入的读取在同一事务内（含辅助校验透传 `tx`）或写成条件更新，不可逆决策读主库，跨请求结构写使用租约 | 并发双倍兑换；并发移动产生环路；从库判断无付费套餐后删库 |
-| 8 | I3 | 沿回调及被调函数核对实际注入的 `RepoToken` 是否全部声明在 `repos` 中（或测试直接断言 `options.repos`），无内存状态修改、嵌套重试与外部 I/O，副作用走 `afterCommit` / Outbox，外部 `tx` 下异常原样上抛，日志脱敏 | 事务重试重复扣费或通知；重跑前已登记内存集合；混合模式选错方言；日志泄露 Webhook |
-| 9 | I4 | 有界分批、显式投影、`_id` 副键、服务端时钟，树和图遍历有环保护 | 无界 `$in`、应用时钟判断过期、`parentId` 成环无限递归 |
+| 7 | I2 | 决定写入的读取在同一事务内（含辅助校验透传 `tx`）或写成条件更新，不可逆决策读主库，父子拆表无事务读按「先父后子」顺序防撕裂，跨请求结构写使用租约 | 并发双倍兑换；并发移动产生环路；父子表并行读出空子集撕裂态；从库判断无付费套餐后删库 |
+| 8 | I3 | 沿回调及被调函数核对 `repos` 完整覆盖（动态裁剪须防 TOCTOU 越界），导出函数外传 `tx` 与自开事务写语义等价，无内存状态修改、嵌套重试与外部 I/O，副作用走 `afterCommit` / Outbox，外部 `tx` 下异常原样上抛，日志脱敏 | 事务重试重复扣费或通知；事务外预读漏声明导致中途方言报错；外传 `tx` 静默漏写版本字段；日志泄露 Webhook |
+| 9 | I4 | 有界分批（含单条多分支查询总参数预算）、公共原语单一收口不平行造轮子、显式投影、`_id` 副键、服务端时钟，树和图遍历有环保护 | 多 OR×IN 乘积触发租户 OOM；平行 `helpers.ts` 导致唯一冲突语义分裂；无界 `$in`、应用时钟判断过期、`parentId` 成环无限递归 |
 | 10 | I5 | 旧 Mongo 专属服务按 `hasLegacyMongoSource()` 短路，身份比较与缓存键使用规范化 `EntityId` | 纯 OceanBase 拒绝事务；大写 ID 清错缓存或绕过权限拦截 |
 | 11 | 全部 | 修复 PR 的回归测试能检出回退，负例断言具体原因 | 撤回修复后测试仍通过 |

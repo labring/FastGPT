@@ -89,6 +89,7 @@ const CollectionFolderCard = ({
   const router = useRouter();
   const { toast } = useToast();
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
+  const permissionSwitch = useContextSelector(DatasetPageContext, (v) => v.permissionSwitch);
   const loadDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.loadDatasetDetail);
   const patchDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.patchDatasetDetail);
   const isApiDataset = isApiDatasetType(datasetDetail.type);
@@ -183,7 +184,7 @@ const CollectionFolderCard = ({
       {folder && (
         <FolderSlideCard
           showIntro={false}
-          showCollaborator={datasetDetail.collectionPermissionEnabled === true}
+          showCollaborator={!permissionSwitch && datasetDetail.collectionPermissionEnabled === true}
           collaboratorReadOnly={datasetDetail.apiDatasetServer?.permissionSync === true}
           name={folder.name}
           onEdit={() =>

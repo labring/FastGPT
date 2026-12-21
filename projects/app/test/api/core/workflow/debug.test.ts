@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  WorkflowDebugBodySchema,
+  WorkflowDebugResponseSchema
+} from '@fastgpt/global/openapi/core/workflow/api';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -119,11 +123,21 @@ describe('workflow debug API chatId', () => {
     mocks.composeDebugNodeResponseMap.mockReturnValue({});
   });
 
+  it('marks the legacy skip queue as deprecated in both directions', () => {
+    expect(WorkflowDebugBodySchema.shape.skipNodeQueue.meta()?.deprecated).toBe(true);
+    expect(WorkflowDebugResponseSchema.shape.skipNodeQueue.meta()?.deprecated).toBe(true);
+  });
+
   it('passes the upload session chatId to workflow dispatch', async () => {
     mocks.getNanoid.mockReturnValue('response-chat-item-id');
 
-    await callDebug(
-      { appId, usageId: 'usage-id', chatId: 'debug-session-chat-id' },
+    const response = await callDebug(
+      {
+        appId,
+        usageId: 'usage-id',
+        chatId: 'debug-session-chat-id',
+        skipNodeQueue: [{ id: 'legacy', skippedNodeIdList: [] }]
+      },
       { origin: 'https://fastgpt.example.com' }
     );
 
@@ -134,6 +148,8 @@ describe('workflow debug API chatId', () => {
         usageId: 'usage-id'
       })
     );
+    expect(response).toMatchObject({ skipNodeQueue: [] });
+    expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('defaultSkipNodeQueue');
     // 执行预算由 dispatchWorkFlow 从当前实例读取，HTTP 入口不得覆盖。
     expect(mocks.dispatchWorkFlow.mock.lastCall?.[0]).not.toHaveProperty('maxRunTimes');
     expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();

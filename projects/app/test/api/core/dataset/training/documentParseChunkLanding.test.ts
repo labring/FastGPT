@@ -1574,6 +1574,123 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 25_000);
 
+  const stageManualRetraining = async () => {
+    const { root, dataset, datasetId } = await createStagingTestContext();
+    const teamId = String(root.teamId);
+    const rawText = 'Same link content';
+    const { collectionId } = await createCollectionAndInsertData({
+      dataset: DatasetSchema.parse(dataset),
+      rawText,
+      createCollectionParams: {
+        teamId,
+        datasetId,
+        tmbId: String(root.tmbId),
+        type: DatasetCollectionTypeEnum.link,
+        name: 'retrain-link',
+        rawLink: 'https://example.com/retrain',
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+        chunkSettingMode: ChunkSettingModeEnum.custom,
+        chunkSize: 900
+      }
+    });
+    const find = () =>
+      injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId });
+    const [old] = await findDatasetDataDocs({ collectionId });
+    const response = await Call(reTrainingHandler, {
+      auth: root,
+      body: { collectionId, chunkSettingMode: ChunkSettingModeEnum.custom, chunkSize: 500 }
+    });
+    expect(response.data.collectionId).toBe(collectionId);
+    return { dataset, datasetId, teamId, collectionId, rawText, old, find };
+  };
+
+  it('rejects an unsupported stored retrain mode before reading the source and allows cancellation', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { teamId, datasetId, collectionId, old, find } = await stageManualRetraining();
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne(
+          { _id: new Types.ObjectId(collectionId) },
+          { $set: { 'training.parse.retrainSettings.chunkSplitMode': 'future_unknown_mode' } }
+        );
+      const source = vi.spyOn(datasetRead, 'readDatasetSourceRawText');
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect((await find())?.training?.parse).toMatchObject({
+            status: 'error',
+            errorMsg: 'dataset:retrain_invalid_settings'
+          });
+        },
+        { timeout: 10000 }
+      );
+      expect(source).not.toHaveBeenCalled();
+      expect(
+        await cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId },
+          taskId: collectionId
+        })
+      ).toBe(true);
+      const doc = await find();
+      expect(doc?.training?.parse).toBeUndefined();
+      expect(doc?.chunkSize).toBe(900);
+      expect(await findDatasetDataDocs({ collectionId })).toMatchObject([
+        { _id: old._id, q: old.q }
+      ]);
+    } finally {
+      await redis.close();
+    }
+  }, 20000);
+
+  it('keeps old chunks and settings on failed retraining, then retries the same content in place', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { dataset, datasetId, teamId, collectionId, rawText, old, find } =
+        await stageManualRetraining();
+      const source = vi
+        .spyOn(datasetRead, 'readDatasetSourceRawText')
+        .mockRejectedValue(new Error('Source unavailable'));
+      // 定时同步读到相同正文，不能按 sameRaw 撤销手动重训。
+      await expect(
+        syncCollection(
+          { ...(await find())!, dataset: DatasetSchema.parse(dataset) },
+          { prefetchedSource: { rawText } }
+        )
+      ).rejects.toMatchObject({ statusCode: 409 });
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect((await find())?.training?.parse?.status).toBe('error');
+        },
+        { timeout: 10000 }
+      );
+      expect(await find()).toMatchObject({
+        chunkSize: 900,
+        training: { parse: { retrainSettings: { chunkSize: 500 } } }
+      });
+      expect(await findDatasetDataDocs({ collectionId })).toMatchObject([
+        { _id: old._id, q: old.q }
+      ]);
+      source.mockResolvedValue({ rawText, title: 'retrain-link' });
+      await retryDocumentTrainingWork({ scope: { teamId, datasetId, collectionId } });
+      await vi.waitFor(
+        async () => {
+          const doc = await find();
+          expect(doc?.chunkSize).toBe(500);
+          expect(doc?.training?.parse).toBeUndefined();
+        },
+        { timeout: 10000 }
+      );
+      const chunks = await findDatasetDataDocs({ collectionId });
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0].q).toBe(old.q);
+      expect(String(chunks[0]._id)).not.toBe(String(old._id));
+    } finally {
+      await redis.close();
+    }
+  }, 25000);
+
   it('syncCollection updates collection in place via staging -> clearing -> promoting, preserves old data on quota failure, and retries without re-fetching remote source', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
@@ -2091,7 +2208,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 45_000);
 
-  it('clears old chunks when syncCollection produces zero chunks and cleans up temp rawTextS3Key on cancel and delCollection(delFile=false)', async () => {
+  it('clears old chunks when syncCollection produces zero chunks and cleans up temp rawTextS3Key on cancellation and retraining', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
 
@@ -2198,44 +2315,22 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       );
       expect(await countDatasetDataDocs({ collectionId: colCancel.collectionId })).toBe(1);
 
-      // 3) delCollection(delFile=false) 仍须回收临时 rawTextS3Key（且不误删永久 fileId）
-      const colDel = await createCollectionAndInsertData({
-        dataset: DatasetSchema.parse(dataset),
-        rawText: 'Crawler page before delete',
-        asyncStaging: true,
-        createCollectionParams: {
-          datasetId,
-          teamId: String(root.teamId),
-          tmbId: String(root.tmbId),
-          type: DatasetCollectionTypeEnum.link,
-          name: 'delete-temp-key-doc',
-          rawLink: 'https://crawler.example.com/delete-temp-key'
-        }
-      });
-      const armedDelCol = await colRepo.findById({
-        id: colDel.collectionId,
-        teamId: String(root.teamId)
-      });
-      const delTempKey = armedDelCol!.training!.parse!.rawTextS3Key!;
-      expect(delTempKey).toBeTruthy();
-
-      scheduleDelSpy.mockClear();
-      await runInTransaction(
-        (tx) =>
-          delCollection({
-            collections: [armedDelCol!],
-            tx,
-            delImg: false,
-            delFile: false
-          }),
-        { dialect: 'mongo' }
+      // 手动重训接管尚未提交的同步任务，回收预取正文，保留原集合和旧分块。
+      const collectionId = colCancel.collectionId;
+      await syncCollection(
+        { ...cancelOldCol!, dataset: DatasetSchema.parse(dataset) },
+        { prefetchedSource: { rawText: 'Pending body before manual retraining' } }
       );
+      const find = () => colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+      const pendingKey = (await find())?.training?.parse?.rawTextS3Key;
+      expect(pendingKey).toBeTruthy();
+      scheduleDelSpy.mockClear();
+      const retrain = await Call(reTrainingHandler, { auth: root, body: { collectionId } });
+      expect(retrain.code).toBe(200);
+      expect((await find())?.training?.parse?.rawTextS3Key).toBeUndefined();
+      expect(await countDatasetDataDocs({ collectionId })).toBe(1);
       expect(scheduleDelSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          bucketName: 'private',
-          keys: expect.arrayContaining([delTempKey]),
-          delayMs: 0
-        })
+        expect.objectContaining({ bucketName: 'private', key: pendingKey, delayMs: 0 })
       );
     } finally {
       await redis.close();
@@ -3367,7 +3462,9 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           metadata: { category: 'docs', SourceURL: 'https://example.com' }
         });
 
-        // 存量带自定义元数据列的集合触发重训：旧集合被替换后，新集合仍完整解析并保留全部元数据，不发生 1→0 丢失
+        // 存量带自定义元数据列的集合触发重训：在原集合中替换分块，保留自定义元数据
+        mockGetVectorCount.mockResolvedValueOnce(1);
+        const capacity = vi.spyOn(teamLimit, 'checkDatasetIndexLimit');
         const retrainRes = await Call(reTrainingHandler, {
           auth: root,
           body: {
@@ -3376,13 +3473,12 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           }
         });
         expect(retrainRes.code).toBe(200);
-        const newCollectionId = retrainRes.data.collectionId as string;
-        expect(newCollectionId).not.toBe(collectionId);
+        expect(retrainRes.data.collectionId).toBe(collectionId);
 
         await vi.waitFor(
           async () => {
             const newCol = await colRepo.findById({
-              id: newCollectionId,
+              id: collectionId,
               teamId: String(root.teamId)
             });
             expect(newCol?.training?.parse).toBeUndefined();
@@ -3390,9 +3486,11 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
           { timeout: 15_000 }
         );
 
-        expect(await countDatasetDataDocs({ collectionId })).toBe(0);
-        const retrainedDocs = await findDatasetDataDocs({ collectionId: newCollectionId });
+        // 流式 CSV 只替换一条旧索引，净增为零。
+        expect(capacity).toHaveBeenCalledWith({ teamId: String(root.teamId), insertLen: 0 });
+        const retrainedDocs = await findDatasetDataDocs({ collectionId });
         expect(retrainedDocs).toHaveLength(1);
+        expect(String(retrainedDocs[0]._id)).not.toBe(String(initialDocs[0]._id));
         expect(retrainedDocs[0]).toMatchObject({
           q: 'Legacy Q',
           a: 'Legacy A',
@@ -3804,66 +3902,6 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
 });
 
 describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
-  it('cleans up staged chunks via afterCommit when deleting a collection', async () => {
-    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
-    const colRepo = injectRepo(DatasetCollectionRepoToken);
-    const { root, datasetId, createCollection } = await createStagingTestContext();
-    const { collectionId } = await createCollection('to-delete.csv');
-
-    await stagingRepo.createMany({
-      items: buildStructuredChunks(12).map((chunk, seq) => ({
-        teamId: String(root.teamId),
-        tmbId: String(root.tmbId),
-        datasetId,
-        collectionId,
-        parseRunId: 'delete-run',
-        seq,
-        q: chunk.q,
-        a: chunk.a,
-        chunkIndex: seq,
-        indexStatus: DatasetDataIndexStageEnum.index as const,
-        createdAt: new Date()
-      }))
-    });
-    expect(
-      (
-        await stagingRepo.listBatchForPromotion({
-          teamId: String(root.teamId),
-          datasetId,
-          collectionId,
-          parseRunId: 'delete-run',
-          limit: 50
-        })
-      ).items
-    ).toHaveLength(12);
-
-    const collection = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
-    expect(collection).not.toBeNull();
-
-    await runInTransaction(
-      (tx) =>
-        delCollection({
-          collections: [collection!],
-          delImg: false,
-          delFile: false,
-          tx
-        }),
-      { dialect: 'mongo' }
-    );
-
-    expect(
-      (
-        await stagingRepo.listBatchForPromotion({
-          teamId: String(root.teamId),
-          datasetId,
-          collectionId,
-          parseRunId: 'delete-run',
-          limit: 10
-        })
-      ).items
-    ).toHaveLength(0);
-  });
-
   it('cleans up staged chunks in batches during cleanupDeletedCollections after marked deletion', async () => {
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
@@ -3912,8 +3950,6 @@ describe('Plan A staged chunk deletion & orphan cleanup (Mongo-only)', () => {
       (tx) =>
         delCollection({
           collections: [collection!],
-          delImg: true,
-          delFile: true,
           tx
         }),
       { dialect: 'mongo' }

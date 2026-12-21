@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { LeaseCache, type LeaseCacheOptions, type RedisLeaseContext } from '../caches/lease';
 import { createRedisLogicalKey } from '../runtime/keyspace';
 
@@ -27,7 +28,7 @@ export const getQuotaLockKey = (target: QuotaLockScope) =>
       })
     : createRedisLogicalKey({
         namespace: 'quota:team',
-        segments: [String(target.teamId), target.resource]
+        segments: [normalizeEntityId(String(target.teamId)), target.resource]
       });
 
 /**

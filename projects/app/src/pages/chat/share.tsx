@@ -61,6 +61,8 @@ import type { GetHistoriesBodyType } from '@fastgpt/global/openapi/core/chat/his
 import type { OutLinkBrandingType } from '@fastgpt/global/support/outLink/branding';
 import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
 
@@ -154,6 +156,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
   const clearChatRecords = useContextSelector(ChatItemContext, (v) => v.clearChatRecords);
   const isPlugin = useContextSelector(ChatItemContext, (v) => v.isPlugin);
   const chatBoxData = useContextSelector(ChatItemContext, (v) => v.chatBoxData);
+  const isSupportedAppType = isKnownAppType(chatBoxData.app.type);
   const setChatBoxData = useContextSelector(ChatItemContext, (v) => v.setChatBoxData);
   const datasetCiteData = useContextSelector(ChatItemContext, (v) => v.datasetCiteData);
   const setCiteModalData = useContextSelector(ChatItemContext, (v) => v.setCiteModalData);
@@ -268,6 +271,9 @@ const OutLink = (props: Props & BrandingPageProps) => {
       responseChatItemId,
       interruptId
     }: StartChatFnProps) => {
+      if (!isKnownAppType(chatBoxData.app.type)) {
+        return Promise.reject(new UserError(t('app:unknown_app_type_tip')));
+      }
       const completionChatId = chatId || getNanoid();
       const histories = messages.slice(-1);
 
@@ -323,13 +329,15 @@ const OutLink = (props: Props & BrandingPageProps) => {
       return { responseText, isNewChat: forbidLoadChatRef.current };
     },
     [
+      chatBoxData.app.type,
       chatId,
       formatedCustomVariables,
       outLinkAuthData,
       isShowCite,
       props.showSkillReferences,
       forbidLoadChatRef,
-      onChangeChatId
+      onChangeChatId,
+      t
     ]
   );
 
@@ -548,6 +556,20 @@ const OutLink = (props: Props & BrandingPageProps) => {
                     </Flex>
                   )}
                 </Box>
+                {!loading && !isSupportedAppType && (
+                  <Box
+                    px={4}
+                    py={2}
+                    bg={'myGray.50'}
+                    borderBottom={'1px solid'}
+                    borderColor={'myGray.200'}
+                    fontSize={'xs'}
+                    color={'myGray.600'}
+                    textAlign={'center'}
+                  >
+                    {t('app:unknown_app_type_tip')}
+                  </Box>
+                )}
                 {/* chat box */}
                 <Box flex={1} minH={0} minW={0} overflow={'hidden'} bg={'white'}>
                   {isPlugin ? (
@@ -585,7 +607,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
                         tts: true,
                         sandbox: true
                       }}
-                      onStartChat={startChat}
+                      onStartChat={isSupportedAppType ? startChat : undefined}
                       onMarkChatRead={postMarkChatRead}
                       onChatGenerateStatusChange={onChatGenerateStatusChange}
                       chatType={ChatTypeEnum.share}

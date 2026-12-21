@@ -108,12 +108,21 @@ jobs:
         id: base
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            if [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$PR_HEAD_SHA" ]; then
+              # GitHub 合成 PR merge 提交时，HEAD^1 是实际合入目标分支的基线；
+              # fetch-depth: 2 浅克隆不一定包含可能滞后的 pull_request.base.sha。
+              BASE_SHA="$(git rev-parse 'HEAD^1')"
+            elif git rev-parse --verify --quiet "${PR_BASE_SHA}^{commit}" >/dev/null; then
+              BASE_SHA="$(git merge-base "$PR_BASE_SHA" HEAD)"
+            else
+              exit 0
+            fi
           elif [ "$DISPATCH_MODE" = "incremental" ]; then
             if ! git fetch --no-tags origin -- "${DISPATCH_BASE_REF:-main}"; then
               exit 0
@@ -206,7 +215,14 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.detect-changes.outputs.run_lint_diff == 'true' && needs.detect-changes.outputs.base_sha != '' }}
         env:
           BASE_SHA: ${{ needs.detect-changes.outputs.base_sha }}
-        run: pnpm lint:diff --base "$BASE_SHA"
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$PR_HEAD_SHA" ] && [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$PR_HEAD_SHA" ]; then
+            # 防止 detect-changes 与 test-light 之间目标分支前进，浅克隆缺少旧 base_sha。
+            BASE_SHA="$(git rev-parse 'HEAD^1')"
+          fi
+          pnpm lint:diff --base "$BASE_SHA"
 
       - name: 'Test Incremental Planner & Guardrails'
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.detect-changes.outputs.run_planner_guard == 'true' }}

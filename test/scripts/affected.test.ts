@@ -318,6 +318,67 @@ describe('affected test planner', () => {
     expect(redacted.changedFileCount).toBe(1);
     expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
 
+    // 4d. Pro 子包（非 admin）TS 变更仍触发 run_pro_lint_diff，且不依赖宿主机是否检出 Pro 目录
+    const withAdminFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-with-admin-'));
+    const withoutProFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-without-pro-'));
+    try {
+      mkdirSync(path.join(withAdminFixture, 'pro/admin/test'), { recursive: true });
+      writeFileSync(path.join(withAdminFixture, 'pro/admin/package.json'), '{"name":"@fastgpt/admin"}\n');
+
+      for (const proSubpackageFile of [
+        'pro/browser-sandbox/src/tools/schemas.ts',
+        'pro/license-server/src/env.ts',
+        'pro/volume-manager/src/env.ts',
+        'pro/sso/src/index.ts'
+      ]) {
+        const withAdminOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withAdminFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withAdminOutputs.run_pro_lint_diff).toBe('true');
+        expect(withAdminOutputs.run_admin).toBe('false');
+
+        const withoutProOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withoutProFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withoutProOutputs.run_pro_lint_diff).toBe('true');
+        expect(withoutProOutputs.run_admin).toBeUndefined();
+      }
+
+      const appOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['projects/app/src/web/common/api/fetch.ts']
+        })
+      );
+      expect(appOnlyProOutputs.run_pro_lint_diff).toBe('false');
+
+      const cliOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['cli/src/index.ts']
+        })
+      );
+      expect(cliOnlyProOutputs.run_pro_lint_diff).toBe('false');
+      expect(cliOnlyProOutputs.run_admin).toBe('false');
+    } finally {
+      rmSync(withAdminFixture, { recursive: true, force: true });
+      rmSync(withoutProFixture, { recursive: true, force: true });
+    }
+
     // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
     const apiChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
@@ -349,8 +410,25 @@ describe('affected test planner', () => {
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
     expect(i18nIncrementalOutputs.run_light).toBe('true');
     expect(i18nIncrementalOutputs.light_needs_plan).toBe('true');
-    expect(i18nIncrementalOutputs.shard_count_app).toBe('1');
-    expect(i18nIncrementalOutputs.shards_app).toBe('[1]');
+
+    // 固定边界样本，避免测试总数或 i18n 依赖图变化影响分片断言。
+    for (const [count, shards] of [
+      [150, 1],
+      [151, 2],
+      [300, 2],
+      [301, 3],
+      [450, 3]
+    ]) {
+      const selectedTests = Array.from({ length: count }, (_, index) => `test/${index}.test.ts`);
+      const incremental = { ...i18nChange.scopes.app, selectedTests };
+      const outputs = formatActionOutputs({
+        ...i18nChange,
+        scopes: { app: incremental, service: incremental }
+      });
+      expect(outputs.shard_count_app).toBe(String(shards));
+      expect(JSON.parse(outputs.shards_app)).toEqual([1, 2, 3].slice(0, shards));
+      expect(outputs.shards_service).toBe('[1]');
+    }
 
     const i18nChangeUpgrade = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
@@ -482,7 +560,7 @@ describe('affected test planner', () => {
     }
   });
 
-  it('skips Mongo only for exact Pro unit tests from the target checkout', () => {
+  it('shards only full Pro runs and skips Mongo only for exact Pro unit tests', () => {
     const repoRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-admin-units-'));
     try {
       const admin = path.join(repoRoot, 'pro/admin');
@@ -492,9 +570,9 @@ describe('affected test planner', () => {
       mkdirSync(path.join(admin, 'test'), { recursive: true });
       writeFileSync(path.join(admin, 'package.json'), '{}');
       for (const file of [unit, db]) writeFileSync(path.join(repoRoot, file), '');
-      const plan = (...changedFiles: string[]) =>
-        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true })
-          .scopes.admin;
+      const adminPlan = (...changedFiles: string[]) =>
+        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true });
+      const plan = (...changedFiles: string[]) => adminPlan(...changedFiles).scopes.admin;
 
       // 旧子模块没有清单，损坏的清单也不能让数据库用例跳过初始化。
       expect(plan(unit).needsMongo).toBe(true);
@@ -505,6 +583,9 @@ describe('affected test planner', () => {
       expect(plan(unit, db)).toMatchObject({ mode: 'incremental', needsMongo: true });
       expect(plan(manifest).mode).toBe('full');
       expect(plan('test/setup.unit.ts').mode).toBe('full');
+      expect(formatActionOutputs(adminPlan(manifest)).shards_admin).toBe('[1,2]');
+      expect(formatActionOutputs(adminPlan(unit)).shards_admin).toBe('[1]');
+      expect(formatActionOutputs(adminPlan()).shards_admin).toBe('[1]');
     } finally {
       rmSync(repoRoot, { recursive: true, force: true });
     }

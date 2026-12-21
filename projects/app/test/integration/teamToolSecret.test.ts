@@ -1,3 +1,9 @@
+import {
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
@@ -103,7 +109,7 @@ const WEATHER_V1_SCHEMA = {
   }
 } as const;
 
-const buildWorkflowNodes = ({
+const buildWorkflow = ({
   toolSecretConfig,
   agentToolSecretConfig,
   toolId = 'systemTool-searxng/search',
@@ -115,16 +121,8 @@ const buildWorkflowNodes = ({
   toolId?: string;
   source?: string;
   toolName?: string;
-}): StoreNodeItemType[] => {
-  const nodes: StoreNodeItemType[] = [
-    {
-      nodeId: 'start-1',
-      flowNodeType: FlowNodeTypeEnum.workflowStart,
-      name: 'Start',
-      inputs: [],
-      outputs: []
-    }
-  ];
+}) => {
+  const nodes: StoreNodeItemType[] = [startNode];
 
   if (toolSecretConfig !== undefined) {
     nodes.push({
@@ -156,6 +154,8 @@ const buildWorkflowNodes = ({
       flowNodeType: FlowNodeTypeEnum.agent,
       name: 'Agent',
       inputs: [
+        questionInput(NodeInputKeyEnum.userChatInput),
+        modelInput(),
         {
           key: NodeInputKeyEnum.selectedTools,
           label: 'Selected tools',
@@ -180,7 +180,7 @@ const buildWorkflowNodes = ({
     });
   }
 
-  return nodes;
+  return { nodes, edges: nodes.slice(1).map((node) => startEdge(node.nodeId)) };
 };
 
 const grantTeamRole = async (user: parseHeaderCertRet, role: number) => {
@@ -610,7 +610,7 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Secret Guard Workflow',
           type: AppTypeEnum.workflow,
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: privSecretId1
@@ -619,8 +619,7 @@ describe('Team tool secret end-to-end integration', () => {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: sharedSecretId
             }
-          }),
-          edges: []
+          })
         }
       });
       expect(createAppRes.code).toBe(200);
@@ -704,7 +703,7 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberB,
         query: { appId },
         body: {
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolName: 'Searxng Search Renamed',
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
@@ -715,7 +714,6 @@ describe('Team tool secret end-to-end integration', () => {
               secretId: sharedSecretId
             }
           }),
-          edges: [],
           isPublish: true,
           versionName: 'collab-edit'
         }
@@ -738,13 +736,12 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberB,
         query: { appId },
         body: {
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: privSecretId2
             }
           }),
-          edges: [],
           isPublish: false
         }
       });
@@ -758,13 +755,12 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberB,
         query: { appId },
         body: {
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: weatherSecretId
             }
           }),
-          edges: [],
           isPublish: false
         }
       });
@@ -780,14 +776,13 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Team Plugin System Secret Blocked',
           type: AppTypeEnum.workflow,
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolId: 'systemTool-team-custom',
             source: teamPluginSource,
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.system
             }
-          }),
-          edges: []
+          })
         }
       });
       expect(teamPluginCreateRes.code).toBe(500);
@@ -799,14 +794,13 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberB,
         query: { appId },
         body: {
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolId: 'systemTool-team-custom',
             source: teamPluginSource,
             agentToolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.system
             }
           }),
-          edges: [],
           isPublish: false
         }
       });
@@ -820,12 +814,12 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberB,
         body: {
           appId,
-          nodes: buildWorkflowNodes({
+          nodes: buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: privSecretId2
             }
-          }),
+          }).nodes,
           edges: []
         }
       });
@@ -869,7 +863,7 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Source App For Copy',
           type: AppTypeEnum.workflow,
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: privSecretId
@@ -878,8 +872,7 @@ describe('Team tool secret end-to-end integration', () => {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: sharedSecretId
             }
-          }),
-          edges: []
+          })
         }
       });
       expect(createAppRes.code).toBe(200);
@@ -926,13 +919,12 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Simple App For Transition',
           type: AppTypeEnum.simple,
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: sharedSecretId
             }
-          }),
-          edges: []
+          })
         }
       });
       expect(simpleAppRes.code).toBe(200);
@@ -949,7 +941,7 @@ describe('Team tool secret end-to-end integration', () => {
         auth: memberA,
         query: { appId: simpleAppId },
         body: {
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: sharedSecretId
@@ -959,7 +951,6 @@ describe('Team tool secret end-to-end integration', () => {
               secretId: privSecretId
             }
           }),
-          edges: [],
           isPublish: true,
           versionName: 'v-with-priv'
         }
@@ -1243,8 +1234,7 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Team Home App',
           type: AppTypeEnum.workflow,
-          nodes: buildWorkflowNodes({}),
-          edges: []
+          ...buildWorkflow({})
         }
       });
       expect(homeAppRes.code).toBe(200);
@@ -1394,11 +1384,11 @@ describe('Team tool secret end-to-end integration', () => {
 
       await expect(
         assertHomeChatNodesTeamSecretAccess({
-          nodes: buildWorkflowNodes({
+          nodes: buildWorkflow({
             toolId: 'systemTool-team-custom',
             source: `teamId:${teamOwner.teamId}`,
             toolSecretConfig: { type: SystemToolSecretInputTypeEnum.system }
-          }),
+          }).nodes,
           loadConfiguredTools: async () => [],
           teamId: teamOwner.teamId,
           tmbId: teamOwner.tmbId
@@ -1471,14 +1461,13 @@ describe('Team tool secret end-to-end integration', () => {
         body: {
           name: 'Hyphenated Tool App',
           type: AppTypeEnum.workflow,
-          nodes: buildWorkflowNodes({
+          ...buildWorkflow({
             toolId: prefixedId,
             toolSecretConfig: {
               type: SystemToolSecretInputTypeEnum.team,
               secretId: secretId2
             }
-          }),
-          edges: []
+          })
         }
       });
       expect(appRes.code).toBe(200);

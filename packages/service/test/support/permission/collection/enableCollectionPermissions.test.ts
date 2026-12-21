@@ -13,13 +13,19 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { datasetCollectionResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/collection/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
-import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
+import {
+  createCollectionPermission,
+  moveCollectionPermission
+} from '@fastgpt/service/support/permission/collection/controller';
 import {
   countResourcePermissionDocs,
   insertResourcePermissionDoc
 } from '@test/utils/resourcePermissionFixture';
 import {
   analyzeCollectionTree,
+  beginPermissionSwitch,
+  runPermissionSwitch,
+  recoverPermissionSwitches,
   disableDatasetCollectionPermissions,
   enableDatasetCollectionPermissions
 } from '@fastgpt/service/support/permission/collection/enable';
@@ -28,9 +34,14 @@ import {
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { createCollections } from '@fastgpt/service/core/dataset/collection/controller';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { assertCollectionPermissionEditable } from '@fastgpt/service/support/permission/collection/datasetSwitch';
 
 const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]) =>
   new Map(collaborators.map((collaborator) => [collaborator.tmbId, collaborator.permission]));
@@ -620,5 +631,216 @@ describe.sequential('disableDatasetCollectionPermissions', () => {
       );
     }
     expect(await datasetSwitchState(datasetId)).toBe(true);
+  });
+});
+
+describe.sequential('文档权限切换的中断恢复', () => {
+  const ageTask = async (datasetId: string) => {
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(datasetId) },
+        { $set: { 'collectionPermissionTask.updatedAt': new Date(0) } }
+      );
+  };
+  it('切换只锁定本库写入，重试不覆盖进度，续跑跳过已删除文件并解除锁', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ user: owner });
+    const scope = { teamId: String(owner.teamId), datasetId: dataset._id };
+    const item = {
+      ...scope,
+      tmbId: String(owner.tmbId),
+      type: DatasetCollectionTypeEnum.file,
+      name: 'file'
+    };
+    const files = await createCollections({
+      collections: Array.from({ length: 501 }, (_, i) => ({ ...item, name: String(i) }))
+    });
+    const ids = files.map((file) => file._id).sort();
+    const { task, items } = await runInTransaction((tx) =>
+      beginPermissionSwitch(scope, { enable: true, tx })
+    );
+    if (!task) throw new Error('expected task');
+    const busy = DatasetErrEnum.collectionPermissionBusy;
+    await expect(createCollections({ collections: [item] })).rejects.toBe(busy);
+    await expect(
+      runInTransaction((tx) =>
+        moveCollectionPermission({ collection: files[0], targetParentId: null, tx })
+      )
+    ).rejects.toBe(busy);
+    await expect(
+      runInTransaction((tx) => assertCollectionPermissionEditable({ ...scope, tx }))
+    ).rejects.toBe(busy);
+    await expect(disableDatasetCollectionPermissions(scope)).rejects.toBe(busy);
+    await expect(enableDatasetCollectionPermissions(scope)).rejects.toBe(busy);
+    const other = await createDataset({ user: owner });
+    await expect(
+      createCollections({ collections: [{ ...item, datasetId: other._id }] })
+    ).resolves.toHaveLength(1);
+    // 两批清旧，进入写入阶段，第一批 500 篇成功后中断。
+    let calls = 0;
+    await expect(
+      runPermissionSwitch(scope, {
+        task,
+        items,
+        assertValid: () => {
+          if (++calls === 5) throw new Error('stopped');
+        }
+      })
+    ).rejects.toThrow('stopped');
+    expect(await datasetSwitchState(scope.datasetId)).toBe(false);
+    expect(await countCollectionAclRows(scope.teamId, ids)).toBe(500);
+    // 旧执行者尝试重做清理，断点冲突时本批删除也必须回滚。
+    await expect(runPermissionSwitch(scope, { task, items })).rejects.toBe(busy);
+    expect(await countCollectionAclRows(scope.teamId, ids)).toBe(500);
+    await runInTransaction((tx) =>
+      injectRepo(DatasetCollectionRepoToken).markForDeletion({
+        ...scope,
+        collectionIds: [ids[500]],
+        tx
+      })
+    );
+    const sync = vi.fn();
+    await recoverPermissionSwitches(() => {}, sync);
+    expect(await datasetSwitchState(scope.datasetId)).toBe(false);
+    await ageTask(scope.datasetId);
+    await recoverPermissionSwitches(() => {}, sync);
+    expect(await datasetSwitchState(scope.datasetId)).toBe(true);
+    expect(sync).not.toHaveBeenCalled();
+    expect(await countCollectionAclRows(scope.teamId, ids)).toBe(500);
+    expect(await collectionClbs(scope.teamId, ids[500])).toEqual([]);
+    await expect(createCollections({ collections: [item] })).resolves.toHaveLength(1);
+  });
+  it('同一篇文档的授权跨批次写入和清理，关闭立即生效，中断后两种方向都能继续', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ user: owner });
+    const scope = { teamId: String(owner.teamId), datasetId: dataset._id };
+    const file = await createCollection({ user: owner, datasetId: dataset._id, name: 'many' });
+    await injectRepo(ResourcePermissionRepoToken).upsertResourceCollaborators({
+      teamId: scope.teamId,
+      resourceType: PerResourceTypeEnum.dataset,
+      entries: Array.from({ length: 1002 }, () => ({
+        resourceId: scope.datasetId,
+        collaborator: { tmbId: String(new Types.ObjectId()) },
+        permission: ReadRoleVal
+      }))
+    });
+    for (const enable of [true, false]) {
+      const { task, items } = await runInTransaction((tx) =>
+        beginPermissionSwitch(scope, { enable, tx, actorTmbId: String(owner.tmbId) })
+      );
+      if (!task) throw new Error('expected task');
+      expect(await datasetSwitchState(dataset._id)).toBe(false);
+      let calls = 0;
+      await expect(
+        runPermissionSwitch(scope, {
+          task,
+          items,
+          assertValid: () => {
+            if (++calls === (enable ? 4 : 2)) throw new Error('interrupted');
+          }
+        })
+      ).rejects.toThrow('interrupted');
+      const count = () => countCollectionAclRows(scope.teamId, [file._id]);
+      expect(await count()).toBe(enable ? 1000 : 3);
+      const audit = () =>
+        findTeamAuditDocs(
+          { teamId: scope.teamId, tmbId: String(owner.tmbId) },
+          { sort: { _id: 1 } }
+        );
+      expect(await audit()).toHaveLength(enable ? 0 : 2);
+      await ageTask(dataset._id);
+      await recoverPermissionSwitches(() => {}, vi.fn());
+      expect(await datasetSwitchState(dataset._id)).toBe(enable);
+      expect(await count()).toBe(enable ? 1003 : 0);
+      const toggle = 'account_team:dataset_config_item_collectionPermissionEnabled';
+      expect((await audit()).map((log) => log.metadata?.changeItem)).toEqual(
+        enable
+          ? [toggle]
+          : [toggle, toggle, 'account_team:dataset_config_item_collectionPermissionCleanup']
+      );
+      expect(
+        (await injectRepo(DatasetRepoToken).findById({ id: dataset._id }))?.collectionPermissionTask
+      ).toBeUndefined();
+    }
+  });
+  it('已写入的授权在中断期间被撤销，恢复时重新计算后再发布', async () => {
+    const { owner, members } = await getFakeUsers(1);
+    const dataset = await createDataset({ user: owner });
+    const scope = { teamId: String(owner.teamId), datasetId: dataset._id };
+    const file = await createCollection({ user: owner, datasetId: dataset._id, name: 'changed' });
+    const reader = String(members[0].tmbId);
+    const acl = injectRepo(ResourcePermissionRepoToken);
+    const source = { teamId: scope.teamId, resourceType: PerResourceTypeEnum.dataset };
+    await acl.upsertResourceCollaborators({
+      ...source,
+      entries: [
+        { resourceId: dataset._id, collaborator: { tmbId: reader }, permission: ReadRoleVal }
+      ]
+    });
+    const { task, items } = await runInTransaction((tx) =>
+      beginPermissionSwitch(scope, { enable: true, tx })
+    );
+    if (!task) throw new Error('expected task');
+    let calls = 0;
+    await expect(
+      runPermissionSwitch(scope, {
+        task,
+        items,
+        assertValid: () => {
+          if (++calls === 4) throw new Error('before publish');
+        }
+      })
+    ).rejects.toThrow('before publish');
+    const current = async () => toPermissionMap(await collectionClbs(scope.teamId, file._id));
+    expect((await current()).get(reader)).toBe(ReadRoleVal);
+    // 模拟成员离职直接清理上级授权，绕过前台的协作者编辑入口。
+    await acl.deleteCollaborator({
+      ...source,
+      resourceIds: [dataset._id],
+      collaborator: { tmbId: reader }
+    });
+    await ageTask(dataset._id);
+    await recoverPermissionSwitches(() => {}, vi.fn());
+    expect(await datasetSwitchState(dataset._id)).toBe(true);
+    expect(await current()).toEqual(new Map([[String(owner.tmbId), OwnerRoleVal]]));
+  });
+
+  it('脱离原请求完成外部托管配置，完成后只补投一次同步', async () => {
+    const { owner } = await getFakeUsers(1);
+    const dataset = await createDataset({ user: owner });
+    const scope = { teamId: String(owner.teamId), datasetId: dataset._id };
+    const patch = {
+      apiServer: { baseUrl: 'https://example.com', authorization: 'private-key' },
+      permissionSync: true
+    };
+    await runInTransaction((tx) =>
+      beginPermissionSwitch(scope, {
+        enable: true,
+        tx,
+        actorTmbId: String(owner.tmbId),
+        managed: { patch }
+      })
+    );
+    const read = () => injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+    expect((await read())?.collectionPermissionTask).toEqual({ enable: true });
+    expect((await read())?.apiDatasetServer).toBeUndefined();
+    await ageTask(dataset._id);
+    const sync = vi.fn();
+    await recoverPermissionSwitches(() => {}, sync);
+    await recoverPermissionSwitches(() => {}, sync);
+    expect(await read()).toMatchObject({
+      collectionPermissionEnabled: true,
+      apiDatasetServer: patch
+    });
+    expect(sync).toHaveBeenCalledExactlyOnceWith({ datasetId: scope.datasetId });
+    const logs = await findTeamAuditDocs({ teamId: scope.teamId, tmbId: String(owner.tmbId) });
+    expect(logs.map((log) => log.metadata?.changeItem).sort()).toEqual([
+      'account_team:dataset_config_item_apiDatasetServer · apiServer.authorization',
+      'account_team:dataset_config_item_apiDatasetServer · apiServer.baseUrl',
+      'account_team:dataset_config_item_apiDatasetServer · permissionSync',
+      'account_team:dataset_config_item_collectionPermissionEnabled'
+    ]);
+    expect(JSON.stringify(logs)).not.toContain('private-key');
   });
 });
