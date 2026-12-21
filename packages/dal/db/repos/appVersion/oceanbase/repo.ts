@@ -103,6 +103,8 @@ const ENTITY_ID_REGEX_SQL = '^[0-9a-fA-F]{24}$';
 const MODEL_MATCHER_PARAM_BUDGET = 750;
 // app_version_resources 每行 5 列：按单条 INSERT ≤ 1,500 参数控批。
 const APP_VERSION_RESOURCE_INSERT_CHUNK_SIZE = 300;
+const APP_VERSION_DELETE_BATCH_SIZE = 100;
+const APP_VERSION_RESOURCE_DELETE_BATCH_SIZE = 500;
 
 const CHAT_CONFIG_ALLOWED_KEYS = [
   'welcomeText',
@@ -1480,16 +1482,129 @@ export class OceanBaseAppVersionRepository
       return 0;
     }
 
-    return writeTx.run(async (exec) => {
-      await exec
-        .deleteFrom(AppVersionResourceTableName)
-        .where('app_id', '=', normalizedAppId)
-        .execute();
+    // 调用方显式传入事务时保留单事务原子性，供编排层统一提交或回滚。
+    if (tx !== undefined) {
+      return writeTx.run(async (exec) => {
+        await exec
+          .deleteFrom(AppVersionResourceTableName)
+          .where('app_id', '=', normalizedAppId)
+          .execute();
+        const res = await exec
+          .deleteFrom(AppVersionTableName)
+          .where('app_id', '=', normalizedAppId)
+          .executeTakeFirst();
+        return Number(res.numDeletedRows ?? 0n);
+      });
+    }
+
+    const deleteResourceRowsByKeys = async (
+      exec: Kysely<AppVersionDatabase>,
+      rows: ReadonlyArray<{ version_id: string; seq: number }>
+    ): Promise<number> => {
+      if (rows.length === 0) {
+        return 0;
+      }
+      const seqsByVersion = new Map<string, number[]>();
+      for (const row of rows) {
+        const list = seqsByVersion.get(row.version_id);
+        if (list !== undefined) {
+          list.push(row.seq);
+        } else {
+          seqsByVersion.set(row.version_id, [row.seq]);
+        }
+      }
+      const entries = [...seqsByVersion.entries()];
       const res = await exec
-        .deleteFrom(AppVersionTableName)
-        .where('app_id', '=', normalizedAppId)
+        .deleteFrom(AppVersionResourceTableName)
+        .where((eb) =>
+          eb.or(
+            entries.map(([versionId, seqs]) =>
+              seqs.length === 1
+                ? eb.and([eb('version_id', '=', versionId), eb('seq', '=', seqs[0])])
+                : eb.and([eb('version_id', '=', versionId), eb('seq', 'in', seqs)])
+            )
+          )
+        )
         .executeTakeFirst();
       return Number(res.numDeletedRows ?? 0n);
-    });
+    };
+
+    // 后台清理（无外部 tx）按批提交，限制单笔事务的版本与资源索引行数并支持中断后从剩余数据续跑。
+    let totalDeleted = 0;
+    while (true) {
+      // 1. 按 fg_av_app_time_id 稳定取剩余首批待删版本 ID，避免递增 offset 漏删。
+      const versionRows = await writeTx.executor
+        .selectFrom(AppVersionTableName)
+        .select('_id')
+        .where('app_id', '=', normalizedAppId)
+        .orderBy('time', 'asc')
+        .orderBy('_id', 'asc')
+        .limit(APP_VERSION_DELETE_BATCH_SIZE)
+        .execute();
+      if (versionRows.length === 0) {
+        break;
+      }
+      const versionIds = versionRows.map((row) => row._id);
+
+      // 2. 先分片排空本批版本的资源倒排索引，确保单个大快照版本也不会突破单事务 500 行上限。
+      let pendingResourceRows: Array<{ version_id: string; seq: number }> = [];
+      while (true) {
+        const resourceRows = await writeTx.executor
+          .selectFrom(AppVersionResourceTableName)
+          .select(['version_id', 'seq'])
+          .where('version_id', 'in', versionIds)
+          .orderBy('version_id', 'asc')
+          .orderBy('seq', 'asc')
+          .limit(APP_VERSION_RESOURCE_DELETE_BATCH_SIZE + 1)
+          .execute();
+        if (resourceRows.length <= APP_VERSION_RESOURCE_DELETE_BATCH_SIZE) {
+          pendingResourceRows = resourceRows;
+          break;
+        }
+        const resourceChunk = resourceRows.slice(0, APP_VERSION_RESOURCE_DELETE_BATCH_SIZE);
+        const deletedResourceRows = await writeTx.run((exec) =>
+          deleteResourceRowsByKeys(exec, resourceChunk)
+        );
+        if (deletedResourceRows === 0) {
+          // 并发删除已移除本批索引行时退出内层循环，避免无进展空转；残留行交由末尾孤儿兜底清理。
+          break;
+        }
+      }
+
+      // 3. 在同一笔有界事务内删除剩余（<= 500 行）资源索引与本批（<= 100 行）版本记录。
+      const deletedVersions = await writeTx.run(async (exec) => {
+        if (pendingResourceRows.length > 0) {
+          await deleteResourceRowsByKeys(exec, pendingResourceRows);
+        }
+        const res = await exec
+          .deleteFrom(AppVersionTableName)
+          .where('_id', 'in', versionIds)
+          .where('app_id', '=', normalizedAppId)
+          .executeTakeFirst();
+        return Number(res.numDeletedRows ?? 0n);
+      });
+      totalDeleted += deletedVersions;
+      if (deletedVersions === 0) {
+        // 并发删除已移走整批版本或无进展时退出循环，避免无限空转。
+        break;
+      }
+    }
+
+    // 4. 兜底分片清理可能残留的历史或并发写入孤儿资源索引行（按 fg_avr_app_ver 有界删除）。
+    while (true) {
+      const deletedOrphans = await writeTx.run(async (exec) => {
+        const res = await exec
+          .deleteFrom(AppVersionResourceTableName)
+          .where('app_id', '=', normalizedAppId)
+          .limit(APP_VERSION_RESOURCE_DELETE_BATCH_SIZE)
+          .executeTakeFirst();
+        return Number(res.numDeletedRows ?? 0n);
+      });
+      if (deletedOrphans < APP_VERSION_RESOURCE_DELETE_BATCH_SIZE) {
+        break;
+      }
+    }
+
+    return totalDeleted;
   }
 }
