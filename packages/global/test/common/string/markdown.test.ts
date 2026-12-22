@@ -185,19 +185,31 @@ describe('markdown 字符串处理函数测试', () => {
       expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
     });
 
-    it('链接及未闭合候选跨 64 KiB 分块边界时不影响结果', () => {
+    it('链接及未闭合候选跨分块边界与超长单行/超长链接时与 main 原实现一致', () => {
       const unit = 'w ';
-      const base = unit.repeat(Math.floor(65500 / unit.length));
+      const base64k = unit.repeat(Math.floor(65500 / unit.length));
+      const base48k = '甲乙丙丁\n'.repeat(Math.floor((48 * 1024) / 5));
+      const giantBody = '甲乙  丙丁\r\n\n\n\\# \\\\n 行内容\n'.repeat(14_000);
       const cases = [
-        `${base}[link](https://example.com) tail`,
-        `${base}[long\nlink](https://example.com/a\nb) tail`,
-        `${base}[0, 1) ${'word '.repeat(500)} no closing bracket`,
-        `${base}x[0, 1) ${'  '.repeat(1000)}[(]([\\r](\\\\) tail`
+        `${base64k}[link](https://example.com) tail`,
+        `${base64k}[long\nlink](https://example.com/a\nb) tail`,
+        `${base64k}[0, 1) ${'word '.repeat(500)} no closing bracket`,
+        `${base64k}x[0, 1) ${'  '.repeat(1000)}[(]([\\r](\\\\) tail`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\u2028 v)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\u2028v)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\\)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](x]y[z)  tail`,
+        `前导  \\[${giantBody}\\\n ](https://example.com/a\u2028 b)  后缀  词`,
+        `a [${' '.repeat(300_000)}\\\\\n ](u)  b`,
+        `${'a'.repeat(48 * 1024 - 1)}😀😀  😀`,
+        `${'abc  def\\#\\\\n'.repeat(8_000)}[0, 1) ${'xyz  '.repeat(8_000)}`
       ];
 
       for (const input of cases) {
         expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
       }
+      expect(simpleMarkdownText()).toBe('');
+      expect(simpleMarkdownText(undefined)).toBe('');
     });
 
     it('未闭合区间候选的处理耗时随文本规模近线性增长', () => {
