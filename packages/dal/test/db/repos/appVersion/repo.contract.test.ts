@@ -20,7 +20,8 @@ import {
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  type ContractBackendContext
+  type ContractBackendContext,
+  createOceanBaseExplainCapture
 } from '@fastgpt/dal/testing';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import {
@@ -42,7 +43,6 @@ import {
   AppVersionTableName,
   type AppVersionDatabase
 } from '../../../../db/repos/appVersion/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const makeNode = (nodeId: string, name = nodeId): StoreNodeItemType => ({
   nodeId,

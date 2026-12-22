@@ -485,9 +485,10 @@ describe.each(
 
     if (ctx.dialect === 'oceanbase') {
       // 通过真实事务验证：默认 findByTeam({ teamId, tx }) 不加 FOR UPDATE，显式 forUpdate: true 才加排他锁。
-      const obHarness = ctx.oceanBase!;
-      const obDb = obHarness.db;
-      const { createOceanBaseExplainCapture } = await import('../oceanbaseExplainTestHelpers');
+      const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+        datasource: 'main'
+      }) as Kysely<ChatSettingDatabase>;
+      const { createOceanBaseExplainCapture } = await import('@fastgpt/dal/testing');
       const { captureRolledBackTx } = createOceanBaseExplainCapture({
         executor: obDb,
         repoToken: ChatSettingRepoToken

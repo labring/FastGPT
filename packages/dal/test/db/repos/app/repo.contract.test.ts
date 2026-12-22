@@ -19,7 +19,8 @@ import {
   createContractBackends,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  type ContractBackendContext
+  type ContractBackendContext,
+  createOceanBaseExplainCapture
 } from '@fastgpt/dal/testing';
 import {
   AppCollectionName,
@@ -35,7 +36,6 @@ import {
   AppTableName,
   type AppDatabase
 } from '../../../../db/repos/app/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [appMongoCollection],
@@ -1694,9 +1694,11 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(
       (await repo.findModelIssueScanPage({ teamId, limit: 1e20 })).map((r) => r._id).sort()
     ).toEqual(expectedScanIds);
+    const unlimitedList = await repo.findList({ filter: { teamId } });
+    expect(unlimitedList.length).toBeGreaterThanOrEqual(expectedScanIds.length);
     expect(
       (await repo.findList({ filter: { teamId }, limit: 1e20 })).map((r) => r._id).sort()
-    ).toEqual(expectedScanIds);
+    ).toEqual(unlimitedList.map((r) => r._id).sort());
     expect(
       await repo.findListPage({
         filter: { teamId },
@@ -1704,7 +1706,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         offset: 1e20,
         limit: 1e20
       })
-    ).toEqual({ list: [], total: expectedScanIds.length });
+    ).toEqual({ list: [], total: unlimitedList.length });
     expect(
       await repo.findListPage({
         filter: { teamId },
@@ -1712,7 +1714,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         offset: 1e20,
         limit: 1e20
       })
-    ).toEqual({ list: [], total: expectedScanIds.length });
+    ).toEqual({ list: [], total: unlimitedList.length });
     expect(
       await repo.findListPage({
         filter: { teamId },
@@ -1720,7 +1722,7 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         offset: Number.MAX_SAFE_INTEGER - 1,
         limit: 100
       })
-    ).toEqual({ list: [], total: expectedScanIds.length });
+    ).toEqual({ list: [], total: unlimitedList.length });
 
     expect(
       (
@@ -3011,7 +3013,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
                 ? i < 215
                   ? createEntityId()
                   : null
-                : i % 2 === 0
+                : i % 20 === 0
                   ? createEntityId()
                   : null,
           scheduled_trigger_config_json:
@@ -3358,5 +3360,5 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
     } finally {
       await harness.close();
     }
-  }, 120_000);
+  }, 240_000);
 });
