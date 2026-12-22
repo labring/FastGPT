@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { Schema, Types } from 'mongoose';
+import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -8,6 +8,7 @@ import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/er
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
@@ -24,7 +25,8 @@ import {
 } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import {
   AI_MODEL_CATALOG_COLLECTION_NAME,
-  aiModelCatalogMongoCollection
+  aiModelCatalogMongoCollection,
+  type AIModelCatalogMongoDoc
 } from '../../../../db/repos/aiModelCatalog/mongo/schema';
 import {
   AIModelCatalogPendingScanTableName,
@@ -353,7 +355,10 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
 
         if (ctx.dialect === 'mongo') {
           const rawDoc = await getDbRuntime('mongo')
-            .bindMongoModel(aiModelCatalogMongoCollection)
+            .bindMongoModel<
+              AIModelCatalogMongoDoc,
+              Model<AIModelCatalogMongoDoc>
+            >(aiModelCatalogMongoCollection)
             .collection.findOne({ scope: ModelScopeEnum.system });
           expect(rawDoc?.pendingIssueScans?.[0]).toEqual(corruptBatch);
           expect(rawDoc?.pendingIssueScans?.[1]).toEqual({ revision: 6, changes: [] });
@@ -473,6 +478,45 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
         await repo.upsertSystemDefaultModelIds({ defaultModelIds: {} });
         expect(await repo.findSystemDefaultModelIds()).toEqual({});
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(1);
+      });
+
+      it('round-trips defaultModelIds JSON under NO_BACKSLASH_ESCAPES', async () => {
+        const scope = { scope: ModelScopeEnum.system } as const;
+        const values = {
+          llm: 'llm\\"quoted\\slash ',
+          embedding: 'embedding\\path\\"value'
+        };
+        const runFlow = async (tx: DbSession) => {
+          await repo.upsertSystemDefaultModelIds({ defaultModelIds: values, tx });
+          expect(await repo.findSystemDefaultModelIds({ tx })).toEqual(values);
+          expect((await repo.findByScope({ scope, tx }))?.defaultModelIds).toEqual(values);
+        };
+
+        if (ctx.dialect === 'mongo') {
+          await runInTransaction((tx) => runFlow(tx), {
+            repos: [AIModelCatalogRepoToken]
+          });
+        } else {
+          await runInTransaction(
+            async (tx) => {
+              const obDb = getOceanBaseExecutor<AIModelCatalogDatabase>({ tx });
+              const modeRow = await sql<{
+                mode: string;
+              }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              const nextMode = originalMode
+                ? `${originalMode},NO_BACKSLASH_ESCAPES`
+                : 'NO_BACKSLASH_ESCAPES';
+              await sql`SET SESSION sql_mode = ${nextMode}`.execute(obDb);
+              try {
+                await runFlow(tx);
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+              }
+            },
+            { repos: [AIModelCatalogRepoToken] }
+          );
+        }
       });
 
       it('normalizes legacy BSON null slots in defaultModelIds on read while keeping upsert validation strict', async () => {
@@ -729,6 +773,11 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
               scopes.push(scope);
             }
             expect(scopes).toHaveLength(totalPendingScopes);
+            expect(scopes[0]).toEqual(systemScope);
+            expect(scopes[100]).toEqual({
+              scope: ModelScopeEnum.team,
+              teamId: (1100).toString(16).padStart(24, '0')
+            });
             expect(await repo.readRevision({ scope: systemScope })).toBe(1);
             expect((await repo.findByScope({ scope: systemScope }))?.catalogRevision).toBe(1);
             expect(await repo.findSystemDefaultModelIds()).toEqual({
@@ -747,8 +796,14 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           expect(new Set(pageQueries.map((query) => JSON.stringify(query.parameters))).size).toBe(
             2
           );
+          expect(
+            pageQueries.some((query) =>
+              query.parameters.includes((100).toString(16).padStart(24, '0'))
+            )
+          ).toBe(true);
 
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(await repo.incrementRevision({ scope: systemScope, tx })).toBe(2);
             await repo.appendPendingIssueScan({
               scope: systemScope,
               batch: { revision: 3, changes: [] },
@@ -758,7 +813,9 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
           for (const { sql: querySql, plan } of plans) {
             expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, querySql).toMatch(/PRIMARY|fg_ai_model_cat_scope_key/);
+            expect(plan, querySql).toMatch(
+              /PRIMARY|fg_ai_model_cat_scope_key|range_key\(\[ai_default_(?:models|model_pending_scans)\./i
+            );
           }
           const pagePlans = plans.filter(({ sql: querySql }) => /\bexists\b/i.test(querySql));
           expect(pagePlans).toHaveLength(pageQueries.length);

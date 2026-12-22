@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -19,6 +20,9 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
+import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
+import { createDefaultTestModelHandle } from '@test/modelCache';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 
 export const HYBRID_AUTH_OCEANBASE_TABLES = [
@@ -309,8 +313,11 @@ export const withHybridOceanBaseMongoRuntime = async (
     !options?.oceanBaseUrl && !options?.defaultGroup && resolvedAuthTeamId
       ? await ensureHybridAuthDefaultGroup(resolvedAuthTeamId)
       : options?.defaultGroup;
-  await closeDbRuntime();
+  const modelHandleSpy = vi
+    .spyOn(modelCatalogService, 'getTeamModelHandle')
+    .mockImplementation(async () => getCachedSystemModelHandle() ?? createDefaultTestModelHandle());
   try {
+    await closeDbRuntime();
     if (options?.oceanBaseUrl) {
       configureDalRuntime({
         dialect: 'oceanbase',
@@ -350,6 +357,7 @@ export const withHybridOceanBaseMongoRuntime = async (
     }
     await fn();
   } finally {
+    modelHandleSpy.mockRestore();
     await restoreMongoRuntime();
   }
 };

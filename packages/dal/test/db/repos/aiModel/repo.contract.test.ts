@@ -1266,6 +1266,13 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             model,
             excludeModelId: created._id
           })
+        ).toBe(false);
+        expect(
+          await repo.existsByModelNameInScope({
+            scope: { scope: ModelScopeEnum.system },
+            model: trailingSpaceModel,
+            excludeModelId: created._id
+          })
         ).toBe(true);
         expect(
           await repo.listSummariesByModelNamesInScope({
@@ -1600,7 +1607,7 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           expect(plans.length).toBeGreaterThan(0);
           for (const { sql: querySql, plan } of plans) {
             expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, querySql).toMatch(/fg_ai_model_|PRIMARY/);
+            expect(plan, querySql).toMatch(/fg_ai_model_|PRIMARY|range_key\(\[ai_models\._id\]\)/);
             if (/order by\s+`?_id`?\s+desc/i.test(querySql)) {
               expect(plan, querySql).toMatch(
                 /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id/i
@@ -1613,7 +1620,7 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             }
             if (/delete_time`? is not null/i.test(querySql)) {
               expect(plan, querySql).toMatch(
-                /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id|fg_ai_model_del_time/i
+                /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id/i
               );
             }
           }

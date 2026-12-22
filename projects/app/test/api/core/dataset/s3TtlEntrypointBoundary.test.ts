@@ -38,7 +38,6 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { findPendingS3TTLKeys, registerS3TTL } from '@fastgpt/service/common/s3/utils';
-import * as imageController from '@fastgpt/service/common/file/image/controller';
 import * as resourcePerm from '@fastgpt/service/support/permission/app/resource';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
@@ -61,7 +60,8 @@ const hybridRuntime = createHybridS3TtlRuntime({
     'app_ancestors',
     'app_model_issues',
     'app_versions',
-    'app_version_resources'
+    'app_version_resources',
+    'ai_models'
   ]
 });
 
@@ -294,6 +294,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
     const mockObAppInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
     const mockObVersionInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
     const mockObS3TtlQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObAiModelQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
 
     await hybridRuntime.withHybridOceanBaseMongoRuntime(
       async () => {
@@ -422,33 +423,48 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           }
         }
 
-        // 存在未命中目录的模型引用时需声明 Mongo-only 的 AIModelRepoToken，必须在 S3 头像复制与事务回调前 fail-closed。
+        // 未命中目录的模型引用需声明 AIModelRepoToken；五领域均支持 OceanBase 后，混合模式应随主事务路由至 OceanBase 完成已删模型点查并提交。
         const missingModelId = createEntityId();
-        const prepareAvatarCopySpy = vi.spyOn(imageController, 'prepareS3AvatarCopy');
         const filterResourcesSpy = vi
           .spyOn(resourcePerm, 'filterAuthorizedAppResources')
           .mockResolvedValueOnce([{ type: 'model', id: missingModelId }]);
-        const mixedCallIndex = txCalls.length;
+        const missingModelCallIndex = txCalls.length;
+        const appInsertCountBeforeMissing = mockObAppInserts.length;
+        const aiModelQueryCountBefore = mockObAiModelQueries.length;
         try {
-          await expect(
-            onCreateApp({
-              teamId: owner.teamId,
-              tmbId: owner.tmbId,
-              name: 'hybrid-missing-model-fail',
-              type: AppTypeEnum.simple,
-              avatar: managedAvatarUrl,
-              copyAvatar: true,
-              nodes: []
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-          expect(prepareAvatarCopySpy).not.toHaveBeenCalled();
-          expect(
-            txCalls.slice(mixedCallIndex).find((c) => c.repos.includes(AIModelRepoToken))
-          ).toBeUndefined();
-          expect(await countAppDocs({ name: 'hybrid-missing-model-fail' })).toBe(0);
+          const missingModelAppId = await onCreateApp({
+            teamId: owner.teamId,
+            tmbId: owner.tmbId,
+            name: 'hybrid-missing-model-ok',
+            type: AppTypeEnum.simple,
+            avatar: managedAvatarUrl,
+            copyAvatar: true,
+            nodes: []
+          });
+          expect(typeof missingModelAppId).toBe('string');
+          const missingModelTx = txCalls
+            .slice(missingModelCallIndex)
+            .find((c) => c.repos.includes(AIModelRepoToken));
+          expect(missingModelTx).toBeDefined();
+          expect(missingModelTx!.callbackRan).toBe(true);
+          expect(missingModelTx!.repos).toEqual([
+            AppRepoToken,
+            ResourcePermissionRepoToken,
+            AppVersionRepoToken,
+            AIModelRepoToken,
+            S3TtlRepoToken
+          ]);
+          expect(await countAppDocs({ name: 'hybrid-missing-model-ok' })).toBe(0);
+          if (hybridRuntime.hasRealOceanBase()) {
+            expect(
+              (await injectRepo(AppRepoToken).findById({ id: String(missingModelAppId) }))?.name
+            ).toBe('hybrid-missing-model-ok');
+          } else {
+            expect(mockObAppInserts).toHaveLength(appInsertCountBeforeMissing + 1);
+            expect(mockObAiModelQueries.length).toBeGreaterThan(aiModelQueryCountBefore);
+          }
         } finally {
           filterResourcesSpy.mockRestore();
-          prepareAvatarCopySpy.mockRestore();
         }
 
         if (hybridRuntime.hasRealOceanBase()) {
@@ -524,6 +540,10 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
         mockObHandler: (query) => {
           const lowerSql = query.sql.trim().toLowerCase();
           if (lowerSql.startsWith('select')) {
+            if (lowerSql.includes('`ai_models`')) {
+              mockObAiModelQueries.push({ sql: query.sql, parameters: query.parameters });
+              return { rows: [] };
+            }
             if (lowerSql.includes('count(*)')) {
               return { rows: [{ total: '0' }] };
             }
@@ -644,44 +664,42 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
 
     const { calls: txCalls } = spyOnRunInTransaction();
 
-    await hybridRuntime.withHybridOceanBaseMongoRuntime(
-      async () => {
-        const retryStart = txCalls.length;
-        await expect(
-          retryDocumentTrainingWork({
-            scope: { teamId, datasetId, collectionId: colIdNoRaw },
-            taskId,
-            edit: { q: 'updated plain text' }
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        expect(txCalls.slice(retryStart)).toHaveLength(1);
-        expect(txCalls.at(-1)?.callbackRan).toBe(false);
-        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-        expect((await findDatasetDataDocById(taskId))?.q).toBe('failed text');
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(async () => {
+      const retryStart = txCalls.length;
+      await expect(
+        retryDocumentTrainingWork({
+          scope: { teamId, datasetId, collectionId: colIdNoRaw },
+          taskId,
+          edit: { q: 'updated plain text' }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(retryStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+      expect((await findDatasetDataDocById(taskId))?.q).toBe('failed text');
 
-        const cancelNoRawStart = txCalls.length;
-        await expect(
-          cancelDocumentTrainingTask({
-            scope: { teamId, datasetId, collectionId: colIdNoRaw },
-            taskId: colIdNoRaw
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        expect(txCalls.slice(cancelNoRawStart)).toHaveLength(1);
-        expect(txCalls.at(-1)?.callbackRan).toBe(false);
-        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+      const cancelNoRawStart = txCalls.length;
+      await expect(
+        cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId: colIdNoRaw },
+          taskId: colIdNoRaw
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(cancelNoRawStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
 
-        const cancelWithRawStart = txCalls.length;
-        await expect(
-          cancelDocumentTrainingTask({
-            scope: { teamId, datasetId, collectionId: colIdWithRaw },
-            taskId: colIdWithRaw
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        expect(txCalls.slice(cancelWithRawStart)).toHaveLength(1);
-        expect(txCalls.at(-1)?.callbackRan).toBe(false);
-        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-      }
-    );
+      const cancelWithRawStart = txCalls.length;
+      await expect(
+        cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId: colIdWithRaw },
+          taskId: colIdWithRaw
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(cancelWithRawStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+    });
 
     const mongoCancelled = await cancelDocumentTrainingTask({
       scope: { teamId, datasetId, collectionId: colIdWithRaw },
@@ -790,100 +808,96 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       rebuilding: false
     };
 
-    await hybridRuntime.withHybridOceanBaseMongoRuntime(
-      async () => {
-        // 1. 纯文本自定义索引必须省略 S3TtlRepoToken 并在混合模式下成功写入。
-        const plainIndexRes = await createDatasetDataIndex({
-          data: baseDataItem,
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(async () => {
+      // 1. 纯文本自定义索引必须省略 S3TtlRepoToken 并在混合模式下成功写入。
+      const plainIndexRes = await createDatasetDataIndex({
+        data: baseDataItem,
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'plain custom index',
+        model: embeddingModel
+      });
+      expect(plainIndexRes.index.text).toBe('plain custom index');
+      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      const afterPlainDoc = await findDatasetDataDocById(dataId);
+      expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(true);
+
+      // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
+      const customImgStart = txCalls.length;
+      await expect(
+        createDatasetDataIndex({
+          data: {
+            ...baseDataItem,
+            updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
+            indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
+          },
           type: DatasetDataIndexTypeEnum.custom,
-          text: 'plain custom index',
+          text: `custom img ![img](${chunkImageKey})`,
           model: embeddingModel
-        });
-        expect(plainIndexRes.index.text).toBe('plain custom index');
-        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
-        const afterPlainDoc = await findDatasetDataDocById(dataId);
-        expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(
-          true
-        );
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(customImgStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
 
-        // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
-        const customImgStart = txCalls.length;
-        await expect(
-          createDatasetDataIndex({
-            data: {
-              ...baseDataItem,
-              updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
-              indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
-            },
-            type: DatasetDataIndexTypeEnum.custom,
-            text: `custom img ![img](${chunkImageKey})`,
-            model: embeddingModel
-          })
-        ).rejects.toThrow(DbConfigurationError);
-        expect(txCalls.slice(customImgStart)).toHaveLength(1);
-        expect(txCalls.at(-1)?.callbackRan).toBe(false);
-        expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
-
-        // 3. updateSystemIndexes 合并窗口内并发前插了含 chunk image 的自定义索引时，必须在落库前抛出可重试冲突而非回调内 S3Ttl 失配。
-        const origInjectRepo = dalContainer.injectRepo;
-        const persistSpy = vi.spyOn(inlineImageEntity, 'persistChunkImageReferences');
-        const updateSysSpy = vi.fn();
-        let injectedConcurrentAddition = false;
-        const injectDataRepoSpy = vi.spyOn(dalContainer, 'injectRepo').mockImplementation(((
-          token: typeof DatasetDataRepoToken
-        ) => {
-          const repo = origInjectRepo(token);
-          if (token !== DatasetDataRepoToken) return repo;
-          return new Proxy(repo, {
-            get(target, prop, receiver) {
-              if (prop === 'updateSystemIndexesAndContent') {
-                return (...args: Parameters<typeof target.updateSystemIndexesAndContent>) => {
-                  updateSysSpy(...args);
-                  return target.updateSystemIndexesAndContent(...args);
-                };
-              }
-              if (prop === 'findEditSnapshotById') {
-                return async (args: Parameters<typeof target.findEditSnapshotById>[0]) => {
-                  const snapshot = await target.findEditSnapshotById(args);
-                  // 在事务外预读快照后、开启事务快照前并发前插自定义图片索引，命中事务内 canMerge 分支。
-                  if (!args.tx && !injectedConcurrentAddition) {
-                    injectedConcurrentAddition = true;
-                    await target.prependCustomIndex({
-                      id: dataId,
-                      newIndex: {
-                        type: DatasetDataIndexTypeEnum.custom,
-                        dataId: 'concurrent-chunk-img-vec',
-                        text: `concurrent ![img](${chunkImageKey})`
-                      },
-                      expectedUpdateTime: snapshot?.updateTime ?? null,
-                      updateTime: new Date('2026-01-01T00:01:00.000Z')
-                    });
-                  }
-                  return snapshot;
-                };
-              }
-              return Reflect.get(target, prop, receiver);
+      // 3. updateSystemIndexes 合并窗口内并发前插了含 chunk image 的自定义索引时，必须在落库前抛出可重试冲突而非回调内 S3Ttl 失配。
+      const origInjectRepo = dalContainer.injectRepo;
+      const persistSpy = vi.spyOn(inlineImageEntity, 'persistChunkImageReferences');
+      const updateSysSpy = vi.fn();
+      let injectedConcurrentAddition = false;
+      const injectDataRepoSpy = vi.spyOn(dalContainer, 'injectRepo').mockImplementation(((
+        token: typeof DatasetDataRepoToken
+      ) => {
+        const repo = origInjectRepo(token);
+        if (token !== DatasetDataRepoToken) return repo;
+        return new Proxy(repo, {
+          get(target, prop, receiver) {
+            if (prop === 'updateSystemIndexesAndContent') {
+              return (...args: Parameters<typeof target.updateSystemIndexesAndContent>) => {
+                updateSysSpy(...args);
+                return target.updateSystemIndexesAndContent(...args);
+              };
             }
-          });
-        }) as typeof dalContainer.injectRepo);
+            if (prop === 'findEditSnapshotById') {
+              return async (args: Parameters<typeof target.findEditSnapshotById>[0]) => {
+                const snapshot = await target.findEditSnapshotById(args);
+                // 在事务外预读快照后、开启事务快照前并发前插自定义图片索引，命中事务内 canMerge 分支。
+                if (!args.tx && !injectedConcurrentAddition) {
+                  injectedConcurrentAddition = true;
+                  await target.prependCustomIndex({
+                    id: dataId,
+                    newIndex: {
+                      type: DatasetDataIndexTypeEnum.custom,
+                      dataId: 'concurrent-chunk-img-vec',
+                      text: `concurrent ![img](${chunkImageKey})`
+                    },
+                    expectedUpdateTime: snapshot?.updateTime ?? null,
+                    updateTime: new Date('2026-01-01T00:01:00.000Z')
+                  });
+                }
+                return snapshot;
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          }
+        });
+      }) as typeof dalContainer.injectRepo);
 
-        await expect(
-          updateDatasetDataSystemIndexes({
-            dataId,
-            q: 'updated plain q',
-            a: '',
-            model: embeddingModel
-          })
-        ).rejects.toThrow('数据已变化，请重试索引更新');
-        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
-        expect(updateSysSpy).not.toHaveBeenCalled();
-        expect(persistSpy).not.toHaveBeenCalled();
-        expect((await findDatasetDataDocById(dataId))?.q).toBe('plain initial q');
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId,
+          q: 'updated plain q',
+          a: '',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      expect(updateSysSpy).not.toHaveBeenCalled();
+      expect(persistSpy).not.toHaveBeenCalled();
+      expect((await findDatasetDataDocById(dataId))?.q).toBe('plain initial q');
 
-        persistSpy.mockRestore();
-        injectDataRepoSpy.mockRestore();
-      }
-    );
+      persistSpy.mockRestore();
+      injectDataRepoSpy.mockRestore();
+    });
 
     // 4. 纯 Mongo 模式下，含 chunk image 的自定义索引可正常写入（ensure registerVectorWrite covered cleanly）。
     const latestDoc = await findDatasetDataDocById(dataId);

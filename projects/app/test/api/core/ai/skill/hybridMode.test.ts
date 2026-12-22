@@ -482,8 +482,14 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(String(saveRes.error)).toMatch(
       /Cannot mix oceanbase-capable and mongo-only repositories/
     );
-    // OB-1 后 getAuthorizedModelIds 的模型权限缓存可独立走 tmp_datas 事务，但绝不应触达应用发布或其他表。
-    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
+    // OB-1/OB-4 后 getAuthorizedModelIds 的模型权限缓存与系统模型目录读取可独立走 tmp_datas / 模型目录事务，但绝不应触达应用发布或其他写表。
+    expect(
+      txLogs.every((log) =>
+        log.every((s) =>
+          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+        )
+      )
+    ).toBe(true);
 
     const publishRes = await Call(publishHandler, {
       auth: owner,
@@ -498,7 +504,13 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(String(publishRes.error)).toMatch(
       /Cannot mix oceanbase-capable and mongo-only repositories/
     );
-    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
+    expect(
+      txLogs.every((log) =>
+        log.every((s) =>
+          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+        )
+      )
+    ).toBe(true);
     expect(
       queries
         .filter((q) => !q.sql.includes('`tmp_datas`'))
@@ -578,7 +590,13 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     expect(res.code).not.toBe(200);
     expect(String(res.error)).toMatch(/Cannot mix oceanbase-capable and mongo-only repositories/);
-    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
+    expect(
+      txLogs.every((log) =>
+        log.every((s) =>
+          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+        )
+      )
+    ).toBe(true);
     expect(
       queries
         .filter((q) => !q.sql.includes('`tmp_datas`'))

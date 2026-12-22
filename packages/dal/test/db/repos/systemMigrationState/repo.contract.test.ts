@@ -35,6 +35,8 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
+  collectTestErrorCodes,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -72,7 +74,7 @@ describe('SystemMigrationStateRepository runtime boundaries & OceanBase L0 contr
     const { db } = createMockOceanBaseKysely((compiled) => {
       executedSql.push(compiled.sql);
       if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
-        return { rows: [{ now: new Date('2026-12-15T00:00:00.000Z') }] };
+        return { rows: [{ now_utc: new Date('2026-12-15T00:00:00.000Z') }] };
       }
       return { rows: [] };
     });
@@ -163,7 +165,12 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
 
       it('hits primary key / IDHACK index when looking up by _id and IN list', async () => {
         await repo.ensureStates({
-          entries: [{ id: 'explain_state_id' }, { id: 'explain_state_id_2' }]
+          entries: [
+            { id: 'explain_state_id' },
+            { id: 'explain_state_id_2' },
+            { id: 'explain_waiting', manual: true },
+            ...Array.from({ length: 60 }, (_, i) => ({ id: `explain_noise_${i}` }))
+          ]
         });
         if (ctx.dialect === 'mongo') {
           const rawExplain = await getRawCollection()
@@ -182,11 +189,104 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
           expect(inExplain.hasCollscan).toBe(false);
           expect(inExplain.usesIndex('_id_')).toBe(true);
         } else {
-          const explained =
-            await sql`EXPLAIN SELECT _id, status FROM system_migration_states WHERE _id = 'explain_state_id'`.execute(
-              getObDb()
+          const obDb = getObDb();
+          expect(
+            await repo.claimLease({
+              migrationId: 'explain_state_id',
+              runId: 'run-explain',
+              leaseDurationMs: 60_000
+            })
+          ).not.toBeNull();
+          await sql`ANALYZE TABLE system_migration_states`.execute(obDb);
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: SystemMigrationStateRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.findByIds({
+                migrationIds: ['explain_state_id', 'explain_state_id_2']
+              })
+            ).toHaveLength(2);
+            expect(await repo.isSucceeded({ migrationId: 'explain_state_id' })).toBe(false);
+            expect(
+              await repo.isLeaseActive({ migrationId: 'explain_state_id', runId: 'run-explain' })
+            ).toBe(true);
+          });
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(
+              await repo.renewLease({
+                migrationId: 'explain_state_id',
+                runId: 'run-explain',
+                leaseDurationMs: 90_000,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.saveCheckpoint({
+                migrationId: 'explain_state_id',
+                runId: 'run-explain',
+                checkpoint: { cursor: 1 },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.touchActiveRun({
+                migrationId: 'explain_state_id',
+                runId: 'run-explain',
+                now: new Date(),
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.saveStageProgress({
+                migrationId: 'explain_state_id',
+                runId: 'run-explain',
+                progress: { key: 's1', status: SystemMigrationStatusEnum.running },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.claimLease({
+                migrationId: 'explain_state_id_2',
+                runId: 'run-explain-2',
+                leaseDurationMs: 60_000,
+                tx
+              })
+            ).not.toBeNull();
+            expect(
+              await repo.markFailed({
+                migrationId: 'explain_state_id_2',
+                runId: 'run-explain-2',
+                stageKey: 's1',
+                lastError: {
+                  message: 'explain-failed',
+                  stageKey: 's1',
+                  runId: 'run-explain-2',
+                  createdAt: new Date()
+                },
+                failedStageKeys: ['s1'],
+                tx
+              })
+            ).toBe(true);
+            expect(await repo.resetFailed({ migrationId: 'explain_state_id_2', tx })).toBe(true);
+            expect(await repo.enqueueManual({ migrationId: 'explain_waiting', tx })).toBe(true);
+            expect(
+              await repo.markSucceeded({
+                migrationId: 'explain_state_id',
+                runId: 'run-explain',
+                tx
+              })
+            ).toBe(true);
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          expect(plans.length).toBeGreaterThanOrEqual(14);
+          for (const { sql: querySql, plan } of plans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(
+              /PRIMARY|range_key\(\[system_migration_states\._id\]\)/i
             );
-          expect(explained.rows.length).toBeGreaterThan(0);
+          }
         }
       });
 
@@ -964,8 +1064,9 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
             validator: { $nor: [{ 'progress.error.message': 'poison-stage-error' }] }
           });
           try {
-            await expect(
-              runInTransaction(
+            let thrown: unknown;
+            try {
+              await runInTransaction(
                 (tx) =>
                   repo.markFailed({
                     migrationId: 'mark_failed_tx_guard',
@@ -980,8 +1081,12 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
                     tx
                   }),
                 { repos: [SystemMigrationStateRepoToken] }
-              )
-            ).rejects.toThrow();
+              );
+            } catch (error) {
+              thrown = error;
+            }
+            expect(thrown).toBeInstanceOf(Error);
+            expect(collectTestErrorCodes(thrown)).toEqual(expect.arrayContaining([121]));
           } finally {
             await db!.command({
               collMod: SystemMigrationStateCollectionName,
@@ -995,8 +1100,9 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
             table: SystemMigrationStateTableName,
             row: { _id: dupId, status: SystemMigrationStatusEnum.pending }
           });
-          await expect(
-            runInTransaction(
+          let thrown: unknown;
+          try {
+            await runInTransaction(
               async (tx) => {
                 expect(
                   await repo.markFailed({
@@ -1018,14 +1124,233 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
                   .execute();
               },
               { repos: [SystemMigrationStateRepoToken] }
-            )
-          ).rejects.toThrow();
+            );
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toBeInstanceOf(Error);
+          expect(collectTestErrorCodes(thrown)).toEqual(
+            expect.arrayContaining(['ER_DUP_ENTRY', 1062])
+          );
         }
 
         const [afterRollback] = await repo.findByIds({ migrationIds: ['mark_failed_tx_guard'] });
         expect(afterRollback?.status).toBe(SystemMigrationStatusEnum.running);
         expect(afterRollback?.lastError).toBeUndefined();
         expect(afterRollback?.progress?.[0]?.status).toBe(SystemMigrationStatusEnum.running);
+      });
+
+      it('preserves non-array corrupt progress on saveStageProgress and markFailed and exposes corruption on read', async () => {
+        const migrationId = 'corrupt_object_progress';
+        const runId = 'run-corrupt-object';
+        const now = new Date();
+        if (ctx.dialect === 'mongo') {
+          await getRawCollection().insertOne({
+            _id: migrationId,
+            status: SystemMigrationStatusEnum.running,
+            runId,
+            heartbeatAt: now,
+            leaseExpireAt: new Date(Date.now() + 60_000),
+            progress: {
+              key: 'stage_a',
+              status: SystemMigrationStatusEnum.running,
+              updatedAt: now
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: SystemMigrationStateTableName,
+            row: {
+              _id: migrationId,
+              status: SystemMigrationStatusEnum.running,
+              run_id: runId,
+              heartbeat_at: now,
+              lease_expire_at: new Date(Date.now() + 60_000),
+              progress: JSON.stringify({
+                key: 'stage_a',
+                status: SystemMigrationStatusEnum.running,
+                updatedAt: now
+              })
+            }
+          });
+        }
+
+        const readRawProgress = async () => {
+          if (ctx.dialect === 'mongo') {
+            const raw = await getRawCollection().findOne({ _id: migrationId });
+            return { status: raw?.status, progress: raw?.progress, lastError: raw?.lastError };
+          }
+          const raw = await getObDb()
+            .selectFrom(SystemMigrationStateTableName)
+            .select(['status', 'progress', 'last_error'])
+            .where('_id', '=', migrationId)
+            .executeTakeFirst();
+          return {
+            status: raw?.status,
+            progress: typeof raw?.progress === 'string' ? JSON.parse(raw.progress) : raw?.progress,
+            lastError: raw?.last_error
+          };
+        };
+
+        expect(
+          await repo.saveStageProgress({
+            migrationId,
+            runId,
+            progress: { key: 'stage_b', status: SystemMigrationStatusEnum.running }
+          })
+        ).toBe(false);
+        const afterSave = await readRawProgress();
+        expect(Array.isArray(afterSave.progress)).toBe(false);
+        expect(afterSave.progress).toMatchObject({
+          key: 'stage_a',
+          status: SystemMigrationStatusEnum.running
+        });
+
+        expect(
+          await runInTransaction(
+            (tx) =>
+              repo.markFailed({
+                migrationId,
+                runId,
+                stageKey: 'stage_b',
+                lastError: {
+                  message: 'boom',
+                  stageKey: 'stage_b',
+                  runId,
+                  createdAt: new Date()
+                },
+                failedStageKeys: ['stage_b', 'stage_c'],
+                tx
+              }),
+            { repos: [SystemMigrationStateRepoToken] }
+          )
+        ).toBe(true);
+        const afterFailed = await readRawProgress();
+        expect(afterFailed.status).toBe(SystemMigrationStatusEnum.failed);
+        expect(Array.isArray(afterFailed.progress)).toBe(false);
+        expect(afterFailed.progress).toMatchObject({
+          key: 'stage_a',
+          status: SystemMigrationStatusEnum.running
+        });
+        await expect(repo.findByIds({ migrationIds: [migrationId] })).rejects.toThrow(
+          DbRecordCorruptedError
+        );
+      });
+
+      it('supports long lease durations beyond INT32 microseconds on claim and renew', async () => {
+        const migrationId = 'long_lease_task';
+        await repo.ensureStates({ entries: [{ id: migrationId }] });
+        const claimDuration = 2 * 60 * 60 * 1000;
+        const claimed = await repo.claimLease({
+          migrationId,
+          runId: 'run-long-lease',
+          leaseDurationMs: claimDuration
+        });
+        expect(claimed).not.toBeNull();
+        expect(claimed!.leaseExpireAt!.getTime() - claimed!.heartbeatAt!.getTime()).toBe(
+          claimDuration
+        );
+
+        const renewDuration = 24 * 60 * 60 * 1000;
+        expect(
+          await repo.renewLease({
+            migrationId,
+            runId: 'run-long-lease',
+            leaseDurationMs: renewDuration
+          })
+        ).toBe(true);
+        const [renewed] = await repo.findByIds({ migrationIds: [migrationId] });
+        expect(renewed!.leaseExpireAt!.getTime() - renewed!.heartbeatAt!.getTime()).toBe(
+          renewDuration
+        );
+      });
+
+      it('preserves backslash and trailing-space identifiers and JSON under NO_BACKSLASH_ESCAPES', async () => {
+        if (ctx.dialect !== 'oceanbase') return;
+        const migrationId = 'ns_state\\a"b ';
+        const runId = 'run\\a"b ';
+        const checkpoint = { 'k\\"1': 'v\\1', nested: { q: 'x\\y"z' } };
+
+        await runInTransaction(
+          async (tx) => {
+            const obDb = getOceanBaseExecutor<SystemMigrationStateDatabase>({ tx });
+            const modeRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              obDb
+            );
+            const originalMode = modeRow.rows[0]?.mode ?? '';
+            const nextMode = originalMode
+              ? `${originalMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            await sql`SET SESSION sql_mode = ${nextMode}`.execute(obDb);
+            try {
+              await repo.ensureStates({ entries: [{ id: migrationId }], tx });
+              const claimed = await repo.claimLease({
+                migrationId,
+                runId,
+                leaseDurationMs: 60_000,
+                tx
+              });
+              expect(claimed?._id).toBe(migrationId);
+              expect(claimed?.runId).toBe(runId);
+              expect(await repo.isLeaseActive({ migrationId, runId, tx })).toBe(true);
+              expect(await repo.isLeaseActive({ migrationId, runId: runId.trimEnd(), tx })).toBe(
+                false
+              );
+              expect(await repo.saveCheckpoint({ migrationId, runId, checkpoint, tx })).toBe(true);
+              expect(
+                await repo.saveStageProgress({
+                  migrationId,
+                  runId,
+                  progress: {
+                    key: 'stage\\a"b ',
+                    status: SystemMigrationStatusEnum.running,
+                    params: { 'p\\1': 'x\\1' }
+                  },
+                  tx
+                })
+              ).toBe(true);
+              const [loaded] = await repo.findByIds({ migrationIds: [migrationId], tx });
+              expect(loaded?._id).toBe(migrationId);
+              expect(loaded?.checkpoint).toEqual(checkpoint);
+              expect(loaded?.progress?.[0]).toMatchObject({
+                key: 'stage\\a"b ',
+                status: SystemMigrationStatusEnum.running,
+                params: { 'p\\1': 'x\\1' }
+              });
+              expect(
+                await repo.renewLease({
+                  migrationId,
+                  runId,
+                  leaseDurationMs: 120_000,
+                  tx
+                })
+              ).toBe(true);
+              expect(
+                await repo.markFailed({
+                  migrationId,
+                  runId,
+                  stageKey: 'stage\\a"b ',
+                  lastError: {
+                    message: 'fail \\ "',
+                    stageKey: 'stage\\a"b ',
+                    runId,
+                    createdAt: new Date()
+                  },
+                  failedStageKeys: ['stage\\a"b '],
+                  tx
+                })
+              ).toBe(true);
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+            }
+          },
+          { repos: [SystemMigrationStateRepoToken] }
+        );
+
+        const [persisted] = await repo.findByIds({ migrationIds: [migrationId] });
+        expect(persisted?._id).toBe(migrationId);
+        expect(persisted?.status).toBe(SystemMigrationStatusEnum.failed);
+        expect(persisted?.lastError?.message).toBe('fail \\ "');
       });
 
       it('commits/rolls back markFailed/markSucceeded atomically with failed records inside runInTransaction and supports resetFailed/enqueueManual', async () => {

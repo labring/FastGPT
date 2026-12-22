@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -24,6 +24,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import {
   CreateModelStatusProbeRecordWriteSchema,
@@ -31,7 +32,8 @@ import {
 } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
 import {
   ModelStatusProbeRecordCollectionName,
-  modelStatusProbeRecordMongoCollection
+  modelStatusProbeRecordMongoCollection,
+  type ModelStatusProbeRecordMongoDoc
 } from '../../../../db/repos/modelStatusProbeRecord/mongo/schema';
 import {
   ModelStatusProbeRecordTableName,
@@ -199,6 +201,74 @@ describe('ModelStatusProbeRecordRepository live contract (dual-engine MongoDB & 
       afterAll(async () => {
         await backend.teardown();
       });
+
+      type RawProbeSeed = {
+        _id: string;
+        modelId: string;
+        name: string;
+        model: string;
+        provider: string;
+        type: string;
+        status: string;
+        attempts: number;
+        startedAt: Date;
+        requestStartedAt: Date;
+        requestEndedAt: Date;
+        latencyMs?: number | null;
+        error?: string | null;
+      };
+
+      const seedProbeRows = async (rows: readonly RawProbeSeed[]) => {
+        if (ctx.dialect === 'mongo') {
+          const collection = getDbRuntime('mongo').bindMongoModel<
+            ModelStatusProbeRecordMongoDoc,
+            Model<ModelStatusProbeRecordMongoDoc>
+          >(modelStatusProbeRecordMongoCollection).collection;
+          await collection.insertMany(
+            rows.map((row) => ({
+              _id: new Types.ObjectId(row._id),
+              modelId: row.modelId,
+              name: row.name,
+              model: row.model,
+              provider: row.provider,
+              type: row.type,
+              status: row.status,
+              latencyMs: row.latencyMs ?? null,
+              attempts: row.attempts,
+              error: row.error ?? null,
+              startedAt: row.startedAt,
+              requestStartedAt: row.requestStartedAt,
+              requestEndedAt: row.requestEndedAt
+            }))
+          );
+          return;
+        }
+        const obDb = getOceanBaseExecutor<ModelStatusProbeRecordDatabase>();
+        for (let index = 0; index < rows.length; index += 50) {
+          const chunk = rows.slice(index, index + 50);
+          if (chunk.length === 0) continue;
+          await obDb
+            .insertInto(ModelStatusProbeRecordTableName)
+            .values(
+              chunk.map((row) => ({
+                _id: row._id,
+                model_id: row.modelId,
+                name: row.name,
+                model: row.model,
+                provider: row.provider,
+                type: row.type,
+                status: row.status,
+                latency_ms: row.latencyMs ?? null,
+                attempts: row.attempts,
+                error: row.error ?? null,
+                started_at: row.startedAt,
+                request_started_at: row.requestStartedAt,
+                request_ended_at: row.requestEndedAt
+              }))
+            )
+            .execute();
+        }
+      };
 
       it('supports create/read with non-ObjectId modelId, normalizes _id and optional nulls, and respects inline TTL filter', async () => {
         const nowMs = Date.now();
@@ -866,6 +936,269 @@ describe('ModelStatusProbeRecordRepository live contract (dual-engine MongoDB & 
         ]);
         expect(await repo.findLatestStatusByModelId({ modelId: 'tx-rollback-model' })).toBeNull();
       });
+
+      it('orders 501-model chunks and same-millisecond samples deterministically across list, merge and latest status', async () => {
+        const now = Date.now();
+        const sharedEndedAt = new Date(now - 30 * 60 * 1000);
+        const since = new Date(now - 60 * 60 * 1000);
+        const recordIds = Array.from({ length: 501 }, () => createEntityId());
+        const modelIds = recordIds.map((_, index) => `chunk-model-${index}`);
+        const sameIds = Array.from({ length: 3 }, () => createEntityId());
+        const statuses = [
+          ModelStatusProbeStatusEnum.green,
+          ModelStatusProbeStatusEnum.yellow,
+          ModelStatusProbeStatusEnum.red
+        ];
+        const rows: RawProbeSeed[] = [
+          ...recordIds.map((_id, index) => ({
+            _id,
+            modelId: modelIds[index]!,
+            name: `Chunk ${index}`,
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            status: ModelStatusProbeStatusEnum.green,
+            attempts: 1,
+            startedAt: sharedEndedAt,
+            requestStartedAt: sharedEndedAt,
+            requestEndedAt: sharedEndedAt
+          })),
+          ...sameIds.map((_id, index) => ({
+            _id,
+            modelId: 'same-ms-model',
+            name: 'Same MS',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            status: statuses[index]!,
+            attempts: 1,
+            startedAt: sharedEndedAt,
+            requestStartedAt: sharedEndedAt,
+            requestEndedAt: sharedEndedAt
+          }))
+        ];
+        await seedProbeRows(rows);
+
+        const queryModelIds = [...modelIds.slice(1), modelIds[0]!];
+        const listed = await repo.findByModelIdsSince({ modelIds: queryModelIds, since });
+        expect(listed).toHaveLength(501);
+        expect(new Set(listed.map((row) => row.modelId))).toEqual(new Set(modelIds));
+        const sameList = await repo.findByModelIdsSince({
+          modelIds: ['same-ms-model'],
+          since
+        });
+        expect(sameList).toHaveLength(3);
+        expect(new Set(sameList.map((row) => row.status))).toEqual(new Set(statuses));
+        const latest = await repo.findLatestStatusByModelId({ modelId: 'same-ms-model' });
+        expect(latest).not.toBeNull();
+
+        if (ctx.dialect === 'oceanbase') {
+          const expectedOrder = [...recordIds].sort();
+          expect(listed.map((row) => row._id)).toEqual(expectedOrder);
+          const sortedSameEntries = sameIds
+            .map((id, index) => ({ id, status: statuses[index]! }))
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+          expect(sameList.map((row) => row._id)).toEqual(
+            sortedSameEntries.map((entry) => entry.id)
+          );
+          expect(sameList.map((row) => row.status)).toEqual(
+            sortedSameEntries.map((entry) => entry.status)
+          );
+          expect(latest).toEqual({
+            _id: sortedSameEntries[sortedSameEntries.length - 1]!.id,
+            status: sortedSameEntries[sortedSameEntries.length - 1]!.status
+          });
+        }
+
+        expect(await repo.deleteByModelIds({ modelIds: queryModelIds })).toBe(501);
+        expect(await repo.findByModelIdsSince({ modelIds: queryModelIds, since })).toEqual([]);
+        expect(await repo.findByModelIdsSince({ modelIds: ['same-ms-model'], since })).toHaveLength(
+          3
+        );
+      }, 120_000);
+
+      it('round-trips boundary metadata, 70KB error text, and trailing-space/backslash modelId under NO_BACKSLASH_ESCAPES', async () => {
+        const baseModelId = 'id\\"'.repeat(90);
+        const spacedModelId = `${baseModelId} `;
+        const provider = 'p'.repeat(129);
+        const model = 'm'.repeat(256);
+        const name = 'n'.repeat(256);
+        const longError = 'e'.repeat(70_000);
+        const now = Date.now();
+        const endedAt = new Date(now - 5 * 60 * 1000);
+        const since = new Date(now - 60 * 60 * 1000);
+        let firstId = '';
+        let secondId = '';
+
+        const runFlow = async (tx: DbSession) => {
+          const first = await repo.create({
+            data: {
+              modelId: baseModelId,
+              name,
+              model,
+              provider,
+              type: ModelTypeEnum.llm,
+              status: ModelStatusProbeStatusEnum.green,
+              attempts: 1,
+              error: longError,
+              requestStartedAt: endedAt,
+              requestEndedAt: endedAt
+            },
+            tx
+          });
+          const second = await repo.create({
+            data: {
+              modelId: spacedModelId,
+              name: 'Spaced Model',
+              model: 'gpt-5',
+              provider: 'OpenAI',
+              type: ModelTypeEnum.llm,
+              status: ModelStatusProbeStatusEnum.red,
+              attempts: 1,
+              requestStartedAt: endedAt,
+              requestEndedAt: new Date(endedAt.getTime() + 1000)
+            },
+            tx
+          });
+          firstId = first._id;
+          secondId = second._id;
+          expect(first).toMatchObject({
+            modelId: baseModelId,
+            provider,
+            model,
+            name,
+            error: longError
+          });
+          expect(await repo.findLatestStatusByModelId({ modelId: baseModelId, tx })).toEqual({
+            _id: firstId,
+            status: ModelStatusProbeStatusEnum.green
+          });
+          expect(await repo.findLatestStatusByModelId({ modelId: spacedModelId, tx })).toEqual({
+            _id: secondId,
+            status: ModelStatusProbeStatusEnum.red
+          });
+          const listed = await repo.findByModelIdsSince({
+            modelIds: [baseModelId, spacedModelId],
+            since,
+            tx
+          });
+          expect(listed).toHaveLength(2);
+          expect(new Set(listed.map((row) => row.modelId))).toEqual(
+            new Set([baseModelId, spacedModelId])
+          );
+          expect(await repo.deleteByModelIds({ modelIds: [spacedModelId], tx })).toBe(1);
+          expect(await repo.findLatestStatusByModelId({ modelId: spacedModelId, tx })).toBeNull();
+          expect(await repo.findLatestStatusByModelId({ modelId: baseModelId, tx })).toEqual({
+            _id: firstId,
+            status: ModelStatusProbeStatusEnum.green
+          });
+        };
+
+        if (ctx.dialect === 'mongo') {
+          await runInTransaction((tx) => runFlow(tx), {
+            repos: [ModelStatusProbeRecordRepoToken]
+          });
+        } else {
+          await runInTransaction(
+            async (tx) => {
+              const obDb = getOceanBaseExecutor<ModelStatusProbeRecordDatabase>({ tx });
+              const modeRow = await sql<{
+                mode: string;
+              }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              const nextMode = originalMode
+                ? `${originalMode},NO_BACKSLASH_ESCAPES`
+                : 'NO_BACKSLASH_ESCAPES';
+              await sql`SET SESSION sql_mode = ${nextMode}`.execute(obDb);
+              try {
+                await runFlow(tx);
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+              }
+            },
+            { repos: [ModelStatusProbeRecordRepoToken] }
+          );
+        }
+
+        const persisted = await repo.findByModelIdsSince({
+          modelIds: [baseModelId],
+          since
+        });
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]).toMatchObject({
+          _id: firstId,
+          modelId: baseModelId,
+          provider,
+          model,
+          name,
+          error: longError
+        });
+        expect(await repo.findLatestStatusByModelId({ modelId: spacedModelId })).toBeNull();
+      }, 120_000);
+
+      it('uses probe indexes without TABLE FULL SCAN on read, latest, and delete paths', async () => {
+        if (ctx.dialect !== 'oceanbase') return;
+        const obDb = getOceanBaseExecutor<ModelStatusProbeRecordDatabase>();
+        const now = Date.now();
+        const baseEndedAt = new Date(now - 10 * 60 * 1000);
+        const rows: RawProbeSeed[] = [];
+        for (let index = 0; index < 80; index += 1) {
+          rows.push({
+            _id: createEntityId(),
+            modelId: `explain-probe-model-${index % 20}`,
+            name: `Explain ${index}`,
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            status:
+              index % 2 === 0 ? ModelStatusProbeStatusEnum.green : ModelStatusProbeStatusEnum.red,
+            attempts: 1,
+            startedAt: baseEndedAt,
+            requestStartedAt: baseEndedAt,
+            requestEndedAt: new Date(baseEndedAt.getTime() + index)
+          });
+        }
+        await seedProbeRows(rows);
+        await sql`ANALYZE TABLE model_status_probe_records`.execute(obDb);
+
+        const capture = createOceanBaseExplainCapture({
+          executor: obDb,
+          repoToken: ModelStatusProbeRecordRepoToken
+        });
+        const nonTxCaptured = await capture.captureNonTx(async () => {
+          expect(
+            await repo.findByModelIdsSince({
+              modelIds: ['explain-probe-model-0', 'explain-probe-model-1'],
+              since: new Date(now - 30 * 60 * 1000)
+            })
+          ).toHaveLength(8);
+          expect(
+            await repo.findLatestStatusByModelId({ modelId: 'explain-probe-model-0' })
+          ).not.toBeNull();
+          expect(
+            await repo.findLatestStatusByModelId({
+              modelId: 'explain-probe-model-0',
+              minRequestEndedAt: new Date(now - 30 * 60 * 1000)
+            })
+          ).not.toBeNull();
+        });
+        const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+          expect(await repo.deleteByModelIds({ modelIds: ['explain-probe-model-0'], tx })).toBe(4);
+        });
+        const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+        expect(plans.length).toBeGreaterThanOrEqual(4);
+        for (const { sql: querySql, plan } of plans) {
+          expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(plan, querySql).toMatch(/fg_model_probe_model_ended|fg_model_probe_ended_at/i);
+        }
+        const latestPlans = plans.filter(({ sql: querySql }) =>
+          /order by\s+`?request_ended_at`?\s+desc/i.test(querySql)
+        );
+        expect(latestPlans.length).toBeGreaterThanOrEqual(2);
+        for (const { sql: querySql, plan } of latestPlans) {
+          expect(plan, querySql).toMatch(/fg_model_probe_model_ended/i);
+        }
+      }, 120_000);
     });
   }
 });

@@ -10,7 +10,7 @@ import {
   sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
-import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
