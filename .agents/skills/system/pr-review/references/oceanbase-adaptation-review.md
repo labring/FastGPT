@@ -35,8 +35,9 @@ Phase 1B 并行接入多个领域仓储，防止各 PR 各自造轮子或架构�
    - 严禁在单个 OB 适配 PR 内自研通用 Filter-to-SQL 翻译器、动态字段映射框架、多余的中间抽象基类，或向无关域扩散的动态扩容回滚重试封装（如 `runInTransactionWithRepoExpansion`——低频/管理写路径优先直接静态声明 `{ repos }`）；要求平铺直白的 Kysely 查询 + 显式 `SELECT_COLUMNS` + 私有 `mapRow` 映射。
    - **多轮修复整体收敛审计（≥ 2 轮修复必查全量 `MERGE_BASE..HEAD`）**：防止每轮小修看似可控、累计 3–6 轮后代码严重发散和过度打补丁——必须整包核查是否存在：① 叠床架屋式双谓词/双路径/标志位（如保留旧 `VARCHAR` 或旧 `=` 又在 N 处外挂补丁、按 `chunks.length > 1` 分叉逻辑）；② 同文件或 `base.ts` 并存新旧多套等价字符串/JSON/事务 helper；③ 改方案后残留的过渡封装、死分支与冗余测试；④ 扩散到无关文件与无关域的膨胀改动面。命中即直接列 `必须修复`（类别：`收敛`），要求退回归属层做减法收口（优先源头改列/复用 `base.ts`/静态声明，而非继续叠补丁）。
    - 核验写事务统一使用 `const writeTx = this.prepareWriteTx(tx)` 与 `writeTx.run(fn)`（向子表透传 `activeTx`），不保留绕过 `this.db(tx)` 校验的冗余旁路参数。
-3. **单 PR 改动面克制**
-   - OB 适配 PR 只允许包含目标域 OB 实现、`repo.ts` 挂载、注册表与版本化迁移登记、契约测试与必要的 `{ dialect: 'mongo' }` 方言收尾；严禁顺带修改无关业务逻辑、重构未涉及的 `mongo/` 实现或随意改动 `repo.type.ts` 契约（存量 Mongo 业务缺陷应记录并另开 PR）。
+3. **单 PR 改动面克制与 MongoDB 零改动红线**
+   - OB 适配 PR 只允许包含目标域 OB 实现、`repo.ts` 挂载、注册表与版本化迁移登记、契约测试与必要的 `{ dialect: 'mongo' }` 方言收尾；严禁顺带修改无关业务逻辑或随意改动 `repo.type.ts` 契约。
+   - **非必要严禁修改 MongoDB 内容**：核查 `git diff --name-status` 中所有 `**/mongo/**` 与 `mongoCollectionNames.ts` 改动——**严禁**为 OceanBase 改造新建 MongoDB 集合、修改既有 `**/mongo/schema.ts`（字段或索引）或无充分依据改动既有 `**/mongo/repo.ts` 行为；命中且无维护者前置批准直接列 `必须修复`（若确因底层语义分歧无法避免改动 Mongo，转 `needs_human` 交维护者裁决）。
 
 ---
 
@@ -150,6 +151,6 @@ OceanBase 与 MongoDB 是同一领域契约下的二选一运行时策略实现�
 | `oceanbase/repo.ts` 与 `mongo/repo.ts` 公开方法行为、返回 DTO、`null`/`undefined`、非法 ID 早退、毫秒时间、排序/分页/计数边界或跨分片 UTF-8 字符序不一致；`NO_BACKSLASH_ESCAPES` 下写 JSON 报 `ERROR 3140` / 写字符串翻倍 `\` / `CAST(${str} AS BINARY)` / 混用明文 `=` 与 `Buffer` 绑定 / `LIKE` 缺 `ESCAPE '!'`；`utf8mb4_bin` `PAD SPACE` 导致尾空格冲突、非空 `col > ''` 漏纯空格、单片 `IN` 绕过安全黑名单或排序/计数偏差；空数组 `IN ()` 未短路、单条 SQL 多分支 `OR`×`IN` 参数超预算、动态 DST 扫描无上限；父子表无事务并行读撕裂、唯一冲突漏映或子表漏传 `{ table }`、未在首行调 `readDb`/`db` | `必须修复`（BUG / 兼容 / 性能） |
 | 违反表与 DDL 设计原则：按嵌套层数机械拆表或将无界增长数组塞入单行 `JSON`；漏写 `COLLATE=utf8mb4_bin`；主键非 `VARCHAR(24)` 或业务非 24-hex 列盲设 `VARCHAR(24)` 致截断；时间列非 `DATETIME(3)`；无长度上限通用消息/日志列误用 `TEXT(64KB)`；`UNIQUE KEY` 直接包含可 `NULL` 列引发 `NULL != NULL` 重复行，或未 trim 唯一/精确业务键仍用 `VARCHAR utf8mb4_bin` 引发 `PAD SPACE` 冲突/误删；索引未按 `fg_<short>_<purpose>`（≤63 字节）命名、公网/高频点查缺索引或 `EXISTS` 子查询漏下推时间过滤、`CASE WHEN` 排序；漏登记 `coreOceanBaseDdls` / `proOceanBaseDdls` 或 DDL 二次执行不幂等 | `必须修复`（方案 / 规范 / BUG） |
 | TTL 表读/抢占 SQL 未内联过期过滤、写后按 `owner_token`/`_id` 回查冗余附带过期条件致已持锁返回 `null` 或 `1062` 过期碰撞未自愈；长事务跨 LLM/S3/HTTP、副作用未挂 `tx.afterCommit`；重放/吞掉写入 `DbTransactionOutcomeUnknownError` 或将只读 `SELECT` `4012` 误判为提交歧义饿死后续表；后台调度器未在 `'closing'` 态短路或未接 `beforeShutdownHooks`；日志记录参数明文；与 `VectorController` 混用连接池/事务；已合入 OB 表改结构缺版本化迁移；同事务全适配后遗留 `{ dialect: 'mongo' }` 或静态 `*_TX_REPOS` 脏项、动态裁剪 `{ repos }` 缺 TOCTOU 防护或导出服务外传 `tx` 丢失上下文写入；`repo.contract.test.ts` 未传非空 `oceanBaseTables`+`oceanBaseDdls` 或违反 SeekDB `EXPLAIN` 四红线（漏域/弱正则放行全表扫/子表零噪声/零行漏测分支；未按规范 §5.2 固化两类无筛选窄例外并经 helper `allowedUnfilteredFullScans` 显式声明的放行同属违规） | `必须修复`（规范 / BUG / 测试） |
-| `repo.type.ts` 泄露驱动/SQL/物理列名、违反 `@fastgpt/dal` 私有子路径隔离、`pro` 指针未同步、暴露零调用预测方法，或违反架构整洁与多轮防发散红线（新建平行 `helpers.ts`/`utils.ts`、对照最新 `upstream/main` 重复造 `base.ts` 既有轮子或调用已删 API、`base.ts` 新原语缺边界/安全整数/`undefined` 透传校验、新增 `resolveConstraint` 等抹除驱动索引证据的钩子、自造 mini-ORM 或向无关域扩散的动态扩容重试封装、多轮修复后出现双路径/多套并存 helper/叠补丁膨胀/残骸未清、夹带无关业务或 `mongo/` 重构） | `必须修复`（方案 / 收敛 / 规范） |
+| `repo.type.ts` 泄露驱动/SQL/物理列名、违反 `@fastgpt/dal` 私有子路径隔离、`pro` 指针未同步、暴露零调用预测方法，或违反架构整洁、MongoDB 零改动与多轮防发散红线（新建平行 `helpers.ts`/`utils.ts`、对照最新 `upstream/main` 重复造 `base.ts` 既有轮子或调用已删 API、`base.ts` 新原语缺边界/安全整数/`undefined` 透传校验、新增 `resolveConstraint` 等抹除驱动索引证据的钩子、自造 mini-ORM 或向无关域扩散的动态扩容重试封装、多轮修复后出现双路径/多套并存 helper/叠补丁膨胀/残骸未清、非必要新建/修改 MongoDB 集合或 `mongo/schema.ts`（字段/索引）或 `mongoCollectionNames.ts`、夹带无关业务或无充分依据改动既有 `mongo/repo.ts`） | `必须修复`（方案 / 收敛 / 规范） |
 | 存在存储引擎底层语义差异导致客观无法保持双引擎行为一致、需调整领域契约或业务语义 | `讨论项` → `needs_human`（交维护者拍板） |
 | 无自动二审宿主且缺少同一 `HEAD_SHA` 的真实 SeekDB / OceanBase 契约与归属注册表 DDL 实测证据 | `blocked` |
