@@ -756,7 +756,7 @@ describe.each(
       (await repo.findByPluginId({ pluginId: 'commercial-wf-1' }))?.customConfig?.tags
     ).toEqual(['tag-keep']);
 
-    // 跨分片清理 associatedPluginId（> 500 IDs）
+    // 跨分片清理 associatedPluginId（> 500 IDs，首片与尾片均有命中）
     expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: [] })).toBe(0);
     expect(
       await repo.countByAssociatedPluginIds({
@@ -767,9 +767,35 @@ describe.each(
       { length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 5 },
       (_, idx) => `extra-app-${idx}`
     );
+    const crossChunkAssociatedAppId = extraIds[extraIds.length - 1]!;
+    await repo.create({
+      data: {
+        pluginId: 'commercial-wf-2',
+        customConfig: {
+          name: 'Workflow Tool 2',
+          version: 'v1',
+          tags: ['tag-keep'],
+          associatedPluginId: crossChunkAssociatedAppId
+        }
+      }
+    });
+    const crossChunkAssociatedPluginIds = ['app-1', ...extraIds, crossChunkAssociatedAppId];
+    expect(crossChunkAssociatedPluginIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 7);
     expect(
-      await repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1', ...extraIds, ''] })
-    ).toBe(1);
+      await repo.countByAssociatedPluginIds({
+        associatedPluginIds: crossChunkAssociatedPluginIds
+      })
+    ).toBe(2);
+    expect(
+      await repo.clearAssociatedPluginIds({
+        associatedPluginIds: crossChunkAssociatedPluginIds
+      })
+    ).toBe(2);
+    expect(
+      await repo.countByAssociatedPluginIds({
+        associatedPluginIds: crossChunkAssociatedPluginIds
+      })
+    ).toBe(0);
     expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-1'] })).toBe(0);
 
     const afterUnlink = await repo.findByPluginId({ pluginId: 'commercial-wf-1' });

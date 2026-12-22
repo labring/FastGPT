@@ -1,6 +1,6 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
@@ -468,11 +468,29 @@ describe.each(
       appHit2
     ];
     expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId,
+        appIds: crossChunkIds
+      })
+    ).toEqual({
+      settingCount: 2,
+      quickAppCount: 2
+    });
+    expect(
       await repo.removeQuickAppsFromTeam({
         teamId,
         appIds: crossChunkIds
       })
     ).toBe(2);
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId,
+        appIds: crossChunkIds
+      })
+    ).toEqual({
+      settingCount: 0,
+      quickAppCount: 0
+    });
     expect((await repo.findByTeam({ teamId }))?.quickAppIds).toEqual([appRemain]);
 
     // 并发 findByTeam 与 updateByTeam（同时修改 slogan 与 quickAppIds）保持单条快照一致
@@ -544,6 +562,43 @@ describe.each(
       const quickAppsPlanText = JSON.stringify(quickAppsExplain.rows);
       expect(quickAppsPlanText).toContain('fg_csqa_setting_seq');
       expect(quickAppsPlanText).not.toContain('TABLE FULL SCAN');
+
+      const explainCapturedQueries = async (
+        run: () => Promise<unknown>,
+        expectedCallCount: number
+      ): Promise<string[]> => {
+        const executor = obDb.getExecutor();
+        const executeSpy = vi.spyOn(executor, 'executeQuery');
+        const captured: CompiledQuery[] = [];
+        try {
+          await run();
+          for (const call of executeSpy.mock.calls) {
+            if (call[0] !== undefined) {
+              captured.push(call[0]);
+            }
+          }
+        } finally {
+          executeSpy.mockRestore();
+        }
+        expect(captured).toHaveLength(expectedCallCount);
+        const plans: string[] = [];
+        for (const query of captured) {
+          const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          plans.push(JSON.stringify(explainResult.rows));
+        }
+        return plans;
+      };
+
+      const [settingCountPlanText, quickAppCountPlanText] = await explainCapturedQueries(
+        () => repo.countQuickAppsByTeamAndApps({ teamId, appIds: [appHit1, appHit2] }),
+        2
+      );
+      expect(settingCountPlanText).toMatch(/fg_cs_team_app|fg_csqa_app_setting/);
+      expect(settingCountPlanText).not.toContain('TABLE FULL SCAN');
+      expect(quickAppCountPlanText).toMatch(/fg_csqa_app_setting|fg_cs_team_app/);
+      expect(quickAppCountPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 });

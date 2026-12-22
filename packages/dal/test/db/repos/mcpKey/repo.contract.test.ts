@@ -28,7 +28,7 @@ import {
   mcpKeyMongoCollection,
   type McpKeyMongoDoc
 } from '../../../../db/repos/mcpKey/mongo/schema';
-import { sql, type Kysely } from 'kysely';
+import { CompiledQuery, sql, type Kysely } from 'kysely';
 import {
   MCP_KEY_APP_OCEANBASE_DDL,
   MCP_KEY_OCEANBASE_DDL,
@@ -1136,12 +1136,21 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
             ]
           }
         });
+        // 501 个 appIds 跨片计数：首片命中 app1、尾片命中 app2（同一 Key 按片累加，与删除成本口径一致）
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+          keyCount: 2,
+          appRefCount: 2
+        });
         expect(
           await repo.removeAppsFromTeam({
             teamId,
             appIds: crossChunkAppIds
           })
         ).toBe(1);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
         expect((await repo.findById({ id: multiAppKey._id }))?.apps).toEqual([]);
 
         // 4) findByKey 无外部 tx 并发 updateById（同时更改 name 与 apps）：绝不读到旧名+新应用的撕裂快照
@@ -1242,6 +1251,43 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
             )
             .execute(obDb);
           expect(JSON.stringify(scopeExplain.rows)).toContain('fg_mcp_keys_team_tmb_id');
+
+          const explainCapturedQueries = async (
+            run: () => Promise<unknown>,
+            expectedCallCount: number
+          ): Promise<string[]> => {
+            const executor = obDb.getExecutor();
+            const executeSpy = vi.spyOn(executor, 'executeQuery');
+            const captured: CompiledQuery[] = [];
+            try {
+              await run();
+              for (const call of executeSpy.mock.calls) {
+                if (call[0] !== undefined) {
+                  captured.push(call[0]);
+                }
+              }
+            } finally {
+              executeSpy.mockRestore();
+            }
+            expect(captured).toHaveLength(expectedCallCount);
+            const plans: string[] = [];
+            for (const query of captured) {
+              const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+                CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+              );
+              plans.push(JSON.stringify(explainResult.rows));
+            }
+            return plans;
+          };
+
+          const [keyCountPlanText, appRefCountPlanText] = await explainCapturedQueries(
+            () => repo.countByTeamAndApps({ teamId, appIds: [app1, app2] }),
+            2
+          );
+          expect(keyCountPlanText).toMatch(/fg_mcp_keys_team_id|fg_mka_app_key/);
+          expect(keyCountPlanText).not.toContain('TABLE FULL SCAN');
+          expect(appRefCountPlanText).toMatch(/fg_mka_app_key|fg_mcp_keys_team_id/);
+          expect(appRefCountPlanText).not.toContain('TABLE FULL SCAN');
         }
       }, 60_000);
     });

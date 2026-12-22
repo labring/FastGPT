@@ -27,7 +27,7 @@ export class SyncDeleteLimitExceededError extends UserConfigError {
     super(
       `${operation} affects ${actualRows} rows in a synchronous transaction, exceeding the limit of ${maxRows}`
     );
-    this.name = 'SyncDeleteLimitExceededError';
+    // 保留父类 name=UserConfigError，兼容 isUserConfigError 的跨构建/序列化兜底分类。
     this.operation = operation;
     this.actualRows = actualRows;
     this.maxRows = maxRows;

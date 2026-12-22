@@ -21,6 +21,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   DEFAULT_RECENT_APP_RECORD_LIMIT,
   MAX_RECENT_APP_RECORD_LIMIT
@@ -268,6 +269,32 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           (await repo.findRecentByMember({ tmbId: otherMemberId })).map((r) => r.appId)
         ).toEqual([delApp1]);
+      });
+
+      it('counts more than 500 unique appIds across Mongo query chunks without dropping tail matches', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const firstAppId = createEntityId();
+        const lastAppId = createEntityId();
+        const crossChunkAppIds = [
+          firstAppId,
+          ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+          lastAppId
+        ];
+        expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: firstAppId } });
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: lastAppId } });
+
+        expect(
+          await repo.countByTeamAndAppIds({
+            teamId,
+            appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+          })
+        ).toBe(1);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.deleteByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(0);
       });
 
       it('retries ordinary ClientSession E11000 once and maps active-tx E11000 without reusing aborted tx', async () => {

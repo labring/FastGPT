@@ -494,6 +494,39 @@ describe.each(
     ).toBe(2);
     expect((await repo.listByTeam({ teamId }))[0]?.favouriteTags).toEqual([remainTag]);
 
+    // 501 个 appIds 跨片计数：首片命中 appId（1 标签），尾片命中 secondAppId（1 标签）
+    const secondAppId = createEntityId();
+    await repo.upsertManyByTeamAndApp({
+      teamId,
+      items: [{ appId: secondAppId, order: 2 }]
+    });
+    const secondRow = (await repo.listByTeam({ teamId })).find(
+      (item) => item.appId === secondAppId
+    );
+    if (secondRow === undefined) {
+      throw new Error('Expected second favourite app row');
+    }
+    await repo.updateTagsByIdsInTeam({
+      teamId,
+      items: [{ id: secondRow._id, tags: ['tag-second'] }]
+    });
+    const crossChunkAppIds = [
+      appId,
+      ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+      secondAppId
+    ];
+    expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+    expect(
+      await repo.countByTeamAndApps({
+        teamId,
+        appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+      })
+    ).toEqual({ favouriteCount: 1, favouriteTagCount: 1 });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+      favouriteCount: 2,
+      favouriteTagCount: 2
+    });
+
     // 并发 listByTeam({ tag: tagA }) 与 updateTagsByIdsInTeam 切换标签：按 tagA 筛选返回的行绝不能缺失 tagA
     const tagA = 'tag-alpha-race';
     const tagB = 'tag-beta-race';
@@ -549,7 +582,10 @@ describe.each(
       await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTagTableName}\``).execute(obDb);
 
-      const explainCapturedQuery = async (run: () => Promise<unknown>): Promise<string> => {
+      const explainCapturedQueries = async (
+        run: () => Promise<unknown>,
+        expectedCallCount = 1
+      ): Promise<string[]> => {
         const executor = obDb.getExecutor();
         const executeSpy = vi.spyOn(executor, 'executeQuery');
         const captured: CompiledQuery[] = [];
@@ -563,23 +599,38 @@ describe.each(
         } finally {
           executeSpy.mockRestore();
         }
-        expect(captured).toHaveLength(1);
-        const query = captured[0]!;
-        const explainResult = await obDb.executeQuery<Record<string, unknown>>(
-          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-        );
-        return JSON.stringify(explainResult.rows);
+        expect(captured).toHaveLength(expectedCallCount);
+        const plans: string[] = [];
+        for (const query of captured) {
+          const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+          );
+          plans.push(JSON.stringify(explainResult.rows));
+        }
+        return plans;
       };
 
-      const teamPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId }));
+      const [teamPlanText] = await explainCapturedQueries(() => repo.listByTeam({ teamId }));
       expect(teamPlanText).toContain('fg_cfa_team_app');
       expect(teamPlanText).toContain('fg_cfat_fav_seq');
       expect(teamPlanText).not.toContain('TABLE FULL SCAN');
 
-      const tagPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId, tag: tagA }));
+      const [tagPlanText] = await explainCapturedQueries(() =>
+        repo.listByTeam({ teamId, tag: tagA })
+      );
       expect(tagPlanText).toContain('fg_cfat_tag_hash_fav');
       expect(tagPlanText).toContain('fg_cfat_fav_seq');
       expect(tagPlanText).not.toContain('TABLE FULL SCAN');
+
+      const [favouriteCountPlanText, favouriteTagCountPlanText] = await explainCapturedQueries(
+        () => repo.countByTeamAndApps({ teamId, appIds: [appId, secondAppId] }),
+        2
+      );
+      expect(favouriteCountPlanText).toContain('fg_cfa_team_app');
+      expect(favouriteCountPlanText).not.toContain('TABLE FULL SCAN');
+      expect(favouriteTagCountPlanText).toContain('fg_cfa_team_app');
+      expect(favouriteTagCountPlanText).toContain('fg_cfat_fav_seq');
+      expect(favouriteTagCountPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 });
