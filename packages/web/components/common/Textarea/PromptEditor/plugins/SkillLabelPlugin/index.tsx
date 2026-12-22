@@ -13,11 +13,9 @@ import { mergeRegister } from '@lexical/utils';
 import { registerLexicalTextEntity } from '../../utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
-import { AGENT_PROMPT_REF_REGEXP } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
+import { matchAgentPromptRefs } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import type { AgentPromptRefRegistry } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
 import { useTranslation } from 'next-i18next';
-
-const SKILL_MATCH_REGEX = new RegExp(AGENT_PROMPT_REF_REGEXP.source);
 
 export type SkillLabelItemType = Partial<SelectedToolItemType> & {
   id: string;
@@ -104,9 +102,9 @@ function SkillLabelPlugin({
   }, [editor]);
 
   const getSkillMatch = useCallback((text: string) => {
-    const match = SKILL_MATCH_REGEX.exec(text);
+    const match = matchAgentPromptRefs(text)[0];
     if (!match) return null;
-    return { start: match.index, end: match.index + match[0].length };
+    return { start: match.index, end: match.index + match.raw.length };
   }, []);
 
   const visitSkillNodes = useCallback((handler: (node: SkillNode) => void) => {

@@ -23,8 +23,49 @@ export const hasV2RefNamespacePrefix = (rawKey: string): boolean => {
   return V2_REF_NAMESPACE_SET.has(trimmed.slice(0, firstColon) as AgentPromptRef['type']);
 };
 
-/** 只匹配双花括号开头且不跨行，保留 JSON 中紧邻引用的闭合括号并防止跨行误匹配。 */
-export const AGENT_PROMPT_REF_REGEXP = /(?<!\{)\{\{@([^@{}\r\n]+)@\}\}/g;
+const AGENT_PROMPT_REF_CANDIDATE_REGEXP = /\{\{@([^@{}\r\n]+)@\}\}/g;
+
+/**
+ * 逐条扫描标准 `{{@key@}}` 引用（跳过前导 `{` 以保留 JSON 三花括号闭合边界）。
+ * 不使用字面量后行断言，避免低版本 Safari（iOS < 16.4）解析期报 SyntaxError。
+ */
+export const matchAgentPromptRefs = (
+  text: string
+): Array<{ raw: string; key: string; index: number }> => {
+  if (!text) return [];
+  const matches: Array<{ raw: string; key: string; index: number }> = [];
+  for (const match of text.matchAll(AGENT_PROMPT_REF_CANDIDATE_REGEXP)) {
+    const index = match.index ?? 0;
+    if (index > 0 && text[index - 1] === '{') continue;
+    matches.push({ raw: match[0], key: match[1], index });
+  }
+  return matches;
+};
+
+/** 按与 matchAgentPromptRefs 相同的边界规则替换标准引用占位符。 */
+export const replaceAgentPromptRefs = (
+  text: string,
+  replacer: (raw: string, key: string) => string
+): string => {
+  if (!text) return text;
+  return text.replace(
+    AGENT_PROMPT_REF_CANDIDATE_REGEXP,
+    (raw, innerKey: string, offset: number, source: string) =>
+      offset > 0 && source[offset - 1] === '{' ? raw : replacer(raw, innerKey)
+  );
+};
+
+/**
+ * @deprecated 仅保留给尚未迁移的服务端调用方（如 pro）；新代码请使用 matchAgentPromptRefs / replaceAgentPromptRefs。
+ * 通过动态 RegExp + try/catch 避免低版本 Safari（iOS < 16.4）解析或模块初始化失败。
+ */
+export const AGENT_PROMPT_REF_REGEXP: RegExp = (() => {
+  try {
+    return new RegExp('(?<!\\{)\\{\\{@([^@{}\\r\\n]+)@\\}\\}', 'g');
+  } catch {
+    return new RegExp(AGENT_PROMPT_REF_CANDIDATE_REGEXP.source, 'g');
+  }
+})();
 
 /** 生成标准提示词引用包装文本 `{{@key@}}`。 */
 export const formatPromptRefToken = (key: string): string => `{{@${key}@}}`;
@@ -101,5 +142,5 @@ export const parseV2RefKey = (rawKey: string): AgentPromptRef | null => {
 /** 清理提示词中的所有引用占位符（用于工作流导出脱敏）。 */
 export const stripAgentPromptRefs = (text: string): string => {
   if (!text) return text;
-  return text.replace(AGENT_PROMPT_REF_REGEXP, '');
+  return replaceAgentPromptRefs(text, () => '');
 };

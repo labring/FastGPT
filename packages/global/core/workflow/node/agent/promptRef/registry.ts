@@ -11,9 +11,9 @@ import {
 import { FlowNodeTypeEnum } from '../../constant';
 import type { NodeToolConfigType } from '../../../type/node';
 import {
-  AGENT_PROMPT_REF_REGEXP,
   formatRefKey,
   parseV2RefKey,
+  replaceAgentPromptRefs,
   type AgentPromptRef
 } from './protocol';
 import {
@@ -211,7 +211,7 @@ export class AgentPromptRefRegistry<TMeta = unknown> {
   }): string {
     if (!text) return text;
 
-    return text.replace(AGENT_PROMPT_REF_REGEXP, (raw, innerKey: string) => {
+    return replaceAgentPromptRefs(text, (raw, innerKey: string) => {
       const result = this.resolve(innerKey);
       if (result.status === 'resolved') {
         return formatResolved

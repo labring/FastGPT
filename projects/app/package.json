@@ -120,7 +120,6 @@
     "remark-math": "^6.0.0",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.1",
-    "remend": "catalog:",
     "sass": "^1.58.3",
     "undici": "catalog:",
     "unified": "^11.0.5",

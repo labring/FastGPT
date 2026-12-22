@@ -403,9 +403,9 @@ export const CompletionFinishReasonSchema = z
   .meta({ description: '模型完成原因' });
 export type CompletionFinishReason = z.infer<typeof CompletionFinishReasonSchema>;
 
-// export type { Stream };
-export * from 'openai';
-export * from 'openai/resources';
+// 仅透出类型，避免客户端打包时将 openai 运行时 SDK（含后行断言正则）打入首屏 chunk。
+export type * from 'openai';
+export type * from 'openai/resources';
 
 // openai v6 把 ChatCompletionTool 拆成 function | custom 联合，FastGPT 内部仅产/消费 function
 import type {
