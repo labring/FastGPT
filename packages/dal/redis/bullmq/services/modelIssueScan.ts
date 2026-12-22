@@ -303,15 +303,15 @@ export class ModelIssueScanMQService {
           assertActive();
           await processor(data, assertActive);
           assertActive();
-          for (
-            let offset = 0;
-            offset < revisions.length;
-            offset += MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE
-          ) {
-            if (offset > 0) assertActive();
-            await outbox.acknowledge(
-              revisions.slice(offset, offset + MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE)
-            );
+          // 从尾部按上限确认，把窗口首修订号留到最后：补建投递器按首修订号定位已接手任务，
+          // 首修订号仍待确认时即可识别整个窗口已被接手，避免分批间隙误建仅含尾批的新任务导致重复扫描。
+          const chunks: number[][] = [];
+          for (let end = revisions.length; end > 0; end -= MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE) {
+            chunks.push(revisions.slice(Math.max(0, end - MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE), end));
+          }
+          for (const [index, chunk] of chunks.entries()) {
+            if (index > 0) assertActive();
+            await outbox.acknowledge(chunk);
           }
         };
         try {

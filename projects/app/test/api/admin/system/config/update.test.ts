@@ -73,18 +73,35 @@ import { getDomainConfigForAdmin } from '@fastgpt/service/common/system/systemIn
 const isUpdateDomainConfigResponse = (value: unknown): value is UpdateDomainConfigResponse =>
   UpdateDomainConfigResponseSchema.safeParse(value).success;
 
+const createAuditSpy = () => vi.spyOn(auditUtils, 'addAuditLog');
+let auditSpy: ReturnType<typeof createAuditSpy> | undefined;
+
 const callUpdate = async (request: { body: unknown }): Promise<UpdateDomainConfigResponse> => {
-  const result: unknown = await Reflect.apply(handler, undefined, [request]);
-  if (!isUpdateDomainConfigResponse(result)) {
-    throw new Error('Unexpected updateDomainConfig response');
+  const activeAuditSpy = auditSpy;
+  if (!activeAuditSpy) throw new Error('Audit spy is not initialized');
+  const auditResultsBefore = activeAuditSpy.mock.results.length;
+  try {
+    const result: unknown = await Reflect.apply(handler, undefined, [request]);
+    if (!isUpdateDomainConfigResponse(result)) {
+      throw new Error('Unexpected updateDomainConfig response');
+    }
+    return result;
+  } finally {
+    // 等待 post-commit 异步审计落库，避免用例结束清理与在途写入交错污染后续用例计数。
+    const pendingAudits: Promise<unknown>[] = [];
+    for (const entry of activeAuditSpy.mock.results.slice(auditResultsBefore)) {
+      const value: unknown = entry.value;
+      if (value instanceof Promise) pendingAudits.push(value);
+    }
+    await Promise.allSettled(pendingAudits);
   }
-  return result;
 };
 
 describe('instance config update API', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    auditSpy = createAuditSpy();
     mocks.edition = 'pro';
     mocks.initSystemConfig.mockRejectedValue(new Error('Runtime apply unavailable'));
     mocks.syncSiteAvatarLifecycle.mockResolvedValue(undefined);

@@ -17,6 +17,7 @@ import {
 
 const getStateRepo = () => injectRepo(SystemMigrationStateRepoToken);
 const getFailedRecordRepo = () => injectRepo(SystemMigrationFailedRecordRepoToken);
+const migrationRef = (id: string) => ({ id });
 
 const delay = (milliseconds: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
@@ -67,7 +68,11 @@ describe('system migration entity coordination', () => {
     await stateRepo.ensureStates({ entries: [{ id: migrationId }] });
     await stateRepo.claimLease({ migrationId, runId, leaseDurationMs: 90_000 });
     await stateRepo.saveCheckpoint({ migrationId, runId, checkpoint: { cursor: 1 } });
-    await failMigration({ migrationId, runId, error: { message: 'startup failed' } });
+    await failMigration({
+      migration: migrationRef(migrationId),
+      runId,
+      error: { message: 'startup failed' }
+    });
     expect(
       await stateRepo.renewLease({
         migrationId,
@@ -258,10 +263,12 @@ describe('system migration entity coordination', () => {
     await expect(
       stateRepo.saveCheckpoint({ migrationId, runId: newRunId, checkpoint: { cursor: 2 } })
     ).resolves.toBe(true);
-    await expect(completeMigration({ migrationId, runId: oldRunId })).resolves.toBe(false);
+    await expect(
+      completeMigration({ migration: migrationRef(migrationId), runId: oldRunId })
+    ).resolves.toBe(false);
     await expect(
       completeMigration({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId: newRunId,
         result: { migratedCount: 2 }
       })
@@ -336,7 +343,7 @@ describe('system migration entity coordination', () => {
 
     await expect(
       saveMigrationFailedRecords({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId,
         failedRecords: [
           {
@@ -361,7 +368,7 @@ describe('system migration entity coordination', () => {
 
     await expect(
       saveMigrationFailedRecords({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId,
         failedRecords: [
           {
@@ -372,7 +379,9 @@ describe('system migration entity coordination', () => {
         ]
       })
     ).resolves.toBe(true);
-    await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([
+    await expect(
+      getMigrationFailedRecords({ migration: migrationRef(migrationId) })
+    ).resolves.toEqual([
       {
         stageKey: 'migrating',
         data: { recordId: 'record-2' },
@@ -382,7 +391,7 @@ describe('system migration entity coordination', () => {
 
     await expect(
       saveMigrationFailedRecords({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId: randomUUID(),
         failedRecords: []
       })
@@ -405,7 +414,7 @@ describe('system migration entity coordination', () => {
       progress: { key: 'migrating', status: SystemMigrationStatusEnum.running }
     });
     await saveMigrationFailedRecords({
-      migrationId,
+      migration: migrationRef(migrationId),
       runId,
       failedRecords: [
         {
@@ -430,7 +439,7 @@ describe('system migration entity coordination', () => {
     // Runner 捕获的普通 throw 不携带 failedRecords，不得清空任务已经上报的快照。
     await expect(
       failMigration({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId,
         stageKey: 'migrating',
         error: { message: 'Unexpected downstream failure' }
@@ -449,7 +458,9 @@ describe('system migration entity coordination', () => {
     await expect(
       failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
     ).resolves.toEqual([{ migrationId, stageKey: 'migrating', count: 1 }]);
-    await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([
+    await expect(
+      getMigrationFailedRecords({ migration: migrationRef(migrationId) })
+    ).resolves.toEqual([
       {
         stageKey: 'migrating',
         data: { recordId: 'record-1' },
@@ -473,7 +484,7 @@ describe('system migration entity coordination', () => {
 
     await expect(
       failMigration({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId,
         stageKey: 'migrating',
         error: {
@@ -547,7 +558,7 @@ describe('system migration entity coordination', () => {
 
     await expect(
       failMigration({
-        migrationId,
+        migration: migrationRef(migrationId),
         runId,
         stageKey: 'test_progress',
         error: {
@@ -573,7 +584,9 @@ describe('system migration entity coordination', () => {
         }
       ]
     });
-    await expect(getMigrationFailedRecords(migrationId)).resolves.toMatchObject([
+    await expect(
+      getMigrationFailedRecords({ migration: migrationRef(migrationId) })
+    ).resolves.toMatchObject([
       {
         stageKey: 'test_progress',
         data: { recordId: 'record-1' },
@@ -601,7 +614,9 @@ describe('system migration entity coordination', () => {
       failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
     ).resolves.toEqual([{ migrationId, stageKey: 'test_progress', count: 1 }]);
     // 管理员重试时保留错误数据，只有脚本完整成功后才清理。
-    await expect(getMigrationFailedRecords(migrationId)).resolves.toHaveLength(1);
+    await expect(
+      getMigrationFailedRecords({ migration: migrationRef(migrationId) })
+    ).resolves.toHaveLength(1);
     await expect(stateRepo.resetFailed({ migrationId })).resolves.toBe(false);
 
     const retryRunId = randomUUID();
@@ -610,8 +625,12 @@ describe('system migration entity coordination', () => {
       runId: retryRunId,
       leaseDurationMs: 10_000
     });
-    await expect(completeMigration({ migrationId, runId: retryRunId })).resolves.toBe(true);
-    await expect(getMigrationFailedRecords(migrationId)).resolves.toEqual([]);
+    await expect(
+      completeMigration({ migration: migrationRef(migrationId), runId: retryRunId })
+    ).resolves.toBe(true);
+    await expect(
+      getMigrationFailedRecords({ migration: migrationRef(migrationId) })
+    ).resolves.toEqual([]);
     await expect(
       failedRecordRepo.countByMigrationIdsAndStage({ migrationIds: [migrationId] })
     ).resolves.toEqual([]);
