@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type {
-  ChatCompletionTool,
-  CompletionFinishReason,
-  CompletionUsage
-} from '@fastgpt/global/core/ai/llm/type';
+import type { CompletionUsage } from 'openai/resources';
+import type { ChatCompletionTool, CompletionFinishReason } from '@fastgpt/global/core/ai/llm/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
   createStreamResponse,

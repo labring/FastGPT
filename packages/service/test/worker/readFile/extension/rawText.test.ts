@@ -16,6 +16,18 @@ describe('readFileRawText', () => {
     expect(result.rawText).toBe(text);
   });
 
+  it('should keep input params reusable after reading', async () => {
+    const params = {
+      extension: 'txt',
+      buffer: Buffer.from('hello', 'utf8'),
+      encoding: 'utf8'
+    };
+
+    expect((await readFileRawText(params)).rawText).toBe('hello');
+    expect(params.buffer.toString('utf8')).toBe('hello');
+    expect((await readFileRawText(params)).rawText).toBe('hello');
+  });
+
   it('should normalize uppercase encoding name', async () => {
     const text = 'Hello ASCII 123';
     const buffer = Buffer.from(text, 'ascii');

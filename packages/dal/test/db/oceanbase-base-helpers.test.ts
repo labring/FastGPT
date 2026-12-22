@@ -1,3 +1,4 @@
+import { format as formatMysqlSql } from 'mysql2';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -17,10 +18,12 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
+  getOceanBaseExecutor,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
+  mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
@@ -32,11 +35,15 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlBinaryEq,
+  sqlBinaryIn,
   sqlCaseInsensitiveContains,
+  sqlIndexedBinaryEq,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
+  sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -818,6 +825,35 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(parseOceanBaseJsonColumn({ a: 1 })).toEqual({ a: 1 });
     expect(parseOceanBaseJsonColumn('not-json')).toBe('not-json');
     expect(parseOceanBaseJsonColumn(null)).toBeNull();
+    expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
+
+    const { db: likeDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const likeQuery = likeDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(
+        sqlLikeWithEscape(
+          sql`LOWER(${sql.ref('code')})`,
+          `%${escapeOceanBaseLikePattern('a!b%c_d\\e😀')}%`
+        )
+      )
+      .compile();
+    expect(likeQuery.sql).toContain(
+      "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+    );
+    expect(likeQuery.parameters).toHaveLength(1);
+    const patternParam = likeQuery.parameters[0];
+    expect(Buffer.isBuffer(patternParam)).toBe(true);
+    if (!Buffer.isBuffer(patternParam)) {
+      throw new Error('Expected Buffer parameter from sqlLikeWithEscape');
+    }
+    expect(patternParam.toString('utf8')).toBe('%a!!b!%c!_d\\e😀%');
+    // mysql2 文本协议将 Buffer 格式化为 X'...' 十六进制字面量，避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍。
+    const formatted = formatMysqlSql(likeQuery.sql, [patternParam]);
+    expect(formatted).toContain(
+      `CONVERT(X'${Buffer.from('%a!!b!%c!_d\\e😀%', 'utf8').toString('hex')}' USING utf8mb4)`
+    );
+    expect(formatted).not.toContain('\\\\');
 
     txManaged.dispose('committed');
   });
@@ -1478,6 +1514,160 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     expect(formatSpy).toHaveBeenCalled();
   });
+
+  it('merges mutually-exclusive partition streams across overlapping ranges, tie-breaks, multi-batch refills, and deep offsets', async () => {
+    type WindowItem = { ts: number; id: string; partition: string };
+    const partitions: Record<string, WindowItem[]> = {
+      A: [
+        { ts: 100, id: '670000000000000000000003', partition: 'A' },
+        { ts: 100, id: '670000000000000000000001', partition: 'A' },
+        { ts: 85, id: '670000000000000000000009', partition: 'A' },
+        { ts: 50, id: '670000000000000000000005', partition: 'A' },
+        { ts: 20, id: '670000000000000000000002', partition: 'A' }
+      ],
+      B: [
+        { ts: 100, id: '670000000000000000000002', partition: 'B' },
+        { ts: 90, id: '670000000000000000000006', partition: 'B' },
+        { ts: 60, id: '670000000000000000000008', partition: 'B' }
+      ],
+      C: [
+        { ts: 100, id: '670000000000000000000004', partition: 'C' },
+        { ts: 80, id: '670000000000000000000007', partition: 'C' },
+        { ts: 40, id: '670000000000000000000001', partition: 'C' }
+      ]
+    };
+
+    const compare = (a: WindowItem, b: WindowItem) =>
+      b.ts - a.ts || compareOceanBaseUtf8(b.id, a.id);
+
+    const expectedAll = [...partitions.A, ...partitions.B, ...partitions.C].sort(compare);
+    const fetchCalls: Array<{
+      partition: string;
+      lastId: string | undefined;
+      fetchedCount: number;
+      limit: number;
+    }> = [];
+
+    const runWindow = (offset: number, limit: number, batchSize = 2) =>
+      mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: ['A', 'B', 'C'],
+        offset,
+        limit,
+        batchSize,
+        compare,
+        fetchBatch: async ({ partition, lastItem, fetchedCount, limit: batchLimit }) => {
+          fetchCalls.push({
+            partition,
+            lastId: lastItem?.id,
+            fetchedCount,
+            limit: batchLimit
+          });
+          const source = partitions[partition]!;
+          return source.slice(fetchedCount, fetchedCount + batchLimit);
+        }
+      });
+
+    // 跨分片交错区间与同时间戳决胜分页（batchSize=2 触发多次 refill）
+    const p1 = await runWindow(0, 4);
+    const p2 = await runWindow(4, 4);
+    const p3 = await runWindow(8, 4);
+    expect([...p1, ...p2, ...p3]).toEqual(expectedAll);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.fetchedCount === 2)).toBe(true);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.lastId !== undefined)).toBe(
+      true
+    );
+
+    // 越界与空边界短路
+    expect(await runWindow(100, 5)).toEqual([]);
+    expect(await runWindow(0, 0)).toEqual([]);
+    expect(
+      await mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: [],
+        offset: 0,
+        limit: 5,
+        batchSize: 2,
+        compare,
+        fetchBatch: async () => []
+      })
+    ).toEqual([]);
+
+    // 深分页（offset=1000）：不维护全程 Set 且只按 batchSize 增量拉取所需前缀
+    type DeepItem = { score: number; id: string };
+    const deepPartitionEven: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1200 - i * 2,
+      id: `even-${String(i).padStart(4, '0')}`
+    }));
+    const deepPartitionOdd: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1199 - i * 2,
+      id: `odd-${String(i).padStart(4, '0')}`
+    }));
+    const deepSources = { even: deepPartitionEven, odd: deepPartitionOdd };
+    const deepFetchedCounts: Record<'even' | 'odd', number> = { even: 0, odd: 0 };
+
+    const deepPage = await mergeSortedPartitionWindow<'even' | 'odd', DeepItem>({
+      partitions: ['even', 'odd'],
+      offset: 1000,
+      limit: 20,
+      batchSize: 50,
+      compare: (a, b) => b.score - a.score || compareOceanBaseUtf8(b.id, a.id),
+      fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
+        const rows = deepSources[partition].slice(fetchedCount, fetchedCount + batchLimit);
+        deepFetchedCounts[partition] = fetchedCount + rows.length;
+        return rows;
+      }
+    });
+
+    expect(deepPage).toHaveLength(20);
+    expect(deepPage[0]?.score).toBe(200);
+    expect(deepPage[19]?.score).toBe(181);
+    expect(deepFetchedCounts.even).toBe(550);
+    expect(deepFetchedCounts.odd).toBe(550);
+
+    // 非正或非有限/非安全整数 batchSize 必须 fail-closed 抛 RangeError（含空分片与 zero limit）
+    for (const badBatchSize of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      -5,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1
+    ]) {
+      await expect(
+        mergeSortedPartitionWindow<string, WindowItem>({
+          partitions: [],
+          offset: 0,
+          limit: 0,
+          batchSize: badBatchSize,
+          compare,
+          fetchBatch: async () => []
+        })
+      ).rejects.toThrow(RangeError);
+    }
+  });
+
+  it('compiles NO-PAD binary predicates with UTF-8 Buffer parameters and fails closed on invalid inputs', () => {
+    const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const eqQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryEq('code', 'u1 \\'))
+      .compile();
+    expect(eqQuery.sql).toContain('CAST(`code` AS BINARY) = ?');
+    expect(eqQuery.parameters).toEqual([Buffer.from('u1 \\', 'utf8')]);
+
+    const inQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryIn('code', ['u1', 'u1 ']))
+      .compile();
+    expect(inQuery.sql).toContain('CAST(`code` AS BINARY) IN (?, ?)');
+    expect(inQuery.parameters).toEqual([Buffer.from('u1', 'utf8'), Buffer.from('u1 ', 'utf8')]);
+
+    expect(() => sqlBinaryIn('code', [])).toThrow(RangeError);
+    expect(() => sqlBinaryEq('bad col; DROP TABLE x', 'u1')).toThrow(RangeError);
+    expect(() => sqlBinaryIn('bad col; DROP TABLE x', ['u1'])).toThrow(RangeError);
+  });
 });
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -1876,6 +2066,97 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         )
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
+
+      // 验证 sqlBinaryEq / sqlBinaryIn 在默认与 NO_BACKSLASH_ESCAPES 下精确区分尾空格与反斜杠
+      const spaceIdEmpty = createEntityId();
+      const spaceIdBlank = createEntityId();
+      const spaceIdTab = createEntityId();
+      const slashId = createEntityId();
+      await sql`DELETE FROM \`ob_space_sort_probe\``.execute(harness.db);
+      for (const item of [
+        { _id: id10, code: 'u1' },
+        { _id: id20, code: 'u1 ' },
+        { _id: spaceIdEmpty, code: '' },
+        { _id: spaceIdBlank, code: ' ' },
+        { _id: spaceIdTab, code: '\t' },
+        { _id: slashId, code: 'a\\b' }
+      ]) {
+        await sql`INSERT INTO \`ob_space_sort_probe\` (\`_id\`, \`code\`) VALUES (${item._id}, ${item.code})`.execute(
+          harness.db
+        );
+      }
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([slashId]);
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor({ datasource: 'main', tx });
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
+          try {
+            expect(
+              (
+                await sql<{
+                  _id: string;
+                }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+                  txDb
+                )
+              ).rows.map((row) => row._id)
+            ).toEqual([slashId]);
+          } finally {
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryIn('code', ['u1', ' ', '\t', 'a\\b'])} ORDER BY \`_id\` ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id10, spaceIdBlank, spaceIdTab, slashId].sort());
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE OCTET_LENGTH(\`code\`) > 0 ORDER BY CAST(\`code\` AS BINARY) ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([spaceIdTab, spaceIdBlank, slashId, id10, id20]);
+
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
 
       // 校验 @fastgpt/global hashStr 与 OceanBase SQL SHA2(col, 256) 生成列摘要语义一致（含中文与尾空格）
@@ -1981,5 +2262,58 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('compiles sqlIndexedBinaryEq with Buffer parameters, rejects invalid identifiers, and avoids backslashes', () => {
+    expect(() => sqlIndexedBinaryEq('bad col', 'v1')).toThrow(RangeError);
+    expect(() => sqlIndexedBinaryEq('', 'v1')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const compiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlIndexedBinaryEq('code', 'chat\\a '))
+      .compile();
+
+    expect(compiled.sql).toContain(
+      '(`code` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin AND CAST(`code` AS BINARY) = ?)'
+    );
+    expect(compiled.parameters).toHaveLength(2);
+    const expectedBytes = Buffer.from('chat\\a ', 'utf8');
+    expect(compiled.parameters).toEqual([expectedBytes, expectedBytes]);
+    const [leftParam, rightParam] = compiled.parameters;
+    if (!Buffer.isBuffer(leftParam) || !Buffer.isBuffer(rightParam)) {
+      throw new Error('Expected Buffer parameters from sqlIndexedBinaryEq');
+    }
+
+    const formatted = formatMysqlSql(compiled.sql, [leftParam, rightParam]);
+    const hex = expectedBytes.toString('hex');
+    expect(formatted).toContain(`CONVERT(X'${hex}' USING utf8mb4) COLLATE utf8mb4_bin`);
+    expect(formatted).toContain(`CAST(\`code\` AS BINARY) = X'${hex}'`);
+    expect(formatted).not.toContain('\\\\');
+  });
+
+  it('compiles sqlOceanBaseJsonLiteral with UTF-8 Buffer parameter to avoid backslash escaping', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const payload = JSON.stringify({ quote: 'a"b', slash: 'c\\d', emoji: '😀' });
+    const compiled = db
+      .updateTable('ob_helper_items')
+      .set({ name: sqlOceanBaseJsonLiteral(payload) })
+      .where('_id', '=', 'id1')
+      .compile();
+
+    expect(compiled.sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    const expectedBytes = Buffer.from(payload, 'utf8');
+    const jsonParam = compiled.parameters[0];
+    expect(Buffer.isBuffer(jsonParam)).toBe(true);
+    if (!Buffer.isBuffer(jsonParam)) {
+      throw new Error('Expected Buffer parameter from sqlOceanBaseJsonLiteral');
+    }
+    expect(jsonParam).toEqual(expectedBytes);
+    const formatted = formatMysqlSql(compiled.sql, [jsonParam]);
+    expect(formatted).toContain(
+      `CAST(CONVERT(X'${expectedBytes.toString('hex')}' USING utf8mb4) AS JSON)`
+    );
+    expect(formatted).not.toContain('\\\\');
   });
 });

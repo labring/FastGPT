@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   formatRefKey,
   hasV2RefNamespacePrefix,
+  matchAgentPromptRefs,
   parseV2RefKey,
+  replaceAgentPromptRefs,
   stripAgentPromptRefs
 } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import {
@@ -310,6 +312,12 @@ describe('AgentPromptRefRegistry invariants', () => {
         nested
     );
     expect(stripAgentPromptRefs(nested)).toBe(nested);
+    expect([...matchAgentPromptRefs('{{{@builtin:a@}} {{@builtin:b@}}')]).toEqual([
+      { raw: '{{@builtin:b@}}', key: 'builtin:b', index: 17 }
+    ]);
+    expect(replaceAgentPromptRefs('{{{@builtin:a@}} {{@builtin:b@}}', (_, key) => key)).toBe(
+      '{{{@builtin:a@}} builtin:b'
+    );
 
     const multilineLf =
       'line1 {{@builtin:read_files\nline2 middle\nline3 @}} {{@builtin:read_files@}}';

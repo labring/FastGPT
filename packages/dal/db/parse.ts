@@ -128,6 +128,17 @@ export const clampQueryOffset = (offset: number | undefined): number => {
   return Math.min(Math.trunc(offset), Number.MAX_SAFE_INTEGER);
 };
 
+/**
+ * 判断非负分页偏移量与 `offset + limit` 是否超出安全整数范围（含计算乘积溢出为 `Infinity`）。
+ * 命中时调用方应仅执行计数查询并短路返回空页，避免触发数据库 INT64 `OFFSET` 溢出报错。
+ */
+export const isQueryOffsetOutOfRange = (offset: number, limit: number): boolean =>
+  !Number.isSafeInteger(offset) ||
+  !Number.isSafeInteger(limit) ||
+  offset < 0 ||
+  limit < 0 ||
+  offset > Number.MAX_SAFE_INTEGER - limit;
+
 /** 过滤空字符串并保序去重（供跨引擎字符串键 `IN` / `$in` 查询统一复用）。 */
 export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {
   const seen = new Set<string>();
