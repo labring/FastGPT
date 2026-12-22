@@ -95,6 +95,14 @@ export const OpenApiTagKeyCountReadSchema = z.object({
 });
 export type OpenApiTagKeyCountDTO = z.infer<typeof OpenApiTagKeyCountReadSchema>;
 
+/** 同步删除应用时涉及的 OpenAPI 关联清理量（应用 Key、其标签子行、默认绑定该应用的个人 Key）。 */
+export const OpenApiAppCleanupImpactReadSchema = z.object({
+  appKeyCount: z.number().int().nonnegative(),
+  appKeyTagCount: z.number().int().nonnegative(),
+  personalKeyCount: z.number().int().nonnegative()
+});
+export type OpenApiAppCleanupImpactDTO = z.output<typeof OpenApiAppCleanupImpactReadSchema>;
+
 /** OpenAPI 配额限制写模型契约。 */
 export const OpenApiLimitWriteSchema = z.object({
   expiredTime: PersistedDateSchema.optional(),
@@ -228,6 +236,13 @@ export type OpenApiRepository = {
   unsetDefaultAppByApps: (
     params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
+  /**
+   * 统计同步删除应用时 OpenAPI 域将清理的行数：待删应用 Key 数、待删应用 Key 标签子行数，
+   * 以及默认绑定这些应用、待解除绑定的个人 Key 数。
+   */
+  countAppCleanupImpactByApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<OpenApiAppCleanupImpactDTO>;
   countPersonalKeysByTagIds: (
     params: { teamId: string; tmbId: string; tagIds: readonly string[] } & DbReadOptions
   ) => Promise<OpenApiTagKeyCountDTO[]>;

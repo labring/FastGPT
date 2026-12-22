@@ -4,11 +4,13 @@ import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatSettingQuickAppDeleteImpactReadSchema,
   ChatSettingReadSchema,
   ChatSettingSelectedToolsReadSchema,
   CreateChatSettingWriteSchema,
   UpdateChatSettingWriteSchema,
   type ChatSettingDTO,
+  type ChatSettingQuickAppDeleteImpactDTO,
   type ChatSettingRepository,
   type ChatSettingSelectedToolsDTO,
   type CreateChatSettingWriteInput,
@@ -205,6 +207,69 @@ export class MongoChatSettingRepository
       modified += res.modifiedCount ?? 0;
     }
     return modified;
+  }
+
+  async countQuickAppsByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatSettingQuickAppDeleteImpactDTO> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const uniqueAppIds = toUniqueEntityIds(appIds);
+    if (teamOid === null || uniqueAppIds.length === 0) {
+      return { settingCount: 0, quickAppCount: 0 };
+    }
+
+    let settingCount = 0;
+    let quickAppCount = 0;
+    for (const chunk of this.chunkBatch(uniqueAppIds)) {
+      const rows = await this.model.aggregate<{
+        settingCount?: unknown;
+        quickAppCount?: unknown;
+      }>(
+        [
+          {
+            $match: {
+              teamId: teamOid,
+              $and: [{ quickAppIds: { $type: 'array' } }, { quickAppIds: buildEqOrInFilter(chunk) }]
+            }
+          },
+          {
+            $project: {
+              matchedAppCount: {
+                $size: {
+                  $filter: {
+                    input: '$quickAppIds',
+                    as: 'quickAppId',
+                    cond: { $in: ['$$quickAppId', chunk] }
+                  }
+                }
+              }
+            }
+          },
+          { $match: { matchedAppCount: { $gt: 0 } } },
+          {
+            $group: {
+              _id: null,
+              settingCount: { $sum: 1 },
+              quickAppCount: { $sum: '$matchedAppCount' }
+            }
+          }
+        ],
+        readOpts
+      );
+      settingCount += Number(rows[0]?.settingCount ?? 0);
+      quickAppCount += Number(rows[0]?.quickAppCount ?? 0);
+    }
+    return this.parseRow(
+      { settingCount, quickAppCount },
+      ChatSettingQuickAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

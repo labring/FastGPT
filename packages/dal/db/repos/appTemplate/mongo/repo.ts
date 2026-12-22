@@ -1,7 +1,9 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
+  AppTemplateDeleteImpactReadSchema,
   AppTemplateIdReadSchema,
   AppTemplateMetaReadSchema,
   AppTemplateReadSchema,
@@ -10,6 +12,7 @@ import {
   UpdateAppTemplateOrdersWriteSchema,
   UpdateQuickAppTemplatesWriteSchema,
   UpsertAppTemplateWriteSchema,
+  type AppTemplateDeleteImpactDTO,
   type AppTemplateMetaRecord,
   type AppTemplateRecord,
   type AppTemplateRepository,
@@ -124,6 +127,34 @@ export class MongoAppTemplateRepository
       readOpts
     });
     return rows.map((row) => row.templateId);
+  }
+
+  async countByTag(input: { tag: string; tx?: DbSession }): Promise<AppTemplateDeleteImpactDTO> {
+    const readOpts = this.readOpts({ tx: input.tx });
+    const rows = await this.model.aggregate<{ templateCount?: unknown; tagCount?: unknown }>(
+      [
+        { $match: { tags: input.tag } },
+        {
+          $group: {
+            _id: null,
+            templateCount: { $sum: 1 },
+            tagCount: {
+              $sum: {
+                $cond: [{ $isArray: '$tags' }, { $size: '$tags' }, 1]
+              }
+            }
+          }
+        },
+        { $project: { _id: 0, templateCount: 1, tagCount: 1 } }
+      ],
+      readOpts
+    );
+    return (
+      this.parseNullable(rows[0], AppTemplateDeleteImpactReadSchema) ?? {
+        templateCount: 0,
+        tagCount: 0
+      }
+    );
   }
 
   async findByTemplateId(

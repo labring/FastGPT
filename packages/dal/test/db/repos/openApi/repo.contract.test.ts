@@ -990,6 +990,124 @@ describe.each(
     }
   });
 
+  it('counts app cleanup impact symmetrically before deleting app keys and unsetting default personal bindings', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const otherAppId = createEntityId();
+    const tagId1 = createEntityId();
+    const tagId2 = createEntityId();
+    const legacyPersonalId = createEntityId();
+
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: 'fg-impact-app-1',
+        name: 'App Key 1',
+        tagIds: [tagId1, tagId2]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: appId.toUpperCase(),
+        apiKey: 'fg-impact-app-2',
+        name: 'App Key 2',
+        tagIds: [tagId1]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: otherAppId,
+        apiKey: 'fg-impact-other-app',
+        name: 'Other App Key',
+        tagIds: [tagId1]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: otherTeamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: 'fg-impact-foreign-team',
+        name: 'Foreign Team Key',
+        tagIds: [tagId1]
+      }
+    });
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: OpenApiCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apiKey: 'fg-impact-personal-default-app',
+              type: ApiKeyTypeEnum.personal,
+              appId: new Types.ObjectId(appId),
+              appName: 'Target App',
+              tagIds: [],
+              createTime: new Date('2026-12-01T08:00:00.000Z'),
+              authProxy: false,
+              disabled: false,
+              name: 'Personal With Default App',
+              usagePoints: 0
+            }
+          }
+        : {
+            table: OpenApiTableName,
+            row: {
+              _id: legacyPersonalId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              api_key: 'fg-impact-personal-default-app',
+              type: ApiKeyTypeEnum.personal,
+              app_id: appId,
+              app_name: 'Target App',
+              create_time: new Date('2026-12-01T08:00:00.000Z'),
+              auth_proxy: 0,
+              disabled: 0,
+              name: 'Personal With Default App',
+              usage_points: 0
+            }
+          }
+    );
+
+    expect(await repo.countAppCleanupImpactByApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 0
+    });
+    expect(
+      await repo.countAppCleanupImpactByApps({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId.toUpperCase(), appId, 'bad-id']
+      })
+    ).toEqual({
+      appKeyCount: 2,
+      appKeyTagCount: 3,
+      personalKeyCount: 1
+    });
+
+    expect(await repo.deleteAppKeysByApps({ teamId, appIds: [appId] })).toBe(2);
+    expect(await repo.unsetDefaultAppByApps({ teamId, appIds: [appId] })).toBe(1);
+    expect(await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 0
+    });
+  });
+
   it('normalizes historical raw rows and rejects corrupted fields fail-fast', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1423,6 +1541,13 @@ describe.each(
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.countByTeamMemberPairs({ pairs: [], tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countAppCleanupImpactByApps({
+          teamId,
+          appIds: [],
+          tx: wrongDatasourceManaged.session
+        })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.deleteByTeamMemberPairs({ pairs: [], tx: wrongDialectManaged.session })

@@ -8,11 +8,13 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatSettingQuickAppDeleteImpactReadSchema,
   ChatSettingReadSchema,
   ChatSettingSelectedToolsReadSchema,
   CreateChatSettingWriteSchema,
   UpdateChatSettingWriteSchema,
   type ChatSettingDTO,
+  type ChatSettingQuickAppDeleteImpactDTO,
   type ChatSettingRepository,
   type ChatSettingSelectedToolsDTO,
   type CreateChatSettingWriteInput,
@@ -436,6 +438,56 @@ export class OceanBaseChatSettingRepository
 
       return modified;
     });
+  }
+
+  async countQuickAppsByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatSettingQuickAppDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const uniqueAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || uniqueAppIds.length === 0) {
+      return { settingCount: 0, quickAppCount: 0 };
+    }
+
+    let settingCount = 0;
+    let quickAppCount = 0;
+    for (const chunk of this.chunkBatch(uniqueAppIds)) {
+      const settingRow = await executor
+        .selectFrom(ChatSettingTableName)
+        .select((eb) => eb.fn.count<string>(`${ChatSettingTableName}._id`).distinct().as('count'))
+        .innerJoin(
+          ChatSettingQuickAppTableName,
+          `${ChatSettingQuickAppTableName}.setting_id`,
+          `${ChatSettingTableName}._id`
+        )
+        .where(`${ChatSettingTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      const quickAppRow = await executor
+        .selectFrom(ChatSettingQuickAppTableName)
+        .innerJoin(
+          ChatSettingTableName,
+          `${ChatSettingQuickAppTableName}.setting_id`,
+          `${ChatSettingTableName}._id`
+        )
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where(`${ChatSettingTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      settingCount += Number(settingRow.count);
+      quickAppCount += Number(quickAppRow.count);
+    }
+    return this.parseRow(
+      { settingCount, quickAppCount },
+      ChatSettingQuickAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

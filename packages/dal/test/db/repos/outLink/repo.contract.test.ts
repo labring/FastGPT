@@ -82,6 +82,7 @@ const buildAllMethodInvocations = ({
       types: [PublishChannelEnum.share],
       tx
     }),
+  () => repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [id], tx }),
   () => repo.findNamesByTeamAppAndIds({ teamId: 'bad-id', appId: id, ids: [], tx }),
   () => repo.findPublishSourceRefsByShareIds({ shareIds: [], tx }),
   () => repo.findOwnerTransferCandidates({ teamId: 'bad-id', tmbId: id, tx }),
@@ -277,6 +278,8 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.deleteById({ id: 'bad-id', teamId: teamId1 })).toBe(0);
         expect(await repo.deleteByTeam({ teamId: 'bad-id' })).toBe(0);
         expect(await repo.deleteByTeamAndApps({ teamId: teamId1, appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndApps({ teamId: teamId1, appIds: ['bad-id'] })).toBe(0);
 
         // 写契约拒绝非法输入与空局部更新
         await expect(
@@ -680,7 +683,32 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterUsage?.usagePoints).toBe(12.5);
         expect(afterUsage?.lastTime).toEqual(usedAt);
 
-        // 7. 删除租户隔离：deleteById / deleteByTeamAndApps / deleteByTeam
+        // 7. 删除租户隔离：countByTeamAndApps / deleteById / deleteByTeamAndApps / deleteByTeam
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId1.toUpperCase(),
+            appIds: [appId1.toUpperCase(), appId1, 'bad-id']
+          })
+        ).toBe(4);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId2,
+            appIds: [appId1]
+          })
+        ).toBe(0);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId2,
+            appIds: [appId2]
+          })
+        ).toBe(1);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId1,
+            appIds: [createEntityId()]
+          })
+        ).toBe(0);
+
         expect(await repo.deleteById({ id: shareLink._id, teamId: teamId2 })).toBe(0);
         expect(await repo.deleteById({ id: shareLink._id, teamId: teamId1 })).toBe(1);
         expect(await repo.findByIdInTeam({ id: shareLink._id, teamId: teamId1 })).toBeNull();

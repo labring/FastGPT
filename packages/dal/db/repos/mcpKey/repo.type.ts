@@ -47,6 +47,13 @@ export const McpKeyNameReadSchema = McpKeyReadSchema.pick({
 });
 export type McpKeyNameDTO = z.infer<typeof McpKeyNameReadSchema>;
 
+/** 按团队与多个应用 ID 统计 MCP Key 与绑定应用子行清理量（供同步删前限额校验）。 */
+export const McpKeyDeleteImpactReadSchema = z.object({
+  keyCount: z.number().int().nonnegative(),
+  appRefCount: z.number().int().nonnegative()
+});
+export type McpKeyDeleteImpactDTO = z.output<typeof McpKeyDeleteImpactReadSchema>;
+
 /** MCP Key 绑定应用写契约 Schema（派生自共享 `McpAppSchema`，仅覆盖 `appId` 的 24-hex 小写归一化）。 */
 export const McpKeyAppWriteSchema = McpAppSchema.extend({
   appId: EntityIdStringSchema
@@ -116,5 +123,12 @@ export type McpKeyRepository = {
     appIds: readonly string[];
     tx?: DbSession;
   }) => Promise<number>;
+  /** 统计指定团队下多个应用命中的 MCP Key 数及其绑定应用子行总数（用于同步删前限额校验）。 */
+  countByTeamAndApps: (params: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<McpKeyDeleteImpactDTO>;
   deleteByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
 };

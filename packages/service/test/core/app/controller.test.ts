@@ -1,5 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -28,15 +31,25 @@ import {
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import {
   cleanupAppDirectRefs,
   deleteAppDataProcessor,
   deleteAppsImmediate,
   getAppNameAndDeletedMap
 } from '@fastgpt/service/core/app/controller';
+import {
+  MAX_SYNC_DELETE_AFFECTED_ROWS,
+  SyncDeleteLimitExceededError
+} from '@fastgpt/service/core/app/syncDeleteLimit';
 
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn<() => Promise<void>>(),
@@ -391,5 +404,230 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(inTxEval._id);
       expect(mocks.removeEvaluationJob).not.toHaveBeenCalledWith(retainedEval._id);
     });
+  });
+});
+
+describe('deleteAppsImmediate synchronous transaction cap', () => {
+  const seedAppRecords = async ({
+    teamId,
+    appId,
+    count
+  }: {
+    teamId: string;
+    appId: string;
+    count: number;
+  }) => {
+    const appRecordRepo = injectRepo(AppRecordRepoToken);
+    const batchSize = 50;
+    for (let start = 0; start < count; start += batchSize) {
+      await Promise.all(
+        Array.from({ length: Math.min(batchSize, count - start) }, (_, index) =>
+          appRecordRepo.upsertUsage({
+            data: {
+              teamId,
+              appId,
+              tmbId: createEntityId(),
+              lastUsedTime: new Date(Date.UTC(2026, 11, 1, 0, 0, start + index))
+            }
+          })
+        )
+      );
+    }
+  };
+
+  it('rejects over-limit explicit-tx deleteAppsImmediate with zero writes and keeps non-tx async cleanup unaffected', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const app = await insertAppDoc({
+      name: 'Over-Limit Immediate Delete App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(app._id);
+    const appRecordRepo = injectRepo(AppRecordRepoToken);
+    const evaluationRepo = injectRepo(EvaluationRepoToken);
+    const usageId = createEntityId();
+    const evaluation = await evaluationRepo.create({
+      teamId,
+      tmbId,
+      appId,
+      usageId,
+      name: 'Over-Limit Eval'
+    });
+
+    await seedAppRecords({
+      teamId,
+      appId,
+      count: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    const recordCountBefore = await appRecordRepo.countByTeamAndAppIds({
+      teamId,
+      appIds: [appId]
+    });
+    expect(recordCountBefore).toBe(MAX_SYNC_DELETE_AFFECTED_ROWS);
+
+    await expect(
+      runInTransaction(async (tx) => {
+        await deleteAppsImmediate({ teamId, appIds: [appId], tx });
+      })
+    ).rejects.toThrow(SyncDeleteLimitExceededError);
+
+    // 超限写前拒绝：零删除、零队列副作用
+    expect(await appRecordRepo.countByTeamAndAppIds({ teamId, appIds: [appId] })).toBe(
+      MAX_SYNC_DELETE_AFFECTED_ROWS
+    );
+    expect(mocks.removeEvaluationJob).not.toHaveBeenCalled();
+    expect((await evaluationRepo.findById({ id: evaluation._id }))?.appId).toBe(appId);
+
+    // 无显式 tx 的异步清理路径（onDelAllApp）保持原有全量清理语义
+    await deleteAppsImmediate({ teamId, appIds: [appId] });
+    expect(await appRecordRepo.countByTeamAndAppIds({ teamId, appIds: [appId] })).toBe(0);
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(evaluation._id);
+  });
+
+  it('rolls back within-bound deleteAppsImmediate atomically and commits all cleanup together', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const app = await insertAppDoc({
+      name: 'Within-Bound Immediate Delete App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(app._id);
+    const usageId = createEntityId();
+
+    const appRecordRepo = injectRepo(AppRecordRepoToken);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const outLinkRepo = injectRepo(OutLinkRepoToken);
+    const chatFavRepo = injectRepo(ChatFavouriteAppRepoToken);
+    const chatSettingRepo = injectRepo(ChatSettingRepoToken);
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const evaluationRepo = injectRepo(EvaluationRepoToken);
+
+    await appRecordService.recordUsage({ teamId, appId, tmbId });
+    const appKey = await openApiRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: `within-bound-key-${Date.now()}`,
+        name: 'Within Bound App Key'
+      }
+    });
+    await outLinkRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        appId,
+        shareId: `within-bound-share-${Date.now()}`,
+        type: PublishChannelEnum.share,
+        name: 'Within Bound Share'
+      }
+    });
+    await chatFavRepo.upsertManyByTeamAndApp({
+      teamId,
+      items: [{ appId, order: 0 }]
+    });
+    await chatSettingRepo.create({
+      data: {
+        teamId,
+        appId: createEntityId(),
+        quickAppIds: [appId]
+      }
+    });
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Within Bound MCP Key',
+        apps: [{ appId, toolName: 'tool', description: 'desc' }]
+      }
+    });
+    const evaluation = await evaluationRepo.create({
+      teamId,
+      tmbId,
+      appId,
+      usageId,
+      name: 'Within Bound Eval'
+    });
+
+    await expect(
+      runInTransaction(async (tx) => {
+        await deleteAppsImmediate({ teamId, appIds: [appId], tx });
+        throw new Error('force deleteAppsImmediate rollback');
+      })
+    ).rejects.toThrow('force deleteAppsImmediate rollback');
+
+    // 回滚后所有关联记录完整保留
+    expect(await appRecordRepo.countByTeamAndAppIds({ teamId, appIds: [appId] })).toBe(1);
+    expect((await openApiRepo.findById({ id: appKey._id }))?.appId).toBe(appId);
+    expect(await outLinkRepo.countByTeamAndApps({ teamId, appIds: [appId] })).toBe(1);
+    expect(await chatFavRepo.listAppIdsByTeam({ teamId })).toContain(appId);
+    expect((await chatSettingRepo.findByTeam({ teamId }))?.quickAppIds).toContain(appId);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+      appId
+    );
+    expect((await evaluationRepo.findById({ id: evaluation._id }))?.appId).toBe(appId);
+
+    await runInTransaction(async (tx) => {
+      await deleteAppsImmediate({ teamId, appIds: [appId], tx });
+    });
+
+    expect(await appRecordRepo.countByTeamAndAppIds({ teamId, appIds: [appId] })).toBe(0);
+    expect(await openApiRepo.findById({ id: appKey._id })).toBeNull();
+    expect(await outLinkRepo.countByTeamAndApps({ teamId, appIds: [appId] })).toBe(0);
+    expect(await chatFavRepo.listAppIdsByTeam({ teamId })).not.toContain(appId);
+    expect((await chatSettingRepo.findByTeam({ teamId }))?.quickAppIds).not.toContain(appId);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).not.toContain(
+      appId
+    );
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(evaluation._id);
+  });
+
+  it('allows deleteAppsImmediate at the exact affected-row boundary', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const app = await insertAppDoc({
+      name: 'Boundary Immediate Delete App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(app._id);
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Boundary MCP Key',
+        apps: Array.from({ length: MAX_SYNC_DELETE_AFFECTED_ROWS - 2 }, (_, index) => ({
+          appId,
+          toolName: `tool-${index}`,
+          description: `desc-${index}`
+        }))
+      }
+    });
+
+    // 1 个父应用 + 1 个 MCP Key + 998 条绑定子行 = 1000 行（恰好到达上限）
+    expect(await mcpKeyRepo.countByTeamAndApps({ teamId, appIds: [appId] })).toEqual({
+      keyCount: 1,
+      appRefCount: MAX_SYNC_DELETE_AFFECTED_ROWS - 2
+    });
+
+    await runInTransaction(async (tx) => {
+      await deleteAppsImmediate({ teamId, appIds: [appId], tx });
+    });
+
+    expect(await mcpKeyRepo.countByTeamAndApps({ teamId, appIds: [appId] })).toEqual({
+      keyCount: 0,
+      appRefCount: 0
+    });
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps).toEqual([]);
   });
 });

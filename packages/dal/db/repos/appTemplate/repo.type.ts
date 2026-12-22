@@ -78,6 +78,13 @@ export const AppTemplateIdReadSchema = AppTemplateReadSchema.pick({
 export type AppTemplateRecord = z.output<typeof AppTemplateReadSchema>;
 export type AppTemplateMetaRecord = z.output<typeof AppTemplateMetaReadSchema>;
 
+/** 按标签统计同步级联删除影响的模板父行与标签子行数量（供编排层写前限额校验）。 */
+export const AppTemplateDeleteImpactReadSchema = z.object({
+  templateCount: z.number().int().nonnegative(),
+  tagCount: z.number().int().nonnegative()
+});
+export type AppTemplateDeleteImpactDTO = z.output<typeof AppTemplateDeleteImpactReadSchema>;
+
 export const CreateAppTemplateWriteSchema = z.object({
   templateId: z.string(),
   name: z.string(),
@@ -173,6 +180,12 @@ export type AppTemplateRepository = {
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<string[]>;
+
+  /**
+   * 按标签统计同步级联删除将展开的模板父行数及这些模板的全部标签子行总数，不拉取模板正文大字段。
+   * 统计口径需与 `deleteByTag` 一致（双引擎均返回非负整数）。
+   */
+  countByTag(input: { tag: string; tx?: DbSession }): Promise<AppTemplateDeleteImpactDTO>;
 
   /** 按 `templateId` 查询单条完整模板存储记录，不存在返回 `null`。 */
   findByTemplateId(input: {

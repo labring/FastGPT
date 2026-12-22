@@ -58,6 +58,15 @@ export const ChatSettingSelectedToolsReadSchema = ChatSettingReadSchema.pick({
 });
 export type ChatSettingSelectedToolsDTO = z.infer<typeof ChatSettingSelectedToolsReadSchema>;
 
+/** 按团队与多个应用 ID 统计快捷应用清理量（受影响设置父行与快捷应用子行）。 */
+export const ChatSettingQuickAppDeleteImpactReadSchema = z.object({
+  settingCount: z.number().int().nonnegative(),
+  quickAppCount: z.number().int().nonnegative()
+});
+export type ChatSettingQuickAppDeleteImpactDTO = z.output<
+  typeof ChatSettingQuickAppDeleteImpactReadSchema
+>;
+
 /** 创建团队聊天首页配置写契约。 */
 export const CreateChatSettingWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
@@ -106,5 +115,9 @@ export type ChatSettingRepository = {
   removeQuickAppsFromTeam: (
     params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
+  /** 统计指定团队下多个应用命中的快捷应用设置行数及其快捷应用引用行数（用于同步删前限额校验）。 */
+  countQuickAppsByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<ChatSettingQuickAppDeleteImpactDTO>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 };

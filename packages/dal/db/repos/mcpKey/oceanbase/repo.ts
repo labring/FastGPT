@@ -9,11 +9,13 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateMcpKeyWriteSchema,
+  McpKeyDeleteImpactReadSchema,
   McpKeyNameReadSchema,
   McpKeyReadSchema,
   UpdateMcpKeyWriteSchema,
   type CreateMcpKeyWriteInput,
   type McpKeyDTO,
+  type McpKeyDeleteImpactDTO,
   type McpKeyNameDTO,
   type McpKeyRepository,
   type UpdateMcpKeyWriteInput
@@ -613,6 +615,47 @@ export class OceanBaseMcpKeyRepository
 
       return modifiedKeyIds.size;
     });
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<McpKeyDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || validAppIds.length === 0) {
+      return { keyCount: 0, appRefCount: 0 };
+    }
+
+    let keyCount = 0;
+    let appRefCount = 0;
+    for (const chunk of this.chunkBatch(validAppIds)) {
+      const keyRow = await executor
+        .selectFrom(McpKeyTableName)
+        .select((eb) => eb.fn.count<string>(`${McpKeyTableName}._id`).distinct().as('count'))
+        .innerJoin(McpKeyAppTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
+        .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${McpKeyAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      const appRow = await executor
+        .selectFrom(McpKeyAppTableName)
+        .innerJoin(McpKeyTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${McpKeyAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      keyCount += Number(keyRow.count);
+      appRefCount += Number(appRow.count);
+    }
+    return this.parseRow({ keyCount, appRefCount }, McpKeyDeleteImpactReadSchema);
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

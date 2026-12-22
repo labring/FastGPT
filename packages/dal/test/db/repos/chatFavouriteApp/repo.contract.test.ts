@@ -355,6 +355,9 @@ describe.each(
         repo.listByTeam({ teamId: 'bad', tx: wrongDatasourceManaged.session })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
         repo.upsertManyByTeamAndApp({
           teamId,
           items: [],
@@ -382,6 +385,66 @@ describe.each(
         tx: wrongDatasourceManaged.session
       })
     ).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('counts favourite apps and tag child rows by team and appIds symmetrically', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const appId1 = createEntityId();
+    const appId2 = createEntityId();
+    const otherAppId = createEntityId();
+
+    expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+      favouriteCount: 0,
+      favouriteTagCount: 0
+    });
+
+    await repo.upsertManyByTeamAndApp({
+      teamId,
+      items: [
+        { appId: appId1, order: 1 },
+        { appId: appId2, order: 2 },
+        { appId: otherAppId, order: 3 }
+      ]
+    });
+    await repo.upsertManyByTeamAndApp({
+      teamId: otherTeamId,
+      items: [{ appId: appId1, order: 1 }]
+    });
+    const teamRows = await repo.listByTeam({ teamId });
+    const row1 = teamRows.find((item) => item.appId === appId1)!;
+    const row2 = teamRows.find((item) => item.appId === appId2)!;
+    const rowOther = teamRows.find((item) => item.appId === otherAppId)!;
+    await repo.updateTagsByIdsInTeam({
+      teamId,
+      items: [
+        { id: row1._id, tags: ['fast', 'favorite'] },
+        { id: row2._id, tags: ['fast'] },
+        { id: rowOther._id, tags: ['ignored'] }
+      ]
+    });
+
+    expect(
+      await repo.countByTeamAndApps({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId1.toUpperCase(), appId1, appId2, 'bad-id']
+      })
+    ).toEqual({
+      favouriteCount: 2,
+      favouriteTagCount: 3
+    });
+    expect(await repo.countByTeamAndApps({ teamId: otherTeamId, appIds: [appId1] })).toEqual({
+      favouriteCount: 1,
+      favouriteTagCount: 0
+    });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: [otherAppId] })).toEqual({
+      favouriteCount: 1,
+      favouriteTagCount: 1
+    });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: [createEntityId()] })).toEqual({
+      favouriteCount: 0,
+      favouriteTagCount: 0
+    });
   });
 
   it('supports long favouriteTags (>=256 chars), 501-tag chunked counting parity, concurrent listByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {

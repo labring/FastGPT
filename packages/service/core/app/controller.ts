@@ -63,6 +63,7 @@ import {
 } from '@fastgpt/global/common/workflow/input';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { deleteChatResourcesBySource } from '../chat/delete';
+import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from './syncDeleteLimit';
 
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
 
@@ -491,7 +492,69 @@ export const cleanupAppDirectRefs = async ({
 };
 
 /**
- * 立即移除一些重要的 app 资源
+ * 统计同步删除应用即时清理将影响的父应用与子/关联行总量（仅统计实际删除或解除绑定的行）。
+ * 事务内顺序读取，避免同一 DbSession 并发查询触发 Mongo/OceanBase 单连接冲突。
+ */
+const countDeleteAppsImmediateAffectedRows = async ({
+  teamId,
+  appIds,
+  workflowToolAppIds,
+  tx
+}: {
+  teamId: string;
+  appIds: string[];
+  workflowToolAppIds: readonly string[];
+  tx: DbSession;
+}): Promise<number> => {
+  let total = toUniqueEntityIds(appIds).length;
+
+  if (workflowToolAppIds.length > 0) {
+    total += await injectRepo(SystemPluginToolRepoToken).countByAssociatedPluginIds({
+      associatedPluginIds: workflowToolAppIds,
+      tx
+    });
+  }
+
+  total += await appRecordService.countByTeamAndAppIds({ teamId, appIds, tx });
+
+  const openApiImpact = await injectRepo(OpenApiRepoToken).countAppCleanupImpactByApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total +=
+    openApiImpact.appKeyCount + openApiImpact.appKeyTagCount + openApiImpact.personalKeyCount;
+
+  total += await injectRepo(OutLinkRepoToken).countByTeamAndApps({ teamId, appIds, tx });
+
+  const chatFavImpact = await injectRepo(ChatFavouriteAppRepoToken).countByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += chatFavImpact.favouriteCount + chatFavImpact.favouriteTagCount;
+
+  const chatSettingImpact = await injectRepo(ChatSettingRepoToken).countQuickAppsByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += chatSettingImpact.settingCount + chatSettingImpact.quickAppCount;
+
+  const mcpKeyImpact = await injectRepo(McpKeyRepoToken).countByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += mcpKeyImpact.keyCount + mcpKeyImpact.appRefCount;
+
+  return total;
+};
+
+/**
+ * 立即移除一些重要的 app 资源。
+ * 传入显式 `tx` 时在写前校验实际影响的父子行总量，超限抛错零写入；
+ * 异步团队注销（`onDelAllApp`）不传 `tx`，保持原有后台全量清理语义。
  */
 export const deleteAppsImmediate = async ({
   teamId,
@@ -502,29 +565,47 @@ export const deleteAppsImmediate = async ({
   appIds: string[];
   tx?: DbSession;
 }) => {
+  const normalizedTeamId = String(teamId);
+  const normalizedAppIds = appIds.map((id) => String(id));
+
   // 解除工作流插件与系统工具的关联
   const workflowToolAppIds = await injectRepo(AppRepoToken).listWorkflowToolIdsByTeamAndIds({
-    teamId: String(teamId),
-    ids: appIds.map(String),
+    teamId: normalizedTeamId,
+    ids: normalizedAppIds,
     tx
   });
+
+  if (tx !== undefined) {
+    const affectedRows = await countDeleteAppsImmediateAffectedRows({
+      teamId: normalizedTeamId,
+      appIds: normalizedAppIds,
+      workflowToolAppIds,
+      tx
+    });
+    if (affectedRows > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+      throw new SyncDeleteLimitExceededError({
+        operation: 'deleteAppsImmediate',
+        actualRows: affectedRows
+      });
+    }
+  }
 
   await cleanupWorkflowToolSystemToolAssociation(workflowToolAppIds, tx);
 
   // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({
-    teamId: String(teamId),
-    appIds: appIds.map((id) => String(id)),
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
     tx
   });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
-  await cleanupAppDirectRefs({ teamId, appIds, tx });
+  await cleanupAppDirectRefs({ teamId: normalizedTeamId, appIds: normalizedAppIds, tx });
 
   // 终止运行中的评测任务
   const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
-    teamId: String(teamId),
-    appIds: appIds.map((id) => String(id)),
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
     tx
   });
   await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));

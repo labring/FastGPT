@@ -61,13 +61,14 @@ export const deleteApp = async ({
 
   await runInTransaction(
     async (tx) => {
+      // 先执行写前限额预检与即时引用清理，确保超限时在任何写入（含 deleteTime 标记）前拒绝；两者同事务提交，原子性不变。
+      await deleteAppsImmediate({ teamId, appIds: deleteIds, tx });
       await injectRepo(AppRepoToken).markDeleted({
         teamId: String(teamId),
         appIds: deleteIds.map(String),
         deleteTime: new Date(),
         tx
       });
-      await deleteAppsImmediate({ teamId, appIds: deleteIds, tx });
       // 事务回滚不投递。提交后的队列故障由统一补建按 deleteTime 恢复。
       tx.afterCommit(async () => {
         await addAppDeleteJob({ teamId, appId });

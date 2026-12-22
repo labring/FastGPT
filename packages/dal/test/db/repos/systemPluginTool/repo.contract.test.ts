@@ -757,6 +757,12 @@ describe.each(
     ).toEqual(['tag-keep']);
 
     // 跨分片清理 associatedPluginId（> 500 IDs）
+    expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: [] })).toBe(0);
+    expect(
+      await repo.countByAssociatedPluginIds({
+        associatedPluginIds: ['app-1', 'missing-app', 'app-1']
+      })
+    ).toBe(1);
     const extraIds = Array.from(
       { length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 5 },
       (_, idx) => `extra-app-${idx}`
@@ -764,6 +770,7 @@ describe.each(
     expect(
       await repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1', ...extraIds, ''] })
     ).toBe(1);
+    expect(await repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-1'] })).toBe(0);
 
     const afterUnlink = await repo.findByPluginId({ pluginId: 'commercial-wf-1' });
     expect(afterUnlink?.customConfig?.associatedPluginId).toBeUndefined();
@@ -1067,6 +1074,7 @@ describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtim
           }),
         () => repo.removeTagFromAll({ tagId: 'tag-a' }),
         () => repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
+        () => repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
         () => repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['systemTool-a'] })
       ]
     });

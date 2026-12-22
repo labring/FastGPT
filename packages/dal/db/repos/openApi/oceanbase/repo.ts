@@ -18,12 +18,14 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateOpenApiWriteSchema,
   OPEN_API_DEFAULT_MAX_USAGE_POINTS,
+  OpenApiAppCleanupImpactReadSchema,
   OpenApiDomainReadSchema,
   OpenApiNameReadSchema,
   OpenApiTagKeyCountReadSchema,
   OpenApiTransferKeyReadSchema,
   UpdateOpenApiWriteSchema,
   type CreateOpenApiWriteInput,
+  type OpenApiAppCleanupImpactDTO,
   type OpenApiDomainDTO,
   type OpenApiNameDTO,
   type OpenApiRepository,
@@ -920,6 +922,60 @@ export class OceanBaseOpenApiRepository
       modified += Number(res.numChangedRows ?? res.numUpdatedRows ?? 0n);
     }
     return modified;
+  }
+
+  async countAppCleanupImpactByApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<OpenApiAppCleanupImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || validAppIds.length === 0) {
+      return { appKeyCount: 0, appKeyTagCount: 0, personalKeyCount: 0 };
+    }
+
+    let appKeyCount = 0;
+    let appKeyTagCount = 0;
+    let personalKeyCount = 0;
+    for (const chunk of this.chunkBatch(validAppIds)) {
+      const appKeyRow = await executor
+        .selectFrom(OpenApiTableName)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('team_id', '=', normalizedTeamId)
+        .where('type', '=', ApiKeyTypeEnum.app)
+        .where('app_id', 'in', chunk)
+        .executeTakeFirstOrThrow();
+      const appKeyTagRow = await executor
+        .selectFrom(OpenApiKeyTagTableName)
+        .innerJoin(OpenApiTableName, `${OpenApiKeyTagTableName}.key_id`, `${OpenApiTableName}._id`)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${OpenApiTableName}.type`, '=', ApiKeyTypeEnum.app)
+        .where(`${OpenApiTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      const personalKeyRow = await executor
+        .selectFrom(OpenApiTableName)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('team_id', '=', normalizedTeamId)
+        .where('type', '=', ApiKeyTypeEnum.personal)
+        .where('app_id', 'is not', null)
+        .where(sql<string>`LOWER(${sql.ref('app_id')})`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      appKeyCount += Number(appKeyRow.count);
+      appKeyTagCount += Number(appKeyTagRow.count);
+      personalKeyCount += Number(personalKeyRow.count);
+    }
+
+    return this.parseRow(
+      { appKeyCount, appKeyTagCount, personalKeyCount },
+      OpenApiAppCleanupImpactReadSchema
+    );
   }
 
   async countPersonalKeysByTagIds({

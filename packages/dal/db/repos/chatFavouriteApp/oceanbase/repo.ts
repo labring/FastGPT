@@ -9,12 +9,14 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatFavouriteAppDeleteImpactReadSchema,
   ChatFavouriteAppIdReadSchema,
   ChatFavouriteAppReadSchema,
   ReorderChatFavouriteAppItemWriteSchema,
   UpdateChatFavouriteAppTagsItemWriteSchema,
   UpsertChatFavouriteAppItemWriteSchema,
   type ChatFavouriteAppDTO,
+  type ChatFavouriteAppDeleteImpactDTO,
   type ChatFavouriteAppRepository,
   type ReorderChatFavouriteAppItemWriteInput,
   type UpdateChatFavouriteAppTagsItemWriteInput,
@@ -515,6 +517,51 @@ export class OceanBaseChatFavouriteAppRepository
       }
       return deleted;
     });
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatFavouriteAppDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || validAppIds.length === 0) {
+      return { favouriteCount: 0, favouriteTagCount: 0 };
+    }
+
+    let favouriteCount = 0;
+    let favouriteTagCount = 0;
+    for (const chunk of this.chunkBatch(validAppIds)) {
+      const parentRow = await executor
+        .selectFrom(ChatFavouriteAppTableName)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('team_id', '=', normalizedTeamId)
+        .where('app_id', 'in', chunk)
+        .executeTakeFirstOrThrow();
+      const tagRow = await executor
+        .selectFrom(ChatFavouriteAppTagTableName)
+        .innerJoin(
+          ChatFavouriteAppTableName,
+          `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+          `${ChatFavouriteAppTableName}._id`
+        )
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where(`${ChatFavouriteAppTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${ChatFavouriteAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      favouriteCount += Number(parentRow.count);
+      favouriteTagCount += Number(tagRow.count);
+    }
+    return this.parseRow(
+      { favouriteCount, favouriteTagCount },
+      ChatFavouriteAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

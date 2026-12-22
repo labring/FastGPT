@@ -21,12 +21,14 @@ const createMockRepo = () => {
     UpsertAppRecordWriteSchema.parse(data);
   });
   const findRecentByMember = vi.fn<AppRecordRepository['findRecentByMember']>(async () => []);
+  const countByTeamAndAppIds = vi.fn<AppRecordRepository['countByTeamAndAppIds']>(async () => 0);
   const deleteByMemberAndApp = vi.fn<AppRecordRepository['deleteByMemberAndApp']>(async () => 0);
   const deleteByTeamAndAppIds = vi.fn<AppRecordRepository['deleteByTeamAndAppIds']>(async () => 0);
 
   const repo: AppRecordRepository = {
     upsertUsage,
     findRecentByMember,
+    countByTeamAndAppIds,
     deleteByMemberAndApp,
     deleteByTeamAndAppIds
   };
@@ -35,14 +37,16 @@ const createMockRepo = () => {
     repo,
     upsertUsage,
     findRecentByMember,
+    countByTeamAndAppIds,
     deleteByMemberAndApp,
     deleteByTeamAndAppIds
   };
 };
 
-const createMockLogger = (): AppRecordLogger & { error: ReturnType<typeof vi.fn> } => ({
-  error: vi.fn()
-});
+const createMockLogger = () => {
+  const error = vi.fn<AppRecordLogger['error']>();
+  return { error };
+};
 
 describe('AppRecordService (DI unit tests)', () => {
   it('records usage via upsertUsage with injected clock without tx', async () => {
@@ -194,6 +198,16 @@ describe('AppRecordService (DI unit tests)', () => {
       service.deleteByTeamAndAppIds({ teamId, appIds: [appId1, appId2], tx: fakeTx })
     ).resolves.toBe(2);
     expect(mocks.deleteByTeamAndAppIds).toHaveBeenCalledExactlyOnceWith({
+      teamId,
+      appIds: [appId1, appId2],
+      tx: fakeTx
+    });
+
+    mocks.countByTeamAndAppIds.mockResolvedValueOnce(3);
+    await expect(
+      service.countByTeamAndAppIds({ teamId, appIds: [appId1, appId2], tx: fakeTx })
+    ).resolves.toBe(3);
+    expect(mocks.countByTeamAndAppIds).toHaveBeenCalledExactlyOnceWith({
       teamId,
       appIds: [appId1, appId2],
       tx: fakeTx

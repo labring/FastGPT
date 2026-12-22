@@ -294,6 +294,10 @@ export type OutLinkRepository = {
       types: readonly PublishChannelEnum[];
     } & DbReadOptions
   ) => Promise<OutLinkTypeCountDTO[]>;
+  /** 统计指定团队下多个应用关联的分享链接数量（用于同步删前限额校验）。 */
+  countByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<number>;
   findNamesByTeamAppAndIds: (
     params: { teamId: string; appId: string; ids: readonly string[] } & DbReadOptions
   ) => Promise<OutLinkNameDTO[]>;

@@ -145,6 +145,9 @@ describe('McpKeyRepository dialect, schema purity & OceanBase L0 SQL behavior', 
       await expect(
         repo.removeAppsFromTeam({ teamId, appIds: [], tx: mongoSession.session })
       ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: mongoSession.session })
+      ).rejects.toThrow(DbConfigurationError);
     } finally {
       mongoSession.dispose('aborted');
       logObSession.dispose('aborted');
@@ -985,6 +988,76 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
         expect(afterRollback?.apps).toEqual([
           { appId: appId2, appName: undefined, toolName: 't2', description: 'd2' }
         ]);
+      });
+
+      it('counts matched MCP keys and app bindings by team and appIds symmetrically', async () => {
+        const teamId = createEntityId();
+        const otherTeamId = createEntityId();
+        const tmbId = createEntityId();
+        const app1 = createEntityId();
+        const app2 = createEntityId();
+        const otherApp = createEntityId();
+
+        expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
+
+        const key1 = await repo.create({
+          data: {
+            name: 'Impact Key 1',
+            key: 'impact-key-1',
+            teamId,
+            tmbId,
+            apps: [
+              { appId: app1, toolName: 'tool-a', description: 'A' },
+              { appId: app1, toolName: 'tool-b', description: 'B' },
+              { appId: otherApp, toolName: 'tool-c', description: 'C' }
+            ]
+          }
+        });
+        await repo.create({
+          data: {
+            name: 'Impact Key 2',
+            key: 'impact-key-2',
+            teamId,
+            tmbId,
+            apps: [{ appId: app1, toolName: 'tool-a', description: 'A' }]
+          }
+        });
+        await repo.create({
+          data: {
+            name: 'Impact Key Other Team',
+            key: 'impact-key-3',
+            teamId: otherTeamId,
+            tmbId,
+            apps: [{ appId: app1, toolName: 'tool-a', description: 'A' }]
+          }
+        });
+
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId.toUpperCase(),
+            appIds: [app1.toUpperCase(), app1, app2, 'bad-id']
+          })
+        ).toEqual({ keyCount: 2, appRefCount: 3 });
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [otherApp] })).toEqual({
+          keyCount: 1,
+          appRefCount: 1
+        });
+        expect(await repo.countByTeamAndApps({ teamId: otherTeamId, appIds: [app1] })).toEqual({
+          keyCount: 1,
+          appRefCount: 1
+        });
+
+        expect(await repo.removeAppsFromTeam({ teamId, appIds: [app1] })).toBe(2);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [app1] })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
+        expect(await repo.findById({ id: key1._id })).toMatchObject({
+          apps: [{ appId: otherApp }]
+        });
       });
 
       it('aligns updateById modifiedCount parity, 501-app cross-chunk removal count, findByKey snapshot consistency, and OceanBase EXPLAIN', async () => {

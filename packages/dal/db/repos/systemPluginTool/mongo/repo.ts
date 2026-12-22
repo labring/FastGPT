@@ -570,6 +570,27 @@ export class MongoSystemPluginToolRepository
     return modified;
   }
 
+  async countByAssociatedPluginIds({
+    associatedPluginIds,
+    tx,
+    useReadReplica
+  }: { associatedPluginIds: readonly string[] } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const uniqueIds = dedupeNonEmptyStrings(associatedPluginIds);
+    if (uniqueIds.length === 0) {
+      return 0;
+    }
+
+    let total = 0;
+    for (const chunk of this.chunkBatch(uniqueIds)) {
+      total += await this.model.countDocuments(
+        { 'customConfig.associatedPluginId': buildEqOrInFilter(chunk) },
+        readOpts
+      );
+    }
+    return total;
+  }
+
   async restoreOfflineByPluginPrefixes({
     pluginPrefixes,
     tx

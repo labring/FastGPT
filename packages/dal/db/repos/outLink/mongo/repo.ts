@@ -380,6 +380,29 @@ export class MongoOutLinkRepository
     return this.parseList(rows, OutLinkTypeCountReadSchema);
   }
 
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: { teamId: string; appIds: readonly string[] } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const appOids = this.validUniqueOids(appIds);
+    if (teamOid === null || appOids.length === 0) {
+      return 0;
+    }
+
+    let total = 0;
+    for (const chunk of this.chunkBatch(appOids)) {
+      total += await this.model.countDocuments(
+        { teamId: teamOid, appId: buildEqOrInFilter(chunk) },
+        readOpts
+      );
+    }
+    return total;
+  }
+
   async findNamesByTeamAppAndIds({
     teamId,
     appId,

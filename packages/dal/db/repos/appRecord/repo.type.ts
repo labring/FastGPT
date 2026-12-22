@@ -31,6 +31,12 @@ export type AppRecordRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<RecentAppRecordDTO[]>;
+  /** 统计指定团队与多个应用 ID 命中的应用使用记录数（用于同步删前限额校验）。 */
+  countByTeamAndAppIds: (params: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+  }) => Promise<number>;
   deleteByMemberAndApp: (params: {
     tmbId: string;
     appId: string;

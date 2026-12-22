@@ -348,6 +348,13 @@ describe.each(
         repo.findByTeam({ teamId: 'bad', tx: wrongDatasourceManaged.session })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
+        repo.countQuickAppsByTeamAndApps({
+          teamId: 'bad',
+          appIds: [],
+          tx: wrongDatasourceManaged.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
         repo.removeQuickAppsFromTeam({
           teamId,
           appIds: [],
@@ -367,6 +374,63 @@ describe.each(
     await expect(
       repo.findByTeam({ teamId: 'bad', tx: wrongDatasourceManaged.session })
     ).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('counts affected settings and quick app references by team and appIds symmetrically', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const quickApp1 = createEntityId();
+    const quickApp2 = createEntityId();
+    const quickApp3 = createEntityId();
+    const otherApp = createEntityId();
+
+    expect(await repo.countQuickAppsByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+      settingCount: 0,
+      quickAppCount: 0
+    });
+
+    await repo.create({
+      data: {
+        teamId,
+        appId: createEntityId(),
+        quickAppIds: [quickApp1, quickApp2, quickApp1]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: otherTeamId,
+        appId: createEntityId(),
+        quickAppIds: [quickApp1]
+      }
+    });
+
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId: teamId.toUpperCase(),
+        appIds: [quickApp1.toUpperCase(), quickApp1, quickApp2, 'bad-id']
+      })
+    ).toEqual({
+      settingCount: 1,
+      quickAppCount: 3
+    });
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId: teamId,
+        appIds: [quickApp3, otherApp]
+      })
+    ).toEqual({
+      settingCount: 0,
+      quickAppCount: 0
+    });
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId: otherTeamId,
+        appIds: [quickApp1]
+      })
+    ).toEqual({
+      settingCount: 1,
+      quickAppCount: 1
+    });
   });
 
   it('supports long homeTabTitle (>=256 chars), 501-app chunked counting parity, concurrent findByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {

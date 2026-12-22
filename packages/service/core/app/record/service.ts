@@ -100,6 +100,19 @@ export class AppRecordService {
   }): Promise<number> {
     return this.appRecordRepo.deleteByTeamAndAppIds({ teamId, appIds, tx });
   }
+
+  /** 统计指定团队与多个应用 ID 命中的应用使用记录数（用于同步删前限额校验）。 */
+  async countByTeamAndAppIds({
+    teamId,
+    appIds,
+    tx
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<number> {
+    return this.appRecordRepo.countByTeamAndAppIds({ teamId, appIds, tx });
+  }
 }
 
 export const appRecordService = new AppRecordService();
