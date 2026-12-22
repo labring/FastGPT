@@ -18,11 +18,12 @@
    - 遇到 OceanBase 侧事务、批量、索引或 SQL 语法限制时，**只能在 OceanBase 侧（DDL/索引/仓储）或通过统一接口协议（`repo.type.ts`）与上层业务编排解决**，严禁反向改造 MongoDB。
    - 确属独立业务需求或存量 MongoDB 线上缺陷时，必须拆分为独立的非 OceanBase PR 处理，严禁在 OceanBase 适配 PR 中夹带；若确实遇到无法在 OceanBase 单侧收敛的跨引擎协议冲突，停止修改 Mongo 并转 `needs_human` 交维护者拍板。
 
-2. **最终结果一致原则（允许实现与数据过程存在差异）**
+2. **优先利用数据库原生能力与最终结果一致原则（允许实现与数据过程存在差异）**
    - MongoDB 与 OceanBase 是同一统一接口协议（`repo.type.ts`）下的二选一存储引擎实现，上层 Service / API 不感知底层方言。
+   - **尽可能使用各数据库原生能力，减少业务与仓储手动处理**：MongoDB 优先复用原生 TTL 索引（接受其约 60 秒后台清理窗口）、原生 `$dateToString` 时区聚合与原生文档嵌套；OceanBase 优先复用原生 `JSON`、`FOR UPDATE SKIP LOCKED`、`FULLTEXT ... WITH PARSER ik/space`、关系复合索引与自身侧的内联过期过滤 + 后台分批清理。
    - **允许实现方式与数据过程存在差异**：不强求双引擎在物理建模（拆表 vs 原生 `JSON`）、查询/聚合管道形态、分批与游标内部步骤、锁与事务中间过程，或引擎特有内部机制（如未声明决胜键时的同毫秒平局顺序、Mongo 后台 TTL 索引 vs OceanBase 内联过期过滤、Mongo 原生 `$dateToString` vs OceanBase 时区分段、树遍历内部递归 vs 分层查询等）上保持一致。
-   - **只要求对外可观测的最终结果一致**：相同合法业务输入下，两端对外返回的 DTO 形态（字段集合、`null`/`undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、数据持久态、业务筛选/计数/分页结果及约定的错误类型（如 `DbUniqueConflictError`、非法 ID 早退语义）一致即可。
-   - **契约测试与 Review 同样遵循结果一致原则**：双引擎共用测试仅断言最终业务结果与接口契约，**严禁**拿某一引擎的内部过程细节反向倒逼修改 MongoDB，也**不得**在 Review 中仅因双引擎实现方式或数据过程不同而判 `必须修复`。
+   - **只要求正常业务下对外可观测的最终结果一致**：相同合法业务输入下，两端对外返回的 DTO 形态（字段集合、`null`/`undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、数据持久态、业务筛选/计数/分页结果及约定的错误类型（如 `DbUniqueConflictError`、非法 ID 早退语义）一致即可。
+   - **契约测试与 Review 同样遵循结果一致原则**：双引擎共用测试仅断言最终业务结果与接口契约，**严禁**拿某一引擎的内部过程细节反向倒逼修改 MongoDB（例如不得要求 Mongo 侧常规 TTL 集合补写内联过期过滤或过期占位回收），也**不得**在 Review 中仅因双引擎实现方式或数据过程不同而判 `必须修复`。
 
 ---
 
@@ -187,8 +188,9 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 ### 4.7 慎用 `INSERT IGNORE`、TTL 语义与动态分段保护
 
 - **慎用 `INSERT IGNORE`**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（含 `this.insertChunked({ ..., ignore: true })`，会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一冲突。
-- **TTL 过期表（区分「读/抢占」与「写后回查」）**：
-  - OceanBase 无 MongoDB 自动 TTL 索引，所有读与抢占 SQL 内联未过期条件（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若碰撞行瞬间过期未查到活跃行，清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
+- **TTL 过期表（仅 OceanBase 侧补偿，区分「读/抢占」与「写后回查」）**：
+  - 本条内联过滤与过期占位回收**仅适用于 OceanBase 侧**（因其无原生 TTL 索引）；MongoDB 侧常规 TTL 集合直接依赖原生 TTL 索引自动清理以减少手动处理，严禁反向改造 Mongo。
+  - OceanBase 侧所有读与抢占 SQL 内联未过期条件（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若碰撞行瞬间过期未查到活跃行，清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
   - **写后回查禁重附过期条件**：`UPDATE`/`INSERT` 写入唯一凭据（`owner_token` / `_id`）后回读本行时，**严禁**再叠加 `expired_time > UTC_TIMESTAMP(3)`（防短 TTL 跨界导致已持锁却返回 `null`）；
   - 过期列须建支撑有界分批清理（`ORDER BY expires_at ASC LIMIT N`）的 `fg_` 索引。
 - **动态分段 SQL（如 IANA DST）**：探测跨度须设安全年份上限与粗粒度步长（7–14 天），禁止 12h 密步长无界循环阻塞事件循环；无上界查询的偏移表至少覆盖 `max(maxTime, now + 1d)`。
