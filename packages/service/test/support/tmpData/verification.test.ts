@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
-import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
@@ -747,7 +747,7 @@ describe('tmp data verification wrapper', () => {
         const singleAttempt = verification.consumeInTransaction(
           { scene: 'login', type: 'code', key: singleMixKey, match: { code: '111111' } },
           singleHandler,
-          { repos: [AppRepoToken] }
+          { repos: [DatasetCollectionRepoToken] }
         );
         await expect(singleAttempt).rejects.toThrow(DbConfigurationError);
         await expect(singleAttempt).rejects.toThrow(
@@ -769,7 +769,7 @@ describe('tmp data verification wrapper', () => {
 
         expect(
           hasCallbackExecuted((call) =>
-            call.repos.some((r) => r === AppRepoToken || r === DatasetRepoToken)
+            call.repos.some((r) => r === DatasetCollectionRepoToken || r === DatasetRepoToken)
           )
         ).toBe(false);
         expect(oceanBaseTxSpy).toHaveBeenCalledTimes(3);
@@ -978,7 +978,7 @@ describe('tmp data verification wrapper', () => {
         verification.consumeInTransaction(
           { scene: 'login', type: 'code', key: singleMixKey, match: { code: '333333' } },
           mixHandler,
-          { repos: [AppRepoToken] }
+          { repos: [DatasetCollectionRepoToken] }
         )
       ).rejects.toThrow(DbConfigurationError);
       await expect(
