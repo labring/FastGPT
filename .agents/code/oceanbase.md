@@ -192,6 +192,10 @@ MySQL / OceanBase 的 `utf8mb4_bin` 按 `PAD SPACE` 规则忽略尾部空格（`
    - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁止子表 0 行噪声）；
    - 必须覆盖全部核心查询/更新/删除分支（含跨双唯一索引 `OR`、`EXISTS` 子查询、管理分页，以及**用真实已写入状态数据**触发第 2 页 keyset `OR` 游标分支，禁止查 0 行状态空跑）；
    - 断言必须**显式拒绝 `TABLE FULL SCAN`**（如 `expect(plan).not.toMatch(/TABLE FULL SCAN/i)`）并核对命中预期 `fg_*` / `PRIMARY` 索引，严禁使用放行 `TABLE FULL SCAN` 的宽松正则。
+   - **固化窄例外（仅以下两类，且必须通过 `@fastgpt/dal/testing` 显式声明目标表启用，严禁在单域测试内写宽松正则放行）**：在 OceanBase CE 5.0.1.0 / SeekDB 上，无 `WHERE` 的精确计数与无 `WHERE` 的稳定逆序分页会结构性输出带托管 `fg_*` 索引后缀的 `TABLE FULL SCAN` 算子；除这两类外，本节其余断言仍必须显式拒绝 `TABLE FULL SCAN`：
+     1. **无筛选精确 `COUNT(*)` 覆盖索引下推**：SQL 必须为无 `WHERE`/`GROUP BY`/`JOIN` 的单表 `SELECT COUNT(*) [AS alias] FROM <table>`；执行计划仅允许该表 `fg_*` 二级索引的 `TABLE FULL SCAN`，且详情段必须同时包含 `is_index_back=false` 与 `pushdown_aggregation([T_FUN_COUNT(*)])`、计划中无 `SORT`；
+     2. **无筛选稳定逆序分页**：SQL 必须为无 `WHERE`（禁止 `IS NULL OR IS NOT NULL` 等伪谓词，保留 `NULL` 行）的单表 `ORDER BY <col1> DESC [, <col2> DESC ...], _id DESC LIMIT n [OFFSET m]`（所有排序列均为 `DESC` 且末列为 `_id DESC`）；执行计划仅允许该表 `fg_*` 二级索引的 `TABLE FULL SCAN table(index,Reverse)`，且详情段含 `limit(N)`、计划中无 `SORT`。
+     - 测试中统一通过 `explainQueries(..., { allowedUnfilteredFullScans: { exactCount: [...], reversePagination: [...] } })`、`assertOceanBasePlanNoFullTableScan(..., { allowedUnfilteredFullScans: ... })` 或 `assertOceanBaseExplainEntries({ ..., allowedUnfilteredFullScans })` 显式启用，仅声明目标表（可选 `indexNames` 收紧到具体 `fg_*`，省略时接受该表任意 `fg_*` 二级索引）；任何带 `WHERE` 的过滤查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的扫描仍一律拒绝 `TABLE FULL SCAN`。
 3. **混合模式测试夹具解耦**：使用 `createHybridOceanBaseMongoTestHarness`（不注入 `oceanBaseExecutorResolver`）测试 API/Service 预检或降级时，须 mock 与被测链路无关的上游鉴权/读服务（如 `authApp`、`assertAuthModels`），防止并行 PR 将权限域（如 `groupMember`/`orgMember`）适配 OB 后导致测试在到达目标断言前报未注册执行器失败。
 4. **对抗自检与静态门禁**：
    - 提交前按 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检命中的全部对抗场景（`NO_BACKSLASH_ESCAPES` 全链路写/JSON/读、`PAD SPACE` 尾部空格、参数预算、极值日期/非 BMP/64KB 容量、TTL 碰撞与写后回查、父子快照与全量 `EXPLAIN`）。
