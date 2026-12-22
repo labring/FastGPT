@@ -17,6 +17,7 @@ import {
   DatasetDataIndexTypeDefaultReadSchema,
   DatasetDataStoredIndexStatusReadSchema
 } from '@fastgpt/global/core/dataset/type';
+import { DatasetDataSystemPageRangeSchema } from '@fastgpt/global/core/dataset/pageRange';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
@@ -159,6 +160,7 @@ const DatasetDataBaseReadSchema = z.object({
   imageId: optionalNullToUndefined(z.string()),
   imageDescMap: TolerantImageDescMapReadSchema,
   metadata: TolerantMetadataReadSchema,
+  systemPageRange: optionalNullToUndefined(DatasetDataSystemPageRangeSchema),
   history: TolerantHistoryReadSchema,
   indexes: TolerantIndexesReadSchema,
   draftIndexes: TolerantDraftIndexesReadSchema,
@@ -187,6 +189,7 @@ export const DatasetDataReadSchema = DatasetDataBaseReadSchema.transform((row) =
     imageId: row.imageId,
     imageDescMap: row.imageDescMap,
     metadata: row.metadata,
+    systemPageRange: row.systemPageRange,
     history: row.history,
     draftIndexes: row.draftIndexes,
     createTime: row.createTime,
@@ -345,7 +348,8 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
   metadata: true,
   indexStatus: true,
   indexError: true,
-  indexErrorMsg: true
+  indexErrorMsg: true,
+  systemPageRange: true
 }).transform((row) => ({
   _id: row._id,
   datasetId: row.datasetId,
@@ -359,7 +363,8 @@ export const DatasetDataListItemReadSchema = DatasetDataBaseReadSchema.pick({
     metadata: row.metadata,
     indexStatus: row.indexStatus,
     indexError: row.indexError,
-    indexErrorMsg: row.indexErrorMsg
+    indexErrorMsg: row.indexErrorMsg,
+    systemPageRange: row.systemPageRange
   })
 }));
 export type DatasetDataListItemDTO = z.infer<typeof DatasetDataListItemReadSchema>;
@@ -654,6 +659,7 @@ export const CreateDatasetDataWriteSchema = z.object({
   imageId: z.string().optional(),
   imageDescMap: StringRecordSchema.optional(),
   metadata: PlainRecordSchema.optional(),
+  systemPageRange: DatasetDataSystemPageRangeSchema.optional(),
   history: z.array(DatasetDataHistoryWriteSchema).optional(),
   // 创建契约对齐 Mongo Schema required 约束：正式索引 dataId/text 与草稿 text 长度至少为 1；
   // 仅收紧创建路径，保留现有更新路径（DatasetDataIndexItemWriteSchema / DatasetDataDraftIndexWriteSchema）行为。
@@ -1226,6 +1232,8 @@ export type DatasetDataRepository = {
       q: string;
       a: string;
       indexes: readonly DatasetDataIndexItemWriteInput[];
+      /** 正文 q/a 确实变化时由调用方置 true：同一次更新里清除系统页码（页码失效）。 */
+      clearPageRange?: boolean;
       metadata?: Record<string, unknown>;
       imageDescMap?: Record<string, string>;
       history?: readonly DatasetDataHistoryWriteInput[];
@@ -1261,6 +1269,8 @@ export type DatasetDataRepository = {
       q: string;
       a: string;
       metadata?: Record<string, unknown>;
+      /** 正文 q/a 确实变化时由调用方置 true：同一次更新里清除系统页码（页码失效）。 */
+      clearPageRange?: boolean;
       history?: readonly DatasetDataHistoryWriteInput[];
       replaceAllIndexes: boolean;
       nextIndexes: readonly DatasetDataIndexItemWriteInput[];

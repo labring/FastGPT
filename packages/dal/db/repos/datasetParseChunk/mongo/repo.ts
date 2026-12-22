@@ -37,6 +37,7 @@ const DATASET_PARSE_CHUNK_PROJECTION = {
   a: 1,
   imageId: 1,
   metadata: 1,
+  systemPageRange: 1,
   chunkIndex: 1,
   draftIndexes: 1,
   indexStatus: 1,
@@ -115,6 +116,7 @@ export class MongoDatasetParseChunkRepository
           a: parsed.a,
           imageId: parsed.imageId,
           metadata: parsed.metadata,
+          systemPageRange: parsed.systemPageRange,
           draftIndexes: parsed.draftIndexes?.map((idx) => ({
             type: idx.type ?? DatasetDataIndexTypeEnum.custom,
             text: idx.text

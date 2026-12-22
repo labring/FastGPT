@@ -28,6 +28,7 @@ const DATASET_QA_TRAINING_PROJECTION = {
   q: 1,
   chunkIndex: 1,
   dataMetadata: 1,
+  systemPageRange: 1,
   status: 1,
   errorMsg: 1,
   createTime: 1,
@@ -294,6 +295,7 @@ export class MongoDatasetQaTrainingRepository
         q: parsed.q ?? '',
         chunkIndex: parsed.chunkIndex ?? 0,
         ...(parsed.dataMetadata !== undefined && { dataMetadata: parsed.dataMetadata }),
+        ...(parsed.systemPageRange !== undefined && { systemPageRange: parsed.systemPageRange }),
         status: parsed.status ?? 'active',
         ...(parsed.errorMsg !== undefined && { errorMsg: parsed.errorMsg })
       };
