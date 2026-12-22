@@ -7,6 +7,8 @@ import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatFavouriteAppRepository } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo.type';
 import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
+import type { DatasetTrainingPauseRepository } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo.type';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -48,6 +50,8 @@ const mocks = vi.hoisted(() => ({
   deleteTeamDiscountCouponByTeam: vi.fn<TeamDiscountCouponRepository['deleteByTeam']>(),
   hasPending: vi.fn<() => Promise<boolean>>(),
   deleteTeamSubscriptionByTeam: vi.fn<TeamSubscriptionRepository['deleteByTeam']>(),
+  deleteTrainingPauseByTeam: vi.fn<DatasetTrainingPauseRepository['deleteByTeam']>(),
+  findTrainingPauseState: vi.fn<DatasetTrainingPauseRepository['findTeamTrainingPauseState']>(),
   countApps: vi.fn<AppRepository['count']>(),
   countDatasets: vi.fn<DatasetRepository['count']>(),
   countSkills: vi.fn<AgentSkillRepository['countByTeam']>(),
@@ -143,6 +147,12 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'TeamSubscriptionRepository') {
         return { deleteByTeam: mocks.deleteTeamSubscriptionByTeam };
       }
+      if (token.name === 'DatasetTrainingPauseRepository') {
+        return {
+          deleteByTeam: mocks.deleteTrainingPauseByTeam,
+          findTeamTrainingPauseState: mocks.findTrainingPauseState
+        };
+      }
       return actual.injectRepo(token);
     }
   };
@@ -191,6 +201,8 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteTeamDiscountCouponByTeam.mockResolvedValue(0);
     mocks.hasPending.mockResolvedValue(false);
     mocks.deleteTeamSubscriptionByTeam.mockResolvedValue(0);
+    mocks.deleteTrainingPauseByTeam.mockResolvedValue(0);
+    mocks.findTrainingPauseState.mockResolvedValue(undefined);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
     mocks.countSkills.mockResolvedValue(0);
@@ -415,6 +427,127 @@ describe('teamDeleteProcessor failure logging', () => {
     expect(
       await connectionMongo.connection.collection('teams').findOne({ _id: teamObjectId })
     ).toBeNull();
+  });
+
+  it('cleans active, gate-only and cleared team training pause rows on team deletion without touching other teams', async () => {
+    const activeTeamId = new Types.ObjectId().toHexString();
+    const lockOnlyTeamId = new Types.ObjectId().toHexString();
+    const clearedTeamId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    await connectionMongo.connection.collection('teams').insertMany([
+      { _id: new Types.ObjectId(activeTeamId), name: 'Active Pause Team' },
+      { _id: new Types.ObjectId(lockOnlyTeamId), name: 'Lock Only Team' },
+      { _id: new Types.ObjectId(clearedTeamId), name: 'Cleared Pause Team' },
+      { _id: new Types.ObjectId(otherTeamId), name: 'Other Team' }
+    ]);
+    onTestFinished(async () => {
+      await connectionMongo.connection.collection('teams').deleteMany({
+        _id: {
+          $in: [
+            new Types.ObjectId(activeTeamId),
+            new Types.ObjectId(lockOnlyTeamId),
+            new Types.ObjectId(clearedTeamId),
+            new Types.ObjectId(otherTeamId)
+          ]
+        }
+      });
+      await connectionMongo.connection.collection('dataset_training_pauses').deleteMany({
+        _id: {
+          $in: [
+            new Types.ObjectId(activeTeamId),
+            new Types.ObjectId(lockOnlyTeamId),
+            new Types.ObjectId(clearedTeamId)
+          ]
+        }
+      });
+    });
+
+    const actualContainer = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    const realPauseRepo = actualContainer.injectRepo(DatasetTrainingPauseRepoToken);
+    const realTeamRepo = actualContainer.injectRepo(TeamRepoToken);
+
+    // 活跃暂停、首次加锁仅生成 version=0 的已清除门禁行，以及登记后清除保留 version=1 的已清除行。
+    await realPauseRepo.setTeamTrainingPause({
+      teamId: activeTeamId,
+      status: 'paused_unpaid',
+      pausedAt
+    });
+    expect(await realPauseRepo.lockTrainingGate({ teamId: lockOnlyTeamId })).toBe(true);
+    const clearedDecision = await realPauseRepo.setTeamTrainingPause({
+      teamId: clearedTeamId,
+      status: 'paused_capacity',
+      pausedAt
+    });
+    if (!clearedDecision) throw new Error('Expected team pause decision');
+    expect(
+      await realPauseRepo.clearTrainingPause({ teamId: clearedTeamId, ...clearedDecision })
+    ).toBe(true);
+    await realPauseRepo.setTeamTrainingPause({
+      teamId: otherTeamId,
+      status: 'paused_unpaid',
+      pausedAt
+    });
+
+    mocks.deleteTrainingPauseByTeam.mockImplementation((params) =>
+      realPauseRepo.deleteByTeam(params)
+    );
+    mocks.findTrainingPauseState.mockImplementation((params) =>
+      realPauseRepo.findTeamTrainingPauseState(params)
+    );
+    mocks.deleteTeamById.mockImplementation((params) => realTeamRepo.deleteById(params));
+    mocks.countApps.mockResolvedValue(0);
+    mocks.countDatasets.mockResolvedValue(0);
+    mocks.countSkills.mockResolvedValue(0);
+
+    for (const teamId of [activeTeamId, lockOnlyTeamId, clearedTeamId]) {
+      await teamDeleteProcessor({
+        data: { teamId },
+        attemptsMade: 0,
+        opts: { attempts: 10 }
+      } as Parameters<typeof teamDeleteProcessor>[0]);
+    }
+
+    expect(
+      await realPauseRepo.findTeamTrainingPauseState({ teamId: activeTeamId })
+    ).toBeUndefined();
+    expect(
+      await realPauseRepo.findTeamTrainingPauseState({ teamId: lockOnlyTeamId })
+    ).toBeUndefined();
+    expect(
+      await realPauseRepo.findTeamTrainingPauseState({ teamId: clearedTeamId })
+    ).toBeUndefined();
+    expect(await realPauseRepo.findTeamTrainingPause({ teamId: otherTeamId })).toEqual({
+      status: 'paused_unpaid',
+      pausedAt,
+      version: 1
+    });
+    expect(
+      await connectionMongo.connection.collection('teams').countDocuments({
+        _id: {
+          $in: [
+            new Types.ObjectId(activeTeamId),
+            new Types.ObjectId(lockOnlyTeamId),
+            new Types.ObjectId(clearedTeamId)
+          ]
+        }
+      })
+    ).toBe(0);
+  });
+
+  it('aborts final team deletion and keeps retry path when training pause cleanup fails', async () => {
+    const error = new Error('pause cleanup failed');
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+    mocks.countSkills.mockResolvedValueOnce(0);
+    mocks.deleteTrainingPauseByTeam.mockRejectedValueOnce(error);
+    const job = createJob(0);
+    job.data.teamId = new Types.ObjectId().toHexString();
+
+    await expect(teamDeleteProcessor(job)).rejects.toThrow(error);
+    expect(mocks.deleteTeamById).not.toHaveBeenCalled();
   });
 
   it('deleteTeamAllSkills soft-deletes team skills in bounded batches and only enqueues roots after commit', async () => {

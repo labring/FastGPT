@@ -6,16 +6,24 @@ import type { DbRuntime } from '../../../runtime';
 import type { DatasetTrainingPauseRepository } from '../repo.type';
 import {
   DatasetTrainingPauseRowReadSchema,
+  DatasetTrainingPauseStateSchema,
   DatasetTrainingPauseTeamRowSchema,
   DatasetTrainingPauseVersionSchema,
-  type DatasetTrainingPause
+  type DatasetTrainingPause,
+  type DatasetTrainingPauseState
 } from '../repo.type';
 import { datasetTrainingPauseMongoCollection, type DatasetTrainingPauseMongoDoc } from './schema';
 
 const TEAM_TRAINING_PAUSE_PROJECTION = { status: 1, pausedAt: 1, version: 1 } as const;
+const TEAM_TRAINING_PAUSE_STATE_PROJECTION = {
+  status: 1,
+  pausedAt: 1,
+  version: 1,
+  gateVersion: 1
+} as const;
 const TRAINING_PAUSE_TEAM_PROJECTION = { teamId: 1 } as const;
 
-/** `dataset_training_pauses` 的 MongoDB 领域仓储实现（Phase 1A Mongo 先行收口）。 */
+/** `dataset_training_pauses` 的 MongoDB 领域仓储实现（双引擎领域仓储 Mongo 侧）。 */
 export class MongoDatasetTrainingPauseRepository
   extends MongoRepositoryBase<
     DatasetTrainingPauseMongoDoc,
@@ -164,6 +172,23 @@ export class MongoDatasetTrainingPauseRepository
     return row ? this.parseRow(row, DatasetTrainingPauseRowReadSchema) : undefined;
   }
 
+  async findTeamTrainingPauseState({
+    teamId,
+    tx
+  }: Parameters<DatasetTrainingPauseRepository['findTeamTrainingPauseState']>[0]): Promise<
+    DatasetTrainingPauseState | undefined
+  > {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return undefined;
+    }
+    const row = await this.model
+      .findOne({ _id: teamOid }, TEAM_TRAINING_PAUSE_STATE_PROJECTION, readOpts)
+      .lean();
+    return row ? this.parseRow(row, DatasetTrainingPauseStateSchema) : undefined;
+  }
+
   async *iterateTrainingPauseTeamIds() {
     const readOpts = this.readOpts({ forcePrimary: true });
     const cursor = this.model
@@ -178,6 +203,40 @@ export class MongoDatasetTrainingPauseRepository
     for await (const row of this.iterateRows(cursor, DatasetTrainingPauseTeamRowSchema)) {
       yield row.teamId;
     }
+  }
+
+  async touchTeamTrainingPauseVersion({
+    teamId,
+    version,
+    tx
+  }: Parameters<
+    DatasetTrainingPauseRepository['touchTeamTrainingPauseVersion']
+  >[0]): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return false;
+    }
+    const validVersion = DatasetTrainingPauseVersionSchema.parse(version);
+    const res = await this.model.updateOne(
+      { _id: teamOid, version: validVersion },
+      { $inc: { gateVersion: 1 } },
+      txOpts
+    );
+    return res.matchedCount === 1;
+  }
+
+  async deleteByTeam({
+    teamId,
+    tx
+  }: Parameters<DatasetTrainingPauseRepository['deleteByTeam']>[0]): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return 0;
+    }
+    const res = await this.model.deleteOne({ _id: teamOid }, txOpts);
+    return res.deletedCount ?? 0;
   }
 
   async lockTrainingGate({

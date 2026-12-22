@@ -827,6 +827,150 @@ describe('team-level dataset training progress locks', () => {
     }
   });
 
+  it('aborts resuming collections when a newer decision is drained and cleared during quota check', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const [firstPaused, triggeredActive] = await Promise.all([
+      createCollection({
+        name: 'resume-aborted-by-drained-v2',
+        training: {
+          status: 'paused_unpaid',
+          pausedAt,
+          usageId,
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'resume-aborted-v2-trigger',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 1,
+          runId: 'run-2',
+          parse: { status: 'active' }
+        }
+      })
+    ]);
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    expect(
+      await pauseRepo.setTeamTrainingPause({
+        teamId: String(teamA),
+        status: 'paused_unpaid',
+        pausedAt
+      })
+    ).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+    teamLimitMocks.checkTeamAIPoints.mockImplementation(async () => {
+      // 核额期间另一文档发起 v2 并完成分页清理：团队行保留 version=2 但 status/pausedAt 已清空。
+      expect(
+        await pauseTeamDatasetTrainingRuns({
+          teamId: String(teamA),
+          run: { collectionId: String(triggeredActive._id), runId: 'run-2' },
+          status: 'paused_unpaid'
+        })
+      ).toBe(true);
+    });
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+      expect((await collectionRepo.findById({ id: firstPaused._id }))?.training).toMatchObject({
+        status: 'paused_unpaid',
+        pausedAt,
+        revision: 1,
+        parse: { status: 'active' }
+      });
+      expect((await collectionRepo.findById({ id: triggeredActive._id }))?.training).toMatchObject({
+        status: 'paused_unpaid',
+        revision: 2,
+        parse: { status: 'active' }
+      });
+      expect(await pauseRepo.findTeamTrainingPauseState({ teamId: String(teamA) })).toMatchObject({
+        version: 2
+      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  });
+
+  it('stops resuming paused collections when a new decision appears after old clear and before scan', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const [firstPaused, triggeredActive] = await Promise.all([
+      createCollection({
+        name: 'resume-aborted-by-v2-scan',
+        training: {
+          status: 'paused_unpaid',
+          pausedAt,
+          usageId,
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'resume-aborted-v2-scan-trigger',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 1,
+          runId: 'run-2',
+          parse: { status: 'active' }
+        }
+      })
+    ]);
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    expect(
+      await pauseRepo.setTeamTrainingPause({
+        teamId: String(teamA),
+        status: 'paused_unpaid',
+        pausedAt
+      })
+    ).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+    datasetCollectionRepoOverrides.iteratePausedTrainingForResume = (params) => {
+      return (async function* () {
+        // 旧恢复已按 v1 完成清除，扫描前 v2 登记并完成分页清理：版本变为 2。
+        expect(
+          await pauseTeamDatasetTrainingRuns({
+            teamId: String(teamA),
+            run: { collectionId: String(triggeredActive._id), runId: 'run-2' },
+            status: 'paused_unpaid'
+          })
+        ).toBe(true);
+        yield* actualInjectRepo.current!(DatasetCollectionRepoToken).iteratePausedTrainingForResume(
+          params
+        );
+      })();
+    };
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+      expect((await collectionRepo.findById({ id: firstPaused._id }))?.training).toMatchObject({
+        status: 'paused_unpaid',
+        pausedAt,
+        revision: 1,
+        parse: { status: 'active' }
+      });
+      expect((await collectionRepo.findById({ id: triggeredActive._id }))?.training).toMatchObject({
+        status: 'paused_unpaid',
+        revision: 2,
+        parse: { status: 'active' }
+      });
+      expect(await pauseRepo.findTeamTrainingPauseState({ teamId: String(teamA) })).toMatchObject({
+        version: 2
+      });
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      enqueueSpy.mockRestore();
+      resetDalRepoOverrides(datasetCollectionRepoOverrides);
+    }
+  });
+
   it('rolls back pause decision and ownership CAS when the team has no active dataset', async () => {
     const usageId = String(new Types.ObjectId());
     const [owned] = await Promise.all([
@@ -1095,7 +1239,7 @@ describe('team-level dataset training progress locks', () => {
     ).toBe(false);
   });
 
-  it('clears the exact current team pause decision when admission confirms quota recovery', async () => {
+  it('keeps the current team pause decision and paused collection when admission sees it during quota check', async () => {
     const usageId = createEntityId();
     const pausedAt = new Date('2026-12-22T02:00:00.000Z');
     await injectRepo(UsageRepoToken).create({
@@ -1128,19 +1272,25 @@ describe('team-level dataset training progress locks', () => {
       teamPoints: { totalPoints: 100, usedPoints: 0 }
     });
 
+    // 单文档准入不得凭入口外读余额解除团队决定或恢复暂停集合，恢复仅由团队级版本化入口收口。
     expect(
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: paused._id }))?.training
-    ).toMatchObject({ status: 'active', usageId });
+    ).toMatchObject({
+      status: 'paused_unpaid',
+      pausedAt,
+      usageId,
+      revision: 2
+    });
     expect(
       await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPause({
         teamId: String(teamA)
       })
-    ).toBeUndefined();
+    ).toEqual(decision);
     expect(
       await lockDatasetTrainingCommit({
         teamId: String(teamA),
         datasetId: String(datasetA)
       })
-    ).toBe(true);
+    ).toBe(false);
   });
 });

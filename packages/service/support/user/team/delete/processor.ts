@@ -5,6 +5,7 @@ import { imageService } from '../../../../common/file/image/service';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -150,9 +151,22 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
             teamId: normalizedTeamId,
             tx
           });
+          // 团队暂停决定（含仅保留版本的已清除记录）按团队主键幂等清理并核对无残留；失败随最终事务回滚保留重试。
+          const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+          await pauseRepo.deleteByTeam({ teamId: normalizedTeamId, tx });
+          if (await pauseRepo.findTeamTrainingPauseState({ teamId: normalizedTeamId, tx })) {
+            throw new Error(`Failed to clean dataset training pause state for team ${teamId}`);
+          }
           await teamRepo.deleteById({ id: teamId, tx });
         },
-        { repos: [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken] }
+        {
+          repos: [
+            UsageTaskRepoToken,
+            TeamSubscriptionRepoToken,
+            DatasetTrainingPauseRepoToken,
+            TeamRepoToken
+          ]
+        }
       );
 
       logger.info('Team delete completed', {

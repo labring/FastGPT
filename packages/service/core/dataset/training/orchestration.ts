@@ -18,10 +18,7 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
-import {
-  getLLMMaxChunkSize,
-  isDatasetTrainingPausedStatus
-} from '@fastgpt/global/core/dataset/training/utils';
+import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionParsePayload,
   DatasetSchemaType,
@@ -397,7 +394,19 @@ export const ensureDatasetCollectionTraining = async (
       teamPoints &&
       hasTeamAIPoints(teamPoints)
     );
-    const canResumePaused = Boolean(forceResume || quotaConfirmedResume);
+    let canResumePaused = Boolean(forceResume || quotaConfirmedResume);
+    if (quotaConfirmedResume) {
+      // 团队暂停决定只由团队级恢复入口按持久版本解除；单文档准入不得凭入口外读余额解除决定或恢复暂停集合。
+      const activeTeamPause = await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPause(
+        {
+          teamId: normalizedTeamId,
+          tx
+        }
+      );
+      if (activeTeamPause) {
+        canResumePaused = false;
+      }
+    }
     const updated = await datasetCollectionRepo.bumpOrInitializeTraining({
       teamId: normalizedTeamId,
       datasetId: normalizedDatasetId,
@@ -412,24 +421,6 @@ export const ensureDatasetCollectionTraining = async (
     });
     if (!updated) {
       throw syncingConflict();
-    }
-    // 仅已通过额度校验（非 forceResume 强制恢复）的入口可按当前决定精确身份解除同状态团队暂停；
-    // 手工重训/同步的 forceResume 不得清掉较新的团队暂停决定。
-    if (quotaConfirmedResume && isDatasetTrainingPausedStatus(collection.training.status)) {
-      const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
-      const currentPause = await pauseRepo.findTeamTrainingPause({
-        teamId: normalizedTeamId,
-        tx
-      });
-      if (currentPause && currentPause.status === collection.training.status) {
-        await pauseRepo.clearTrainingPause({
-          teamId: normalizedTeamId,
-          status: currentPause.status,
-          pausedAt: currentPause.pausedAt,
-          version: currentPause.version,
-          tx
-        });
-      }
     }
     if (parse) {
       if (parsePayload?.rawTextS3Key) {

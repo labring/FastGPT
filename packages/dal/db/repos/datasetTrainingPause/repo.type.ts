@@ -1,4 +1,5 @@
 import z from 'zod';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import {
   DatasetCollectionTrainingPausedStatusSchema,
@@ -20,6 +21,15 @@ export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
 
 /** 团队暂停决定文档读取模型。 */
 export const DatasetTrainingPauseRowReadSchema = DatasetTrainingPauseSchema;
+
+/** 团队暂停决定完整状态（含清除后保留的版本与门禁版本，供恢复版本绑定与团队清理）。 */
+export const DatasetTrainingPauseStateSchema = z.object({
+  status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
+  pausedAt: optionalNullToUndefined(PersistedDateSchema),
+  version: DatasetTrainingPauseVersionSchema,
+  gateVersion: DatasetTrainingPauseVersionSchema
+});
+export type DatasetTrainingPauseState = z.infer<typeof DatasetTrainingPauseStateSchema>;
 
 /** 团队暂停恢复扫描窄读模型。 */
 export const DatasetTrainingPauseTeamRowSchema = z.object({
@@ -63,11 +73,30 @@ export type DatasetTrainingPauseRepository = {
   findTeamTrainingPause: (
     params: { teamId: string } & Pick<DbReadOptions, 'tx'>
   ) => Promise<DatasetTrainingPause | undefined>;
+  /**
+   * 主库读取团队暂停决定完整状态（含清除后保留的 `version` / `gateVersion`）；无记录或非法 ID 返回 undefined。
+   * 供恢复流程在核额前取得持久版本，并在清除成功/已被并发清理后继续按版本绑定校验。
+   */
+  findTeamTrainingPauseState: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPauseState | undefined>;
   /** 主库游标扫描仍持有暂停决定的不同团队 ID，供中断恢复（按 status + teamId 升序）。 */
   iterateTrainingPauseTeamIds: () => AsyncGenerator<string>;
+  /**
+   * 按团队记录版本号条件写（递增 `gateVersion`），供恢复批次在同一事务内与并发新暂停/替换争用同一决定记录。
+   * 仅当记录存在且 `version === expectedVersion` 时返回 true；非法团队 ID 返回 false。
+   */
+  touchTeamTrainingPauseVersion: (
+    params: {
+      teamId: string;
+      version: number;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
   /**
    * Worker 提交前暂停门禁写锁：确认团队当前无活跃暂停决定后，在同一事务内条件 upsert/递增团队决定记录的 `gateVersion`，
    * 与暂停登记、恢复清除及分页校验争用同一记录；存在活跃暂停或非法团队 ID 返回 false。
    */
   lockTrainingGate: (params: { teamId: string } & DbWriteOptions) => Promise<boolean>;
+  /** 按团队主键幂等删除暂停决定记录（含仅保留版本的已清除记录）；返回删除行数，非法团队 ID 返回 0。 */
+  deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 };

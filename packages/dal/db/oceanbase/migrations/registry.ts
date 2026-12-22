@@ -1890,5 +1890,22 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_vt_scope_due\` (\`store_key\`, \`team_id\`, \`dataset_id\`, \`collection_id\`, \`type\`, \`expired_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261222_0001_dataset_training_pause',
+    datasource: 'main',
+    description: 'Create dataset_training_pauses table',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`dataset_training_pauses\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`status\` VARCHAR(32) NULL,
+  \`paused_at\` DATETIME(3) NULL,
+  \`version\` INT NOT NULL DEFAULT 0,
+  \`gate_version\` INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_dataset_training_pause_team\` (\`status\`, \`team_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];
