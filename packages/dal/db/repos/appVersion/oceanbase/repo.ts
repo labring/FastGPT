@@ -1063,7 +1063,7 @@ export class OceanBaseAppVersionRepository
           eb
             .selectFrom(AppVersionTableName)
             .select([
-              ...APP_VERSION_WORKFLOW_COLUMNS,
+              '_id',
               sql<number>`ROW_NUMBER() OVER (PARTITION BY ${sql.ref('app_id')} ORDER BY ${sql.ref('time')} DESC, ${sql.ref('_id')} DESC)`.as(
                 'rn'
               )
@@ -1072,14 +1072,15 @@ export class OceanBaseAppVersionRepository
             .where('is_publish', '=', 1)
             .as('ranked')
         )
+        .innerJoin(AppVersionTableName, `${AppVersionTableName}._id`, 'ranked._id')
         .select([
-          'ranked._id',
-          'ranked.app_id',
-          'ranked.nodes',
-          'ranked.edges',
-          'ranked.chat_config',
-          'ranked.reference_snapshots',
-          'ranked.resources'
+          `${AppVersionTableName}._id`,
+          `${AppVersionTableName}.app_id`,
+          `${AppVersionTableName}.nodes`,
+          `${AppVersionTableName}.edges`,
+          `${AppVersionTableName}.chat_config`,
+          `${AppVersionTableName}.reference_snapshots`,
+          `${AppVersionTableName}.resources`
         ])
         .where('ranked.rn', '=', 1)
         .execute();
@@ -1485,6 +1486,18 @@ export class OceanBaseAppVersionRepository
     // 调用方显式传入事务时保留单事务原子性，供编排层统一提交或回滚。
     if (tx !== undefined) {
       return writeTx.run(async (exec) => {
+        // 先锁主表再删子表，与所有更新路径保持一致锁序防 AB-BA 死锁。
+        const lockedVersions = await exec
+          .selectFrom(AppVersionTableName)
+          .select('_id')
+          .where('app_id', '=', normalizedAppId)
+          .orderBy('time', 'asc')
+          .orderBy('_id', 'asc')
+          .forUpdate()
+          .execute();
+        if (lockedVersions.length === 0) {
+          return 0;
+        }
         await exec
           .deleteFrom(AppVersionResourceTableName)
           .where('app_id', '=', normalizedAppId)
@@ -1589,8 +1602,16 @@ export class OceanBaseAppVersionRepository
         stalledResourceKey = null;
       }
 
-      // 3. 在同一笔有界事务内删除剩余（<= 500 行）资源索引与本批（<= 100 行）版本记录。
+      // 3. 在同一笔有界事务内先锁主表（防与更新路径 AB-BA 死锁），再删除剩余（<= 500 行）资源索引与本批（<= 100 行）版本记录。
       const deletedVersions = await writeTx.run(async (exec) => {
+        await exec
+          .selectFrom(AppVersionTableName)
+          .select('_id')
+          .where('_id', 'in', versionIds)
+          .where('app_id', '=', normalizedAppId)
+          .orderBy('_id', 'asc')
+          .forUpdate()
+          .execute();
         if (pendingResourceRows.length > 0) {
           await deleteResourceRowsByKeys(exec, pendingResourceRows);
         }

@@ -992,6 +992,10 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
             publishedPageIds.push(page.list[0]!._id);
           }
           expect(publishedPageIds).toEqual([id4!, id3!, id1!]);
+          expect(await repo.findPageByAppId({ appId, offset: 1e20, limit: 10 })).toEqual({
+            total: 4,
+            list: []
+          });
         };
 
         await verifyInsertionOrder({ prefix: '6671', reverseInsert: false });
@@ -2642,7 +2646,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
 
       const noiseParents = Array.from({ length: 120 }, (_, i) => ({
         _id: createEntityId(),
-        tmb_id: tmbId,
+        tmb_id: createEntityId(),
         app_id: createEntityId(),
         time: new Date(Date.UTC(2026, 5, 1, 0, 0, i)),
         nodes: '[]',
@@ -2787,6 +2791,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         repo.findLatestPublishedWorkflowsByAppIds({ appIds: [appId] })
       );
       expect(latestWorkflowPlans[0]).toContain('fg_av_app_pub_time_id');
+      expect(latestWorkflowPlans[0]).toMatch(/TABLE GET\s*\|\s*app_versions/i);
 
       const namesPlans = await explainNonTx(() => repo.listNonAutoSaveNamesByAppId({ appId }));
       expect(namesPlans[0]).toContain('fg_av_app_time_id');
@@ -2834,16 +2839,23 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       }
 
       let deletedCount = 0;
-      const deletePlans = await explainTx(async (tx) => {
+      const deleteCaptured = await captureRolledBackTx(async (tx) => {
         deletedCount = await repo.deleteByAppId({ appId, tx });
       });
+      const deleteEntries = await explainQueries(deleteCaptured);
       expect(deletedCount).toBeGreaterThanOrEqual(2);
-      expect(deletePlans.some((plan) => plan.includes('fg_avr_app_ver'))).toBe(true);
+      // 锁序：先 SELECT ... FOR UPDATE 锁 app_versions 主表，再删子表，最后删主表。
+      expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^select\b.*\bfor update$/);
+      expect(deleteEntries.some((plan) => plan.plan.includes('fg_avr_app_ver'))).toBe(true);
       expect(
-        deletePlans.some(
-          (plan) => plan.includes('fg_av_app_time_id') || plan.includes('fg_av_app_pub_time_id')
+        deleteEntries.some(
+          (plan) =>
+            plan.plan.includes('fg_av_app_time_id') || plan.plan.includes('fg_av_app_pub_time_id')
         )
       ).toBe(true);
+      for (const entry of deleteEntries) {
+        expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+      }
     } finally {
       await harness.close();
     }

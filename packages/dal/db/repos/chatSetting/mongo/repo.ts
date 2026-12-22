@@ -55,9 +55,10 @@ export class MongoChatSettingRepository
 
   async findByTeam({
     teamId,
+    forUpdate: _forUpdate,
     tx,
     useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<ChatSettingDTO | null> {
+  }: { teamId: string; forUpdate?: boolean } & DbReadOptions): Promise<ChatSettingDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     if (teamOid === null) {

@@ -2614,7 +2614,9 @@ export class OceanBaseAppRepository
 
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
     const boundedLimit =
-      limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+      limit !== undefined && Number.isFinite(limit) && limit > 0
+        ? Math.min(Math.trunc(limit), Number.MAX_SAFE_INTEGER)
+        : undefined;
     const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
 
     const baseQuery = this.applyListSort(
@@ -2662,7 +2664,7 @@ export class OceanBaseAppRepository
     }
 
     const safeOffset = clampQueryOffset(offset);
-    const safeLimit = Math.trunc(limit);
+    const safeLimit = Math.min(Math.trunc(limit), Number.MAX_SAFE_INTEGER);
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
     const totalParams = this.totalListFilterParams(normalized);
     // pinnedFirst 单语句 LEFT JOIN 会绑定两份过滤参数，超过半预算时改走 JSON_TABLE 单 SQL 单 MVCC 快照，避免跨片读取快照撕裂。
@@ -2672,6 +2674,16 @@ export class OceanBaseAppRepository
     const filterOptions = { useJsonTableForLargeSets: totalParams > chunkThreshold };
 
     if (pinnedFirst) {
+      // offset 达到安全整数上界时直接仅统计 total，避免 LIMIT/OFFSET 相加溢出 SeekDB INT64。
+      if (safeOffset >= Number.MAX_SAFE_INTEGER) {
+        const countRow = await this.applyNormalizedListFilter(
+          executor.selectFrom(AppTableName).select((eb) => eb.fn.countAll<string>().as('total')),
+          normalized,
+          filterOptions
+        ).executeTakeFirstOrThrow();
+        return { list: [], total: Number(countRow.total) };
+      }
+      const effectiveLimit = Math.min(safeLimit, Number.MAX_SAFE_INTEGER - safeOffset);
       // 单条 SQL LEFT JOIN 保证总数与当前页出自同一 MVCC 快照（等价 Mongo $facet），越界页仍保留真实 total。
       // 通过回调参数 eb 内联派生表子查询，对齐 chatSetting 写法并避免 fastgpt/no-parallel-tx-session 误判。
       const joinedRows = await executor
@@ -2694,7 +2706,7 @@ export class OceanBaseAppRepository
               true
             )
               .offset(safeOffset)
-              .limit(safeLimit)
+              .limit(effectiveLimit)
               .as('p'),
           (join) => join.on(sql<SqlBool>`1 = 1`)
         )
@@ -2778,6 +2790,7 @@ export class OceanBaseAppRepository
       return { list: [], total };
     }
 
+    const effectiveLimit = Math.min(safeLimit, Number.MAX_SAFE_INTEGER - safeOffset);
     const rows = await this.applyListSort(
       this.applyNormalizedListFilter(
         executor.selectFrom(AppTableName).select(columns),
@@ -2788,7 +2801,7 @@ export class OceanBaseAppRepository
       false
     )
       .offset(safeOffset)
-      .limit(safeLimit)
+      .limit(effectiveLimit)
       .execute();
     return {
       list: this.parseList(rows.map(mapListItemRow), AppListItemReadSchema),
@@ -3047,21 +3060,23 @@ export class OceanBaseAppRepository
     const applyBaseFilter = <TO>(
       query: SelectQueryBuilder<AppDatabase, typeof AppTableName, TO>
     ) => {
-      let q = query
-        .where('delete_time', 'is', null)
-        .where('type', 'in', PUBLISHED_MODEL_APP_TYPES)
-        .where('is_published', '=', 1);
-      if (normalizedTeamId !== undefined) {
-        q = q.where('team_id', '=', normalizedTeamId);
-      }
+      // 全局扫描（无 teamId）走生成列 is_deleted = 0 命中 fg_app_del_pub_id_type，按 _id ASC 范围扫描避免全表扫与排序；
+      // 团队内扫描保持 delete_time IS NULL 命中 fg_app_team_del_pub_id。
+      let q =
+        normalizedTeamId !== undefined
+          ? query.where('team_id', '=', normalizedTeamId).where('delete_time', 'is', null)
+          : query.where('is_deleted', '=', 0);
+      q = q.where('is_published', '=', 1).where('type', 'in', PUBLISHED_MODEL_APP_TYPES);
       if (parsedAfter.id !== undefined) {
         q = q.where('_id', '>', parsedAfter.id);
       }
       return q;
     };
 
-    // 对齐既有 Mongo `.limit(n)` 语义：0 表示不限行数，负数取绝对值限制最大返回行数。
-    const safeLimit = Number.isFinite(limit) ? Math.abs(Math.trunc(limit)) : 0;
+    // 对齐既有 Mongo `.limit(n)` 语义：0 表示不限行数，负数取绝对值限制最大返回行数，并钳制在安全整数内防 INT64 溢出。
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.abs(Math.trunc(limit)), Number.MAX_SAFE_INTEGER)
+      : 0;
 
     if (existingModelIds === undefined) {
       let query = applyBaseFilter(
@@ -3607,7 +3622,7 @@ export class OceanBaseAppRepository
       .where((eb) =>
         eb.or([
           eb('avatar', 'is', null),
-          sql<boolean>`BINARY ${sql.ref('avatar')} != BINARY ${sqlOceanBaseUtf8Bin(avatar)}`
+          sql<boolean>`CAST(${sql.ref('avatar')} AS BINARY) != ${sqlOceanBaseBinary(avatar)}`
         ])
       )
       .executeTakeFirst();
@@ -4455,6 +4470,17 @@ export class OceanBaseAppRepository
     }
 
     return writeTx.run(async (exec) => {
+      // 先锁主表再删子表，与所有更新路径保持一致锁序防 AB-BA 死锁。
+      const parentRow = await exec
+        .selectFrom(AppTableName)
+        .select('_id')
+        .where('_id', '=', normalizedId)
+        .limit(1)
+        .forUpdate()
+        .executeTakeFirst();
+      if (parentRow === undefined) {
+        return false;
+      }
       await exec.deleteFrom(AppAncestorTableName).where('app_id', '=', normalizedId).execute();
       await exec.deleteFrom(AppModelIssueTableName).where('app_id', '=', normalizedId).execute();
       const res = await exec

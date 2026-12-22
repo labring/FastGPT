@@ -24,6 +24,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -332,7 +333,9 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       return version;
     },
     {
-      repos: saveTxRepos,
+      // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，
+      // 必须静态声明 AIModelRepoToken，防止后续 Dataset/AgentSkill 切入 OB 后在事务中途撞方言不匹配（DAL I3）。
+      repos: isPublish ? [...saveTxRepos, AIModelRepoToken] : saveTxRepos,
       timeoutScope: 'commit'
     }
   );

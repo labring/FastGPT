@@ -121,14 +121,15 @@ export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
   KEY \`fg_app_team_update_id\` (\`team_id\`, \`delete_time\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_create_id\` (\`team_id\`, \`delete_time\`, \`create_time\`, \`_id\`),
   KEY \`fg_app_team_pin_sort_id\` (\`team_id\`, \`delete_time\`, \`pin_rank\`, \`pin_sort_time\`, \`_id\`),
-  KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`delete_time\`, \`type\`, \`_id\`),
+  KEY \`fg_app_team_type_del_id\` (\`team_id\`, \`type\`, \`delete_time\`, \`_id\`),
   KEY \`fg_app_team_parent_del_id\` (\`team_id\`, \`parent_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_app_team_del_pub_id\` (\`team_id\`, \`delete_time\`, \`is_published\`, \`_id\`),
   KEY \`fg_app_model_issues\` (\`team_id\`, \`delete_time\`, \`has_model_issues\`, \`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_sched_due\` (\`has_scheduled_trigger_config\`, \`scheduled_trigger_next_time\`, \`_id\`),
   KEY \`fg_app_type_update_id\` (\`type\`, \`update_time\`, \`_id\`),
   KEY \`fg_app_team_tmb_id\` (\`team_id\`, \`tmb_id\`, \`_id\`),
-  KEY \`fg_app_del_id\` (\`is_deleted\`, \`_id\`, \`team_id\`, \`parent_id\`)
+  KEY \`fg_app_del_id\` (\`is_deleted\`, \`_id\`, \`team_id\`, \`parent_id\`),
+  KEY \`fg_app_del_pub_id_type\` (\`is_deleted\`, \`is_published\`, \`_id\`, \`type\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**

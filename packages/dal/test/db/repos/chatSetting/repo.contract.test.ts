@@ -424,7 +424,11 @@ describe.each(
       runInTransaction(
         async (tx) => {
           hooks?.beforeRead?.();
-          const current = await repo.findByTeam({ teamId: concurrentTeamId, tx });
+          const current = await repo.findByTeam({
+            teamId: concurrentTeamId,
+            tx,
+            forUpdate: true
+          });
           expect(current).not.toBeNull();
           await hooks?.afterRead?.();
           const nextTools = [
@@ -478,6 +482,29 @@ describe.each(
       'systemTool-concurrent-a',
       'systemTool-concurrent-b'
     ]);
+
+    if (ctx.dialect === 'oceanbase') {
+      // 通过真实事务验证：默认 findByTeam({ teamId, tx }) 不加 FOR UPDATE，显式 forUpdate: true 才加排他锁。
+      const obHarness = ctx.oceanBase!;
+      const obDb = obHarness.db;
+      const { createOceanBaseExplainCapture } = await import('../oceanbaseExplainTestHelpers');
+      const { captureRolledBackTx } = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: ChatSettingRepoToken
+      });
+
+      const defaultQueries = await captureRolledBackTx(async (tx) => {
+        await repo.findByTeam({ teamId: concurrentTeamId, tx });
+      });
+      expect(defaultQueries.length).toBeGreaterThan(0);
+      expect(defaultQueries.every((q) => !/\bfor\s+update\b/i.test(q.sql))).toBe(true);
+
+      const lockedQueries = await captureRolledBackTx(async (tx) => {
+        await repo.findByTeam({ teamId: concurrentTeamId, tx, forUpdate: true });
+      });
+      expect(lockedQueries.length).toBeGreaterThan(0);
+      expect(lockedQueries.some((q) => /\bfor\s+update\b/i.test(q.sql))).toBe(true);
+    }
 
     // 并发 findByTeam 与 updateByTeam（同时修改 slogan 与 quickAppIds）保持单条快照一致
     const writer = (async () => {

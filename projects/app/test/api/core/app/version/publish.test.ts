@@ -52,6 +52,9 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { findAppById, insertAppDoc, updateOneAppDoc } from '@test/utils/appFixture';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
@@ -2141,5 +2144,52 @@ describe('publish optional model defaults', () => {
         })
       })
     ).resolves.toBeUndefined();
+  });
+
+  it('declares AIModelRepoToken in publish transaction repos when isPublish is true', async () => {
+    const root = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'publish-ai-model-repo-check',
+      type: AppTypeEnum.workflow,
+      teamId: root.teamId,
+      tmbId: root.tmbId
+    });
+    const txSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+
+    try {
+      const saveRes = await Call<PublishAppBodyType, { appId: string }, undefined>(handler, {
+        auth: root,
+        query: { appId: String(app._id) },
+        body: {
+          isPublish: false,
+          versionName: 'draft-v1',
+          edges: [],
+          nodes: [startNode]
+        }
+      });
+      expect(saveRes.code, JSON.stringify(saveRes)).toBe(200);
+      const saveTxCall = txSpy.mock.calls
+        .filter((call) => call[1]?.repos?.includes(AppVersionRepoToken))
+        .at(-1);
+      expect(saveTxCall?.[1]?.repos).not.toContain(AIModelRepoToken);
+
+      const graph = answerGraph();
+      const publishRes = await Call<PublishAppBodyType, { appId: string }, undefined>(handler, {
+        auth: root,
+        query: { appId: String(app._id) },
+        body: {
+          ...graph,
+          isPublish: true,
+          versionName: 'pub-v1'
+        }
+      });
+      expect(publishRes.code, JSON.stringify(publishRes)).toBe(200);
+      const publishTxCall = txSpy.mock.calls
+        .filter((call) => call[1]?.repos?.includes(AppVersionRepoToken))
+        .at(-1);
+      expect(publishTxCall?.[1]?.repos).toContain(AIModelRepoToken);
+    } finally {
+      txSpy.mockRestore();
+    }
   });
 });

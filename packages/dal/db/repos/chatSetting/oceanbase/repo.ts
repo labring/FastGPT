@@ -115,18 +115,19 @@ export class OceanBaseChatSettingRepository
 
   async findByTeam({
     teamId,
+    forUpdate = false,
     tx,
     useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<ChatSettingDTO | null> {
+  }: { teamId: string; forUpdate?: boolean } & DbReadOptions): Promise<ChatSettingDTO | null> {
     const executor = this.readDb({ tx, useReadReplica });
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null) {
       return null;
     }
 
-    if (tx !== undefined) {
-      // OceanBase 默认 READ COMMITTED，事务内读-改-写（如 Pro selectedToolsPatch 并发合并）需先锁主行，
-      // 与 MongoDB 快照写冲突重试对齐；加锁顺序固定为 chat_settings → chat_setting_quick_apps 避免死锁。
+    if (tx !== undefined && forUpdate) {
+      // OceanBase 默认 READ COMMITTED，仅显式请求 forUpdate 的读-改-写事务（如 Pro selectedToolsPatch 合并）
+      // 先锁主行再查子表；加锁顺序固定为 chat_settings → chat_setting_quick_apps 避免死锁。
       const parentRow = await executor
         .selectFrom(ChatSettingTableName)
         .select(CHAT_SETTING_PARENT_SELECT_COLUMNS)

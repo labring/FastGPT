@@ -1690,6 +1690,37 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(await repo.findModelIssueScanPage({ teamId, limit: -1 })).toEqual([
       expect.objectContaining({ _id: expectedScanIds[0] })
     ]);
+    // INT64 / MAX_SAFE_INTEGER 边界防溢出：超大 limit/offset 在双引擎均安全返回且不抛 SQL 溢出错误
+    expect(
+      (await repo.findModelIssueScanPage({ teamId, limit: 1e20 })).map((r) => r._id).sort()
+    ).toEqual(expectedScanIds);
+    expect(
+      (await repo.findList({ filter: { teamId }, limit: 1e20 })).map((r) => r._id).sort()
+    ).toEqual(expectedScanIds);
+    expect(
+      await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: false,
+        offset: 1e20,
+        limit: 1e20
+      })
+    ).toEqual({ list: [], total: expectedScanIds.length });
+    expect(
+      await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: true,
+        offset: 1e20,
+        limit: 1e20
+      })
+    ).toEqual({ list: [], total: expectedScanIds.length });
+    expect(
+      await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: true,
+        offset: Number.MAX_SAFE_INTEGER - 1,
+        limit: 100
+      })
+    ).toEqual({ list: [], total: expectedScanIds.length });
 
     expect(
       (
@@ -2964,7 +2995,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
                 : isSharedDelParent || isSharedDelChild
                   ? sharedDelTeamId
                   : createEntityId(),
-          tmb_id: tmbId,
+          tmb_id: i < 200 ? (i % 5 === 0 ? tmbId : createEntityId()) : createEntityId(),
           name: `noise-${i}`,
           type: i % 3 === 0 ? AppTypeEnum.folder : AppTypeEnum.simple,
           intro_is_null: 0,
@@ -3201,6 +3232,32 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(modelIssueScanPlans[0]).toMatch(/fg_app_model_issues|fg_ami_model_hash_app/);
 
+      // 全局 findModelIssueScanPage（无 teamId）：验证首页与第 2 页游标均命中 fg_app_del_pub_id_type 且无全表扫
+      let globalScanPage1: Array<{ _id: string }> = [];
+      const globalScanPage1Plans = await explainNonTx(async () => {
+        globalScanPage1 = await repo.findModelIssueScanPage({ limit: 5 });
+      });
+      expect(globalScanPage1).toHaveLength(5);
+      expect(globalScanPage1Plans[0]).toContain('fg_app_del_pub_id_type');
+
+      let globalScanPage2: Array<{ _id: string }> = [];
+      const globalScanPage2Plans = await explainNonTx(async () => {
+        globalScanPage2 = await repo.findModelIssueScanPage({
+          afterAppId: globalScanPage1[4]!._id,
+          limit: 5
+        });
+      });
+      expect(globalScanPage2).toHaveLength(5);
+      expect(globalScanPage2Plans[0]).toContain('fg_app_del_pub_id_type');
+
+      // 验证修正列序后的 fg_app_team_type_del_id (team_id, type, delete_time, _id) 命中 findHiddenIdByTeam 与 count({ teamId, types })
+      const hiddenPlans = await explainNonTx(() => repo.findHiddenIdByTeam({ teamId }));
+      expect(hiddenPlans[0]).toContain('fg_app_team_type_del_id');
+      const countByTypePlans = await explainNonTx(() =>
+        repo.count({ teamId, types: [AppTypeEnum.folder] })
+      );
+      expect(countByTypePlans[0]).toContain('fg_app_team_type_del_id');
+
       const sysToolPlans = await explainNonTx(() =>
         repo.listSystemWorkflowTools({ searchKey: 'lit', limit: 10 })
       );
@@ -3286,7 +3343,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
         const deleteEntries = await explainQueries(deleteCaptured);
         expect(hardDeleted).toBe(true);
-        expect(deleteEntries).toHaveLength(3);
+        // 锁序：先 SELECT ... FOR UPDATE 锁主表，再删 app_ancestors / app_model_issues，最后删 apps 主表。
+        expect(deleteEntries).toHaveLength(4);
+        expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^select\b.*\bfor update$/);
         for (const entry of deleteEntries) {
           expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
           expect(entry.plan, entry.sql).toMatch(
