@@ -115,6 +115,7 @@
   "custom_plugin_associated_plugin_label": "أداة سير العمل المرتبطة",
   "custom_plugin_associated_plugin_placeholder": "أدخل اسم أداة سير العمل أو appId للبحث",
   "custom_plugin_associated_plugin_required": "لا يمكن أن تكون أداة سير العمل المرتبطة فارغة",
+  "custom_plugin_associated_plugin_unpublished": "لم تُنشر أداة سير العمل هذه بعد. يُرجى نشرها أولًا.",
   "custom_plugin_author_label": "اسم المؤلف",
   "custom_plugin_author_placeholder": "القيمة الافتراضية هي اسم النظام",
   "custom_plugin_call_price_label": "سعر الاستدعاء",

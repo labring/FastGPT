@@ -4,13 +4,13 @@ import {
   getRetainedToolDetail
 } from '../../../../thirdProvider/fastgptPlugin/lifecycle';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
-import { UserError } from '@fastgpt/global/common/error/utils';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import {
   jsonSchema2SecretInput,
   nodeInputs2JsonSchema,
   nodeOutputs2JsonSchema
 } from '@fastgpt/global/core/app/jsonschema';
+import { createUnpublishedWorkflowToolError } from '../workflowTool/utils';
 import { SystemToolCodec } from '@fastgpt/global/core/app/tool/systemTool/codec';
 import {
   isDebugToolSource,
@@ -411,14 +411,12 @@ export class SystemToolRepo {
             app
           })
         : await getAppLatestVersion(associatedPluginId, app);
-      if (!appVersion.versionId) return Promise.reject(new UserError('App version not found'));
+      if (!appVersion.versionId) throw createUnpublishedWorkflowToolError();
 
-      const isLatest = appVersion.versionId
-        ? await checkIsLatestVersion({
-            appId: associatedPluginId,
-            versionId: appVersion.versionId
-          })
-        : true;
+      const isLatest = await checkIsLatestVersion({
+        appId: associatedPluginId,
+        versionId: appVersion.versionId
+      });
 
       const { inputSchema, outputSchema } = workflowToolNodes2JsonSchema({
         nodes: appVersion.nodes
@@ -880,8 +878,9 @@ export class SystemToolRepo {
       versionId: version
     });
 
-    if (!appVersion) {
-      return Promise.reject('Invalid version');
+    // 迁移中的旧应用仍可运行原有工作流，仅拦截没有版本也没有旧图的关联。
+    if (!appVersion.versionId && appVersion.nodes.length === 0) {
+      throw createUnpublishedWorkflowToolError();
     }
 
     return {

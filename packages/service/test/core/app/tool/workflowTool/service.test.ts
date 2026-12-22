@@ -45,13 +45,11 @@ describe('validateSystemToolWorkflowAssociation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.findAppById.mockResolvedValue({ _id: 'app-id' } as any);
-    mocks.getAppLatestVersion.mockResolvedValue({
-      nodes: createNodes([FlowNodeInputTypeEnum.input])
-    });
   });
 
   it('allows supported inputs and internal variables', async () => {
     mocks.getAppLatestVersion.mockResolvedValueOnce({
+      versionId: 'published-version',
       nodes: [
         {
           flowNodeType: FlowNodeTypeEnum.pluginInput,
@@ -77,12 +75,24 @@ describe('validateSystemToolWorkflowAssociation', () => {
     FlowNodeInputTypeEnum.addInputParam
   ])('rejects unsupported input type %s', async (renderType) => {
     mocks.getAppLatestVersion.mockResolvedValueOnce({
+      versionId: 'published-version',
       nodes: createNodes([renderType])
     });
 
     await expect(validateSystemToolWorkflowAssociation('app-id')).rejects.toThrow(
       '系统工具暂不支持关联包含文件、知识库、模型或外部动态输入的工作流'
     );
+  });
+
+  it('does not allow a legacy workflow without a published version to be newly linked', async () => {
+    mocks.getAppLatestVersion.mockResolvedValueOnce({
+      nodes: createNodes([FlowNodeInputTypeEnum.input])
+    });
+
+    await expect(validateSystemToolWorkflowAssociation('app-id')).rejects.toMatchObject({
+      name: 'UserConfigError',
+      message: 'app:custom_plugin_associated_plugin_unpublished'
+    });
   });
 
   it('rejects a missing workflow app', async () => {
