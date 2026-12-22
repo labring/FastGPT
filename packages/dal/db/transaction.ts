@@ -277,14 +277,7 @@ export type TransactionCompatibilityOptions = Pick<
 export const resolveValidatedTransactionRuntime = (
   options: TransactionCompatibilityOptions = {}
 ): DbRuntime => {
-  const {
-    repos,
-    dialect,
-    timeoutScope,
-    readConsistency,
-    writeDurability,
-    runtime: explicitRuntime
-  } = options;
+  const { repos, dialect, timeoutScope, runtime: explicitRuntime } = options;
 
   const runtime = (() => {
     // 显式传入 runtime 时直接以其方言校验 dialect 与 repos，绝不读取全局 DbRuntime 配置。

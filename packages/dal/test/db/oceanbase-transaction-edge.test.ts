@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
-  DbTransactionTimeoutError
+  DbTransactionTimeoutError,
+  hasDbErrorCode
 } from '@fastgpt/dal/db/errors';
 import {
+  buildOceanBaseReadConsistencySql,
   createOceanBaseRuntimeDeps,
   OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
+  OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
   OCEANBASE_STRONG_READ_CONSISTENCY_SQL
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -1039,7 +1042,13 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
   });
 
   it('applies snapshot/majority consistency SQL only when requested while preserving default transactions and primary routing', async () => {
-    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []));
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+        cb(null, [{ readConsistency: 'STRONG' }]);
+        return;
+      }
+      cb(null, []);
+    });
     const deps = createOceanBaseRuntimeDeps({
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/main',
       mainReadUrl: 'mysql://root@127.0.0.1:2882/read',
@@ -1060,8 +1069,9 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     const conn = mysql2Mocks.createdConnections[0]!;
     expect(mysql2Mocks.createdConnections).toHaveLength(1);
     expect(conn.queries.slice(-2)).toEqual(['BEGIN', 'COMMIT']);
+    expect(conn.queries).not.toContain(OCEANBASE_READ_CONSISTENCY_QUERY_SQL);
 
-    // 2. majority + snapshot：固定主写池，先设置 STRONG 再设置 REPEATABLE READ，提交后按预算恢复会话超时
+    // 2. majority + snapshot：固定主写池，读取原值后设置 STRONG 与 REPEATABLE READ，提交后按预算恢复会话超时
     const afterDefault = conn.queries.length;
     await runInTransaction(async () => 'snapshot-majority', {
       readConsistency: 'snapshot',
@@ -1070,6 +1080,7 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     });
     expect(conn.queries.slice(afterDefault)).toEqual([
       'SET SESSION ob_query_timeout = 5000000, SESSION ob_trx_timeout = 5000000',
+      OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
       OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
       OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
       'BEGIN',
@@ -1085,6 +1096,7 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
       timeoutMs: 10_000
     });
     expect(conn.queries.slice(afterSnapshotMajority)).toEqual([
+      OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
       OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
       'BEGIN',
       'COMMIT'
@@ -1097,6 +1109,7 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
       timeoutMs: 10_000
     });
     expect(conn.queries.slice(afterMajority)).toEqual([
+      OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
       OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
       OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
       'BEGIN',
@@ -1115,9 +1128,210 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     expect(conn.destroyed).toBe(0);
   });
 
+  it('restores original WEAK session read consistency after commit and rollback while keeping the pooled connection', async () => {
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+        cb(null, [{ readConsistency: 'WEAK' }]);
+        return;
+      }
+      cb(null, []);
+    });
+    const deps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/main',
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/main',
+      ...deps
+    });
+
+    // 1. 提交组：事务内强读+RR，提交后按清理预算恢复原始 WEAK
+    await runInTransaction(async () => 'committed', {
+      readConsistency: 'snapshot',
+      writeDurability: 'majority',
+      timeoutMs: 10_000
+    });
+    const conn = mysql2Mocks.createdConnections[0]!;
+    expect(conn.queries.slice(-6)).toEqual([
+      OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
+      OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
+      OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
+      'BEGIN',
+      'COMMIT',
+      buildOceanBaseReadConsistencySql('WEAK')
+    ]);
+    expect(conn.released).toBe(1);
+    expect(conn.destroyed).toBe(0);
+
+    // 2. 回滚组：复用同一物理连接，回滚后同样恢复原始 WEAK
+    const afterCommit = conn.queries.length;
+    await expect(
+      runInTransaction(
+        async () => {
+          throw new Error('biz-rollback');
+        },
+        {
+          readConsistency: 'snapshot',
+          writeDurability: 'majority',
+          timeoutMs: 10_000
+        }
+      )
+    ).rejects.toThrow('biz-rollback');
+    expect(conn.queries.slice(afterCommit)).toEqual([
+      OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
+      OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
+      OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
+      'BEGIN',
+      'ROLLBACK',
+      buildOceanBaseReadConsistencySql('WEAK')
+    ]);
+    expect(mysql2Mocks.createdConnections).toHaveLength(1);
+    expect(conn.released).toBe(2);
+    expect(conn.destroyed).toBe(0);
+
+    // 3. 后续默认事务复用同一连接，不再读写一致性会话变量（保持既有行为）
+    const afterRollback = conn.queries.length;
+    await runInTransaction(async () => 'default', { timeoutMs: 10_000 });
+    expect(conn.queries.slice(afterRollback)).toEqual(['BEGIN', 'COMMIT']);
+    expect(conn.released).toBe(3);
+  });
+
+  it('destroys connection when restoring original read consistency fails while preserving confirmed commit result', async () => {
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+        cb(null, [{ readConsistency: 'WEAK' }]);
+        return;
+      }
+      if (sqlText === buildOceanBaseReadConsistencySql('WEAK')) {
+        cb(new Error('restore weak failed'));
+        return;
+      }
+      cb(null, []);
+    });
+    const deps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/main',
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/main',
+      ...deps
+    });
+
+    await expect(
+      runInTransaction(async () => 'committed', {
+        readConsistency: 'snapshot',
+        timeoutMs: 10_000
+      })
+    ).resolves.toBe('committed');
+    const conn = mysql2Mocks.createdConnections[0]!;
+    expect(conn.queries).toContain(buildOceanBaseReadConsistencySql('WEAK'));
+    expect(conn.destroyed).toBe(1);
+    expect(conn.released).toBe(0);
+  });
+
+  it('classifies pre-BEGIN consistency SQL 4012 errors as pre-commit timeouts while COMMIT 4012 remains outcome unknown and unretried', async () => {
+    // 1. 两条新一致性设置语句返回 4012：均为提交前超时，无 BEGIN、回调 0 次、连接销毁且不重试
+    for (const targetSql of [
+      OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
+      OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL
+    ]) {
+      await closeDbRuntime();
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+          cb(null, [{ readConsistency: 'STRONG' }]);
+          return;
+        }
+        if (sqlText === targetSql) {
+          cb(Object.assign(new Error('query timeout'), { errno: 4012 }));
+          return;
+        }
+        cb(null, []);
+      });
+      const deps = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps
+      });
+      const callback = vi.fn(async () => 'never');
+      let caught: unknown;
+      try {
+        await runInTransaction(callback, {
+          readConsistency: 'snapshot',
+          writeDurability: 'majority',
+          timeoutMs: 10_000
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, targetSql).toBeInstanceOf(DbTransactionTimeoutError);
+      if (!(caught instanceof DbTransactionTimeoutError)) {
+        throw new Error(`unexpected error for ${targetSql}`);
+      }
+      expect(caught, targetSql).not.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+      expect(hasDbErrorCode(caught.cause, 4012), targetSql).toBe(true);
+      expect(callback, targetSql).not.toHaveBeenCalled();
+      const conn = mysql2Mocks.createdConnections[0]!;
+      expect(conn.queries, targetSql).toContain(targetSql);
+      expect(conn.queries, targetSql).not.toContain('BEGIN');
+      expect(conn.destroyed, targetSql).toBe(1);
+      expect(conn.released, targetSql).toBe(0);
+    }
+
+    // 2. 对照：COMMIT 返回 4012 仍上报提交结果未知且严禁重试
+    await closeDbRuntime();
+    let commitAttempts = 0;
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+        cb(null, [{ readConsistency: 'STRONG' }]);
+        return;
+      }
+      if (sqlText === 'COMMIT') {
+        cb(Object.assign(new Error('commit timeout'), { errno: 4012 }));
+        return;
+      }
+      cb(null, []);
+    });
+    const deps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      ...deps
+    });
+    await expect(
+      runInTransaction(
+        async () => {
+          commitAttempts += 1;
+          return 'committed';
+        },
+        { writeDurability: 'majority', timeoutMs: 10_000 }
+      )
+    ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+    expect(commitAttempts).toBe(1);
+    const commitConn = mysql2Mocks.createdConnections[0]!;
+    expect(commitConn.destroyed).toBe(1);
+    expect(commitConn.released).toBe(0);
+  });
+
   it('destroys connection without sending BEGIN when pre-BEGIN consistency SQL fails or times out', async () => {
     // 1. 强一致会话设置失败：销毁连接并原样抛出，不发送 BEGIN/COMMIT/ROLLBACK
     mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+        cb(null, [{ readConsistency: 'STRONG' }]);
+        return;
+      }
       if (sqlText === OCEANBASE_STRONG_READ_CONSISTENCY_SQL) {
         cb(new Error('read consistency denied'));
         return;
@@ -1142,6 +1356,7 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
       })
     ).rejects.toThrow('read consistency denied');
     const failedConn = mysql2Mocks.createdConnections[0]!;
+    expect(failedConn.queries).toContain(OCEANBASE_READ_CONSISTENCY_QUERY_SQL);
     expect(failedConn.queries).toContain(OCEANBASE_STRONG_READ_CONSISTENCY_SQL);
     expect(failedConn.queries).not.toContain('BEGIN');
     expect(failedConn.queries).not.toContain('COMMIT');
@@ -1149,15 +1364,23 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     expect(failedConn.destroyed).toBe(1);
     expect(failedConn.released).toBe(0);
 
-    // 2. 快照隔离设置超时：受事务预算约束，超时销毁连接并抛 DbTransactionTimeoutError
+    // 2. 快照隔离设置超时：用 fake timers 精确推进到截止点并验证迟到回调，不依赖机器调度速度
     await closeDbRuntime();
-    const delayedTimers: Array<ReturnType<typeof setTimeout>> = [];
+    vi.useFakeTimers();
     try {
+      let snapshotIsolationCallback: ((err: unknown, result?: unknown) => void) | undefined;
+      let resolveSnapshotIsolationStarted!: () => void;
+      const snapshotIsolationStarted = new Promise<void>((resolve) => {
+        resolveSnapshotIsolationStarted = resolve;
+      });
       mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText === OCEANBASE_READ_CONSISTENCY_QUERY_SQL) {
+          cb(null, [{ readConsistency: 'STRONG' }]);
+          return;
+        }
         if (sqlText === OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL) {
-          const timer = setTimeout(() => cb(null, []), 350);
-          timer.unref?.();
-          delayedTimers.push(timer);
+          snapshotIsolationCallback = cb;
+          resolveSnapshotIsolationStarted();
           return;
         }
         cb(null, []);
@@ -1172,24 +1395,27 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
         ...deps2
       });
-      const startedAt = Date.now();
-      await expect(
-        runInTransaction(async () => 'never', {
-          readConsistency: 'snapshot',
-          timeoutMs: 80
-        })
-      ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
-      expect(Date.now() - startedAt).toBeLessThan(260);
+      const txPromise = runInTransaction(async () => 'never', {
+        readConsistency: 'snapshot',
+        timeoutMs: 80
+      });
+      const rejection = expect(txPromise).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+      await snapshotIsolationStarted;
+      await vi.advanceTimersByTimeAsync(80);
+      await rejection;
+      // 迟到回调不得重新发送 BEGIN 或二次销毁连接
+      snapshotIsolationCallback?.(null, []);
+      await vi.advanceTimersByTimeAsync(500);
       const timeoutConn = mysql2Mocks.createdConnections[0]!;
+      expect(timeoutConn.queries).toContain(OCEANBASE_READ_CONSISTENCY_QUERY_SQL);
       expect(timeoutConn.queries).toContain(OCEANBASE_STRONG_READ_CONSISTENCY_SQL);
       expect(timeoutConn.queries).toContain(OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL);
       expect(timeoutConn.queries).not.toContain('BEGIN');
       expect(timeoutConn.destroyed).toBe(1);
       expect(timeoutConn.released).toBe(0);
     } finally {
-      for (const timer of delayedTimers) {
-        clearTimeout(timer);
-      }
+      await closeDbRuntime();
+      vi.useRealTimers();
     }
   });
 });

@@ -7,6 +7,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbTransactionTimeoutError } from '@fastgpt/dal/db/errors';
 import {
   buildOceanBaseMysqlPoolOptions,
+  buildOceanBaseReadConsistencySql,
   buildOceanBaseSessionInitSql,
   buildOceanBaseSessionTimeoutsSql,
   buildOceanBaseTransactionConsistencySql,
@@ -20,6 +21,7 @@ import {
   extractOceanBaseQueryMeta,
   normalizeOceanBaseTopologyUrls,
   OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
+  OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
   OCEANBASE_STRONG_READ_CONSISTENCY_SQL
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { AppRegistrationRepoToken } from '@fastgpt/dal/db/repos/appRegistration/repo';
@@ -578,6 +580,13 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
     ).toThrow(DbConfigurationError);
 
     // 4b. 事务一致性 SQL 构建：默认事务不带额外语句，snapshot/majority 映射到强一致主会话与 REPEATABLE READ
+    expect(buildOceanBaseReadConsistencySql('STRONG')).toBe(OCEANBASE_STRONG_READ_CONSISTENCY_SQL);
+    expect(buildOceanBaseReadConsistencySql('WEAK')).toBe(
+      "SET SESSION ob_read_consistency = 'WEAK'"
+    );
+    expect(OCEANBASE_READ_CONSISTENCY_QUERY_SQL).toBe(
+      'SELECT @@session.ob_read_consistency AS readConsistency'
+    );
     expect(buildOceanBaseTransactionConsistencySql({})).toEqual([]);
     expect(
       buildOceanBaseTransactionConsistencySql({
@@ -2719,7 +2728,7 @@ describeLiveOceanBase(
       }
     }, 25_000);
 
-    it('supports snapshot/majority transactions with REPEATABLE READ snapshot, strong primary routing, 6235 conflict retry, and no isolation leakage', async () => {
+    it('supports snapshot/majority transactions with REPEATABLE READ snapshot, strong primary routing, 6235 conflict retry, WEAK restore, and no isolation leakage', async () => {
       const mainDbName = buildWorkerIsolatedDatabaseName('fg_tx_consistency_main');
       const readDbName = buildWorkerIsolatedDatabaseName('fg_tx_consistency_ro');
       const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
@@ -2735,7 +2744,7 @@ describeLiveOceanBase(
       const deps = createOceanBaseRuntimeDeps({
         mainWriteUrl,
         mainReadUrl,
-        maxConnections: 2,
+        maxConnections: 1,
         queryTimeoutMs: 5_000,
         trxTimeoutMs: 10_000
       });
@@ -2895,6 +2904,73 @@ describeLiveOceanBase(
           SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-2'
         `.execute(mainDb);
         expect(finalRow2.rows[0]?.value).toBe('winner-2');
+
+        // 4. 单连接复用：事务前会话为 WEAK 时，提交组与回滚组均在事务内切为 STRONG，结束后恢复 WEAK 且连接 ID/隔离级别不变
+        const seedConnRes = await sql<{ cid: string | number }>`
+          SELECT CONNECTION_ID() AS cid
+        `.execute(mainDb);
+        const seedConnectionId = String(seedConnRes.rows[0]?.cid);
+        await sql`SET SESSION ob_read_consistency = 'WEAK'`.execute(mainDb);
+
+        const weakCommitSession = await runInTransaction(
+          async (tx) => {
+            const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+              tx,
+              { dialect: 'oceanbase', datasource: 'main' }
+            )!;
+            const res = await sql<{ cid: string | number; rc: string; iso: string }>`
+              SELECT CONNECTION_ID() AS cid,
+                     @@session.ob_read_consistency AS rc,
+                     @@session.transaction_isolation AS iso
+            `.execute(trx);
+            return res.rows[0];
+          },
+          { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+        );
+        expect(String(weakCommitSession?.cid)).toBe(seedConnectionId);
+        expect(weakCommitSession?.rc).toBe('STRONG');
+        expect(weakCommitSession?.iso).toBe('READ-COMMITTED');
+
+        const afterWeakCommit = await sql<{ cid: string | number; rc: string; iso: string }>`
+          SELECT CONNECTION_ID() AS cid,
+                 @@session.ob_read_consistency AS rc,
+                 @@session.transaction_isolation AS iso
+        `.execute(mainDb);
+        expect(String(afterWeakCommit.rows[0]?.cid)).toBe(seedConnectionId);
+        expect(afterWeakCommit.rows[0]?.rc).toBe('WEAK');
+        expect(afterWeakCommit.rows[0]?.iso).toBe('READ-COMMITTED');
+
+        let weakRollbackSession: { cid?: string | number; rc?: string; iso?: string } | undefined;
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+                tx,
+                { dialect: 'oceanbase', datasource: 'main' }
+              )!;
+              const res = await sql<{ cid: string | number; rc: string; iso: string }>`
+                SELECT CONNECTION_ID() AS cid,
+                       @@session.ob_read_consistency AS rc,
+                       @@session.transaction_isolation AS iso
+              `.execute(trx);
+              weakRollbackSession = res.rows[0];
+              throw new Error('weak-rollback-check');
+            },
+            { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+          )
+        ).rejects.toThrow('weak-rollback-check');
+        expect(String(weakRollbackSession?.cid)).toBe(seedConnectionId);
+        expect(weakRollbackSession?.rc).toBe('STRONG');
+        expect(weakRollbackSession?.iso).toBe('READ-COMMITTED');
+
+        const afterWeakRollback = await sql<{ cid: string | number; rc: string; iso: string }>`
+          SELECT CONNECTION_ID() AS cid,
+                 @@session.ob_read_consistency AS rc,
+                 @@session.transaction_isolation AS iso
+        `.execute(mainDb);
+        expect(String(afterWeakRollback.rows[0]?.cid)).toBe(seedConnectionId);
+        expect(afterWeakRollback.rows[0]?.rc).toBe('WEAK');
+        expect(afterWeakRollback.rows[0]?.iso).toBe('READ-COMMITTED');
       } finally {
         await closeDbRuntime();
         await writerPool.end().catch(() => undefined);
