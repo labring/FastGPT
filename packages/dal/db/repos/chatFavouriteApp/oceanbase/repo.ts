@@ -538,25 +538,35 @@ export class OceanBaseChatFavouriteAppRepository
     let favouriteCount = 0;
     let favouriteTagCount = 0;
     for (const chunk of this.chunkBatch(validAppIds)) {
-      const parentRow = await executor
-        .selectFrom(ChatFavouriteAppTableName)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('team_id', '=', normalizedTeamId)
-        .where('app_id', 'in', chunk)
-        .executeTakeFirstOrThrow();
-      const tagRow = await executor
-        .selectFrom(ChatFavouriteAppTagTableName)
-        .innerJoin(
-          ChatFavouriteAppTableName,
-          `${ChatFavouriteAppTagTableName}.favourite_app_id`,
-          `${ChatFavouriteAppTableName}._id`
+      // 单条 SQL 内的父行与相关子查询共享同一语句快照；子表按父 _id 走 fg_cfat_fav_seq 范围查找，避免聚合外连接全扫子表。
+      const row = await executor
+        .selectFrom((eb) =>
+          eb
+            .selectFrom(ChatFavouriteAppTableName)
+            .select([
+              `${ChatFavouriteAppTableName}._id`,
+              (subEb) =>
+                subEb
+                  .selectFrom(ChatFavouriteAppTagTableName)
+                  .select((countEb) => countEb.fn.countAll<string>().as('count'))
+                  .whereRef(
+                    `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+                    '=',
+                    `${ChatFavouriteAppTableName}._id`
+                  )
+                  .as('tag_count')
+            ])
+            .where(`${ChatFavouriteAppTableName}.team_id`, '=', normalizedTeamId)
+            .where(`${ChatFavouriteAppTableName}.app_id`, 'in', chunk)
+            .as('parent_counts')
         )
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where(`${ChatFavouriteAppTableName}.team_id`, '=', normalizedTeamId)
-        .where(`${ChatFavouriteAppTableName}.app_id`, 'in', chunk)
+        .select((eb) => [
+          eb.fn.countAll<string>().as('favourite_count'),
+          eb.fn.sum<string>('tag_count').as('favourite_tag_count')
+        ])
         .executeTakeFirstOrThrow();
-      favouriteCount += Number(parentRow.count);
-      favouriteTagCount += Number(tagRow.count);
+      favouriteCount += Number(row.favourite_count);
+      favouriteTagCount += Number(row.favourite_tag_count ?? 0);
     }
     return this.parseRow(
       { favouriteCount, favouriteTagCount },

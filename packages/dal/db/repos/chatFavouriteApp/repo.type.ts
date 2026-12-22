@@ -94,7 +94,7 @@ export type ChatFavouriteAppRepository = {
   deleteByTeamAndApps: (
     params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
-  /** 统计指定团队下多个应用命中的精选应用数及其标签子行总数（用于同步删前限额校验）。 */
+  /** 统计指定团队下多个应用命中的精选应用父行与标签子行总数（同一父/子快照内统计，用于同步删前限额校验）。 */
   countByTeamAndApps: (
     params: { teamId: string; appIds: readonly string[] } & DbReadOptions
   ) => Promise<ChatFavouriteAppDeleteImpactDTO>;

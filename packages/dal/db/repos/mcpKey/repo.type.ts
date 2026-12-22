@@ -47,7 +47,10 @@ export const McpKeyNameReadSchema = McpKeyReadSchema.pick({
 });
 export type McpKeyNameDTO = z.infer<typeof McpKeyNameReadSchema>;
 
-/** 按团队与多个应用 ID 统计 MCP Key 与绑定应用子行清理量（供同步删前限额校验）。 */
+/**
+ * 按团队与多个应用 ID 统计 MCP Key 与绑定应用子行清理量（供同步删前限额校验）：
+ * `keyCount` 为跨全部 appIds chunk 去重后的唯一父 Key 数，`appRefCount` 为实际匹配的绑定子行总数。
+ */
 export const McpKeyDeleteImpactReadSchema = z.object({
   keyCount: z.number().int().nonnegative(),
   appRefCount: z.number().int().nonnegative()
@@ -123,7 +126,11 @@ export type McpKeyRepository = {
     appIds: readonly string[];
     tx?: DbSession;
   }) => Promise<number>;
-  /** 统计指定团队下多个应用命中的 MCP Key 数及其绑定应用子行总数（用于同步删前限额校验）。 */
+  /**
+   * 统计指定团队下多个应用命中的 MCP Key 清理影响（由同步删前限额校验使用）。
+   * `keyCount` 为跨全部 appIds chunk 去重后的唯一父 Key 数，与 `removeAppsFromTeam` 返回的唯一 Key 数口径一致；
+   * `appRefCount` 为实际匹配的绑定子行总数（同一 Key 重复绑定同一应用按真实条数累计）。
+   */
   countByTeamAndApps: (params: {
     teamId: string;
     appIds: readonly string[];

@@ -1047,6 +1047,9 @@ describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtim
         await assertRejectsOceanBaseTx((obTx) =>
           repo.clearAssociatedPluginIds({ associatedPluginIds: [], tx: obTx })
         );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.countByAssociatedPluginIds({ associatedPluginIds: [], tx: obTx })
+        );
 
         const activeSession = await harness.client.startSession();
         try {
@@ -1101,6 +1104,7 @@ describe('SystemPluginToolRepository MongoDB index, explain, and Phase 1A runtim
         () => repo.removeTagFromAll({ tagId: 'tag-a' }),
         () => repo.clearAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
         () => repo.countByAssociatedPluginIds({ associatedPluginIds: ['app-1'] }),
+        () => repo.countByAssociatedPluginIds({ associatedPluginIds: [] }),
         () => repo.restoreOfflineByPluginPrefixes({ pluginPrefixes: ['systemTool-a'] })
       ]
     });

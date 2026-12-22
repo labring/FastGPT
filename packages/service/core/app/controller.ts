@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
@@ -41,6 +42,7 @@ import { appLogKeysService } from './logs/logKeysService';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
 import { appRecordService } from './record/service';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -66,6 +68,7 @@ import { deleteChatResourcesBySource } from '../chat/delete';
 import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from './syncDeleteLimit';
 
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
+const EVALUATION_JOB_REMOVE_CONCURRENCY = 10;
 
 /**
  * 在更新应用前，对工作流节点数据进行格式化和安全处理。
@@ -515,7 +518,7 @@ const countDeleteAppsImmediateAffectedRows = async ({
     });
   }
 
-  total += await appRecordService.countByTeamAndAppIds({ teamId, appIds, tx });
+  total += await injectRepo(AppRecordRepoToken).countByTeamAndAppIds({ teamId, appIds, tx });
 
   const openApiImpact = await injectRepo(OpenApiRepoToken).countAppCleanupImpactByApps({
     teamId,
@@ -552,6 +555,16 @@ const countDeleteAppsImmediateAffectedRows = async ({
 };
 
 /**
+ * 有界并发移除待删应用关联的评测任务队列作业。
+ * 评测 ID 不受行数上限约束，统一通过 p-limit 限制同时在途的 removeJob 调用数。
+ */
+const removeEvaluationJobs = async (evalIds: readonly string[]) => {
+  if (evalIds.length === 0) return;
+  const limit = pLimit(EVALUATION_JOB_REMOVE_CONCURRENCY);
+  await Promise.all(evalIds.map((evalId) => limit(() => removeEvaluationJob(evalId))));
+};
+
+/**
  * 立即移除一些重要的 app 资源。
  * 传入显式 `tx` 时在写前校验实际影响的父子行总量，超限抛错零写入；
  * 异步团队注销（`onDelAllApp`）不传 `tx`，保持原有后台全量清理语义。
@@ -566,7 +579,17 @@ export const deleteAppsImmediate = async ({
   tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
-  const normalizedAppIds = appIds.map((id) => String(id));
+  const rawAppIds = appIds.map((id) => String(id));
+  // 显式事务同步路径先规范化并去重，后续查询与清理统一复用该集合；无事务异步路径保持原有入参处理。
+  const normalizedAppIds = tx === undefined ? rawAppIds : toUniqueEntityIds(rawAppIds);
+
+  // 父应用数量是第一道上限：超限时必须在任何仓储分批查询（含工作流应用查询）前拒绝。
+  if (tx !== undefined && normalizedAppIds.length > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+    throw new SyncDeleteLimitExceededError({
+      operation: 'deleteAppsImmediate',
+      actualRows: normalizedAppIds.length
+    });
+  }
 
   // 解除工作流插件与系统工具的关联
   const workflowToolAppIds = await injectRepo(AppRepoToken).listWorkflowToolIdsByTeamAndIds({
@@ -602,13 +625,19 @@ export const deleteAppsImmediate = async ({
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
   await cleanupAppDirectRefs({ teamId: normalizedTeamId, appIds: normalizedAppIds, tx });
 
-  // 终止运行中的评测任务
+  // 终止运行中的评测任务；有显式事务时延迟到提交后移除，避免标记失败或回滚时提前取消可用评测任务。
   const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
     teamId: normalizedTeamId,
     appIds: normalizedAppIds,
     tx
   });
-  await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
+  if (tx !== undefined) {
+    if (evalIds.length > 0) {
+      tx.afterCommit(() => removeEvaluationJobs(evalIds));
+    }
+  } else {
+    await removeEvaluationJobs(evalIds);
+  }
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {

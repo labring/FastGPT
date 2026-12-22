@@ -356,10 +356,10 @@ export class MongoMcpKeyRepository
       return { keyCount: 0, appRefCount: 0 };
     }
 
-    let keyCount = 0;
+    const matchedKeyIds = new Set<string>();
     let appRefCount = 0;
     for (const chunk of this.chunkBatch(appOids)) {
-      const rows = await this.model.aggregate<{ keyCount?: unknown; appRefCount?: unknown }>(
+      const rows = await this.model.aggregate<{ _id: Types.ObjectId; matchedAppCount?: unknown }>(
         [
           {
             $match: {
@@ -370,7 +370,6 @@ export class MongoMcpKeyRepository
           },
           {
             $project: {
-              _id: 0,
               matchedAppCount: {
                 $size: {
                   $filter: {
@@ -381,21 +380,19 @@ export class MongoMcpKeyRepository
                 }
               }
             }
-          },
-          {
-            $group: {
-              _id: null,
-              keyCount: { $sum: 1 },
-              appRefCount: { $sum: '$matchedAppCount' }
-            }
           }
         ],
         readOpts
       );
-      keyCount += Number(rows[0]?.keyCount ?? 0);
-      appRefCount += Number(rows[0]?.appRefCount ?? 0);
+      for (const row of rows) {
+        matchedKeyIds.add(String(row._id));
+        appRefCount += Number(row.matchedAppCount ?? 0);
+      }
     }
-    return this.parseRow({ keyCount, appRefCount }, McpKeyDeleteImpactReadSchema);
+    return this.parseRow(
+      { keyCount: matchedKeyIds.size, appRefCount },
+      McpKeyDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

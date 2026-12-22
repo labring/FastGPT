@@ -72,5 +72,9 @@ export const appTemplateMongoCollection = defineMongoCollection<AppTemplateDoc>(
   name: AppTemplateCollectionName,
   datasource: 'main',
   schema: AppTemplateSchema,
-  indexes: [{ key: { templateId: 1 } }]
+  indexes: [
+    { key: { templateId: 1 } },
+    // 支撑 countByTag / deleteByTag 的 tags 多键等值匹配，避免标签计数走全表扫描。
+    { key: { tags: 1 }, options: { name: 'fg_app_templates_tags' } }
+  ]
 });

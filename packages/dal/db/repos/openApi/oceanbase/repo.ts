@@ -944,17 +944,18 @@ export class OceanBaseOpenApiRepository
     let appKeyTagCount = 0;
     let personalKeyCount = 0;
     for (const chunk of this.chunkBatch(validAppIds)) {
+      // 单条 LEFT JOIN SQL 同时统计应用 Key 父行与标签子行：无标签 Key 仍计入父行，父子快照一致。
       const appKeyRow = await executor
         .selectFrom(OpenApiTableName)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where('team_id', '=', normalizedTeamId)
-        .where('type', '=', ApiKeyTypeEnum.app)
-        .where('app_id', 'in', chunk)
-        .executeTakeFirstOrThrow();
-      const appKeyTagRow = await executor
-        .selectFrom(OpenApiKeyTagTableName)
-        .innerJoin(OpenApiTableName, `${OpenApiKeyTagTableName}.key_id`, `${OpenApiTableName}._id`)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .leftJoin(
+          OpenApiKeyTagTableName,
+          `${OpenApiKeyTagTableName}.key_id`,
+          `${OpenApiTableName}._id`
+        )
+        .select([
+          (eb) => eb.fn.count<string>(`${OpenApiTableName}._id`).distinct().as('app_key_count'),
+          (eb) => eb.fn.count<string>(`${OpenApiKeyTagTableName}.key_id`).as('app_key_tag_count')
+        ])
         .where(`${OpenApiTableName}.team_id`, '=', normalizedTeamId)
         .where(`${OpenApiTableName}.type`, '=', ApiKeyTypeEnum.app)
         .where(`${OpenApiTableName}.app_id`, 'in', chunk)
@@ -967,8 +968,8 @@ export class OceanBaseOpenApiRepository
         .where('app_id', 'is not', null)
         .where(sql<string>`LOWER(${sql.ref('app_id')})`, 'in', chunk)
         .executeTakeFirstOrThrow();
-      appKeyCount += Number(appKeyRow.count);
-      appKeyTagCount += Number(appKeyTagRow.count);
+      appKeyCount += Number(appKeyRow.app_key_count);
+      appKeyTagCount += Number(appKeyRow.app_key_tag_count);
       personalKeyCount += Number(personalKeyRow.count);
     }
 

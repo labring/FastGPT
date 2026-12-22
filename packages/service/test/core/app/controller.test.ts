@@ -38,7 +38,7 @@ import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import {
   cleanupAppDirectRefs,
@@ -383,6 +383,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
       name: 'Retained Eval'
     });
 
+    let inTxEvalId = '';
     await runInTransaction(async (tx) => {
       const inTxEval = await evaluationRepo.create({
         teamId: localTeamId,
@@ -392,6 +393,7 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
         name: 'In-Tx Eval',
         tx
       });
+      inTxEvalId = inTxEval._id;
 
       await deleteAppsImmediate({
         teamId: localTeamId,
@@ -399,11 +401,53 @@ describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
         tx
       });
 
-      expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);
-      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(committedEval._id);
-      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(inTxEval._id);
-      expect(mocks.removeEvaluationJob).not.toHaveBeenCalledWith(retainedEval._id);
+      // 事务内只登记 afterCommit，提交前不得移除评测任务
+      expect(mocks.removeEvaluationJob).not.toHaveBeenCalled();
     });
+
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(committedEval._id);
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(inTxEvalId);
+    expect(mocks.removeEvaluationJob).not.toHaveBeenCalledWith(retainedEval._id);
+  });
+
+  it('bounds concurrent evaluation job removal operations', async () => {
+    mocks.removeEvaluationJob.mockReset();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const app = await insertAppDoc({
+      name: 'Concurrent Eval Cleanup App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(app._id);
+    const evaluationRepo = injectRepo(EvaluationRepoToken);
+    const totalEvals = 20;
+    for (let i = 0; i < totalEvals; i += 1) {
+      await evaluationRepo.create({
+        teamId,
+        tmbId,
+        appId,
+        usageId: createEntityId(),
+        name: `Concurrent Eval ${i}`
+      });
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mocks.removeEvaluationJob.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+    });
+
+    await deleteAppsImmediate({ teamId, appIds: [appId] });
+
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(totalEvals);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(10);
   });
 });
 
@@ -563,7 +607,8 @@ describe('deleteAppsImmediate synchronous transaction cap', () => {
       })
     ).rejects.toThrow('force deleteAppsImmediate rollback');
 
-    // 回滚后所有关联记录完整保留
+    // 回滚后所有关联记录完整保留，评测任务移除未执行
+    expect(mocks.removeEvaluationJob).not.toHaveBeenCalled();
     expect(await appRecordRepo.countByTeamAndAppIds({ teamId, appIds: [appId] })).toBe(1);
     expect((await openApiRepo.findById({ id: appKey._id }))?.appId).toBe(appId);
     expect(await outLinkRepo.countByTeamAndApps({ teamId, appIds: [appId] })).toBe(1);
@@ -586,7 +631,40 @@ describe('deleteAppsImmediate synchronous transaction cap', () => {
     expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).not.toContain(
       appId
     );
+    expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(1);
     expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(evaluation._id);
+  });
+
+  it('rejects over-limit parent appIds before any repository query in explicit tx and reuses deduped ids', async () => {
+    const teamId = createEntityId();
+    const overLimitAppIds = Array.from({ length: MAX_SYNC_DELETE_AFFECTED_ROWS + 1 }, () =>
+      createEntityId()
+    );
+    // 使用已释放的会话：若在父项上限判定前发起任何仓储读取都会先抛 DbConfigurationError
+    const unusableSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
+    });
+    unusableSession.dispose('aborted');
+
+    await expect(
+      deleteAppsImmediate({
+        teamId,
+        appIds: overLimitAppIds,
+        tx: unusableSession.session
+      })
+    ).rejects.toThrow(SyncDeleteLimitExceededError);
+
+    // 原始输入超 1000 但去重后仅 1 个父应用：复用规范化集合，不误拒且正常提交
+    const singleAppId = createEntityId();
+    const duplicatedAppIds = Array.from(
+      { length: MAX_SYNC_DELETE_AFFECTED_ROWS + 5 },
+      (_, index) => (index % 2 === 0 ? singleAppId.toUpperCase() : singleAppId.toLowerCase())
+    );
+    await runInTransaction(async (tx) => {
+      await deleteAppsImmediate({ teamId, appIds: duplicatedAppIds, tx });
+    });
   });
 
   it('allows deleteAppsImmediate at the exact affected-row boundary', async () => {

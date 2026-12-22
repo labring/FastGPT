@@ -70,6 +70,8 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { processError } from '@fastgpt/service/common/response';
 import {
   MAX_SYNC_DELETE_AFFECTED_ROWS,
   SyncDeleteLimitExceededError
@@ -500,6 +502,13 @@ describe('App Delete API Integration', () => {
 
     expect(result.code).toBe(500);
     expect(result.error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    const error = result.error as SyncDeleteLimitExceededError;
+    expect(error.displayMessage).toBe(i18nT('common:api_error.sync_delete_limit_exceeded'));
+    expect(processError({ error })).toMatchObject({
+      code: 400,
+      httpStatus: 400,
+      message: i18nT('common:api_error.sync_delete_limit_exceeded')
+    });
     expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
     expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps).toHaveLength(appRefCount);
     expect(mockQueue.add).not.toHaveBeenCalled();

@@ -1,6 +1,6 @@
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CompiledQuery, sql, type Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
@@ -26,6 +26,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
@@ -260,6 +261,20 @@ describe.each(
       })
     ).toBe(0);
 
+    // 历史缺失/空 quickAppIds 形态下计数安全且返回零影响
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId: legacyTeamId,
+        appIds: [legacyAppId]
+      })
+    ).toEqual({ settingCount: 0, quickAppCount: 0 });
+    expect(
+      await repo.countQuickAppsByTeamAndApps({
+        teamId: nullArrayTeamId,
+        appIds: [createEntityId()]
+      })
+    ).toEqual({ settingCount: 0, quickAppCount: 0 });
+
     // 损坏行在 Fail-Fast findByTeam 抛 DbRecordCorruptedError
     await ctx.insertRawRow(
       ctx.dialect === 'mongo'
@@ -355,6 +370,13 @@ describe.each(
         })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
+        repo.countQuickAppsByTeamAndApps({
+          teamId: 'bad',
+          appIds: [],
+          tx: wrongDialectManaged.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
         repo.removeQuickAppsFromTeam({
           teamId,
           appIds: [],
@@ -433,6 +455,49 @@ describe.each(
     });
   });
 
+  it('keeps parent/quick-app impact counts snapshot-consistent under concurrent commits', async () => {
+    const teamId = createEntityId();
+    const settingAppId = createEntityId();
+    const quickApp1 = createEntityId();
+    const quickApp2 = createEntityId();
+    const allowed = new Set(['0:0', '1:2']);
+
+    const writer = (async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                appId: settingAppId,
+                quickAppIds: [quickApp1, quickApp2]
+              },
+              tx
+            });
+          },
+          { repos: [ChatSettingRepoToken] }
+        );
+        await runInTransaction(
+          async (tx) => {
+            await repo.deleteByTeam({ teamId, tx });
+          },
+          { repos: [ChatSettingRepoToken] }
+        );
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const impact = await repo.countQuickAppsByTeamAndApps({
+          teamId,
+          appIds: [quickApp1, quickApp2]
+        });
+        expect(allowed.has(`${impact.settingCount}:${impact.quickAppCount}`)).toBe(true);
+      }
+    })();
+
+    await Promise.all([writer, reader]);
+  });
+
   it('supports long homeTabTitle (>=256 chars), 501-app chunked counting parity, concurrent findByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {
     const teamId = createEntityId();
     const appId = createEntityId();
@@ -467,6 +532,8 @@ describe.each(
       ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
       appHit2
     ];
+    // 501 个 appIds：首片命中 appHit1、尾片命中 appHit2
+    // settingCount 按 chunk 累加为 2（与 removeQuickAppsFromTeam 分片修改计数口径一致，非唯一父设置数），quickAppCount 为真实引用子行数 2
     expect(
       await repo.countQuickAppsByTeamAndApps({
         teamId,
@@ -563,42 +630,18 @@ describe.each(
       expect(quickAppsPlanText).toContain('fg_csqa_setting_seq');
       expect(quickAppsPlanText).not.toContain('TABLE FULL SCAN');
 
-      const explainCapturedQueries = async (
-        run: () => Promise<unknown>,
-        expectedCallCount: number
-      ): Promise<string[]> => {
-        const executor = obDb.getExecutor();
-        const executeSpy = vi.spyOn(executor, 'executeQuery');
-        const captured: CompiledQuery[] = [];
-        try {
-          await run();
-          for (const call of executeSpy.mock.calls) {
-            if (call[0] !== undefined) {
-              captured.push(call[0]);
-            }
-          }
-        } finally {
-          executeSpy.mockRestore();
-        }
-        expect(captured).toHaveLength(expectedCallCount);
-        const plans: string[] = [];
-        for (const query of captured) {
-          const explainResult = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          plans.push(JSON.stringify(explainResult.rows));
-        }
-        return plans;
-      };
-
-      const [settingCountPlanText, quickAppCountPlanText] = await explainCapturedQueries(
-        () => repo.countQuickAppsByTeamAndApps({ teamId, appIds: [appHit1, appHit2] }),
-        2
+      const explainCapture = createOceanBaseExplainCapture<ChatSettingDatabase>({
+        executor: obDb,
+        repoToken: ChatSettingRepoToken
+      });
+      const countCaptured = await explainCapture.captureNonTx(() =>
+        repo.countQuickAppsByTeamAndApps({ teamId, appIds: [appHit1, appHit2] })
       );
-      expect(settingCountPlanText).toMatch(/fg_cs_team_app|fg_csqa_app_setting/);
-      expect(settingCountPlanText).not.toContain('TABLE FULL SCAN');
-      expect(quickAppCountPlanText).toMatch(/fg_csqa_app_setting|fg_cs_team_app/);
-      expect(quickAppCountPlanText).not.toContain('TABLE FULL SCAN');
+      const countPlans = await explainCapture.explainQueries(countCaptured);
+      expect(countPlans).toHaveLength(1);
+      const countPlanText = countPlans[0]!.plan;
+      expect(countPlanText).toMatch(/fg_cs_team_app|fg_csqa_app_setting/);
+      expect(countPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 });

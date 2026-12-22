@@ -635,27 +635,28 @@ export class OceanBaseMcpKeyRepository
       return { keyCount: 0, appRefCount: 0 };
     }
 
-    let keyCount = 0;
+    const matchedKeyIds = new Set<string>();
     let appRefCount = 0;
     for (const chunk of this.chunkBatch(validAppIds)) {
-      const keyRow = await executor
+      // 单条 SQL 同时取跨片快照一致的父 Key 与子绑定：父行按 key_id 分组去重，跨片再合并唯一 ID。
+      // 子表按实际匹配行计数（同一 Key 重复绑定同一应用按真实条数累计，与 removeAppsFromTeam 删除成本一致）。
+      const rows = await executor
         .selectFrom(McpKeyTableName)
-        .select((eb) => eb.fn.count<string>(`${McpKeyTableName}._id`).distinct().as('count'))
         .innerJoin(McpKeyAppTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
+        .select([`${McpKeyTableName}._id`, (eb) => eb.fn.countAll<string>().as('app_count')])
         .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
         .where(`${McpKeyAppTableName}.app_id`, 'in', chunk)
-        .executeTakeFirstOrThrow();
-      const appRow = await executor
-        .selectFrom(McpKeyAppTableName)
-        .innerJoin(McpKeyTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
-        .where(`${McpKeyAppTableName}.app_id`, 'in', chunk)
-        .executeTakeFirstOrThrow();
-      keyCount += Number(keyRow.count);
-      appRefCount += Number(appRow.count);
+        .groupBy(`${McpKeyTableName}._id`)
+        .execute();
+      for (const row of rows) {
+        matchedKeyIds.add(row._id);
+        appRefCount += Number(row.app_count);
+      }
     }
-    return this.parseRow({ keyCount, appRefCount }, McpKeyDeleteImpactReadSchema);
+    return this.parseRow(
+      { keyCount: matchedKeyIds.size, appRefCount },
+      McpKeyDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

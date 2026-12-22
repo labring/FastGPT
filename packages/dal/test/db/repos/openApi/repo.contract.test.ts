@@ -27,6 +27,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext,
   type MongoTestHarness
@@ -1232,6 +1233,13 @@ describe.each(
       limit: { expiredTime: undefined, maxUsagePoints: -1 }
     });
 
+    // 历史缺省 type + 大写字符串 appId 的个人 Key 也按与 unsetDefaultAppByApps 一致的口径计入清理影响
+    expect(await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 1
+    });
+
     // 历史 usagePoints: null 文档经单次原子更新后可从 0 正常连续累加落库
     expect(await repo.incrementUsagePointsByApiKey({ apiKey: 'fg-legacy-valid-1', delta: 3 })).toBe(
       true
@@ -1322,6 +1330,53 @@ describe.each(
         await expect(repo.findById({ id: badId })).rejects.toThrow(DbRecordCorruptedError);
       }
     }
+  });
+
+  it('keeps app-key/tag impact counts snapshot-consistent under concurrent commits', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const tag1 = createEntityId();
+    const tag2 = createEntityId();
+    const allowed = new Set(['0:0:0', '1:2:0']);
+
+    const writer = (async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                type: ApiKeyTypeEnum.app,
+                appId,
+                apiKey: `snap-impact-key-${i}`,
+                name: 'Snap Impact Key',
+                tagIds: [tag1, tag2]
+              },
+              tx
+            });
+          },
+          { repos: [OpenApiRepoToken] }
+        );
+        await runInTransaction(
+          async (tx) => {
+            await repo.deleteByTeam({ teamId, tx });
+          },
+          { repos: [OpenApiRepoToken] }
+        );
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const impact = await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] });
+        expect(
+          allowed.has(`${impact.appKeyCount}:${impact.appKeyTagCount}:${impact.personalKeyCount}`)
+        ).toBe(true);
+      }
+    })();
+
+    await Promise.all([writer, reader]);
   });
 
   it('handles 501-tag cross-chunk $all filtering/counting, snapshot consistency under concurrent updates, and OceanBase EXPLAIN plans', async () => {
@@ -1557,16 +1612,20 @@ describe.each(
       );
       expect(manageWith501TagsPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
 
-      const [appKeyImpactPlanText, appKeyTagImpactPlanText, personalImpactPlanText] =
-        await explainCapturedQueries(
-          () => repo.countAppCleanupImpactByApps({ teamId, appIds: [countExplainAppId] }),
-          3
-        );
-      expect(appKeyImpactPlanText).toContain('fg_oapi_team_type_app');
+      const explainCapture = createOceanBaseExplainCapture<OpenApiDatabase>({
+        executor: obDb,
+        repoToken: OpenApiRepoToken
+      });
+      const impactCaptured = await explainCapture.captureNonTx(() =>
+        repo.countAppCleanupImpactByApps({ teamId, appIds: [countExplainAppId] })
+      );
+      const impactPlans = await explainCapture.explainQueries(impactCaptured);
+      expect(impactPlans).toHaveLength(2);
+      const appKeyImpactPlanText = impactPlans[0]!.plan;
+      const personalImpactPlanText = impactPlans[1]!.plan;
+      expect(appKeyImpactPlanText).toContain('openapis(fg_oapi_team_type_app)');
+      expect(appKeyImpactPlanText).toMatch(/TABLE RANGE SCAN\s*\|\s*openapi_key_tags/);
       expect(appKeyImpactPlanText).not.toContain('TABLE FULL SCAN');
-      expect(appKeyTagImpactPlanText).toContain('openapis(fg_oapi_team_type_app)');
-      expect(appKeyTagImpactPlanText).toMatch(/TABLE RANGE SCAN\s*\|\s*openapi_key_tags/);
-      expect(appKeyTagImpactPlanText).not.toContain('TABLE FULL SCAN');
       expect(personalImpactPlanText).toContain('fg_oapi_team_type_app');
       expect(personalImpactPlanText).not.toContain('TABLE FULL SCAN');
     }
@@ -1652,6 +1711,13 @@ describe.each(
           teamId,
           appIds: [],
           tx: wrongDatasourceManaged.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countAppCleanupImpactByApps({
+          teamId,
+          appIds: [],
+          tx: wrongDialectManaged.session
         })
       ).rejects.toThrow(DbConfigurationError);
       await expect(

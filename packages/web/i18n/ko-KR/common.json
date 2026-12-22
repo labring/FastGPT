@@ -1491,6 +1491,7 @@
   "api_error.workflow_checkpoint_plan": "워크플로 체크포인트가 변경되었습니다. 워크플로를 다시 실행해 주세요.",
   "api_error.workflow_already_started": "워크플로가 이미 시작되었습니다.",
   "api_error.workflow_signal_conflict": "워크플로의 한 연결에 서로 충돌하는 신호가 도착했습니다.",
+  "api_error.sync_delete_limit_exceeded": "한 번에 삭제할 관련 데이터가 너무 많습니다. 변경 없이 삭제가 취소되었으니 삭제 범위를 줄여 다시 시도해 주세요.",
   "puzzle_captcha_title": "보안 확인",
   "puzzle_captcha_hint": "슬라이더를 끌어 이미지를 똑바로 돌려주세요",
   "puzzle_captcha_slider": "이미지 회전",

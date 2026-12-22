@@ -459,30 +459,23 @@ export class OceanBaseChatSettingRepository
     let settingCount = 0;
     let quickAppCount = 0;
     for (const chunk of this.chunkBatch(uniqueAppIds)) {
-      const settingRow = await executor
+      // 单条 SQL 同时统计父设置触达次数与子引用行数，保证 READ COMMITTED 下父子快照一致。
+      const row = await executor
         .selectFrom(ChatSettingTableName)
-        .select((eb) => eb.fn.count<string>(`${ChatSettingTableName}._id`).distinct().as('count'))
         .innerJoin(
           ChatSettingQuickAppTableName,
           `${ChatSettingQuickAppTableName}.setting_id`,
           `${ChatSettingTableName}._id`
         )
+        .select([
+          (eb) => eb.fn.count<string>(`${ChatSettingTableName}._id`).distinct().as('setting_count'),
+          (eb) => eb.fn.countAll<string>().as('quick_app_count')
+        ])
         .where(`${ChatSettingTableName}.team_id`, '=', normalizedTeamId)
         .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', chunk)
         .executeTakeFirstOrThrow();
-      const quickAppRow = await executor
-        .selectFrom(ChatSettingQuickAppTableName)
-        .innerJoin(
-          ChatSettingTableName,
-          `${ChatSettingQuickAppTableName}.setting_id`,
-          `${ChatSettingTableName}._id`
-        )
-        .select((eb) => eb.fn.countAll<string>().as('count'))
-        .where(`${ChatSettingTableName}.team_id`, '=', normalizedTeamId)
-        .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', chunk)
-        .executeTakeFirstOrThrow();
-      settingCount += Number(settingRow.count);
-      quickAppCount += Number(quickAppRow.count);
+      settingCount += Number(row.setting_count);
+      quickAppCount += Number(row.quick_app_count);
     }
     return this.parseRow(
       { settingCount, quickAppCount },

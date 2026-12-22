@@ -27,6 +27,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
@@ -280,6 +281,14 @@ describe.each(
     expect(rows.every((row) => Array.isArray(row.favouriteTags))).toBe(true);
     expect(rows.slice(0, 3).every((row) => row.favouriteTags.length === 0)).toBe(true);
 
+    // 历史缺失 favouriteTags/order（null/缺省）形态下计数安全：父行命中、标签子行计 0
+    expect(
+      await repo.countByTeamAndApps({
+        teamId,
+        appIds: [legacyAppId, validAppId, highOrderAppId, orderedAppId]
+      })
+    ).toEqual({ favouriteCount: 4, favouriteTagCount: 0 });
+
     // favouriteTags: null / 空子表存在时执行 removeTagsFromTeam 不得报错
     expect(
       await repo.removeTagsFromTeam({
@@ -356,6 +365,9 @@ describe.each(
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: wrongDialectManaged.session })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.upsertManyByTeamAndApp({
@@ -445,6 +457,51 @@ describe.each(
       favouriteCount: 0,
       favouriteTagCount: 0
     });
+  });
+
+  it('keeps parent/tag impact counts snapshot-consistent under concurrent commits', async () => {
+    const teamId = createEntityId();
+    const appId = createEntityId();
+    const allowed = new Set(['0:0', '1:2']);
+
+    const writer = (async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await runInTransaction(
+          async (tx) => {
+            await repo.upsertManyByTeamAndApp({
+              teamId,
+              items: [{ appId, order: i }],
+              tx
+            });
+            const rows = await repo.listByTeam({ teamId, tx });
+            const row = rows.find((item) => item.appId === appId);
+            if (row === undefined) {
+              throw new Error('Expected favourite app row inside transaction');
+            }
+            await repo.updateTagsByIdsInTeam({
+              teamId,
+              items: [{ id: row._id, tags: ['snap-a', 'snap-b'] }],
+              tx
+            });
+          },
+          { repos: [ChatFavouriteAppRepoToken] }
+        );
+        await runInTransaction(
+          async (tx) => {
+            await repo.deleteByTeamAndApps({ teamId, appIds: [appId], tx });
+          },
+          { repos: [ChatFavouriteAppRepoToken] }
+        );
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const impact = await repo.countByTeamAndApps({ teamId, appIds: [appId] });
+        expect(allowed.has(`${impact.favouriteCount}:${impact.favouriteTagCount}`)).toBe(true);
+      }
+    })();
+
+    await Promise.all([writer, reader]);
   });
 
   it('supports long favouriteTags (>=256 chars), 501-tag chunked counting parity, concurrent listByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {
@@ -582,10 +639,7 @@ describe.each(
       await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${ChatFavouriteAppTagTableName}\``).execute(obDb);
 
-      const explainCapturedQueries = async (
-        run: () => Promise<unknown>,
-        expectedCallCount = 1
-      ): Promise<string[]> => {
+      const explainCapturedQuery = async (run: () => Promise<unknown>): Promise<string> => {
         const executor = obDb.getExecutor();
         const executeSpy = vi.spyOn(executor, 'executeQuery');
         const captured: CompiledQuery[] = [];
@@ -599,38 +653,37 @@ describe.each(
         } finally {
           executeSpy.mockRestore();
         }
-        expect(captured).toHaveLength(expectedCallCount);
-        const plans: string[] = [];
-        for (const query of captured) {
-          const explainResult = await obDb.executeQuery<Record<string, unknown>>(
-            CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
-          );
-          plans.push(JSON.stringify(explainResult.rows));
-        }
-        return plans;
+        expect(captured).toHaveLength(1);
+        const query = captured[0]!;
+        const explainResult = await obDb.executeQuery<Record<string, unknown>>(
+          CompiledQuery.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+        );
+        return JSON.stringify(explainResult.rows);
       };
 
-      const [teamPlanText] = await explainCapturedQueries(() => repo.listByTeam({ teamId }));
+      const teamPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId }));
       expect(teamPlanText).toContain('fg_cfa_team_app');
       expect(teamPlanText).toContain('fg_cfat_fav_seq');
       expect(teamPlanText).not.toContain('TABLE FULL SCAN');
 
-      const [tagPlanText] = await explainCapturedQueries(() =>
-        repo.listByTeam({ teamId, tag: tagA })
-      );
+      const tagPlanText = await explainCapturedQuery(() => repo.listByTeam({ teamId, tag: tagA }));
       expect(tagPlanText).toContain('fg_cfat_tag_hash_fav');
       expect(tagPlanText).toContain('fg_cfat_fav_seq');
       expect(tagPlanText).not.toContain('TABLE FULL SCAN');
 
-      const [favouriteCountPlanText, favouriteTagCountPlanText] = await explainCapturedQueries(
-        () => repo.countByTeamAndApps({ teamId, appIds: [appId, secondAppId] }),
-        2
+      const explainCapture = createOceanBaseExplainCapture<ChatFavouriteAppDatabase>({
+        executor: obDb,
+        repoToken: ChatFavouriteAppRepoToken
+      });
+      const countCaptured = await explainCapture.captureNonTx(() =>
+        repo.countByTeamAndApps({ teamId, appIds: [appId, secondAppId] })
       );
-      expect(favouriteCountPlanText).toContain('fg_cfa_team_app');
-      expect(favouriteCountPlanText).not.toContain('TABLE FULL SCAN');
-      expect(favouriteTagCountPlanText).toContain('fg_cfa_team_app');
-      expect(favouriteTagCountPlanText).toContain('fg_cfat_fav_seq');
-      expect(favouriteTagCountPlanText).not.toContain('TABLE FULL SCAN');
+      const countPlans = await explainCapture.explainQueries(countCaptured);
+      expect(countPlans).toHaveLength(1);
+      const countPlanText = countPlans[0]!.plan;
+      expect(countPlanText).toContain('fg_cfa_team_app');
+      expect(countPlanText).toContain('fg_cfat_fav_seq');
+      expect(countPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 });

@@ -238,7 +238,7 @@ export type OpenApiRepository = {
   ) => Promise<number>;
   /**
    * 统计同步删除应用时 OpenAPI 域将清理的行数：待删应用 Key 数、待删应用 Key 标签子行数，
-   * 以及默认绑定这些应用、待解除绑定的个人 Key 数。
+   * 以及默认绑定这些应用、待解除绑定的个人 Key 数。应用 Key 与标签子行取同一快照统计。
    */
   countAppCleanupImpactByApps: (
     params: { teamId: string; appIds: readonly string[] } & DbReadOptions

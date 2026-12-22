@@ -1491,6 +1491,7 @@
   "api_error.workflow_checkpoint_plan": "The workflow checkpoint has changed. Please run the workflow again.",
   "api_error.workflow_already_started": "The workflow has already started.",
   "api_error.workflow_signal_conflict": "A workflow connection received conflicting signals.",
+  "api_error.sync_delete_limit_exceeded": "Too many related records to delete in one operation. No changes were made; reduce the deletion scope and try again.",
   "puzzle_captcha_title": "Security verification",
   "puzzle_captcha_hint": "Drag the slider to turn the image upright",
   "puzzle_captcha_slider": "Rotate the image",

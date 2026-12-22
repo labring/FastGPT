@@ -1,3 +1,4 @@
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 
 /**
@@ -25,7 +26,8 @@ export class SyncDeleteLimitExceededError extends UserConfigError {
     maxRows?: number;
   }) {
     super(
-      `${operation} affects ${actualRows} rows in a synchronous transaction, exceeding the limit of ${maxRows}`
+      `${operation} affects ${actualRows} rows in a synchronous transaction, exceeding the limit of ${maxRows}`,
+      i18nT('common:api_error.sync_delete_limit_exceeded')
     );
     // 保留父类 name=UserConfigError，兼容 isUserConfigError 的跨构建/序列化兜底分类。
     this.operation = operation;

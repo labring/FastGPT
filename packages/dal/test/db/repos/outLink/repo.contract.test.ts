@@ -84,6 +84,7 @@ const buildAllMethodInvocations = ({
       tx
     }),
   () => repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [id], tx }),
+  () => repo.countByTeamAndApps({ teamId: id, appIds: [], tx }),
   () => repo.findNamesByTeamAppAndIds({ teamId: 'bad-id', appId: id, ids: [], tx }),
   () => repo.findPublishSourceRefsByShareIds({ shareIds: [], tx }),
   () => repo.findOwnerTransferCandidates({ teamId: 'bad-id', tmbId: id, tx }),
