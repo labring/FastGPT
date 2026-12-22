@@ -115,6 +115,7 @@
   "custom_plugin_associated_plugin_label": "關聯工作流工具",
   "custom_plugin_associated_plugin_placeholder": "輸入工作流工具名稱或 appId 尋找",
   "custom_plugin_associated_plugin_required": "關聯工作流工具不能為空",
+  "custom_plugin_associated_plugin_unpublished": "工作流程工具尚未發佈，請先發佈該工具。",
   "custom_plugin_author_label": "作者名稱",
   "custom_plugin_author_placeholder": "預設為系統名稱",
   "custom_plugin_call_price_label": "呼叫價格",

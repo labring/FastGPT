@@ -822,6 +822,21 @@ describe('SystemToolRepo.getSystemToolWorkflowRuntime', () => {
     expect(mocks.getAppVersionById).not.toHaveBeenCalled();
   });
 
+  it('keeps running a linked legacy workflow while its published version is being migrated', async () => {
+    const pluginId = 'commercial-legacy';
+    mocks.findSystemTool.mockResolvedValueOnce({
+      pluginId,
+      customConfig: { name: 'Legacy', associatedPluginId: 'app-id' }
+    });
+    const nodes = [
+      { nodeId: 'start', flowNodeType: FlowNodeTypeEnum.pluginInput, inputs: [], outputs: [] }
+    ];
+    mocks.getAppVersionById.mockResolvedValueOnce({ nodes, edges: [] });
+
+    const runtime = await SystemToolRepo.getInstance().getSystemToolWorkflowRuntime({ pluginId });
+    expect(runtime.nodes).toEqual(nodes);
+  });
+
   it('returns workflow app chatConfig for runtime variable initialization', async () => {
     mocks.findSystemTool.mockResolvedValue({
       pluginId: 'commercial-workflow-tool',
@@ -835,6 +850,7 @@ describe('SystemToolRepo.getSystemToolWorkflowRuntime', () => {
       }
     });
     mocks.getAppVersionById.mockResolvedValue({
+      versionId: 'version-id',
       nodes: [],
       edges: [],
       chatConfig: {

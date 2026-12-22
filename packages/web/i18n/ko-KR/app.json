@@ -115,6 +115,7 @@
   "custom_plugin_associated_plugin_label": "연결된 워크플로 도구",
   "custom_plugin_associated_plugin_placeholder": "워크플로 도구 이름 또는 appId를 입력하여 검색",
   "custom_plugin_associated_plugin_required": "연결된 워크플로 도구는 비워둘 수 없습니다",
+  "custom_plugin_associated_plugin_unpublished": "아직 게시되지 않은 워크플로 도구입니다. 먼저 도구를 게시하세요.",
   "custom_plugin_author_label": "작성자 이름",
   "custom_plugin_author_placeholder": "기본값은 시스템 이름",
   "custom_plugin_call_price_label": "호출 가격",

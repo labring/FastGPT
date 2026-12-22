@@ -115,6 +115,7 @@
   "custom_plugin_associated_plugin_label": "Bağlı iş akışı aracı",
   "custom_plugin_associated_plugin_placeholder": "İş akışı aracı adı veya appId girerek ara",
   "custom_plugin_associated_plugin_required": "Bağlı iş akışı aracı boş olamaz",
+  "custom_plugin_associated_plugin_unpublished": "Bu iş akışı aracı henüz yayımlanmadı. Önce aracı yayımlayın.",
   "custom_plugin_author_label": "Yazar adı",
   "custom_plugin_author_placeholder": "Varsayılan olarak sistem adı",
   "custom_plugin_call_price_label": "Çağrı fiyatı",

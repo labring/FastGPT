@@ -115,6 +115,7 @@
   "custom_plugin_associated_plugin_label": "Associated Workflow Tool",
   "custom_plugin_associated_plugin_placeholder": "Enter a workflow tool name or appId to search",
   "custom_plugin_associated_plugin_required": "Associated workflow tool cannot be empty",
+  "custom_plugin_associated_plugin_unpublished": "This workflow tool has not been published. Publish it first.",
   "custom_plugin_author_label": "Author Name",
   "custom_plugin_author_placeholder": "Default to system name",
   "custom_plugin_call_price_label": "Call Price",
