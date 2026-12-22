@@ -40,7 +40,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`buffer_id\` MEDIUMBLOB NOT NULL,
   \`buffer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`buffer_id\`, 256)) STORED NOT NULL,
   \`text\` MEDIUMTEXT NOT NULL,
-  \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED,
+  \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED NOT NULL,
   \`buffer\` LONGBLOB NOT NULL,
   \`create_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
@@ -93,8 +93,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`metadata\` JSON NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_images_expired_time\` (\`expired_time\`),
-  KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`),
-  KEY \`fg_images_create_time\` (\`create_time\`)
+  KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
   },

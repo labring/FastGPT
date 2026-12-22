@@ -3,7 +3,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlOceanBaseJsonValue
+  sqlOceanBaseJson
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -19,7 +19,7 @@ import { ImageTableName, type ImageDatabase, type ImageOceanBaseRow } from './ta
 
 const MAX_INDEXED_RELATED_ID_LENGTH = 512;
 
-type ImageSelectedRow = Omit<ImageOceanBaseRow, 'metadata'> & {
+type ImageSelectedRow = Omit<ImageOceanBaseRow, 'metadata' | 'related_id'> & {
   metadata: unknown;
   metadata_is_null: number;
   __db_now: Date;
@@ -100,7 +100,6 @@ export class OceanBaseImageRepository
       .select([
         '_id',
         'team_id',
-        'related_id',
         'create_time',
         'expired_time',
         'binary',
@@ -165,7 +164,7 @@ export class OceanBaseImageRepository
           create_time: createTime,
           expired_time: parsed.expiredTime ?? null,
           binary: parsed.binary,
-          metadata: sqlOceanBaseJsonValue(sanitizedMetadata)
+          metadata: sanitizedMetadata !== undefined ? sqlOceanBaseJson(sanitizedMetadata) : null
         })
         .execute()
     );
@@ -237,7 +236,7 @@ export class OceanBaseImageRepository
     }
 
     for (const overflowId of overflowIds) {
-      const encodedOverflowId = sqlOceanBaseJsonValue(overflowId);
+      const encodedOverflowId = sqlOceanBaseJson(overflowId);
       deletedCount += await this.deleteInBoundedBatches({
         executeBatch: (limit) =>
           executor

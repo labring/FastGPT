@@ -1115,6 +1115,23 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
         await expect(
           Reflect.apply(repo.deleteByDataIdPrefix, repo, [{ prefix: prefixA, maxRows: 10 }])
         ).rejects.toBeInstanceOf(RangeError);
+        // 传入未开启活跃事务的托管会话时同样必须 fail-closed 抛 RangeError。
+        const inactiveManaged = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'main',
+          nativeTx: undefined
+        });
+        try {
+          await expect(
+            repo.deleteByDataIdPrefix({
+              prefix: prefixA,
+              maxRows: 10,
+              tx: inactiveManaged.session
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+        } finally {
+          inactiveManaged.dispose('aborted');
+        }
         expect(
           (
             await repo.findActiveDataIds({
@@ -2101,6 +2118,31 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
             await sql`DROP TABLE IF EXISTS ${sql.table(ResourcePermissionTableName)}`.execute(obDb);
           }
         }, 60_000);
+
+        it('fails closed on oversized ttlMs instead of writing expire_at = NULL dead rows', async () => {
+          const dataId = 'ttl-overflow-dead-row';
+          const oversizedTtlMs = 1e15;
+          await expect(
+            repo.create({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.createIfInactive({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.upsert({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.updateIfActive({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          const row = await obDb
+            .selectFrom(TmpDataTableName)
+            .select(['_id', 'expire_at'])
+            .where('data_id', '=', Buffer.from(dataId, 'utf8'))
+            .executeTakeFirst();
+          expect(row).toBeUndefined();
+        });
       }
     });
   }

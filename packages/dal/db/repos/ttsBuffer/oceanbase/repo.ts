@@ -1,9 +1,10 @@
+import { sql, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   OceanBaseRepositoryBase,
-  sqlExactOceanBaseStringEq,
+  sqlOceanBaseBinary,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
@@ -98,7 +99,7 @@ export class OceanBaseTTSBufferRepository
       .where('text_hash', '=', textHash)
       // 生成列仅加速等值定位，同时回表做字节精确核对以规避理论哈希碰撞并保持 NO-PAD 与 NO_BACKSLASH_ESCAPES 语义
       .where('buffer_id', '=', Buffer.from(bufferId, 'utf8'))
-      .where(sqlExactOceanBaseStringEq('text', text));
+      .where(sql<SqlBool>`CAST(\`text\` AS BINARY) = ${sqlOceanBaseBinary(text)}`);
 
     if (validMinCreateTime !== undefined) {
       query = query.where('create_time', '>', validMinCreateTime);

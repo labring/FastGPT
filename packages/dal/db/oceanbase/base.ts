@@ -38,6 +38,13 @@ export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
 export const MAX_OCEANBASE_BIND_PARAMS = 10_000;
+/**
+ * 基于 `UTC_TIMESTAMP(3)` 的最大安全毫秒偏移（100 年 = `3_153_600_000_000` ms）。
+ * 保证 `DATE_ADD` / `DATE_SUB` 在当前及未来数个世纪内始终落在 OceanBase `DATETIME(3)` 合法范围
+ * （`1000-01-01 00:00:00.000` .. `9999-12-31 23:59:59.999`）且 `INTERVAL` 秒数远低于 `BIGINT` 上限，
+ * 防止溢出后静默求值为 `NULL`（如写入不可清理的 `expire_at = NULL` 死行）。
+ */
+export const MAX_UTC_TIMESTAMP_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 export const OCEANBASE_LIKE_ESCAPE_CHAR = '!' as const;
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
@@ -738,34 +745,6 @@ export const sqlCaseInsensitiveContains = (
 };
 
 /**
- * 构造无尾空格补齐（NO-PAD）且兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase 字符串等值比较条件。
- * 复用 `sqlOceanBaseUtf8Bin`（保留索引定位与反斜杠无损）与 `sqlOceanBaseBinary`（消除 `utf8mb4_bin` 默认 `PAD SPACE` 尾空格判等偏差）。
- */
-export const sqlExactOceanBaseStringEq = (column: string, value: string): RawBuilder<SqlBool> => {
-  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'exact string column'));
-  return sql<SqlBool>`(${colRef} = ${sqlOceanBaseUtf8Bin(value)} AND CAST(${colRef} AS BINARY) = ${sqlOceanBaseBinary(value)})`;
-};
-
-/**
- * 将 JS 值序列化为兼容 `NO_BACKSLASH_ESCAPES` 的 OceanBase `JSON` 字面量表达式（委托给 `sqlOceanBaseJsonLiteral`）。
- * - `undefined` 或无法被 `JSON.stringify` 序列化的值（如函数、symbol）返回 SQL `null`；
- * - JSON `null` 编码为 `'null'`，字符串标量编码为带引号的 JSON 字符串，保持 SQL `NULL` / JSON `null` / JSON 字符串语义分离；
- * - 已序列化的 JSON 文本请直接调用 `sqlOceanBaseJsonLiteral(jsonText)`，避免双重 JSON 编码。
- */
-export function sqlOceanBaseJsonValue(value: string): RawBuilder<string>;
-export function sqlOceanBaseJsonValue(value: unknown): RawBuilder<string> | null;
-export function sqlOceanBaseJsonValue(value: unknown): RawBuilder<string> | null {
-  if (value === undefined) {
-    return null;
-  }
-  const encoded = JSON.stringify(value);
-  if (encoded === undefined) {
-    return null;
-  }
-  return sqlOceanBaseJsonLiteral(encoded);
-}
-
-/**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
  *
  * 适用范围边界：
@@ -972,9 +951,9 @@ export const utcTimestampOffsetExpr = (
   offsetMs: number,
   direction: 'add' | 'sub' = 'add'
 ): RawBuilder<Date> => {
-  if (!Number.isFinite(offsetMs) || offsetMs <= 0) {
+  if (!Number.isFinite(offsetMs) || offsetMs <= 0 || offsetMs > MAX_UTC_TIMESTAMP_OFFSET_MS) {
     throw new RangeError(
-      `utcTimestampOffsetExpr offsetMs must be a positive finite number, got ${offsetMs}`
+      `utcTimestampOffsetExpr offsetMs must be a positive finite number <= ${MAX_UTC_TIMESTAMP_OFFSET_MS}, got ${offsetMs}`
     );
   }
   const seconds = Math.trunc(offsetMs / 1000);

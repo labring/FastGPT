@@ -27,6 +27,7 @@ import {
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
+  MAX_UTC_TIMESTAMP_OFFSET_MS,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
@@ -46,8 +47,8 @@ import {
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
-  sqlOceanBaseJsonValue,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseUtf8Bin,
+  utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -458,20 +459,61 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(preEncodedCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
     expect(preEncodedCompiled.parameters).toEqual([Buffer.from('{"k":"a\\\\b"}', 'utf8')]);
 
-    // sqlOceanBaseJsonValue 区分 SQL NULL（undefined / 不可序列化值）、JSON null、JSON 字符串标量与对象
-    expect(sqlOceanBaseJsonValue(undefined)).toBeNull();
-    expect(sqlOceanBaseJsonValue(() => undefined)).toBeNull();
-    expect(sqlOceanBaseJsonValue(Symbol('skip'))).toBeNull();
-    const jsonNullCompiled = sqlOceanBaseJsonValue(null)?.compile(codecMock.db);
-    expect(jsonNullCompiled?.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
-    expect(jsonNullCompiled?.parameters).toEqual([Buffer.from('null', 'utf8')]);
-    const jsonStringCompiled = sqlOceanBaseJsonValue('a\\b"c').compile(codecMock.db);
+    // sqlOceanBaseJson 统一绑定 UTF-8 Buffer 并显式 CAST AS JSON，不可序列化顶层值 fail-closed 抛 TypeError
+    const jsonNullCompiled = sqlOceanBaseJson(null).compile(codecMock.db);
+    expect(jsonNullCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonNullCompiled.parameters).toEqual([Buffer.from('null', 'utf8')]);
+    const jsonStringCompiled = sqlOceanBaseJson('a\\b"c').compile(codecMock.db);
     expect(jsonStringCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
     expect(jsonStringCompiled.parameters).toEqual([Buffer.from(JSON.stringify('a\\b"c'), 'utf8')]);
-    const jsonObjCompiled = sqlOceanBaseJsonValue({ path: 'x\\y', q: '"' })?.compile(codecMock.db);
-    expect(jsonObjCompiled?.parameters).toEqual([
+    const jsonObjCompiled = sqlOceanBaseJson({ path: 'x\\y', q: '"' }).compile(codecMock.db);
+    expect(jsonObjCompiled.parameters).toEqual([
       Buffer.from(JSON.stringify({ path: 'x\\y', q: '"' }), 'utf8')
     ]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(Symbol('skip'))).toThrow(TypeError);
+
+    // utcTimestampOffsetExpr 校验正有限数及 MAX_UTC_TIMESTAMP_OFFSET_MS 安全上限，避免溢出 DATETIME(3) 后静默求值为 NULL
+    const addSecCompiled = utcTimestampOffsetExpr(5_000, 'add').compile(codecMock.db);
+    expect(addSecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(addSecCompiled.parameters).toEqual([5]);
+    const addMicrosCompiled = utcTimestampOffsetExpr(500, 'add').compile(codecMock.db);
+    expect(addMicrosCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MICROSECOND)');
+    expect(addMicrosCompiled.parameters).toEqual([500_000]);
+    const addBothCompiled = utcTimestampOffsetExpr(1_250, 'add').compile(codecMock.db);
+    expect(addBothCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addBothCompiled.parameters).toEqual([1, 250_000]);
+    const subBothCompiled = utcTimestampOffsetExpr(1_250, 'sub').compile(codecMock.db);
+    expect(subBothCompiled.sql).toBe(
+      'DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(subBothCompiled.parameters).toEqual([1, 250_000]);
+    const maxAddCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'add').compile(
+      codecMock.db
+    );
+    expect(maxAddCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(maxAddCompiled.parameters).toEqual([MAX_UTC_TIMESTAMP_OFFSET_MS / 1000]);
+    const maxSubCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'sub').compile(
+      codecMock.db
+    );
+    expect(maxSubCompiled.sql).toBe('DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(maxSubCompiled.parameters).toEqual([MAX_UTC_TIMESTAMP_OFFSET_MS / 1000]);
+    for (const invalidOffset of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      MAX_UTC_TIMESTAMP_OFFSET_MS + 1,
+      1e15,
+      Number.MAX_SAFE_INTEGER
+    ]) {
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'add')).toThrow(RangeError);
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'sub')).toThrow(RangeError);
+    }
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');

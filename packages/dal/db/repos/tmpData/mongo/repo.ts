@@ -416,7 +416,7 @@ export class MongoTmpDataRepository
   }: DeleteTmpDataByPrefixParams): Promise<number> {
     const txOpts = this.txOpts(tx);
     if (maxRows !== undefined) {
-      if (tx === undefined) {
+      if (!this.isInActiveTransaction(txOpts)) {
         throw new RangeError('deleteByDataIdPrefix maxRows requires an active transaction (tx)');
       }
       if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
@@ -450,7 +450,7 @@ export class MongoTmpDataRepository
       }
       return deletedCount;
     }
-    if (tx !== undefined) {
+    if (this.isInActiveTransaction(txOpts)) {
       return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
     }
 

@@ -165,7 +165,7 @@ export class OceanBaseTimerLockRepository
       );
     }
 
-    if (tx !== undefined) {
+    if (this.isInActiveTransaction(tx)) {
       const existing = await executor
         .selectFrom(TimerLockTableName)
         .select(['_id'])

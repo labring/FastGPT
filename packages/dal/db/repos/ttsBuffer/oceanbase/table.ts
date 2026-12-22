@@ -1,4 +1,4 @@
-import type { Generated, GeneratedAlways } from 'kysely';
+import type { GeneratedAlways } from 'kysely';
 
 export const TTSBufferTableName = 'buffer_tts';
 
@@ -7,7 +7,7 @@ export type TTSBufferOceanBaseRow = {
   buffer_id: Buffer;
   buffer_id_hash: GeneratedAlways<string>;
   text: string;
-  text_hash: Generated<string>;
+  text_hash: GeneratedAlways<string>;
   buffer: Buffer;
   create_time: Date | null;
 };
@@ -30,7 +30,7 @@ export const TTS_BUFFER_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`buffer_tts
   \`buffer_id\` MEDIUMBLOB NOT NULL,
   \`buffer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`buffer_id\`, 256)) STORED NOT NULL,
   \`text\` MEDIUMTEXT NOT NULL,
-  \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED,
+  \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED NOT NULL,
   \`buffer\` LONGBLOB NOT NULL,
   \`create_time\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),

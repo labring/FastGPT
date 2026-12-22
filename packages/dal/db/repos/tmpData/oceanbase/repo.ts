@@ -8,7 +8,7 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   sqlBinaryLikeWithEscape,
-  sqlOceanBaseJsonValue,
+  sqlOceanBaseJson,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
@@ -71,14 +71,9 @@ const buildJsonMatchConditions = (match?: TmpDataDataMatch): RawBuilder<SqlBool>
         sql<SqlBool>`(JSON_EXTRACT(\`data\`, ${jsonPath}) IS NULL OR JSON_TYPE(JSON_EXTRACT(\`data\`, ${jsonPath})) = 'NULL')`
       );
     } else {
-      const encodedValue = sqlOceanBaseJsonValue(condition.value);
-      if (encodedValue === null) {
-        conditions.push(
-          sql<SqlBool>`(JSON_EXTRACT(\`data\`, ${jsonPath}) IS NULL OR JSON_TYPE(JSON_EXTRACT(\`data\`, ${jsonPath})) = 'NULL')`
-        );
-      } else {
-        conditions.push(sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = ${encodedValue}`);
-      }
+      conditions.push(
+        sql<SqlBool>`JSON_EXTRACT(\`data\`, ${jsonPath}) = ${sqlOceanBaseJson(condition.value)}`
+      );
     }
   }
   return conditions;
@@ -151,7 +146,7 @@ export class OceanBaseTmpDataRepository
           .values({
             _id: id,
             data_id: Buffer.from(parsed.dataId, 'utf8'),
-            data: sqlOceanBaseJsonValue(parsed.data),
+            data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
             expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
           })
           .execute(),
@@ -191,7 +186,7 @@ export class OceanBaseTmpDataRepository
 
       const existing = lockedRows[0];
       if (existing !== undefined) {
-        if (tx !== undefined) {
+        if (this.isInActiveTransaction(tx)) {
           const { expire_at: expireAt } = this.parseRow(existing, TmpDataActiveProbeRowSchema);
           if (expireAt.getTime() > existing.__db_now.getTime()) {
             return null;
@@ -201,7 +196,7 @@ export class OceanBaseTmpDataRepository
           const updateRes = await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
-              data: sqlOceanBaseJsonValue(parsed.data),
+              data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
               expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
@@ -242,7 +237,7 @@ export class OceanBaseTmpDataRepository
               .values({
                 _id: id,
                 data_id: dataIdBytes,
-                data: sqlOceanBaseJsonValue(parsed.data),
+                data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
                 expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
               })
               .execute(),
@@ -299,7 +294,7 @@ export class OceanBaseTmpDataRepository
           await activeExecutor
             .updateTable(TmpDataTableName)
             .set({
-              data: sqlOceanBaseJsonValue(parsed.data),
+              data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
               expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
             })
             .where('_id', '=', existing._id)
@@ -317,7 +312,7 @@ export class OceanBaseTmpDataRepository
                 .values({
                   _id: id,
                   data_id: dataIdBytes,
-                  data: sqlOceanBaseJsonValue(parsed.data),
+                  data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
                   expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
                 })
                 .execute(),
@@ -360,7 +355,7 @@ export class OceanBaseTmpDataRepository
     const result = await executor
       .updateTable(TmpDataTableName)
       .set({
-        data: sqlOceanBaseJsonValue(parsed.data),
+        data: parsed.data !== undefined ? sqlOceanBaseJson(parsed.data) : null,
         expire_at: utcTimestampOffsetExpr(parsed.ttlMs, 'add')
       })
       .where('data_id_hash', '=', hashStr(parsed.dataId))
@@ -505,7 +500,7 @@ export class OceanBaseTmpDataRepository
   }: DeleteTmpDataByPrefixParams): Promise<number> {
     const executor = this.db(tx);
     if (maxRows !== undefined) {
-      if (tx === undefined) {
+      if (!this.isInActiveTransaction(tx)) {
         throw new RangeError('deleteByDataIdPrefix maxRows requires an active transaction (tx)');
       }
       if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
@@ -592,7 +587,7 @@ export class OceanBaseTmpDataRepository
 
       const updateRes = await activeExecutor
         .updateTable(TmpDataTableName)
-        .set({ data: sqlOceanBaseJsonValue(nextData) })
+        .set({ data: sqlOceanBaseJson(nextData) })
         .where('_id', '=', existing._id)
         .where('expire_at', '>', sql<Date>`UTC_TIMESTAMP(3)`)
         .executeTakeFirst();

@@ -30,6 +30,5 @@ export const IMAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`images\` (
   \`metadata\` JSON NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_images_expired_time\` (\`expired_time\`),
-  KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`),
-  KEY \`fg_images_create_time\` (\`create_time\`)
+  KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

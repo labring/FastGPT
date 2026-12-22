@@ -52,7 +52,7 @@ describe('ImageRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(IMAGE_OCEANBASE_DDL).toContain('`metadata` JSON NULL');
     expect(IMAGE_OCEANBASE_DDL).toContain('KEY `fg_images_expired_time` (`expired_time`)');
     expect(IMAGE_OCEANBASE_DDL).toContain('KEY `fg_images_team_related` (`team_id`, `related_id`)');
-    expect(IMAGE_OCEANBASE_DDL).toContain('KEY `fg_images_create_time` (`create_time`)');
+    expect(IMAGE_OCEANBASE_DDL).not.toContain('fg_images_create_time');
     expect(IMAGE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
   });
 

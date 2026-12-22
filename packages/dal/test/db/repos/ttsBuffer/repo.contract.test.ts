@@ -46,7 +46,7 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(TTS_BUFFER_OCEANBASE_DDL).not.toContain('VARBINARY(');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`text` MEDIUMTEXT NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
-      '`text_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`text`, 256)) STORED'
+      '`text_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`text`, 256)) STORED NOT NULL'
     );
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer` LONGBLOB NOT NULL');
     expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
@@ -168,6 +168,7 @@ describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(readQueries[0]).toContain('`buffer_id_hash` = ?');
     expect(readQueries[0]).toContain('`buffer_id` = ?');
     expect(readQueries[0]).toContain('`text_hash` = ?');
+    expect(readQueries[0]).toContain('CAST(`text` AS BINARY) = CAST(? AS BINARY)');
     expect(readQueries[0]).toContain('`create_time` > ?');
     expect(readQueries[0]).toContain('order by `create_time` desc, `_id` desc limit ?');
 

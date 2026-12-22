@@ -433,7 +433,7 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
               type: Buffer.from(`noise-type-${i % 5}`, 'utf8'),
               key: Buffer.from(`noise-key-${i}`, 'utf8'),
               count: 1,
-              create_time: new Date(now.getTime() + 60_000)
+              create_time: new Date(now.getTime() - (i % 5_900))
             });
           }
           const targetId = createEntityId();
@@ -567,6 +567,19 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           expect(cleanupPlans).toHaveLength(1);
           expect(cleanupPlans[0]?.plan).toContain('fg_count_limits_create_time');
           expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+        });
+
+        it('fails closed on oversized ttlMs instead of evaluating DATE_SUB to NULL', async () => {
+          const oversizedTtlMs = 1e15;
+          await expect(
+            repo.findByTypeAndKey({ type: 'ttl-overflow', key: 'k1', ttlMs: oversizedTtlMs })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(repo.findByKey({ key: 'k1', ttlMs: oversizedTtlMs })).rejects.toBeInstanceOf(
+            RangeError
+          );
+          await expect(
+            repo.deleteExpiredBefore({ ttlMs: oversizedTtlMs, limit: 10 })
+          ).rejects.toBeInstanceOf(RangeError);
         });
 
         it('round-trips backslash, quote, emoji (2048B), >4KB, and trailing-space keys under NO_BACKSLASH_ESCAPES', async () => {

@@ -680,6 +680,20 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           await expireBeforeReadback(staleTimerId, 'tok-preempt', 'preempt');
           expect((await repo.findById({ id: staleId }))?.ownerToken).toBe('tok-preempt');
         });
+
+        it('fails closed on oversized ttlMs instead of writing expired_time = NULL', async () => {
+          const timerId = 'ttl-overflow-lock';
+          await expect(
+            repo.tryAcquire({ data: { timerId, ttlMs: 1e15, ownerToken: 'tok-overflow' } })
+          ).rejects.toBeInstanceOf(RangeError);
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const row = await obDb
+            .selectFrom(TimerLockTableName)
+            .select(['_id'])
+            .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
+            .executeTakeFirst();
+          expect(row).toBeUndefined();
+        });
       }
 
       it('normalizes IDs, handles CRUD lookups, reads legacy rows without ownerToken, and fails fast on corrupted rows', async () => {
