@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { AppTemplateUserGuideSchema } from '@fastgpt/global/core/app/type';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  AppTemplateUserGuideOptionalReadSchema,
+  AppTemplateUserGuideSchema
+} from '@fastgpt/global/core/app/type';
 import { UserTagsSchema, type UserTagsType } from '@fastgpt/global/support/user/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { WorkflowTemplateBasicType } from '@fastgpt/global/core/workflow/type';
@@ -10,29 +14,14 @@ import type { DbSession } from '../../types';
 /** 应用模板全量读取的默认及最大单批大小，防止单次游标查询负载过大。 */
 export const MAX_APP_TEMPLATE_LIST_LIMIT = 1000;
 
-export const AppTemplateUnsettableFieldSchema = z.enum([
-  'name',
-  'intro',
-  'avatar',
-  'author',
-  'tags',
-  'type',
-  'userGuide',
-  'workflow'
-]);
+export const AppTemplateUnsettableFieldSchema = strictEnum(
+  ['name', 'intro', 'avatar', 'author', 'tags', 'type', 'userGuide', 'workflow'] as const,
+  {
+    reason: '应用模板 $unset 字段白名单，写路径强校验禁止非法字段清理'
+  }
+);
 
 export type AppTemplateUnsettableField = z.output<typeof AppTemplateUnsettableFieldSchema>;
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide（含 content/link 为 null），共享 SSOT 类型枚举
-const AppTemplateUserGuideReadItemSchema = AppTemplateUserGuideSchema.extend({
-  content: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.content),
-  link: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.link)
-});
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide，降级为 undefined
-const AppTemplateUserGuideReadSchema = optionalNullToUndefined(
-  AppTemplateUserGuideReadItemSchema
-).catch(undefined);
 
 // 兼容历史空值 `null` 以及未来已下线的枚举标签，过滤保留仍有效的 UserTags
 const AppTemplateUserTagListReadSchema = optionalNullToUndefined(
@@ -69,7 +58,7 @@ export const AppTemplateReadSchema = z.object({
   hideTags: AppTemplateUserTagListReadSchema,
   recommendText: optionalNullToUndefined(z.string()),
   experienceUrl: optionalNullToUndefined(z.string()),
-  userGuide: AppTemplateUserGuideReadSchema,
+  userGuide: AppTemplateUserGuideOptionalReadSchema,
   isQuickTemplate: optionalNullToUndefined(z.boolean()),
   order: optionalNullToUndefined(z.number()),
   workflow: optionalNullToUndefined(AppTemplateWorkflowReadSchema)

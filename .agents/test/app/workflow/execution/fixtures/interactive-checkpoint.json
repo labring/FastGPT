@@ -343,6 +343,13 @@
           "description": "workflow:form_input_result_tip",
           "valueType": "object",
           "type": "static"
+        },
+        {
+          "id": "value",
+          "key": "value",
+          "type": "static",
+          "valueType": "string",
+          "label": "value"
         }
       ],
       "nodeId": "Form",

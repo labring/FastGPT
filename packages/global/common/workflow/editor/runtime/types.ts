@@ -173,28 +173,6 @@ export type DocumentReadApi = {
   }) => number;
 };
 
-/** Issue module 需要的 Reference 只读窄接口。 */
-export type ReferenceReadApi = {
-  readonly getFieldStatuses: (
-    nodeId: string,
-    field: FlowNodeInputItemType | FlowNodeOutputItemType
-  ) => WorkflowReferenceStatus[];
-  /**
-   * 任意值的引用状态集合。ifElse 条件与 variableUpdate 条目的引用嵌在结构化 value 里，
-   * 不是独立字段，因此按值判定；来源范围与类型兼容规则和整字段完全一致。
-   */
-  readonly getValueStatuses: (args: {
-    value: unknown;
-    targetNodeId: string;
-    targetType?: WorkflowIOValueTypeEnum;
-    allowAllSourceTypes?: boolean;
-    /** 字面量字段只扫描文本插值。 */
-    includeCanonicalReferences?: boolean;
-  }) => WorkflowReferenceStatus[];
-  /** 引用来源的值类型；来源不存在时返回 undefined，调用方按 any 处理。 */
-  readonly getReferenceValueType: (reference: unknown) => WorkflowIOValueTypeEnum | undefined;
-};
-
 /**
  * 事务级 staging 上下文。Runtime Core 创建，按命令归属交给对应 module 的 reducer。
  * reducer 只写 `working` 中自己负责的记录，并把结果登记到 `meta`。

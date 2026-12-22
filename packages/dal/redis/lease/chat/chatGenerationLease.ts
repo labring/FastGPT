@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import { z } from 'zod';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../../adapter';
@@ -45,9 +46,7 @@ export type ChatGenerationLeaseCacheOptions = {
 export const getChatGenerationLeaseKey = (params: ChatGenerationLeaseParams) => {
   const parsed = ChatGenerationLeaseParamsSchema.parse(params);
   // Mongo ObjectId 大小写等价，避免同一资源因请求参数大小写不同而查到另一条 lease。
-  const sourceId = /^[0-9a-f]{24}$/i.test(parsed.sourceId)
-    ? parsed.sourceId.toLowerCase()
-    : parsed.sourceId;
+  const sourceId = normalizeEntityId(parsed.sourceId);
   return asRedisLogicalKey(
     `${CHAT_GENERATION_LEASE_PREFIX}:${parsed.sourceType}:${sourceId}:${parsed.chatId}`
   );

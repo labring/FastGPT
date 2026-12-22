@@ -7,6 +7,7 @@ import type {
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
@@ -68,7 +69,8 @@ const getMutationScope = (
       filter: { scope: ModelScopeEnum.system }
     };
   }
-  const { teamId, tmbId } = owner;
+  const teamId = normalizeEntityId(String(owner.teamId));
+  const tmbId = normalizeEntityId(String(owner.tmbId));
   return {
     context: { scope: ModelScopeEnum.team, teamId },
     filter: { scope: ModelScopeEnum.team, teamId, tmbId }
@@ -78,7 +80,7 @@ const getMutationScope = (
 /** 渠道按 system / 成员分组路由；system 渠道不按成员分组，tmbId 不参与路由。 */
 const getChannelScope = (owner: ModelMutationOwner) =>
   owner.channelType === 'team'
-    ? { channelType: 'team' as const, tmbId: owner.tmbId }
+    ? { channelType: 'team' as const, tmbId: normalizeEntityId(String(owner.tmbId)) }
     : { channelType: 'system' as const, tmbId: '' };
 
 /** 提交后刷新本地目录；跨实例一致性由事务中的目录修订号负责，不再删除所有成员的权限缓存。 */
@@ -103,6 +105,7 @@ export const updateModel = async ({
       const aiModelRepo = injectRepo(AIModelRepoToken);
       const existing = await aiModelRepo.findByIdInScope({ modelId, scope: filter, tx });
       if (!existing) throw new UserError(ModelErrEnum.unExist);
+      const canonicalModelId = existing._id;
       if (existing.type !== modelData.type) throw new UserError('Model type cannot be changed');
       const newModel = modelData.model?.trim() ?? existing.model;
       if (
@@ -110,7 +113,7 @@ export const updateModel = async ({
         (await aiModelRepo.existsByModelNameInScope({
           scope: filter,
           model: newModel,
-          excludeModelId: modelId,
+          excludeModelId: canonicalModelId,
           tx
         }))
       )
@@ -124,16 +127,16 @@ export const updateModel = async ({
           : normalizedModelData;
       const patch = getModelConfigUpdate(persistedModelData);
       const updated = await aiModelRepo.updateConfigInScope({
-        modelId,
+        modelId: canonicalModelId,
         scope: filter,
         patch,
         tx
       });
       if (updated.matchedCount !== 1) throw new UserError(ModelErrEnum.unExist);
       return {
-        change: { modelId, oldModel: existing.model, newModel },
+        change: { modelId: canonicalModelId, oldModel: existing.model, newModel },
         issueChanges: collectModelStatusChange({
-          modelId,
+          modelId: canonicalModelId,
           modelScope: context.scope,
           revision,
           before: existing,
@@ -145,7 +148,7 @@ export const updateModel = async ({
         existingSnapshot: existing,
         persistedSnapshot: persistedModelData,
         auditModel: {
-          modelId,
+          modelId: canonicalModelId,
           name: persistedModelData.name,
           model: newModel,
           provider: persistedModelData.provider
@@ -187,27 +190,33 @@ export const updateModelStatus = async ({
   // 只有已完成团队 owner/root 鉴权的引用替换入口使用团队级写入。
   const { context, filter } =
     'allTeamMembers' in owner
-      ? {
-          context: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies ModelCatalogScope,
-          filter: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies AIModelScopeFilter
-        }
+      ? (() => {
+          const teamId = normalizeEntityId(String(owner.teamId));
+          return {
+            context: { scope: ModelScopeEnum.team, teamId } satisfies ModelCatalogScope,
+            filter: { scope: ModelScopeEnum.team, teamId } satisfies AIModelScopeFilter
+          };
+        })()
       : getMutationScope(owner);
   const { changedModels } = await runModelTransactionWithIssueScan(
     context,
     async (tx, revision) => {
       const aiModelRepo = injectRepo(AIModelRepoToken);
+      const normalizedModelIds = [...new Set(modelIds.map(normalizeEntityId))];
       const existing = await aiModelRepo.listStatusSummariesByIdsInScope({
-        modelIds,
+        modelIds: normalizedModelIds,
         scope: filter,
         tx
       });
       const result = await aiModelRepo.updateActiveStatusByIdsInScope({
-        modelIds,
+        modelIds: normalizedModelIds,
         scope: filter,
         isActive,
         tx
       });
-      if (result.matchedCount !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
+      if (result.matchedCount !== normalizedModelIds.length) {
+        throw new UserError(ModelErrEnum.unExist);
+      }
       return {
         changedModels: existing.filter((item) => Boolean(item.isActive) !== isActive),
         issueChanges: existing.flatMap((record) =>
@@ -257,18 +266,21 @@ export const updateModelOrder = async ({
       const modelDocuments = await aiModelRepo.listSortOrdersInScope({ scope: filter, tx });
       const currentIds = sortModelOrderItems(
         modelDocuments.map(({ _id, sortOrder }) => ({ modelId: _id, sortOrder }))
-      ).map(({ modelId }) => modelId);
+      ).map(({ modelId }) => normalizeEntityId(modelId));
       const currentIdSet = new Set(currentIds);
+      const normalizedModelIds = modelIds.map(normalizeEntityId);
       if (
-        modelIds.length !== currentIds.length ||
-        new Set(modelIds).size !== modelIds.length ||
-        modelIds.some((modelId) => !currentIdSet.has(modelId))
+        normalizedModelIds.length !== currentIds.length ||
+        new Set(normalizedModelIds).size !== normalizedModelIds.length ||
+        normalizedModelIds.some((modelId) => !currentIdSet.has(modelId))
       ) {
         throw new UserError(ModelErrEnum.unExist);
       }
 
-      const modelById = new Map(modelDocuments.map(({ _id, sortOrder }) => [_id, { sortOrder }]));
-      const updates = modelIds.flatMap((modelId, index) => {
+      const modelById = new Map(
+        modelDocuments.map(({ _id, sortOrder }) => [normalizeEntityId(_id), { sortOrder }])
+      );
+      const updates = normalizedModelIds.flatMap((modelId, index) => {
         const sortOrder = index + 1;
         if (modelById.get(modelId)?.sortOrder === sortOrder) return [];
         return [{ modelId, sortOrder }];
@@ -470,13 +482,17 @@ export const deleteModels = async ({
 }: { modelIds: string[]; audit?: ModelAuditActor } & ModelMutationOwner): Promise<string[]> => {
   const { context, filter } = getMutationScope(owner);
   const { models } = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
+    const normalizedModelIds = [...new Set(modelIds.map(normalizeEntityId))];
     const records = await injectRepo(AIModelRepoToken).listStatusSummariesByIdsInScope({
-      modelIds,
+      modelIds: normalizedModelIds,
       scope: filter,
       tx
     });
-    if (records.length !== new Set(modelIds).size) throw new UserError(ModelErrEnum.unExist);
-    await deleteModelRecords(modelIds, tx);
+    if (records.length !== normalizedModelIds.length) throw new UserError(ModelErrEnum.unExist);
+    await deleteModelRecords(
+      records.map((record) => record._id),
+      tx
+    );
     return {
       models: records,
       issueChanges: records.flatMap((record) =>
@@ -522,10 +538,10 @@ export const listCurrentBindingIds = async ({
     scope: filter,
     models: models.map(({ model }) => model)
   });
-  const idsByName = new Map(live.map(({ model, _id }) => [model, _id]));
+  const idsByName = new Map(live.map(({ model, _id }) => [model, normalizeEntityId(_id)]));
   return new Set(
     models
-      .filter(({ model, modelId }) => idsByName.get(model) === modelId)
+      .filter(({ model, modelId }) => idsByName.get(model) === normalizeEntityId(modelId))
       .map(({ modelId }) => modelId)
   );
 };

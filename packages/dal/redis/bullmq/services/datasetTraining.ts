@@ -15,7 +15,7 @@ const getQueue = (): Queue<DatasetTrainingJobData> =>
 const enqueueBatch = (collectionIds: string[]) =>
   getQueue().addBulk(
     collectionIds.map((id) => {
-      const collectionId = ObjectIdSchema.parse(id).toLowerCase();
+      const collectionId = ObjectIdSchema.parse(id);
       return {
         name: QueueNames.datasetTraining,
         data: { collectionId },

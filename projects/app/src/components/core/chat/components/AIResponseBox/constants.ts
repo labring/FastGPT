@@ -1,4 +1,8 @@
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import type {
+  AgentPlanStepStatusReadType,
+  AgentPlanStepStatusType
+} from '@fastgpt/global/core/ai/agent/type';
 
 export const accordionButtonStyle = {
   w: 'auto',
@@ -86,10 +90,7 @@ export const processingContentClipStyle = {
 
 export const AGENT_PLAN_ASK_OTHER_OPTION_VALUE = '__fastgpt_agent_plan_ask_other__';
 
-export const planStepStatusStyle: Record<
-  AgentPlanType['steps'][number]['status'],
-  { dot: string; line?: string }
-> = {
+const planStepStatusStyle: Record<AgentPlanStepStatusType, { dot: string; line?: string }> = {
   pending: {
     dot: 'myGray.300'
   },
@@ -106,6 +107,20 @@ export const planStepStatusStyle: Record<
   skipped: {
     dot: 'orange.400'
   }
+};
+
+const UNKNOWN_PLAN_STEP_STATUS_STYLE: { dot: string; line?: string } = {
+  dot: 'myGray.300'
+};
+
+/** 将计划步骤状态（含跨版本未知状态）映射为视觉样式，避免渲染层直接字典索引抛出 TypeError。 */
+export const getPlanStepStatusStyle = (
+  status: AgentPlanStepStatusReadType
+): { dot: string; line?: string } => {
+  if (status === UNKNOWN_ENUM_VALUE) {
+    return UNKNOWN_PLAN_STEP_STATUS_STYLE;
+  }
+  return planStepStatusStyle[status] ?? UNKNOWN_PLAN_STEP_STATUS_STYLE;
 };
 
 export const planStepPulseAfterStyle = {

@@ -227,6 +227,14 @@ export const DatasetSchema = z
     createTime: z.coerce.date().meta({ description: '创建时间' }),
     updateTime: z.coerce.date().meta({ description: '更新时间' }),
     inheritPermission: z.boolean().meta({ description: '继承权限' }),
+    collectionPermissionTask: z
+      .object({
+        enable: z
+          .boolean()
+          .meta({ description: '正在开启文档权限，false 表示正在清理', example: true })
+      })
+      .optional()
+      .meta({ description: '文档权限切换中，仅公开方向', example: { enable: true } }),
     collectionPermissionEnabled: z
       .boolean()
       .optional()
@@ -360,7 +368,16 @@ export type DatasetCollectionTypeRead = z.infer<typeof DatasetCollectionTypeRead
 export const DatasetCollectionSyncResultReadSchema = fallbackEnum(DatasetCollectionSyncResultEnum);
 export type DatasetCollectionSyncResultRead = z.infer<typeof DatasetCollectionSyncResultReadSchema>;
 
-/** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
+/** 重训只暂存本轮解析所需的参数，解析成功前保留原文档的有效配置。 */
+export const DatasetRetrainSettingsSchema = ChunkSettingsSchema.extend({
+  customPdfParse: z.boolean().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
+});
+
+/** 待执行参数原样读取。未知模式和显式 null 必须留给 Worker 校验，不能在读取时降级为缺省模式。 */
+export const DatasetRetrainSettingsReadSchema = z.record(z.string(), z.unknown());
+
+/** 文档本轮训练的持久状态，仅供训练消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
   status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
@@ -371,6 +388,7 @@ export const DatasetCollectionTrainingSchema = z.object({
       rawTextS3Key: z.string().min(1).optional(),
       pendingName: z.string().optional(),
       clearBeforePromote: z.boolean().optional(),
+      retrainSettings: DatasetRetrainSettingsReadSchema.optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
@@ -387,7 +405,7 @@ export const DatasetCollectionTrainingSchema = z.object({
 export type DatasetCollectionParsePayload = Pick<
   NonNullable<z.infer<typeof DatasetCollectionTrainingSchema>['parse']>,
   'rawTextS3Key' | 'pendingName' | 'clearBeforePromote'
->;
+> & { retrainSettings?: z.infer<typeof DatasetRetrainSettingsSchema> };
 
 export const DatasetCollectionSchema = ChunkSettingsReadSchema.omit({
   trainingType: true
@@ -838,7 +856,7 @@ export type DatasetFileSchemaType = z.infer<typeof DatasetFileSchema>;
 
 /* ============= search =============== */
 export const DatasetSearchModeWriteSchema = strictEnum(DatasetSearchModeEnum, {
-  reason: '知识库检索模式入参决定召回链路与多库向量模型一致性校验，非法值须返回 400'
+  reason: '知识库检索模式入参决定召回链路与自动重排策略，非法值须返回 400'
 });
 export const DatasetSearchModeReadSchema = fallbackEnum(DatasetSearchModeEnum);
 

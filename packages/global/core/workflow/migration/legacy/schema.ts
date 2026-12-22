@@ -2,10 +2,11 @@ import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
 import { AppChatConfigTypeSchema, AppQGConfigTypeSchema } from '../../../app/type';
 import { ToolSetToolSummarySchema } from '../../../app/tool/toolSet/type';
-import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../node/constant';
-import { FlowNodeInputItemTypeSchema } from '../../type/io';
+import { FlowNodeTypeEnum } from '../../node/constant';
+import { FlowNodeInputItemTypeSchema, FlowNodeInputTypeWriteSchema } from '../../type/io';
 import { StoreEdgeItemTypeSchema } from '../../type/edge';
 import {
+  FlowNodeTypeWriteSchema,
   HttpToolSetNodeConfigSchema,
   HttpToolSetRuntimeConfigSchema,
   McpToolSetNodeConfigSchema,
@@ -50,7 +51,7 @@ const LegacyAppChatConfigSchema = AppChatConfigTypeSchema.omit({ questionGuide: 
 export const LegacyFlowNodeInputItemSchema = FlowNodeInputItemTypeSchema.omit({
   renderTypeList: true
 }).extend({
-  renderTypeList: z.array(z.enum(FlowNodeInputTypeEnum)).optional(),
+  renderTypeList: z.array(FlowNodeInputTypeWriteSchema).optional(),
   isToolParam: BoolSchema.optional().meta({
     description: '历史工具输入默认由 Agent 生成标记',
     deprecated: true
@@ -68,7 +69,7 @@ const LegacyStoreNodeItemBaseSchema = StoreNodeItemBaseSchema.omit({
   inputs: true
 }).safeExtend({
   flowNodeType: z.union([
-    z.enum(FlowNodeTypeEnum),
+    FlowNodeTypeWriteSchema,
     z.literal('userGuide'),
     z.literal('pluginConfig')
   ]),

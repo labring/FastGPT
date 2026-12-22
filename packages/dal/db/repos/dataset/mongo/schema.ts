@@ -1,3 +1,4 @@
+import type { CollectionPermissionTask, DatasetRebuildTask } from '../repo.type';
 import { Schema } from 'mongoose';
 import {
   datasetModelSlotValues,
@@ -93,11 +94,14 @@ export type DatasetMongoDoc = {
     url: string;
     selector?: string;
   } | null;
+  websiteRebuildPending?: boolean;
   chunkSettings?: ChunkSettingsType | null;
   sangforFileParseConfig?: IultmzhFileParseConfigType | null;
   inheritPermission?: boolean | null;
   collectionPermissionEnabled?: boolean | null;
   collectionPermissionVersion?: number | null;
+  rebuildTask?: DatasetRebuildTask & { updatedAt: Date };
+  collectionPermissionTask?: CollectionPermissionTask & { updatedAt: Date };
   syncScopeVersion?: number | null;
   vectorData?: DatasetVectorData | null;
   apiDatasetServer?: ApiDatasetServerType | null;
@@ -199,6 +203,7 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
         }
       }
     },
+    websiteRebuildPending: Boolean,
     chunkSettings: {
       type: DatasetChunkSettingsMongoSchema
     },
@@ -219,6 +224,54 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
     collectionPermissionEnabled: {
       type: Boolean,
       default: false
+    },
+    rebuildTask: {
+      type: new Schema(
+        {
+          runId: String,
+          step: Number,
+          kind: String,
+          vectorModelId: String,
+          tmbId: String,
+          disableImageIndex: Boolean,
+          synonymVersion: Number,
+          collectionId: String,
+          dataId: String,
+          affectedDataCount: Number,
+          updatedAt: Date
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
+    collectionPermissionTask: {
+      type: new Schema(
+        {
+          enable: { type: Boolean, required: true },
+          progress: {
+            type: new Schema(
+              {
+                runId: { type: String, required: true },
+                actorTmbId: String,
+                step: { type: Number, required: true },
+                cursor: String,
+                offset: Number,
+                building: Boolean,
+                source: String,
+                managed: {
+                  type: new Schema({ patch: { type: Object, required: true } }, { _id: false }),
+                  default: undefined
+                }
+              },
+              { _id: false }
+            ),
+            required: true
+          },
+          updatedAt: { type: Date, required: true }
+        },
+        { _id: false }
+      ),
+      default: undefined
     },
     // 内部事务版本：创建 ACL 与权限启停写同一 dataset，避免关闭态新集合漏入启用快照。
     collectionPermissionVersion: {
@@ -287,6 +340,20 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
   datasource: 'main',
   schema: DatasetMongoSchema,
   indexes: [
+    {
+      key: { 'rebuildTask.updatedAt': 1 },
+      options: {
+        name: 'fg_dataset_rebuild_task',
+        partialFilterExpression: { 'rebuildTask.updatedAt': { $exists: true } }
+      }
+    },
+    {
+      key: { 'collectionPermissionTask.updatedAt': 1 },
+      options: {
+        name: 'fg_dataset_permission_task',
+        partialFilterExpression: { 'collectionPermissionTask.updatedAt': { $exists: true } }
+      }
+    },
     { key: { teamId: 1, createTime: 1 } },
     { key: { teamId: 1, updateTime: -1 } },
     {

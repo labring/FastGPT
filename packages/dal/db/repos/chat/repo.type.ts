@@ -178,6 +178,7 @@ export type ChatAuthCheckDTO = z.infer<typeof ChatAuthCheckReadSchema>;
  */
 export const ChatPublishSourceGuardReadSchema = z
   .object({
+    cleanupId: EntityIdStringSchema.optional(),
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     publishSource: optionalNullToUndefined(ChatRawPublishSourceReadSchema),
@@ -248,6 +249,7 @@ export type ChatLogPushDTO = z.infer<typeof ChatLogPushReadSchema>;
 /** 会话批量硬删前归属校验窄读模型。 */
 export const ChatAccessRecordReadSchema = z
   .object({
+    cleanupId: EntityIdStringSchema.optional(),
     chatId: z.string(),
     teamId: EntityIdSchema,
     tmbId: OptionalStringifiedIdSchema,
@@ -372,6 +374,13 @@ export type ChatExpiredCleanupItemDTO = z.infer<typeof ChatExpiredCleanupItemRea
 // ---------------------------------------------------------------------------
 // 领域入参 & 写契约（DB 无关，写边界严格校验）
 // ---------------------------------------------------------------------------
+
+export const ChatCleanupBatchSchema = z.object({
+  cleanupId: EntityIdStringSchema,
+  sourceId: EntityIdSchema,
+  sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app)
+});
+export type ChatCleanupBatch = z.infer<typeof ChatCleanupBatchSchema>;
 
 export type ChatSourceScope = {
   sourceType: ChatSourceTypeEnum;
@@ -676,8 +685,19 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /** 只对需要跨事务的会话标删，保留原逻辑键直到子表和文件登记完成。 */
+  markCleanupBatch: (
+    params: ChatCleanupBatch & { chatIds: string[]; scope?: ChatOwnerAccessScope; tx: DbSession }
+  ) => Promise<number>;
+  listCleanupBatch: (
+    params: ChatCleanupBatch & { tx?: DbSession }
+  ) => Promise<ChatAccessRecordDTO[]>;
+  iteratePendingCleanups: (staleAfterMs: number) => AsyncIterable<ChatCleanupBatch>;
+
   deleteBySource: (
     params: ChatSourceScope & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       chatIds?: readonly string[];
       scope?: ChatOwnerAccessScope;
     } & DbWriteOptions

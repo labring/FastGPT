@@ -1,7 +1,10 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { saveDeploySkillFromSandbox } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/deploy';
-import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 import {
   SaveDeploySkillBodySchema,
   SaveDeploySkillResponseSchema,
@@ -43,6 +46,10 @@ async function handler(
     authToken: true,
     authApiKey: true
   });
+
+  if (skill.type !== AgentSkillTypeEnum.skill) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
 
   if (skill.creationStatus && skill.creationStatus !== AgentSkillCreationStatusEnum.ready) {
     return Promise.reject(skill.creationError || SkillErrEnum.noStorage);

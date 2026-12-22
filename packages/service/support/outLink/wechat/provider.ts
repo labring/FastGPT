@@ -3,7 +3,6 @@ import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { WechatAppSchema, type WechatAppType } from '@fastgpt/global/support/outLink/type';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { loadOutlinkProviderConfig } from '../../permission/publish/authLink';
-import { runOutlinkRuntime } from '../runtime/service';
 import type { OutlinkProviderMessageHandler } from '../runtime/type';
 import { ILinkClient } from './ilinkClient';
 import { createWechatOutlinkAdapter } from './adapter';
@@ -12,7 +11,7 @@ import type { WechatReplyJobData } from '@fastgpt/dal/redis/bullmq';
 
 const logger = getLogger(LogCategories.MODULE.OUTLINK.WECHAT);
 
-type WechatOutlinkProvider = (jobData: WechatReplyJobData) => Promise<void>;
+export type WechatOutlinkProvider = (jobData: WechatReplyJobData) => Promise<void>;
 
 /** 创建 iLink 回复任务 Provider，连接渠道配置、消息 Adapter 和共享 runtime。 */
 export const createWechatOutlinkProvider =
@@ -66,7 +65,3 @@ export const createWechatOutlinkProvider =
       respond: adapter.respond
     });
   };
-
-export const wechatOutlinkProvider = createWechatOutlinkProvider({
-  onMessage: runOutlinkRuntime
-});

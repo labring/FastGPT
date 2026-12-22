@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildWorkflowCustomHeaders } from '@/pageComponents/app/detail/Edit/HTTPTools/utils';
+import {
+  buildWorkflowCustomHeaders,
+  resolveHttpToolSetEditorState
+} from '@/pageComponents/app/detail/Edit/HTTPTools/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
 
@@ -82,5 +87,73 @@ describe('buildWorkflowCustomHeaders', () => {
     });
 
     expect(result.headerSecret).toEqual({});
+  });
+});
+
+describe('resolveHttpToolSetEditorState', () => {
+  it('treats missing or strictly valid HTTP toolsets (including empty list) as editable', () => {
+    expect(resolveHttpToolSetEditorState(undefined)).toEqual({ status: 'editable' });
+    expect(
+      resolveHttpToolSetEditorState({
+        baseUrl: 'https://api.example.com',
+        toolList: []
+      })
+    ).toEqual({
+      status: 'editable',
+      toolSet: {
+        baseUrl: 'https://api.example.com',
+        toolList: []
+      }
+    });
+    expect(
+      resolveHttpToolSetEditorState({
+        baseUrl: 'https://api.example.com',
+        toolList: [
+          {
+            name: 'validJson',
+            description: 'Valid JSON tool',
+            path: '/valid',
+            method: 'POST',
+            staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+          }
+        ]
+      })
+    ).toMatchObject({
+      status: 'editable',
+      toolSet: {
+        toolList: [expect.objectContaining({ name: 'validJson' })]
+      }
+    });
+  });
+
+  it('classifies mixed toolsets with unknown staticBody.type as unsupported without collapsing to empty list', () => {
+    const state = resolveHttpToolSetEditorState({
+      baseUrl: 'https://api.example.com',
+      toolList: [
+        {
+          name: 'validJson',
+          description: 'Valid JSON tool',
+          path: '/valid',
+          method: 'POST',
+          staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+        },
+        {
+          name: 'futureGraphql',
+          description: 'Future GraphQL tool',
+          path: '/graphql',
+          method: 'POST',
+          staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+        }
+      ]
+    });
+
+    expect(state.status).toBe('unsupported');
+    expect(state.toolSet?.toolList.map((tool) => tool.name)).toEqual([
+      'validJson',
+      'futureGraphql'
+    ]);
+    expect(resolveHttpToolSetEditorState({ toolId: 'external-ref', toolList: [] })).toEqual({
+      status: 'unsupported'
+    });
   });
 });

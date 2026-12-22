@@ -118,4 +118,39 @@ describe('createModelSummaryLoader', () => {
     await load({ identity: 'member', modelId: 'a' });
     expect(request).toHaveBeenCalledTimes(3);
   });
+
+  it('matches canonical lowercase summary responses for uppercase 24-hex requests while keeping non-hex case-sensitive', async () => {
+    const hexModelId = '68ad85a7463006c963799a11';
+    const appId = '68ad85a7463006c963799a05';
+    const request = vi.fn(async ({ modelIds }: GetModelSummariesBody) => ({
+      models: modelIds.map((modelId) => ({
+        modelId: /^[0-9a-f]{24}$/i.test(modelId) ? modelId.toLowerCase() : modelId,
+        status: 'active' as const,
+        name: 'Canonical Model'
+      }))
+    }));
+    const load = createModelSummaryLoader(request);
+
+    const upperResult = await load({
+      identity: 'member',
+      modelId: hexModelId.toUpperCase(),
+      appId: appId.toUpperCase()
+    });
+    expect(upperResult).toEqual({
+      modelId: hexModelId,
+      status: 'active',
+      name: 'Canonical Model'
+    });
+    // 大小写命中同一缓存，不再重复发请求
+    expect(load.peek({ identity: 'member', modelId: hexModelId, appId })).toEqual(upperResult);
+    await expect(load({ identity: 'member', modelId: hexModelId, appId })).resolves.toEqual(
+      upperResult
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // 非 24-hex 模型标识仍区分大小写
+    await load({ identity: 'member', modelId: 'GPT-4o' });
+    await load({ identity: 'member', modelId: 'gpt-4o' });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 });

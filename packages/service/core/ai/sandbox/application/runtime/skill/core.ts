@@ -5,6 +5,10 @@
  */
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
+import {
+  isDeployableAgentSkill,
+  isKnownAgentSkillSource
+} from '@fastgpt/global/core/ai/skill/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
@@ -163,7 +167,14 @@ export const injectAgentSkillFilesToSandbox = async ({
   sandbox: OpenSandboxClient;
   skills: Pick<
     AgentSkillDTO,
-    '_id' | 'name' | 'description' | 'avatar' | 'source' | 'currentVersionId'
+    | '_id'
+    | 'name'
+    | 'description'
+    | 'avatar'
+    | 'source'
+    | 'type'
+    | 'creationStatus'
+    | 'currentVersionId'
   >[];
   workDirectory: string;
   signal?: AbortSignal;
@@ -187,7 +198,28 @@ export const injectAgentSkillFilesToSandbox = async ({
   // 已发布版本按 versionId 缓存；其他节点和会话可能仍在使用，初始化只追加，不回收正式目录。
   if (skills.length === 0) return [];
 
-  const currentVersionIds = skills
+  // Fail-closed: 在查版本与目录缓存命中之前先过滤，仅允许已知来源、skill 类型且已就绪的技能进入部署与入口脚本执行。
+  const eligibleSkills = skills.flatMap((skill) => {
+    if (!isDeployableAgentSkill(skill) || !isKnownAgentSkillSource(skill.source)) {
+      logger.warn('[Agent Skills] Skipping non-deployable skill during sandbox deployment', {
+        skillId: String(skill._id),
+        source: skill.source,
+        type: skill.type,
+        creationStatus: skill.creationStatus
+      });
+      return [];
+    }
+
+    return [
+      {
+        ...skill,
+        source: skill.source
+      }
+    ];
+  });
+  if (eligibleSkills.length === 0) return [];
+
+  const currentVersionIds = eligibleSkills
     .map((skill) => (skill.currentVersionId ? String(skill.currentVersionId) : undefined))
     .filter((id): id is string => Boolean(id));
   const currentVersions =
@@ -201,7 +233,7 @@ export const injectAgentSkillFilesToSandbox = async ({
     versionMap.set(version.skillId, version);
   }
 
-  const deployableSkills = skills.flatMap((skill) => {
+  const deployableSkills = eligibleSkills.flatMap((skill) => {
     const version = versionMap.get(String(skill._id));
     if (!version?.storageKey) return [];
 

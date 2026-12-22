@@ -20,7 +20,6 @@ export type THelperLine = {
 export type WorkflowRuleIssue = Pick<WorkflowCheckIssue, 'code' | 'inputKey' | 'params'> & {
   input?: FlowNodeInputItemType;
   fallbackLabel?: string;
-  fieldLabel?: 'variable' | 'value' | 'dataset_quote' | 'question_guide' | 'tts';
   model?: string;
   messageCode?: WorkflowCheckIssueCodeEnum;
   message?: string;

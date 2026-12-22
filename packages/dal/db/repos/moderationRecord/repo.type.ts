@@ -63,12 +63,13 @@ export const ModerationRecordDomainReadSchema = z.object({
 });
 export type ModerationRecordDomainDTO = z.infer<typeof ModerationRecordDomainReadSchema>;
 
-/** 严格写契约从共享 `ModerationRecordSchema` 派生，收紧枚举为严格写校验并覆盖 `_id`、有限数值与时间持久化差异。 */
+/** 严格写契约从共享 `ModerationRecordSchema` 派生，收紧枚举与非空 `content`（对齐 Mongo `required: true` 拒空行为）并覆盖 `_id`、有限数值与时间持久化差异。 */
 export const CreateModerationRecordWriteSchema = ModerationRecordSchema.extend({
   _id: EntityIdStringSchema.optional(),
   stage: ModerationStageWriteSchema,
   verdict: ModerationVerdictWriteSchema,
   actionTaken: ModerationActionWriteSchema,
+  content: z.string().min(1),
   duration: z.number().finite().optional(),
   createTime: PersistedDateSchema.optional()
 });

@@ -1296,13 +1296,15 @@ const InputTypeConfig = ({
                 defaultSelectedDatasets={datasetOptions.map((item: SelectedDatasetType) => ({
                   datasetId: item.datasetId,
                   name: item.name,
-                  avatar: item.avatar
+                  avatar: item.avatar,
+                  vectorModel: item.vectorModel
                 }))}
                 onChange={(selectedDatasets) => {
                   const newDatasetList = selectedDatasets.map((item: SelectedDatasetType) => ({
                     name: item.name,
                     datasetId: item.datasetId,
-                    avatar: item.avatar
+                    avatar: item.avatar,
+                    vectorModel: item.vectorModel
                   }));
                   setValue('datasetOptions', newDatasetList);
                 }}

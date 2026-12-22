@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
-import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import {
   BillPayWayEnum,
@@ -14,10 +15,15 @@ import {
   SubModeEnum,
   SubTypeEnum
 } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  DiscountCouponStatusEnum,
+  DiscountCouponTypeEnum
+} from '@fastgpt/global/support/wallet/sub/discountCoupon/constants';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  adminGet: vi.fn(),
   adminPost: vi.fn()
 }));
 
@@ -30,18 +36,33 @@ vi.mock('@/web/common/api/request', () => ({
 }));
 
 vi.mock('@/web/admin/common/request', () => ({
-  GET: vi.fn(),
+  GET: mocks.adminGet,
   POST: mocks.adminPost,
   PUT: vi.fn(),
   DELETE: vi.fn()
 }));
 
 import { getEvalItemsList } from '@/web/core/app/api/evaluation';
-import { getMyApps, getMyAppsV2 } from '@/web/core/app/api';
+import { getAppDetailById, getMyApps, getMyAppsV2 } from '@/web/core/app/api';
 import { getAppFolderPath, getReferencedApps } from '@/web/core/app/api/app';
+import {
+  getTemplateMarketItemDetail,
+  getTemplateMarketItemList
+} from '@/web/core/app/api/template';
+import { getTeamAppTemplates, getToolSetListV2 } from '@/web/core/app/api/tool';
+import { getSystemTemplates } from '@/web/admin/app/templates/api';
+import { getInitChatInfo, getInitOutLinkChatInfo } from '@/web/core/chat/api';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChannelPageList } from '@/web/core/ai/model/channel';
 import { getAppChartData, searchAppChatLogs } from '@/web/core/app/api/log';
-import { getAppVersionList } from '@/web/core/app/api/version';
+import {
+  getAppLatestVersion,
+  getAppVersionDetail,
+  getAppVersionList,
+  postPublishApp
+} from '@/web/core/app/api/version';
+import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
+import type { NodeToolConfigReadType } from '@fastgpt/global/core/workflow/type/node';
 import {
   getDatasetById,
   getDatasetPaths,
@@ -77,10 +98,30 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { isDatasetDataEditableStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import { canEditTrainingErrorItem } from '@/pageComponents/dataset/detail/CollectionCard/trainingErrorUtils';
-import { getSkillFolderPath, getSkillListV2, getSkillVersionList } from '@/web/core/skill/api';
+import {
+  getSkillDetail,
+  getSkillFolderPath,
+  getSkillListV2,
+  getSkillVersionList
+} from '@/web/core/skill/api';
 import { getModelStatus, postModelStatusProbe } from '@/web/core/ai/model/statusApi';
+import { getUserModelCatalog, getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getSystemMigrationList } from '@/web/common/system/migrations/api';
 import { getMarketplaceToolDetail, getMarketplaceTools } from '@/web/core/plugin/marketplace/api';
+import {
+  enablePluginDebugChannel,
+  getPluginDebugChannel,
+  refreshPluginDebugConnectionKey
+} from '@/web/core/plugin/debug/api';
+import { getTeamSystemPluginList, getTeamToolDetail } from '@/web/core/plugin/team/api';
+import { getAdminSystemToolDetail, getAdminSystemTools } from '@/web/core/plugin/admin/tool/api';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import {
+  TeamPluginInstallSourceEnum,
+  TeamPluginPolicyStatusEnum,
+  TeamPluginRegistrySourceEnum
+} from '@fastgpt/global/core/plugin/schema/type';
 import { getOperationLogs as getAdminOperationLogs } from '@/web/admin/system/audit/api';
 import { getInvoiceList } from '@/web/admin/wallet/bill/invoice/api';
 import { getPays } from '@/web/admin/wallet/pay/api';
@@ -92,6 +133,7 @@ import {
   postCreatePayBill
 } from '@/web/support/wallet/bill/api';
 import { getInvoiceBillsList, getInvoiceRecords } from '@/web/support/wallet/bill/invoice/api';
+import { getDiscountCouponList } from '@/web/support/wallet/sub/discountCoupon/api';
 import {
   getDashboardData,
   getUsageFilterOptions,
@@ -104,6 +146,16 @@ import {
 } from '@/web/admin/system/inform/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
+import { getChatRecords, getChatResData } from '@/web/core/chat/record/api';
+import { handleEventSourceData } from '@/web/common/api/fetch';
+import { postWorkflowDebug } from '@/web/core/workflow/api';
+import { failDebugStep } from '@/web/core/workflow/editor/debug/workflowDebugOverlay';
+import { loadWorkflowBuilderVersion } from '@/pageComponents/app/detail/WorkflowComponents/WorkflowBuilder/api';
+import { getErrText } from '@fastgpt/global/common/error/utils';
+import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { WORKFLOW_DOCUMENT_SCHEMA_VERSION } from '@fastgpt/global/core/workflow/type/document';
 import { checkSandboxExist } from '@/pageComponents/chat/SandboxEditor/api';
 import { getTeamList } from '@/web/support/user/team/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -895,6 +947,9 @@ describe('frontend HTTP read boundary enum normalization', () => {
     mocks.get.mockResolvedValueOnce(null);
     await expect(getBillDetail('b-missing')).resolves.toBeNull();
 
+    mocks.get.mockResolvedValueOnce(undefined);
+    await expect(getBillDetail('b-undefined')).rejects.toThrow(TypeError);
+
     mocks.get.mockResolvedValueOnce({
       _id: 'b2',
       teamId: 't1',
@@ -910,7 +965,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
         type: 'partner_v2',
         subscriptions: [
           { type: 'future_sub_type', durationDay: 30, level: 'platinum' },
-          { type: SubTypeEnum.extraPoints, durationDay: 30 }
+          { type: SubTypeEnum.extraPoints, durationDay: 30, level: '' }
         ]
       }
     });
@@ -923,11 +978,12 @@ describe('frontend HTTP read boundary enum normalization', () => {
         key: 'coupon-1',
         type: UNKNOWN_ENUM_VALUE,
         subscriptions: [
-          { type: UNKNOWN_ENUM_VALUE, durationDay: 30, level: UNKNOWN_ENUM_VALUE },
+          { type: UNKNOWN_ENUM_VALUE, durationDay: 30 },
           { type: SubTypeEnum.extraPoints, durationDay: 30 }
         ]
       }
     });
+    expect(Object.hasOwn(detail!.couponDetail!.subscriptions[0]!, 'level')).toBe(false);
     expect(Object.hasOwn(detail!.couponDetail!.subscriptions[1]!, 'level')).toBe(false);
     mocks.get.mockResolvedValueOnce('malformed');
     await expect(getBillDetail('b-bad')).rejects.toThrow(TypeError);
@@ -1225,5 +1281,1121 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     expect(searchRes.list[0]?.score[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(searchRes.list[0]?.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it('normalizes plugin debug channel status and team plugin list enums at client read boundaries', async () => {
+    mocks.get.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      status: 'reconnecting',
+      enabled: true,
+      plugins: []
+    });
+    expect((await getPluginDebugChannel()).status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.post.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      status: 'connected',
+      enabled: true
+    });
+    expect((await enablePluginDebugChannel({})).status).toBe('connected');
+
+    mocks.post.mockResolvedValueOnce({
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      status: 'future_debug_state',
+      enabled: true,
+      connectionKey: 'fgdbg_xxx'
+    });
+    expect((await refreshPluginDebugConnectionKey({})).status).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getPluginDebugChannel()).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce('invalid');
+    await expect(enablePluginDebugChannel({})).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce([]);
+    await expect(refreshPluginDebugConnectionKey({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce([
+      {
+        id: 'systemTool-sys',
+        registrySource: TeamPluginRegistrySourceEnum.system,
+        teamInstallStatus: 'system',
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
+      },
+      {
+        id: 'systemTool-team',
+        registrySource: TeamPluginRegistrySourceEnum.team,
+        installSource: TeamPluginInstallSourceEnum.marketplace,
+        teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
+      },
+      {
+        id: 'systemTool-future',
+        registrySource: 'future_registry',
+        installSource: 'future_install',
+        teamInstallStatus: 'suspended',
+        systemSecretStatus: 'expired_v2'
+      },
+      {
+        id: 'systemTool-omitted'
+      }
+    ]);
+
+    const teamTools = await getTeamSystemPluginList({});
+    expect(teamTools[0]).toMatchObject({
+      registrySource: TeamPluginRegistrySourceEnum.system,
+      teamInstallStatus: 'system',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
+    });
+    expect(teamTools[1]).toMatchObject({
+      registrySource: TeamPluginRegistrySourceEnum.team,
+      installSource: TeamPluginInstallSourceEnum.marketplace,
+      teamInstallStatus: TeamPluginPolicyStatusEnum.installed,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
+    });
+    expect(teamTools[2]?.registrySource).toBeUndefined();
+    expect(teamTools[2]?.installSource).toBeUndefined();
+    expect(teamTools[2]?.teamInstallStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[2]?.systemSecretStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(teamTools[3]?.systemSecretStatus).toBe(SystemToolSystemSecretStatusEnum.none);
+    expect(Object.hasOwn(teamTools[3]!, 'registrySource')).toBe(false);
+    expect(Object.hasOwn(teamTools[3]!, 'installSource')).toBe(false);
+    expect(Object.hasOwn(teamTools[3]!, 'teamInstallStatus')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getTeamSystemPluginList({})).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getTeamSystemPluginList({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-future',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-future' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-omitted'
+    });
+    expect(
+      (await getTeamToolDetail({ toolId: 'systemTool-detail-omitted' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getTeamToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes admin system tool list and detail systemSecretStatus while rejecting malformed outer payloads', async () => {
+    mocks.get.mockResolvedValueOnce([
+      { id: 'systemTool-1', systemSecretStatus: SystemToolSystemSecretStatusEnum.configured },
+      { id: 'systemTool-2', systemSecretStatus: 'expired_v2' },
+      { id: 'systemTool-3' }
+    ]);
+    const adminTools = await getAdminSystemTools({});
+    expect(adminTools.map((tool) => tool.systemSecretStatus)).toEqual([
+      SystemToolSystemSecretStatusEnum.configured,
+      UNKNOWN_ENUM_VALUE,
+      SystemToolSystemSecretStatusEnum.none
+    ]);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getAdminSystemTools({})).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getAdminSystemTools({})).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-1',
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.unconfigured
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-1' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.unconfigured);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-2',
+      systemSecretStatus: 'expired_v2'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-2' })).systemSecretStatus
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.get.mockResolvedValueOnce({
+      id: 'systemTool-detail-3'
+    });
+    expect(
+      (await getAdminSystemToolDetail({ toolId: 'systemTool-detail-3' })).systemSecretStatus
+    ).toBe(SystemToolSystemSecretStatusEnum.none);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAdminSystemToolDetail({ toolId: 'systemTool-null' })).rejects.toThrow(
+      TypeError
+    );
+  });
+
+  it('normalizes unknown model catalog scope and model summary type while rejecting malformed outer payloads', async () => {
+    mocks.get.mockResolvedValueOnce({
+      version: 'v-1',
+      data: {
+        models: [
+          {
+            modelId: 'm-sys',
+            model: 'gpt-5',
+            name: 'GPT-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            scope: ModelScopeEnum.system,
+            config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+          },
+          {
+            modelId: 'm-future',
+            model: 'future-1',
+            name: 'Future',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            scope: 'future_scope',
+            config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+          }
+        ],
+        providers: [],
+        defaultModelIds: {}
+      }
+    });
+    const catalogRes = await getUserModelCatalog();
+    expect(catalogRes.data?.models.map((item) => item.scope)).toEqual([
+      ModelScopeEnum.system,
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({ version: 'v-1', data: { models: 'bad' } });
+    await expect(getUserModelCatalog()).rejects.toThrow(TypeError);
+
+    mocks.post.mockResolvedValueOnce({
+      models: [
+        { modelId: 'm-1', name: 'GPT-5', type: ModelTypeEnum.llm, status: 'active' },
+        { modelId: 'm-2', name: 'Future', type: 'future_modality', status: 'active' },
+        { modelId: 'm-3', name: 'Legacy', status: 'disabled' },
+        { modelId: 'm-4', status: 'deleted' }
+      ]
+    });
+    const summaryRes = await getUserModelSummaries({ modelIds: ['m-1', 'm-2', 'm-3', 'm-4'] });
+    expect(summaryRes.models[0]).toMatchObject({ modelId: 'm-1', type: ModelTypeEnum.llm });
+    expect(summaryRes.models[1]).toMatchObject({ modelId: 'm-2', type: undefined });
+    expect(Object.hasOwn(summaryRes.models[2]!, 'type')).toBe(false);
+    expect(summaryRes.models[3]).toEqual({ modelId: 'm-4', status: 'deleted' });
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
+    mocks.post.mockResolvedValueOnce({ models: 'bad' });
+    await expect(getUserModelSummaries({ modelIds: ['m-1'] })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown skill enum fields in getSkillListV2 and getSkillDetail while rejecting malformed detail payloads', async () => {
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          _id: 'sk-valid',
+          source: 'personal',
+          type: 'skill',
+          category: ['coding', 'future_cat'],
+          creationStatus: 'ready'
+        },
+        {
+          _id: 'sk-future',
+          source: 'enterprise_store',
+          type: 'bundle_v2',
+          category: ['future_cat'],
+          creationStatus: 'archiving'
+        }
+      ]
+    });
+    const listRes = await getSkillListV2({ page: 1, pageSize: 20 });
+    expect(listRes.list[0]).toMatchObject({
+      source: 'personal',
+      type: 'skill',
+      category: ['coding', UNKNOWN_ENUM_VALUE],
+      creationStatus: 'ready'
+    });
+    expect(listRes.list[1]).toMatchObject({
+      source: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      category: [UNKNOWN_ENUM_VALUE],
+      creationStatus: UNKNOWN_ENUM_VALUE
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'sk-detail-future',
+      source: 'enterprise_store',
+      type: 'bundle_v2',
+      category: ['tool', 'future_cat'],
+      creationStatus: 'archiving',
+      name: 'Future Skill',
+      description: '',
+      avatar: '',
+      createTime: '2026-01-01T00:00:00Z',
+      updateTime: '2026-01-01T00:00:00Z'
+    });
+    const detailFuture = await getSkillDetail({ skillId: 'sk-detail-future' });
+    expect(detailFuture).toMatchObject({
+      source: UNKNOWN_ENUM_VALUE,
+      type: UNKNOWN_ENUM_VALUE,
+      category: ['tool', UNKNOWN_ENUM_VALUE],
+      creationStatus: UNKNOWN_ENUM_VALUE
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'sk-detail-minimal',
+      source: 'personal',
+      category: ['coding'],
+      name: 'Minimal Skill',
+      description: '',
+      avatar: '',
+      createTime: '2026-01-01T00:00:00Z',
+      updateTime: '2026-01-01T00:00:00Z'
+    });
+    const detailMinimal = await getSkillDetail({ skillId: 'sk-detail-minimal' });
+    expect(detailMinimal.source).toBe('personal');
+    expect(detailMinimal.category).toEqual(['coding']);
+    expect(Object.hasOwn(detailMinimal, 'type')).toBe(false);
+    expect(Object.hasOwn(detailMinimal, 'creationStatus')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getSkillDetail({ skillId: 'sk-null' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown chat response, workflow debug, and workflow builder version enums at client read boundaries', async () => {
+    // 1. getChatResData：递归归一化根响应与嵌套子响应中的未知枚举，拒绝 null/非数组外层与畸形条目。
+    mocks.get.mockResolvedValueOnce([
+      {
+        id: 'root-1',
+        nodeId: 'node-root',
+        moduleName: 'Agent',
+        moduleType: 'future_agent_node',
+        agentPlanStatus: 'future_plan_status',
+        finishReason: 'future_finish_reason',
+        searchMode: 'future_search_mode',
+        historyPreview: [
+          null,
+          { obj: '', value: 'bad' },
+          { obj: 'FutureRole', value: 'hi' },
+          { obj: ChatRoleEnum.Human, value: '提问' }
+        ],
+        childrenResponses: [
+          {
+            id: 'child-1',
+            nodeId: 'node-child',
+            moduleName: 'Dataset',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            searchMode: DatasetSearchModeEnum.embedding,
+            agentPlanStatus: 'set_plan'
+          }
+        ],
+        toolDetail: [
+          {
+            id: 'legacy-tool-1',
+            nodeId: 'node-legacy-tool',
+            moduleName: 'Legacy Tool',
+            moduleType: 'removed_tool_node',
+            searchMode: null
+          }
+        ]
+      }
+    ]);
+    const resData = await getChatResData({
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'c1',
+      dataId: 'd1'
+    });
+    expect(resData[0]).toMatchObject({
+      id: 'root-1',
+      moduleType: FlowNodeTypeEnum.emptyNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: UNKNOWN_ENUM_VALUE, value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' }
+      ],
+      childrenResponses: [
+        {
+          id: 'child-1',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          searchMode: DatasetSearchModeEnum.embedding,
+          agentPlanStatus: 'set_plan'
+        }
+      ],
+      toolDetail: [
+        {
+          id: 'legacy-tool-1',
+          moduleType: FlowNodeTypeEnum.emptyNode
+        }
+      ]
+    });
+    expect(Object.hasOwn(resData[0]!, 'agentPlanStatus')).toBe(false);
+    expect(Object.hasOwn(resData[0]!, 'finishReason')).toBe(false);
+    expect(Object.hasOwn(resData[0]!.toolDetail![0]!, 'searchMode')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(
+      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+    ).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(['not-an-object']);
+    await expect(
+      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+    ).rejects.toThrow(TypeError);
+
+    // 2. getChatRecords：同步归一化 AI 记录中携带的 responseData 节点响应枚举。
+    mocks.post.mockResolvedValueOnce({
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null,
+      list: [
+        {
+          dataId: 'ai-1',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'answer' } }],
+          responseData: [
+            {
+              id: 'resp-1',
+              nodeId: 'node-1',
+              moduleName: 'Search',
+              moduleType: 'future_node',
+              searchMode: 'future_mode',
+              agentPlanStatus: 'future_plan'
+            }
+          ]
+        }
+      ]
+    });
+    const records = await getChatRecords({ appId: '68ad85a7463006c963799a05', chatId: 'c1' });
+    const aiRecord = records.list[0];
+    expect(aiRecord?.obj).toBe(ChatRoleEnum.AI);
+    if (aiRecord?.obj === ChatRoleEnum.AI) {
+      expect(aiRecord.responseData?.[0]).toMatchObject({
+        moduleType: FlowNodeTypeEnum.emptyNode,
+        searchMode: UNKNOWN_ENUM_VALUE
+      });
+      expect(Object.hasOwn(aiRecord.responseData![0]!, 'agentPlanStatus')).toBe(false);
+    }
+
+    // 2b. SSE flowNodeResponse：与 HTTP 共享 historyPreview 过滤归一规则，丢弃 null 与空角色，保留合法与非空未知角色。
+    const onSseMessage = vi.fn();
+    handleEventSourceData({
+      event: SseResponseEventEnum.flowNodeResponse,
+      data: JSON.stringify({
+        id: 'sse-node-1',
+        nodeId: 'node-sse',
+        moduleName: 'AI',
+        moduleType: 'future_sse_node',
+        searchMode: 'future_sse_mode',
+        agentPlanStatus: 'future_sse_plan',
+        historyPreview: [
+          null,
+          { obj: '', value: 'bad' },
+          { obj: 'FutureRole', value: 'hi' },
+          { obj: ChatRoleEnum.Human, value: '提问' }
+        ]
+      }),
+      enqueue: vi.fn(),
+      onmessage: onSseMessage,
+      onerror: vi.fn()
+    });
+    expect(onSseMessage).toHaveBeenCalledTimes(1);
+    const ssePayload = onSseMessage.mock.calls[0]?.[0];
+    expect(ssePayload?.nodeResponse).toMatchObject({
+      id: 'sse-node-1',
+      moduleType: FlowNodeTypeEnum.emptyNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [
+        { obj: UNKNOWN_ENUM_VALUE, value: 'hi' },
+        { obj: ChatRoleEnum.Human, value: '提问' }
+      ]
+    });
+    expect(Object.hasOwn(ssePayload?.nodeResponse ?? {}, 'agentPlanStatus')).toBe(false);
+
+    // 3. postWorkflowDebug：强校验 nodeResponses 与 run/skip 状态机协议，归一化合法响应详情，拒绝跨版本未知调试状态并进入失败分支。
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: {
+        n1: {
+          nodeId: 'n1',
+          type: 'run',
+          response: {
+            id: 'debug-1',
+            nodeId: 'n1',
+            moduleName: 'Dataset',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            searchMode: 'future_debug_mode',
+            agentPlanStatus: 'future_debug_plan',
+            historyPreview: [null, { obj: '', value: 'bad' }, { obj: 'Developer', value: 'ctx' }]
+          }
+        },
+        n2: {
+          nodeId: 'n2',
+          type: 'skip'
+        }
+      },
+      newVariables: {},
+      usageId: 'usage-1'
+    });
+    const debugRes = await postWorkflowDebug({ appId: '68ad85a7463006c963799a05' });
+    expect(debugRes.nodeResponses.n1?.response).toMatchObject({
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: [{ obj: UNKNOWN_ENUM_VALUE, value: 'ctx' }]
+    });
+    expect(debugRes.nodeResponses.n2).toEqual({ nodeId: 'n2', type: 'skip' });
+    expect(Object.hasOwn(debugRes.nodeResponses.n1!.response!, 'agentPlanStatus')).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: {
+        n1: {
+          nodeId: 'n1',
+          type: 'paused'
+        }
+      },
+      newVariables: {},
+      usageId: 'usage-paused'
+    });
+    let pausedError: unknown;
+    try {
+      await postWorkflowDebug({ appId: '68ad85a7463006c963799a05' });
+    } catch (error) {
+      pausedError = error;
+    }
+    expect(pausedError).toBeInstanceOf(ZodError);
+    if (pausedError instanceof ZodError) {
+      expect(pausedError.issues[0]?.path).toEqual(['n1', 'type']);
+    }
+    const failedTransition = failDebugStep({
+      writtenNodeIds: [],
+      selectedNodeIds: [],
+      entryNodeIds: ['n1'],
+      message: getErrText(pausedError, 'Debug failed')
+    });
+    expect(failedTransition.overlayPatches[0]?.values.debugResult).toEqual(
+      expect.objectContaining({ status: 'failed' })
+    );
+
+    mocks.post.mockResolvedValueOnce({
+      memoryEdges: [],
+      memoryNodes: [],
+      entryNodeIds: [],
+      nodeResponses: null,
+      newVariables: {},
+      usageId: 'usage-null-map'
+    });
+    await expect(postWorkflowDebug({ appId: '68ad85a7463006c963799a05' })).rejects.toBeInstanceOf(
+      ZodError
+    );
+
+    mocks.post.mockResolvedValueOnce(null);
+    await expect(postWorkflowDebug({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+      TypeError
+    );
+
+    // 4. loadWorkflowBuilderVersion：兼容未知非空 source 降级为 unknown 且容忍新版服务端扩展字段，缺失 source 仍拒绝。
+    const validLoadIdentity = {
+      appId: '68ad85a7463006c963799a05',
+      chatId: 'wf-builder-chat-1',
+      responseChatItemId: 'ai-resp-1'
+    };
+    const validChecksum = `sha256:${'b'.repeat(64)}`;
+    mocks.post.mockResolvedValueOnce({
+      versionNo: 2,
+      document: {
+        schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
+        app: {},
+        nodes: [],
+        executionEdges: [],
+        chatConfig: {}
+      },
+      checksum: validChecksum,
+      source: 'oss',
+      futureMetadata: 'ignored'
+    });
+    const loadedFuture = await loadWorkflowBuilderVersion(validLoadIdentity);
+    expect(loadedFuture.source).toBe(UNKNOWN_ENUM_VALUE);
+    expect(loadedFuture).not.toHaveProperty('futureMetadata');
+
+    mocks.post.mockResolvedValueOnce({
+      versionNo: 2,
+      document: {
+        schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
+        app: {},
+        nodes: [],
+        executionEdges: [],
+        chatConfig: {}
+      },
+      checksum: validChecksum,
+      source: ''
+    });
+    await expect(loadWorkflowBuilderVersion(validLoadIdentity)).rejects.toThrow();
+  });
+
+  it('normalizes unknown HTTP tool staticBody.type across app detail and version web APIs', async () => {
+    const createMixedNodes = () => [
+      {
+        nodeId: 'http-toolset-root',
+        name: 'HTTP ToolSet',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                description: 'JSON tool',
+                path: '/json',
+                method: 'post',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                description: 'Future GraphQL tool',
+                path: '/graphql',
+                method: 'post',
+                staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                description: 'GET tool without staticBody',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      },
+      {
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      }
+    ];
+
+    const assertNormalizedNodes = (nodes: { toolConfig?: NodeToolConfigReadType }[]) => {
+      expect(nodes[0]).toMatchObject({
+        toolConfig: {
+          httpToolSet: {
+            baseUrl: 'https://api.example.com',
+            futureOption: true,
+            toolList: [
+              {
+                name: 'jsonTool',
+                staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+              },
+              {
+                name: 'graphqlTool',
+                staticBody: { type: UNKNOWN_ENUM_VALUE, content: '{ viewer { id } }' }
+              },
+              {
+                name: 'noBodyTool',
+                path: '/items',
+                method: 'get'
+              }
+            ]
+          }
+        }
+      });
+      const rootToolSet = nodes[0]?.toolConfig?.httpToolSet;
+      expect(rootToolSet && !('toolId' in rootToolSet)).toBe(true);
+      if (rootToolSet && !('toolId' in rootToolSet)) {
+        expect(Object.hasOwn(rootToolSet.toolList[2] ?? {}, 'staticBody')).toBe(false);
+      }
+      expect(nodes[1]).toEqual({
+        nodeId: 'http-external-ref',
+        name: 'External HTTP Ref',
+        flowNodeType: 'toolSet',
+        inputs: [],
+        outputs: [],
+        toolConfig: {
+          httpToolSet: {
+            toolId: 'http-external-toolset-1',
+            toolList: [{ name: 'summaryOnly', description: 'Preview summary' }]
+          }
+        }
+      });
+    };
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'HTTP App',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const detailRes = await getAppDetailById('68ad85a7463006c963799a05');
+    assertNormalizedNodes(detailRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      versionId: '68ad85a7463006c963799a06',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const latestRes = await getAppLatestVersion({ appId: '68ad85a7463006c963799a05' });
+    assertNormalizedNodes(latestRes.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a06',
+      appId: '68ad85a7463006c963799a05',
+      versionName: 'v1',
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const versionDetailRes = await getAppVersionDetail(
+      '68ad85a7463006c963799a06',
+      '68ad85a7463006c963799a05'
+    );
+    assertNormalizedNodes(versionDetailRes.nodes);
+
+    mocks.post.mockResolvedValueOnce({
+      workflow: {
+        nodes: createMixedNodes(),
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    const publishWithWorkflowRes = await postPublishApp('68ad85a7463006c963799a05', {
+      returnWorkflow: true
+    });
+    expect(publishWithWorkflowRes?.workflow).toBeDefined();
+    assertNormalizedNodes(publishWithWorkflowRes?.workflow?.nodes ?? []);
+
+    // 跨 PR 联合校验（#9126 + #9129）：同一响应同时携带未知 type、future_tts 与未知 HTTP staticBody.type
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Combined Future App',
+      type: 'future_app',
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      },
+      nodes: createMixedNodes(),
+      edges: []
+    });
+    const combinedDetail = await getAppDetailById('68ad85a7463006c963799a05');
+    expect(combinedDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(combinedDetail.chatConfig?.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+    assertNormalizedNodes(combinedDetail.nodes);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Combined Future App Bad Nodes',
+      type: 'future_app',
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      },
+      nodes: null,
+      edges: []
+    });
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+
+    // postPublishApp 联合校验：无 workflow 时保留 { versionId }；有 workflow 时同时保留 versionId 并归一化 nodes；workflow.nodes 为 null 抛 TypeError
+    const v2Id = '68ad85a7463006c963799a99';
+    mocks.post.mockResolvedValueOnce({ versionId: v2Id });
+    await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toEqual({
+      versionId: v2Id
+    });
+
+    mocks.post.mockResolvedValueOnce({
+      versionId: v2Id,
+      workflow: {
+        nodes: createMixedNodes(),
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    const publishVersionAndWorkflow = await postPublishApp('68ad85a7463006c963799a05', {
+      returnWorkflow: true
+    });
+    expect(publishVersionAndWorkflow?.versionId).toBe(v2Id);
+    assertNormalizedNodes(publishVersionAndWorkflow?.workflow?.nodes ?? []);
+
+    mocks.post.mockResolvedValueOnce({
+      versionId: v2Id,
+      workflow: {
+        nodes: null,
+        edges: [],
+        chatConfig: {}
+      }
+    });
+    await expect(
+      postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+    ).rejects.toThrow(TypeError);
+
+    // returnWorkflow 为 false/未传时服务端可返回空值，客户端读边界必须原样保留 undefined；合法空 nodes 数组保留 []
+    mocks.post.mockResolvedValueOnce(undefined);
+    await expect(postPublishApp('68ad85a7463006c963799a05', {})).resolves.toBeUndefined();
+    mocks.get.mockResolvedValueOnce({
+      _id: '68ad85a7463006c963799a05',
+      name: 'Empty App',
+      nodes: [],
+      edges: []
+    });
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).resolves.toMatchObject({
+      nodes: []
+    });
+    mocks.post.mockResolvedValueOnce({
+      workflow: { nodes: [], edges: [], chatConfig: {} }
+    });
+    await expect(
+      postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+    ).resolves.toMatchObject({
+      workflow: { nodes: [] }
+    });
+
+    // 必需外层对象缺失或合法外层仅将 nodes 替换为非数组（null / {}）时必须拒绝并抛 TypeError
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+      TypeError
+    );
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(
+      getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+    ).rejects.toThrow(TypeError);
+
+    for (const badNodes of [null, {}]) {
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a05',
+        name: 'Bad Nodes App',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppDetailById('68ad85a7463006c963799a05')).rejects.toThrow(TypeError);
+
+      mocks.get.mockResolvedValueOnce({
+        versionId: '68ad85a7463006c963799a06',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(getAppLatestVersion({ appId: '68ad85a7463006c963799a05' })).rejects.toThrow(
+        TypeError
+      );
+
+      mocks.get.mockResolvedValueOnce({
+        _id: '68ad85a7463006c963799a06',
+        appId: '68ad85a7463006c963799a05',
+        versionName: 'v1',
+        nodes: badNodes,
+        edges: []
+      });
+      await expect(
+        getAppVersionDetail('68ad85a7463006c963799a06', '68ad85a7463006c963799a05')
+      ).rejects.toThrow(TypeError);
+
+      mocks.post.mockResolvedValueOnce({
+        workflow: {
+          nodes: badNodes,
+          edges: [],
+          chatConfig: {}
+        }
+      });
+      await expect(
+        postPublishApp('68ad85a7463006c963799a05', { returnWorkflow: true })
+      ).rejects.toThrow(TypeError);
+    }
+  });
+
+  it('normalizes unknown app, template, toolSet, and chat init enum fields while falling back TTS to none', async () => {
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'a-valid', type: AppTypeEnum.simple },
+      { _id: 'a-future', type: 'future_app_type' }
+    ]);
+    const myApps = await getMyApps();
+    expect(myApps.map((item) => item.type)).toEqual([AppTypeEnum.simple, UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { _id: 'a-valid', type: AppTypeEnum.workflow },
+        { _id: 'a-future', type: 'future_app_type' }
+      ]
+    });
+    const myAppsV2 = await getMyAppsV2({ pageNum: 1, pageSize: 20 });
+    expect(myAppsV2.list.map((item) => item.type)).toEqual([
+      AppTypeEnum.workflow,
+      UNKNOWN_ENUM_VALUE
+    ]);
+
+    mocks.get.mockResolvedValueOnce({
+      _id: 'a-detail',
+      type: 'future_app_type',
+      version: 'v3',
+      nodes: [],
+      chatConfig: {
+        ttsConfig: { type: 'future_tts', model: 'legacy-tts' }
+      }
+    });
+    const detail = await getAppDetailById('a-detail');
+    expect(detail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(Object.hasOwn(detail, 'version')).toBe(false);
+    expect(detail.chatConfig?.ttsConfig).toEqual({ type: 'none', model: 'legacy-tts' });
+
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getAppDetailById('a-null')).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      total: 1,
+      hiddenCount: 0,
+      hiddenApps: [],
+      list: [
+        {
+          _id: 'ref-1',
+          name: 'Future Ref',
+          type: 'future_app_type',
+          sourceMember: { name: 'Owner', avatar: '', status: 'future_status' }
+        }
+      ]
+    });
+    const refs = await getReferencedApps({
+      resourceType: 'skill',
+      resourceId: '68ad85a7463006c963799a05'
+    });
+    expect(refs.list[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      sourceMember: { status: UNKNOWN_ENUM_VALUE }
+    });
+
+    mocks.get.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        {
+          templateId: 'tpl-future',
+          type: 'future_app_type',
+          userGuide: { type: 'video', link: 'https://example.com/guide' }
+        },
+        {
+          templateId: 'tpl-empty-guide',
+          type: AppTypeEnum.simple,
+          userGuide: {}
+        }
+      ]
+    });
+    const marketList = await getTemplateMarketItemList({ type: 'all' });
+    expect(marketList.list[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/guide' }
+    });
+    expect(marketList.list[1]?.type).toBe(AppTypeEnum.simple);
+    expect(Object.hasOwn(marketList.list[1]!, 'userGuide')).toBe(false);
+
+    mocks.get.mockResolvedValueOnce({
+      templateId: 'tpl-detail',
+      type: 'future_app_type',
+      promoteTags: ['wecom', 'future_tag'],
+      hideTags: ['future_hide'],
+      userGuide: { type: 'video', content: '# Video' }
+    });
+    const marketDetail = await getTemplateMarketItemDetail('tpl-detail');
+    expect(marketDetail).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      hideTags: [],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Video' }
+    });
+
+    mocks.adminGet.mockResolvedValueOnce([
+      {
+        templateId: 'sys-1',
+        type: 'future_app_type',
+        promoteTags: ['wecom', 'future_tag'],
+        userGuide: { type: 'video', link: 'https://example.com/sys' }
+      }
+    ]);
+    const sysTemplates = await getSystemTemplates();
+    expect(sysTemplates[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/sys' }
+    });
+    mocks.adminGet.mockResolvedValueOnce({ list: [], total: 0 });
+    await expect(getSystemTemplates()).resolves.toEqual([]);
+    mocks.adminGet.mockResolvedValueOnce([null]);
+    await expect(getSystemTemplates()).rejects.toThrow(TypeError);
+
+    mocks.get.mockResolvedValueOnce({
+      type: 'future_toolset',
+      tools: [{ id: 'tool-1', name: 'Tool 1' }]
+    });
+    mocks.post.mockResolvedValueOnce([
+      { _id: 'known-tool', type: AppTypeEnum.workflowTool, name: 'Known', avatar: '', intro: '' },
+      { _id: 'unknown-tool', type: 'future_app_type', name: 'Unknown', avatar: '', intro: '' }
+    ]);
+    const teamTools = await getTeamAppTemplates({
+      parentId: 'ts-1',
+      parentType: AppTypeEnum.mcpToolSet
+    });
+    expect(teamTools.map((item) => item.id)).toEqual(['known-tool']);
+
+    mocks.post.mockResolvedValueOnce({
+      total: 2,
+      list: [
+        { id: 't1', appType: AppTypeEnum.mcpToolSet },
+        { id: 't2', appType: 'future_toolset' }
+      ]
+    });
+    const toolSetList = await getToolSetListV2({ parentId: 'ts-1', pageNum: 1, pageSize: 20 });
+    expect(toolSetList.list.map((item) => item.appType)).toEqual([
+      AppTypeEnum.mcpToolSet,
+      UNKNOWN_ENUM_VALUE
+    ]);
+    mocks.post.mockResolvedValueOnce({ total: 1, list: 'bad' });
+    await expect(getToolSetListV2({ parentId: 'ts-1', pageNum: 1, pageSize: 20 })).rejects.toThrow(
+      TypeError
+    );
+
+    mocks.get.mockResolvedValueOnce({
+      chatId: 'c1',
+      title: 'Chat',
+      app: {
+        name: 'Future Chat App',
+        type: 'future_app_type',
+        chatConfig: { ttsConfig: { type: 'future_tts', voice: 'alloy' } }
+      }
+    });
+    const initChat = await getInitChatInfo({ appId: 'a1', chatId: 'c1' });
+    expect(initChat.app.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(initChat.app.chatConfig?.ttsConfig).toEqual({ type: 'none', voice: 'alloy' });
+
+    mocks.get.mockResolvedValueOnce({
+      chatId: 'c2',
+      title: 'Share Chat',
+      app: {
+        name: 'Future Share App',
+        type: 'future_app_type',
+        chatConfig: { ttsConfig: { type: 'future_tts' } }
+      }
+    });
+    const initOutLink = await getInitOutLinkChatInfo({
+      chatId: 'c2',
+      outLinkAuthData: { shareId: 's1', outLinkUid: 'u1' }
+    });
+    expect(initOutLink.app.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(initOutLink.app.chatConfig?.ttsConfig).toEqual({ type: 'none' });
+
+    mocks.get.mockResolvedValueOnce({ chatId: 'c3', app: null });
+    await expect(getInitChatInfo({ appId: 'a1', chatId: 'c3' })).rejects.toThrow(TypeError);
+  });
+
+  it('normalizes unknown discount coupon enums and usage filter context notices/scope at frontend boundaries', async () => {
+    mocks.get.mockResolvedValueOnce([
+      {
+        _id: 'c1',
+        teamId: 't1',
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        status: DiscountCouponStatusEnum.active,
+        name: 'common:old_user_month_discount_70',
+        description: '',
+        discount: 0.7,
+        iconZh: '/imgs/system/discount70CN.svg',
+        iconEn: '/imgs/system/discount70EN.svg',
+        expiredTime: new Date('2026-12-31T00:00:00.000Z'),
+        createTime: new Date('2026-01-01T00:00:00.000Z')
+      },
+      {
+        _id: 'c2',
+        teamId: 't1',
+        type: 'future_discount_v9',
+        status: 'future_status_v9',
+        name: 'common:UnKnow',
+        description: '',
+        discount: 1,
+        iconZh: '',
+        iconEn: '',
+        expiredTime: new Date('2026-12-31T00:00:00.000Z'),
+        createTime: new Date('2026-01-02T00:00:00.000Z')
+      }
+    ]);
+    const coupons = await getDiscountCouponList('t1');
+    expect(coupons.map((item) => [item.type, item.status])).toEqual([
+      [DiscountCouponTypeEnum.monthStandardDiscount70, DiscountCouponStatusEnum.active],
+      [UNKNOWN_ENUM_VALUE, UNKNOWN_ENUM_VALUE]
+    ]);
+
+    mocks.get.mockResolvedValueOnce([]);
+    await expect(getDiscountCouponList('t1')).resolves.toEqual([]);
+    mocks.get.mockResolvedValueOnce(null);
+    await expect(getDiscountCouponList('t1')).rejects.toThrow(TypeError);
+    mocks.get.mockResolvedValueOnce([null]);
+    await expect(getDiscountCouponList('t1')).rejects.toThrow(TypeError);
+
+    const buildContext = (overrides: Record<string, unknown> = {}) => ({
+      canManageMembers: true,
+      scope: 'future_scope',
+      subjectFilter: { type: 'member', ids: [] },
+      selectedItems: [],
+      notices: ['GROUP_INVALID', 'FUTURE_NOTICE'],
+      selectionChanged: false,
+      scopeChanged: false,
+      resetPagination: false,
+      ...overrides
+    });
+
+    mocks.post.mockResolvedValueOnce({
+      total: 0,
+      list: [],
+      context: buildContext()
+    });
+    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    expect(usages.context?.scope).toBe('self');
+    expect(usages.context?.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      list: [],
+      context: buildContext({ scope: 'team', notices: ['FUTURE_ONLY'] })
+    });
+    const dashboard = await getDashboardData({
+      dateStart: '2026-01-01T00:00:00Z',
+      dateEnd: '2026-01-02T00:00:00Z',
+      unit: 'day'
+    });
+    expect(!Array.isArray(dashboard) && dashboard.context.scope).toBe('team');
+    expect(!Array.isArray(dashboard) && dashboard.context.notices).toEqual([UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      context: buildContext(),
+      options: [],
+      total: 0,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    const filterOptions = await getUsageFilterOptions({
+      subjectFilter: { type: 'member', ids: [] }
+    });
+    expect(filterOptions.context.scope).toBe('self');
+    expect(filterOptions.context.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+
+    mocks.post.mockResolvedValueOnce({
+      context: buildContext({ notices: null }),
+      options: [],
+      total: 0,
+      hasMore: false,
+      breadcrumbs: []
+    });
+    await expect(
+      getUsageFilterOptions({ subjectFilter: { type: 'member', ids: [] } })
+    ).rejects.toThrow(TypeError);
   });
 });

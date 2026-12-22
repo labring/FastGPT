@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
-import type { PriceType } from '@fastgpt/global/core/ai/model/schema';
+import type { ModelScopeRead, PriceType } from '@fastgpt/global/core/ai/model/schema';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import PriceTiersLabel from '@/components/core/ai/PriceTiersLabel';
 
@@ -26,7 +27,7 @@ vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
 }));
 
 const render = (
-  config: PriceType & { scope?: ModelScopeEnum },
+  config: PriceType & { scope?: ModelScopeRead },
   options?: { showCachePrices?: boolean }
 ) => {
   const markup = renderToStaticMarkup(
@@ -61,13 +62,21 @@ const render = (
 };
 
 describe('PriceTiersLabel', () => {
-  it('hides team-model prices even when a cache rate is configured', () => {
-    const { visibleText, tooltips } = render({
-      scope: ModelScopeEnum.team,
-      pricing: { tiers: [{ inputPrice: 2, outputPrice: 4, cacheReadPrice: 0.2 }] }
+  it('hides team-model and unknown-scope prices even when a cache rate is configured', () => {
+    for (const scope of [ModelScopeEnum.team, UNKNOWN_ENUM_VALUE, null as any]) {
+      const { visibleText, tooltips } = render({
+        scope,
+        pricing: { tiers: [{ inputPrice: 2, outputPrice: 4, cacheReadPrice: 0.2 }] }
+      });
+      expect(visibleText).toBe('-');
+      expect(tooltips).toEqual([]);
+    }
+
+    const systemResult = render({
+      scope: ModelScopeEnum.system,
+      pricing: { tiers: [{ inputPrice: 2, outputPrice: 4 }] }
     });
-    expect(visibleText).toBe('-');
-    expect(tooltips).toEqual([]);
+    expect(systemResult.visibleText).toContain('Input: 2 points/M Tokens');
   });
   it('hides unavailable cache columns in the tooltip without inheriting the input price', () => {
     const { headers, values } = render({

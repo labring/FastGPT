@@ -1,7 +1,7 @@
 /* v8 ignore file */
 import { ModelScopeEnum, ModelTypeEnum, REASONING_EFFORT_LEVELS } from '../constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
-import { strictEnum } from '../../../common/zod/enum';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 
 export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
@@ -12,6 +12,14 @@ export const ReasoningEffortLevelSchema = strictEnum(REASONING_EFFORT_LEVELS, {
   example: 'medium'
 });
 export type ReasoningEffortLevel = z.infer<typeof ReasoningEffortLevelSchema>;
+
+/** 思考等级读契约：保留合法等级、`null`（跟随模型默认）与 `undefined`（未配置），历史或跨版本未知值降级为 `undefined`。 */
+export const ReasoningEffortLevelReadSchema = z
+  .union([z.null(), optionalFallbackEnum(REASONING_EFFORT_LEVELS)])
+  .meta({
+    description:
+      '模型思考等级读契约：保留合法等级、null（跟随模型默认）与 undefined，未知值降级为 undefined'
+  });
 
 /** LLM 阶梯上限由 maxInputTokensK 固定为 K Tokens，避免同一字段在不同版本中按不同单位解释。 */
 export const ModelPriceTierSchema = z.object({
@@ -175,6 +183,18 @@ export type STTModelConfigType = z.infer<typeof STTModelConfigSchema>;
 export const ModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
   reason: '模型作用域决定 system/team 权限分桶与创建/更新写校验，拒绝非法值静默降级为 system'
 });
+
+/** 模型作用域读契约：历史或跨版本未知作用域回退为 `'unknown'`，消费入口须显式 fail-closed 处理。 */
+export const ModelScopeReadSchema = fallbackEnum(ModelScopeEnum);
+export type ModelScopeRead = z.infer<typeof ModelScopeReadSchema>;
+
+/** 模型类型写契约：写入持久化与模板引用仅接受已知模型类型，拒绝非法值静默降级。 */
+export const ModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
+  reason: '模型类型写入与模板引用契约仅接受已知模型类型，拒绝非法类型落库或匹配模板'
+});
+
+/** 模型类型可选读契约：缺省或跨版本未知模型类型统一回退为 `undefined`，避免摘要/展示读取报错。 */
+export const ModelTypeOptionalReadSchema = optionalFallbackEnum(ModelTypeEnum);
 
 const AIModelDocumentBaseSchema = PriceTypeSchema.extend({
   provider: z.string().trim().min(1),

@@ -4,14 +4,17 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   checkAgentResourceIssues,
   checkAgentSandboxIssues,
-  checkWorkflowNodeResourceRules
-} from '../../../../../src/web/core/workflow/check/resource';
-import { resolvePluginDataErrorIssueCode } from '../../../../../src/web/core/workflow/check/error';
+  checkWorkflowNodeResourceRules,
+  resolvePluginDataErrorIssueCode
+} from '@fastgpt/workflow-core/validation/resource';
 
 describe('shared workflow resource rules', () => {
   it('keeps sandbox defaults and disabled states on the existing form issue contract', () => {
@@ -77,15 +80,20 @@ describe('shared workflow resource rules', () => {
 
   it('uses datasetParams as the sole Agent dataset snapshot when present', () => {
     const data: FlowNodeItemType = {
+      id: 'agent',
       nodeId: 'agent',
       flowNodeType: FlowNodeTypeEnum.agent,
       name: 'Agent',
       inputs: [
         {
+          label: 'Params',
+          renderTypeList: [],
           key: NodeInputKeyEnum.datasetParams,
           value: { datasets: [{ error: 'resource_no_permission' }] }
         },
         {
+          label: 'Datasets',
+          renderTypeList: [],
           key: NodeInputKeyEnum.datasetSelectList,
           value: [{ error: 'resource_missing' }]
         }
@@ -94,7 +102,7 @@ describe('shared workflow resource rules', () => {
     };
 
     expect(
-      checkWorkflowNodeResourceRules({ data, bindings: [] }).filter(
+      checkWorkflowNodeResourceRules({ data }).filter(
         (issue) =>
           issue.code === WorkflowCheckIssueCodeEnum.resourceNoPermission ||
           issue.code === WorkflowCheckIssueCodeEnum.resourceMissing
@@ -122,5 +130,83 @@ describe('shared workflow resource rules', () => {
     expect(resolvePluginDataErrorIssueCode('unrecognized plugin failure')).toBe(
       WorkflowCheckIssueCodeEnum.toolLoadFailed
     );
+  });
+
+  it('reports multiEmbeddingRerankUnconfigured when autoRerankStatus is unconfigured for multi-embedding non-fullText nodes', () => {
+    const multiDatasets = [
+      { datasetId: 'ds-a', vectorModel: { modelId: 'embed-a', model: 'bge-m3' } },
+      { datasetId: 'ds-b', vectorModel: { modelId: 'embed-b', model: 'text-embedding-3' } }
+    ];
+    const searchNode = {
+      nodeId: 'ds-search-1',
+      name: 'Dataset Search',
+      flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.datasetSelectList,
+          label: 'datasets',
+          renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+          value: multiDatasets
+        },
+        {
+          key: NodeInputKeyEnum.datasetSearchMode,
+          label: 'mode',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value: 'embedding'
+        },
+        {
+          key: NodeInputKeyEnum.datasetSearchUsingReRank,
+          label: 'rerank',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value: false
+        }
+      ],
+      outputs: []
+    };
+
+    expect(
+      checkWorkflowNodeResourceRules({ data: searchNode, autoRerankStatus: 'unconfigured' })
+    ).toEqual([
+      {
+        code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+        inputKey: NodeInputKeyEnum.datasetSelectList
+      }
+    ]);
+    expect(
+      checkWorkflowNodeResourceRules({ data: searchNode, autoRerankStatus: 'available' })
+    ).toEqual([]);
+
+    const explicitRerankNode = {
+      ...searchNode,
+      inputs: searchNode.inputs.map((input) =>
+        input.key === NodeInputKeyEnum.datasetSearchUsingReRank ? { ...input, value: true } : input
+      )
+    };
+    expect(
+      checkWorkflowNodeResourceRules({ data: explicitRerankNode, autoRerankStatus: 'unconfigured' })
+    ).toEqual([]);
+
+    const pluginNode = {
+      nodeId: 'plugin-ds-1',
+      name: 'Dataset Plugin',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      inputs: [
+        {
+          key: 'datasets',
+          label: 'Datasets',
+          renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+          value: multiDatasets
+        }
+      ],
+      outputs: []
+    };
+    expect(
+      checkWorkflowNodeResourceRules({ data: pluginNode, autoRerankStatus: 'unconfigured' })
+    ).toEqual([
+      {
+        code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+        inputKey: 'datasets'
+      }
+    ]);
   });
 });

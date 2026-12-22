@@ -4,7 +4,7 @@ import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 describe('mongo type tests', () => {
   describe('ObjectIdSchema', () => {
     describe('valid ObjectId', () => {
-      it('should accept valid 24-character hex string', () => {
+      it('should accept valid 24-character hex string and normalize to lowercase', () => {
         const validIds = [
           '507f1f77bcf86cd799439011',
           '68ee0bd23d17260b7829b137',
@@ -18,17 +18,17 @@ describe('mongo type tests', () => {
           const result = ObjectIdSchema.safeParse(id);
           expect(result.success).toBe(true);
           if (result.success) {
-            expect(result.data).toBe(id);
+            expect(result.data).toBe(id.toLowerCase());
           }
         });
       });
 
-      it('should accept mixed case hex string', () => {
+      it('should accept mixed case hex string and normalize to lowercase', () => {
         const mixedCaseId = '1a2B3c4D5e6F7890aBcDeF12';
         const result = ObjectIdSchema.safeParse(mixedCaseId);
         expect(result.success).toBe(true);
         if (result.success) {
-          expect(result.data).toBe(mixedCaseId);
+          expect(result.data).toBe(mixedCaseId.toLowerCase());
         }
       });
 

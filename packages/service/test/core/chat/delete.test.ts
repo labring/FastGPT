@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { tryStartChatGenerationLease } from '@fastgpt/service/core/chat/generationLease';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -15,6 +17,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   deleteChatBatchBySource,
   deleteChatResourcesBySource,
+  recoverChatCleanups,
   rebindChatId,
   softDeleteChatItems
 } from '@fastgpt/service/core/chat/delete';
@@ -42,6 +45,7 @@ import {
 } from '@test/utils/chatItemResponseFixture';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import { updateChatPublishSource } from '@fastgpt/service/core/chat/publishSource/service';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
 
 const chatRepoOverrides = vi.hoisted<Partial<ChatRepository>>(() => ({}));
@@ -579,7 +583,7 @@ describe('deleteChatResourcesBySource', () => {
     });
   });
 
-  it('deletes all child tables and only the member file prefixes after checking ownership once', async () => {
+  it('deletes all child tables and only the member file prefixes after rechecking ownership in the first transaction', async () => {
     const sourceId = '65f000000000000000000007';
     const { chatId, teamId, tmbId } = await createChatTree({
       sourceType: ChatSourceTypeEnum.workflowBuilder,
@@ -595,7 +599,8 @@ describe('deleteChatResourcesBySource', () => {
         chatIds: [chatId, chatId, 'missing'],
         scope: { teamId, tmbId }
       });
-      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(listSpy.mock.calls[1][0]).toMatchObject({ chatIds: [chatId], tx: expect.anything() });
     } finally {
       resetDalRepoOverrides(chatRepoOverrides);
     }
@@ -663,38 +668,239 @@ describe('deleteChatResourcesBySource', () => {
     expect(mocks.scheduleChatFilesDeletionByPrefixes.mock.calls[1]?.[0]?.items).toHaveLength(5);
   });
 
-  it('retries retention and keeps the entire chat when it becomes active after validation', async () => {
-    const sourceType = ChatSourceTypeEnum.app,
-      sourceId = createEntityId();
-    const { teamId, chatId } = await createChatTree({ sourceType, sourceId });
-    const before = new Date('2025-01-01T00:00:00.000Z');
-    const scope = { appId: sourceId, chatId };
-    await updateOneChatDoc(scope, { $set: { updateTime: new Date('2024-01-01T00:00:00.000Z') } });
-    const actual = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
-      '@fastgpt/dal/db/container'
+  it('keeps the last source page until outbox commit and retries from the remaining rows', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.skillEdit, sourceId: createEntityId() };
+    const appId = source.sourceId;
+    const { teamId, tmbId } = await createChatTree(source);
+    await insertChatDocs(
+      Array.from({ length: 2000 }, (_, i) => ({
+        teamId,
+        tmbId,
+        appId,
+        sourceType: source.sourceType,
+        chatId: `skill-${i}`
+      }))
     );
-    const real = actual.injectRepo(ChatRepoToken);
-    const chats = (await real.listExpiredForCleanup({ teamId, before })).filter(
-      (row) => row.chatId === chatId
-    );
-    expect(chats.length).toEqual(1);
-    let attempts = 0;
-    chatRepoOverrides.confirmExpiredForCleanup = async (args) => {
-      const rows = await real.confirmExpiredForCleanup(args);
-      // 独立会话在复核后更新主记录，让真实事务与清理写入发生冲突。
-      if (++attempts === 1) {
-        expect(rows).toHaveLength(1);
-        await updateOneChatDoc(scope, { $set: { updateTime: new Date() } });
+    await createChatTree({ ...source, sourceType: ChatSourceTypeEnum.app });
+    mocks.scheduleChatFilesDeletionByPrefix.mockRejectedValueOnce(new Error('outbox unavailable'));
+    await expect(deleteChatResourcesBySource(source)).rejects.toThrow('outbox unavailable');
+    expect(await countChatDocs({ appId, sourceType: source.sourceType })).toBe(1);
+    await deleteChatResourcesBySource(source);
+    expect(await countChatDocs({ appId, sourceType: source.sourceType })).toBe(0);
+    expect(await countChatDocs({ appId, sourceType: ChatSourceTypeEnum.app })).toBe(1);
+    expect(await countChatItemDocs({ appId, sourceType: ChatSourceTypeEnum.app })).toBe(1);
+  });
+
+  it.each(['selected', 'retention'])(
+    'keeps the original cleanup during generation on a repeated %s delete',
+    async (mode) => {
+      const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+      const { chatId, teamId, tmbId } = await createChatTree(source);
+      const scope = { appId: source.sourceId, chatId };
+      await insertChatItemDocs(
+        Array.from({ length: 2000 }, () => ({
+          ...scope,
+          teamId,
+          tmbId,
+          sourceType: source.sourceType,
+          obj: ChatRoleEnum.AI
+        }))
+      );
+      const repo = injectRepo(ChatRepoToken);
+      const before = new Date('2025-01-01');
+      await updateOneChatDoc(scope, { $set: { updateTime: new Date('2024-01-01') } });
+      const chats = (await repo.listExpiredForCleanup({ teamId, before })).filter(
+        (row) => row.chatId === chatId
+      );
+      expect(chats).toHaveLength(1);
+      const lease = await tryStartChatGenerationLease({ ...source, chatId });
+      expect(lease).toBeDefined();
+      try {
+        await deleteChatResourcesBySource({ ...source, chatIds: [chatId], scope: { teamId } });
+        const [original] = await Array.fromAsync(repo.iteratePendingCleanups(0));
+        expect(original).toMatchObject(source);
+        // 在生成仍未结束时重放指定请求或过期扫描的旧候选，不得接管原清理批次。
+        if (mode === 'selected') {
+          const other = await createChatTree(source);
+          await deleteChatResourcesBySource({
+            ...source,
+            chatIds: [chatId, other.chatId],
+            scope: { teamId }
+          });
+          expect(await countChatDocs({ appId: source.sourceId, chatId: other.chatId })).toBe(0);
+          // 另一请求在标记前已完成鉴权，此时只能依靠首批事务内的复核。
+          await deleteChatBatchBySource({
+            ...source,
+            chats: [{ chatId, uId: tmbId }],
+            scope: { teamId }
+          });
+        } else {
+          expect(await repo.listExpiredForCleanup({ teamId, before })).not.toContainEqual(chats[0]);
+          await deleteChatBatchBySource({ ...source, chats, retention: { teamId, before } });
+        }
+        expect(await Array.fromAsync(repo.iteratePendingCleanups(0))).toEqual([original]);
+        await insertChatItemResponseDocs([
+          { ...scope, teamId, sourceType: source.sourceType, chatItemDataId: 'in-flight' }
+        ]);
+        await updateOneChatDoc(scope, { $set: { deleteTime: new Date('2020-01-01') } });
+        await recoverChatCleanups(vi.fn());
+        expect(await countChatItemResponseDocs(scope)).toBe(1);
+      } finally {
+        await lease?.release();
       }
-      return rows;
+      await recoverChatCleanups(vi.fn());
+      expect(await countChatDocs(scope)).toBe(0);
+      expect(await countChatItemResponseDocs(scope)).toBe(0);
+      expect(await countChatItemDocs(scope)).toBe(0);
+    }
+  );
+
+  it('rechecks earlier tables before releasing a chat ID even when the generation already ended', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const { chatId, teamId, tmbId } = await createChatTree(source);
+    const scope = { appId: source.sourceId, chatId };
+    await insertChatItemDocs(
+      Array.from({ length: 2000 }, () => ({
+        ...scope,
+        teamId,
+        tmbId,
+        sourceType: source.sourceType,
+        obj: ChatRoleEnum.AI
+      }))
+    );
+    const repo = injectRepo(ChatRepoToken);
+    const list = repo.listCleanupBatch.bind(repo);
+    let wrote = false;
+    chatRepoOverrides.listCleanupBatch = async (args) => {
+      if (!wrote) {
+        wrote = true;
+        await insertChatItemResponseDocs([
+          { ...scope, teamId, sourceType: source.sourceType, chatItemDataId: 'late' }
+        ]);
+      }
+      return list(args);
     };
-    await deleteChatBatchBySource({ sourceType, sourceId, chats, retention: { teamId, before } });
-    expect(attempts).toBeGreaterThan(1);
+    await deleteChatResourcesBySource({ ...source, chatIds: [chatId], scope: { teamId } });
+    expect(wrote).toBe(true);
+    expect(await countChatItemResponseDocs(scope)).toBe(0);
+    expect(await countChatDocs(scope)).toBe(0);
+  });
+
+  it('propagates unknown commit results without continuing to another cleanup batch', async () => {
+    const error = new DbTransactionOutcomeUnknownError(new Error('commit lost'));
+    const batch = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: createEntityId(),
+      cleanupId: createEntityId()
+    };
+    chatRepoOverrides.iteratePendingCleanups = async function* () {
+      yield batch;
+      yield batch;
+    };
+    const lookup = vi.fn(async () => {
+      throw error;
+    });
+    chatRepoOverrides.listCleanupBatch = lookup;
+    await expect(recoverChatCleanups(vi.fn())).rejects.toBe(error);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes an interrupted long chat and fences both new messages and stale cleanup replays', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const { chatId, teamId, tmbId } = await createChatTree(source);
+    const scope = { appId: source.sourceId, chatId };
+    await insertChatItemDocs(
+      Array.from({ length: 2001 }, () => ({
+        ...scope,
+        teamId,
+        tmbId,
+        sourceType: source.sourceType,
+        obj: ChatRoleEnum.AI
+      }))
+    );
+    const old = new Date('2020-01-01');
+    await updateOneChatDoc(scope, { $set: { updateTime: old } });
+    const before = new Date('2021-01-01');
+    const repo = injectRepo(ChatRepoToken);
+    const chats = await repo.listExpiredForCleanup({ teamId, before });
+    mocks.scheduleChatFilesDeletionByPrefixes.mockRejectedValueOnce(new Error('last page failed'));
+    await expect(
+      deleteChatBatchBySource({ ...source, chats, retention: { teamId, before } })
+    ).rejects.toThrow('last page failed');
+    // 第一页已提交 1 条响应和 1999 条消息，最后一页回滚，父行仍占用旧 chatId。
+    expect(await countChatItemDocs(scope)).toBe(3);
+    expect(await countChatDocs({ ...scope, cleanupId: { $exists: true } })).toBe(1);
+    await expect(
+      updateChatPublishSource({ ...source, chatId, teamId, tmbId, source: ChatSourceEnum.online })
+    ).rejects.toBe(ChatErrEnum.chatIsGenerating);
+    await expect(rebindChatId({ ...source, oldChatId: chatId, newChatId: 'reset' })).rejects.toBe(
+      ChatErrEnum.chatIsGenerating
+    );
+
+    await recoverChatCleanups(vi.fn());
+    expect(await countChatItemDocs(scope)).toBe(3);
+    await updateOneChatDoc(scope, { $set: { deleteTime: old } });
+    const [stale] = await Array.fromAsync(repo.iteratePendingCleanups(0));
+    expect(stale).toMatchObject(source);
+    await recoverChatCleanups(vi.fn());
+    expect(await countChatDocs(scope)).toBe(0);
+    expect(await countChatItemDocs(scope)).toBe(0);
+    await createChatTree({ ...source, chatId });
+    chatRepoOverrides.iteratePendingCleanups = async function* () {
+      yield stale;
+    };
+    await recoverChatCleanups(vi.fn());
     expect(await countChatDocs(scope)).toBe(1);
     expect(await countChatItemDocs(scope)).toBe(1);
-    expect(await countChatItemResponseDocs(scope)).toBe(1);
-    expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
+    expect(mocks.scheduleChatFilesDeletionByPrefixes).toHaveBeenCalledTimes(2);
   });
+
+  it.each([0, 2000])(
+    'keeps an active chat on retention conflict with %i extra messages',
+    async (extra) => {
+      const sourceType = ChatSourceTypeEnum.app,
+        sourceId = createEntityId();
+      const { teamId, tmbId, chatId } = await createChatTree({ sourceType, sourceId });
+      const before = new Date('2025-01-01T00:00:00.000Z');
+      const scope = { appId: sourceId, chatId };
+      if (extra) {
+        await insertChatItemDocs(
+          Array.from({ length: extra }, () => ({
+            ...scope,
+            teamId,
+            tmbId,
+            sourceType,
+            obj: ChatRoleEnum.AI
+          }))
+        );
+      }
+      await updateOneChatDoc(scope, { $set: { updateTime: new Date('2024-01-01T00:00:00.000Z') } });
+      const actual = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+        '@fastgpt/dal/db/container'
+      );
+      const real = actual.injectRepo(ChatRepoToken);
+      const chats = (await real.listExpiredForCleanup({ teamId, before })).filter(
+        (row) => row.chatId === chatId
+      );
+      expect(chats.length).toEqual(1);
+      let attempts = 0;
+      chatRepoOverrides.confirmExpiredForCleanup = async (args) => {
+        const rows = await real.confirmExpiredForCleanup(args);
+        // 独立会话在复核后更新主记录，让真实事务与清理写入发生冲突。
+        if (++attempts === 1) {
+          expect(rows).toHaveLength(1);
+          await updateOneChatDoc(scope, { $set: { updateTime: new Date() } });
+        }
+        return rows;
+      };
+      await deleteChatBatchBySource({ sourceType, sourceId, chats, retention: { teamId, before } });
+      expect(attempts).toBeGreaterThan(1);
+      expect(await countChatDocs(scope)).toBe(1);
+      expect(await countChatItemDocs(scope)).toBe(1 + extra);
+      expect(await countChatItemResponseDocs(scope)).toBe(1);
+      expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
+    }
+  );
 
   it('rolls back all chat DB deletions when scheduling S3 prefix outbox fails inside transaction', async () => {
     const sourceId = '65f000000000000000000012';
@@ -766,6 +972,26 @@ describe('deleteChatResourcesBySource', () => {
     expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(1);
     expect(mocks.scheduleChatFilesDeletionByPrefix).not.toHaveBeenCalled();
     expect(mocks.scheduleChatFilesDeletionByPrefixes).not.toHaveBeenCalled();
+  });
+
+  it('excludes a rebuilt chat while still deleting its orphaned sibling', async () => {
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const appId = source.sourceId;
+    const { teamId, tmbId } = await createChatTree({ ...source, chatId: 'aa' });
+    await createChatTree({ ...source, chatId: 'bb' });
+    await clearChatCollection({ appId });
+    const repo = injectRepo(ChatRepoToken);
+    const list = repo.listAccessRecordsBySource.bind(repo);
+    chatRepoOverrides.listAccessRecordsBySource = async (args) => {
+      const rows = await list(args);
+      if (!args.tx)
+        await insertChatDoc({ appId, teamId, tmbId, sourceType: source.sourceType, chatId: 'aa' });
+      return rows;
+    };
+    await deleteChatResourcesBySource({ ...source, chatIds: ['aa', 'bb'], scope: { teamId } });
+    expect(await countChatItemDocs({ appId, chatId: 'aa' })).toBe(1);
+    expect(await countChatItemDocs({ appId, chatId: 'bb' })).toBe(0);
+    expect(await countChatItemResponseDocs({ appId, chatId: 'bb' })).toBe(0);
   });
 
   it('preserves resource-level cleanup of explicitly selected orphaned App records', async () => {
@@ -847,6 +1073,49 @@ describe('deleteChatResourcesBySource', () => {
       })
     ).rejects.toThrow();
     expect(await countChatDocs({ appId: sourceId })).toBe(1);
+  });
+
+  it('starts spill pagination after the generation ends, including late keys before the first page', async () => {
+    const { S3TtlRepoToken } = await import('@fastgpt/dal/db/repos/s3Ttl/repo');
+    const { buildToolOutputSpillS3Key, getS3ToolOutputSpillSource } =
+      await import('@fastgpt/service/common/s3/sources/toolOutputSpill');
+    const source = { sourceType: ChatSourceTypeEnum.app, sourceId: createEntityId() };
+    const { chatId, teamId } = await createChatTree(source);
+    const spills = getS3ToolOutputSpillSource();
+    const ttl = injectRepo(S3TtlRepoToken);
+    const keys = Array.from({ length: 502 }, (_, i) =>
+      buildToolOutputSpillS3Key({
+        ...source,
+        chatId,
+        spillId: 'sp_' + i.toString(16).padStart(24, '0')
+      })
+    );
+    const expiredTime = new Date(Date.now() + 86400000);
+    const write = (minioKey: string) =>
+      ttl.extendExpirationUpsert({ bucketName: spills.bucketName, minioKey, expiredTime });
+    await Promise.all(keys.slice(1).map(write));
+    const repo = injectRepo(ChatRepoToken);
+    const list = repo.listCleanupBatch.bind(repo);
+    const lease = await tryStartChatGenerationLease({ ...source, chatId });
+    expect(lease).toBeDefined();
+    const schedule = vi.spyOn(spills, 'scheduleDeletionByKeys').mockResolvedValue(undefined);
+    chatRepoOverrides.listCleanupBatch = async (args) => {
+      if (!args.tx) {
+        // 首批已提交，生成结束前写入一个排在原首页之前的键。
+        await write(keys[0]);
+        await lease?.release();
+      }
+      return list(args);
+    };
+    try {
+      await deleteChatResourcesBySource({ ...source, chatIds: [chatId], scope: { teamId } });
+      expect(schedule.mock.calls.map(([page]) => page.keys.length)).toEqual([500, 2]);
+      expect(schedule.mock.calls.flatMap(([page]) => page.keys)).toEqual(keys);
+      expect(await countChatDocs({ appId: source.sourceId, chatId })).toBe(0);
+    } finally {
+      schedule.mockRestore();
+      await lease?.release();
+    }
   });
 
   it('deletes single-chat tool output spills via bounded s3_ttls exact-key lookup without scanning chatitems.value', async () => {

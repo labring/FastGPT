@@ -2,6 +2,14 @@ import { ServerResponse } from 'node:http';
 import { defaultQAModels } from '@fastgpt/global/core/ai/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillSourceEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 import type { SkillDebugChatBody } from '@fastgpt/global/core/ai/skill/api';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import type { AgentSandboxPrepareAction } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/sandbox/prepare';
@@ -106,7 +114,12 @@ beforeEach(() => {
     teamId: 'team-1',
     tmbId: 'member-1',
     isRoot: false,
-    skill: { name: 'Test skill' }
+    skill: {
+      name: 'Test skill',
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      creationStatus: AgentSkillCreationStatusEnum.ready
+    }
   });
   mocks.assertAuthModels.mockResolvedValue({
     handle: { findModelData: vi.fn() },
@@ -290,6 +303,26 @@ describe('runSkillDebugChat', () => {
     expect(streamContext.writeStreamError).not.toHaveBeenCalled();
   });
 
+  it('commits a step-limited Skill run before returning a terminal error without done', async () => {
+    const message = 'common:api_error.workflow_step_limit';
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flatNodeResponses: [],
+      assistantResponses: [],
+      durationSeconds: 1,
+      workflowRuntimeSummary: { errorCount: 1, errorText: message },
+      scheduleError: new UserError(message)
+    });
+    await runSkillDebugChat({ req, body, options: createTransport() });
+    expect(mocks.finalizeChatRound).toHaveBeenCalledBefore(streamContext.writeStreamError);
+    expect(mocks.failChatRound).not.toHaveBeenCalled();
+    expect(streamContext.writeStreamError).toHaveBeenCalledWith(
+      expect.objectContaining({ message })
+    );
+    expect(streamContext.responseWrite).not.toHaveBeenCalledWith(
+      workflowSseEvent.done(SseResponseEventEnum.answer)
+    );
+  });
+
   it('records a failed round and writes execution errors through the injected stream', async () => {
     const error = new Error('Workflow failed');
     mocks.dispatchWorkFlow.mockRejectedValueOnce(error);
@@ -456,5 +489,27 @@ describe('handleSkillDebugChat', () => {
     );
     expect(streamContext.flushResume).toHaveBeenCalledOnce();
     expect(res.end).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unknown creationStatus before sandbox access, preChatRound, or workflow dispatch', async () => {
+    mocks.authSkill.mockResolvedValueOnce({
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      isRoot: false,
+      skill: {
+        name: 'Archiving skill',
+        source: AgentSkillSourceEnum.personal,
+        type: AgentSkillTypeEnum.skill,
+        creationStatus: UNKNOWN_ENUM_VALUE
+      }
+    });
+    const options = createTransport();
+
+    await expect(runSkillDebugChat({ req, body, options })).rejects.toBe(SkillErrEnum.noStorage);
+
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+    expect(mocks.getRunningSkillEditSandbox).not.toHaveBeenCalled();
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

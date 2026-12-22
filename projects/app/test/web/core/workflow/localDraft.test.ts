@@ -110,6 +110,27 @@ describe('workflow local draft', () => {
     expect(readWorkflowLocalDraft(scope)).toEqual(empty);
   });
 
+  it('trims dangling edges without mutating the canvas and never replaces a readable draft with a parent cycle', () => {
+    const data = {
+      ...draftData,
+      edges: [
+        {
+          source: 'node-1',
+          sourceHandle: 'node-1-source-right',
+          target: 'removed',
+          targetHandle: 'removed-target-left'
+        }
+      ]
+    };
+    const saved = saveWorkflowLocalDraft({ ...scope, data });
+    expect(saved?.data).toEqual(draftData);
+    expect(data.edges).toHaveLength(1);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = { ...draftData, nodes: [{ ...draftData.nodes[0], parentNodeId: 'node-1' }] };
+    expect(saveWorkflowLocalDraft({ ...scope, data: broken })).toBeUndefined();
+    expect(readWorkflowLocalDraft(scope)).toEqual(saved);
+  });
+
   it('keeps the previous draft when replacing storage fails', () => {
     const previous = saveWorkflowLocalDraft({ ...scope, data: draftData });
     vi.spyOn(dom.window.Storage.prototype, 'setItem').mockImplementationOnce(() => {

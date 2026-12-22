@@ -1,9 +1,14 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import type {
   DatasetSearchTagCondition,
   DatasetSearchResult
 } from '@fastgpt/global/core/dataset/search/type';
+import {
+  assertSearchEmbeddingModelLimit,
+  createMultiEmbeddingRerankError
+} from '@fastgpt/global/core/dataset/search/utils';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetSearchProps, DatasetSearchUsage } from './type';
@@ -21,7 +26,10 @@ export const search = async ({
 }: DatasetSearchProps): Promise<DatasetSearchResult> => {
   const start = Date.now();
   const { actor, capabilities } = context;
-  const datasetIds = [...new Set(input.scope.datasetIds)];
+  const normalizedTeamId = normalizeEntityId(String(actor.teamId));
+  const datasetIds = [
+    ...new Set(input.scope.datasetIds.map((id) => normalizeEntityId(String(id).trim())))
+  ].filter(Boolean);
   if (datasetIds.length === 0)
     throw new UserConfigError(
       'At least one dataset is required',
@@ -32,7 +40,8 @@ export const search = async ({
   const datasets = await Promise.all(
     datasetIds.map(async (datasetId) => {
       const dataset = await deps.permissions.loadReadableDataset({ actor, datasetId });
-      if (String(dataset.teamId) !== actor.teamId) throw DatasetErrEnum.unAuthDataset;
+      if (normalizeEntityId(String(dataset.teamId)) !== normalizedTeamId)
+        throw DatasetErrEnum.unAuthDataset;
       if (dataset.type === DatasetTypeEnum.folder) {
         throw new UserConfigError(
           'Search targets must be datasets, not folders',
@@ -43,7 +52,7 @@ export const search = async ({
     })
   );
   const imageKeys = [...new Set(input.query.imageKeys)];
-  if (imageKeys.some((key) => !deps.images.isAuthorizedKey({ key, teamId: actor.teamId }))) {
+  if (imageKeys.some((key) => !deps.images.isAuthorizedKey({ key, teamId: normalizedTeamId }))) {
     throw new UserConfigError(
       'Query images must be temporary files uploaded by the current team',
       i18nT('dataset:search_query_images_must_belong_to_team')
@@ -59,30 +68,60 @@ export const search = async ({
     );
   }
 
-  // 2. 选择本次模型快照；向量检索不允许用首库模型查询其他模型生成的索引。
-  const rerank = input.rerank;
+  // 2. 解析本次模型快照：校验全部知识库 Embedding 模型；
+  // 跨不同 Embedding 模型的非全文文本检索强制要求重排模型（不再降级 RRF）：
+  // - 显式开启 rerank → 使用指定或默认重排模型；
+  // - 省略 rerank → 自动解析全局系统默认重排模型（未配置或无权使用直接报错）；
+  // - 显式传 rerank: { enabled: false } → 跨模型场景下直接报错拒绝。
+  const rerank = input.rerank ?? { enabled: false as const };
+  const isExplicitRerankDisabled = input.rerank?.enabled === false;
   const extension = input.queryExtension;
-  const models = await deps.resolveModels({ actor, datasets, rerank, queryExtension: extension });
+  const hasTextQuery = Boolean(input.query.text.trim());
+  const requiresRerankWhenMultiEmbedding =
+    input.retrieval.mode !== DatasetSearchModeEnum.fullTextRecall && hasTextQuery;
+  const allowAutoRerank =
+    !rerank.enabled && !isExplicitRerankDisabled && requiresRerankWhenMultiEmbedding;
+  const models = await deps.resolveModels({
+    actor,
+    datasets,
+    rerank,
+    queryExtension: extension,
+    allowAutoRerank
+  });
   const vectorModels = models.embeddings;
   const vectorModel = vectorModels[0];
   if (!vectorModel || vectorModels.length !== datasets.length) {
     throw new Error('The search model adapter must resolve one embedding model for each dataset');
   }
-  if (
-    input.retrieval.mode !== DatasetSearchModeEnum.fullTextRecall &&
-    vectorModels.some((model) => model.modelId !== vectorModel.modelId)
-  ) {
-    throw new UserConfigError(
-      'Multi-dataset vector search requires all datasets to use the same embedding model',
-      i18nT('dataset:search_embedding_models_must_match')
-    );
+  const resolvedDatasetIds = datasets.map((dataset) => String(dataset._id));
+  const datasetModels = datasets.map((dataset, index) => ({
+    datasetId: String(dataset._id),
+    model: vectorModels[index]
+  }));
+  const distinctEmbeddingModelCount =
+    input.retrieval.mode === DatasetSearchModeEnum.fullTextRecall
+      ? 1
+      : new Set(vectorModels.map((model) => normalizeEntityId(model.modelId))).size;
+  assertSearchEmbeddingModelLimit(distinctEmbeddingModelCount);
+  const isMultiEmbeddingSearch = distinctEmbeddingModelCount >= 2;
+  if (isMultiEmbeddingSearch && requiresRerankWhenMultiEmbedding) {
+    if (isExplicitRerankDisabled) {
+      throw createMultiEmbeddingRerankError('disabled');
+    }
+    if (!models.rerank) {
+      throw createMultiEmbeddingRerankError('unconfigured');
+    }
   }
   const rerankModel = models.rerank;
+  const isAutoReRank = allowAutoRerank && isMultiEmbeddingSearch && Boolean(rerankModel);
+  const effectiveUsingReRank = rerank.enabled || isAutoReRank;
+  // 自动触发默认 Rerank 时以重排分为主导（weight = 1），避免跨模型 RRF 排序干扰语义重排结果。
+  const effectiveRerankWeight = rerank.enabled ? rerank.weight : isAutoReRank ? 1 : undefined;
   const extensionModel = models.queryExtension;
   const vlmModel = models.imageCaption;
   const readableCollectionIdList = await deps.permissions.resolveReadableCollectionIds({
     actor,
-    datasetIds
+    datasetIds: resolvedDatasetIds
   });
 
   // 3. 外部业务策略在任何模型调用前完成；回调不可获取或修改检索权限范围。
@@ -110,11 +149,12 @@ export const search = async ({
   };
   const topk = input.result.topk;
   const result = await deps.recall({
-    teamId: actor.teamId,
-    tmbId: actor.tmbId,
+    teamId: normalizedTeamId,
+    tmbId: normalizeEntityId(String(actor.tmbId)),
     histories: context.histories ?? [],
     userKey: context.userKey,
-    datasetIds,
+    datasetIds: resolvedDatasetIds,
+    datasetModels,
     textQueries: input.query.text ? [input.query.text] : [],
     imageQueries,
     model: vectorModel,
@@ -124,9 +164,10 @@ export const search = async ({
     limit: input.result.topk === undefined ? input.result.maxTokens : Infinity,
     ...(topk === undefined ? {} : { topk }),
     similarity: input.result.similarity,
-    usingReRank: rerank.enabled,
+    usingReRank: effectiveUsingReRank,
+    isAutoReRank,
     rerankModel,
-    rerankWeight: rerank.enabled ? rerank.weight : undefined,
+    rerankWeight: effectiveRerankWeight,
     rerankCandidateNum: rerank.enabled ? rerank.candidateNum : undefined,
     datasetSearchUsingExtensionQuery: extension.enabled,
     datasetSearchExtensionModel: extensionModel,
@@ -136,7 +177,7 @@ export const search = async ({
     readableCollectionIdList
   });
 
-  // 4. 仅上报实际用量事实；扩展产生的 embedding 独立于主召回统计，避免重复计费。
+  // 4. 仅上报实际用量事实；按模型精确拆分 Embedding 消耗，扩展产生的 embedding 独立统计，避免重复计费。
   const items: DatasetSearchUsage['items'] = [];
   const recordUsage = ({
     phase,
@@ -151,7 +192,14 @@ export const search = async ({
       items.push({ phase, model, inputTokens, outputTokens, usedUserOpenAIKey, ...cacheUsage });
     }
   };
-  recordUsage({ phase: 'embedding', model: vectorModel, inputTokens: result.embeddingTokens });
+  const embeddingUsages =
+    result.embeddingUsages ??
+    (result.embeddingTokens > 0
+      ? [{ model: vectorModel, inputTokens: result.embeddingTokens }]
+      : []);
+  for (const usage of embeddingUsages) {
+    recordUsage({ phase: 'embedding', model: usage.model, inputTokens: usage.inputTokens });
+  }
   if (rerankModel)
     recordUsage({ phase: 'rerank', model: rerankModel, inputTokens: result.reRankInputTokens });
   if (result.queryExtensionResult && extensionModel) {

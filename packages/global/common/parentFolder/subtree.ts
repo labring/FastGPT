@@ -1,4 +1,4 @@
-import { isObjectId } from '../string/utils';
+import { normalizeEntityId, toUniqueEntityIds } from '../string/entityId';
 
 /** 层序遍历的默认深度上限：脏树（成环 / 超深）不得拖垮请求。 */
 export const defaultSubtreeMaxDepth = 20;
@@ -38,7 +38,7 @@ export async function getDescendantFolderIds({
   maxDepth?: number;
   maxNodes?: number;
 }): Promise<SubtreeFolderIdsResult> {
-  const validRootIds = rootIds.filter(isObjectId);
+  const validRootIds = toUniqueEntityIds(rootIds);
   if (validRootIds.length === 0) return { ids: [], truncated: false };
 
   const ids: string[] = [];
@@ -50,7 +50,8 @@ export async function getDescendantFolderIds({
     const children = await findChildFolders(frontier);
 
     const nextFrontier: string[] = [];
-    for (const childId of children) {
+    for (const rawChildId of children) {
+      const childId = normalizeEntityId(rawChildId);
       if (visited.has(childId)) continue;
       visited.add(childId);
 

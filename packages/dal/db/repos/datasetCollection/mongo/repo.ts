@@ -11,9 +11,11 @@ import {
   DatasetCollectionTypeEnum,
   type TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import type {
-  DatasetCollectionParsePayload,
-  DatasetCollectionTrainingPausedStatus
+import {
+  ChunkSettingsSchema,
+  DatasetRetrainSettingsSchema,
+  type DatasetCollectionParsePayload,
+  type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { DbRecordCorruptedError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -38,7 +40,6 @@ import {
   DatasetCollectionArchiveItemReadSchema,
   DatasetCollectionAuditDisplayReadSchema,
   DatasetCollectionBasicMetaReadSchema,
-  DatasetCollectionChunkImageScopeReadSchema,
   DatasetCollectionCleanupTargetReadSchema,
   DatasetCollectionDatasetIdReadSchema,
   DatasetCollectionDeleteDetailReadSchema,
@@ -78,8 +79,6 @@ import {
   type DatasetCollectionApiSyncStateRowDTO,
   type DatasetCollectionArchiveItemDTO,
   type DatasetCollectionAuditDisplayDTO,
-  type DatasetCollectionChunkImageScopeDTO,
-  type DatasetCollectionCleanupTargetDTO,
   type DatasetCollectionDTO,
   type DatasetCollectionIdDatasetDTO,
   type DatasetCollectionIdParentDTO,
@@ -184,11 +183,6 @@ const DELETE_DETAIL_PROJECTION = {
   parentId: 1,
   apiFileId: 1,
   apiFileParentId: 1
-} as const;
-const CHUNK_IMAGE_SCOPE_PROJECTION = {
-  _id: 0,
-  datasetId: 1,
-  chunkImagePrefixId: 1
 } as const;
 const CHUNK_IMAGE_PREFIX_ONLY_PROJECTION = {
   _id: 0,
@@ -316,7 +310,19 @@ const TRAINING_STATUS_RUNNING_PROJECTION = {
   'training.runId': 1,
   'training.runningItems': 1
 } as const;
-const TRAINING_ADMISSION_PROJECTION = { _id: 1, name: 1, fileId: 1, training: 1 } as const;
+// 准入、追加训练与取消只需训练状态、账单和回收信息，不加载待执行参数或运行明细。
+const TRAINING_ADMISSION_PROJECTION = {
+  _id: 1,
+  name: 1,
+  fileId: 1,
+  'training.status': 1,
+  'training.usageId': 1,
+  'training.revision': 1,
+  'training.parse.status': 1,
+  'training.parse.clearBeforePromote': 1,
+  'training.parse.rawTextS3Key': 1,
+  'training.parse.parseRunId': 1
+} as const;
 const TRAINING_RECONCILE_PROJECTION = { _id: 1, teamId: 1, datasetId: 1, training: 1 } as const;
 const TRAINING_RECONCILE_LOCK_PROJECTION = { _id: 1, training: 1 } as const;
 const TRAINING_RETRY_LOCK_PROJECTION = { _id: 1, training: 1, autoIndexes: 1 } as const;
@@ -831,6 +837,33 @@ export class MongoDatasetCollectionRepository
     return result.matchedCount === 1;
   }
 
+  async *iterateActiveDeletionBatches({
+    teamId,
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['iterateActiveDeletionBatches']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const scope = { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: null };
+    // 目录名称索引的排序字段不受删除标记影响。清除 training 前只读出标记和回收临时正文所需字段。
+    let batch: DatasetCollectionParseRawTextKeyDTO[] = [];
+    for await (const row of this.iterateRows(
+      this.model
+        .find(scope, PARSE_RAW_TEXT_KEY_PROJECTION, readOpts)
+        .sort({ parentId: 1, nameSortKey: 1, _id: 1 })
+        .lean()
+        .cursor({ batchSize: MAX_MONGO_INSERT_CHUNK_SIZE }),
+      DatasetCollectionParseRawTextKeyReadSchema,
+      'strict'
+    )) {
+      batch.push(row);
+      if (batch.length === MAX_MONGO_INSERT_CHUNK_SIZE) {
+        yield batch;
+        batch = [];
+      }
+    }
+    if (batch.length) yield batch;
+  }
+
   /** 标记、停训和释放唯一外部文件 ID 同时提交，旧 runId 不能再发布。 */
   async markForDeletion({
     teamId,
@@ -838,22 +871,18 @@ export class MongoDatasetCollectionRepository
     collectionIds,
     tx
   }: Parameters<DatasetCollectionRepository['markForDeletion']>[0]) {
-    const now = new Date();
+    const txOpts = this.txOpts(tx);
+    const scope = { teamId: this.oid(teamId), datasetId: this.oid(datasetId), deleteTime: null };
+    const update = {
+      $set: { deleteTime: new Date(), forbid: true },
+      $unset: { training: 1, externalFileId: 1 }
+    };
     let count = 0;
     for (const ids of this.chunkBatch(
       this.validUniqueOids(collectionIds),
       MAX_MONGO_INSERT_CHUNK_SIZE
     )) {
-      const result = await this.model.updateMany(
-        {
-          teamId: this.oid(teamId),
-          datasetId: this.oid(datasetId),
-          _id: { $in: ids },
-          deleteTime: null
-        },
-        { $set: { deleteTime: now, forbid: true }, $unset: { training: 1, externalFileId: 1 } },
-        this.txOpts(tx)
-      );
+      const result = await this.model.updateMany({ ...scope, _id: { $in: ids } }, update, txOpts);
       count += result.modifiedCount;
     }
     return count;
@@ -920,9 +949,10 @@ export class MongoDatasetCollectionRepository
     collectionIds,
     teamId,
     markedOnly,
+    includeDeleting,
     tx
   }: Parameters<DatasetCollectionRepository['deleteByIds']>[0]): Promise<number> {
-    const txOpts = this.txOpts(tx);
+    const txOpts = { ...this.txOpts(tx), ...(includeDeleting ? { includeDeleting } : {}) };
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     const oids = this.validUniqueOids(collectionIds);
     if (teamOid === null || oids.length === 0) {
@@ -937,29 +967,6 @@ export class MongoDatasetCollectionRepository
         ...(teamOid !== undefined ? { teamId: teamOid } : {}),
         ...(markedOnly ? { deleteTime: { $type: 'date' as const } } : {}),
         _id: idFilter
-      })
-    });
-  }
-
-  async deleteByDatasets({
-    teamId,
-    datasetIds,
-    tx
-  }: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return 0;
-    }
-
-    return this.deleteManyByInChunks({
-      values: datasetOids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      txOpts,
-      buildFilter: (datasetFilter) => ({
-        teamId: teamOid,
-        datasetId: datasetFilter
       })
     });
   }
@@ -1453,11 +1460,13 @@ export class MongoDatasetCollectionRepository
   async resetInheritPermissionByDataset({
     teamId,
     datasetId,
+    ids,
     onlyInheriting = false,
     tx
   }: {
     teamId: string;
     datasetId: string;
+    ids?: readonly string[];
     onlyInheriting?: boolean;
   } & DbWriteOptions): Promise<void> {
     const txOpts = this.txOpts(tx);
@@ -1471,6 +1480,7 @@ export class MongoDatasetCollectionRepository
       {
         teamId: teamOid,
         datasetId: datasetOid,
+        ...(ids ? { _id: { $in: this.validUniqueOids(ids) } } : {}),
         ...(onlyInheriting ? { inheritPermission: { $ne: false } } : {})
       },
       { $set: { inheritPermission: true } },
@@ -1981,22 +1991,28 @@ export class MongoDatasetCollectionRepository
     }
   }
 
-  async disableImageIndexByDataset({
+  /** 首批使遗留 Worker 的执行权失效，保留旧账单供同义词复用。 */
+  async prepareRebuildCollections({
     teamId,
     datasetId,
+    ids,
+    disableImageIndex,
     tx
-  }: { teamId: string; datasetId: string } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return;
-    }
-
+  }: Parameters<DatasetCollectionRepository['prepareRebuildCollections']>[0]) {
+    const opts = this.txOpts(tx);
+    if (!ids.length) return;
     await this.model.updateMany(
-      { teamId: teamOid, datasetId: datasetOid },
-      { $set: { imageIndex: false } },
-      txOpts
+      {
+        teamId: this.oid(teamId),
+        datasetId: this.oid(datasetId),
+        _id: { $in: ids.map((id) => this.oid(id)) },
+        deleteTime: null
+      },
+      {
+        $unset: { 'training.runId': '', 'training.runningItems': '' },
+        ...(disableImageIndex ? { $set: { imageIndex: false } } : {})
+      },
+      opts
     );
   }
 
@@ -2070,72 +2086,6 @@ export class MongoDatasetCollectionRepository
     return row !== null;
   }
 
-  async findChunkImagePrefixId({
-    teamId,
-    datasetId,
-    collectionId,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    collectionId: string;
-  } & DbReadOptions): Promise<{ exists: boolean; chunkImagePrefixId?: string }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const colOid = this.tryOid(collectionId);
-    if (teamOid === null || datasetOid === null || colOid === null) {
-      return { exists: false };
-    }
-
-    const row = await this.model
-      .findOne(
-        { _id: colOid, teamId: teamOid, datasetId: datasetOid },
-        { _id: 1, chunkImagePrefixId: 1 },
-        readOpts
-      )
-      .lean();
-    if (row === null) {
-      return { exists: false };
-    }
-    return {
-      exists: true,
-      ...(typeof row.chunkImagePrefixId === 'string'
-        ? { chunkImagePrefixId: row.chunkImagePrefixId }
-        : {})
-    };
-  }
-
-  async listChunkImageScopesByIds({
-    teamId,
-    collectionIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; collectionIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionChunkImageScopeDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const oids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || oids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: CHUNK_IMAGE_SCOPE_PROJECTION,
-      readSchema: DatasetCollectionChunkImageScopeReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        teamId: teamOid,
-        _id: idFilter,
-        chunkImagePrefixId: { $exists: true }
-      })
-    });
-  }
-
   async listParseRawTextKeysByIds({
     teamId,
     collectionIds,
@@ -2165,32 +2115,22 @@ export class MongoDatasetCollectionRepository
     });
   }
 
-  async listDatasetCleanupTargets({
+  /** 整库删除只需关联旧图的字段。解析失败时中止，避免把损坏的一批当成已清空。 */
+  async listDatasetDeletionBatch({
     teamId,
-    datasetIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; datasetIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionCleanupTargetDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: datasetOids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: CLEANUP_TARGET_PROJECTION,
-      readSchema: DatasetCollectionCleanupTargetReadSchema,
-      readOpts,
-      buildFilter: (datasetFilter) => ({
-        teamId: teamOid,
-        datasetId: datasetFilter
-      })
-    });
+    datasetId,
+    tx
+  }: Parameters<DatasetCollectionRepository['listDatasetDeletionBatch']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const rows = await this.model
+      .find(
+        { teamId: this.oid(teamId), datasetId: this.oid(datasetId) },
+        { _id: 1, teamId: 1, datasetId: 1, 'metadata.relatedImgId': 1 },
+        { ...readOpts, includeDeleting: true }
+      )
+      .limit(100)
+      .lean();
+    return rows.map((row) => this.parseRow(row, DatasetCollectionCleanupTargetReadSchema));
   }
 
   /* ============ 4. API 知识库同步 ============ */
@@ -3499,52 +3439,37 @@ export class MongoDatasetCollectionRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(
-      normalizeRawTrainingRunningItems(row),
-      DatasetCollectionTrainingAdmissionReadSchema
-    );
+    return this.parseNullable(row, DatasetCollectionTrainingAdmissionReadSchema);
   }
 
-  async listTrainingAdmissionsByIds({
+  async listRebuildCollections({
     teamId,
     datasetId,
-    ids,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    ids: readonly string[];
-  } & DbReadOptions): Promise<DatasetCollectionTrainingAdmissionDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const oids = this.validUniqueOids(ids);
-    if (teamOid === null || datasetOid === null || oids.length === 0) {
-      return [];
-    }
-
-    const results: DatasetCollectionTrainingAdmissionDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            teamId: teamOid,
-            datasetId: datasetOid,
-            _id: buildEqOrInFilter(chunk)
-          },
-          TRAINING_ADMISSION_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(
-        docs.map(normalizeRawTrainingRunningItems),
-        DatasetCollectionTrainingAdmissionReadSchema
-      )) {
-        results.push(row);
-      }
-    }
-    return results;
+    collectionId,
+    inclusive,
+    limit,
+    tx
+  }: Parameters<DatasetCollectionRepository['listRebuildCollections']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    const rows = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          deleteTime: null,
+          ...(collectionId !== undefined
+            ? {
+                _id: inclusive ? { $gte: this.oid(collectionId) } : { $gt: this.oid(collectionId) }
+              }
+            : {})
+        },
+        TRAINING_ADMISSION_PROJECTION,
+        opts
+      )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map((row) => this.parseRow(row, DatasetCollectionTrainingAdmissionReadSchema));
   }
 
   async findActiveTrainingForReconcile({
@@ -3912,22 +3837,10 @@ export class MongoDatasetCollectionRepository
     runId,
     parseRunId,
     stagedCount,
+    retrainSettings,
     update,
     tx
-  }: {
-    collectionId: string;
-    runId: string;
-    parseRunId: string;
-    stagedCount: number;
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-    };
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<DatasetCollectionRepository['commitTrainingParseStaging']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
     if (
@@ -3942,8 +3855,18 @@ export class MongoDatasetCollectionRepository
 
     // hashRawText 仅代表正式表已完整落地的版本，提交暂存时先寄存于 training.parse.pendingHashRawText，
     // 直到末页转正或空批清旧完结时才原子发布到集合顶层，避免清旧前失败/取消污染判重基准。
+    // 重训配置与整批暂存一起生效，切换模式时清掉已不适用的旧参数（如 QA 提示词）。
+    const settings = retrainSettings && DatasetRetrainSettingsSchema.parse(retrainSettings);
+    const unsetSettings = settings
+      ? Object.fromEntries(
+          ChunkSettingsSchema.keyof()
+            .options.filter((key) => settings[key] === undefined)
+            .map((key) => [key, ''])
+        )
+      : {};
     const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
     const setFields: Record<string, unknown> = {
+      ...settings,
       ...this.buildParseCollectionUpdateFields(nonHashUpdate),
       'training.parse.parseRunId': parseRunId,
       'training.parse.stagedCount': stagedCount,
@@ -3966,6 +3889,8 @@ export class MongoDatasetCollectionRepository
       {
         $set: setFields,
         $unset: {
+          ...unsetSettings,
+          'training.parse.retrainSettings': '',
           'training.parse.rawTextS3Key': '',
           'training.parse.pendingName': ''
         },
@@ -4377,7 +4302,10 @@ export class MongoDatasetCollectionRepository
       status: 'active' as const,
       ...(parsePayload?.rawTextS3Key ? { rawTextS3Key: parsePayload.rawTextS3Key } : {}),
       ...(parsePayload?.pendingName !== undefined ? { pendingName: parsePayload.pendingName } : {}),
-      ...(parsePayload?.clearBeforePromote ? { clearBeforePromote: true } : {})
+      ...(parsePayload?.clearBeforePromote ? { clearBeforePromote: true } : {}),
+      ...(parsePayload?.retrainSettings
+        ? { retrainSettings: DatasetRetrainSettingsSchema.parse(parsePayload.retrainSettings) }
+        : {})
     });
 
     if (mode.kind === 'bump') {

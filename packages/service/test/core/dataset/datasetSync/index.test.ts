@@ -8,6 +8,8 @@ const {
   getScheduledTimes,
   upsertScheduler,
   addJob,
+  iterateSchedulerIds,
+  removeSchedulerByKey,
   advanceAutoSync,
   iterateAutoSyncSchedules
 } = vi.hoisted(() => ({
@@ -16,6 +18,8 @@ const {
   getScheduledTimes: vi.fn(),
   upsertScheduler: vi.fn(),
   addJob: vi.fn(),
+  iterateSchedulerIds: vi.fn(),
+  removeSchedulerByKey: vi.fn(),
   advanceAutoSync: vi.fn(),
   iterateAutoSyncSchedules: vi.fn(),
   mockGetWorker: vi.fn(),
@@ -36,7 +40,8 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => ({
     getScheduledTimes,
     upsertScheduler,
     addJob,
-    iterateSchedulerIds: () => []
+    iterateSchedulerIds,
+    removeSchedulerByKey
   }
 }));
 
@@ -69,6 +74,8 @@ describe('dataset sync scheduling and permission sync', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEnqueue.mockResolvedValue(undefined);
+    iterateSchedulerIds.mockImplementation(async function* () {});
+    removeSchedulerByKey.mockResolvedValue(true);
   });
 
   it('skips disabled, rescheduled and concurrently advanced schedules', async () => {
@@ -224,5 +231,43 @@ describe('dataset sync scheduling and permission sync', () => {
 
     await expect(getWrappedProcessor()({ data: { datasetId: 'dataset-1' } })).rejects.toBe(error);
     expect(mockEnqueue).toHaveBeenCalledWith({ datasetId: 'dataset-1' });
+  });
+
+  it('removes legacy uppercase scheduler physical keys without deleting active lowercase schedulers across enabled and disabled states', async () => {
+    const datasetId = '65f000000000000000000b01';
+    const upperKey = datasetId.toUpperCase();
+    const future = new Date(Date.now() + 60_000);
+
+    // 1. 启用状态：存在历史大写旧键，先补建小写调度，再仅按物理键删除大写旧键
+    iterateAutoSyncSchedules.mockImplementationOnce(async function* () {
+      yield { _id: datasetId, nextSyncAt: future };
+    });
+    getScheduledTimes.mockResolvedValueOnce([{ status: 'fulfilled', value: undefined }]);
+    iterateAutoSyncSchedules.mockImplementationOnce(async function* () {
+      yield { _id: datasetId, nextSyncAt: future };
+    });
+    iterateSchedulerIds.mockImplementationOnce(async function* () {
+      yield [upperKey, datasetId];
+    });
+    iterateAutoSyncSchedules.mockImplementationOnce(async function* () {
+      yield { _id: datasetId, nextSyncAt: future };
+    });
+
+    await reconcileDatasetSyncSchedulers(() => {});
+    expect(upsertScheduler).toHaveBeenCalledWith({ datasetId }, future.getTime());
+    expect(removeSchedulerByKey).toHaveBeenCalledTimes(1);
+    expect(removeSchedulerByKey).toHaveBeenCalledWith(upperKey);
+
+    // 2. 关闭状态：同步已关闭，枚举到历史大写旧键后按物理键原样清理
+    removeSchedulerByKey.mockClear();
+    iterateAutoSyncSchedules.mockImplementationOnce(async function* () {});
+    iterateSchedulerIds.mockImplementationOnce(async function* () {
+      yield [upperKey];
+    });
+    iterateAutoSyncSchedules.mockImplementationOnce(async function* () {});
+
+    await reconcileDatasetSyncSchedulers(() => {});
+    expect(removeSchedulerByKey).toHaveBeenCalledTimes(1);
+    expect(removeSchedulerByKey).toHaveBeenCalledWith(upperKey);
   });
 });

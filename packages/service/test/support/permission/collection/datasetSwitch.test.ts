@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -9,7 +9,6 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
   getDatasetCollectionPermissionEnabled,
   lockDatasetCollectionPermissionState,
-  setDatasetCollectionPermissionEnabled,
   assertDatasetCollectionPermissionEnabled,
   assertCollectionPermissionEditable
 } from '@fastgpt/service/support/permission/collection/datasetSwitch';
@@ -87,19 +86,15 @@ describe('lockDatasetCollectionPermissionState', () => {
   });
 });
 
-describe('setDatasetCollectionPermissionEnabled / assertDatasetCollectionPermissionEnabled', () => {
-  it('启停只改变开关，断言不允许隐式开启', async () => {
+describe('assertDatasetCollectionPermissionEnabled', () => {
+  it('断言不允许隐式开启', async () => {
     const props = await createDataset(false);
     await expect(assertDatasetCollectionPermissionEnabled(props)).rejects.toBe(
       DatasetErrEnum.collectionPermissionDisabled
     );
-    await realTransaction((tx) =>
-      setDatasetCollectionPermissionEnabled({ datasetId: props.datasetId, enabled: true, tx })
-    );
-    await expect(assertDatasetCollectionPermissionEnabled(props)).resolves.toBeUndefined();
-    await realTransaction((tx) =>
-      setDatasetCollectionPermissionEnabled({ datasetId: props.datasetId, enabled: false, tx })
-    );
+    await expect(
+      assertDatasetCollectionPermissionEnabled(await createDataset(true))
+    ).resolves.toBeUndefined();
     expect(await getDatasetCollectionPermissionEnabled(props)).toBe(false);
   });
 });

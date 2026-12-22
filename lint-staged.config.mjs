@@ -63,7 +63,7 @@ export default {
       'git add -u -- document/public/imgs'
     ];
   },
-  '**/*.{ts,tsx}': (files) => {
+  '**/*.{ts,tsx,mts,cts}': (files) => {
     const lintFiles = withoutIgnoredPaths(files);
     if (lintFiles.length === 0) return [];
 

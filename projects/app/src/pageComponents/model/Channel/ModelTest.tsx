@@ -9,7 +9,7 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { batchRun } from '@fastgpt/global/common/system/utils';
+import { batchRun, delayWithSignal } from '@fastgpt/global/common/system/utils';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useModelConfig } from '@/web/core/ai/model/useModelConfig';
@@ -25,6 +25,37 @@ type ModelTestItem = {
   message?: string;
   duration?: number;
   loading?: boolean; // 单个模型的loading状态
+};
+
+const MODEL_TEST_BATCH_CONCURRENCY = 5;
+const MODEL_TEST_WINDOW_LIMIT = 5;
+// 服务端 ModelTest 为 1s 固定窗口 5 QPS；客户端按 1.1s 滑动窗口限频，预留抖动余量避免边界撞窗。
+const MODEL_TEST_WINDOW_MS = 1100;
+
+/** 在客户端维持与服务端 5 QPS 匹配的派发速率，防止快速返回时触发 tooManyRequest 误报失败。 */
+const waitForModelTestSlot = async (
+  recentStarts: number[],
+  signal: AbortSignal
+): Promise<boolean> => {
+  while (true) {
+    if (signal.aborted) return false;
+    const now = Date.now();
+    while (recentStarts.length > 0 && now - recentStarts[0] >= MODEL_TEST_WINDOW_MS) {
+      recentStarts.shift();
+    }
+    if (recentStarts.length < MODEL_TEST_WINDOW_LIMIT) {
+      recentStarts.push(now);
+      return true;
+    }
+    const waitMs = Math.max(1, MODEL_TEST_WINDOW_MS - (now - recentStarts[0]));
+    try {
+      await delayWithSignal(waitMs, signal);
+    } catch (error) {
+      // 仅把当前 signal 触发的中断视为正常取消，其余错误继续抛出。
+      if (signal.aborted) return false;
+      throw error;
+    }
+  }
 };
 
 /** 按渠道持久化 model_mapping 展示配置映射；非空目标按原字符串使用，与 AIProxy 行为一致。 */
@@ -59,13 +90,33 @@ const ModelTest = ({
   const [testModelList, setTestModelList] = useState<ModelTestItem[]>([]);
   const hasAutoStartedRef = useRef(false);
   const mountedRef = useRef(true);
+  const recentStartTimestampsRef = useRef<number[]>([]);
+  const activeControllersRef = useRef(new Set<AbortController>());
 
   useEffect(() => {
     mountedRef.current = true;
+    const controllers = activeControllersRef.current;
     return () => {
       mountedRef.current = false;
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
     };
   }, []);
+
+  const createRunController = (abortExisting = false) => {
+    if (abortExisting) {
+      activeControllersRef.current.forEach((controller) => controller.abort());
+      activeControllersRef.current.clear();
+    }
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    return {
+      signal: controller.signal,
+      release: () => {
+        activeControllersRef.current.delete(controller);
+      }
+    };
+  };
 
   const statusMap = useMemo(
     () =>
@@ -90,9 +141,10 @@ const ModelTest = ({
     [t]
   );
 
-  /** 执行单个模型测试并更新对应行状态，卸载后忽略滞后回调。 */
-  const executeSingleModelTest = async (modelId: string): Promise<boolean> => {
-    if (!mountedRef.current) return true;
+  /** 等待可用派发额度后执行单个模型测试并更新对应行状态，取消或卸载时直接退出。 */
+  const executeSingleModelTest = async (modelId: string, signal: AbortSignal): Promise<boolean> => {
+    const acquired = await waitForModelTestSlot(recentStartTimestampsRef.current, signal);
+    if (!acquired || !mountedRef.current) return true;
     setTestModelList((prev) =>
       prev.map((item) =>
         item.modelId === modelId ? { ...item, status: 'running', message: '', loading: true } : item
@@ -129,21 +181,27 @@ const ModelTest = ({
       const listToRun = targetList ?? testModelList;
       if (listToRun.length === 0) return;
 
+      const { signal, release } = createRunController(true);
+
       let errorNum = 0;
       setTestModelList((prev) =>
         prev.map((item) => ({ ...item, status: 'waiting', message: '', loading: true }))
       );
 
-      await batchRun({
-        arr: listToRun,
-        fn: async (testItem) => {
-          const ok = await executeSingleModelTest(testItem.modelId);
-          if (!ok) errorNum++;
-        },
-        batchSize: 5
-      });
+      try {
+        await batchRun({
+          arr: listToRun,
+          fn: async (testItem) => {
+            const ok = await executeSingleModelTest(testItem.modelId, signal);
+            if (!ok) errorNum++;
+          },
+          batchSize: MODEL_TEST_BATCH_CONCURRENCY
+        });
+      } finally {
+        release();
+      }
 
-      if (mountedRef.current && errorNum > 0) {
+      if (mountedRef.current && !signal.aborted && errorNum > 0) {
         toast({
           status: 'warning',
           title: t('config_model:test_failed', { num: errorNum })
@@ -194,7 +252,19 @@ const ModelTest = ({
   const { run: onTestOneModel, loading: testingOneModel } = useRequest(
     async (modelId: string) => {
       if (!testModelList.some((item) => item.modelId === modelId)) return;
-      await executeSingleModelTest(modelId);
+      setTestModelList((prev) =>
+        prev.map((item) =>
+          item.modelId === modelId
+            ? { ...item, status: 'waiting', message: '', loading: true }
+            : item
+        )
+      );
+      const { signal, release } = createRunController();
+      try {
+        await executeSingleModelTest(modelId, signal);
+      } finally {
+        release();
+      }
     },
     {
       manual: true

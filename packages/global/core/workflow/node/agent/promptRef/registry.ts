@@ -1,4 +1,6 @@
+import { UNKNOWN_ENUM_VALUE } from '../../../../../common/zod/enum';
 import { AgentSkillSourceEnum } from '../../../../ai/skill/constants';
+import type { AgentSkillSourceRead } from '../../../../ai/skill/type';
 import {
   getAgentToolSource,
   getSystemToolSetChildId,
@@ -9,9 +11,9 @@ import {
 import { FlowNodeTypeEnum } from '../../constant';
 import type { NodeToolConfigType } from '../../../type/node';
 import {
-  AGENT_PROMPT_REF_REGEXP,
   formatRefKey,
   parseV2RefKey,
+  replaceAgentPromptRefs,
   type AgentPromptRef
 } from './protocol';
 import {
@@ -209,7 +211,7 @@ export class AgentPromptRefRegistry<TMeta = unknown> {
   }): string {
     if (!text) return text;
 
-    return text.replace(AGENT_PROMPT_REF_REGEXP, (raw, innerKey: string) => {
+    return replaceAgentPromptRefs(text, (raw, innerKey: string) => {
       const result = this.resolve(innerKey);
       if (result.status === 'resolved') {
         return formatResolved
@@ -234,20 +236,20 @@ export const refFromBuiltin = (id: string): AgentPromptRef => ({
   id: id.trim()
 });
 
-/** 构造 Skill 的 V2 引用对象；若历史快照缺少 source，则标记 sourceInferred 以支持跨 source 兜底匹配。 */
+/** 构造 Skill 的 V2 引用对象；若历史快照缺少 source 或为未知跨版本来源，则标记 sourceInferred 以支持跨 source 兜底匹配。 */
 export const refFromSkill = ({
   skillId,
   source
 }: {
   skillId: string;
-  source?: AgentSkillSourceEnum | 'system' | 'team' | 'personal';
+  source?: AgentSkillSourceRead | 'system' | 'team' | 'personal';
 }): { ref: AgentPromptRef; sourceInferred: boolean } => ({
   ref: {
     type: 'skill',
     source: source === AgentSkillSourceEnum.system ? 'system' : 'team',
     id: skillId.trim()
   },
-  sourceInferred: !source
+  sourceInferred: !source || source === UNKNOWN_ENUM_VALUE
 });
 
 /**

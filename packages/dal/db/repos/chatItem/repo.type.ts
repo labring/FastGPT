@@ -520,6 +520,8 @@ export type ChatItemRepository = {
    */
   deleteBySource: (
     params: ChatItemSourceScope & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;

@@ -7,7 +7,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
 
 import { getHTTPToolList, runHTTPTool } from '@fastgpt/service/core/app/http';
+import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
+import { AppSchemaTypeSchema } from '@fastgpt/global/core/app/type';
+import { GetAppDetailResponseSchema } from '@fastgpt/global/openapi/core/app/common/api';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
 
 import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
@@ -158,6 +164,128 @@ describe('runHTTPTool request routing', () => {
 
     expect(result.errorMsg).toContain('Request failed with status code 400');
     expect(result.errorMsg).toContain('invalid payload');
+  });
+
+  it('fails closed without sending an HTTP request when staticBody.type is unknown', async () => {
+    const result = await runHTTPTool({
+      baseUrl: 'https://example.com',
+      toolPath: '/echo',
+      method: 'POST',
+      params: { q: 'test' },
+      staticBody: {
+        type: UNKNOWN_ENUM_VALUE,
+        content: '{"q":"{{q}}"}'
+      }
+    });
+
+    expect(result.errorMsg).toContain('Unsupported HTTP tool staticBody content type');
+    expect(result.data).toBeUndefined();
+    expect(axiosMock).not.toHaveBeenCalled();
+  });
+
+  it('reads real persisted HTTP toolset root through normalizeAppWorkflow, detail schema, list, and run isolation', async () => {
+    const app = AppSchemaTypeSchema.parse({
+      _id: '507f1f77bcf86cd799439011',
+      teamId: '507f1f77bcf86cd799439012',
+      tmbId: '507f1f77bcf86cd799439013',
+      name: 'HTTP tools',
+      intro: '',
+      type: AppTypeEnum.httpToolSet,
+      updateTime: new Date('2026-01-01T00:00:00Z'),
+      modules: [],
+      edges: []
+    });
+
+    const baseRootNode = getHTTPToolSetRuntimeNode({
+      name: 'HTTP tools',
+      baseUrl: 'https://api.example.com',
+      toolList: [
+        {
+          name: 'validJson',
+          description: 'Valid JSON tool',
+          path: '/valid',
+          method: 'POST',
+          staticBody: { type: ContentTypes.json, content: '{"ok":true}' }
+        },
+        {
+          name: 'futureGraphql',
+          description: 'Future GraphQL tool',
+          path: '/graphql',
+          method: 'POST',
+          staticBody: { type: ContentTypes.json, content: '{ viewer { id } }' }
+        }
+      ]
+    });
+    const baseHttpToolSet = baseRootNode.toolConfig?.httpToolSet;
+    if (!baseHttpToolSet || !('toolList' in baseHttpToolSet) || !baseHttpToolSet.toolList) {
+      throw new Error('Expected runtime HTTP toolset node');
+    }
+    const persistedRootNode = {
+      ...baseRootNode,
+      toolConfig: {
+        ...baseRootNode.toolConfig,
+        httpToolSet: {
+          ...baseHttpToolSet,
+          toolList: baseHttpToolSet.toolList.map((tool, index) =>
+            index === 1
+              ? {
+                  ...tool,
+                  staticBody: { type: 'graphql', content: '{ viewer { id } }' }
+                }
+              : tool
+          )
+        }
+      }
+    };
+
+    // 1. 版本归一化（读路径）不因第二条未知 staticBody.type 在根节点抛错
+    const normalized = normalizeAppWorkflow(
+      { nodes: [persistedRootNode], edges: [] },
+      AppTypeEnum.httpToolSet
+    );
+
+    // 2. 应用详情响应 Schema 接受降级后的节点，不阻断整组工具集详情读取
+    const detail = GetAppDetailResponseSchema.parse({
+      ...app,
+      nodes: normalized.nodes,
+      edges: normalized.edges,
+      chatConfig: normalized.chatConfig,
+      referenceSnapshots: normalized.referenceSnapshots,
+      permission: new AppPermission({ isOwner: true })
+    });
+    expect(detail.nodes).toHaveLength(1);
+
+    // 3. 工具列表保留兄弟合法工具，并将未知工具 staticBody.type 降级为 unknown
+    const tools = await getHTTPToolList(app, normalized);
+    expect(tools.map((item) => [item.name, item.staticBody?.type])).toEqual([
+      ['validJson', ContentTypes.json],
+      ['futureGraphql', UNKNOWN_ENUM_VALUE]
+    ]);
+
+    // 4. 兄弟合法工具可正常发出 HTTP 请求
+    const validResult = await runHTTPTool({
+      baseUrl: 'https://api.example.com',
+      toolPath: tools[0].path,
+      method: tools[0].method,
+      params: {},
+      staticBody: tools[0].staticBody
+    });
+    expect(validResult.errorMsg).toBeUndefined();
+    expect(validResult.data).toEqual({ json: { ok: true }, query: undefined });
+    expect(axiosMock).toHaveBeenCalledTimes(1);
+
+    // 5. 未知 staticBody.type 工具执行时 fail-closed，绝不发出任何 HTTP 请求
+    axiosMock.mockClear();
+    const unknownResult = await runHTTPTool({
+      baseUrl: 'https://api.example.com',
+      toolPath: tools[1].path,
+      method: tools[1].method,
+      params: {},
+      staticBody: tools[1].staticBody
+    });
+    expect(unknownResult.data).toBeUndefined();
+    expect(unknownResult.errorMsg).toContain('Unsupported HTTP tool staticBody content type');
+    expect(axiosMock).not.toHaveBeenCalled();
   });
 });
 

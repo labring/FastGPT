@@ -191,4 +191,52 @@ describe('searchVectorFullTextDocs', () => {
     }
     expect(mockRecallFullText).not.toHaveBeenCalled();
   });
+
+  it('normalizes uppercase 24-hex collection filter and forbid lists across recall and NFR-8 guard', async () => {
+    const teamId = '6b23a389681a1ecb8ac18a01';
+    const datasetId = '6b23a389681a1ecb8ac18a02';
+    const allowedColId = '6b23a389681a1ecb8ac18a11';
+    const forbiddenColId = '6b23a389681a1ecb8ac18a12';
+
+    mockRecallFullText.mockResolvedValueOnce({
+      results: [
+        { id: 'v-allow', collectionId: allowedColId, score: 0.9 },
+        { id: 'v-forbid', collectionId: forbiddenColId, score: 0.8 }
+      ]
+    });
+    mockFindRecallItemsByVectorIds.mockResolvedValueOnce([
+      {
+        _id: 'data-allow',
+        collectionId: allowedColId,
+        q: 'allowed text',
+        indexes: [{ dataId: 'v-allow' }]
+      }
+    ]);
+
+    const hits = await searchVectorFullTextDocs({
+      teamId: teamId.toUpperCase(),
+      datasetIds: [datasetId.toUpperCase()],
+      query: 'hello',
+      limit: 5,
+      forbidCollectionIdList: [forbiddenColId.toUpperCase()],
+      filterCollectionIdList: [allowedColId.toUpperCase(), forbiddenColId.toUpperCase()]
+    });
+
+    expect(mockRecallFullText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId,
+        datasetIds: [datasetId],
+        forbidCollectionIdList: [forbiddenColId],
+        filterCollectionIdList: [allowedColId, forbiddenColId]
+      })
+    );
+    expect(mockFindRecallItemsByVectorIds).toHaveBeenCalledWith({
+      teamId,
+      datasetIds: [datasetId],
+      collectionIds: [allowedColId],
+      vectorIds: ['v-allow'],
+      useReadReplica: false
+    });
+    expect(hits.map((item) => item.dataId)).toEqual(['data-allow']);
+  });
 });

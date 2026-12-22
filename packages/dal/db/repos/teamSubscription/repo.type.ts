@@ -139,6 +139,26 @@ const TeamSubscriptionBaseReadSchema = z.object({
   currentExtraDatasetSize: optionalNullToUndefined(PersistedSubscriptionNumberSchema)
 });
 
+/** 团队订阅持久化数值字段清单（供 Mongo Decimal128/Long 读归一化及跨集合搜索视图复用）。 */
+export const TEAM_SUBSCRIPTION_NUMERIC_FIELDS = [
+  'maxTeamMember',
+  'maxApp',
+  'maxDataset',
+  'requestsPerMinute',
+  'chatHistoryStoreDuration',
+  'maxDatasetSize',
+  'websiteSyncPerDataset',
+  'appRegistrationCount',
+  'auditLogStoreDuration',
+  'ticketResponseTime',
+  'customDomain',
+  'maxUploadFileSize',
+  'maxUploadFileCount',
+  'totalPoints',
+  'surplusPoints',
+  'currentExtraDatasetSize'
+] as const;
+
 /** 团队订阅完整领域读模型契约（剔除 `undefined` 可选属性、保留显式 `null` 以与 `.lean()` 形态 1:1 对齐）。 */
 export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transform(
   ({ _id, teamId, type, ...optionalFields }) => ({

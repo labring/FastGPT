@@ -1,3 +1,4 @@
+import { recoverDatasetRebuilds } from '@fastgpt/service/core/dataset/training/rebuild';
 import { setCron } from '@fastgpt/service/common/system/cron';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
@@ -15,14 +16,22 @@ import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatu
 import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
 import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
+import { recoverPermissionSwitches } from '@fastgpt/service/support/permission/collection/enable';
+import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/datasetPermissionSync';
+import { recoverChatCleanups } from '@fastgpt/service/core/chat/delete';
 import { recoverAppDeleteJobs } from '@fastgpt/service/core/app/delete';
 import { recoverCollectionDeleteJobs } from '@fastgpt/service/core/dataset/collection/delete';
 import { recoverDatasetDeleteJobs } from '@fastgpt/service/core/dataset/delete';
 import { resumeMarkedSkillDeleteJobs } from '@fastgpt/service/core/ai/skill/delete';
 import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/manage/creation';
 import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
+import {
+  startCoreOceanBaseTtlCron,
+  type OceanBaseTtlCronHandle
+} from '@fastgpt/service/common/db/oceanbaseTtl';
 
 const logger = getLogger(LogCategories.SYSTEM);
+let activeOceanBaseTtlCron: OceanBaseTtlCronHandle | undefined;
 // Clear tmp upload files every ten minutes
 const setClearTmpUploadFilesCron = () => {
   // Clear tmp upload files every ten minutes
@@ -129,6 +138,8 @@ export const startCron = () => {
   clearInvalidDataCron();
   scheduleTriggerAppCron();
   setVectorCleanupCron();
+  activeOceanBaseTtlCron?.stop();
+  activeOceanBaseTtlCron = startCoreOceanBaseTtlCron();
   sandboxCronJob();
   modelStatusProbeCron();
   startMqRecovery({
@@ -138,10 +149,14 @@ export const startCron = () => {
       wechatPolling: resumeAllWechatPolling,
       teamDelete: recoverTeamDeleteJobs,
       appDelete: recoverAppDeleteJobs,
+      chatCleanup: recoverChatCleanups,
+      collectionPermissions: (assertValid) =>
+        recoverPermissionSwitches(assertValid, enqueueDatasetPermissionSync),
       collectionDelete: recoverCollectionDeleteJobs,
       datasetDelete: recoverDatasetDeleteJobs,
       skillCreate: resumePendingSkillCreationJobs,
       skillDelete: resumeMarkedSkillDeleteJobs,
+      datasetRebuild: recoverDatasetRebuilds,
       datasetTraining: reconcileDatasetTrainingDocuments,
       s3FileDelete: clearExpiredMinioFiles
     }

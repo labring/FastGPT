@@ -1,11 +1,15 @@
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import {
   registerVectorWrite,
@@ -796,18 +800,20 @@ export class DatasetDataIndexOperation {
       throw new Error('Dataset data index vector was not created');
     }
     const createdIndex = newIndex;
-    if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
-      throw new Error('同义词配置已变化，请重试索引更新');
-    }
-
+    const hasIndexS3Ttl = getChunkImageReferences([{ indexes: [{ text: trimText }] }]).size > 0;
     await runInTransaction(
       async (tx) => {
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId: String(sourceData.teamId),
           datasetId: String(sourceData.datasetId),
           collectionId: String(sourceData.collectionId),
           tx
         });
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
+          throw new Error('同义词配置已变化，请重试索引更新');
+        }
+
         const now = new Date();
         await persistChunkImageReferences({
           teamId: String(sourceData.teamId),
@@ -849,8 +855,11 @@ export class DatasetDataIndexOperation {
         repos: [
           VectorTaskRepoToken,
           DatasetDataRepoToken,
+          DatasetRepoToken,
           DatasetCollectionRepoToken,
-          S3TtlRepoToken
+          ...(recordUsage ? [UsageTaskRepoToken] : []),
+          ...(synonymContext ? [DatasetSynonymRepoToken] : []),
+          ...(hasIndexS3Ttl ? [S3TtlRepoToken] : [])
         ],
         timeoutScope: 'commit'
       }
@@ -889,6 +898,7 @@ export class DatasetDataIndexOperation {
     await runInTransaction(
       async (tx) => {
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId: String(data.teamId),
           datasetId: String(data.datasetId),
           collectionId: String(data.collectionId),
@@ -905,7 +915,12 @@ export class DatasetDataIndexOperation {
         await publishVectorChange({ scope: data, retired: [indexDataId], tx });
       },
       {
-        repos: [VectorTaskRepoToken, DatasetDataRepoToken, DatasetCollectionRepoToken],
+        repos: [
+          VectorTaskRepoToken,
+          DatasetDataRepoToken,
+          DatasetRepoToken,
+          DatasetCollectionRepoToken
+        ],
         timeoutScope: 'commit'
       }
     );

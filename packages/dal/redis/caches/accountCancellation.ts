@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { createRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
 import type { RedisCacheLogger } from '../types';
 
@@ -44,7 +45,7 @@ export class AccountCancellationCache {
   private getKey = (scope: AccountCancellationCacheScope, id: string) =>
     createRedisLogicalKey({
       namespace: 'account-cancellation',
-      segments: [scope, id]
+      segments: [scope, normalizeEntityId(String(id))]
     });
 
   /** 返回缓存状态并续期；Redis miss、异常或损坏值均返回 undefined，交由调用方回源。 */

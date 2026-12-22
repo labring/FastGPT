@@ -1,11 +1,13 @@
 import { ZipArchive } from 'archiver';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
-import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ExportSkillQuerySchema } from '@fastgpt/global/openapi/core/ai/skill/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { isDeployableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -36,7 +38,7 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
 
   const { skillId } = parseApiInput({ req, querySchema: ExportSkillQuerySchema }).query;
 
-  const { teamId, tmbId, skill } = await authSkillNode({
+  const { teamId, tmbId, skill } = await authSkill({
     req,
     skillId,
     per: ReadPermissionVal,
@@ -44,8 +46,20 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
     authApiKey: true
   });
 
-  if (skill.type === AgentSkillTypeEnum.folder) {
-    return jsonRes(res, { code: 400, error: 'Folders cannot be exported' });
+  if (skill.type !== AgentSkillTypeEnum.skill) {
+    return jsonRes(res, {
+      code: 400,
+      error:
+        skill.type === AgentSkillTypeEnum.folder
+          ? 'Folders cannot be exported'
+          : 'Unsupported skill type cannot be exported'
+    });
+  }
+  if (!isDeployableAgentSkill(skill)) {
+    return jsonRes(res, {
+      code: 400,
+      error: skill.creationError || SkillErrEnum.noStorage
+    });
   }
 
   logger.debug('Exporting skill edit workspace', { skillId, skillName: skill.name });

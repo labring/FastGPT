@@ -48,6 +48,32 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
+  it('collects usable vector IDs despite unrelated dirty fields and deletes only the scoped batch', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        imageId: 42,
+        indexes: [{ dataId: 'vec' }, { dataId: 42 }, null]
+      }
+    });
+    const scope = { teamId, datasetId };
+    const ids = [String(_id)];
+    expect(await repo.deleteBatch({ ...scope, ids: [] })).toBe(0);
+    expect(await repo.deleteBatch({ teamId, datasetId: createEntityId(), ids })).toBe(0);
+    expect(await repo.listDeletionBatch({ ...scope, collectionIds: 'all' })).toMatchObject([
+      { _id: String(_id), collectionId, vectorIds: ['vec'] }
+    ]);
+    expect(await repo.deleteBatch({ ...scope, ids })).toBe(1);
+  });
+
   it('creates (including chunked > MAX_MONGO_INSERT_CHUNK_SIZE), reads full/narrow DTOs, and normalizes legacy .lean() dirty rows', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -857,7 +883,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         datasetId,
         collectionId: colId,
         q: `Chunked read ${idx}`,
-        imageId: `img-${idx}`,
         indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: `chunk-vec-${idx}`, text: 't' }]
       }))
     });
@@ -881,14 +906,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       ids
     });
     expect(synonyms).toHaveLength(total);
-
-    const imageRefs = await repo.listImageRefsByCollections({
-      teamId,
-      datasetIds: [datasetId],
-      collectionIds,
-      requireImageIdExists: true
-    });
-    expect(imageRefs).toHaveLength(total);
   }, 60_000);
 
   it('supports quote window pagination, listPage search, and AbortSignal cursor cancellation', async () => {
@@ -1073,6 +1090,54 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       rebuildIndexActiveCount: 1,
       rebuildIndexRunningCount: 1
     });
+  });
+
+  it('按规范化断点续读，只标记本页仍可重建的分块，重复标记不计数', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const collectionId = '507f1f77bcf86cd799439021';
+    const common = { ...scope, collectionId, tmbId: createEntityId() };
+    const [first, second, busy] = await repo.createMany({
+      items: [
+        { ...common, q: 'first' },
+        { ...common, q: 'second' },
+        { ...common, q: 'busy', indexStatus: DatasetDataIndexStageEnum.index }
+      ]
+    });
+    const page = { ...scope, collectionIds: [collectionId], limit: 1 };
+    const after = { collectionId, dataId: first._id };
+    const expected = [{ _id: second._id, collectionId }];
+    expect(
+      await repo.listRebuildPage({ ...page, collectionIds: [collectionId.toUpperCase()], after })
+    ).toEqual(expected);
+    expect(
+      await repo.listRebuildPage({
+        ...page,
+        after: { ...after, collectionId: collectionId.toUpperCase() }
+      })
+    ).toEqual(expected);
+    for (const cursor of [
+      { ...after, collectionId: 'zz' },
+      { ...after, dataId: '' }
+    ]) {
+      await expect(repo.listRebuildPage({ ...page, after: cursor })).rejects.toMatchObject({
+        name: 'ZodError'
+      });
+    }
+    const mark = () =>
+      repo.markCollectionsRebuildPending({
+        ...scope,
+        dataIds: [second._id, busy._id],
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+      });
+    expect(await mark()).toBe(1);
+    expect(await mark()).toBe(0);
+    expect(await repo.listRebuildPage(page)).toEqual([{ _id: first._id, collectionId }]);
+    expect((await repo.findById({ id: second._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.rebuildIndexPending
+    );
+    expect((await repo.findById({ id: busy._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.index
+    );
   });
 
   it('handles training state machine, $literal pipeline safety, $pull guard on null indexes, and CAS conflicts', async () => {
@@ -1460,11 +1525,24 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             collectionIds: [collectionId],
             synonymEnabled: false
           })
-        ),
-        await captureAndExplainAggregate(() =>
-          repoInstance.findCollectionIdsWithRebuildableData({ teamId, datasetId })
         )
       ];
+      for (const after of [undefined, { collectionId, dataId: createdIndexed._id }]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () =>
+            repoInstance.listRebuildPage({
+              teamId,
+              datasetId,
+              collectionIds: [collectionId],
+              limit: 1001,
+              after
+            })
+        });
+        expect(explain.usesIndex('fg_dataset_data_rebuild_page')).toBe(true);
+        expect(explain.hasStage('SORT')).toBe(false);
+      }
       for (const aggExplain of aggExplains) {
         expect(aggExplain.hasCollscan).toBe(false);
       }
@@ -1581,11 +1659,20 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         );
         expect(created.q).toBe('Hybrid chunk');
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listDeletionBatch({ teamId: 'invalid', datasetId, collectionIds: 'all', tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.deleteBatch({ teamId: 'invalid', datasetId, ids: [], tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.findById({ id: 'invalid', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.countByDatasets({ scopes: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listRebuildPage({ teamId, datasetId, collectionIds: [], limit: 1, tx })
         );
         await assertRejectsOceanBaseTx((obTx) => repoInstance.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>

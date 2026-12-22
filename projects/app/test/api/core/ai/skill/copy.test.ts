@@ -16,6 +16,7 @@ import {
   updateOneAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import * as skillManage from '@fastgpt/service/core/ai/skill/manage';
+import * as skillStorage from '@fastgpt/service/core/ai/skill/package/storage';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -216,18 +217,17 @@ describe('skill/copy', () => {
 
     const order: string[] = [];
     const baseAvatarSource = getS3AvatarSource();
-    const copyAvatarSpy = vi.fn().mockImplementation(async () => {
+    const copyAvatarSpy = vi.spyOn(baseAvatarSource, 'copyAvatar').mockImplementation(async () => {
       order.push('copyAvatar');
       return copiedS3Avatar;
     });
-    const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
-      order.push('refreshAvatar');
-    });
-    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
-      ...baseAvatarSource,
-      copyAvatar: copyAvatarSpy,
-      refreshAvatar: refreshAvatarSpy
-    }));
+    const refreshAvatarSpy = vi
+      .spyOn(baseAvatarSource, 'refreshAvatar')
+      .mockImplementation(async () => {
+        order.push('refreshAvatar');
+      });
+    const prevAvatarSourceImpl = vi.mocked(getS3AvatarSource).getMockImplementation();
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
     const origRunInTransaction = dalTransaction.runInTransaction;
     const txSpy = vi
       .spyOn(dalTransaction, 'runInTransaction')
@@ -251,7 +251,13 @@ describe('skill/copy', () => {
       expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedS3Avatar, undefined, expect.anything());
     } finally {
       txSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      copyAvatarSpy.mockRestore();
+      refreshAvatarSpy.mockRestore();
+      if (prevAvatarSourceImpl) {
+        vi.mocked(getS3AvatarSource).mockImplementation(prevAvatarSourceImpl);
+      } else {
+        vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      }
     }
   });
 
@@ -289,6 +295,91 @@ describe('skill/copy', () => {
     } finally {
       createSkillSpy.mockRestore();
       txSpy.mockRestore();
+    }
+  });
+
+  it('rejects copy fail-closed when source skill has unknown type or unknown category', async () => {
+    const owner = await getUser(`skill-copy-unknown-enum-${getNanoid(6)}`);
+    const unknownTypeSkillId = await createSourceSkill({
+      owner,
+      name: 'Unknown Type Source'
+    });
+    const unknownCategorySkillId = await createSourceSkill({
+      owner,
+      name: 'Unknown Category Source'
+    });
+    const collection = connectionMongo.connection.db!.collection('agent_skills');
+    await collection.updateOne(
+      { _id: new Types.ObjectId(unknownTypeSkillId) },
+      { $set: { type: 'future_node_type' } }
+    );
+    await collection.updateOne(
+      { _id: new Types.ObjectId(unknownCategorySkillId) },
+      { $set: { category: ['coding', 'future_category'] } }
+    );
+
+    const createSkillSpy = vi.spyOn(skillManage, 'createSkill');
+    try {
+      const unknownTypeRes = await callCopy(owner, unknownTypeSkillId);
+      expect(unknownTypeRes.code).not.toBe(200);
+      expect(unknownTypeRes.error).toBe(SkillErrEnum.unAuthSkill);
+
+      const unknownCategoryRes = await callCopy(owner, unknownCategorySkillId);
+      expect(unknownCategoryRes.code).not.toBe(200);
+      expect(unknownCategoryRes.error).toBe(SkillErrEnum.invalidCategory);
+
+      expect(createSkillSpy).not.toHaveBeenCalled();
+    } finally {
+      createSkillSpy.mockRestore();
+    }
+  });
+
+  it('rejects copying a skill with unknown creationStatus without S3 copy or new versions, while normal ready skill still copies', async () => {
+    const owner = await getUser(`skill-copy-archiving-${getNanoid(6)}`);
+    const readySkillId = await createSourceSkill({
+      owner,
+      name: 'Ready Copy Source'
+    });
+    const archivingSkillId = await createSourceSkill({
+      owner,
+      name: 'Archiving Copy Source'
+    });
+    const skillsCollection = connectionMongo.connection.db!.collection('agent_skills');
+    const versionsCollection = connectionMongo.connection.db!.collection('agent_skills_versions');
+    await skillsCollection.updateOne(
+      { _id: new Types.ObjectId(archivingSkillId) },
+      { $set: { creationStatus: 'archiving' } }
+    );
+
+    const teamObjectId = new Types.ObjectId(owner.teamId);
+    const skillCountBefore = await skillsCollection.countDocuments({ teamId: teamObjectId });
+    const versionCountBefore = await versionsCollection.countDocuments({
+      skillId: { $in: [new Types.ObjectId(readySkillId), new Types.ObjectId(archivingSkillId)] }
+    });
+    const copyPackageSpy = vi.spyOn(skillStorage, 'copySkillPackage');
+
+    try {
+      const archivingRes = await callCopy(owner, archivingSkillId);
+      expect(archivingRes.code).not.toBe(200);
+      expect(archivingRes.error).toBe(SkillErrEnum.noStorage);
+      expect(copyPackageSpy).not.toHaveBeenCalled();
+      expect(await skillsCollection.countDocuments({ teamId: teamObjectId })).toBe(
+        skillCountBefore
+      );
+      expect(
+        await versionsCollection.countDocuments({
+          skillId: {
+            $in: [new Types.ObjectId(readySkillId), new Types.ObjectId(archivingSkillId)]
+          }
+        })
+      ).toBe(versionCountBefore);
+
+      // 正常 ready 技能对照组仍可成功复制
+      const readyRes = await callCopy(owner, readySkillId);
+      expect(readyRes.code).toBe(200);
+      expect(copyPackageSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      copyPackageSpy.mockRestore();
     }
   });
 });

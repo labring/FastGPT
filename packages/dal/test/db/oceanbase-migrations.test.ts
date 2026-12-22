@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import ts from 'typescript';
 import { sql, type CompiledQuery, type QueryResult } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -12,6 +15,7 @@ import {
   sanitizeOceanBaseUriForDisplay
 } from '@fastgpt/dal/db/oceanbase/migrations/inspectCli';
 import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import {
   rollbackOceanBaseDdlMigrations,
   runOceanBaseDdlMigrations,
@@ -24,7 +28,9 @@ import {
   OCEANBASE_MIGRATIONS_TABLE_NAME,
   OceanBaseMigrationError,
   OceanBaseMigrationScopeSchema,
+  PHASE1B_OCEANBASE_MIGRATION_SLOTS,
   validateOceanBaseDdlMigrations,
+  validateOceanBasePhase1BMigrationSlots,
   type OceanBaseDdlMigration,
   type OceanBaseMigrationLedgerRow
 } from '@fastgpt/dal/db/oceanbase/migrations/types';
@@ -36,6 +42,15 @@ import {
   RedisLeaseUnavailableError
 } from '@fastgpt/dal/redis/caches/lease';
 import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/testing';
+import {
+  extractOceanBaseCreateTableNames,
+  inspectDalRegistryCompleteness,
+  inspectOceanBaseCoverage
+} from '@fastgpt/dal/testing/schemaGuard';
+import {
+  inspectOceanBaseDdlCompliance,
+  inspectOceanBaseRepoRedlines
+} from '../../testing/oceanbaseGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
@@ -253,6 +268,23 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
     );
     expect(() => validateOceanBaseDdlMigrations(coreOceanBaseDdlMigrations)).not.toThrow();
+    expect(() =>
+      validateOceanBasePhase1BMigrationSlots({
+        scope: 'core',
+        migrations: coreOceanBaseDdlMigrations
+      })
+    ).not.toThrow();
+    const initialAppRegMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261208_0001_app_registrations'
+    );
+    expect(initialAppRegMigration).toBeDefined();
+    expect(initialAppRegMigration?.datasource).toBe('main');
+    expect(computeOceanBaseMigrationChecksum(initialAppRegMigration!)).toBe(
+      '6d2ae99001d2d09c7f6112bf987d5fe7aeabe345e7da6dcd5aa1be431430e7e9'
+    );
+    expect(coreOceanBaseDdls.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))).toContain(
+      'app_registrations'
+    );
 
     // 校验和忽略 CRLF 与首尾空白，且不受 description 或 down 变动影响；up 变更立即改变校验和
     const baseMigration: OceanBaseDdlMigration = {
@@ -318,6 +350,775 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         }
       ])
     ).toThrow(OceanBaseMigrationError);
+  });
+
+  it('locks OB-1..OB-20 Phase 1B migration ID slots per scope/datasource and detects schemaGuard coverage gaps', async () => {
+    const coreSlots = PHASE1B_OCEANBASE_MIGRATION_SLOTS.filter((s) => s.scope === 'core');
+    const proSlots = PHASE1B_OCEANBASE_MIGRATION_SLOTS.filter((s) => s.scope === 'pro');
+    expect(coreSlots).toHaveLength(19);
+    expect(proSlots).toHaveLength(2);
+
+    expect(() =>
+      validateOceanBaseDdlMigrations(
+        coreSlots.map((slot) => ({
+          id: slot.id,
+          datasource: slot.datasource,
+          description: slot.pr,
+          up: ['SELECT 1']
+        }))
+      )
+    ).not.toThrow();
+    expect(() =>
+      validateOceanBasePhase1BMigrationSlots({
+        scope: 'core',
+        migrations: [
+          ...coreOceanBaseDdlMigrations,
+          ...coreSlots.map((slot) => ({
+            id: slot.id,
+            datasource: slot.datasource,
+            description: slot.pr,
+            up: ['SELECT 1']
+          })),
+          {
+            id: '20261220_0001_post_phase1b',
+            datasource: 'main',
+            description: 'post phase 1b',
+            up: ['SELECT 1']
+          }
+        ]
+      })
+    ).not.toThrow();
+
+    expect(() =>
+      validateOceanBasePhase1BMigrationSlots({
+        scope: 'core',
+        migrations: [
+          {
+            id: '20261215_0999_unallocated',
+            datasource: 'main',
+            description: 'invalid',
+            up: ['SELECT 1']
+          }
+        ]
+      })
+    ).toThrow(OceanBaseMigrationError);
+    expect(() =>
+      validateOceanBasePhase1BMigrationSlots({
+        scope: 'core',
+        migrations: [
+          {
+            id: '20261215_0701_tracks_main',
+            datasource: 'log',
+            description: 'wrong datasource',
+            up: ['SELECT 1']
+          }
+        ]
+      })
+    ).toThrow(OceanBaseMigrationError);
+    expect(() =>
+      validateOceanBasePhase1BMigrationSlots({
+        scope: 'core',
+        migrations: [
+          {
+            id: '20261215_0100_pro_domains_informs',
+            datasource: 'main',
+            description: 'wrong scope',
+            up: ['SELECT 1']
+          }
+        ]
+      })
+    ).toThrow(OceanBaseMigrationError);
+
+    // 验证 schemaGuard 对 ER 多子表 DDL 计数与全仓 OB 覆盖静态守卫的失败判定
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-ob0-guard-'));
+    try {
+      const reposRoot = path.join(tmpRoot, 'packages/dal/db/repos');
+      const erDomain = path.join(reposRoot, 'multiTableDomain');
+      fs.mkdirSync(path.join(erDomain, 'mongo'), { recursive: true });
+      fs.mkdirSync(path.join(erDomain, 'oceanbase'), { recursive: true });
+      fs.writeFileSync(path.join(erDomain, 'repo.type.ts'), 'export type X = {};\n');
+      fs.writeFileSync(
+        path.join(erDomain, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const MultiRepoToken = defineRepoToken('Multi', { mongo: () => ({}), oceanbase: () => ({}) });\n"
+      );
+      fs.writeFileSync(
+        path.join(erDomain, 'mongo/schema.ts'),
+        "export const multiMongoCollection = defineMongoCollection({ name: 'multi' });\n"
+      );
+      const PARENT_DDL =
+        'CREATE TABLE IF NOT EXISTS `parent` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;';
+      const CHILD_DDL =
+        'CREATE TABLE IF NOT EXISTS `child` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;';
+      fs.writeFileSync(
+        path.join(erDomain, 'oceanbase/table.ts'),
+        [
+          `export const PARENT_DDL = ${JSON.stringify(PARENT_DDL)};`,
+          `export const CHILD_DDL = ${JSON.stringify(CHILD_DDL)};`
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(erDomain, 'oceanbase/repo.ts'),
+        "export class ObRepo extends OceanBaseRepositoryBase { constructor() { super({ tableName: 'parent' }); } }\n"
+      );
+
+      const newUncoveredDomain = path.join(reposRoot, 'newTableWithoutOb');
+      fs.mkdirSync(path.join(newUncoveredDomain, 'mongo'), { recursive: true });
+      fs.writeFileSync(path.join(newUncoveredDomain, 'repo.type.ts'), 'export type Y = {};\n');
+      fs.writeFileSync(
+        path.join(newUncoveredDomain, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const NewRepoToken = defineRepoToken('New', { mongo: () => ({}) });\n"
+      );
+      fs.writeFileSync(
+        path.join(newUncoveredDomain, 'mongo/schema.ts'),
+        "export const newMongoCollection = defineMongoCollection({ name: 'new' });\n"
+      );
+
+      const reposRegistryPath = path.join(reposRoot, 'registry.ts');
+      fs.writeFileSync(
+        reposRegistryPath,
+        [
+          "import { multiMongoCollection } from './multiTableDomain/mongo/schema';",
+          "import { newMongoCollection } from './newTableWithoutOb/mongo/schema';",
+          "import { PARENT_DDL, CHILD_DDL } from './multiTableDomain/oceanbase/table';",
+          'export const coreMongoCollections = [multiMongoCollection, newMongoCollection];',
+          'export const coreOceanBaseDdls = [PARENT_DDL, CHILD_DDL];'
+        ].join('\n')
+      );
+
+      // 2 个 CREATE TABLE 且 registry 计数为 2 时应通过完整性校验，缺少 1 个或 DDL 内容缺失均报错
+      expect(
+        inspectDalRegistryCompleteness({
+          reposRoot,
+          registryFilePath: reposRegistryPath,
+          registeredMongoCount: 2,
+          registeredOceanBaseCount: 2,
+          registeredOceanBaseDdls: [PARENT_DDL, CHILD_DDL]
+        })
+      ).toEqual([]);
+      expect(
+        inspectDalRegistryCompleteness({
+          reposRoot,
+          registryFilePath: reposRegistryPath,
+          registeredMongoCount: 2,
+          registeredOceanBaseCount: 1
+        })
+      ).toContain(
+        'Registered oceanBaseDdls count (1) !== declared OceanBase CREATE TABLE count (2)'
+      );
+
+      const validMigrations: OceanBaseDdlMigration[] = [
+        {
+          id: '20261215_0100_infra_locks',
+          datasource: 'main',
+          description: 'multi table initial DDL',
+          up: [PARENT_DDL, CHILD_DDL]
+        }
+      ];
+
+      // 过渡期默认（requireNewReposOceanBase=false）：纯 Mongo-only 新增物理表/CQRS 视图允许不入白名单，
+      // 但仍会归入 pendingTableRepos / pendingViewRepos 持续追踪，且已实现 OB 的域仍强制从白名单收缩。
+      const newViewWithoutOb = path.join(reposRoot, 'newViewWithoutOb');
+      fs.mkdirSync(path.join(newViewWithoutOb, 'mongo'), { recursive: true });
+      fs.writeFileSync(path.join(newViewWithoutOb, 'repo.type.ts'), 'export type V = {};\n');
+      fs.writeFileSync(
+        path.join(newViewWithoutOb, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const NewViewToken = defineRepoToken('NewView', { mongo: () => ({}) });\n"
+      );
+      try {
+        const relaxedCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+          oceanBaseMigrations: validMigrations,
+          cqrsReadViewRepos: new Set(['newViewWithoutOb']),
+          pendingOceanBaseRepos: new Set(['multiTableDomain'])
+        });
+        expect(relaxedCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+        expect(relaxedCoverage.pendingTableRepos).toEqual(['newTableWithoutOb']);
+        expect(relaxedCoverage.pendingViewRepos).toEqual(['newViewWithoutOb']);
+        expect(relaxedCoverage.violations).toEqual([
+          'Remove OB-implemented repo "multiTableDomain" from PENDING_OCEANBASE_REPOS'
+        ]);
+
+        // 严格模式（requireNewReposOceanBase=true）：未列入白名单的缺失 OB 新表与新视图都会阻断
+        const strictCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+          oceanBaseMigrations: validMigrations,
+          cqrsReadViewRepos: new Set(['newViewWithoutOb']),
+          pendingOceanBaseRepos: new Set(['multiTableDomain']),
+          requireNewReposOceanBase: true
+        });
+        expect(strictCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+        expect(strictCoverage.pendingTableRepos).toEqual(['newTableWithoutOb']);
+        expect(strictCoverage.pendingViewRepos).toEqual(['newViewWithoutOb']);
+        expect(strictCoverage.violations).toEqual([
+          'Remove OB-implemented repo "multiTableDomain" from PENDING_OCEANBASE_REPOS',
+          'Repo "newTableWithoutOb" is missing OceanBase implementation (new tables added during Phase 1B must implement OceanBase)',
+          'CQRS read-view "newViewWithoutOb" is missing OceanBase implementation (new read-views must implement OceanBase)'
+        ]);
+
+        // 过渡期放宽不豁免半套 OB 挂载：新表只写了 oceanbase/table.ts 或视图只写了 oceanbase/repo.ts 仍强制阻断
+        const partialObDomain = path.join(reposRoot, 'partialObDomain');
+        fs.mkdirSync(path.join(partialObDomain, 'mongo'), { recursive: true });
+        fs.mkdirSync(path.join(partialObDomain, 'oceanbase'), { recursive: true });
+        fs.writeFileSync(path.join(partialObDomain, 'repo.type.ts'), 'export type P = {};\n');
+        fs.writeFileSync(
+          path.join(partialObDomain, 'repo.ts'),
+          "import { defineRepoToken } from '../../container';\nexport const PartialRepoToken = defineRepoToken('Partial', { mongo: () => ({}) });\n"
+        );
+        fs.writeFileSync(
+          path.join(partialObDomain, 'mongo/schema.ts'),
+          "export const partialMongoCollection = defineMongoCollection({ name: 'partial' });\n"
+        );
+        fs.writeFileSync(
+          path.join(partialObDomain, 'oceanbase/table.ts'),
+          'export const PARTIAL_DDL = "CREATE TABLE IF NOT EXISTS `partial` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;";\n'
+        );
+        fs.mkdirSync(path.join(newViewWithoutOb, 'oceanbase'), { recursive: true });
+        fs.writeFileSync(
+          path.join(newViewWithoutOb, 'oceanbase/repo.ts'),
+          'export class ObNewViewRepo {}\n'
+        );
+        try {
+          const partialCoverage = inspectOceanBaseCoverage({
+            reposRoot,
+            oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+            oceanBaseMigrations: validMigrations,
+            cqrsReadViewRepos: new Set(['newViewWithoutOb'])
+          });
+          expect(partialCoverage.violations).toEqual([
+            'CQRS read-view "newViewWithoutOb" has partial OceanBase wiring (oceanbase/repo.ts=true, repo.ts provider=false)',
+            expect.stringContaining(
+              'Repo "partialObDomain" has incomplete or mismatched OceanBase wiring'
+            )
+          ]);
+        } finally {
+          fs.rmSync(partialObDomain, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(newViewWithoutOb, { recursive: true, force: true });
+      }
+
+      // 仅在 down 引用建表 DDL、up 仅 SELECT 1 时必须判未覆盖
+      const downOnlyCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [PARENT_DDL, CHILD_DDL],
+        oceanBaseMigrations: [
+          {
+            id: '20261215_0100_infra_locks',
+            datasource: 'main',
+            description: 'down-only fixture',
+            up: ['SELECT 1'],
+            down: [PARENT_DDL, CHILD_DDL]
+          }
+        ],
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(downOnlyCoverage.coveredTableRepos).toEqual([]);
+      expect(downOnlyCoverage.violations).toEqual([expect.stringContaining('migrationsUp=false')]);
+
+      // 历史迁移冻结后，table.ts 扩列、DDL 数组调整顺序并追加 ALTER 迁移时，旧账本不触发 checksum_mismatch 且守卫通过
+      const expandedParentDdl =
+        'CREATE TABLE IF NOT EXISTS `parent` (`_id` VARCHAR(24) NOT NULL, `extra` VARCHAR(32) NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;';
+      fs.writeFileSync(
+        path.join(erDomain, 'oceanbase/table.ts'),
+        [
+          `export const PARENT_DDL = ${JSON.stringify(expandedParentDdl)};`,
+          `export const CHILD_DDL = ${JSON.stringify(CHILD_DDL)};`
+        ].join('\n')
+      );
+      const evolvedLedgerDb = createInMemoryOceanBaseLedgerDb({
+        initialLedgerExists: true,
+        initialRows: [
+          {
+            scope: 'core',
+            id: validMigrations[0]!.id,
+            checksum: computeOceanBaseMigrationChecksum(validMigrations[0]!),
+            applied_at: new Date('2026-12-15T00:00:00Z'),
+            rolled_back_at: null
+          }
+        ]
+      });
+      const evolvedRuntime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => evolvedLedgerDb.db
+      });
+      const evolvedMigrations: OceanBaseDdlMigration[] = [
+        ...validMigrations,
+        {
+          id: '20261220_0001_parent_expand',
+          datasource: 'main',
+          description: 'expand parent column',
+          up: ['ALTER TABLE `parent` ADD COLUMN `extra` VARCHAR(32) NULL']
+        }
+      ];
+      const evolvedReport = await runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: evolvedMigrations,
+        runtime: evolvedRuntime,
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+      expect(evolvedReport.datasources[0]?.applied).toEqual(['20261220_0001_parent_expand']);
+      expect(evolvedReport.datasources[0]?.skippedApplied).toEqual(['20261215_0100_infra_locks']);
+      const reorderedCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [CHILD_DDL, expandedParentDdl],
+        oceanBaseMigrations: evolvedMigrations,
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(reorderedCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+      expect(reorderedCoverage.violations).toEqual([]);
+
+      // 跨数据源错挂负例：tracks (main) 与 telemetry_logs (log) 互换放到 0701(main)/0702(log) 槽位，槽位本身合法但守卫必须报错
+      const trackDomain = path.join(reposRoot, 'track');
+      fs.mkdirSync(path.join(trackDomain, 'mongo'), { recursive: true });
+      fs.mkdirSync(path.join(trackDomain, 'oceanbase'), { recursive: true });
+      fs.writeFileSync(path.join(trackDomain, 'repo.type.ts'), 'export type T = {};\n');
+      fs.writeFileSync(
+        path.join(trackDomain, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const TrackRepoToken = defineRepoToken('Track', { mongo: () => ({}), oceanbase: () => ({}) });\n"
+      );
+      fs.writeFileSync(
+        path.join(trackDomain, 'mongo/schema.ts'),
+        "export const trackMongoCollection = defineMongoCollection({ name: 'tracks', datasource: 'main' });\n"
+      );
+      const TRACK_DDL =
+        'CREATE TABLE IF NOT EXISTS `tracks` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;';
+      fs.writeFileSync(
+        path.join(trackDomain, 'oceanbase/table.ts'),
+        `export const TRACK_DDL = ${JSON.stringify(TRACK_DDL)};\n`
+      );
+      fs.writeFileSync(
+        path.join(trackDomain, 'oceanbase/repo.ts'),
+        "export class ObTrackRepo extends OceanBaseRepositoryBase { constructor() { super({ tableName: 'tracks' }); } }\n"
+      );
+
+      const telemetryDomain = path.join(reposRoot, 'telemetryLog');
+      fs.mkdirSync(path.join(telemetryDomain, 'mongo'), { recursive: true });
+      fs.mkdirSync(path.join(telemetryDomain, 'oceanbase'), { recursive: true });
+      fs.writeFileSync(path.join(telemetryDomain, 'repo.type.ts'), 'export type L = {};\n');
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'repo.ts'),
+        "import { defineRepoToken } from '../../container';\nexport const TelemetryRepoToken = defineRepoToken('Telemetry', { mongo: () => ({}), oceanbase: () => ({}) });\n"
+      );
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'mongo/schema.ts'),
+        "export const telemetryMongoCollection = defineMongoCollection({ name: 'telemetry_logs', datasource: 'log' });\n"
+      );
+      const TELEMETRY_DDL =
+        'CREATE TABLE IF NOT EXISTS `telemetry_logs` (`_id` VARCHAR(24) NOT NULL, PRIMARY KEY (`_id`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;';
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'oceanbase/table.ts'),
+        `export const TELEMETRY_DDL = ${JSON.stringify(TELEMETRY_DDL)};\n`
+      );
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'oceanbase/repo.ts'),
+        "export class ObTelemetryRepo extends OceanBaseRepositoryBase { constructor() { super({ tableName: 'telemetry_logs', datasource: 'log' }); } }\n"
+      );
+
+      const swappedMigrations: OceanBaseDdlMigration[] = [
+        ...evolvedMigrations,
+        {
+          id: '20261215_0701_tracks_main',
+          datasource: 'main',
+          description: 'miswired log table into main slot',
+          up: [TELEMETRY_DDL]
+        },
+        {
+          id: '20261215_0702_telemetry_log',
+          datasource: 'log',
+          description: 'miswired track table into log slot',
+          up: [TRACK_DDL]
+        }
+      ];
+      expect(() =>
+        validateOceanBasePhase1BMigrationSlots({ scope: 'core', migrations: swappedMigrations })
+      ).not.toThrow();
+      const swappedCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+        oceanBaseMigrations: swappedMigrations,
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(swappedCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
+      expect(swappedCoverage.violations).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('table "telemetry_logs" requires datasource "log"'),
+          expect.stringContaining('table "tracks" requires datasource "main"')
+        ])
+      );
+
+      // oceanbase/repo.ts 遗漏 datasource: 'log' 同样被守卫拦截
+      const validMatchedMigrations: OceanBaseDdlMigration[] = [
+        ...evolvedMigrations,
+        {
+          id: '20261215_0701_tracks_main',
+          datasource: 'main',
+          description: 'tracks on main',
+          up: [TRACK_DDL]
+        },
+        {
+          id: '20261215_0702_telemetry_log',
+          datasource: 'log',
+          description: 'telemetry on log',
+          up: [TELEMETRY_DDL]
+        }
+      ];
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'oceanbase/repo.ts'),
+        "export class ObTelemetryRepo extends OceanBaseRepositoryBase { constructor() { super({ tableName: 'telemetry_logs' }); } }\n"
+      );
+      const repoMismatchCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+        oceanBaseMigrations: validMatchedMigrations,
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(repoMismatchCoverage.coveredTableRepos).toEqual(['multiTableDomain', 'track']);
+      expect(repoMismatchCoverage.violations).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('oceanbase/repo.ts declares datasource "main" which mismatches')
+        ])
+      );
+
+      // 恢复 telemetryDomain 后验证无法静态确定 datasource 的多种写法均 fail-closed
+      fs.writeFileSync(
+        path.join(telemetryDomain, 'oceanbase/repo.ts'),
+        "export class ObTelemetryRepo extends OceanBaseRepositoryBase { constructor() { super({ tableName: 'telemetry_logs', datasource: 'log' }); } }\n"
+      );
+      const unresolvableRepoSources = [
+        // 1) 提取到 const cfg 后 super(cfg)
+        "const cfg = { tableName: 'tracks', readSchema: {}, datasource: 'log' } as const;\nexport class ObTrackRepo extends OceanBaseRepositoryBase { constructor() { super(cfg); } }\n",
+        // 2) super({ ...cfg, tableName: 'tracks' }) 未在展开后显式写 datasource
+        "const cfg = { datasource: 'log' } as const;\nexport class ObTrackRepo extends OceanBaseRepositoryBase { constructor() { super({ ...cfg, tableName: 'tracks' }); } }\n",
+        // 3) super({ datasource: 'main', ...cfg, tableName: 'tracks' }) 展开在后可能覆盖前值
+        "const cfg = { datasource: 'log' } as const;\nexport class ObTrackRepo extends OceanBaseRepositoryBase { constructor() { super({ datasource: 'main', ...cfg, tableName: 'tracks' }); } }\n",
+        // 4) 别名继承 OceanBaseRepositoryBase（未识别出目标子类时禁止被降级扫描）
+        "import { OceanBaseRepositoryBase as ObBase } from '../../../oceanbase/base';\nexport class ObTrackRepo extends ObBase { constructor() { super({ tableName: 'tracks', datasource: 'log' }); } }\n",
+        // 5) 别名继承 + 无关辅助类调用 super({ tableName: 'tracks' }) 不可误触发默认 'main'
+        "import { OceanBaseRepositoryBase as ObBase } from '../../../oceanbase/base';\nclass HelperBase { constructor(_cfg: unknown) {} }\nexport class UnrelatedHelper extends HelperBase { constructor() { super({ tableName: 'tracks' }); } }\nexport class ObTrackRepo extends ObBase { constructor() { super({ tableName: 'tracks', datasource: 'log' }); } }\n"
+      ];
+      for (const repoSource of unresolvableRepoSources) {
+        fs.writeFileSync(path.join(trackDomain, 'oceanbase/repo.ts'), repoSource);
+        const unresolvableCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+          oceanBaseMigrations: validMatchedMigrations,
+          pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+        });
+        expect(unresolvableCoverage.coveredTableRepos).toEqual([
+          'multiTableDomain',
+          'telemetryLog'
+        ]);
+        expect(unresolvableCoverage.violations).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining('oceanbase/repo.ts datasource cannot be statically determined')
+          ])
+        );
+      }
+
+      // 展开之后显式提供静态字面量 datasource: 'main' 可确定覆盖关系，正常通过
+      fs.writeFileSync(
+        path.join(trackDomain, 'oceanbase/repo.ts'),
+        "const cfg = { datasource: 'log' } as const;\nexport class ObTrackRepo extends OceanBaseRepositoryBase { constructor() { super({ ...cfg, tableName: 'tracks', datasource: 'main' }); } }\n"
+      );
+      const explicitAfterSpreadCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+        oceanBaseMigrations: validMatchedMigrations,
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(explicitAfterSpreadCoverage.coveredTableRepos).toEqual([
+        'multiTableDomain',
+        'telemetryLog',
+        'track'
+      ]);
+      expect(explicitAfterSpreadCoverage.violations).toEqual([]);
+
+      // 对称校验 mongo/schema.ts：提取到 const、对象展开未显式覆盖，或别名导入叠加无关导出对象时同样 fail-closed
+      const unresolvableMongoSources = [
+        "const cfg = { name: 'tracks', datasource: 'log' } as const;\nexport const trackMongoCollection = defineMongoCollection(cfg);\n",
+        "const cfg = { datasource: 'log' } as const;\nexport const trackMongoCollection = defineMongoCollection({ ...cfg, name: 'tracks' });\n",
+        "import { defineMongoCollection as define } from '../../../mongo/collection';\nexport const TrackKind = { click: 'click' } as const;\nexport const trackMongoCollection = define({ name: 'tracks', datasource: 'log' });\n"
+      ];
+      for (const mongoSource of unresolvableMongoSources) {
+        fs.writeFileSync(path.join(trackDomain, 'mongo/schema.ts'), mongoSource);
+        const mongoUnresolvableCoverage = inspectOceanBaseCoverage({
+          reposRoot,
+          oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+          oceanBaseMigrations: validMatchedMigrations,
+          pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+        });
+        expect(mongoUnresolvableCoverage.coveredTableRepos).toEqual([
+          'multiTableDomain',
+          'telemetryLog'
+        ]);
+        expect(mongoUnresolvableCoverage.violations).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining('mongo/schema.ts datasource cannot be statically determined')
+          ])
+        );
+      }
+
+      // 恢复 track mongo/schema.ts，验证 DDL 模板字符串插值触发针对性报错提示
+      fs.writeFileSync(
+        path.join(trackDomain, 'mongo/schema.ts'),
+        "export const trackMongoCollection = defineMongoCollection({ name: 'tracks', datasource: 'main' });\n"
+      );
+      fs.writeFileSync(
+        path.join(trackDomain, 'oceanbase/table.ts'),
+        [
+          "export const TrackTableName = 'tracks';",
+          'export const TRACK_DDL = `CREATE TABLE IF NOT EXISTS \\`${TrackTableName}\\` (\\`_id\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\`_id\\`));`;'
+        ].join('\n') + '\n'
+      );
+      const interpolatedDdlCompleteness = inspectDalRegistryCompleteness({
+        reposRoot,
+        registryFilePath: reposRegistryPath,
+        registeredMongoCount: 2,
+        registeredOceanBaseCount: 2
+      });
+      expect(interpolatedDdlCompleteness).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(
+            'template interpolation or dynamic expression unsupported by static DDL guard'
+          )
+        ])
+      );
+      const interpolatedDdlCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
+        oceanBaseMigrations: validMatchedMigrations,
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+      });
+      expect(interpolatedDdlCoverage.coveredTableRepos).toEqual([
+        'multiTableDomain',
+        'telemetryLog'
+      ]);
+      expect(interpolatedDdlCoverage.violations).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(
+            'template interpolation or dynamic expression unsupported by static DDL guard'
+          )
+        ])
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces OceanBase static architecture purity, DDL compliance, and SQL redlines', () => {
+    // 1. DDL 合规守卫：字符集、DATETIME(3)/TIMESTAMP、fg_ 索引名、63B 长度限制及关键字同名列（`unique`/`key`/`timestamp`）不误报
+    const validDdl = `CREATE TABLE IF NOT EXISTS \`sample_events\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`timestamp\` DATETIME(3) NULL DEFAULT CURRENT_TIMESTAMP(3),
+  \`key\` VARCHAR(64) NOT NULL COMMENT 'unique key description',
+  \`unique\` INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_sample_events_key\` (\`key\`),
+  CONSTRAINT \`fg_sample_events_u2\` UNIQUE(\`unique\`),
+  KEY \`fg_sample_events_ts\` (\`timestamp\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    expect(inspectOceanBaseDdlCompliance(validDdl, 'valid')).toEqual([]);
+
+    const longIndexName = `fg_${'a'.repeat(62)}`;
+    const badDdl = `CREATE TABLE IF NOT EXISTS \`bad_events\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`created_at\` DATETIME NULL,
+  \`updated_at\` TIMESTAMP NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`idx_non_fg\` (\`created_at\`),
+  KEY \`${longIndexName}\` (\`updated_at\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;`;
+    const ddlViolations = inspectOceanBaseDdlCompliance(badDdl, 'bad');
+    expect(ddlViolations).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('COLLATE=utf8mb4_bin'),
+        expect.stringContaining('_ci'),
+        expect.stringContaining('DATETIME(3)'),
+        expect.stringContaining('TIMESTAMP'),
+        expect.stringContaining('idx_non_fg'),
+        expect.stringContaining('63 ASCII bytes')
+      ])
+    );
+
+    // 匿名普通索引、无空格/带空格匿名唯一索引、FULLTEXT/CONSTRAINT 匿名索引与列级行内 UNIQUE 均必须被拦截（保留 PRIMARY KEY 例外）
+    for (const anonClause of [
+      'KEY (`code`)',
+      'KEY(`code`)',
+      'INDEX (`code`)',
+      'INDEX(`code`)',
+      'UNIQUE KEY (`code`)',
+      'UNIQUE KEY(`code`)',
+      'UNIQUE INDEX(`code`)',
+      'UNIQUE (`code`)',
+      'UNIQUE(`code`)',
+      'UNIQUE(code)',
+      'FULLTEXT(`code`)',
+      'KEY USING BTREE (`code`)',
+      'CONSTRAINT UNIQUE(`code`)'
+    ]) {
+      const anonDdl = `CREATE TABLE IF NOT EXISTS \`anon_idx\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  ${anonClause}
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+      expect(inspectOceanBaseDdlCompliance(anonDdl, 'anon')).toEqual([
+        expect.stringContaining('anonymous index declaration')
+      ]);
+    }
+    const badConstraintUniqueDdl = `CREATE TABLE IF NOT EXISTS \`bad_constraint_u\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  CONSTRAINT \`bad_u\` UNIQUE(\`code\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+    expect(inspectOceanBaseDdlCompliance(badConstraintUniqueDdl, 'bad-constraint')).toEqual([
+      expect.stringContaining('bad_u')
+    ]);
+    for (const inlineConstraint of ['UNIQUE', 'UNIQUE KEY']) {
+      const inlineUniqueDdl = `CREATE TABLE IF NOT EXISTS \`anon_inline\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`code\` VARCHAR(64) NOT NULL ${inlineConstraint},
+  PRIMARY KEY (\`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+      expect(inspectOceanBaseDdlCompliance(inlineUniqueDdl, 'inline-unique')).toEqual([
+        expect.stringContaining('inline anonymous UNIQUE')
+      ]);
+    }
+
+    // 2. 目录纯净度（禁域内/Pro 平行 helpers.ts）与 repo.ts AST 红线（逐谓词 LIKE / 回调表达式构造器 / 覆写 withUniqueConflict）
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-ob-redlines-'));
+    try {
+      const reposRoot = path.join(tmpRoot, 'pro/admin/src/dal/db/repos');
+      const obRoot = path.join(tmpRoot, 'pro/admin/src/dal/db/oceanbase');
+      const domainDir = path.join(reposRoot, 'sampleDomain');
+      fs.mkdirSync(path.join(obRoot, 'migrations'), { recursive: true });
+      fs.mkdirSync(path.join(domainDir, 'mongo'), { recursive: true });
+      fs.mkdirSync(path.join(domainDir, 'oceanbase'), { recursive: true });
+
+      const SAMPLE_DDL = `CREATE TABLE IF NOT EXISTS \`sample_domains\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`name\` VARCHAR(128) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_sd_name\` (\`name\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
+      fs.writeFileSync(path.join(domainDir, 'repo.type.ts'), 'export type Sample = {};\n');
+      fs.writeFileSync(
+        path.join(domainDir, 'repo.ts'),
+        "export const SampleToken = defineRepoToken('Sample', { mongo: () => ({}), oceanbase: () => ({}) });\n"
+      );
+      fs.writeFileSync(
+        path.join(domainDir, 'mongo/schema.ts'),
+        "export const sampleCol = defineMongoCollection({ name: 'sample_domains' });\n"
+      );
+      fs.writeFileSync(
+        path.join(domainDir, 'oceanbase/table.ts'),
+        `export const SAMPLE_DDL = ${JSON.stringify(SAMPLE_DDL)};\n`
+      );
+      // 合法 repo.ts（通过 sqlLikeWithEscape 构造 LIKE、保留字符串 'like' 与反引号 `like` 及正常调用 this.withUniqueConflict）
+      const cleanRepoPath = path.join(domainDir, 'oceanbase/repo.ts');
+      const cleanRepoSource = [
+        "import { sql } from 'kysely';",
+        "import { escapeOceanBaseLikePattern, sqlLikeWithEscape } from '@fastgpt/dal/db/oceanbase/base';",
+        'export class SampleObRepo extends OceanBaseRepositoryBase {',
+        "  constructor() { super({ tableName: 'sample_domains' }); }",
+        "  search(p: string) { return [sqlLikeWithEscape('name', `${escapeOceanBaseLikePattern(p)}%`), sql`kind = 'like' AND \\`like\\` = 1 /* LIKE */ -- ILIKE`]; }",
+        '  insertSafe(fn: () => Promise<void>) { return this.withUniqueConflict(fn); }',
+        '}'
+      ].join('\n');
+      const transpileCheck = ts.transpileModule(cleanRepoSource, {
+        reportDiagnostics: true,
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
+      });
+      expect(transpileCheck.diagnostics ?? []).toEqual([]);
+      fs.writeFileSync(cleanRepoPath, cleanRepoSource);
+      expect(inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain')).toEqual([]);
+
+      // 逐条验证每一类独立反例（避免相互掩盖）
+      const writeTempRepo = (body: string): string[] => {
+        fs.writeFileSync(cleanRepoPath, body);
+        return inspectOceanBaseRepoRedlines(cleanRepoPath, 'sampleDomain');
+      };
+      for (const badRawSqlLike of [
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p}`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} ESCAPE '!'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name LIKE ${p} ESCAPE '\\\\'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`a = '\\\\' AND name LIKE ${p} AND b = 'x'`;\n",
+        "import { sql } from 'kysely';\nexport const q = (p: string) => sql`name ILIKE ${p}`;\n"
+      ]) {
+        expect(writeTempRepo(badRawSqlLike)).toEqual([
+          expect.stringContaining('hand-writes SQL LIKE/ILIKE')
+        ]);
+      }
+      for (const badKyselyLike of [
+        "export const q = (db: any, p: string) => db.selectFrom('t').where((e: any) => e('name', 'like', p));\n",
+        "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.on('t.name', 'like', 'abc%'));\n",
+        "export const q = (db: any) => db.selectFrom('t').innerJoin('rules', (j: any) => j.onRef('t.name', 'like', 'r.pattern'));\n",
+        "export const q = (db: any) => db.selectFrom('t').whereRef('name', 'like', 'pattern');\n",
+        "export const q = (db: any) => db.selectFrom('t').havingRef('name', 'not like', 'pattern');\n",
+        "export const q = (db: any, p: string) => db.selectFrom('t').where(({ eb: cmp }: any) => cmp('name', 'like', p));\n",
+        "export const q = (db: any, p: string) => db.selectFrom('t').select((e: any) => e('name', 'like', p).as('m'));\n",
+        "export const q = (eb: any, p: string) => eb.parens('name', 'like', p);\n",
+        "export const q = (eb: any, p: string) => eb.case().when('name', 'like', p).then(1).end();\n"
+      ]) {
+        expect(writeTempRepo(badKyselyLike)).toEqual([
+          expect.stringContaining('without non-backslash ESCAPE')
+        ]);
+      }
+      expect(
+        writeTempRepo(
+          'export class R { private withChildUniqueConflict = async <T>(fn: () => Promise<T>) => fn(); }\n'
+        )
+      ).toEqual([expect.stringContaining('redefines "withChildUniqueConflict"')]);
+      expect(
+        writeTempRepo(
+          'export class R { protected override withUniqueConflict<T>(fn: () => Promise<T>) { return fn(); } }\n'
+        )
+      ).toEqual([expect.stringContaining('redefines "withUniqueConflict"')]);
+
+      // 注入平行 helpers.ts（Pro 根 + 域内）及组合违禁场景经 inspectOceanBaseCoverage 统一上报
+      fs.writeFileSync(path.join(obRoot, 'helpers.ts'), 'export const bad = 1;\n');
+      fs.writeFileSync(path.join(domainDir, 'oceanbase/helpers.ts'), 'export const bad = 2;\n');
+      fs.writeFileSync(
+        cleanRepoPath,
+        [
+          "import { sql } from 'kysely';",
+          'const withSampleUniqueConflict = async <T>(fn: () => Promise<T>) => fn();',
+          'export class SampleObRepo extends OceanBaseRepositoryBase {',
+          "  constructor() { super({ tableName: 'sample_domains' }); }",
+          "  bad1(db: any) { return db.selectFrom('t').where('name', 'like', '%a%'); }",
+          '  bad2(p: string) { return sql`name LIKE ${p}`; }',
+          '}'
+        ].join('\n')
+      );
+
+      const badCoverage = inspectOceanBaseCoverage({
+        reposRoot,
+        oceanBaseDdls: [SAMPLE_DDL],
+        oceanBaseMigrations: [
+          {
+            id: '20261215_0100_pro_sample',
+            datasource: 'main',
+            description: 'sample',
+            up: [SAMPLE_DDL]
+          }
+        ]
+      });
+      expect(badCoverage.violations).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('Disallowed entry "helpers.ts"'),
+          expect.stringContaining('oceanbase/ contains disallowed entry "helpers.ts"'),
+          expect.stringContaining('uses Kysely "like" without non-backslash ESCAPE'),
+          expect.stringContaining('hand-writes SQL LIKE/ILIKE'),
+          expect.stringContaining('redefines "withSampleUniqueConflict"')
+        ])
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('applies migrations once in shared mode with per-statement lease assertValid and skips on idempotent rerun', async () => {
@@ -2107,7 +2908,7 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (live OceanBase/SeekDB S
     } finally {
       await harness.close();
     }
-  });
+  }, 90_000);
 
   it('strictly validates OceanBaseMigrationScopeSchema against core and pro', () => {
     expect(OceanBaseMigrationScopeSchema.parse('core')).toBe('core');

@@ -1,8 +1,10 @@
 import { defineRepoToken } from '../../container';
 import { MongoEvaluationRepository } from './mongo/repo';
+import { OceanBaseEvaluationRepository } from './oceanbase/repo';
 import type { EvaluationRepository } from './repo.type';
 
-/** Evaluation 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现；纯 OceanBase 模式 fail-closed）。 */
+/** Evaluation 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎）。 */
 export const EvaluationRepoToken = defineRepoToken<EvaluationRepository>('EvaluationRepository', {
-  mongo: (runtime) => new MongoEvaluationRepository(runtime)
+  mongo: (runtime) => new MongoEvaluationRepository(runtime),
+  oceanbase: (runtime) => new OceanBaseEvaluationRepository(runtime)
 });

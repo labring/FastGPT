@@ -97,6 +97,8 @@
   "dataset_config_item_vlmModel": "نموذج الرؤية",
   "dataset_config_item_websiteConfig": "إعدادات زحف الموقع",
   "dataset_config_item_externalReadUrl": "رابط المعاينة الخارجي",
+  "dataset_config_item_collectionPermissionEnabled": "أذونات المستندات",
+  "dataset_config_item_collectionPermissionCleanup": "اكتمل مسح أذونات المستندات",
   "dataset_config_item_apiDatasetServer": "إعدادات المصدر الخارجي",
   "dataset_config_item_autoSync": "المزامنة التلقائية",
   "dataset_config_item_syncAll": "المزامنة الكاملة",

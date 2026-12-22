@@ -23,7 +23,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const makeScope = (overrides: Partial<CreateChatSubagentRunWrite> = {}) => ({
   teamId: createEntityId(),
@@ -210,6 +210,239 @@ describe('ChatSubagentItemRepository Phase 1A topology & index guards', () => {
       );
     } finally {
       await harness.close();
+    }
+  });
+
+  it('enforces strict multimodal step validation on write while downgrading unknown persisted enums on read', () => {
+    const scope = makeScope();
+    const baseTool = {
+      id: 'call_1',
+      toolName: 'vision',
+      toolAvatar: '',
+      params: '{}',
+      response: 'ok',
+      functionName: 'vision'
+    };
+
+    const validSteps: CreateChatSubagentRunWrite['steps'] = [
+      {
+        inputContext: {
+          content: [{ type: 'input_audio', input_audio: { data: 'YQ==', format: 'mp3' } }]
+        },
+        tools: [
+          {
+            ...baseTool,
+            content: [
+              {
+                type: 'image_url',
+                image_url: { url: 'https://example.com/tool.png', detail: 'high' }
+              }
+            ]
+          }
+        ],
+        tool: {
+          ...baseTool,
+          content: [
+            {
+              type: 'image_url',
+              image_url: { url: 'https://example.com/legacy.png', detail: 'high' }
+            }
+          ]
+        },
+        toolResponses: [
+          {
+            id: 'call_1',
+            response: 'ok',
+            content: [
+              {
+                type: 'image_url',
+                image_url: { url: 'https://example.com/resp.png', detail: 'high' }
+              }
+            ]
+          }
+        ],
+        contextCheckpointTail: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image_url',
+                image_url: { url: 'https://example.com/tail.png', detail: 'high' }
+              },
+              {
+                type: 'file_url',
+                url: 'https://example.com/doc.pdf',
+                fileType: ChatFileTypeEnum.document
+              }
+            ]
+          }
+        ]
+      }
+    ];
+    const validRun = makeRun({ ...scope, steps: validSteps });
+    expect(CreateChatSubagentRunWriteSchema.parse(validRun).steps).toEqual(validSteps);
+    expect(ChatSubagentRunReadSchema.parse({ _id: scope.teamId, ...validRun }).steps).toEqual(
+      validSteps
+    );
+
+    const invalidCases = [
+      {
+        name: 'inputContext input_audio.format="flac"',
+        steps: [
+          {
+            inputContext: {
+              content: [{ type: 'input_audio', input_audio: { data: 'YQ==', format: 'flac' } }]
+            }
+          }
+        ],
+        expectedReadSteps: [
+          {
+            inputContext: {
+              content: [{ type: 'input_audio', input_audio: { data: 'YQ==', format: undefined } }]
+            }
+          }
+        ]
+      },
+      {
+        name: 'tools image detail="ultra"',
+        steps: [
+          {
+            tools: [
+              {
+                ...baseTool,
+                content: [
+                  {
+                    type: 'image_url',
+                    image_url: { url: 'https://example.com/tool.png', detail: 'ultra' }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        expectedReadSteps: [
+          {
+            tools: [
+              {
+                ...baseTool,
+                content: [
+                  {
+                    type: 'image_url',
+                    image_url: { url: 'https://example.com/tool.png', detail: undefined }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        name: 'deprecated tool image detail="ultra"',
+        steps: [
+          {
+            tool: {
+              ...baseTool,
+              content: [
+                {
+                  type: 'image_url',
+                  image_url: { url: 'https://example.com/legacy.png', detail: 'ultra' }
+                }
+              ]
+            }
+          }
+        ],
+        expectedReadSteps: [
+          {
+            tool: {
+              ...baseTool,
+              content: [
+                {
+                  type: 'image_url',
+                  image_url: { url: 'https://example.com/legacy.png', detail: undefined }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        name: 'toolResponses image detail="ultra"',
+        steps: [
+          {
+            toolResponses: [
+              {
+                id: 'call_1',
+                response: 'ok',
+                content: [
+                  {
+                    type: 'image_url',
+                    image_url: { url: 'https://example.com/resp.png', detail: 'ultra' }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        expectedReadSteps: [
+          {
+            toolResponses: [
+              {
+                id: 'call_1',
+                response: 'ok',
+                content: [
+                  {
+                    type: 'image_url',
+                    image_url: { url: 'https://example.com/resp.png', detail: undefined }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        name: 'contextCheckpointTail fileType="future"',
+        steps: [
+          {
+            contextCheckpointTail: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'file_url',
+                    url: 'https://example.com/f',
+                    fileType: 'future'
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        expectedReadSteps: [
+          {
+            contextCheckpointTail: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'file_url',
+                    url: 'https://example.com/f',
+                    fileType: undefined
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ];
+
+    for (const { steps, expectedReadSteps } of invalidCases) {
+      const payload = { ...makeRun(scope), steps };
+      expect(CreateChatSubagentRunWriteSchema.safeParse(payload).success).toBe(false);
+      expect(ChatSubagentRunReadSchema.parse({ _id: scope.teamId, ...payload }).steps).toEqual(
+        expectedReadSteps
+      );
     }
   });
 });

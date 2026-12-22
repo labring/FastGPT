@@ -57,6 +57,7 @@ async function handler(req: NextApiRequest): Promise<GetAppDetailResponseType> {
 
   return GetAppDetailResponseSchema.parse({
     ...app,
+    versionId: workflow.versionId,
     avatar: app.avatar,
     intro: app.intro ?? '',
     nodes: workflow.nodes,

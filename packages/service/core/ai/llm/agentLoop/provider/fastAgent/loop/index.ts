@@ -249,6 +249,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     leafStopGraceMs: runtime.leafStopGraceMs,
     enterChildScheduler: runtime.enterChildScheduler,
     runInToolSchedulerScope: runtime.runInToolSchedulerScope,
+    runWithLeafConcurrency: runtime.runWithLeafConcurrency,
     getActivePlan: () => activePlan,
     toolOutputSpillStore: runtime.toolOutputSpillStore,
     getToolVisibility: runtime.getToolVisibility,

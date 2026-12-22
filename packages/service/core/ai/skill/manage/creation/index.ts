@@ -12,6 +12,7 @@ import {
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { isPendingCreatableAgentSkill } from '@fastgpt/global/core/ai/skill/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { removeSkillPackageTTL, uploadSkillPackage } from '../../package/storage';
@@ -74,6 +75,19 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
     return;
   }
 
+  if (!isPendingCreatableAgentSkill(skill)) {
+    // Fail-closed: 未知跨版本来源/类型/创建状态或已绑定版本的记录静默跳过，严禁上传空白包或落入 catch 写回 failed。
+    logger.warn('Pending skill is not eligible for creation job, skip silently', {
+      skillId,
+      teamId,
+      source: skill.source,
+      type: skill.type,
+      creationStatus: skill.creationStatus,
+      hasCurrentVersion: Boolean(skill.currentVersionId)
+    });
+    return;
+  }
+
   try {
     const packageBuffer = await createBlankSkillWorkspacePackage();
     const runtimeSkills: [] = [];
@@ -94,6 +108,7 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
           skillId,
           currentVersionId: versionId,
           runtimeSkills,
+          onlyInitialCreation: true,
           tx
         });
         if (!isUpdated) {
@@ -113,8 +128,7 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
         await removeSkillPackageTTL(storageInfo.key, tx);
       },
       {
-        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
-        timeoutScope: 'commit'
+        repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken]
       }
     );
   } catch (error) {

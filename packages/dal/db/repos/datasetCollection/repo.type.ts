@@ -13,6 +13,8 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetCollectionParseStatusSchema,
+  DatasetRetrainSettingsReadSchema,
+  DatasetRetrainSettingsSchema,
   DatasetCollectionTrainingPausedStatusSchema,
   DatasetCollectionTrainingStatusSchema,
   DatasetCollectionTypeWriteSchema,
@@ -108,6 +110,7 @@ export const DatasetCollectionTrainingReadSchema = z.object({
       rawTextS3Key: optionalNullToUndefined(z.string().min(1)),
       pendingName: optionalNullToUndefined(z.string()),
       clearBeforePromote: optionalNullToUndefined(z.boolean()),
+      retrainSettings: optionalNullToUndefined(DatasetRetrainSettingsReadSchema),
       parseRunId: optionalNullToUndefined(z.string().min(1)),
       stagedCount: optionalNullToUndefined(z.number().int().nonnegative()),
       nextPromoteSeq: optionalNullToUndefined(z.number().int().nonnegative()),
@@ -132,6 +135,7 @@ export const DatasetCollectionTrainingWriteSchema = z.object({
       rawTextS3Key: z.string().min(1).optional(),
       pendingName: z.string().optional(),
       clearBeforePromote: z.boolean().optional(),
+      retrainSettings: DatasetRetrainSettingsSchema.optional(),
       parseRunId: z.string().min(1).optional(),
       stagedCount: z.number().int().nonnegative().optional(),
       nextPromoteSeq: z.number().int().nonnegative().optional(),
@@ -354,15 +358,6 @@ export type DatasetCollectionSubtreeNodeViewMap = {
   full: DatasetCollectionDTO;
 };
 export type DatasetCollectionSubtreeNodeView = keyof DatasetCollectionSubtreeNodeViewMap;
-
-/** 正文图片目录范围窄 Read Schema（用于删除集合前读取 S3 清理前缀）。 */
-export const DatasetCollectionChunkImageScopeReadSchema = DatasetCollectionReadSchema.pick({
-  datasetId: true,
-  chunkImagePrefixId: true
-});
-export type DatasetCollectionChunkImageScopeDTO = z.infer<
-  typeof DatasetCollectionChunkImageScopeReadSchema
->;
 
 /** 删除集合前回收临时解析原文 S3 对象的窄 Read Schema。 */
 export const DatasetCollectionParseRawTextKeyReadSchema = z.object({
@@ -861,6 +856,17 @@ export type DatasetCollectionRepository = {
       collectionId: string;
     } & DbWriteOptions
   ) => Promise<boolean>;
+  /**
+   * 重建时从主库分批读取未软删集合及临时原文引用，和标记操作共用认领事务。
+   * 非法 ID 或损坏的回收字段抛错，未命中不产出批次。
+   */
+  iterateActiveDeletionBatches: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
+  ) => AsyncGenerator<DatasetCollectionParseRawTextKeyDTO[]>;
+  /**
+   * 仅标记本团队、本库未软删的集合，返回本次标记数。
+   * 团队或库 ID 非法时抛错。忽略非法或重复集合 ID，空列表或未命中返回 0。
+   */
   markForDeletion: (
     params: {
       teamId: string;
@@ -888,11 +894,11 @@ export type DatasetCollectionRepository = {
     params: {
       collectionIds: readonly string[];
       teamId?: string;
-      markedOnly?: boolean;
-    } & DbWriteOptions
-  ) => Promise<number>;
-  deleteByDatasets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbWriteOptions
+    } & DbWriteOptions &
+      (
+        | { markedOnly?: boolean; includeDeleting?: never }
+        | { markedOnly?: never; includeDeleting: true }
+      )
   ) => Promise<number>;
 
   /* ---- 目录树、路径、权限与所有权 ---- */
@@ -957,7 +963,12 @@ export type DatasetCollectionRepository = {
     params: { id: string; parentId: string | null; inheritPermission: boolean } & DbWriteOptions
   ) => Promise<void>;
   resetInheritPermissionByDataset: (
-    params: { teamId: string; datasetId: string; onlyInheriting?: boolean } & DbWriteOptions
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids?: readonly string[];
+      onlyInheriting?: boolean;
+    } & DbWriteOptions
   ) => Promise<void>;
   markIndependent: (
     params: { teamId: string; datasetId: string; collectionIds: readonly string[] } & DbWriteOptions
@@ -1035,8 +1046,14 @@ export type DatasetCollectionRepository = {
       syncChildren: boolean;
     } & DbWriteOptions
   ) => Promise<void>;
-  disableImageIndexByDataset: (
-    params: { teamId: string; datasetId: string } & DbWriteOptions
+  /** 首批内撤销活跃文档的旧执行权，跳过软删。空列表不写入，非空时非法 ID 抛错。 */
+  prepareRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+      disableImageIndex: boolean;
+    } & DbWriteOptions
   ) => Promise<void>;
   ensureChunkImagePrefixId: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
@@ -1049,17 +1066,11 @@ export type DatasetCollectionRepository = {
       chunkImagePrefixId: string;
     } & DbReadOptions
   ) => Promise<boolean>;
-  findChunkImagePrefixId: (
-    params: { teamId: string; datasetId: string; collectionId: string } & DbReadOptions
-  ) => Promise<{ exists: boolean; chunkImagePrefixId?: string }>;
-  listChunkImageScopesByIds: (
-    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetCollectionChunkImageScopeDTO[]>;
   listParseRawTextKeysByIds: (
     params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionParseRawTextKeyDTO[]>;
-  listDatasetCleanupTargets: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
+  listDatasetDeletionBatch: (
+    params: { teamId: string; datasetId: string } & DbWriteOptions
   ) => Promise<DatasetCollectionCleanupTargetDTO[]>;
 
   /* ---- API 知识库同步与历史 SYSTEM_ROOT 清理 ---- */
@@ -1237,8 +1248,15 @@ export type DatasetCollectionRepository = {
   findTrainingAdmissionById: (
     params: { id: string; teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetCollectionTrainingAdmissionDTO | null>;
-  listTrainingAdmissionsByIds: (
-    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  /** 批次事务内按 ID 升序读取活跃文档。仅跨批文档包含游标，非法 ID 或坏行抛错。 */
+  listRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId?: string;
+      inclusive: boolean;
+      limit: number;
+    } & Pick<DbReadOptions, 'tx'>
   ) => Promise<DatasetCollectionTrainingAdmissionDTO[]>;
   findActiveTrainingForReconcile: (
     params: { collectionId: string } & DbReadOptions
@@ -1305,6 +1323,7 @@ export type DatasetCollectionRepository = {
       runId: string;
       parseRunId: string;
       stagedCount: number;
+      retrainSettings?: DatasetCollectionParsePayload['retrainSettings'];
       update?: (
         | { name?: undefined; nameSortKey?: undefined }
         | { name: string; nameSortKey: string }

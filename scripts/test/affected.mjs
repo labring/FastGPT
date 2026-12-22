@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -7,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PLANNER_SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLANNER_REPO_ROOT = path.resolve(PLANNER_SCRIPT_DIR, '../..');
+const ADMIN_UNIT_TESTS_FILE = 'pro/admin/vitestUnitTests.json';
 
 /**
  * 按需加载包内 L0 零库分组规则：
@@ -46,10 +46,12 @@ export const DEFAULT_MAX_INCREMENTAL_FILES = 450;
 export const DEFAULT_MAX_INCREMENTAL_RATIO = 0.5;
 export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
 
-// 每个分片都要单独安装依赖和准备测试环境，仅对全量 App 和 Service 分片。
-const FULL_CI_SHARD_COUNTS = { service: 3, app: 3 };
-const MAX_INLINE_SCOPES = 3;
-const MAX_INLINE_TEST_FILES = 16;
+const FULL_CI_SHARD_COUNTS = {
+  service: 3,
+  app: 3,
+  admin: 2
+};
+const APP_TESTS_PER_SHARD = 150;
 
 const globToRegExp = (pattern) => {
   const escaped = pattern
@@ -73,13 +75,11 @@ const ZERO_DB_PROJECT_RULES = {
 };
 
 /**
- * 判定单个测试文件（相对 workspace 目录 POSIX 路径）是否属于 L0 零数据库 `unit` project。
+ * 判定 App / Service 测试文件（相对 workspace 目录 POSIX 路径）是否属于零数据库 `unit` project。
  * 复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 的分组列表，
  * 先排除 DB 例外（优先级高于 `*.unit.test.ts` 与目录匹配），再命中零库白名单。
  */
 export const isZeroDbUnitTest = (scope, relativeTestPath) => {
-  // 这个跨包守卫只读取源码和导出映射，不连接 DAL。任何其他 DAL 测试仍走数据库路径。
-  if (scope === 'dal') return relativeTestPath === 'test/db/package-exports.test.ts';
   const rules = ZERO_DB_PROJECT_RULES[scope];
   if (!rules) return false;
   if (rules.exceptionRegexes.some((regex) => regex.test(relativeTestPath))) {
@@ -225,6 +225,8 @@ export const SCOPE_CONFIGS = {
       'pro/admin/test/support/polyfills.ts',
       'pro/admin/test/support/setup.ts',
       'pro/admin/test/support/globalSetup.ts',
+      'test/setup.unit.ts',
+      ADMIN_UNIT_TESTS_FILE,
       'packages/dal/vitestBoundary.ts'
     ],
     coverageDirs: ['pro/admin/src'],
@@ -274,7 +276,6 @@ const GLOBAL_FULL_PREFIXES = [
 ];
 
 const MAIN_WORKFLOW_FULL_FILES = new Set([
-  '.github/actions/setup-test-workspace/action.yml',
   '.forgejo/scripts/setup-test-mongo.sh',
   '.github/workflows/test-fastgpt.yaml',
   '.forgejo/workflows/test-fastgpt.yaml'
@@ -435,6 +436,11 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     id: 'pro-admin-crawler-fixtures',
     tests: ['pro/admin/test/service/common/crawler/index.proxy.test.ts'],
     match: (file) => matchesPrefix(file, 'pro/admin/test/service/common/crawler/fixtures')
+  },
+  {
+    id: 'scripts-test-typecheck',
+    tests: ['test/scripts/typecheck.test.ts'],
+    match: (file) => file === 'scripts/test/typecheck.mjs' || file === '.husky/pre-push'
   }
 ];
 
@@ -616,7 +622,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
 ];
 
 /**
- * 与 `lint-diff` CI 门禁对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
+ * 与 `test-light` 中的差异检查对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
  *
  * @param {string} filePath
  * @returns {boolean}
@@ -1164,15 +1170,14 @@ const collectRepoFiles = ({ repoRoot, includePro }) => {
 
 /**
  * 判定本次运行是否命中随机全量回归抽样（默认 5% 概率）。
- * 同一 CI run 的并行 job 使用相同种子，未传种子时使用随机数源。
+ * 支持通过 `random` 注入随机数源以保证单测确定性。
  *
- * @param {{ fullProbability?: number; random?: () => number; seed?: string }} [params]
+ * @param {{ fullProbability?: number; random?: () => number }} [params]
  * @returns {boolean}
  */
 export const shouldRunRandomFull = ({
   fullProbability = DEFAULT_FULL_PROBABILITY,
-  random = Math.random,
-  seed
+  random = Math.random
 } = {}) => {
   if (
     typeof fullProbability !== 'number' ||
@@ -1184,10 +1189,7 @@ export const shouldRunRandomFull = ({
   if (fullProbability >= 1) {
     return true;
   }
-  const sample = seed
-    ? createHash('sha256').update(seed).digest().readUInt32BE() / 2 ** 32
-    : random();
-  return sample < fullProbability;
+  return random() < fullProbability;
 };
 
 const formatProbabilityPct = (probability) => `${Number((probability * 100).toFixed(2))}%`;
@@ -1464,6 +1466,7 @@ const isExcludedCoverageFile = (scopeName, repoRelativePath) => {
  *   globalFull: boolean;
  *   globalFullReason: string | null;
  *   runLintDiff: boolean;
+ *   runProLintDiff: boolean;
  *   runPlannerGuard: boolean;
  *   changedFileCount: number;
  *   changedFiles: string[];
@@ -1520,14 +1523,10 @@ const collectSetupDependencies = ({ repoRoot, entries, graphNodeSet, existingFil
 /**
  * 预构建全仓源码索引与静态反向依赖图，供同仓库多次规划查询复用。
  *
- * @param {{ repoRoot: string; includePro?: boolean; extraNodes?: string[]; indexedFiles?: string[] }} params
+ * @param {{ repoRoot: string; includePro?: boolean; extraNodes?: string[] }} params
  */
-export const buildRepoDependencyIndex = ({
-  repoRoot,
-  includePro = false,
-  extraNodes = [],
-  indexedFiles = collectRepoFiles({ repoRoot, includePro })
-}) => {
+export const buildRepoDependencyIndex = ({ repoRoot, includePro = false, extraNodes = [] }) => {
+  const indexedFiles = collectRepoFiles({ repoRoot, includePro });
   const existingFileSet = new Set(indexedFiles);
   const graphNodeSet = new Set([...indexedFiles, ...extraNodes]);
 
@@ -1566,7 +1565,7 @@ export const buildRepoDependencyIndex = ({
     );
   }
 
-  return { indexedFiles, existingFileSet, graphNodeSet, reverseGraph, setupDepsByScope };
+  return { indexedFiles, existingFileSet, reverseGraph, setupDepsByScope };
 };
 
 /**
@@ -1624,6 +1623,19 @@ export const computeAffectedTestPlan = ({
   const indexedFiles = repoIndex?.indexedFiles ?? collectRepoFiles({ repoRoot, includePro });
   const existingFileSet = repoIndex?.existingFileSet ?? new Set(indexedFiles);
 
+  /** Pro 规划器从可信基线稀疏检出，只读取目标子模块中已索引的静态路径清单，不加载其可执行配置。 */
+  const isUnitOnly = (scope, tests) => {
+    if (scope !== 'admin') return tests.every((file) => isZeroDbUnitTest(scope, file));
+    if (!existingFileSet.has(ADMIN_UNIT_TESTS_FILE)) return false;
+    try {
+      const files = JSON.parse(readFileSync(path.join(repoRoot, ADMIN_UNIT_TESTS_FILE), 'utf8'));
+      return Array.isArray(files) && tests.every((file) => files.includes(file));
+    } catch {
+      // 旧版本或清单不可读时保留 Mongo，避免输出包含私有路径的解析错误。
+      return false;
+    }
+  };
+
   const allTestsByScope = new Map(activeScopes.map((scope) => [scope, []]));
   for (const file of indexedFiles) {
     const scope = getScopeForTestFile(file);
@@ -1675,6 +1687,7 @@ export const computeAffectedTestPlan = ({
       globalFull: true,
       globalFullReason,
       runLintDiff: true,
+      runProLintDiff: includePro,
       runPlannerGuard: true,
       changedFileCount: normalizedChanged.length,
       changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1683,14 +1696,13 @@ export const computeAffectedTestPlan = ({
   }
 
   // 3. 构建或复用全仓静态反向依赖图与各 scope 的 setup 依赖集合。
-  // extraNodes 参与反向依赖解析，但不能计入实际存在的源码或覆盖率。
+  const hasMissingNodes = normalizedChanged.some((file) => !existingFileSet.has(file));
   const resolvedIndex =
-    repoIndex && normalizedChanged.every((file) => repoIndex.graphNodeSet.has(file))
+    repoIndex !== undefined && !hasMissingNodes
       ? repoIndex
       : buildRepoDependencyIndex({
           repoRoot,
           includePro,
-          indexedFiles,
           extraNodes: normalizedChanged
         });
   const { reverseGraph, setupDepsByScope } = resolvedIndex;
@@ -1866,9 +1878,7 @@ export const computeAffectedTestPlan = ({
     const selectedRelativeTests = selectedRepoPaths.map((file) =>
       toPosixPath(path.relative(config.dir, file))
     );
-    const incrementalNeedsMongo =
-      config.needsMongo &&
-      !selectedRelativeTests.every((testPath) => isZeroDbUnitTest(scope, testPath));
+    const incrementalNeedsMongo = config.needsMongo && !isUnitOnly(scope, selectedRelativeTests);
 
     scopePlans[scope] = {
       mode: 'incremental',
@@ -1884,6 +1894,12 @@ export const computeAffectedTestPlan = ({
   const runLintDiff = normalizedChanged.some(
     (file) => isLintableTsFile(file) || matchesAnyPrefix(file, LINT_DIFF_CONFIG_PREFIXES)
   );
+  // 任何 pro 子包（admin/browser-sandbox/license-server/volume-manager/sso 等）TS 变更或子模块 diff 不可用时，
+  // 均触发 Pro CI 增量 ESLint 门禁，补齐非 admin 子包与非 DAL/Schema 文件的静态规则覆盖。
+  const runProLintDiff =
+    includePro &&
+    (proDiffFailed ||
+      normalizedChanged.some((file) => isLintableTsFile(file) && matchesPrefix(file, 'pro')));
   const runPlannerGuard = shouldRunPlannerGuard(normalizedChanged);
 
   return {
@@ -1891,6 +1907,7 @@ export const computeAffectedTestPlan = ({
     globalFull: false,
     globalFullReason: null,
     runLintDiff,
+    runProLintDiff,
     runPlannerGuard,
     changedFileCount: normalizedChanged.length,
     changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1905,33 +1922,39 @@ export const computeAffectedTestPlan = ({
  * @returns {Record<string, string>}
  */
 export const formatActionOutputs = (plan) => {
+  const lightScopes = ['global', 'web', 'workflow-core', 'cli'];
   const outputs = {
-    global_full: plan.globalFull ? 'true' : 'false',
-    global_full_reason: plan.globalFullReason ?? '',
+    run_light: String(plan.runLintDiff || plan.runPlannerGuard),
+    light_needs_plan: 'false',
     run_lint_diff: plan.runLintDiff ? 'true' : 'false',
+    run_pro_lint_diff: plan.runProLintDiff ? 'true' : 'false',
     run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
-
-  let shouldReportCoverage = false;
 
   for (const [scopeName, scopePlan] of Object.entries(plan.scopes)) {
     const key = SCOPE_CONFIGS[scopeName].outputKey;
     const shouldRunJob = scopePlan.mode !== 'skip' || scopePlan.runChecks;
-    if (shouldRunJob) shouldReportCoverage = true;
 
     outputs[`run_${key}`] = shouldRunJob ? 'true' : 'false';
     outputs[`mode_${key}`] = scopePlan.mode;
     outputs[`checks_${key}`] = scopePlan.runChecks ? 'true' : 'false';
-    outputs[`mongo_${key}`] = String(scopePlan.mode !== 'skip' && scopePlan.needsMongo);
-    outputs[`selected_${key}`] =
-      scopePlan.mode === 'full'
-        ? String(scopePlan.totalTests)
-        : String(scopePlan.selectedTests.length);
-    outputs[`total_${key}`] = String(scopePlan.totalTests);
-    outputs[`reason_${key}`] = scopePlan.reason;
+
+    // 轻量任务共用一次安装，只有选中增量测试时才需要下载计划。
+    if (lightScopes.includes(scopeName)) {
+      if (shouldRunJob) outputs.run_light = 'true';
+      if (scopePlan.mode === 'incremental') outputs.light_needs_plan = 'true';
+    }
 
     if (scopeName in FULL_CI_SHARD_COUNTS) {
-      const shardCount = scopePlan.mode === 'full' ? FULL_CI_SHARD_COUNTS[scopeName] : 1;
+      // 大批量 App 增量复用全量的并发上限，小增量与其他包只安装一次依赖。
+      const shardCount = (() => {
+        if (scopePlan.mode === 'full') return FULL_CI_SHARD_COUNTS[scopeName];
+        if (scopeName !== 'app' || scopePlan.mode !== 'incremental') return 1;
+        return Math.min(
+          FULL_CI_SHARD_COUNTS.app,
+          Math.ceil(scopePlan.selectedTests.length / APP_TESTS_PER_SHARD)
+        );
+      })();
       outputs[`shard_count_${key}`] = String(shardCount);
       outputs[`shards_${key}`] = JSON.stringify(
         Array.from({ length: shardCount }, (_, idx) => idx + 1)
@@ -1939,24 +1962,6 @@ export const formatActionOutputs = (plan) => {
     }
   }
 
-  // 只合并小型增量任务。保留所有 run_* 标志及原始计划，大批次、分片和额外检查继续独立调度。
-  const active = Object.values(plan.scopes).filter((scope) => scope.mode !== 'skip');
-  const inline =
-    !plan.globalFull &&
-    shouldReportCoverage &&
-    Object.entries(plan.scopes).every(
-      ([name, scope]) => MAIN_CI_SCOPES.includes(name) && !scope.runChecks && scope.mode !== 'full'
-    ) &&
-    active.length <= MAX_INLINE_SCOPES &&
-    active.reduce((count, scope) => count + scope.selectedTests.length, 0) <= MAX_INLINE_TEST_FILES;
-  outputs.run_inline = String(inline);
-  outputs.inline_mongo = String(inline && active.some((scope) => scope.needsMongo));
-  outputs.inline_coverage = String(
-    inline && active.some((scope) => scope.changedCoverageFiles.length > 0)
-  );
-  outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';
-  outputs.should_report =
-    shouldReportCoverage || plan.runLintDiff || plan.runPlannerGuard ? 'true' : 'false';
   return outputs;
 };
 
@@ -2148,8 +2153,7 @@ const runCli = () => {
   let proDiffFailed = false;
 
   // 在 CLI 层先做一次随机抽样判定，命中全量时直接跳过 git diff 与全仓依赖图扫描。
-  const seed = process.env.FASTGPT_TEST_SAMPLE_SEED;
-  if (!forceFull && shouldRunRandomFull({ fullProbability, seed })) {
+  if (!forceFull && shouldRunRandomFull({ fullProbability })) {
     forceFull = true;
     forceFullReason = `random-full (${formatProbabilityPct(fullProbability)} sampling)`;
   }

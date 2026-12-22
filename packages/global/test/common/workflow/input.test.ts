@@ -3,6 +3,7 @@ import {
   getOrInitModuleInputValue,
   getWorkflowSecretInputKind,
   normalizeDatasetSelectValue,
+  normalizeSelectedDatasets,
   parseSelectedDatasetSnapshots,
   projectExternalVariableInput
 } from '@fastgpt/global/common/workflow/input';
@@ -107,6 +108,26 @@ describe('parseSelectedDatasetSnapshots', () => {
         avatar: '/kb.png',
         vectorModel: { modelId: 'm-1', model: 'text-embedding-v3' },
         error: 'resource_missing'
+      }
+    ]);
+
+    expect(
+      normalizeSelectedDatasets([
+        { datasetId: 'ds-legacy', name: 'Legacy KB', avatar: '' },
+        { datasetId: 'ds-id-only', vectorModel: { modelId: 'm-2' } }
+      ])
+    ).toEqual([
+      {
+        datasetId: 'ds-legacy',
+        name: 'Legacy KB',
+        avatar: '',
+        vectorModel: { model: '' }
+      },
+      {
+        datasetId: 'ds-id-only',
+        name: 'ds-id-only',
+        avatar: '',
+        vectorModel: { modelId: 'm-2', model: '' }
       }
     ]);
   });
@@ -239,7 +260,7 @@ describe('projectExternalVariableInput', () => {
   );
 
   it('should default a projected external variable without a saved selection to AI generation', () => {
-    const result = projectExternalVariableInput({
+    const result = projectExternalVariableInput<FlowNodeInputItemType>({
       key: 'externalVariable',
       label: 'External variable',
       valueType: WorkflowIOValueTypeEnum.string,

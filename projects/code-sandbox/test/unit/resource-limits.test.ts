@@ -11,7 +11,6 @@
  */
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { ProcessPool } from '../../src/pool/process-pool';
-import { useShortTaskTimeout } from '../helpers/task-timeout';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 import type { BaseProcessPool } from '../../src/pool/base-process-pool';
 import { env, RUNTIME_MEMORY_OVERHEAD_MB } from '../../src/env';
@@ -21,6 +20,7 @@ import {
   waitForCondition,
   waitForPidExit
 } from '../helpers/custom-process-pool';
+import { useShortTaskTimeout } from '../helpers/task-timeout';
 
 beforeAll(async () => {
   console.log(`\n=== Memory Limit Test Status ===`);

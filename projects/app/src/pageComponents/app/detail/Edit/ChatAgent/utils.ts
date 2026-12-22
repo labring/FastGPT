@@ -4,6 +4,7 @@ import {
   type SelectedToolItemType,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { isKnownAgentSkillSource } from '@fastgpt/global/core/ai/skill/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type {
   FlowNodeTemplateType,
@@ -47,7 +48,9 @@ import {
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { Input_Template_File_Link } from '@fastgpt/global/core/workflow/template/input';
 import {
+  resolvePersistedReasoningEffort,
   serializeAgentTool,
+  splitPersistedReasoningEffort,
   validateToolConfiguration
 } from '@fastgpt/global/core/app/formEdit/utils';
 import { getNewToolPreviewNode } from '@/web/core/app/api/tool';
@@ -186,9 +189,13 @@ export const appWorkflow2AgentForm = ({
         inputMap.get(NodeInputKeyEnum.history) ?? defaultAppForm.aiSettings.maxHistories;
       defaultAppForm.aiSettings.aiChatReasoning =
         inputMap.get(NodeInputKeyEnum.aiChatReasoning) ?? true;
-      defaultAppForm.aiSettings.aiChatReasoningEffort = inputMap.get(
-        NodeInputKeyEnum.aiChatReasoningEffort
+      const { aiChatReasoningEffort, rawAiChatReasoningEffort } = splitPersistedReasoningEffort(
+        inputMap.get(NodeInputKeyEnum.aiChatReasoningEffort)
       );
+      defaultAppForm.aiSettings.aiChatReasoningEffort = aiChatReasoningEffort;
+      if (rawAiChatReasoningEffort !== undefined) {
+        defaultAppForm.aiSettings.rawAiChatReasoningEffort = rawAiChatReasoningEffort;
+      }
       defaultAppForm.aiSettings.aiChatTopP = inputMap.get(NodeInputKeyEnum.aiChatTopP);
       const useAgentSandbox = inputMap.get(NodeInputKeyEnum.useAgentSandbox);
       defaultAppForm.aiSettings.useAgentSandbox = useAgentSandbox;
@@ -359,7 +366,7 @@ export function agentForm2AppWorkflow(
               renderTypeList: [FlowNodeInputTypeEnum.hidden],
               label: '',
               valueType: WorkflowIOValueTypeEnum.string,
-              value: data.aiSettings.aiChatReasoningEffort
+              value: resolvePersistedReasoningEffort(data.aiSettings)
             },
             {
               key: NodeInputKeyEnum.userChatInput,
@@ -428,7 +435,7 @@ export function agentForm2AppWorkflow(
                     value: data.selectedAgentSkills.map(
                       ({ skillId, source, name, description, avatar }) => ({
                         skillId,
-                        ...(source ? { source } : {}),
+                        ...(isKnownAgentSkillSource(source) ? { source } : {}),
                         name,
                         description,
                         ...(avatar === undefined ? {} : { avatar })

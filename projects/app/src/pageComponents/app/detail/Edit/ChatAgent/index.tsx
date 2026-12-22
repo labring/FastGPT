@@ -20,7 +20,10 @@ const AgentEdit = () => {
   const { t } = useTranslation();
 
   const { currentTab, appDetail } = useContextSelector(AppContext, (v) => v);
-  const { forbiddenSaveSnapshot, past, saveSnapshot } = useSimpleAppSnapshots(appDetail._id);
+  const { forbiddenSaveSnapshot, past, saveSnapshot } = useSimpleAppSnapshots(
+    appDetail._id,
+    appDetail.versionId
+  );
 
   const [appForm, setAppForm] = useState<AppFormEditFormType>(() => {
     if (past.length === 0) {
@@ -45,7 +48,8 @@ const AgentEdit = () => {
       saveSnapshot({
         appForm,
         title: t('app:initial_form'),
-        isSaved: true
+        isSaved: true,
+        sourceVersionId: appDetail.versionId
       });
     }
   });

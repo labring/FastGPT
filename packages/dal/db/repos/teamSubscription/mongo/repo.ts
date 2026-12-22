@@ -22,6 +22,7 @@ import {
   CreateTeamSubscriptionWriteSchema,
   DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   MAX_TEAM_SUBSCRIPTION_PAGE_LIMIT,
+  TEAM_SUBSCRIPTION_NUMERIC_FIELDS,
   TeamSubscriptionExpiredTrackReadSchema,
   TeamSubscriptionExpireSoonReadSchema,
   TeamSubscriptionFreeExpireReadSchema,
@@ -49,25 +50,6 @@ import {
   type UpdateTeamSubscriptionWriteInput
 } from '../repo.type';
 import { teamSubscriptionMongoCollection, type TeamSubscriptionMongoDoc } from './schema';
-
-const TEAM_SUBSCRIPTION_NUMERIC_FIELDS = [
-  'maxTeamMember',
-  'maxApp',
-  'maxDataset',
-  'requestsPerMinute',
-  'chatHistoryStoreDuration',
-  'maxDatasetSize',
-  'websiteSyncPerDataset',
-  'appRegistrationCount',
-  'auditLogStoreDuration',
-  'ticketResponseTime',
-  'customDomain',
-  'maxUploadFileSize',
-  'maxUploadFileCount',
-  'totalPoints',
-  'surplusPoints',
-  'currentExtraDatasetSize'
-] as const;
 
 const TEAM_SUBSCRIPTION_FULL_PROJECTION: ProjectionType<TeamSubscriptionMongoDoc> = {
   _id: 1,

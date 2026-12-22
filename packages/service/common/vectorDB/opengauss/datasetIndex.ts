@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { delay } from '@fastgpt/global/common/system/utils';
 import {
@@ -116,13 +117,15 @@ const maintainOpenGaussDatasetIndex = ({
   onRemoving?: () => Promise<void>;
 }) =>
   withOpenGaussIndexSession(async (client) => {
-    const indexName = `${DatasetVectorTableName}_og_${ObjectIdSchema.parse(datasetId)}`;
+    const normalizedDatasetId = ObjectIdSchema.parse(datasetId);
+    const normalizedTeamId = normalizeEntityId(String(teamId));
+    const indexName = `${DatasetVectorTableName}_og_${normalizedDatasetId}`;
     const {
       rows: [{ schema }]
     } = await client.query<{ schema: string }>('SELECT current_schema() AS schema');
     const qualified = (name: string) =>
       `${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`;
-    const predicate = `team_id = ${pg.escapeLiteral(teamId)} AND dataset_id = ${pg.escapeLiteral(datasetId)}`;
+    const predicate = `team_id = ${pg.escapeLiteral(normalizedTeamId)} AND dataset_id = ${pg.escapeLiteral(normalizedDatasetId)}`;
     const readIndex = () => readOpenGaussHnswIndex({ client, schema, indexName, predicate });
     const existing = await readIndex();
     const dropIndex = async () => {

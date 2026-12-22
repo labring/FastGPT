@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/common/workflow/model/parse';
 import { getUserModelSummaries } from '@/web/core/ai/model/catalogApi';
 import {
+  getAutoRerankStatus,
   getModelDefault,
   getModelDetail,
   getModelReadIdentity,
@@ -36,6 +37,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { hasMultiEmbeddingAutoRerankRequirement } from '@fastgpt/workflow-core/validation/resource';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 
 type WorkflowModelNodeData = Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>;
@@ -93,6 +95,7 @@ export const getWorkflowModelCheckData = async ({
   const references = new Map<string, { modelId?: string; model?: string }>();
   const legacySelectorValues = new Set<string>();
   const defaultTypes = new Set<ModelTypeEnum>();
+  let needsAutoRerankCheck = false;
   const add = (modelId: unknown, model: unknown, defaultType?: ModelTypeEnum) => {
     const value = getModelReferenceValue({ modelId, model });
     if (isEmptyModelValue(value)) {
@@ -105,6 +108,9 @@ export const getWorkflowModelCheckData = async ({
   };
   for (const node of nodes) {
     const data = getWorkflowModelNodeData(node);
+    if (!needsAutoRerankCheck && hasMultiEmbeddingAutoRerankRequirement(data)) {
+      needsAutoRerankCheck = true;
+    }
     for (const slot of workflowSystemModelSlots) {
       const inputs = getWorkflowNodeModelInputs({ node: data, slot });
       const canonicalInputs = inputs.modelIdInputs.filter((input) => !nodeInputIsReference(input));
@@ -180,7 +186,7 @@ export const getWorkflowModelCheckData = async ({
 
   const identity = getModelReadIdentity()?.key;
   const refs = [...references.values()];
-  const [details, defaultDetails] = await Promise.all([
+  const [details, defaultDetails, autoRerankStatus] = await Promise.all([
     Promise.all(
       refs.map(async (reference) => {
         const detail = await getModelDetail(reference);
@@ -189,7 +195,8 @@ export const getWorkflowModelCheckData = async ({
         return getModelDetail({ model: reference.modelId });
       })
     ),
-    Promise.all([...defaultTypes].map((modelType) => getModelDefault({ modelType })))
+    Promise.all([...defaultTypes].map((modelType) => getModelDefault({ modelType }))),
+    needsAutoRerankCheck ? getAutoRerankStatus().catch(() => undefined) : Promise.resolve(undefined)
   ]);
   const data: WorkflowModelCheckData = {
     // 默认模型只在需要展示下架告警时进入引用状态，普通默认 ID 继续单独保存。
@@ -210,7 +217,8 @@ export const getWorkflowModelCheckData = async ({
     ),
     defaultModelIds: Object.fromEntries(
       defaultDetails.flatMap((model) => (model ? [[model.type, model.modelId]] : []))
-    )
+    ),
+    ...(autoRerankStatus ? { autoRerankStatus } : {})
   };
   if (!appId) return data;
 

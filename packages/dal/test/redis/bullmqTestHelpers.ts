@@ -5,7 +5,14 @@ import type { RedisRuntimeLogger } from '@fastgpt/dal/redis/runtime';
 export type QueueStub = Partial<
   Pick<
     Queue,
-    'add' | 'getJob' | 'getActive' | 'getWaiting' | 'getDelayed' | 'getFailed' | 'getFailedCount'
+    | 'add'
+    | 'getJob'
+    | 'getActive'
+    | 'getWaiting'
+    | 'getDelayed'
+    | 'getFailed'
+    | 'getFailedCount'
+    | 'getRanges'
   >
 >;
 export type WorkerStub = Partial<Pick<Worker, 'name'>>;

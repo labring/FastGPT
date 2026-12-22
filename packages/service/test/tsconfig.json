@@ -14,6 +14,12 @@
       "@test/*": ["../../../test/*"]
     }
   },
-  "include": ["**/*.test.ts", "../**/*.ts", "../**/*.tsx", "../../test/**/*.ts"],
+  "include": [
+    "**/*.test.ts",
+    "../**/*.ts",
+    "../**/*.tsx",
+    "../../test/**/*.ts",
+    "../../../test/globalSetup.ts"
+  ],
   "exclude": ["node_modules"]
 }

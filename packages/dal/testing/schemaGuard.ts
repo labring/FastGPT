@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sql, type QueryExecutorProvider } from 'kysely';
+import ts from 'typescript';
 import type { MongoCollectionDefinition } from '../db/mongo/collection';
+import type { DbDatasource } from '../db/types';
 import { inspectOceanBaseDdlMigrations } from '../db/oceanbase/migrations/inspect';
 import { runOceanBaseDdlMigrations } from '../db/oceanbase/migrations/runner';
 import {
   validateOceanBaseDdlMigrations,
+  validateOceanBasePhase1BMigrationSlots,
   type OceanBaseDdlMigration,
   type OceanBaseMigrationScope
 } from '../db/oceanbase/migrations/types';
@@ -16,6 +19,12 @@ import {
   type MongoIndexSyncReport
 } from '../db/mongo/indexSync';
 import { createMongoTestHarness, createOceanBaseTestHarness } from './index';
+import {
+  inspectOceanBaseDdlCompliance,
+  inspectOceanBaseDomainDirectoryPurity,
+  inspectOceanBaseRepoRedlines,
+  inspectOceanBaseRootDirectoryPurity
+} from './oceanbaseGuard';
 
 /** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
 export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {
@@ -120,6 +129,7 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
   required?: boolean;
 }): Promise<void> => {
   validateOceanBaseDdlMigrations(migrations);
+  validateOceanBasePhase1BMigrationSlots({ scope, migrations });
 
   const trimmedUri = uri?.trim() ?? '';
   if (required && trimmedUri.length === 0) {
@@ -177,10 +187,449 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
   }
 };
 
+const CREATE_TABLE_RE =
+  /\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z_][A-Za-z0-9_$]*))/gi;
+const SQL_COMMENT_OR_QUOTED_RE = /'(?:[^'\\]|\\.|'')*'|`(?:[^`]|``)*`|\/\*[\s\S]*?\*\/|--[^\n]*/g;
+
+/** 从 SQL 文本（忽略注释）提取所有 `CREATE TABLE IF NOT EXISTS` 的物理表名。 */
+export const extractOceanBaseCreateTableNames = (sqlText: string): string[] => {
+  const withoutComments = sqlText.replace(SQL_COMMENT_OR_QUOTED_RE, (segment) =>
+    segment.startsWith("'") || segment.startsWith('`') ? segment : ' '
+  );
+  const tableNames: string[] = [];
+  for (const match of withoutComments.matchAll(CREATE_TABLE_RE)) {
+    const tableName = match[1] ?? match[2];
+    if (tableName !== undefined && tableName.length > 0) {
+      tableNames.push(tableName);
+    }
+  }
+  return tableNames;
+};
+
+const parseTsSourceFile = (filePath: string): ts.SourceFile =>
+  ts.createSourceFile(
+    filePath,
+    fs.readFileSync(filePath, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+
+const unwrapTypeAssertions = (expr: ts.Expression | undefined): ts.Expression | undefined => {
+  let current = expr;
+  while (current !== undefined) {
+    if (
+      ts.isAsExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isParenthesizedExpression(current)
+    ) {
+      current = current.expression;
+      continue;
+    }
+    break;
+  }
+  return current;
+};
+
+const extractStaticStringLiteral = (expr: ts.Expression): string | undefined => {
+  const unwrapped = unwrapTypeAssertions(expr);
+  if (unwrapped === undefined) {
+    return undefined;
+  }
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  return undefined;
+};
+
+const getObjectLiteralProperty = (
+  obj: ts.ObjectLiteralExpression,
+  propName: string
+): ts.ObjectLiteralElementLike | undefined =>
+  obj.properties.find((prop) => {
+    const name =
+      prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+        ? prop.name.text
+        : undefined;
+    return name === propName;
+  });
+
+type StaticDatasourceResolution =
+  | { kind: 'resolved'; datasource: DbDatasource }
+  | { kind: 'invalid'; detail: string }
+  | { kind: 'unresolvable'; detail: string };
+
+/**
+ * 静态守卫支持的 `datasource` 声明形态判定表（fail-closed）：
+ * - 支持：内联对象字面量中省略 `datasource`（确定默认为 `'main'`），或显式静态字面量
+ *   `datasource: 'main' | 'log'`（含无插值模板字面量与位于展开项之后的显式静态覆盖）；
+ * - 明确判无效：显式静态字符串字面量但取值非 `'main' | 'log'`（`kind: 'invalid'`）；
+ * - 明确拒绝（`kind: 'unresolvable'`）：配置提取为变量/函数（`super(cfg)` / `defineMongoCollection(cfg)`）、
+ *   展开对象后未再显式声明静态 `datasource`（`{ ...cfg, tableName }` / `{ datasource: 'main', ...cfg }`）、
+ *   计算属性名、插值模板字面量、简写属性 `{ datasource }`、getter，或缺失对应 `defineMongoCollection({ ... })` / `OceanBaseRepositoryBase` 子类构造 `super({ tableName, ... })` 调用。
+ */
+const readDatasourceFromObjectLiteral = (
+  obj: ts.ObjectLiteralExpression,
+  sourceFile: ts.SourceFile
+): StaticDatasourceResolution => {
+  let state:
+    | { kind: 'omitted' }
+    | { kind: 'explicit'; prop: ts.ObjectLiteralElementLike }
+    | { kind: 'unresolvable'; detail: string } = { kind: 'omitted' };
+
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      state = { kind: 'unresolvable', detail: prop.getText(sourceFile) };
+      continue;
+    }
+    if (prop.name !== undefined && ts.isComputedPropertyName(prop.name)) {
+      state = { kind: 'unresolvable', detail: prop.getText(sourceFile) };
+      continue;
+    }
+    const propName =
+      prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+        ? prop.name.text
+        : undefined;
+    if (propName === 'datasource') {
+      state = { kind: 'explicit', prop };
+    }
+  }
+
+  if (state.kind === 'omitted') {
+    return { kind: 'resolved', datasource: 'main' };
+  }
+  if (state.kind === 'unresolvable') {
+    return state;
+  }
+
+  const { prop } = state;
+  if (ts.isPropertyAssignment(prop)) {
+    const literal = extractStaticStringLiteral(prop.initializer);
+    if (literal === 'main' || literal === 'log') {
+      return { kind: 'resolved', datasource: literal };
+    }
+    if (literal !== undefined) {
+      return { kind: 'invalid', detail: literal };
+    }
+  }
+  return { kind: 'unresolvable', detail: prop.getText(sourceFile) };
+};
+
+const combineStaticDatasourceResolutions = (
+  resolutions: readonly StaticDatasourceResolution[],
+  conflictDetail: string
+): StaticDatasourceResolution => {
+  let resolved: DbDatasource | undefined;
+  for (const item of resolutions) {
+    if (item.kind !== 'resolved') {
+      return item;
+    }
+    if (resolved !== undefined && resolved !== item.datasource) {
+      return { kind: 'unresolvable', detail: conflictDetail };
+    }
+    resolved = item.datasource;
+  }
+  return resolved !== undefined
+    ? { kind: 'resolved', datasource: resolved }
+    : { kind: 'unresolvable', detail: conflictDetail };
+};
+
+const extractDomainMongoDatasource = (mongoSchemaPath: string): StaticDatasourceResolution => {
+  if (!fs.existsSync(mongoSchemaPath)) {
+    return { kind: 'unresolvable', detail: 'missing mongo/schema.ts' };
+  }
+  const sourceFile = parseTsSourceFile(mongoSchemaPath);
+  const defineCalls: ts.CallExpression[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'defineMongoCollection'
+    ) {
+      defineCalls.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  if (defineCalls.length === 0) {
+    return {
+      kind: 'unresolvable',
+      detail: 'missing statically analyzable defineMongoCollection({ ... }) call'
+    };
+  }
+
+  const resolutions = defineCalls.map((call): StaticDatasourceResolution => {
+    const arg = call.arguments.length >= 1 ? unwrapTypeAssertions(call.arguments[0]) : undefined;
+    if (arg === undefined || !ts.isObjectLiteralExpression(arg)) {
+      return { kind: 'unresolvable', detail: call.getText(sourceFile) };
+    }
+    return readDatasourceFromObjectLiteral(arg, sourceFile);
+  });
+  return combineStaticDatasourceResolutions(
+    resolutions,
+    'conflicting datasource declarations across defineMongoCollection(...) calls'
+  );
+};
+
+const collectClassesExtending = (
+  sourceFile: ts.SourceFile,
+  baseClassName: string
+): ts.ClassLikeDeclaration[] => {
+  const classes: ts.ClassLikeDeclaration[] = [];
+  const isTargetBase = (expr: ts.Expression): boolean => {
+    const unwrapped = unwrapTypeAssertions(expr);
+    if (unwrapped === undefined) {
+      return false;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      return unwrapped.text === baseClassName;
+    }
+    return ts.isPropertyAccessExpression(unwrapped) && unwrapped.name.text === baseClassName;
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isClassLike(node)) {
+      const hasExtends = node.heritageClauses?.some(
+        (clause) =>
+          clause.token === ts.SyntaxKind.ExtendsKeyword &&
+          clause.types.some((typeNode) => isTargetBase(typeNode.expression))
+      );
+      if (hasExtends) {
+        classes.push(node);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return classes;
+};
+
+const collectConstructorSuperCalls = (cls: ts.ClassLikeDeclaration): ts.CallExpression[] => {
+  const calls: ts.CallExpression[] = [];
+  for (const member of cls.members) {
+    if (!ts.isConstructorDeclaration(member) || member.body === undefined) {
+      continue;
+    }
+    const visit = (node: ts.Node): void => {
+      if (ts.isClassLike(node)) {
+        return;
+      }
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.SuperKeyword) {
+        calls.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(member.body);
+  }
+  return calls;
+};
+
+const extractOceanBaseRepoDatasource = (obRepoPath: string): StaticDatasourceResolution => {
+  if (!fs.existsSync(obRepoPath)) {
+    return { kind: 'unresolvable', detail: 'missing oceanbase/repo.ts' };
+  }
+  const sourceFile = parseTsSourceFile(obRepoPath);
+  const obSubclasses = collectClassesExtending(sourceFile, 'OceanBaseRepositoryBase');
+  const superCalls: ts.CallExpression[] = [];
+
+  if (obSubclasses.length === 0) {
+    return {
+      kind: 'unresolvable',
+      detail: 'missing class extending OceanBaseRepositoryBase'
+    };
+  }
+
+  for (const cls of obSubclasses) {
+    const clsCalls = collectConstructorSuperCalls(cls);
+    if (clsCalls.length === 0) {
+      return {
+        kind: 'unresolvable',
+        detail:
+          'class extending OceanBaseRepositoryBase is missing constructor super({ tableName, ... }) call'
+      };
+    }
+    superCalls.push(...clsCalls);
+  }
+
+  const resolutions = superCalls.map((call): StaticDatasourceResolution => {
+    const arg = call.arguments.length >= 1 ? unwrapTypeAssertions(call.arguments[0]) : undefined;
+    if (arg === undefined || !ts.isObjectLiteralExpression(arg)) {
+      return { kind: 'unresolvable', detail: call.getText(sourceFile) };
+    }
+    const dsResult = readDatasourceFromObjectLiteral(arg, sourceFile);
+    if (dsResult.kind !== 'resolved') {
+      return dsResult;
+    }
+    if (getObjectLiteralProperty(arg, 'tableName') === undefined) {
+      return { kind: 'unresolvable', detail: call.getText(sourceFile) };
+    }
+    return dsResult;
+  });
+
+  return combineStaticDatasourceResolutions(
+    resolutions,
+    'conflicting datasource declarations across super(...) calls'
+  );
+};
+
+const collectOceanBaseDdlInfo = (
+  tableFilePath: string
+): {
+  ddlConstants: string[];
+  unsupportedDdlConstants: string[];
+  tableNames: string[];
+  duplicateTableNames: string[];
+  createTableCount: number;
+} => {
+  const sourceFile = parseTsSourceFile(tableFilePath);
+  const ddlConstants: string[] = [];
+  const unsupportedDdlConstants: string[] = [];
+  const tableNames: string[] = [];
+  const seenTables = new Set<string>();
+  const duplicateTableNames: string[] = [];
+  let createTableCount = 0;
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) {
+      continue;
+    }
+    const isExported = stmt.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword);
+    if (!isExported) {
+      continue;
+    }
+    for (const decl of stmt.declarationList.declarations) {
+      const unwrapped = unwrapTypeAssertions(decl.initializer);
+      if (unwrapped === undefined) {
+        continue;
+      }
+      const text = extractStaticStringLiteral(unwrapped);
+      if (text === undefined) {
+        if (/\bCREATE\s+TABLE\b/i.test(unwrapped.getText(sourceFile))) {
+          unsupportedDdlConstants.push(ts.isIdentifier(decl.name) ? decl.name.text : '<anonymous>');
+        }
+        continue;
+      }
+      const createdTables = extractOceanBaseCreateTableNames(text);
+      if (createdTables.length > 0) {
+        createTableCount += createdTables.length;
+        if (ts.isIdentifier(decl.name)) {
+          ddlConstants.push(decl.name.text);
+        }
+        for (const tableName of createdTables) {
+          if (seenTables.has(tableName)) {
+            duplicateTableNames.push(tableName);
+          } else {
+            seenTables.add(tableName);
+            tableNames.push(tableName);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ddlConstants,
+    unsupportedDdlConstants,
+    tableNames,
+    duplicateTableNames,
+    createTableCount
+  };
+};
+
+const collectRegistryImportsAndUsage = (
+  filePath: string
+): { importsBySpecifier: Map<string, Set<string>>; referencedIdentifiers: Set<string> } => {
+  const sourceFile = parseTsSourceFile(filePath);
+  const importsBySpecifier = new Map<string, Set<string>>();
+  const referencedIdentifiers = new Set<string>();
+
+  const collectIdentifiers = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      referencedIdentifiers.add(node.text);
+    }
+    ts.forEachChild(node, collectIdentifiers);
+  };
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      if (!ts.isStringLiteral(stmt.moduleSpecifier)) {
+        continue;
+      }
+      const specifier = stmt.moduleSpecifier.text;
+      let names = importsBySpecifier.get(specifier);
+      if (names === undefined) {
+        names = new Set<string>();
+        importsBySpecifier.set(specifier, names);
+      }
+      const namedBindings = stmt.importClause?.namedBindings;
+      if (namedBindings !== undefined && ts.isNamedImports(namedBindings)) {
+        for (const element of namedBindings.elements) {
+          names.add(element.name.text);
+        }
+      }
+      continue;
+    }
+    collectIdentifiers(stmt);
+  }
+
+  return { importsBySpecifier, referencedIdentifiers };
+};
+
+const hasOceanBaseProviderInRepoFile = (repoFilePath: string): boolean => {
+  if (!fs.existsSync(repoFilePath)) {
+    return false;
+  }
+  const sourceFile = parseTsSourceFile(repoFilePath);
+  let found = false;
+
+  const visit = (node: ts.Node): void => {
+    if (found) {
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      (node.expression.text === 'defineRepoToken' ||
+        node.expression.text === 'defineProRepoToken') &&
+      node.arguments.length >= 2
+    ) {
+      const providersArg = unwrapTypeAssertions(node.arguments[1]);
+      if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
+        for (const prop of providersArg.properties) {
+          const propName =
+            prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
+              ? prop.name.text
+              : undefined;
+          if (propName !== 'oceanbase') {
+            continue;
+          }
+          if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {
+            found = true;
+            return;
+          }
+          if (ts.isPropertyAssignment(prop)) {
+            const init = unwrapTypeAssertions(prop.initializer);
+            if (init !== undefined && !(ts.isIdentifier(init) && init.text === 'undefined')) {
+              found = true;
+              return;
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return found;
+};
+
 /**
  * 校验指定 `reposRoot` 下的目录结构与 `registry.ts` 注册完整性（ESLint 无法覆盖的跨文件结构守卫）：
  * - 每个仓储域均存在 `repo.type.ts`；
- * - 完整仓储的 `mongo/schema.ts` 与 `oceanbase/table.ts` 均登记到 `registry.ts` 且计数精确一致；
+ * - 完整仓储的 `mongo/schema.ts` 与 `oceanbase/table.ts` 均登记到 `registry.ts` 且计数精确一致（支持 ER 多子表 DDL）；
  * - 过渡期窄视图 / CQRS 只读视图遵守隔离约定且冻结白名单单调收缩。
  */
 export const inspectDalRegistryCompleteness = ({
@@ -188,6 +637,7 @@ export const inspectDalRegistryCompleteness = ({
   registryFilePath,
   registeredMongoCount,
   registeredOceanBaseCount,
+  registeredOceanBaseDdls,
   frozenPartialRepos = new Set<string>(),
   cqrsReadViewRepos = new Set<string>()
 }: {
@@ -195,15 +645,18 @@ export const inspectDalRegistryCompleteness = ({
   registryFilePath: string;
   registeredMongoCount: number;
   registeredOceanBaseCount: number;
+  registeredOceanBaseDdls?: readonly string[];
   frozenPartialRepos?: ReadonlySet<string>;
   cqrsReadViewRepos?: ReadonlySet<string>;
 }): string[] => {
   const violations: string[] = [];
   const repoDomains = discoverDalRepoDomains(reposRoot);
-  const registrySource = fs.readFileSync(registryFilePath, 'utf8');
+  const { importsBySpecifier, referencedIdentifiers } =
+    collectRegistryImportsAndUsage(registryFilePath);
 
   const fullMongoDomains: string[] = [];
-  const oceanBaseDdlDomains: string[] = [];
+  const declaredOceanBaseTables: string[] = [];
+  let declaredOceanBaseTableCount = 0;
 
   for (const domain of repoDomains) {
     if (!fs.existsSync(path.join(reposRoot, domain, 'repo.type.ts'))) {
@@ -226,14 +679,14 @@ export const inspectDalRegistryCompleteness = ({
         if (!/\bstrict\s*:\s*false\b/.test(schemaSource)) {
           violations.push(`${domain}/mongo/schema.ts must keep strict: false`);
         }
-        if (registrySource.includes(`./${domain}/mongo/schema`)) {
+        if (importsBySpecifier.has(`./${domain}/mongo/schema`)) {
           violations.push(
             `${domain} partial/read-view schema must not be registered into mongoCollections`
           );
         }
       } else {
         fullMongoDomains.push(domain);
-        if (!registrySource.includes(`./${domain}/mongo/schema`)) {
+        if (!importsBySpecifier.has(`./${domain}/mongo/schema`)) {
           violations.push(
             `Full repo "${domain}" mongo/schema.ts must be registered in ${path.basename(registryFilePath)}`
           );
@@ -243,11 +696,41 @@ export const inspectDalRegistryCompleteness = ({
 
     const oceanBaseTablePath = path.join(reposRoot, domain, 'oceanbase/table.ts');
     if (fs.existsSync(oceanBaseTablePath)) {
-      oceanBaseDdlDomains.push(domain);
-      if (!registrySource.includes(`./${domain}/oceanbase/table`)) {
+      const ddlInfo = collectOceanBaseDdlInfo(oceanBaseTablePath);
+      if (ddlInfo.unsupportedDdlConstants.length > 0) {
+        for (const constName of ddlInfo.unsupportedDdlConstants) {
+          violations.push(
+            `Repo "${domain}" oceanbase/table.ts DDL "${constName}" uses template interpolation or dynamic expression unsupported by static DDL guard; declare CREATE TABLE IF NOT EXISTS using a static string or no-substitution template literal`
+          );
+        }
+      } else if (ddlInfo.createTableCount === 0 || ddlInfo.ddlConstants.length === 0) {
+        violations.push(
+          `Repo "${domain}" oceanbase/table.ts must export at least one CREATE TABLE IF NOT EXISTS DDL constant`
+        );
+      }
+      if (ddlInfo.createTableCount > 0 && ddlInfo.ddlConstants.length > 0) {
+        declaredOceanBaseTableCount += ddlInfo.createTableCount;
+        declaredOceanBaseTables.push(...ddlInfo.tableNames);
+      }
+      if (ddlInfo.duplicateTableNames.length > 0) {
+        violations.push(
+          `Repo "${domain}" oceanbase/table.ts declares duplicate table(s): ${ddlInfo.duplicateTableNames.join(', ')}`
+        );
+      }
+
+      const importedNames = importsBySpecifier.get(`./${domain}/oceanbase/table`);
+      if (importedNames === undefined) {
         violations.push(
           `Repo "${domain}" oceanbase/table.ts DDL must be registered in ${path.basename(registryFilePath)}`
         );
+      } else {
+        for (const ddlConst of ddlInfo.ddlConstants) {
+          if (!importedNames.has(ddlConst) || !referencedIdentifiers.has(ddlConst)) {
+            violations.push(
+              `Repo "${domain}" oceanbase/table.ts DDL "${ddlConst}" must be imported and registered in ${path.basename(registryFilePath)}`
+            );
+          }
+        }
       }
     }
   }
@@ -265,11 +748,386 @@ export const inspectDalRegistryCompleteness = ({
       `Registered mongoCollections count (${registeredMongoCount}) !== fullMongoDomains count (${fullMongoDomains.length})`
     );
   }
-  if (registeredOceanBaseCount !== oceanBaseDdlDomains.length) {
+  if (registeredOceanBaseCount !== declaredOceanBaseTableCount) {
     violations.push(
-      `Registered oceanBaseDdls count (${registeredOceanBaseCount}) !== oceanBaseDdlDomains count (${oceanBaseDdlDomains.length})`
+      `Registered oceanBaseDdls count (${registeredOceanBaseCount}) !== declared OceanBase CREATE TABLE count (${declaredOceanBaseTableCount})`
     );
   }
 
+  if (registeredOceanBaseDdls !== undefined) {
+    if (registeredOceanBaseDdls.length !== registeredOceanBaseCount) {
+      violations.push(
+        `Provided registeredOceanBaseDdls length (${registeredOceanBaseDdls.length}) !== registeredOceanBaseCount (${registeredOceanBaseCount})`
+      );
+    }
+    const registeredTableSet = new Set<string>();
+    for (const ddl of registeredOceanBaseDdls) {
+      const tableNames = extractOceanBaseCreateTableNames(ddl);
+      if (tableNames.length === 0) {
+        violations.push(
+          'Registered oceanBaseDdls entry does not contain a CREATE TABLE IF NOT EXISTS statement'
+        );
+        continue;
+      }
+      for (const tableName of tableNames) {
+        if (registeredTableSet.has(tableName)) {
+          violations.push(
+            `Duplicate OceanBase DDL table "${tableName}" in registeredOceanBaseDdls`
+          );
+        } else {
+          registeredTableSet.add(tableName);
+        }
+      }
+    }
+    for (const tableName of declaredOceanBaseTables) {
+      if (!registeredTableSet.has(tableName)) {
+        violations.push(
+          `Declared OceanBase table "${tableName}" is missing from registered oceanBaseDdls`
+        );
+      }
+    }
+  }
+
   return violations;
+};
+
+export type OceanBaseCoverageReport = {
+  totalRepos: number;
+  legacyMongoOnlyRepos: string[];
+  coveredTableRepos: string[];
+  coveredViewRepos: string[];
+  pendingTableRepos: string[];
+  pendingViewRepos: string[];
+  violations: string[];
+};
+
+/**
+ * Phase 1B 过渡期默认开关：暂不强制非 DAL / 非 OceanBase 业务功能 PR 新增物理表或 CQRS 只读视图同步补齐 OceanBase 实现；
+ * 未实现 OB 的新域仍会被动态归入 `pendingTableRepos` / `pendingViewRepos`，待全量 OceanBase 改造收口后切回 `true` 即可一次性暴露全部待补齐新表。
+ */
+const DEFAULT_REQUIRE_NEW_REPOS_OCEANBASE = false;
+
+/**
+ * 全仓 OceanBase 覆盖静态+运行时守卫：
+ * - 显式排除跳过 OceanBase 的历史 Mongo-only 遗留表白名单（严禁挂载 `oceanbase/`）；
+ * - 直接解析导出的 `oceanBaseDdls` 与 `oceanBaseMigrations[*].up` 中实际 `CREATE TABLE IF NOT EXISTS` 的物理表名与 `datasource`
+ *   （忽略 `down` 与任意无关标识符引用），核验与各域 `mongo/schema.ts`、`oceanbase/table.ts`、`oceanbase/repo.ts` 及 `Token` 五位一体严格对齐；
+ * - 强制 `PENDING_OCEANBASE_REPOS` 单调收缩（已实现 OB 的域必须移除），阻断半套 OB 挂载、漏建表迁移及跨库错挂（`main`/`log`）；
+ * - 当 `requireNewReposOceanBase` 为 `true` 时，额外阻断未列入 `PENDING_OCEANBASE_REPOS` 的纯 Mongo-only 新增表/只读视图。
+ */
+export const inspectOceanBaseCoverage = ({
+  reposRoot,
+  oceanBaseDdls,
+  oceanBaseMigrations,
+  legacyMongoOnlyRepos = new Set<string>(),
+  cqrsReadViewRepos = new Set<string>(),
+  pendingOceanBaseRepos = new Set<string>(),
+  allowedOceanBaseRootEntries,
+  requireNewReposOceanBase = DEFAULT_REQUIRE_NEW_REPOS_OCEANBASE
+}: {
+  reposRoot: string;
+  oceanBaseDdls: readonly string[];
+  oceanBaseMigrations: readonly OceanBaseDdlMigration[];
+  legacyMongoOnlyRepos?: ReadonlySet<string>;
+  cqrsReadViewRepos?: ReadonlySet<string>;
+  pendingOceanBaseRepos?: ReadonlySet<string>;
+  allowedOceanBaseRootEntries?: ReadonlySet<string>;
+  requireNewReposOceanBase?: boolean;
+}): OceanBaseCoverageReport => {
+  const violations: string[] = [
+    ...inspectOceanBaseRootDirectoryPurity({ reposRoot, allowedOceanBaseRootEntries })
+  ];
+  const repoDomains = discoverDalRepoDomains(reposRoot);
+  const domainSet = new Set(repoDomains);
+
+  const registeredDdlTables = new Set<string>();
+  for (const ddl of oceanBaseDdls) {
+    const tables = extractOceanBaseCreateTableNames(ddl);
+    if (tables.length === 0) {
+      violations.push(
+        'Exported oceanBaseDdls entry does not contain a CREATE TABLE IF NOT EXISTS statement'
+      );
+      continue;
+    }
+    violations.push(
+      ...inspectOceanBaseDdlCompliance(ddl, `Exported oceanBaseDdls (${tables.join(', ')})`)
+    );
+    for (const tableName of tables) {
+      if (registeredDdlTables.has(tableName)) {
+        violations.push(`Duplicate OceanBase DDL table "${tableName}" in exported oceanBaseDdls`);
+      } else {
+        registeredDdlTables.add(tableName);
+      }
+    }
+  }
+
+  // 仅从版本化迁移的 `up` 提取实际建表物理表名及其声明 `datasource`，彻底忽略 `down` 回滚脚本。
+  const migrationDatasourcesByTable = new Map<string, Set<DbDatasource>>();
+  const migrationIdsByTable = new Map<string, string[]>();
+  for (const migration of oceanBaseMigrations) {
+    for (const statement of migration.up) {
+      const createdTables = extractOceanBaseCreateTableNames(statement);
+      if (createdTables.length > 0) {
+        violations.push(
+          ...inspectOceanBaseDdlCompliance(
+            statement,
+            `OceanBase migration "${migration.id}" (${createdTables.join(', ')})`
+          )
+        );
+      }
+      for (const tableName of createdTables) {
+        let dsSet = migrationDatasourcesByTable.get(tableName);
+        if (dsSet === undefined) {
+          dsSet = new Set<DbDatasource>();
+          migrationDatasourcesByTable.set(tableName, dsSet);
+        }
+        dsSet.add(migration.datasource);
+
+        let idList = migrationIdsByTable.get(tableName);
+        if (idList === undefined) {
+          idList = [];
+          migrationIdsByTable.set(tableName, idList);
+        }
+        idList.push(migration.id);
+      }
+    }
+  }
+
+  for (const legacyDomain of legacyMongoOnlyRepos) {
+    if (!domainSet.has(legacyDomain)) {
+      violations.push(`Stale legacy Mongo-only domain "${legacyDomain}" not found in reposRoot`);
+    }
+    if (cqrsReadViewRepos.has(legacyDomain)) {
+      violations.push(
+        `Domain "${legacyDomain}" cannot be in both LEGACY_MONGO_ONLY_REPOS and CQRS_READ_VIEW_REPOS`
+      );
+    }
+    if (pendingOceanBaseRepos.has(legacyDomain)) {
+      violations.push(
+        `Legacy Mongo-only domain "${legacyDomain}" must not be listed in PENDING_OCEANBASE_REPOS`
+      );
+    }
+  }
+
+  for (const viewDomain of cqrsReadViewRepos) {
+    if (!domainSet.has(viewDomain)) {
+      violations.push(`Stale CQRS read-view domain "${viewDomain}" not found in reposRoot`);
+    }
+  }
+
+  for (const pendingDomain of pendingOceanBaseRepos) {
+    if (!domainSet.has(pendingDomain)) {
+      violations.push(`Remove non-existent domain "${pendingDomain}" from PENDING_OCEANBASE_REPOS`);
+    }
+  }
+
+  const coveredTableRepos: string[] = [];
+  const coveredViewRepos: string[] = [];
+  const pendingTableRepos: string[] = [];
+  const pendingViewRepos: string[] = [];
+  const matchedLegacyRepos: string[] = [];
+  const declaredTablesAcrossDomains = new Set<string>();
+
+  for (const domain of repoDomains) {
+    const repoPath = path.join(reposRoot, domain, 'repo.ts');
+    const mongoSchemaPath = path.join(reposRoot, domain, 'mongo/schema.ts');
+    const obDirPath = path.join(reposRoot, domain, 'oceanbase');
+    const obTablePath = path.join(obDirPath, 'table.ts');
+    const obRepoPath = path.join(obDirPath, 'repo.ts');
+
+    const hasObTableFile = fs.existsSync(obTablePath);
+    const hasObRepoFile = fs.existsSync(obRepoPath);
+    const hasObProvider = hasOceanBaseProviderInRepoFile(repoPath);
+
+    if (!legacyMongoOnlyRepos.has(domain)) {
+      violations.push(
+        ...inspectOceanBaseDomainDirectoryPurity({
+          obDirPath,
+          domain,
+          isCqrsReadView: cqrsReadViewRepos.has(domain)
+        })
+      );
+      if (hasObRepoFile) {
+        violations.push(...inspectOceanBaseRepoRedlines(obRepoPath, domain));
+      }
+    }
+
+    if (legacyMongoOnlyRepos.has(domain)) {
+      matchedLegacyRepos.push(domain);
+      if (hasObTableFile || hasObRepoFile || hasObProvider) {
+        violations.push(
+          `Legacy Mongo-only repo "${domain}" must not implement OceanBase files or provider`
+        );
+      }
+      continue;
+    }
+
+    if (cqrsReadViewRepos.has(domain)) {
+      if (hasObTableFile) {
+        violations.push(`CQRS read-view "${domain}" must not declare oceanbase/table.ts`);
+      }
+      if (hasObRepoFile !== hasObProvider) {
+        violations.push(
+          `CQRS read-view "${domain}" has partial OceanBase wiring (oceanbase/repo.ts=${hasObRepoFile}, repo.ts provider=${hasObProvider})`
+        );
+      } else if (hasObRepoFile && hasObProvider) {
+        coveredViewRepos.push(domain);
+        if (pendingOceanBaseRepos.has(domain)) {
+          violations.push(
+            `Remove OB-implemented CQRS read-view "${domain}" from PENDING_OCEANBASE_REPOS`
+          );
+        }
+      } else {
+        pendingViewRepos.push(domain);
+        if (requireNewReposOceanBase && !pendingOceanBaseRepos.has(domain)) {
+          violations.push(
+            `CQRS read-view "${domain}" is missing OceanBase implementation (new read-views must implement OceanBase)`
+          );
+        }
+      }
+      continue;
+    }
+
+    const mongoDatasourceInfo = extractDomainMongoDatasource(mongoSchemaPath);
+    let hasValidMongoDatasource = false;
+    let expectedDatasource: DbDatasource | undefined;
+    if (mongoDatasourceInfo.kind === 'resolved') {
+      hasValidMongoDatasource = true;
+      expectedDatasource = mongoDatasourceInfo.datasource;
+    } else if (mongoDatasourceInfo.kind === 'invalid') {
+      violations.push(
+        `Repo "${domain}" mongo/schema.ts declares invalid datasource "${mongoDatasourceInfo.detail}"`
+      );
+    } else {
+      violations.push(
+        `Repo "${domain}" mongo/schema.ts datasource cannot be statically determined (${mongoDatasourceInfo.detail}); pass an inline object literal with literal datasource ('main' | 'log') or omit datasource for 'main'`
+      );
+    }
+
+    const ddlInfo = hasObTableFile
+      ? collectOceanBaseDdlInfo(obTablePath)
+      : {
+          ddlConstants: [],
+          unsupportedDdlConstants: [],
+          tableNames: [],
+          duplicateTableNames: [],
+          createTableCount: 0
+        };
+    for (const constName of ddlInfo.unsupportedDdlConstants) {
+      violations.push(
+        `Repo "${domain}" oceanbase/table.ts DDL "${constName}" uses template interpolation or dynamic expression unsupported by static DDL guard; declare CREATE TABLE IF NOT EXISTS using a static string or no-substitution template literal`
+      );
+    }
+    for (const tableName of ddlInfo.tableNames) {
+      declaredTablesAcrossDomains.add(tableName);
+    }
+    if (ddlInfo.duplicateTableNames.length > 0) {
+      violations.push(
+        `Repo "${domain}" oceanbase/table.ts declares duplicate table(s): ${ddlInfo.duplicateTableNames.join(', ')}`
+      );
+    }
+
+    const hasValidTableFile =
+      hasObTableFile &&
+      ddlInfo.unsupportedDdlConstants.length === 0 &&
+      ddlInfo.createTableCount > 0 &&
+      ddlInfo.tableNames.length > 0 &&
+      ddlInfo.duplicateTableNames.length === 0;
+
+    const hasReposRegistryWiring =
+      hasValidTableFile &&
+      ddlInfo.tableNames.every((tableName) => registeredDdlTables.has(tableName));
+
+    let hasMigrationsUpWiring = hasValidTableFile;
+    let hasMigrationDatasourceMismatch = false;
+    if (hasValidTableFile) {
+      for (const tableName of ddlInfo.tableNames) {
+        const migrationDatasources = migrationDatasourcesByTable.get(tableName);
+        if (migrationDatasources === undefined || migrationDatasources.size === 0) {
+          hasMigrationsUpWiring = false;
+          continue;
+        }
+        if (
+          expectedDatasource !== undefined &&
+          (!migrationDatasources.has(expectedDatasource) || migrationDatasources.size !== 1)
+        ) {
+          hasMigrationDatasourceMismatch = true;
+          const migrationIds = migrationIdsByTable.get(tableName)?.join(', ') ?? '';
+          violations.push(
+            `Repo "${domain}" table "${tableName}" requires datasource "${expectedDatasource}" (per mongo/schema.ts), but OceanBase migration up (${migrationIds}) creates it on "${[...migrationDatasources].sort().join(', ')}"`
+          );
+        }
+      }
+    }
+
+    let hasRepoDatasourceMismatch = false;
+    if (hasObRepoFile) {
+      const obRepoDatasourceInfo = extractOceanBaseRepoDatasource(obRepoPath);
+      if (obRepoDatasourceInfo.kind === 'invalid') {
+        hasRepoDatasourceMismatch = true;
+        violations.push(
+          `Repo "${domain}" oceanbase/repo.ts declares invalid datasource "${obRepoDatasourceInfo.detail}"`
+        );
+      } else if (obRepoDatasourceInfo.kind === 'unresolvable') {
+        hasRepoDatasourceMismatch = true;
+        violations.push(
+          `Repo "${domain}" oceanbase/repo.ts datasource cannot be statically determined (${obRepoDatasourceInfo.detail}); pass an inline object literal to super({ tableName, ... }) with literal datasource ('main' | 'log') or omit datasource for 'main'`
+        );
+      } else if (
+        expectedDatasource !== undefined &&
+        obRepoDatasourceInfo.datasource !== expectedDatasource
+      ) {
+        hasRepoDatasourceMismatch = true;
+        violations.push(
+          `Repo "${domain}" oceanbase/repo.ts declares datasource "${obRepoDatasourceInfo.datasource}" which mismatches mongo/schema.ts datasource "${expectedDatasource}"`
+        );
+      }
+    }
+
+    const allCovered =
+      hasValidMongoDatasource &&
+      hasValidTableFile &&
+      hasObRepoFile &&
+      hasObProvider &&
+      hasReposRegistryWiring &&
+      hasMigrationsUpWiring &&
+      !hasMigrationDatasourceMismatch &&
+      !hasRepoDatasourceMismatch;
+
+    if (allCovered) {
+      coveredTableRepos.push(domain);
+      if (pendingOceanBaseRepos.has(domain)) {
+        violations.push(`Remove OB-implemented repo "${domain}" from PENDING_OCEANBASE_REPOS`);
+      }
+    } else if (!hasObTableFile && !hasObRepoFile && !hasObProvider) {
+      pendingTableRepos.push(domain);
+      if (requireNewReposOceanBase && !pendingOceanBaseRepos.has(domain)) {
+        violations.push(
+          `Repo "${domain}" is missing OceanBase implementation (new tables added during Phase 1B must implement OceanBase)`
+        );
+      }
+    } else {
+      violations.push(
+        `Repo "${domain}" has incomplete or mismatched OceanBase wiring (mongoDatasource=${hasValidMongoDatasource}, table=${hasValidTableFile}, repo=${hasObRepoFile}, provider=${hasObProvider}, reposRegistry=${hasReposRegistryWiring}, migrationsUp=${hasMigrationsUpWiring}, datasourceMatch=${!hasMigrationDatasourceMismatch && !hasRepoDatasourceMismatch})`
+      );
+    }
+  }
+
+  for (const registeredTable of registeredDdlTables) {
+    if (!declaredTablesAcrossDomains.has(registeredTable)) {
+      violations.push(
+        `Exported oceanBaseDdls creates table "${registeredTable}" which is not declared by any repo oceanbase/table.ts`
+      );
+    }
+  }
+
+  return {
+    totalRepos: repoDomains.length,
+    legacyMongoOnlyRepos: matchedLegacyRepos,
+    coveredTableRepos,
+    coveredViewRepos,
+    pendingTableRepos,
+    pendingViewRepos,
+    violations
+  };
 };

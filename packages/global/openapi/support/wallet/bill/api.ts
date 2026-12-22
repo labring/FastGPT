@@ -1,6 +1,11 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import { IntSchema, NumSchema } from '../../../../common/zod';
+import {
+  IntSchema,
+  NumSchema,
+  optionalEmptyToUndefined,
+  optionalNullToUndefined
+} from '../../../../common/zod';
 import {
   BillTypeEnum,
   BillStatusEnum,
@@ -19,6 +24,7 @@ import {
   SubTypeEnum
 } from '../../../../support/wallet/sub/constants';
 import {
+  OptionalStandardSubLevelReadSchema,
   StandardSubLevelReadSchema,
   StandardSubLevelWriteSchema,
   SubModeReadSchema,
@@ -51,7 +57,10 @@ const BillMetadataSchema = z
       example: StandardSubLevelEnum.basic,
       description: '标准套餐等级'
     }),
-    month: NumSchema.nonnegative().optional().meta({ example: 1, description: '订阅月数' }),
+    month: optionalEmptyToUndefined(NumSchema.nonnegative()).meta({
+      example: 1,
+      description: '订阅月数'
+    }),
     datasetSize: IntSchema.optional().meta({ example: 10, description: '数据集容量' }),
     extraPoints: NumSchema.nonnegative()
       .optional()
@@ -100,8 +109,11 @@ export const BillItemSchema = z
     }),
     hasInvoice: z.boolean().optional().meta({ example: false, description: '是否已开具发票' }),
     metadata: BillMetadataSchema,
-    paidAmount: NumSchema.optional().meta({ example: 99, description: '实际支付金额' }),
-    refundData: z.record(z.string(), z.unknown()).optional().meta({
+    paidAmount: optionalEmptyToUndefined(NumSchema).meta({
+      example: 99,
+      description: '实际支付金额'
+    }),
+    refundData: optionalNullToUndefined(z.record(z.string(), z.unknown())).meta({
       description: '退款信息'
     })
   })
@@ -156,7 +168,7 @@ export const BillDetailResponseSchema = BillItemSchema.extend({
               totalPoints: NumSchema.nonnegative()
                 .optional()
                 .meta({ example: 10000.5, description: '赠送积分数，支持小数' }),
-              level: StandardSubLevelReadSchema.optional().meta({
+              level: OptionalStandardSubLevelReadSchema.meta({
                 example: StandardSubLevelEnum.basic,
                 description: '标准套餐等级'
               }),

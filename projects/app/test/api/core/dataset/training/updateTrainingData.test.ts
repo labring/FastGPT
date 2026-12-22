@@ -1,3 +1,8 @@
+import getQueue from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import { registerRebuild, runRebuild } from '@fastgpt/service/core/dataset/training/rebuild';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import handler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTraining } from '@/service/core/dataset/training/documentWorker';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -173,6 +178,53 @@ describe('updateTrainingData', () => {
       });
     }
   );
+
+  it('checks the dataset team for progress and retries before the first batch, even for a cross-team admin', async () => {
+    const owner = await getUser('rebuild-owner');
+    const admin = { ...(await getUser('rebuild-admin')), isRoot: true };
+    const { scope } = await createDatasetCollectionFixture({ user: owner });
+    const { teamId, tmbId, datasetId, collectionId } = scope;
+    const task = await runInTransaction(
+      (tx) =>
+        registerRebuild({
+          scope: { teamId, datasetId },
+          target: {
+            kind: 'embedding',
+            tmbId,
+            vectorModelId: String(new Types.ObjectId()),
+            disableImageIndex: false
+          },
+          tx
+        }),
+      { repos: [DatasetRepoToken] }
+    );
+
+    const audit = vi.spyOn(auditUtil, 'addAuditLog');
+    const enqueue = vi.spyOn(datasetTrainingMQService, 'enqueueBatch');
+    try {
+      for (const auth of [owner, admin]) {
+        const status = await Call(getQueue, { auth, query: { datasetId } });
+        expect
+          .soft(status.data)
+          .toMatchObject({ hasTrainingTask: true, rebuild: { affectedDataCount: 0 } });
+        for (const body of [{ datasetId }, { collectionId }]) {
+          const response = await Call(handler, { auth, body });
+          expect.soft(response.error).toMatchObject({ statusCode: 409 });
+        }
+      }
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(audit).not.toHaveBeenCalled();
+
+      await runRebuild({ scope: { teamId, datasetId }, task });
+      expect(await Call(handler, { auth: admin, body: { datasetId } })).toMatchObject({
+        code: 200
+      });
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({ teamId, tmbId: admin.tmbId }));
+    } finally {
+      enqueue.mockRestore();
+      audit.mockRestore();
+    }
+  });
 
   it('writes a single-task audit on item retry and one audit per batch retry request', async () => {
     const { root, dataset, collection, scope } = await createDatasetCollectionFixture();

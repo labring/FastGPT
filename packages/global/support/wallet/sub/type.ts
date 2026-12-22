@@ -1,4 +1,4 @@
-import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import z from 'zod';
 import { StandardSubLevelEnum, SubModeEnum, SubTypeEnum } from './constants';
 import { ObjectIdSchema } from '../../../common/type/mongo';
@@ -182,8 +182,10 @@ export const StandardSubLevelReadSchema = fallbackEnum(StandardSubLevelEnum);
 export type StandardSubLevelReadType = z.infer<typeof StandardSubLevelReadSchema>;
 
 export const StandardSubLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '标准订阅套餐与账单写操作必须指定受支持的套餐等级'
+  reason: '标准订阅套餐与账单写操作必须指定受支持的套餐等级，不得将空值或未知等级默认降级为可发放套餐'
 });
+/** 仅标准套餐或历史记录按需附带的等级读契约：未知值、空串与 null 统一回退为 `undefined`。 */
+export const OptionalStandardSubLevelReadSchema = optionalFallbackEnum(StandardSubLevelEnum);
 
 // v4.18.1 的账号页和购买页直接索引已知套餐映射。支持 unknown 的新页面显式声明。
 export const PlanLevelFormatSchema = z.literal('extended').optional().meta({
@@ -194,6 +196,7 @@ export type PlanLevelFormat = z.infer<typeof PlanLevelFormatSchema>;
 export const SubTypeWriteSchema = strictEnum(SubTypeEnum, {
   reason: '套餐类型决定标准套餐和额外资源的权益计算分支'
 });
+/** 套餐权益类型读契约：未知枚举值回退为 `'unknown'`，供列表与详情展示入口复用。 */
 export const SubTypeReadSchema = fallbackEnum(SubTypeEnum);
 export type SubTypeRead = z.infer<typeof SubTypeReadSchema>;
 

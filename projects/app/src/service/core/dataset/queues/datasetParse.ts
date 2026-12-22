@@ -241,6 +241,15 @@ export const prepareDatasetCollectionParse = async ({
   if (!sourceResult) return null;
   const { title, rawText, importedTable } = sourceResult;
 
+  // 同步、重训会清空旧分块，普通文档与流式 CSV 都只校验净增向量数。
+  const existingCollectionVectorCount = clearBeforePromote
+    ? await getVectorCount({
+        teamId: String(teamId),
+        datasetId: String(dataset._id),
+        collectionId: String(collection._id)
+      })
+    : 0;
+
   // 结构化 CSV 直接交由 Worker 走流式分批解析写暂存，避免在 Worker 中一次性展开百万行数组与分块对象。
   // template / backup 参数格式化阶段已剥离 paragraphChunkAIMode，且不走 QA 模式。
   if (structured && !importedTable) {
@@ -248,9 +257,11 @@ export const prepareDatasetCollectionParse = async ({
       collectionUpdate: {
         ...(title && { name: title }),
         rawTextLength: rawText.length,
-        hashRawText: hashStr(rawText)
+        hashRawText: hashStr(rawText),
+        ...(clearBeforePromote ? { updateTime: new Date() } : {})
       },
       trainingMode,
+      existingCollectionVectorCount,
       streamCsvRawText: rawText,
       trainingData: undefined,
       agentModelData,
@@ -310,17 +321,9 @@ export const prepareDatasetCollectionParse = async ({
       backupParse: structured
     }));
 
-  // Check dataset limit（结构化表格导入已得精确块数，按 100% 与 V1/V2 入口对齐；非结构化文档维持 70% 预估；
-  // 同步原地更新将在转正前清空原集合旧向量，按净增量校验容量（与 checkDatasetIndexLimit 同用向量口径）避免满额时缩小/等量同步被误拒。）
+  // 结构化表格导入按精确块数校验，非结构化文档维持 70% 预估。
   const predictedLen = predictDataLimitLength(trainingMode, chunks);
   const estimatedNewLen = structured ? predictedLen : Math.round(predictedLen * 0.7);
-  const existingCollectionVectorCount = clearBeforePromote
-    ? await getVectorCount({
-        teamId: String(teamId),
-        datasetId: String(dataset._id),
-        collectionId: String(collection._id)
-      })
-    : 0;
   await checkDatasetIndexLimit({
     teamId,
     insertLen: estimatedNewLen - existingCollectionVectorCount
@@ -344,6 +347,7 @@ export const prepareDatasetCollectionParse = async ({
       ...(clearBeforePromote ? { updateTime: new Date() } : {})
     },
     trainingMode,
+    existingCollectionVectorCount,
     streamCsvRawText: undefined,
     trainingData,
     agentModelData,

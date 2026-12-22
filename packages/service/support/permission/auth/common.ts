@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
 import type { ReqHeaderAuthType, AuthModeType } from '../type';
 import { SERVICE_LOCAL_HOST } from '../../../common/system/tools';
@@ -201,6 +202,14 @@ export async function parseHeaderCert({
     return Promise.reject(ERROR_ENUM.unAuthorization);
   }
 
+  const normalizedUid = uid ? normalizeEntityId(String(uid)) : '';
+  const normalizedTeamId = teamId ? normalizeEntityId(String(teamId)) : '';
+  const normalizedTmbId = tmbId ? normalizeEntityId(String(tmbId)) : '';
+  const normalizedBoundAppId = boundAppId ? normalizeEntityId(String(boundAppId)) : boundAppId;
+  const normalizedApiKeyId = apiKeyId ? normalizeEntityId(String(apiKeyId)) : apiKeyId;
+  const normalizedLegacyAppId = legacyAppId ? normalizeEntityId(String(legacyAppId)) : legacyAppId;
+  const normalizedParsedAppId = parsedAppId ? normalizeEntityId(String(parsedAppId)) : parsedAppId;
+
   // 系统 root 代管进入处于注销冷静期的租户团队时需允许正常排查与管理，不受租户注销门禁阻断。
   const shouldAssertCancellation =
     !isRoot &&
@@ -208,25 +217,25 @@ export async function parseHeaderCert({
       (authType === AuthUserTypeEnum.token && !allowAccountCancellation));
   if (shouldAssertCancellation) {
     await assertCancellation({
-      teamId: String(teamId),
+      teamId: normalizedTeamId,
       // 应用凭证不受归属人的个人注销/ACL 支配，团队注销仍必须阻止应用访问。
-      userId: apiKeyType === ApiKeyTypeEnum.app ? undefined : String(uid)
+      userId: apiKeyType === ApiKeyTypeEnum.app ? undefined : normalizedUid
     });
   }
 
   return {
-    userId: String(uid),
-    teamId: String(teamId),
-    tmbId: String(tmbId),
+    userId: normalizedUid,
+    teamId: normalizedTeamId,
+    tmbId: normalizedTmbId,
     appId,
     authType,
     sourceName,
-    legacyAppId,
-    parsedAppId,
+    legacyAppId: normalizedLegacyAppId,
+    parsedAppId: normalizedParsedAppId,
     apiKeyAuthProxy,
-    apiKeyId,
+    apiKeyId: normalizedApiKeyId,
     apiKeyType,
-    boundAppId,
+    boundAppId: normalizedBoundAppId,
     apikey: openApiKey,
     isRoot: !!isRoot,
     sessionId,

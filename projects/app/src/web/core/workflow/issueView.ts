@@ -1,10 +1,7 @@
 import { useTranslation, type TFunction } from 'next-i18next';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
-import type {
-  WorkflowConfigIssue,
-  WorkflowRuntimePort
-} from '@fastgpt/global/core/workflow/editor/types';
+import type { WorkflowConfigIssue } from '@fastgpt/global/core/workflow/editor/types';
 import type { WorkflowCheckIssue } from '@fastgpt/global/core/workflow/type/node';
 import {
   WorkflowCheckIssueCodeEnum,
@@ -34,6 +31,7 @@ const PENDING_HANDLE_CODES = new Set<string>([
   'resource_no_permission',
   'model_unavailable',
   'model_unavailable_short',
+  WorkflowIssueCode.multiEmbeddingRerankUnconfigured,
   WorkflowIssueCode.sandboxSkillUnavailable,
   'sandbox_not_configured',
   'sandbox_plan_not_supported'
@@ -68,6 +66,7 @@ const getWorkflowIssueSummaryKey = ({
     case WorkflowIssueCode.modelUnavailable:
     case WorkflowIssueCode.modelUnavailableShort:
     case WorkflowIssueCode.modelUpcomingDeprecation:
+    case WorkflowIssueCode.multiEmbeddingRerankUnconfigured:
       return i18nT('workflow:issues.model');
     case WorkflowIssueCode.toolCallEmpty:
     case WorkflowIssueCode.toolMissing:
@@ -88,17 +87,6 @@ export const summarizeWorkflowIssues = (issues: readonly WorkflowIssueLike[], t:
   [...new Set(issues.map((issue) => t(getWorkflowIssueSummaryKey(issue))))]
     .slice(0, 2)
     .join(t('workflow:issues.separator'));
-
-/**
- * 发布 gate 的判定入口：按当前环境事实重算整份 Issue View，返回全部 error。
- * chatConfig 桶不属于任何画布节点，排在节点问题之后。
- * Issue View 的数组顺序在增量刷新后不保证是文档顺序，标红节点由调用方按文档顺序另取。
- */
-export const collectWorkflowErrorIssues = (runtime: WorkflowRuntimePort) => {
-  runtime.refreshIssues('all');
-  const { issues, chatConfigIssues } = runtime.getWorkflowIssues();
-  return [...issues, ...chatConfigIssues].filter((issue) => issue.level === 'error');
-};
 
 /**
  * 按 code 翻译 Issue 文案，模板字段名先解析，其他参数直接插值。

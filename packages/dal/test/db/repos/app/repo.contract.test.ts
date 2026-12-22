@@ -639,6 +639,27 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         deleted: true
       }
     ]);
+
+    // 未知 app.type 在列表读边界安全降级为 unknown 保留可读字段，但在鉴权/写/执行主读边界 fail-closed。
+    const pageWithUnknown = await repo.findListPage({
+      filter: {
+        teamId,
+        appIds: [unknownTypeId.toHexString(), rootPinnedLater._id]
+      },
+      offset: 0,
+      limit: 10
+    });
+    expect(pageWithUnknown.total).toBe(2);
+    expect(
+      pageWithUnknown.list.find((item) => item._id === unknownTypeId.toHexString())
+    ).toMatchObject({
+      _id: unknownTypeId.toHexString(),
+      name: 'Future App',
+      type: UNKNOWN_ENUM_VALUE
+    });
+    await expect(repo.findActiveById({ id: unknownTypeId.toHexString() })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
   });
 
   it('handles published pointer CAS, scheduled trigger raw config CAS, pin/favourite/quick/transfer/delete mutations, and oversized chunked reads', async () => {

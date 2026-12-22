@@ -165,6 +165,7 @@ export class ChatCheckpointService {
   /** 整源删除指定 App / Skill 的全部断点。 */
   async deleteBySource(
     params: DbWriteOptions & {
+      limit?: number;
       sourceType: ChatSourceTypeEnum;
       sourceId: string;
     }

@@ -1,8 +1,17 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AppReadChatLogRoleVal,
@@ -19,7 +28,6 @@ import {
   WritePermissionVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
 import {
   ResourcePermissionService,
   resourcePermissionService
@@ -40,6 +48,7 @@ const createStubRepo = (
   overrides: Partial<ResourcePermissionRepository> = {}
 ): ResourcePermissionRepository => ({
   findByResource: vi.fn().mockResolvedValue([]),
+  listResourcePage: vi.fn().mockResolvedValue({ items: [] }),
   findByTeam: vi.fn().mockResolvedValue([]),
   findByResourceIds: vi.fn().mockResolvedValue([]),
   findByResourceIdsAndCollaborators: vi.fn().mockResolvedValue([]),
@@ -59,6 +68,7 @@ const createStubRepo = (
   replaceTeam: vi.fn().mockResolvedValue(undefined),
   patchResources: vi.fn().mockResolvedValue(undefined),
   applyRowMutations: vi.fn().mockResolvedValue(undefined),
+  findDistinctTeamIdsByCollaborator: vi.fn().mockResolvedValue([]),
   deleteCollaborator: vi.fn().mockResolvedValue(0),
   deleteByResource: vi.fn().mockResolvedValue(0),
   deleteByResources: vi.fn().mockResolvedValue(0),
@@ -163,6 +173,121 @@ describe('ResourcePermissionService L0 unit tests (constructor DI fake repo)', (
     });
 
     expect(keys.toSorted()).toEqual([resPersonal, resInherited].toSorted());
+  });
+
+  it('invalidates member model auth cache only when writes affect model permissions', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const resourceId = createEntityId();
+    const invalidateMemberModelsCache = vi.fn().mockResolvedValue(undefined);
+    const deleteCollaborator = vi.fn().mockResolvedValue(1);
+    const findDistinctTeamIdsByCollaborator = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([teamId, otherTeamId]);
+    const upsertResourceCollaborators = vi.fn().mockResolvedValue(undefined);
+    const service = new ResourcePermissionService({
+      resourcePermissionRepo: createStubRepo({
+        deleteCollaborator,
+        findDistinctTeamIdsByCollaborator,
+        upsertResourceCollaborators
+      }),
+      invalidateMemberModelsCache
+    });
+    const managedTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+
+    try {
+      await service.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.app,
+        tx: managedTx.session
+      });
+      await service.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        excludeResourceType: PerResourceTypeEnum.model,
+        tx: managedTx.session
+      });
+      await service.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: [],
+        excludeResourceType: PerResourceTypeEnum.app,
+        tx: managedTx.session
+      });
+      // 省略 teamId 且无模型 ACL 受影响时，不应触发任何团队缓存失效
+      await service.deleteCollaboratorPermissions({
+        collaborator: { tmbId },
+        tx: managedTx.session
+      });
+      await service.grantCollaboratorOnResources({
+        teamId,
+        resourceTypes: [PerResourceTypeEnum.dataset],
+        resourceIds: [resourceId],
+        collaborator: { tmbId },
+        permission: ReadRoleVal,
+        tx: managedTx.session
+      });
+      expect(invalidateMemberModelsCache).not.toHaveBeenCalled();
+
+      await service.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        tx: managedTx.session
+      });
+      // 同时传入 resourceType 与 excludeResourceType 时，与仓储一致按包含优先触发失效
+      await service.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        excludeResourceType: PerResourceTypeEnum.model,
+        tx: managedTx.session
+      });
+      // 省略 teamId 时按受影响的模型 ACL 团队逐一失效
+      await service.deleteCollaboratorPermissions({
+        collaborator: { tmbId },
+        tx: managedTx.session
+      });
+      await service.grantCollaboratorOnResources({
+        teamId,
+        resourceTypes: [PerResourceTypeEnum.model],
+        resourceIds: [resourceId],
+        collaborator: { tmbId },
+        permission: ReadRoleVal,
+        tx: managedTx.session
+      });
+
+      expect(invalidateMemberModelsCache).toHaveBeenCalledTimes(5);
+      expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(1, {
+        teamId,
+        tx: managedTx.session
+      });
+      expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(2, {
+        teamId,
+        tx: managedTx.session
+      });
+      expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(3, {
+        teamId,
+        tx: managedTx.session
+      });
+      expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(4, {
+        teamId: otherTeamId,
+        tx: managedTx.session
+      });
+      expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(5, {
+        teamId,
+        tx: managedTx.session
+      });
+    } finally {
+      managedTx.dispose('aborted');
+    }
   });
 });
 
@@ -776,6 +901,133 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     } finally {
       await oceanbaseTx.dispose('aborted');
       await logDatasourceTx.dispose('aborted');
+    }
+  });
+
+  it('declares TmpDataRepoToken in self-started transactions that can invalidate model auth cache', async () => {
+    const localTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const modelId = createEntityId();
+    const appId = createEntityId();
+    const txSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+
+    try {
+      await resourcePermissionService.grantCollaboratorOnResources({
+        teamId: localTeamId,
+        resourceTypes: [PerResourceTypeEnum.model],
+        resourceIds: [modelId],
+        collaborator: { tmbId },
+        permission: ReadRoleVal
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
+
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId: localTeamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        resourceIds: [modelId]
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
+
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId: localTeamId,
+        collaborator: { tmbId }
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
+
+      await resourcePermissionService.migrateOrgPermissions({
+        teamId: localTeamId,
+        orgIdMap: new Map()
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        TmpDataRepoToken
+      ]);
+
+      await resourcePermissionService.grantCollaboratorOnResources({
+        teamId: localTeamId,
+        resourceTypes: [PerResourceTypeEnum.app],
+        resourceIds: [appId],
+        collaborator: { tmbId },
+        permission: ReadRoleVal
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId: localTeamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.app,
+        resourceIds: [appId]
+      });
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([ResourcePermissionRepoToken]);
+    } finally {
+      txSpy.mockRestore();
+      await clearResourcePermissionCollection();
+    }
+  });
+
+  it('rejects resumeResourcePermissionInheritance before touching OceanBase in hybrid mode when adapter repo is Mongo-only', async () => {
+    const localTeamId = createEntityId();
+    const resourceId = createEntityId();
+    const replaceResource = vi.fn().mockResolvedValue(undefined);
+    const mockOb = createMockOceanBaseKysely((query) => {
+      throw new Error(`Unexpected OceanBase query before hybrid rejection: ${query.sql}`);
+    });
+    const txRunnerSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+    const service = new ResourcePermissionService({
+      resourcePermissionRepo: createStubRepo({ replaceResource })
+    });
+    const txSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_resume_test',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: txRunnerSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      // agentSkill 已适配 OceanBase（成功路径见 App hybridMode.test.ts），此处仅保留仍依赖 Mongo 的 app 拒绝用例。
+      await expect(
+        service.resumeResourcePermissionInheritance({
+          resource: {
+            _id: resourceId,
+            teamId: localTeamId,
+            type: 'folder'
+          },
+          resourceType: PerResourceTypeEnum.app,
+          resourceTreeAdapter: appResourceTreePermissionAdapter
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        AppRepoToken
+      ]);
+
+      expect(txRunnerSpy).not.toHaveBeenCalled();
+      expect(mockOb.queries).toHaveLength(0);
+      expect(replaceResource).not.toHaveBeenCalled();
+    } finally {
+      txSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
     }
   });
 });

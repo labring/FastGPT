@@ -367,20 +367,6 @@ export const DatasetDataSynonymSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   }));
 export type DatasetDataSynonymSnapshotDTO = z.infer<typeof DatasetDataSynonymSnapshotReadSchema>;
 
-/** 删除知识库/集合前的图片 key 收集窄读模型。 */
-export const DatasetDataImageRefReadSchema = DatasetDataBaseReadSchema.pick({
-  _id: true,
-  datasetId: true,
-  imageId: true
-}).transform((row) => ({
-  _id: row._id,
-  datasetId: row.datasetId,
-  ...omitUndefinedFields({
-    imageId: row.imageId
-  })
-}));
-export type DatasetDataImageRefDTO = z.infer<typeof DatasetDataImageRefReadSchema>;
-
 export const DatasetDataDeletionReadSchema = DatasetDataBaseReadSchema.pick({
   _id: true,
   collectionId: true,
@@ -753,15 +739,6 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<DatasetDataSynonymSnapshotDTO[]>;
 
-  listImageRefsByCollections: (
-    params: {
-      teamId: string;
-      datasetIds: readonly string[];
-      collectionIds?: readonly string[];
-      requireImageIdExists?: boolean;
-    } & DbReadOptions
-  ) => Promise<DatasetDataImageRefDTO[]>;
-
   iterateArchiveImageFilesByCollectionIds: (
     params: {
       teamId: string;
@@ -828,8 +805,8 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
-    } & DbReadOptions
+      collectionIds: readonly string[] | 'all';
+    } & DbWriteOptions
   ) => Promise<
     (
       | (z.infer<typeof DatasetDataDeletionReadSchema> & { datasetId: string; vectorIds: string[] })
@@ -929,13 +906,17 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
-  findCollectionIdsWithRebuildableData: (
+  /** 批次事务内仅读取调用方给出的活跃文档，按文档、分块 ID 升序排除断点。空列表返回空，非法查询 ID 或坏行抛错。 */
+  listRebuildPage: (
     params: {
       teamId: string;
       datasetId: string;
+      collectionIds: readonly string[];
+      after?: { collectionId: string; dataId: string };
       synonymVersion?: number;
-    } & DbReadOptions
-  ) => Promise<string[]>;
+      limit: number;
+    } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<{ _id: string; collectionId: string }[]>;
 
   listRunnableIndexWork: (
     params: {
@@ -1033,7 +1014,7 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
+      dataIds: readonly string[];
       indexStatus:
         | DatasetDataIndexStageEnum.rebuildIndexPending
         | DatasetDataIndexStageEnum.rebuildSynonymPending;

@@ -15,7 +15,8 @@ import {
   CreateLinkCollectionBodySchema,
   CreateTemplateCollectionMultipartSchema,
   CreateTextCollectionBodySchema,
-  ReTrainingCollectionBodySchema
+  ReTrainingCollectionBodySchema,
+  ReTrainingCollectionResponseSchema
 } from './createApi';
 
 export const DatasetCollectionCreatePath: OpenAPIPath = {
@@ -57,7 +58,7 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
   '/core/dataset/collection/create/reTrainingCollection': {
     post: {
       summary: '重新训练集合',
-      description: '删除原集合并以新参数重新创建并训练，适用于调整分块策略后的重处理场景',
+      description: '在原集合上按新参数异步重训。解析完成后分批替换旧分块，保留集合 ID 和权限',
       tags: [DevApiTagsMap.datasetCollectionCrteate],
       requestBody: {
         content: {
@@ -68,7 +69,11 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '成功返回新集合 ID'
+          description: '重训任务已提交，返回原集合 ID',
+          content: { 'application/json': { schema: ReTrainingCollectionResponseSchema } }
+        },
+        409: {
+          description: '知识库正在准备索引重建，请在准备完成后重试'
         }
       }
     }
@@ -192,6 +197,9 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
               schema: CreateCollectionWithResultResponseSchema
             }
           }
+        },
+        409: {
+          description: '知识库正在准备索引重建，请在准备完成后重试'
         }
       }
     }

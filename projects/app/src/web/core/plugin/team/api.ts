@@ -1,12 +1,19 @@
 import { DELETE, GET, POST, PUT } from '@/web/common/api/request';
-import type {
-  DeleteTeamToolBodyType,
-  GetTeamSystemPluginListQueryType,
-  GetTeamPluginListResponseType,
-  GetTeamToolDetailQueryType,
-  GetTeamToolDetailResponseType,
-  GetTeamToolVersionsQueryType,
-  GetTeamToolVersionsResponseType
+import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
+import { SystemToolSystemSecretStatusReadSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
+import {
+  TeamPluginInstallSourceReadSchema,
+  TeamPluginRegistrySourceReadSchema
+} from '@fastgpt/global/core/plugin/schema/type';
+import {
+  TeamPluginInstallStatusReadSchema,
+  type DeleteTeamToolBodyType,
+  type GetTeamSystemPluginListQueryType,
+  type GetTeamPluginListResponseType,
+  type GetTeamToolDetailQueryType,
+  type GetTeamToolDetailResponseType,
+  type GetTeamToolVersionsQueryType,
+  type GetTeamToolVersionsResponseType
 } from '@fastgpt/global/openapi/core/plugin/team/tool/api';
 import type {
   ConfirmTeamUploadPkgPluginBodyType,
@@ -25,12 +32,51 @@ import type {
   UpdatePluginToolSecretBodyType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 
-export const getTeamSystemPluginList = (data: GetTeamSystemPluginListQueryType) =>
-  GET<GetTeamPluginListResponseType>({ url: `/core/plugin/team/tool/list`, params: data });
+const normalizeTeamSystemPluginListItem = (
+  item: GetTeamPluginListResponseType[number]
+): GetTeamPluginListResponseType[number] => {
+  const validItem = assertResponseObject(item, 'team system plugin list item');
+  return {
+    ...validItem,
+    systemSecretStatus: SystemToolSystemSecretStatusReadSchema.parse(validItem.systemSecretStatus),
+    ...(validItem.registrySource !== undefined
+      ? { registrySource: TeamPluginRegistrySourceReadSchema.parse(validItem.registrySource) }
+      : {}),
+    ...(validItem.installSource !== undefined
+      ? { installSource: TeamPluginInstallSourceReadSchema.parse(validItem.installSource) }
+      : {}),
+    ...(validItem.teamInstallStatus !== undefined
+      ? {
+          teamInstallStatus: TeamPluginInstallStatusReadSchema.parse(validItem.teamInstallStatus)
+        }
+      : {})
+  };
+};
+
+export const getTeamSystemPluginList = async (
+  data: GetTeamSystemPluginListQueryType
+): Promise<GetTeamPluginListResponseType> =>
+  normalizeArrayResponse(
+    await GET<GetTeamPluginListResponseType>({ url: `/core/plugin/team/tool/list`, params: data }),
+    normalizeTeamSystemPluginListItem
+  );
 
 /* ===== Tool ===== */
-export const getTeamToolDetail = (data: GetTeamToolDetailQueryType) =>
-  GET<GetTeamToolDetailResponseType>({ url: `/core/plugin/team/tool/detail`, params: data });
+export const getTeamToolDetail = async (
+  data: GetTeamToolDetailQueryType
+): Promise<GetTeamToolDetailResponseType> => {
+  const detail = assertResponseObject(
+    await GET<GetTeamToolDetailResponseType>({
+      url: `/core/plugin/team/tool/detail`,
+      params: data
+    }),
+    'team tool detail'
+  );
+  return {
+    ...detail,
+    systemSecretStatus: SystemToolSystemSecretStatusReadSchema.parse(detail.systemSecretStatus)
+  };
+};
 
 export const getTeamToolVersions = (data: GetTeamToolVersionsQueryType) =>
   GET<GetTeamToolVersionsResponseType>({ url: `/core/plugin/team/tool/versions`, params: data });

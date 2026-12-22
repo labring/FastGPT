@@ -55,6 +55,8 @@ description: 开发或审查 FastGPT Next.js API 路由，同步 Zod 入参和�
 ```typescript
 import { z } from 'zod';
 import { createPaginationSchema } from '@fastgpt/global/openapi/api';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 
 /* ============================================================================
  * API: 获取应用对话日志列表
@@ -78,10 +80,17 @@ export const GetAppChatLogsBodySchema = createPaginationSchema({
     example: '2024-12-31T23:59:59.999Z',
     description: '结束时间'
   }),
-  sources: z.array(z.nativeEnum(ChatSourceEnum)).optional().meta({
-    example: [ChatSourceEnum.api, ChatSourceEnum.online],
-    description: '对话来源筛选'
-  })
+  sources: z
+    .array(
+      strictEnum(ChatSourceEnum, {
+        reason: '对话日志多选来源筛选入参，拒绝未知来源避免静默放宽查询条件'
+      })
+    )
+    .optional()
+    .meta({
+      example: [ChatSourceEnum.api, ChatSourceEnum.online],
+      description: '对话来源筛选'
+    })
 });
 
 // 导出入参类型
@@ -153,9 +162,9 @@ export const GetUserSchema = z.object({
     example: 25,
     description: '用户年龄'
   }),
-  status: z.enum(['active', 'inactive']).meta({
+  status: fallbackEnum(['active', 'inactive']).meta({
     example: 'active',
-    description: '用户状态'
+    description: '用户状态（响应读边界兜底未知值）'
   })
 });
 
@@ -219,7 +228,11 @@ import { createPaginationSchema } from '@fastgpt/global/openapi/api';
 export const GetUserListSchema = createPaginationSchema({
   // 添加额外的筛选字段
   keyword: z.string().optional().meta({ description: '搜索关键词' }),
-  status: z.enum(['active', 'inactive']).optional().meta({ description: '状态筛选' })
+  status: strictEnum(['active', 'inactive'], {
+    reason: '用户状态列表筛选入参，拒绝未知状态避免静默放宽查询范围'
+  })
+    .optional()
+    .meta({ description: '状态筛选' })
 });
 ```
 
@@ -346,6 +359,7 @@ export default NextAPI(handler);
 - [ ] **文档豁免判断**: 仅一次性管理员升级/清洗能力可跳过 OpenAPI 文档
 - [ ] **API 声明**: 文件头部有 API 信息(路由、方法、描述、标签)
 - [ ] **Schema 定义**: 实际存在的业务入参和业务出参使用 zod 定义；没有业务值时不创建空 Schema
+- [ ] **枚举读写边界**: 按[Zod 枚举规范](../../../code/syntax.md#zod-枚举变更与历史兼容)区分响应读侧兜底（`*ReadSchema`）与写路径/筛选强校验（`*WriteSchema`）
 - [ ] **类型导出**: 为已定义的 Schema 导出 `z.infer<typeof Schema>` 类型
 - [ ] **Meta 信息**: 所有字段都有 `description` 和 `example`
 
@@ -573,9 +587,12 @@ z.boolean()                   // 布尔值
 z.date()                      // 日期对象
   .or(z.string())             // 或日期字符串
 
-// 枚举
-z.enum(['active', 'inactive'])  // 枚举值
-z.nativeEnum(MyEnum)           // TypeScript 枚举
+// 枚举（@fastgpt/global/common/zod/enum）
+fallbackEnum(MyEnum)                                   // 读/响应/配置必有值，未知值回退 'unknown'
+fallbackNumericEnum(MyNumEnum, MyNumEnum.unknown)      // 读/响应必有数字枚举，未知值回退安全数字成员
+optionalFallbackEnum(MyEnum)                           // 可选读字段/旧值兼容，缺失与未知回退 undefined
+requiredFallbackEnum(MyEnum)                           // 必填且保留 OpenAPI required/enum，未知非空字符串降级
+strictEnum(MyEnum, { reason: '写路径/筛选/协议强校验' }) // 写路径/筛选/判别键强校验，非法值返 400
 
 // 数组
 z.array(z.string())           // 字符串数组

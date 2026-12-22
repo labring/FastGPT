@@ -1,5 +1,5 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo } from 'react';
 import { Box, Table, Thead, Tr, Th, Td, Tbody, Flex, Button, IconButton } from '@chakra-ui/react';
 import { ImportDataSourceEnum } from '@fastgpt/global/core/dataset/constants';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -30,7 +30,6 @@ const Upload = () => {
     collectionId: string;
   };
   const { datasetDetail } = useContextSelector(DatasetPageContext, (v) => v);
-  const retrainNewCollectionId = useRef('');
 
   const { importSource, parentId, sources, setSources, processParamsForm } = useContextSelector(
     DatasetImportContext,
@@ -138,11 +137,10 @@ const Upload = () => {
               ...commonParams
             };
             delete reTrainingParams.datasetId;
-            const res = await postReTrainingDatasetFileCollection({
+            await postReTrainingDatasetFileCollection({
               ...reTrainingParams,
               collectionId
             });
-            retrainNewCollectionId.current = res.collectionId;
           } else if (importSource === ImportDataSourceEnum.fileLocal && item.dbFileId) {
             await postCreateDatasetFileCollection({
               ...commonParams,

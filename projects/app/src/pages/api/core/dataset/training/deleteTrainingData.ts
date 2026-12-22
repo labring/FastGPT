@@ -11,6 +11,7 @@ import {
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
+import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
 import { cancelDocumentTrainingTask } from '@/service/core/dataset/training/documentActions';
 
 /** 删除训练任务；重建任务同时删除原始数据及其索引，首次训练维持原有取消行为。 */
@@ -33,6 +34,10 @@ async function handler(req: ApiRequestProps): Promise<DeleteTrainingDataResponse
     datasetId: collection.datasetId,
     collectionId: collection._id
   };
+  // 文档自身的解析任务仍允许取消，否则无法退出同步清旧窗口。
+  if (dataId.toLowerCase() !== scope.collectionId.toLowerCase()) {
+    await assertDatasetCollectionWritableDuringSync(scope);
+  }
   const deleted = await cancelDocumentTrainingTask({ scope, taskId: dataId });
 
   // 没有实际删除记录时不写审计，避免重复点击产生空日志。

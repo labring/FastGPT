@@ -6,6 +6,7 @@ import {
   PreviewImportFromChannelQuerySchema,
   PreviewImportFromChannelResponseSchema
 } from '@fastgpt/global/openapi/core/ai/model/api';
+import { MemberRateLimitPolicy } from '@fastgpt/service/common/rateLimit/interface/member';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -19,7 +20,11 @@ async function handler(
     req,
     querySchema: PreviewImportFromChannelQuerySchema
   }).query;
-  const { teamId, tmbId } = await authModelScope({ req, channelType });
+  const { teamId, tmbId } = await authModelScope({
+    req,
+    channelType,
+    rateLimitPolicy: MemberRateLimitPolicy.ModelManageQuery
+  });
   const result = await previewImportFromChannel({ channelId, channelType, teamId, tmbId });
 
   return PreviewImportFromChannelResponseSchema.parse(result);

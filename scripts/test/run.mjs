@@ -83,6 +83,7 @@ const buildIncrementalWorkspaceCommand = ({
   selectedTests,
   changedCoverageFiles,
   disableCoverage = false,
+  shard,
   needsMongo
 }) => {
   const config = SCOPE_CONFIGS[scope];
@@ -95,7 +96,7 @@ const buildIncrementalWorkspaceCommand = ({
       ? changedCoverageFiles.map((file) => `--coverage.include=${file}`)
       : ['--coverage.enabled=false'];
 
-  const command = wrapWithMongoIfNeeded({
+  return wrapWithMongoIfNeeded({
     needsMongo: needsMongo ?? config.needsMongo,
     command: 'pnpm',
     args: [
@@ -106,15 +107,12 @@ const buildIncrementalWorkspaceCommand = ({
       'run',
       '-c',
       config.configFile,
-      '--passWithNoTests',
+      // 先按同一份选测列表过滤，交给 Vitest 分片。分片为空时让 CI 报错。
+      ...(shard ? [`--shard=${shard}`] : ['--passWithNoTests']),
       ...coverageArgs,
       ...selectedTests
     ]
   });
-  // DAL globalSetup 在没有外部 URI 时也会启动副本集，零库计划须同时关闭它。
-  return scope === 'dal' && needsMongo === false
-    ? { ...command, env: { FASTGPT_TEST_NO_SHARED_MONGO: '1' } }
-    : command;
 };
 
 const buildShardedWorkspaceCommand = ({ scope, shard, disableCoverage = false }) => {
@@ -233,6 +231,7 @@ export const resolveTestPlan = ({
 
   // 1. 若通过测试计划文件或显式测试文件清单进入差量模式，仅针对单个 workspace 精确执行。
   const trimmedPlanFile = planFileValue?.trim();
+  const trimmedShard = shardValue?.trim();
   const explicitTestFiles = parseListValue(testFilesValue);
 
   if (trimmedPlanFile || explicitTestFiles.length > 0) {
@@ -261,6 +260,7 @@ export const resolveTestPlan = ({
             selectedTests: scopePlan.selectedTests,
             changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
             disableCoverage,
+            shard: trimmedShard,
             needsMongo: scopePlan.needsMongo
           })
         ];
@@ -272,13 +272,13 @@ export const resolveTestPlan = ({
           scope: targetScope,
           selectedTests: explicitTestFiles,
           changedCoverageFiles: parseListValue(coverageFilesValue),
+          shard: trimmedShard,
           disableCoverage
         })
       ];
     }
   }
 
-  const trimmedShard = shardValue?.trim();
   if (trimmedShard) {
     if (selectedWorkspaces.length !== 1 || unitScopes.includes('repo') || mode !== 'unit') {
       throw new Error('FASTGPT_TEST_SHARD requires a single unit workspace FASTGPT_TEST_SCOPE');
@@ -308,7 +308,8 @@ export const resolveTestPlan = ({
           'run',
           'test',
           ...(needsMongo ? ['--concurrency=1'] : []),
-          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`)
+          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`),
+          ...(disableCoverage ? ['--', '--coverage.enabled=false'] : [])
         ]
       })
     );
@@ -331,11 +332,11 @@ export const resolveTestPlan = ({
   return plan;
 };
 
-export const runCommand = ({ command, args, env }) =>
+const runCommand = ({ command, args }) =>
   new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, args, {
       cwd: process.cwd(),
-      env: { ...process.env, ...env },
+      env: process.env,
       stdio: 'inherit'
     });
 

@@ -1,3 +1,4 @@
+import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import { NextAPI } from '@/service/middleware/entry';
 import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
@@ -26,8 +27,9 @@ import {
 } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   beforeUpdateAppFormat,
@@ -36,12 +38,20 @@ import {
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
-import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppDraftVersion,
+  normalizeAppWorkflowForWrite,
+  preserveUnknownPersistedTtsConfig
+} from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { filterAuthorizedAppResources } from '@fastgpt/service/support/permission/app/resource';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
@@ -168,7 +178,7 @@ const formatAppWorkflowForSave = async ({
   tmbId: string;
   isRoot?: boolean;
 }) => {
-  const workflow = normalizeAppWorkflow(
+  const workflow = normalizeAppWorkflowForWrite(
     {
       nodes: nodes ?? [],
       edges: edges ?? [],
@@ -295,7 +305,9 @@ export const onCreateApp = async ({
           isRoot,
           modelHandle
         });
-        return { workflow, resources, modelHandle };
+        // 空白画布及不完整的导入保留为可编辑草稿，不生成线上版本。
+        const isPublish = !prepareWorkflowPublication(workflow, type);
+        return { workflow, resources, modelHandle, isPublish };
       })();
 
   const templateAvatar =
@@ -327,6 +339,22 @@ export const onCreateApp = async ({
         teamId,
         appCheckType
       });
+
+      const isManagedS3Avatar = Boolean(S3AvatarSource.extractManagedKey(preparedAvatar));
+      const maybeCopyLegacyAvatar = (() => {
+        if (!shouldCopyAvatar || !preparedAvatar || isManagedS3Avatar) return false;
+        const segments = preparedAvatar.split('/');
+        const filename = segments[segments.length - 1];
+        const imageId = filename?.split('.')[0];
+        return Boolean(imageId && isValidEntityId(imageId));
+      })();
+      const repos: DialectAwareRepoToken[] = [
+        AppRepoToken,
+        ResourcePermissionRepoToken,
+        ...(preparedVersion ? [AppVersionRepoToken, AIModelRepoToken] : []),
+        ...(maybeCopyLegacyAvatar ? [ImageRepoToken] : []),
+        ...(isManagedS3Avatar ? [S3TtlRepoToken] : [])
+      ];
 
       return runInTransaction(
         async (tx) => {
@@ -388,17 +416,18 @@ export const onCreateApp = async ({
                 chatConfig: preparedVersion.workflow.chatConfig,
                 referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
                 versionName: name,
-                isPublish: true,
+                isPublish: preparedVersion.isPublish,
                 resources: preparedVersion.resources
               },
               tx
             });
-            await appRepo.updatePublishedVersionAndNodeVersion({
-              id: appId,
-              versionId: version._id,
-              modelIssues,
-              tx
-            });
+            if (preparedVersion.isPublish)
+              await appRepo.updatePublishedVersionAndNodeVersion({
+                id: appId,
+                versionId: version._id,
+                modelIssues,
+                tx
+              });
           }
 
           await createResourceDefaultCollaborators({
@@ -413,7 +442,7 @@ export const onCreateApp = async ({
 
           return { app: createdApp, resolvedAvatar: finalAvatar };
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        { repos, timeoutScope: 'commit' }
       );
     }
   );
@@ -485,13 +514,19 @@ export const onUpdateAppWorkflow = async ({
     isRoot
   });
 
+  const previousVersion = await getAppDraftVersion(appId, tx);
+  const persistedChatConfig = preserveUnknownPersistedTtsConfig({
+    previousVersion,
+    nextChatConfig: workflow.chatConfig
+  });
+
   await injectRepo(AppVersionRepoToken).upsertAutoSave({
     data: {
       tmbId,
       appId,
       nodes: workflow.nodes,
       edges: workflow.edges,
-      chatConfig: workflow.chatConfig,
+      chatConfig: persistedChatConfig,
       referenceSnapshots: workflow.referenceSnapshots,
       time: new Date(),
       resources

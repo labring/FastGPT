@@ -57,4 +57,27 @@ describe('getUserModelCatalog', () => {
     });
     expect(result.data?.models[0]?.sourceMember?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
+
+  it('normalizes autoRerankStatus across missing, unknown, and valid values consistently with cache read', async () => {
+    for (const [rawStatus, expected] of [
+      [undefined, undefined],
+      ['future_status', undefined],
+      ['available', 'available'],
+      ['unconfigured', 'unconfigured'],
+      ['unauthorized', 'unauthorized']
+    ] as const) {
+      requestMocks.GET.mockResolvedValueOnce({
+        version: 'version-status',
+        data: {
+          models: [],
+          providers: [],
+          defaultModelIds: {},
+          ...(rawStatus !== undefined ? { autoRerankStatus: rawStatus } : {})
+        }
+      });
+
+      const result = await getUserModelCatalog();
+      expect(result.data?.autoRerankStatus).toBe(expected);
+    }
+  });
 });

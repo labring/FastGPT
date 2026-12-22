@@ -1,11 +1,15 @@
 import z from 'zod';
+import { ENTITY_ID_REGEX, normalizeEntityId } from '../string/entityId';
 import { requiredFallbackEnum, strictEnum } from '../zod/enum';
 
+const PARENT_ID_REGEX = new RegExp(`^(${ENTITY_ID_REGEX.source.slice(1, -1)})?$`);
+
 export const ParentIdSchema = z
-  .preprocess(
-    (value) => (value !== null && typeof value === 'object' ? String(value) : value),
-    z.string().regex(/^([0-9a-fA-F]{24})?$/)
-  )
+  .preprocess((value) => {
+    const raw =
+      value !== null && value !== undefined && typeof value === 'object' ? String(value) : value;
+    return typeof raw === 'string' ? normalizeEntityId(raw) : raw;
+  }, z.string().regex(PARENT_ID_REGEX))
   .nullish();
 export type ParentIdType = string | null | undefined;
 

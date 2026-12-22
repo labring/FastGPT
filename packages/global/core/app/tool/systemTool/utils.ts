@@ -1,5 +1,9 @@
+import { i18nT } from '../../../../common/i18n/utils';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import type { JSONSchemaInputType } from '../../jsonschema';
 import { resolveLocalJsonSchemaRef, validateToolPropertyValue } from '../runtime';
+import { SystemToolSystemSecretStatusEnum } from './constants';
+import type { SystemToolSystemSecretStatusRead } from './type/base';
 
 const isSchemaRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -121,4 +125,38 @@ export const stripUnsetOptionalToolInputs = ({
       return true;
     })
   );
+};
+
+/**
+ * 将系统工具密钥配置状态收敛为单处展示映射：
+ * - `none` 无需系统密钥，返回空标签供表格展示占位符；
+ * - `configured` / `unconfigured` 映射对应已配置/未配置文案与颜色；
+ * - 跨版本未知状态（`unknown`）显式映射为未知文案，防止落入 `else` 分支误显示为“未配置”。
+ */
+export const getSystemToolSecretStatusDisplay = (
+  status: SystemToolSystemSecretStatusRead
+): {
+  labelKey?: ReturnType<typeof i18nT>;
+  color?: 'green.600' | 'myGray.500';
+} => {
+  switch (status) {
+    case SystemToolSystemSecretStatusEnum.none:
+      return {};
+    case SystemToolSystemSecretStatusEnum.configured:
+      return {
+        labelKey: i18nT('app:toolkit_system_key_configured'),
+        color: 'green.600'
+      };
+    case SystemToolSystemSecretStatusEnum.unconfigured:
+      return {
+        labelKey: i18nT('app:toolkit_system_key_not_configured'),
+        color: 'myGray.500'
+      };
+    case UNKNOWN_ENUM_VALUE:
+    default:
+      return {
+        labelKey: i18nT('common:UnKnow'),
+        color: 'myGray.500'
+      };
+  }
 };

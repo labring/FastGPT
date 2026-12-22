@@ -1,4 +1,5 @@
 import { IntSchema } from '../../../common/zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { z } from 'zod';
 import { InteractiveToolParamsSchema } from '../../ai/agent/type';
 
@@ -48,7 +49,12 @@ export type WorkflowBuilderVersion = z.infer<typeof WorkflowBuilderVersionSchema
 
 export type WorkflowBuilderVersionDisplayState = 'ready' | 'available' | 'expired';
 
-export const WorkflowBuilderPreviewActionSchema = z.enum(['confirm', 'revise', 'cancel']);
+export const WorkflowBuilderPreviewActionSchema = strictEnum(
+  ['confirm', 'revise', 'cancel'] as const,
+  {
+    reason: 'Workflow Builder 预览交互决策动作决定确认搭建、修改或取消，不可静默降级为有效动作'
+  }
+);
 export type WorkflowBuilderPreviewAction = z.infer<typeof WorkflowBuilderPreviewActionSchema>;
 
 /** Preview 回复按 action 区分：仅 revise 必须携带非空修改意见，其余动作不接受该字段。 */

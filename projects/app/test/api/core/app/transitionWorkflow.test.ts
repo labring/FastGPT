@@ -75,7 +75,7 @@ describe('Transition workflow', () => {
       targetHandle: 'answer-1-target-left'
     };
     await updateOneAppVersionDoc(
-      { appId: sourceAppId, isPublish: true },
+      { appId: sourceAppId, isPublish: false },
       {
         $set: {
           nodes: [
@@ -126,7 +126,7 @@ describe('Transition workflow', () => {
     const sourceAppId = createResult.data!;
     const copiedResources = [{ type: 'skill' as const, id: 'copied-skill' }];
     await updateOneAppVersionDoc(
-      { appId: sourceAppId, isPublish: true },
+      { appId: sourceAppId, isPublish: false },
       {
         $set: {
           nodes: createHistoricalModules(skillId),

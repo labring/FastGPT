@@ -213,7 +213,7 @@ jobs:
 
               if (!buildRun) {
                 await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
-            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. Some test-only changes have no preview. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
+            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
                 return;
               }
               runId = buildRun.id;
@@ -258,12 +258,23 @@ jobs:
           run-id: ${{ needs.prepare.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Load Docker image
+      - name: Prepare preview image
         env:
           IMAGE_NAME: ${{ matrix.image_name }}
+          SHA: ${{ needs.prepare.outputs.sha }}
         run: |
           set -euo pipefail
-          docker load --input "/tmp/${IMAGE_NAME}-image.tar"
+          ARCHIVE="/tmp/${IMAGE_NAME}-image.tar"
+          if [ "${IMAGE_NAME}" = fastgpt ]; then
+            # Buildx 的 Docker 归档同时包含 OCI 索引。直传前仍校验原镜像名和 PR 提交。
+            tar -xOf "${ARCHIVE}" index.json | jq -e \
+              --arg name "docker.io/library/${IMAGE_NAME}-pr:${SHA}" --arg sha "${SHA}" \
+              '.manifests | length == 1 and
+               .[0].annotations["io.containerd.image.name"] == $name and
+               .[0].annotations["org.opencontainers.image.ref.name"] == $sha' >/dev/null
+          else
+            docker load --input "${ARCHIVE}"
+          fi
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v3
@@ -272,7 +283,7 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tag and push Docker image
+      - name: Push preview image
         env:
           IMAGE_NAME: ${{ matrix.image_name }}
           PREVIEW_IMAGE: ${{ matrix.image }}
@@ -280,9 +291,15 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          docker tag "${IMAGE_NAME}-pr:${SHA}" \
-            "ghcr.io/${REPO_OWNER}/fastgpt-pr:${PREVIEW_IMAGE}_${SHA}"
-          docker push "ghcr.io/${REPO_OWNER}/fastgpt-pr:${PREVIEW_IMAGE}_${SHA}"
+          TARGET="ghcr.io/${REPO_OWNER}/fastgpt-pr:${PREVIEW_IMAGE}_${SHA}"
+          if [ "${IMAGE_NAME}" = fastgpt ]; then
+            skopeo copy --preserve-digests --retry-times 2 \
+              --dest-authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" \
+              "oci-archive:/tmp/${IMAGE_NAME}-image.tar:${SHA}" "docker://${TARGET}"
+          else
+            docker tag "${IMAGE_NAME}-pr:${SHA}" "${TARGET}"
+            docker push "${TARGET}"
+          fi
 
       - name: Format preview timestamp
         id: preview_time

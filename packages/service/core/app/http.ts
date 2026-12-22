@@ -1,3 +1,4 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { type StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { getSecretValue } from '../../common/secret/utils';
@@ -6,8 +7,9 @@ import { formatHttpError, getSafeHttpErrorFields } from '../../common/api/httpEr
 import type { RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
-  HttpToolConfigTypeSchema,
-  type HttpToolConfigType
+  HttpToolConfigReadSchema,
+  HttpToolStaticBodyContentTypeWriteSchema,
+  type HttpToolConfigReadType
 } from '@fastgpt/global/core/app/tool/httpTool/type';
 import { contentTypeMap, ContentTypes } from '@fastgpt/global/core/workflow/constants';
 import { isInternalAddress, PRIVATE_URL_TEXT } from '../../common/system/utils';
@@ -32,9 +34,9 @@ export type RunHTTPToolParams = {
   apiSchemaStr?: string;
   headerSecret?: StoreSecretValueType | null;
   customHeaders?: Record<string, string>;
-  staticParams?: HttpToolConfigType['staticParams'];
-  staticHeaders?: HttpToolConfigType['staticHeaders'];
-  staticBody?: HttpToolConfigType['staticBody'];
+  staticParams?: HttpToolConfigReadType['staticParams'];
+  staticHeaders?: HttpToolConfigReadType['staticHeaders'];
+  staticBody?: HttpToolConfigReadType['staticBody'];
   resolveReference?: SecretValueReferenceResolver;
   signal?: AbortSignal;
 };
@@ -63,12 +65,21 @@ const buildHttpRequest = ({
     });
   };
 
+  // 执行入口按 fail-closed 拦截未知或非法 staticBody.type，避免静默发送无 Content-Type 或空 Body 的损坏请求。
+  const parsedStaticBodyType = staticBody
+    ? HttpToolStaticBodyContentTypeWriteSchema.safeParse(staticBody.type)
+    : undefined;
+  if (parsedStaticBodyType && !parsedStaticBodyType.success) {
+    throw new Error(`Unsupported HTTP tool staticBody content type: ${String(staticBody?.type)}`);
+  }
+  const staticBodyType = parsedStaticBodyType?.data;
+
   const body = (() => {
-    if (!staticBody || staticBody.type === ContentTypes.none) {
+    if (!staticBody || staticBodyType === ContentTypes.none) {
       return ['POST', 'PUT', 'PATCH'].includes(method.toUpperCase()) ? {} : undefined;
     }
 
-    if (staticBody.type === ContentTypes.json) {
+    if (staticBodyType === ContentTypes.json) {
       const contentWithReplacedVars = staticBody.content
         ? replaceVariables(staticBody.content)
         : '{}';
@@ -76,7 +87,7 @@ const buildHttpRequest = ({
       return { ...staticContent };
     }
 
-    if (staticBody.type === ContentTypes.formData) {
+    if (staticBodyType === ContentTypes.formData) {
       const formData = new FormData();
       staticBody.formData?.forEach(({ key, value }) => {
         const replacedKey = replaceVariables(key);
@@ -86,7 +97,7 @@ const buildHttpRequest = ({
       return formData;
     }
 
-    if (staticBody.type === ContentTypes.xWwwFormUrlencoded) {
+    if (staticBodyType === ContentTypes.xWwwFormUrlencoded) {
       const urlencoded = new URLSearchParams();
       staticBody.formData?.forEach(({ key, value }) => {
         const replacedKey = replaceVariables(key);
@@ -96,14 +107,14 @@ const buildHttpRequest = ({
       return urlencoded.toString();
     }
 
-    if (staticBody.type === ContentTypes.xml || staticBody.type === ContentTypes.raw) {
+    if (staticBodyType === ContentTypes.xml || staticBodyType === ContentTypes.raw) {
       return replaceVariables(staticBody.content || '');
     }
 
     return undefined;
   })();
 
-  const contentType = contentTypeMap[staticBody?.type || ContentTypes.none];
+  const contentType = contentTypeMap[staticBodyType || ContentTypes.none];
   const headers = {
     ...(contentType && { 'Content-Type': contentType }),
     ...(customHeaders || {}),
@@ -230,11 +241,14 @@ export const getHTTPToolList = async (app: AppEntityType, workflow?: AppPublishe
     (workflow ?? (await getAppLatestVersion(String(app._id), app))).nodes
   );
   const toolSet = nodes[0]?.toolConfig?.httpToolSet;
-  const toolList = HttpToolConfigTypeSchema.array().safeParse(
-    toolSet && 'toolList' in toolSet ? toolSet.toolList : undefined
+  const toolList = HttpToolConfigReadSchema.array().safeParse(
+    isPlainRecord(toolSet) ? toolSet.toolList : undefined
   ).data;
   // 只有导入工具有 OpenAPI 原文；历史 Body-only Schema 只补原文明示的非 Body 参数。
-  const apiSchemaStr = toolSet && 'apiSchemaStr' in toolSet ? toolSet.apiSchemaStr : undefined;
+  const apiSchemaStr =
+    isPlainRecord(toolSet) && 'apiSchemaStr' in toolSet && typeof toolSet.apiSchemaStr === 'string'
+      ? toolSet.apiSchemaStr
+      : undefined;
   const pathData =
     toolList?.length && apiSchemaStr?.trim()
       ? // 读取旧配置时，无法解析原文就不猜测补字段，保留存储契约供编辑修复。

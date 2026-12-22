@@ -1,3 +1,4 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,7 +6,6 @@ import { createInstance, type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -17,6 +17,8 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
+import { DatasetConcatModule } from '@fastgpt/global/core/workflow/template/system/datasetConcat';
+import { FormInputNode } from '@fastgpt/global/core/workflow/template/system/interactive/formInput';
 import type { WorkflowCheckIssue } from '@fastgpt/global/core/workflow/type/node';
 import {
   getWorkflowIssueUIStatus,
@@ -153,6 +155,91 @@ describe('renderWorkflowIssueMessage', () => {
         inputKey === 'custom' ? { inputName: label } : { inputNameKey: label }
       );
       expect(renderWorkflowIssueMessage(issue!, i18n.getFixedT('en'))).toContain(expected);
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  it('renders localized dataset quote and form dynamic-option names instead of internal keys', async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'zh-CN',
+      fallbackLng: 'en',
+      defaultNS: 'common',
+      resources: {
+        'zh-CN': { common: readNamespace('zh-CN', 'common') },
+        en: { common: readNamespace('en', 'common') }
+      }
+    });
+
+    const editor = createWorkflowEditor({
+      nodes: [
+        {
+          nodeId: 'concat',
+          name: '知识库搜索引用合并',
+          flowNodeType: DatasetConcatModule.flowNodeType,
+          inputs: DatasetConcatModule.inputs,
+          outputs: DatasetConcatModule.outputs
+        },
+        {
+          nodeId: 'form',
+          name: '表单输入',
+          flowNodeType: FormInputNode.flowNodeType,
+          inputs: FormInputNode.inputs.map((input) =>
+            input.key === NodeInputKeyEnum.userInputForms
+              ? {
+                  ...input,
+                  value: [
+                    {
+                      key: 'city',
+                      label: '城市',
+                      type: FlowNodeInputTypeEnum.select,
+                      listInputType: FlowNodeInputTypeEnum.reference,
+                      listReference: []
+                    },
+                    {
+                      key: 'confirm',
+                      label: 'common:Confirm',
+                      type: FlowNodeInputTypeEnum.select,
+                      listInputType: FlowNodeInputTypeEnum.reference,
+                      listReference: []
+                    }
+                  ]
+                }
+              : input
+          ),
+          outputs: FormInputNode.outputs
+        }
+      ],
+      edges: [],
+      chatConfig: {}
+    });
+
+    try {
+      const issues = editor.getWorkflowIssues().issues;
+      const concatIssue = issues.find(
+        (issue) => issue.nodeId === 'concat' && issue.inputKey === NodeInputKeyEnum.datasetQuoteList
+      );
+      expect(concatIssue).toBeDefined();
+      expect(renderWorkflowIssueMessage(concatIssue!, i18n.getFixedT('zh-CN'))).toBe(
+        '需填写必填项 知识库引用'
+      );
+      expect(renderWorkflowIssueMessage(concatIssue!, i18n.getFixedT('en'))).toContain(
+        readNamespace('en', 'common')['core.workflow.Dataset quote']
+      );
+      expect(renderWorkflowIssueMessage(concatIssue!, i18n.getFixedT('zh-CN'))).not.toContain(
+        NodeInputKeyEnum.datasetQuoteList
+      );
+
+      const formIssues = issues.filter(
+        (issue) =>
+          issue.nodeId === 'form' &&
+          issue.code === WorkflowIssueCode.requiredInputEmpty &&
+          issue.inputKey === NodeInputKeyEnum.userInputForms
+      );
+      expect(
+        formIssues.map((issue) => renderWorkflowIssueMessage(issue, i18n.getFixedT('zh-CN')))
+      ).toEqual(['需填写必填项 城市', '需填写必填项 common:Confirm']);
     } finally {
       editor.dispose();
     }

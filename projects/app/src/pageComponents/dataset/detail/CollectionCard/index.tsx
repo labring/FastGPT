@@ -107,7 +107,8 @@ const CollectionCard = () => {
   const router = useRouter();
   const { toast } = useToast();
   const { t } = useSafeTranslation();
-  const { datasetDetail, loadDatasetDetail } = useContextSelector(DatasetPageContext, (v) => v);
+  const { datasetDetail, loadDatasetDetail, permissionSwitch, runPermissionSwitch } =
+    useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
 
   const [trainingStatesCollection, setTrainingStatesCollection] = useState<{
@@ -282,12 +283,13 @@ const CollectionCard = () => {
 
   /**
    * 开启数据集权限并打开配置窗：物化全部 collection 权限快照 → 刷新知识库详情（开关状态）→ 读取目标详情。
-   * 流程独立于确认框执行，失败由请求层提示，开关保持原值。
+   * 确认框关闭后继续执行。中断时由后台续跑，未完成前按知识库权限读取。
    */
   const { runAsync: enableCollectionPerAndOpen, loading: isEnablingCollectionPer } = useRequest(
     async (collectionId: string) => {
-      await postEnableCollectionPermission({ datasetId: datasetDetail._id });
-      await loadDatasetDetail(datasetDetail._id);
+      await runPermissionSwitch('enable', () =>
+        postEnableCollectionPermission({ datasetId: datasetDetail._id })
+      );
       await loadPermissionCollection(collectionId);
     }
   );
@@ -312,6 +314,7 @@ const CollectionCard = () => {
    * 已开启时直接读取详情并打开。确认框先关闭再执行异步流程，避免弹窗退出期间的状态刷新打断关闭动画。
    */
   const onOpenCollectionPer = (collectionId: string) => {
+    if (permissionSwitch) return;
     permissionTargetIdRef.current = collectionId;
 
     if (datasetDetail.collectionPermissionEnabled === true) {
@@ -366,6 +369,7 @@ const CollectionCard = () => {
       bg: 'primary.100'
     },
     onDrop: async (dragId: string, targetId: string) => {
+      if (permissionSwitch) return;
       const dragCollection = formatCollections.find((item) => item._id === dragId);
       const targetCollection = formatCollections.find((item) => item._id === targetId);
       if (
@@ -389,7 +393,7 @@ const CollectionCard = () => {
     }
   });
 
-  const isLoading = isUpdating || isSyncing || isDropping || isEnablingCollectionPer;
+  const isLoading = isUpdating || isSyncing || isDropping;
 
   const onBatchDownload = () => {
     const downloadableIds = getDownloadableBatchCollectionIds(selectedItems);
@@ -744,6 +748,7 @@ const CollectionCard = () => {
                               {
                                 icon: 'common/file/move',
                                 label: t('common:Move'),
+                                disabled: Boolean(permissionSwitch),
                                 onClick: () =>
                                   setMoveCollectionData({ collectionId: collection._id })
                               },
@@ -765,7 +770,10 @@ const CollectionCard = () => {
                                     {
                                       icon: 'key',
                                       label: t('common:permission.Permission'),
-                                      disabled: isOpeningCollectionPer || isEnablingCollectionPer,
+                                      disabled:
+                                        Boolean(permissionSwitch) ||
+                                        isOpeningCollectionPer ||
+                                        isEnablingCollectionPer,
                                       onClick: () => onOpenCollectionPer(collection._id)
                                     }
                                   ]

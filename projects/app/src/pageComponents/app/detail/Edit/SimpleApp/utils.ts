@@ -41,7 +41,11 @@ import {
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { stripToolInputDefaultMode } from '@fastgpt/global/core/app/formEdit/utils';
+import {
+  resolvePersistedReasoningEffort,
+  splitPersistedReasoningEffort,
+  stripToolInputDefaultMode
+} from '@fastgpt/global/core/app/formEdit/utils';
 
 /** 将简易应用的已存工作流还原为表单；标签过滤版本沿用默认的 structured。 */
 export const appWorkflow2Form = ({
@@ -90,10 +94,13 @@ export const appWorkflow2Form = ({
         node.inputs,
         NodeInputKeyEnum.aiChatReasoning
       );
-      defaultAppForm.aiSettings.aiChatReasoningEffort = findInputValueByKey(
-        node.inputs,
-        NodeInputKeyEnum.aiChatReasoningEffort
+      const { aiChatReasoningEffort, rawAiChatReasoningEffort } = splitPersistedReasoningEffort(
+        findInputValueByKey(node.inputs, NodeInputKeyEnum.aiChatReasoningEffort)
       );
+      defaultAppForm.aiSettings.aiChatReasoningEffort = aiChatReasoningEffort;
+      if (rawAiChatReasoningEffort !== undefined) {
+        defaultAppForm.aiSettings.rawAiChatReasoningEffort = rawAiChatReasoningEffort;
+      }
       defaultAppForm.aiSettings.aiChatTopP = findInputValueByKey(
         node.inputs,
         NodeInputKeyEnum.aiChatTopP
@@ -425,7 +432,7 @@ export function form2AppWorkflow(
           renderTypeList: [FlowNodeInputTypeEnum.hidden],
           label: '',
           valueType: WorkflowIOValueTypeEnum.string,
-          value: formData.aiSettings.aiChatReasoningEffort
+          value: resolvePersistedReasoningEffort(formData.aiSettings)
         },
         {
           key: NodeInputKeyEnum.aiChatTopP,
@@ -890,7 +897,7 @@ export function form2AppWorkflow(
               renderTypeList: [FlowNodeInputTypeEnum.hidden],
               label: '',
               valueType: WorkflowIOValueTypeEnum.string,
-              value: formData.aiSettings.aiChatReasoningEffort
+              value: resolvePersistedReasoningEffort(formData.aiSettings)
             }
           ],
           outputs: ToolCallNode.outputs

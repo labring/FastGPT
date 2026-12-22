@@ -22,7 +22,7 @@ import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
@@ -38,7 +38,7 @@ import {
 import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
-  HttpToolSetRuntimeConfigSchema,
+  HttpToolSetRuntimeConfigReadSchema,
   McpToolSetRuntimeConfigSchema
 } from '@fastgpt/global/core/workflow/type/node';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../resource/service';
@@ -166,7 +166,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     headerSecret,
     customHeaders
   }: {
-    tool: HttpToolConfigType;
+    tool: HttpToolConfigReadType;
     apiSchemaStr?: string;
     baseUrl?: string;
     headerSecret?: StoreSecretValueType | null;
@@ -317,7 +317,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return [[input.key, input.value]];
         })
       );
-      const preparedInvoke = prepareSystemToolInvoke({
+      const preparedInvoke = await prepareSystemToolInvoke({
         appId,
         chatId,
         uId,
@@ -529,7 +529,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         versionId: version,
         app
       });
-      const toolSetData = HttpToolSetRuntimeConfigSchema.safeParse(
+      const toolSetData = HttpToolSetRuntimeConfigReadSchema.safeParse(
         workflow.nodes[0]?.toolConfig?.httpToolSet
       ).data;
       const toolList = await getHTTPToolList(app, workflow);
@@ -538,7 +538,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       }
 
       const httpTool = getToolNameCandidates(toolName)
-        .map((name) => toolList?.find((tool: HttpToolConfigType) => tool.name === name))
+        .map((name) => toolList?.find((tool: HttpToolConfigReadType) => tool.name === name))
         .find(Boolean);
       if (!httpTool) {
         throw new Error(`HTTP tool ${toolName} not found`);

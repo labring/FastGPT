@@ -7,12 +7,13 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/app/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -73,7 +74,6 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
 
   // 持久化与 TTL 共用同一更新判断：avatar 为 null / 空串 / undefined 时均保留原头像，不修改引用也不触发回收。
   const nextAvatar = avatar || undefined;
-
   await runInTransaction(
     async (tx) => {
       const appRepo = injectRepo(AppRepoToken);
@@ -102,11 +102,11 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
         });
       }
 
-      if (nextAvatar) {
+      if (S3AvatarSource.needsManagedAvatarRefresh(nextAvatar, previousApp.previousAvatar)) {
         await getS3AvatarSource().refreshAvatar(nextAvatar, previousApp.previousAvatar, tx);
       }
     },
-    { dialect: 'mongo' }
+    { repos: [AppRepoToken, S3TtlRepoToken] }
   );
 
   updateParentFoldersUpdateTime({

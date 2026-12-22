@@ -6,6 +6,7 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { SubAppIds } from '@fastgpt/global/core/workflow/node/agent/constants';
+import { SubAppRuntimeSchema } from '@fastgpt/service/core/workflow/dispatch/ai/agent/type';
 import {
   getSubapps,
   getExecuteTool
@@ -386,5 +387,29 @@ describe('Agent read_files tool protocol', () => {
 
     expect(result.response).toBe('plain result');
     expect(result.content).toBeUndefined();
+  });
+
+  it('strictly validates SubAppRuntimeSchema dispatch tool type and rejects unknown types', () => {
+    for (const type of ['tool', 'workflow', 'toolWorkflow', 'commercialTool'] as const) {
+      expect(
+        SubAppRuntimeSchema.parse({
+          type,
+          id: 'sub-1',
+          name: 'Sub App'
+        }).type
+      ).toBe(type);
+    }
+
+    for (const invalidType of ['futureTool', 'unknown', '', null, undefined, 42]) {
+      const parsed = SubAppRuntimeSchema.safeParse({
+        type: invalidType,
+        id: 'sub-1',
+        name: 'Sub App'
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.path).toEqual(['type']);
+      }
+    }
   });
 });

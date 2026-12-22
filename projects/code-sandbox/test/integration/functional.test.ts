@@ -6,8 +6,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ProcessPool } from '../../src/pool/process-pool';
-import { useShortTaskTimeout } from '../helpers/task-timeout';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
+import { useShortTaskTimeout } from '../helpers/task-timeout';
 
 // ============================================================
 // 测试用例矩阵类型
@@ -16,7 +16,7 @@ type TestCase = {
   name: string;
   code: string;
   variables?: Record<string, any>;
-  expectTimeout?: boolean;
+  shortTaskTimeout?: boolean;
   expect: {
     success: boolean;
     codeReturn?: any; // 精确匹配
@@ -30,7 +30,7 @@ type TestCase = {
 function runMatrix(getPool: () => ProcessPool | PythonIsolatedRunner, cases: TestCase[]) {
   for (const tc of cases) {
     it(tc.name, async () => {
-      if (tc.expectTimeout) useShortTaskTimeout();
+      if (tc.shortTaskTimeout) useShortTaskTimeout();
       const result = await getPool().execute({
         code: tc.code,
         variables: tc.variables || {}
@@ -353,7 +353,7 @@ describe('JS 功能测试', () => {
         },
         {
           name: '超时',
-          expectTimeout: true,
+          shortTaskTimeout: true,
           code: `async function main() { while(true) {} return {}; }`,
           expect: { success: false, errorMatch: /timed out|timeout/i }
         },
@@ -878,7 +878,7 @@ describe('Python 功能测试', () => {
         },
         {
           name: '超时',
-          expectTimeout: true,
+          shortTaskTimeout: true,
           code: `def main():\n    while True:\n        pass\n    return {}`,
           expect: { success: false, errorMatch: /timed out|timeout/i }
         },

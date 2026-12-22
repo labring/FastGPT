@@ -1,6 +1,6 @@
 ---
 title: V4.18.4
-description: FastGPT V4.18.4 release notes adding value clearing in the Variable Update node, improving chat publish source backfill throughput, and fixing Dataset indexing migration timeouts, concurrent legacy loop isolation, legacy V2 Workflow migration, and Agent version prompt overwrites.
+description: FastGPT V4.18.4 adds variable clearing, improves Workflow scheduling and document parsing, and fixes streamed answers, citations, and chat feedback permissions.
 upgradeTags:
   - In dev
 ---
@@ -10,8 +10,15 @@ upgradeTags:
 ### Compatibility
 
 - **Numeric Clear in the Variable Update node**: Upgrade all Workflow execution instances before publishing Workflows that use the numeric Clear operator (`numberOperator: "clear"`). Before rolling back to an older executor, restore compatible Workflow versions first.
+- **Workflows paused before the upgrade must be run again.** Users who respond to an old prompt will see a message asking them to start a new run. The system won't restart it automatically. After the upgrade, renaming a node preserves the checkpoint. Republishing after changing connections or choices may require a new run, even if a new choice has no outgoing connection.
 
 ## Upgrade guide
+
+Before upgrading or rolling back, let users finish any sessions waiting for a selection or form submission. During a rolling upgrade, route each session to the same service version that paused it. If you use Pro, upgrade or roll back the matching Pro version at the same time. The scheduler update requires no migration of existing Workflow data.
+
+Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
+
+If you deploy from source, build the main application and Workers from the same version and upgrade or roll them back together. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
 
 ### Image updates
 
@@ -22,6 +29,28 @@ upgradeTags:
 ## ⚙️ Improvements
 
 1. **[System & operations]** Improved throughput for the chat and log publish source backfill migration (`20261104_backfill_chat_publish_source`) and deduplicated unchanged failed-record snapshot writes in the migration runner: switched to single-pass range reads, async prefetch pipelining, a bounded outlink cache, and sharded concurrent writes while keeping seamless checkpoint resumption from V4.18.3.
+2. **[Workflows & Agents]** When parallel branches join, the Workflow waits for every upstream branch to finish or be skipped. Notifications inside a loop can run on each iteration. A node that joins branches outside the loop reads only the final iteration's output. To keep earlier results, collect them in a variable inside the loop.
+3. **[Workflows & Agents]** The editor and the publishing API now apply the same Workflow checks. You can save an incomplete draft. Before publishing again, fix automatic loops with no exit, unreachable upstream dependencies, and any inputs that point to missing variables, including optional inputs. Menus can still return to a previous step when each iteration waits for a user selection.
+4. **[Datasets & files]** DOCX parsing now uploads embedded images in parallel to reduce wait times for image-heavy documents while keeping each image in its original position.
+5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
+6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
+7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
+
+The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
+
+| Test scenario                                                  |  Before |   After |       Time saved |
+| -------------------------------------------------------------- | ------: | ------: | ---------------: |
+| Count tokens for a batch of 10 mixed Chinese and English texts | 4.65 ms | 0.16 ms |        About 96% |
+| Prepare 34 documents of varying lengths for reranking          | 2.71 ms | 0.48 ms |        About 82% |
+| Read a 10,000-cell XLSX file                                   |   93 ms |   22 ms |        About 76% |
+| Read a 100-page PDF with Chinese and English text              |  487 ms |  429 ms |        About 12% |
+| Read a 5-page PDF with Chinese and English text                | 22.6 ms | 22.4 ms | Nearly unchanged |
+
+## 🔒 Security fixes
+
+1. **[Teams & permissions]** When full-text viewing is disabled, Dataset citations now show only the chunks cited in the current answer. Citation IDs match regardless of letter case.
+2. **[Teams & permissions]** The app feedback management APIs now reject requests from visitors using shared links. Members and their personal API keys need the **View chat logs** permission. Members with only write access to the app can still annotate their own chats.
+3. **[System & operations]** FastGPT now checks the database server time when reading temporary images, model request records, and S3 upload sessions. Expired records are unavailable even before background cleanup runs.
 
 ## 🐛 Bug fixes
 
@@ -29,3 +58,10 @@ upgradeTags:
 2. **[Workflows & Agents]** Fixed lost entry points and cross-talk when multiple legacy loop nodes run concurrently on a shared runtime graph: each legacy loop now runs on an isolated copy of nodes and edges, refreshes external node outputs before each iteration, commits variable and memory deltas per iteration, and prevents failed or stopped iterations from polluting subsequent runs.
 3. **[Workflows & Agents]** Fixed dropped node settings when loading or migrating legacy V2 Workflows: accurately restores Variable Update input modes, integer settings on parallel nodes, blank max-length limits on form inputs, and default Agent-generated parameters while preserving branch outlets and error-edge order.
 4. **[Workflows & Agents]** Fixed stale skill-tag updates overwriting the new version's system prompt when switching Agent versions, and ensured the editor clears properly when the system prompt changes from non-empty to empty.
+5. **[Workflows & Agents]** Fixed legacy Workflows displaying raw translation keys on start, Plugin input, and Plugin output nodes: import and editor load now migrate legacy template keys to the current ones only when the node type matches, preserving custom names and already translated titles. Empty apps, Plugins, and Plugins created from cURL now reuse the current system node templates.
+6. **[Workflows & Agents]** Fixed legacy V2 Workflows where a child app's system history reference without a saved input mode was misread as a numeric history count: before applying default controls, restore reference mode only for regular child apps with a single `history` (`chatHistory`) input set to `[VARIABLE_NODE_ID, 'histories']`, while keeping existing fallbacks for explicit numeric selections, tool parameters, and custom `histories` variables.
+7. **[Workflows & Agents]** Fixed AI Chat file-input validation failures when importing Workflow JSON explicitly marked `sourceVersion: "4.14.6"`: before normalization drops the original evidence, verify upload settings, start-node outputs, and same-scope visibility. Restore reference mode when uploads are enabled with a single valid static `userFiles` output, or write `[]` when uploads are disabled and `userFiles` is omitted to keep history attachment parsing active.
+8. **[Chat experience]** Fixed an issue where a `<` in streamed reasoning could cause parts of the reasoning or its closing tag to appear in the answer.
+9. **[Chat experience]** Fixed an issue where escaped quotation marks in one suggested follow-up question caused the entire list to disappear.
+10. **[Chat experience]** The Dataset citations panel hides **Open the original text** when a citation has no source file or link. Users with the appropriate permissions can still download data or open the Dataset.
+11. **[Datasets & files]** Folder searches now skip previously visited folders and descend at most 32 levels to prevent circular references or deeply nested folders from stalling retrieval.

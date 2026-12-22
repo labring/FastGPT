@@ -93,6 +93,8 @@
   "dataset_config_item_vlmModel": "이미지 이해 모델",
   "dataset_config_item_websiteConfig": "웹사이트 크롤링 설정",
   "dataset_config_item_externalReadUrl": "외부 미리보기 주소",
+  "dataset_config_item_collectionPermissionEnabled": "문서 권한",
+  "dataset_config_item_collectionPermissionCleanup": "문서 권한 정리 완료",
   "dataset_config_item_apiDatasetServer": "타사 소스 설정",
   "dataset_config_item_autoSync": "자동 동기화",
   "dataset_config_item_syncAll": "전체 동기화",

@@ -8,9 +8,9 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { AIModelDataType, RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppEntityType, AppResourceType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
@@ -23,6 +23,7 @@ import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import { getAppVersionById } from '../../app/version/controller';
+import { resolveAutoRerankModel } from '../../dataset/search/autoRerank';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
 
@@ -61,6 +62,7 @@ const getDynamicResourceTeamId = async ({
 export type WorkflowResourceUserInfo = {
   teamId: string;
   tmbId: string;
+  isAnonymousVisitor?: boolean;
 };
 
 type LoadWorkflowModelBaseParams = {
@@ -101,17 +103,20 @@ export const loadWorkflowModelResource = async <
   type Result = Fallback extends true
     ? Extract<AIModelDataType, { type: T }> | undefined
     : Extract<AIModelDataType, { type: T }>;
-  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const normalizedAppTeamId = normalizeEntityId(String(appTeamId));
+  const normalizedUserTeamId = userInfo.teamId ? normalizeEntityId(String(userInfo.teamId)) : '';
+  const normalizedUserTmbId = userInfo.tmbId ? normalizeEntityId(String(userInfo.tmbId)) : '';
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: normalizedAppTeamId }));
   const context = getWorkflowResourceContext();
   const actor = {
-    teamId: userInfo.teamId,
-    tmbId: userInfo.tmbId,
+    teamId: normalizedUserTeamId,
+    tmbId: normalizedUserTmbId,
     isRoot: context?.isRoot ?? false
   };
   const getAuthHandle = async () =>
-    !userInfo.teamId || userInfo.teamId === appTeamId
+    !normalizedUserTeamId || normalizedUserTeamId === normalizedAppTeamId
       ? appHandle
-      : getTeamModelHandle({ teamId: userInfo.teamId });
+      : getTeamModelHandle({ teamId: normalizedUserTeamId });
 
   try {
     const rawId = typeof modelId === 'string' ? modelId.trim() : '';
@@ -131,8 +136,12 @@ export const loadWorkflowModelResource = async <
     const modelData = resolveHandle.getModelData({ modelId }, { type });
     const resolvedId = rawId || modelData.modelId;
     // ACL 快照与 root 身份都不能授权其他团队的模型；系统工具内部静态资源保留例外。
-    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : userInfo.teamId);
-    if (resourceTeamId && isTeamModel(modelData) && String(modelData.teamId) !== resourceTeamId) {
+    const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : normalizedUserTeamId);
+    if (
+      resourceTeamId &&
+      isTeamModel(modelData) &&
+      normalizeEntityId(String(modelData.teamId)) !== normalizeEntityId(String(resourceTeamId))
+    ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
 
@@ -159,7 +168,7 @@ export const loadWorkflowModelResource = async <
       context?.teamId &&
       defaultModel &&
       isTeamModel(defaultModel) &&
-      String(defaultModel.teamId) !== context.teamId
+      normalizeEntityId(String(defaultModel.teamId)) !== normalizeEntityId(String(context.teamId))
     ) {
       throw new UserError(ModelErrEnum.unAuthModel);
     }
@@ -168,22 +177,68 @@ export const loadWorkflowModelResource = async <
 };
 
 /**
- * 读取工作流使用的知识库。
+ * 跨 Embedding 模型知识库联合检索时，严格解析系统全局默认 Rerank（不再降级 RRF）：
+ * 1. 先查应用目录默认 Rerank，命中当前 WorkflowResourceContext 快照且团队归属合法时直接放行（不依赖 userInfo.tmbId）；
+ * 2. 未命中快照时：若为匿名外链访客（isAnonymousVisitor === true）或无运行人成员身份且非 root，禁止回退成员 ACL（直接抛权限错误）；
+ * 3. 否则回退校验运行人对全局系统默认 Rerank 的使用权；未配置默认模型或无权使用时直接抛出对应业务错误。
+ */
+export const loadWorkflowAutoRerankModelResource = async ({
+  appTeamId,
+  userInfo,
+  modelHandle
+}: {
+  appTeamId: string;
+  userInfo: WorkflowResourceUserInfo;
+  modelHandle?: ModelHandle;
+}): Promise<RerankModelDataType> => {
+  const appHandle = modelHandle ?? (await getTeamModelHandle({ teamId: appTeamId }));
+  const context = getWorkflowResourceContext();
+  const allowMemberFallback =
+    !userInfo.isAnonymousVisitor && Boolean(userInfo.tmbId || context?.isRoot);
+
+  return resolveAutoRerankModel({
+    modelHandle: appHandle,
+    teamBoundaryId: context?.teamId,
+    isSnapshotAuthorized: (normalizedModelId) =>
+      hasWorkflowResource({
+        context,
+        type: 'model',
+        id: normalizedModelId
+      }),
+    loadMemberAuth: allowMemberFallback
+      ? async () => ({
+          actor: {
+            teamId: userInfo.teamId || appTeamId,
+            tmbId: userInfo.tmbId,
+            isRoot: context?.isRoot ?? false
+          },
+          handle:
+            !userInfo.teamId || userInfo.teamId === appTeamId
+              ? appHandle
+              : await getTeamModelHandle({ teamId: userInfo.teamId })
+        })
+      : undefined
+  });
+};
+
+/**
+ * 批量读取工作流使用的全部知识库，按输入去重顺序返回全部已鉴权实体。
  * 全部知识库都核对团队归属，快照只跳过 ACL；未命中快照时按运行人 tmbId 鉴权。
  */
-export const loadWorkflowDatasetResource = async ({
-  datasetId,
-  datasetIds = [datasetId],
+export const loadWorkflowDatasetResources = async ({
+  datasetIds,
   tmbId
 }: {
-  datasetId: string;
-  /** 工作流可能一次使用多个知识库，加载首个实体前需要完整校验未命中快照的知识库权限。 */
-  datasetIds?: string[];
+  datasetIds: string[];
   tmbId?: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const allDatasetIds = Array.from(new Set([datasetId, ...datasetIds]));
-  // 先检查全部未命中项的权限；只需要首个实体来确定检索使用的向量模型。
+  const allDatasetIds = Array.from(
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id).trim())))
+  ).filter(Boolean);
+  if (allDatasetIds.length === 0) {
+    return [];
+  }
   const uncheckedDatasetIds = allDatasetIds.filter(
     (id) => !hasWorkflowResource({ context, type: 'dataset', id })
   );
@@ -201,7 +256,10 @@ export const loadWorkflowDatasetResource = async ({
           ...(context?.isRoot ? { isRoot: true } : {})
         })
       ).dataset;
-      if (resourceTeamId && String(dataset.teamId) !== resourceTeamId) {
+      if (
+        resourceTeamId &&
+        normalizeEntityId(String(dataset.teamId)) !== normalizeEntityId(String(resourceTeamId))
+      ) {
         throw DatasetErrEnum.unAuthDataset;
       }
       return dataset;
@@ -216,10 +274,17 @@ export const loadWorkflowDatasetResource = async ({
           ids: snapshotIds.map(String),
           ...(context?.teamId ? { teamId: String(context.teamId) } : {})
         });
-  const snapshotDatasets = new Map(datasets.map((dataset) => [String(dataset._id), dataset]));
-  if (snapshotIds.some((id) => !snapshotDatasets.has(id))) throw DatasetErrEnum.unExist;
-  const firstIndex = uncheckedDatasetIds.indexOf(datasetId);
-  return firstIndex !== -1 ? authorizedDatasets[firstIndex] : snapshotDatasets.get(datasetId)!;
+  const datasetMap = new Map<
+    string,
+    (typeof datasets)[number] | (typeof authorizedDatasets)[number]
+  >(datasets.map((dataset) => [normalizeEntityId(String(dataset._id)), dataset]));
+  if (snapshotIds.some((id) => !datasetMap.has(id))) throw DatasetErrEnum.unExist;
+
+  uncheckedDatasetIds.forEach((id, index) => {
+    datasetMap.set(id, authorizedDatasets[index]);
+  });
+
+  return allDatasetIds.map((id) => datasetMap.get(id)!);
 };
 
 /**
@@ -248,7 +313,9 @@ export const loadWorkflowAppResource = async ({
       })
     ).app;
     const teamId = await getDynamicResourceTeamId({ context, tmbId });
-    if (teamId && String(app.teamId) !== teamId) throw AppErrEnum.unAuthApp;
+    if (teamId && normalizeEntityId(String(app.teamId)) !== normalizeEntityId(String(teamId))) {
+      throw AppErrEnum.unAuthApp;
+    }
     return app;
   }
 
@@ -274,7 +341,14 @@ export const loadWorkflowSkillResources = async ({
   tmbId: string;
 }) => {
   const context = getWorkflowResourceContext();
-  const uniqueIds = Array.from(new Set(skillIds));
+  const seenSkillIds = new Set<string>();
+  const uniqueIds: string[] = [];
+  for (const skillId of skillIds) {
+    const normalizedId = normalizeEntityId(skillId);
+    if (seenSkillIds.has(normalizedId)) continue;
+    seenSkillIds.add(normalizedId);
+    uniqueIds.push(normalizedId);
+  }
   const resolved = await Promise.all(
     uniqueIds.map(async (skillId) => {
       const fromSnapshot = hasWorkflowResource({ context, type: 'skill', id: skillId });
@@ -305,7 +379,7 @@ export const loadWorkflowSkillResources = async ({
         if (
           teamId &&
           skill.source !== AgentSkillSourceEnum.system &&
-          String(skill.teamId) !== teamId
+          normalizeEntityId(String(skill.teamId)) !== normalizeEntityId(teamId)
         ) {
           throw SkillErrEnum.unAuthSkill;
         }

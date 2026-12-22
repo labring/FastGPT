@@ -396,9 +396,11 @@ export class MongoChatItemRepository
   async deleteBySource({
     sourceType,
     sourceId,
+    limit,
     chatIds,
     tx
   }: ChatItemSourceScope & {
+    limit?: number;
     chatIds?: readonly string[];
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
@@ -407,6 +409,13 @@ export class MongoChatItemRepository
       return 0;
     }
 
+    if (limit !== undefined) {
+      return this.deleteManyPage({
+        filter: { ...sourceFilter, ...(chatIds ? { chatId: { $in: [...chatIds] } } : {}) },
+        limit,
+        txOpts
+      });
+    }
     if (chatIds === undefined) {
       return this.deleteManyCount(sourceFilter, txOpts);
     }

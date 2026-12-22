@@ -1,11 +1,6 @@
 import { AppToolSourceEnum } from '../../../../app/tool/constants';
 import { splitCombineToolId } from '../../../../app/tool/utils';
-import {
-  AGENT_PROMPT_REF_REGEXP,
-  formatRefKey,
-  parseV2RefKey,
-  type AgentPromptRef
-} from './protocol';
+import { formatRefKey, matchAgentPromptRefs, parseV2RefKey, type AgentPromptRef } from './protocol';
 
 export type ParsedLegacyPromptRef = {
   kind: 'legacy';
@@ -175,8 +170,8 @@ export const isBuiltinPromptRefKey = (rawKey: string): boolean => {
 export const hasDebugPromptRef = (text?: string | null): boolean => {
   if (!text) return false;
 
-  for (const match of text.matchAll(AGENT_PROMPT_REF_REGEXP)) {
-    const parsed = parseAgentPromptRefKey(match[1]);
+  for (const match of matchAgentPromptRefs(text)) {
+    const parsed = parseAgentPromptRefKey(match.key);
     const ref =
       parsed.kind === 'v2'
         ? parsed.ref

@@ -1,7 +1,15 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  lockDatasetCollectionForChunkWrite,
+  lockDatasetForIndexWrite
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { documentIndexTrainingModes } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -126,6 +134,7 @@ const retryDocumentTrainingItems = async ({
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return runInTransaction(
     async (tx) => {
+      await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
       const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
       const collection = await datasetCollectionRepo.lockTrainingForRetry({
         teamId: String(teamId),
@@ -248,7 +257,16 @@ const retryDocumentTrainingItems = async ({
       });
       return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        S3TtlRepoToken
+      ],
+      timeoutScope: 'commit'
+    }
   );
 };
 
@@ -297,18 +315,13 @@ export const retryDatasetDocumentTrainingWork = async ({
 };
 
 /** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
-export const cancelDocumentTrainingTask = async (
+const executeCancelDocumentTrainingTask = async (
   { scope, taskId }: { scope: TrainingScope; taskId: string },
-  tx?: DbSession
+  tx: DbSession
 ): Promise<boolean> => {
-  if (!tx) {
-    return runInTransaction((tx) => cancelDocumentTrainingTask({ scope, taskId }, tx), {
-      dialect: 'mongo'
-    });
-  }
   const { teamId, datasetId, collectionId } = scope;
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelIndex = cancelParse
     ? null
     : await datasetDataRepo.findTrainingTaskById({
@@ -337,6 +350,12 @@ export const cancelDocumentTrainingTask = async (
     return false;
   }
 
+  // 排除重复取消后再加锁，以免刷新文档时间。取消解析仍允许退出同步清旧窗口。
+  if (cancelParse) {
+    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
+  } else {
+    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
+  }
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const parseAdmission = cancelParse
     ? await datasetCollectionRepo.findTrainingAdmissionById({
@@ -408,4 +427,29 @@ export const cancelDocumentTrainingTask = async (
   }
   await settleDatasetTrainingRoundAfterWrite(scope, tx);
   return true;
+};
+
+/** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
+export const cancelDocumentTrainingTask = async (
+  { scope, taskId }: { scope: TrainingScope; taskId: string },
+  tx?: DbSession
+): Promise<boolean> => {
+  if (tx) {
+    return executeCancelDocumentTrainingTask({ scope, taskId }, tx);
+  }
+  const { collectionId } = scope;
+  const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  return runInTransaction(
+    (activeTx) => executeCancelDocumentTrainingTask({ scope, taskId }, activeTx),
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        ...(cancelParse ? [] : [VectorTaskRepoToken]),
+        S3TtlRepoToken
+      ]
+    }
+  );
 };

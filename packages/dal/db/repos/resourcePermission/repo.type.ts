@@ -12,6 +12,47 @@ export const ResourcePermissionTypeSchema = strictEnum(PerResourceTypeEnum, {
 export type ResourcePermissionResourceType = z.infer<typeof ResourcePermissionTypeSchema>;
 
 /**
+ * 协作者 ACL 资源类型作用域判定结果：
+ * 显式传入 `resourceType` 时仅按包含集合判定（优先于 `excludeResourceType`）；
+ * 仅传入非空 `excludeResourceType` 时按排除集合判定；两者皆空则覆盖全部资源类型。
+ */
+export type ResourceTypeScopeFilter =
+  | { mode: 'all' }
+  | { mode: 'include'; types: PerResourceTypeEnum[] }
+  | { mode: 'exclude'; types: PerResourceTypeEnum[] };
+
+export const resolveResourceTypeScopeFilter = ({
+  resourceType,
+  excludeResourceType
+}: {
+  resourceType?: PerResourceTypeEnum | readonly PerResourceTypeEnum[];
+  excludeResourceType?: PerResourceTypeEnum | readonly PerResourceTypeEnum[];
+}): ResourceTypeScopeFilter => {
+  if (resourceType !== undefined) {
+    const types = Array.isArray(resourceType) ? Array.from(new Set(resourceType)) : [resourceType];
+    return { mode: 'include', types };
+  }
+  if (excludeResourceType !== undefined) {
+    const types = Array.isArray(excludeResourceType)
+      ? Array.from(new Set(excludeResourceType))
+      : [excludeResourceType];
+    if (types.length > 0) {
+      return { mode: 'exclude', types };
+    }
+  }
+  return { mode: 'all' };
+};
+
+export const resourceTypeScopeMatches = (
+  scope: ResourceTypeScopeFilter,
+  target: PerResourceTypeEnum
+): boolean => {
+  if (scope.mode === 'include') return scope.types.includes(target);
+  if (scope.mode === 'exclude') return !scope.types.includes(target);
+  return true;
+};
+
+/**
  * 写边界角色值校验（保留既有非负安全整数写入契约，与 `UpdateTeamCollaboratorOneBodySchema`
  * 及 `CollaboratorItemSchema` 对齐，兼容旧契约入参及存量超 32 位 ACL 回写）。
  */
@@ -236,6 +277,17 @@ export type ResourcePermissionRepository = {
     } & DbReadOptions
   ) => Promise<ResourcePermissionDTO[]>;
 
+  /** 按 ACL 主键升序分批读取指定资源，供权限快照构建及发布前复核。 */
+  listResourcePage: (
+    params: {
+      teamId: string;
+      resourceType: PerResourceTypeEnum;
+      resourceId: string;
+      afterId?: string;
+      limit: number;
+    } & DbReadOptions
+  ) => Promise<{ items: ResourcePermissionDTO[]; nextCursor?: string }>;
+
   /** 批量读取同一团队同类型多个资源的全部 ACL 行（自动分片防超限）。 */
   findByResourceIds: (
     params: {
@@ -412,12 +464,13 @@ export type ResourcePermissionRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
-  /** 按团队与资源 ID 列表分片批量删除 ACL 行。 */
+  /** 按团队与资源 ID 列表分片批量删除 ACL 行。指定 limit 时仅删除一页，返回实际删除行数。 */
   deleteByResources: (
     params: {
       teamId: string;
       resourceType: PerResourceTypeEnum;
       resourceIds: readonly string[];
+      limit?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 
@@ -440,6 +493,21 @@ export type ResourcePermissionRepository = {
 
   /** 删除整个团队的全部 ACL 行。 */
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+
+  /**
+   * 按协作者与指定资源类型（及可选资源 ID）查询受影响的去重团队 ID 列表。
+   * - 非法 `collaborator` 或非法 `resourceIds`（无合法实体 ID）安全返回 `[]`（与 `deleteCollaborator` 保持一致）；
+   * - 显式传入空数组 `resourceIds: []` 时短路返回 `[]`；省略 `resourceIds` 时扫描该协作者在目标资源类型下的全部行；
+   * - 超出单批上限（1000）的 `resourceIds` 会自动分片查询并对跨片命中的团队 ID 去重；
+   * - 返回规范化小写 24 位十六进制团队 ID 列表，支持透传 `tx` 与 `useReadReplica`。
+   */
+  findDistinctTeamIdsByCollaborator: (
+    params: {
+      collaborator: ResourcePermissionCollaboratorIdInput;
+      resourceType: PerResourceTypeEnum;
+      resourceIds?: readonly string[];
+    } & DbReadOptions
+  ) => Promise<string[]>;
 
   /** 按协作者与可选团队/资源类型/资源 ID 条件批量删除 ACL 行。 */
   deleteCollaborator: (

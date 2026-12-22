@@ -5,6 +5,7 @@ import {
 } from '@/service/core/ai/model/references/impact';
 import replacePersonal from '@/pages/api/core/ai/model/references/replace/personal';
 import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
+import * as rebuild from '@fastgpt/service/core/dataset/training/rebuild';
 import * as rebuildDatasetEmbeddingModule from '@/service/core/dataset/training/rebuildDatasetEmbedding';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -41,6 +42,7 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
@@ -462,42 +464,49 @@ describe('replace personal model references', () => {
         method: 'POST',
         body: { resourceType: 'dataset', items: [{ datasetId: String(dataset._id), replacements }] }
       });
-    const visionFailure = await send(manager, [
-      { slot: 'vlm', from: disabledLlm.modelId, to: textLlm.modelId }
-    ]);
-    expect(visionFailure.data).toMatchObject({
-      completed: false,
-      failedItems: [
-        { id: String(dataset._id), reason: i18nT('config_model:replace_target_requires_vision') }
-      ]
-    });
-    const agent = { slot: 'agent', from: disabledLlm.modelId, to: textLlm.modelId };
-    expect((await send(manager, [agent, index])).data).toMatchObject({ completed: false });
-    await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const visionFailure = await send(manager, [
+        { slot: 'vlm', from: disabledLlm.modelId, to: textLlm.modelId }
+      ]);
+      expect(visionFailure.data).toMatchObject({
+        completed: false,
+        failedItems: [
+          { id: String(dataset._id), reason: i18nT('config_model:replace_target_requires_vision') }
+        ]
+      });
+      const agent = { slot: 'agent', from: disabledLlm.modelId, to: textLlm.modelId };
+      expect((await send(manager, [agent, index])).data).toMatchObject({ completed: false });
+      await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject(modelSlots);
 
-    expect(
-      (
-        await send(manager, [
-          { ...agent, to: upcomingLlm.modelId },
-          { from: disabledLlm.modelId, to: activeLlm.modelId }
-        ])
-      ).data
-    ).toEqual({ completed: true });
-    await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
-      agentModelId: upcomingLlm.modelId,
-      vlmModelId: activeLlm.modelId,
-      vectorModelId: disabledEmbedding.modelId,
-      modelIssues: [
-        { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' },
-        { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
-      ]
-    });
-    expect((await send(owner, [index])).data).toEqual({ completed: true });
-    const rebuilt = await findDatasetRawDoc(dataset._id);
-    expect(rebuilt?.vectorModelId).toBe(activeEmbedding.modelId);
-    expect(rebuilt?.modelIssues).toEqual([
-      { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' }
-    ]);
+      // 前两次校验已用完 manager 的 1 秒写限额（QPS=2），推进到下一秒窗口后继续验证业务替换。
+      vi.advanceTimersByTime(1001);
+      expect(
+        (
+          await send(manager, [
+            { ...agent, to: upcomingLlm.modelId },
+            { from: disabledLlm.modelId, to: activeLlm.modelId }
+          ])
+        ).data
+      ).toEqual({ completed: true });
+      await expect(findDatasetRawDoc(dataset._id)).resolves.toMatchObject({
+        agentModelId: upcomingLlm.modelId,
+        vlmModelId: activeLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId,
+        modelIssues: [
+          { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' },
+          { modelId: disabledEmbedding.modelId, slot: 'embedding', status: 'disabled' }
+        ]
+      });
+      expect((await send(owner, [index])).data).toEqual({ completed: true });
+      const rebuilt = await findDatasetRawDoc(dataset._id);
+      expect(rebuilt?.vectorModelId).toBe(activeEmbedding.modelId);
+      expect(rebuilt?.modelIssues).toEqual([
+        { modelId: upcomingLlm.modelId, slot: 'agent', status: 'upcoming_deprecation' }
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -825,6 +834,22 @@ describe('replace team model references', () => {
     };
     const ready = await createDataset('完成索引');
     const busy = await createDataset('正在训练', true);
+    const preparing = await createDataset('准备首批');
+    await runInTransaction(
+      (tx) =>
+        rebuild.registerRebuild({
+          scope: { teamId: actor.teamId, datasetId: preparing.dataset._id },
+          target: {
+            kind: 'embedding',
+            tmbId: actor.tmbId,
+            vectorModelId: disabledEmbedding.modelId,
+            disableImageIndex: false
+          },
+          tx
+        }),
+      { repos: [DatasetRepoToken] }
+    );
+    const log = vi.spyOn(getLogger(LogCategories.MODULE.AI.CONFIG), 'info');
 
     await expect(
       replaceTeamModelReferences(actor, {
@@ -853,6 +878,12 @@ describe('replace team model references', () => {
     await expect(findDatasetDataDocById(ready.data._id)).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
+    expect(log).toHaveBeenCalledWith(
+      'Team model replacement finished',
+      expect.objectContaining({
+        counts: expect.objectContaining({ busyDatasets: 2 })
+      })
+    );
     await expect(datasetRepo.findById({ id: busy.dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vlmModelId: activeLlm.modelId,
@@ -969,6 +1000,34 @@ describe('replace team model references', () => {
     await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: disabledLlm.modelId,
       vlmModelId: disabledLlm.modelId
+    });
+  });
+
+  it('audits the committed embedding replacement when preparing the first page fails', async () => {
+    const { disabledEmbedding: source, activeEmbedding: target } = createModels();
+    const { _id } = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: 'partial rebuild',
+        vectorModelId: source.modelId
+      }
+    });
+    vi.spyOn(rebuild, 'runRebuild').mockRejectedValueOnce(new Error('prepare failed'));
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: source.modelId, targetModelId: target.modelId }]
+      })
+    ).resolves.toMatchObject({ completed: false });
+    expect((await datasetRepo.findById({ id: _id }))?.vectorModelId).toBe(target.modelId);
+    await expect(
+      findOneTeamAuditDoc({ teamId: actor.teamId, event: AuditEventEnum.REPLACE_MODEL_REFERENCES })
+    ).resolves.toMatchObject({
+      metadata: {
+        result: 'partial',
+        replacements: [`${source.name} (${source.modelId}) → ${target.name} (${target.modelId})`]
+      }
     });
   });
 

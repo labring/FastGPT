@@ -1,6 +1,7 @@
 import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 const mocks = vi.hoisted(() => ({
   authCert: vi.fn(),
@@ -89,5 +90,29 @@ describe('plugin debug channel enable handler', () => {
     const result = await Call(handler, { body: {} });
     expect(result.error).toBe('commercialFeature');
     expect(mocks.pluginClient.createDebugSession).not.toHaveBeenCalled();
+  });
+
+  it('degrades unknown upstream debug channel status to unknown', async () => {
+    mocks.pluginClient.createDebugSession.mockResolvedValueOnce({
+      tmbId: 'tmb_test',
+      source: 'debug:tmbId:tmb_test',
+      status: 'reconnecting',
+      enabled: true,
+      keyId: 'key_test',
+      connectionKey: 'connection_key',
+      createdAt: 1_781_500_000_000,
+      updatedAt: 1_781_500_000_000
+    });
+
+    const res = await Call(handler, {
+      body: {},
+      headers: {
+        host: 'fastgpt.example.com',
+        'x-forwarded-proto': 'https'
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data?.status).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

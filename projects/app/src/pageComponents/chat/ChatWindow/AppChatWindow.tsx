@@ -37,6 +37,7 @@ import { getAppChatSourceKey } from '@/web/core/chat/utils';
 import { useAppChatGenerateStatusSync } from './useAppChatGenerateStatusSync';
 import { postMarkChatRead } from '@/web/core/chat/history/api';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 
 const CustomPluginRunBox = dynamic(() => import('@/pageComponents/chat/CustomPluginRunBox'));
 
@@ -58,6 +59,7 @@ const AppChatWindow = () => {
   const showSkillReferences = useContextSelector(ChatItemContext, (v) => v.showSkillReferences);
   const onChangeChatId = useContextSelector(ChatContext, (v) => v.onChangeChatId);
   const chatBoxData = useContextSelector(ChatItemContext, (v) => v.chatBoxData);
+  const isSupportedAppType = isKnownAppType(chatBoxData.app.type);
   const isCurrentChatReady = chatBoxData.appId === appId && chatBoxData.chatId === chatId;
   const chatWindowTitle = getDisplayHistoryTitle({
     customTitle: currentHistory?.customTitle,
@@ -133,6 +135,9 @@ const AppChatWindow = () => {
       if (!appId) {
         return Promise.reject(new UserError('appId is empty'));
       }
+      if (!isKnownAppType(chatBoxData.app.type)) {
+        return Promise.reject(new UserError(t('app:unknown_app_type_tip')));
+      }
 
       const histories = messages.slice(-1);
       const { responseText } = await streamFetch({
@@ -155,7 +160,16 @@ const AppChatWindow = () => {
 
       return { responseText, isNewChat: forbidLoadChatRef.current };
     },
-    [appId, chatId, forbidLoadChatRef, isShowCite, showSkillReferences, refreshRecentlyUsed]
+    [
+      appId,
+      chatBoxData.app.type,
+      chatId,
+      forbidLoadChatRef,
+      isShowCite,
+      showSkillReferences,
+      refreshRecentlyUsed,
+      t
+    ]
   );
 
   return (
@@ -249,6 +263,21 @@ const AppChatWindow = () => {
             </Flex>
           ))}
 
+        {isCurrentChatReady && !isSupportedAppType && (
+          <Box
+            px={4}
+            py={2}
+            bg={'myGray.50'}
+            borderBottom={'1px solid'}
+            borderColor={'myGray.200'}
+            fontSize={'xs'}
+            color={'myGray.600'}
+            textAlign={'center'}
+          >
+            {t('app:unknown_app_type_tip')}
+          </Box>
+        )}
+
         <Box flex={'1 0 0'} minH={0} minW={0} overflow={'hidden'} bg={'white'}>
           {isPlugin ? (
             <CustomPluginRunBox
@@ -280,7 +309,7 @@ const AppChatWindow = () => {
               }}
               chatType={ChatTypeEnum.chat}
               outLinkAuthData={outLinkAuthData}
-              onStartChat={onStartChat}
+              onStartChat={isSupportedAppType ? onStartChat : undefined}
               onMarkChatRead={postMarkChatRead}
               onChatGenerateStatusChange={onChatGenerateStatusChange}
             />

@@ -27,6 +27,7 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { AppTypeEnum, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import {
   getTemplateMarketItemDetail,
@@ -165,11 +166,14 @@ const CreateAppsPage = () => {
 
         if (templateId) {
           const templateDetail = await getTemplateMarketItemDetail(templateId);
+          if (!isKnownAppType(templateDetail.type) || templateDetail.type !== appType) {
+            throw new Error(t('app:unknown_app_type_tip'));
+          }
           return postCreateApp({
             ...baseParams,
             avatar: templateDetail.avatar,
             name: templateDetail.name,
-            type: appType,
+            type: templateDetail.type,
             nodes: templateDetail.workflow.nodes || [],
             edges: templateDetail.workflow.edges || [],
             chatConfig: templateDetail.workflow.chatConfig || {},
@@ -341,8 +345,10 @@ const CreateAppsPage = () => {
               <Fade in={!isLoadingTemplates && templateData?.list && templateData.list.length > 0}>
                 <SimpleGrid columns={[1, 3]} gridGap={2.5}>
                   {templateData.list.map((item) => {
+                    const canUseTemplate = isKnownAppType(item.type);
                     const experienceUrl = getSafeExperienceUrl(item.experienceUrl);
                     const onCreate = () => {
+                      if (!canUseTemplate) return;
                       if (!creatingTemplateId) {
                         handleSubmit((data) => onClickCreate(data, item.templateId))();
                       }
@@ -385,13 +391,13 @@ const CreateAppsPage = () => {
                         borderRadius={'10px'}
                         border={'1px solid'}
                         borderColor={'myGray.200'}
-                        cursor={experienceUrl ? 'default' : 'pointer'}
+                        cursor={experienceUrl || !canUseTemplate ? 'default' : 'pointer'}
                         boxShadow={'none'}
                         bg={'white'}
                         _hover={cardRevealStyles}
                         sx={{ '&:has(:focus-visible)': cardRevealStyles }}
                         isLoading={creatingTemplateId === item.templateId}
-                        onClick={experienceUrl ? undefined : onCreate}
+                        onClick={experienceUrl || !canUseTemplate ? undefined : onCreate}
                       >
                         <Box
                           position={'relative'}
@@ -467,15 +473,17 @@ const CreateAppsPage = () => {
                                 {t('app:templateMarket.online_preview')}
                               </Flex>
                             )}
-                            <Flex
-                              {...actionBtnProps}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCreate();
-                              }}
-                            >
-                              {t('app:templateMarket.Use')}
-                            </Flex>
+                            {canUseTemplate && (
+                              <Flex
+                                {...actionBtnProps}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCreate();
+                                }}
+                              >
+                                {t('app:templateMarket.Use')}
+                              </Flex>
+                            )}
                           </Flex>
                         </Box>
                       </MyBox>

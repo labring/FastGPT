@@ -1,3 +1,5 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
+import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 import {
   filterExportModules,
@@ -5,7 +7,6 @@ import {
 } from '@/pageComponents/app/detail/WorkflowComponents/utils';
 import { uiWorkflow2StoreWorkflow } from '@/web/core/workflow/editor/codec';
 import { getWorkflowReferenceDisplayLabels } from '@/web/core/workflow/editor/WorkflowFieldScope';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -15,6 +16,7 @@ import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID,
+  VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -24,6 +26,15 @@ import { TextEditorNode } from '@fastgpt/global/core/workflow/template/system/te
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { filterSensitiveNodesData, storeNode2FlowNode } from '@/web/core/workflow/utils';
 import { ChatTestPropsSchema } from '@fastgpt/global/openapi/core/chat/completion/api';
+
+const canvasNodes = (
+  nodes: { data: Omit<FlowNodeItemType, 'id'>; position: { x: number; y: number } }[]
+) =>
+  nodes.map(({ data, position }) => ({
+    id: data.nodeId,
+    data: { ...data, id: data.nodeId },
+    position
+  }));
 
 const parseChatTestWorkflow = (nodes: any[]) =>
   ChatTestPropsSchema.safeParse({
@@ -103,7 +114,7 @@ describe('WorkflowComponents utils', () => {
         querySelector: mockQuerySelector
       } as any;
 
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: '1',
@@ -111,10 +122,10 @@ describe('WorkflowComponents utils', () => {
             name: 'Node 1',
             intro: 'Intro 1',
             avatar: 'avatar1',
-            flowNodeType: FlowNodeTypeEnum.userInput,
-            metadataLocale: 'zh-CN',
+            flowNodeType: FlowNodeTypeEnum.textEditor,
+            metadataLocale: 'zh-CN' as const,
             showStatus: true,
-            version: 1,
+            version: '1',
             inputs: [],
             outputs: [],
             isFolded: false,
@@ -130,17 +141,18 @@ describe('WorkflowComponents utils', () => {
             name: 'Node 2',
             intro: 'Intro 2',
             avatar: 'avatar2',
-            flowNodeType: FlowNodeTypeEnum.userInput,
+            flowNodeType: FlowNodeTypeEnum.textEditor,
             showStatus: true,
             inputs: [],
             outputs: []
           },
           position: { x: 300, y: 100 }
         }
-      ];
+      ]);
 
       const edges = [
         {
+          id: 'edge-1',
           source: '1',
           target: '2',
           sourceHandle: 'source1',
@@ -156,7 +168,7 @@ describe('WorkflowComponents utils', () => {
         name: 'Node 1',
         intro: 'Intro 1',
         avatar: 'avatar1',
-        flowNodeType: FlowNodeTypeEnum.userInput,
+        flowNodeType: FlowNodeTypeEnum.textEditor,
         metadataLocale: 'zh-CN',
         position: { x: 100, y: 100 }
       });
@@ -171,7 +183,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('preserves expanded and stored Agent tools without requiring display-only metadata', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agent',
@@ -225,7 +237,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -254,7 +266,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('normalizes full NodeIO Agent tools without requiring flowNodeType', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agent',
@@ -290,7 +302,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const value = uiWorkflow2StoreWorkflow({ nodes, edges: [] }).nodes[0].inputs[0].value as any;
 
@@ -303,7 +315,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('keeps empty-input Agent tools valid for chat test requests', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agent',
@@ -334,7 +346,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const storedNode = uiWorkflow2StoreWorkflow({ nodes, edges: [] }).nodes[0];
       const value = storedNode.inputs[0].value as any;
@@ -344,7 +356,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('prefers current NodeIO values over stale tool config when saving', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agent',
@@ -383,7 +395,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const value = uiWorkflow2StoreWorkflow({ nodes, edges: [] }).nodes[0].inputs[0].value as any;
 
@@ -392,7 +404,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('keeps the missing-inputs Agent tool marker unchanged', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agent',
@@ -415,7 +427,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const value = uiWorkflow2StoreWorkflow({ nodes, edges: [] }).nodes[0].inputs[0].value as any;
 
@@ -431,7 +443,7 @@ describe('WorkflowComponents utils', () => {
         querySelector: mockQuerySelector
       } as any;
 
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'sourceNode',
@@ -459,10 +471,11 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 300, y: 0 }
         }
-      ];
+      ]);
 
       const edges = [
         {
+          id: 'edge-1',
           source: 'sourceNode',
           target: 'targetNode',
           sourceHandle: 'sourceNode-source-right',
@@ -483,7 +496,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should filter malformed edges that cannot be restored', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'sourceNode',
@@ -510,22 +523,25 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 300, y: 0 }
         }
-      ];
+      ]);
 
       const edges = [
         {
+          id: 'edge-1',
           source: 'sourceNode',
           target: 'targetNode',
           sourceHandle: '',
           targetHandle: 'targetNode-target-left'
         },
         {
+          id: 'edge-2',
           source: 'sourceNode',
           target: 'missingNode',
           sourceHandle: 'sourceNode-source-right',
           targetHandle: 'missingNode-target-left'
         },
         {
+          id: 'edge-3',
           source: 'sourceNode',
           target: 'targetNode',
           sourceHandle: 'sourceNode-source-right',
@@ -546,7 +562,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should keep selected skill snapshot for later server-side save formatting', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'agentNode',
@@ -558,6 +574,8 @@ describe('WorkflowComponents utils', () => {
             inputs: [
               {
                 key: NodeInputKeyEnum.skills,
+                label: 'Skills',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
                 value: [
                   {
                     skillId: 'skill-1',
@@ -577,7 +595,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -598,7 +616,7 @@ describe('WorkflowComponents utils', () => {
 
     it('should keep dataset reference value when saving workflow', () => {
       const referenceValue = ['sourceNode', 'datasets'];
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'sourceNode',
@@ -631,6 +649,7 @@ describe('WorkflowComponents utils', () => {
             inputs: [
               {
                 key: NodeInputKeyEnum.datasetSelectList,
+                label: '',
                 renderTypeList: [
                   FlowNodeInputTypeEnum.selectDataset,
                   FlowNodeInputTypeEnum.reference
@@ -644,12 +663,13 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({
         nodes,
         edges: [
           {
+            id: 'edge-1',
             source: 'sourceNode',
             target: 'datasetNode',
             sourceHandle: 'sourceNode-source-right',
@@ -662,7 +682,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should keep unselectable reference values when saving workflow', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'sourceNode',
@@ -709,18 +729,21 @@ describe('WorkflowComponents utils', () => {
             inputs: [
               {
                 key: 'validSingleReference',
+                label: '',
                 renderTypeList: [FlowNodeInputTypeEnum.reference],
                 valueType: WorkflowIOValueTypeEnum.string,
                 value: ['sourceNode', 'text']
               },
               {
                 key: 'invalidSingleReference',
+                label: '',
                 renderTypeList: [FlowNodeInputTypeEnum.reference],
                 valueType: WorkflowIOValueTypeEnum.string,
                 value: ['missingNode', 'text']
               },
               {
                 key: 'multipleReferences',
+                label: '',
                 renderTypeList: [FlowNodeInputTypeEnum.reference],
                 valueType: WorkflowIOValueTypeEnum.arrayString,
                 value: [
@@ -731,6 +754,7 @@ describe('WorkflowComponents utils', () => {
               },
               {
                 key: 'textareaValue',
+                label: '',
                 renderTypeList: [FlowNodeInputTypeEnum.reference, FlowNodeInputTypeEnum.textarea],
                 selectedType: FlowNodeInputTypeEnum.textarea,
                 valueType: WorkflowIOValueTypeEnum.string,
@@ -741,12 +765,13 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 300, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({
         nodes,
         edges: [
           {
+            id: 'edge-1',
             source: 'sourceNode',
             target: 'targetNode',
             sourceHandle: 'sourceNode-source-right',
@@ -777,7 +802,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should keep loop custom output references to child nodes', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'loopNode',
@@ -822,7 +847,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 100, y: 100 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -830,7 +855,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should keep code node custom input references to its own tool params', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'codeNode',
@@ -861,7 +886,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -872,7 +897,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should preserve a canonical input selection when saving workflow', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'toolNode',
@@ -884,6 +909,7 @@ describe('WorkflowComponents utils', () => {
             inputs: [
               {
                 key: 'query',
+                label: '',
                 renderTypeList: [FlowNodeInputTypeEnum.input],
                 selectedType: FlowNodeInputTypeEnum.input,
                 value: 'test'
@@ -893,7 +919,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -901,7 +927,7 @@ describe('WorkflowComponents utils', () => {
     });
 
     it('should keep selected dataset snapshot for later server-side save formatting', () => {
-      const nodes = [
+      const nodes = canvasNodes([
         {
           data: {
             nodeId: 'datasetNode',
@@ -913,6 +939,7 @@ describe('WorkflowComponents utils', () => {
             inputs: [
               {
                 key: NodeInputKeyEnum.datasetSelectList,
+                label: '',
                 renderTypeList: [
                   FlowNodeInputTypeEnum.selectDataset,
                   FlowNodeInputTypeEnum.reference
@@ -935,7 +962,7 @@ describe('WorkflowComponents utils', () => {
           },
           position: { x: 0, y: 0 }
         }
-      ];
+      ]);
 
       const result = uiWorkflow2StoreWorkflow({ nodes, edges: [] });
 
@@ -957,10 +984,15 @@ describe('WorkflowComponents utils', () => {
     it('should filter dataset search node values', () => {
       const modules = [
         {
+          nodeId: 'node',
+          name: 'Node',
+          outputs: [],
           flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
           inputs: [
             {
               key: NodeInputKeyEnum.datasetSelectList,
+              label: 'Datasets',
+              renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
               value: ['dataset1']
             }
           ]
@@ -976,10 +1008,15 @@ describe('WorkflowComponents utils', () => {
     it('should not modify non-dataset nodes', () => {
       const modules = [
         {
-          flowNodeType: FlowNodeTypeEnum.userInput,
+          nodeId: 'node',
+          name: 'Node',
+          outputs: [],
+          flowNodeType: FlowNodeTypeEnum.textEditor,
           inputs: [
             {
               key: 'someKey',
+              label: 'Input',
+              renderTypeList: [FlowNodeInputTypeEnum.input],
               value: ['value1']
             }
           ]
@@ -1080,20 +1117,23 @@ describe('WorkflowComponents utils', () => {
       const nodeId = 'node1';
       const nodeList: FlowNodeItemType[] = [
         {
+          id: 'node1',
           nodeId: 'node1',
+          flowNodeType: FlowNodeTypeEnum.textEditor,
           name: 'Node 1',
           avatar: 'avatar1',
           inputs: [
             {
               key: 'input1',
               label: 'Input 1',
+              renderTypeList: [FlowNodeInputTypeEnum.input],
               canEdit: true
             }
           ],
           outputs: []
         }
       ];
-      const t = (key: string) => key;
+      const t = ((key: string) => key) as TFunction;
 
       const result = getEditorVariables({
         nodeId,
@@ -1119,7 +1159,7 @@ describe('WorkflowComponents utils', () => {
         nodeId: 'nonexistent',
         getNodeById: () => undefined,
         chatConfig: {},
-        t: (key: string) => key,
+        t: ((key: string) => key) as TFunction,
         getSourceNodeIds: () => []
       });
 
@@ -1186,7 +1226,9 @@ describe('WorkflowComponents utils', () => {
     it('should preserve custom labels while translating system variable labels', () => {
       const nodeList = [
         {
+          id: 'node1',
           nodeId: 'node1',
+          flowNodeType: FlowNodeTypeEnum.textEditor,
           name: 'Node 1',
           inputs: [],
           outputs: []
@@ -1197,13 +1239,15 @@ describe('WorkflowComponents utils', () => {
         nodeId: 'node1',
         getNodeById: (nodeId) => nodeList.find((node) => node.nodeId === nodeId),
         chatConfig: {
-          variables: [{ key: 'name', label: 'name', description: '', type: 'input' }]
+          variables: [
+            { key: 'name', label: 'name', description: '', type: VariableInputEnum.input }
+          ]
         },
-        t: (key: string) =>
+        t: ((key: string) =>
           ({
             name: '名称',
             'workflow:use_user_id': '用户 ID'
-          })[key] || key,
+          })[key] || key) as TFunction,
         getSourceNodeIds: () => []
       });
 
@@ -1216,11 +1260,13 @@ describe('WorkflowComponents utils', () => {
       const customLabel = 'common:Delete';
       const userQuestionLabel = 'common:core.module.input.label.user question';
       const chatConfig = {
-        variables: [{ key: 'topic', label: customLabel, description: '', type: 'input' as const }]
+        variables: [
+          { key: 'topic', label: customLabel, description: '', type: VariableInputEnum.input }
+        ]
       };
       const field = { nodeId: 'answer', fieldKey: NodeInputKeyEnum.answerText };
-      const t = (key: string) =>
-        ({ [userQuestionLabel]: '用户问题', [customLabel]: '删除' })[key] ?? key;
+      const t = ((key: string) =>
+        ({ [userQuestionLabel]: '用户问题', [customLabel]: '删除' })[key] ?? key) as TFunction;
       const runtime = createWorkflowEditor({
         nodes: [
           { ...WorkflowStart, nodeId: 'start', name: '流程开始' },

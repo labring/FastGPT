@@ -203,6 +203,10 @@ export const CreateDatasetWithFilesResponseSchema = z.object({
   }),
   vectorModel: z
     .object({
+      modelId: z.string().optional().meta({
+        example: '68ad85a7463006c963799a06',
+        description: '向量模型 ID'
+      }),
       model: z.string().meta({
         example: 'text-embedding-3-small',
         description: '向量模型名称'
@@ -583,7 +587,7 @@ export type EnableCollectionPermissionResponse = z.infer<
   typeof EnableCollectionPermissionResponseSchema
 >;
 
-/** 关闭 collection 级权限：清理该 dataset 全部 collection 权限配置后置位开关。 */
+/** 关闭 collection 级权限：先关闭开关，再分批清理该 dataset 的 collection 权限配置。 */
 export const DisableCollectionPermissionBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',

@@ -14,7 +14,7 @@ import {
   ChatSourceTypeEnum,
   SUB_AGENT_RUN_STATUS_VALUES
 } from './constants';
-import { FlowNodeTypeEnum } from '../workflow/node/constant';
+import { FlowNodeTypeWriteSchema } from '../workflow/type/node';
 import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
 import { VariableItemTypeSchema } from '../app/variable/type';
@@ -39,8 +39,11 @@ import { WorkflowBuilderVersionSchema } from '../workflow/builder/type';
 import { ChatAgentBuilderVersionSchema } from '../ai/auxiliaryGeneration/chatAgentBuilderVersion';
 import { UserChatSelectSchema } from './input/type';
 import {
+  ChatCompletionMessageParamReadSchema,
   ChatCompletionMessageParamSchema,
+  ChatCompletionToolMessageContentPartReadSchema,
   ChatCompletionToolMessageContentPartSchema,
+  ChatCompletionUserMessageParamReadSchema,
   ChatCompletionUserMessageParamSchema
 } from '../ai/llm/type';
 
@@ -48,7 +51,7 @@ export const ChatHistoryItemResSchema = DispatchNodeResponseSchema.extend({
   nodeId: z.string(),
   id: z.string(),
   parentId: z.string().optional(),
-  moduleType: z.enum(FlowNodeTypeEnum),
+  moduleType: FlowNodeTypeWriteSchema,
   moduleName: z.string(),
   childResponseCount: z.number().optional()
 });
@@ -78,7 +81,7 @@ export const ToolModuleResponseItemSchema = z.object({
   response: z.string().nullish(),
   /** 工具实际返回给模型的结构化内容；response 仅保留展示文本。 */
   content: z
-    .array(ChatCompletionToolMessageContentPartSchema)
+    .array(ChatCompletionToolMessageContentPartReadSchema)
     .optional()
     .meta({ description: '工具实际返回给模型的结构化内容' }),
   subAgentRef: SubAgentToolRefSchema.optional().meta({
@@ -93,6 +96,21 @@ export const ToolModuleResponseItemSchema = z.object({
   functionName: z.string()
 });
 export type ToolModuleResponseItemType = z.infer<typeof ToolModuleResponseItemSchema>;
+
+const ToolModuleResponseItemWriteSchema = ToolModuleResponseItemSchema.extend({
+  content: z
+    .array(ChatCompletionToolMessageContentPartSchema)
+    .optional()
+    .meta({ description: '工具实际返回给模型的结构化内容' })
+});
+
+const SubToolResponseEntryBaseSchema = z.object({
+  id: z.string().min(1),
+  response: z.string(),
+  subAgentRef: SubAgentToolRefSchema.optional().meta({
+    description: '子 Agent 工具恢复完成后回填的执行引用指针'
+  })
+});
 
 /* Sandbox lifecycle phase */
 export type SandboxStatusPhase =
@@ -302,7 +320,7 @@ export const AIChatItemValueSchema = z.object({
     .object({ content: z.string(), source: z.literal('server') })
     .optional()
     .meta({ description: '服务端追加的隐藏 User 指令，按原顺序恢复，不重置历史' }),
-  inputContext: ChatCompletionUserMessageParamSchema.omit({ role: true }).optional().meta({
+  inputContext: ChatCompletionUserMessageParamReadSchema.omit({ role: true }).optional().meta({
     description: '本轮实际消费的 Human 改写输入，保留技能、时间、文件等上下文，不保存历史快照'
   }),
   id: z.string().nullish(),
@@ -314,16 +332,11 @@ export const AIChatItemValueSchema = z.object({
   displayOnly: z.boolean().optional().meta({ description: '子工具展示输出，不进入父模型上下文' }),
   toolResponses: z
     .array(
-      z.object({
-        id: z.string().min(1),
-        response: z.string(),
+      SubToolResponseEntryBaseSchema.extend({
         content: z
-          .array(ChatCompletionToolMessageContentPartSchema)
+          .array(ChatCompletionToolMessageContentPartReadSchema)
           .optional()
-          .meta({ description: '子工具恢复时返回给模型的结构化内容' }),
-        subAgentRef: SubAgentToolRefSchema.optional().meta({
-          description: '子 Agent 工具恢复完成后回填的执行引用指针'
-        })
+          .meta({ description: '子工具恢复时返回给模型的结构化内容' })
       })
     )
     .optional()
@@ -356,7 +369,7 @@ export const AIChatItemValueSchema = z.object({
     description: '旧版 Ask 副本，新消息仅保存 interactive'
   }),
   contextCheckpoint: ContextCheckpointValueSchema.nullish(),
-  contextCheckpointTail: z.array(ChatCompletionMessageParamSchema).optional().meta({
+  contextCheckpointTail: z.array(ChatCompletionMessageParamReadSchema).optional().meta({
     description: '压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离）'
   }),
   contextPrunedToolCalls: z.record(z.string(), z.string()).optional().meta({
@@ -371,6 +384,29 @@ export const AIChatItemValueSchema = z.object({
 });
 
 export type AIChatItemValueItemType = z.infer<typeof AIChatItemValueSchema>;
+
+/** AI 消息步骤写契约：复用 `AIChatItemValueSchema` 结构，将多模态分片边界收紧为严格协议校验，防止写入静默丢弃非法枚举。 */
+export const AIChatItemValueWriteSchema = AIChatItemValueSchema.extend({
+  inputContext: ChatCompletionUserMessageParamSchema.omit({ role: true }).optional().meta({
+    description: '本轮实际消费的 Human 改写输入，保留技能、时间、文件等上下文，不保存历史快照'
+  }),
+  toolResponses: z
+    .array(
+      SubToolResponseEntryBaseSchema.extend({
+        content: z
+          .array(ChatCompletionToolMessageContentPartSchema)
+          .optional()
+          .meta({ description: '子工具恢复时返回给模型的结构化内容' })
+      })
+    )
+    .optional()
+    .meta({ description: '子工具续跑产生的实际结果，补齐原调用，不创建新调用' }),
+  tools: z.array(ToolModuleResponseItemWriteSchema).nullish(),
+  contextCheckpointTail: z.array(ChatCompletionMessageParamSchema).optional().meta({
+    description: '压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离）'
+  }),
+  tool: ToolModuleResponseItemWriteSchema.nullish().meta({ deprecated: true })
+});
 
 /** 面向客户端公开 API 的 AI 消息片段（interactive 使用公开 ClientInteractiveCardSchema，不含服务端内部 parentToolCallId）。 */
 export const ClientAIChatItemValueSchema = AIChatItemValueSchema.extend({

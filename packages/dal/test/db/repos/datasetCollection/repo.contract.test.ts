@@ -11,7 +11,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import {
+  DatasetCollectionTrainingWriteSchema,
+  type DatasetCollectionRepository
+} from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -47,6 +50,50 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
 
   beforeEach(async () => {
     await ctx.clearAll();
+  });
+
+  it('分批恢复文档继承仅影响指定 ID，空页不更新整库', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const tmbId = createEntityId();
+    const [first, second] = await repo.createMany({
+      items: ['first', 'second'].map((name) => ({
+        ...scope,
+        tmbId,
+        name,
+        nameSortKey: name,
+        type: DatasetCollectionTypeEnum.file,
+        inheritPermission: false
+      }))
+    });
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [] });
+    const read = async (id: string) => (await repo.findById({ id }))?.inheritPermission;
+    expect(await read(first._id)).toBe(false);
+    await repo.resetInheritPermissionByDataset({ ...scope, ids: [first._id] });
+    expect(await read(first._id)).toBe(true);
+    expect(await read(second._id)).toBe(false);
+  });
+
+  it('includes marked rows only for whole dataset cleanup and reads just the legacy image reference', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: {
+        _id,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        deleteTime: new Date(),
+        chunkImagePrefixId: 42,
+        metadata: { relatedImgId: 'legacy' }
+      }
+    });
+    const ids = { teamId, collectionIds: [String(_id)] };
+    expect(await repo.deleteByIds(ids)).toBe(0);
+    expect(await repo.listDatasetDeletionBatch({ teamId, datasetId })).toMatchObject([
+      { _id: String(_id), metadata: { relatedImgId: 'legacy' } }
+    ]);
+    expect(await repo.deleteByIds({ ...ids, includeDeleting: true })).toBe(1);
   });
 
   it('creates, reads, updates metadata/nameSortKey, enforces externalFileId uniqueness, and strips nameSortKey from DTOs', async () => {
@@ -191,12 +238,6 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         chunkImagePrefixId: presetId
       })
     ).toBe(true);
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: presetId })
-    ).toEqual({ exists: true, chunkImagePrefixId: presetId });
-    expect(
-      await repo.findChunkImagePrefixId({ teamId, datasetId, collectionId: createEntityId() })
-    ).toEqual({ exists: false });
   });
 
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {
@@ -929,6 +970,36 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(streamed).toEqual([doc._id]);
   });
 
+  it('marks only active pages of one team and dataset, including legacy pages', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const page = {
+      teamId: new Types.ObjectId(scope.teamId),
+      datasetId: new Types.ObjectId(scope.datasetId)
+    };
+    for (const fields of [
+      {},
+      { deleteTime: new Date() },
+      { teamId: new Types.ObjectId() },
+      { datasetId: new Types.ObjectId() }
+    ]) {
+      await ctx.insertRawRow({ table: DatasetColCollectionName, row: { ...page, ...fields } });
+    }
+    await expect(
+      repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: [] })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    await expect(
+      repo.iterateActiveDeletionBatches({ ...scope, teamId: 'invalid' }).next()
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    expect(await repo.markForDeletion({ ...scope, collectionIds: ['invalid'] })).toBe(0);
+    const [pages] = await Array.fromAsync(repo.iterateActiveDeletionBatches(scope));
+    expect(pages).toHaveLength(1);
+    const collectionIds = pages.map((row) => row._id);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(1);
+    expect(await repo.markForDeletion({ ...scope, collectionIds })).toBe(0);
+    expect(await Array.fromAsync(repo.iterateActiveDeletionBatches(scope))).toEqual([]);
+    expect(await repo.listDeletingIds(scope)).toHaveLength(2);
+  });
+
   it('handles chunked $in reads/deletes beyond MAX_MONGO_INSERT_CHUNK_SIZE and bulkUpdateParents partial failures', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -969,12 +1040,58 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     expect(deletedCount).toBe(total);
   });
 
+  it.each(['future_unknown_mode', null])(
+    'keeps pending retraining readable and cancellable with stored split mode %s',
+    async (chunkSplitMode) => {
+      const _id = new Types.ObjectId();
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = String(_id);
+      const retrainSettings = { chunkSplitMode, chunkSize: 500, autoIndexes: false };
+      await ctx.insertRawRow({
+        table: DatasetColCollectionName,
+        row: {
+          _id,
+          teamId: new Types.ObjectId(teamId),
+          datasetId: new Types.ObjectId(datasetId),
+          tmbId: new Types.ObjectId(),
+          name: 'Pending retrain',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'active',
+            usageId: new Types.ObjectId(),
+            revision: 1,
+            parse: { status: 'active', clearBeforePromote: true, retrainSettings }
+          }
+        }
+      });
+
+      const lookup = { teamId, datasetId, id: collectionId };
+      const doc = await repo.findById(lookup);
+      expect(doc?.training?.parse?.retrainSettings).toEqual(retrainSettings);
+      expect(DatasetCollectionTrainingWriteSchema.safeParse(doc?.training).success).toBe(false);
+      const admission = await repo.findTrainingAdmissionById(lookup);
+      expect(admission?.training?.parse).toEqual({ status: 'active', clearBeforePromote: true });
+      const run = await repo.claimTrainingRun({ collectionId, runId: 'retrain-run' });
+      expect(run?.training).toMatchObject({ runId: 'retrain-run', parse: { retrainSettings } });
+      expect(
+        await repo.cancelTrainingTask({ teamId, datasetId, collectionId, cancelParse: true })
+      ).toBe(true);
+      expect((await repo.findById(lookup))?.training?.parse).toBeUndefined();
+    }
+  );
+
   it('enforces parse staging commit pointer (parseRunId) invariants across state transitions, cancel, and team quota pause', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const datasetId = createEntityId();
     const usageId = createEntityId();
 
+    const retrainSettings = {
+      trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+      autoIndexes: false,
+      customPdfParse: false
+    };
     const [promotingDoc, plainParseDoc] = await repo.createMany({
       items: [
         {
@@ -984,11 +1101,14 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
           type: DatasetCollectionTypeEnum.file,
           name: 'Promoting Doc',
           nameSortKey: '0:p:1:promoting doc',
+          trainingType: DatasetCollectionDataProcessModeEnum.qa,
+          qaPrompt: 'old QA prompt',
+          customPdfParse: true,
           training: {
             status: 'active',
             usageId,
             revision: 1,
-            parse: { status: 'active' }
+            parse: { status: 'active', retrainSettings }
           }
         },
         {
@@ -1028,6 +1148,12 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       })
     ).toBe(false);
 
+    expect(await repo.findById({ id: promotingDoc._id, teamId })).toMatchObject({
+      trainingType: DatasetCollectionDataProcessModeEnum.qa,
+      qaPrompt: 'old QA prompt',
+      customPdfParse: true,
+      training: { parse: { retrainSettings } }
+    });
     // 提交暂存指针、预期总数并回写文档元信息；非法 stagedCount 或重复提交必须拒绝
     expect(
       await repo.commitTrainingParseStaging({
@@ -1043,6 +1169,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         runId,
         parseRunId,
         stagedCount: 1200,
+        retrainSettings,
         update: {
           name: 'Renamed After Parse',
           nameSortKey: '0:r:1:renamed after parse',
@@ -1080,6 +1207,9 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     });
     // 提交暂存阶段不提前覆写顶层 hashRawText，仅寄存于 training.parse.pendingHashRawText
     const committedBeforePromote = await repo.findById({ id: promotingDoc._id, teamId });
+    expect(committedBeforePromote).toMatchObject(retrainSettings);
+    expect(committedBeforePromote?.qaPrompt).toBeUndefined();
+    expect(committedBeforePromote?.training?.parse?.retrainSettings).toBeUndefined();
     expect(committedBeforePromote?.hashRawText).toBeUndefined();
     expect(committedBeforePromote?.training?.parse?.pendingHashRawText).toBe('hash-1');
 
@@ -1714,6 +1844,62 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         ]
       });
 
+      const scope = { teamId, datasetId };
+      const page = { ...scope, inclusive: false, limit: 1 };
+      await expect(
+        repo.listRebuildCollections({ ...page, collectionId: '' })
+      ).rejects.toMatchObject({ name: 'BSONError' });
+      const [first] = await repo.listRebuildCollections(page);
+      const cursor = { ...page, collectionId: first._id };
+      expect(await repo.listRebuildCollections({ ...cursor, inclusive: true })).toEqual([first]);
+      const [second] = await repo.listRebuildCollections(cursor);
+      expect(second._id).not.toBe(first._id);
+      for (const params of [page, cursor]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () => repo.listRebuildCollections(params)
+        });
+        expect(explain.usesIndex('fg_dataset_col_rebuild_page')).toBe(true);
+      }
+
+      const training = {
+        status: 'active' as const,
+        revision: 1,
+        usageId: createEntityId(),
+        runId: 'before',
+        runningItems: { [createEntityId()]: TrainingModeEnum.index }
+      };
+      const rebuildScope = { teamId, datasetId: createEntityId() };
+      const [active, deleted, other] = await repo.createMany({
+        items: ['active', 'deleted', 'other'].map((name) => ({
+          ...rebuildScope,
+          tmbId,
+          name,
+          nameSortKey: name,
+          type: DatasetCollectionTypeEnum.file,
+          imageIndex: true,
+          training
+        }))
+      });
+      expect(await repo.markForDeletion({ ...rebuildScope, collectionIds: [deleted._id] })).toBe(1);
+      await repo.prepareRebuildCollections({
+        ...rebuildScope,
+        ids: [active._id, deleted._id],
+        disableImageIndex: true
+      });
+      const prepared = await repo.findById({ id: active._id });
+      expect(prepared?.training).toEqual({
+        status: 'active',
+        revision: 1,
+        usageId: training.usageId
+      });
+      expect(prepared?.imageIndex).toBe(false);
+      expect((await repo.findById({ id: other._id }))?.training).toMatchObject(training);
+      // 软删本身会移除 training，保留下来的图片索引开关可验证重建跳过了该文档。
+      const raw = await model.collection.findOne({ _id: new Types.ObjectId(deleted._id) });
+      expect(raw?.imageIndex).toBe(true);
+
       // 1. 名称排序分页命中 fg_dataset_col_parent_name_sort，无 COLLSCAN
       const explainNameSort = await captureAndExplainMongoQuery({
         model,
@@ -1823,6 +2009,52 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         findOneSpy.mockRestore();
         modelBulkWriteSpy.mockRestore();
       }
+
+      // 复用两条索引样本，跨过批次边界后回滚，所有页面都应继续可用。
+      await repo.createMany({
+        items: Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE - 1 }, (_, i) => ({
+          teamId,
+          tmbId,
+          datasetId,
+          type: DatasetCollectionTypeEnum.file,
+          name: String(i),
+          nameSortKey: String(i)
+        }))
+      });
+      const writes = vi.spyOn(model, 'updateMany');
+      try {
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              for await (const batch of repo.iterateActiveDeletionBatches({ ...scope, tx })) {
+                const collectionIds = batch.map((row) => row._id);
+                expect(await repo.markForDeletion({ ...scope, collectionIds, tx })).toBe(
+                  batch.length
+                );
+              }
+              expect(await repo.listRebuildCollections({ ...page, tx })).toEqual([]);
+              throw new Error('rollback marks');
+            },
+            { repos: [DatasetCollectionRepoToken] }
+          )
+        ).rejects.toThrow('rollback marks');
+        expect(writes).toHaveBeenCalledTimes(2);
+        expect(writes.mock.calls[0][0]).toHaveProperty(
+          '_id.$in.length',
+          MAX_MONGO_INSERT_CHUNK_SIZE
+        );
+        expect(writes.mock.calls[1][0]).toHaveProperty('_id.$in.length', 1);
+        expect(await repo.listDeletingIds(scope)).toEqual([]);
+      } finally {
+        writes.mockRestore();
+      }
+      const scan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => Array.fromAsync(repo.iterateActiveDeletionBatches(scope))
+      });
+      expect(scan.explain.usesIndex('fg_dataset_col_parent_name_sort')).toBe(true);
+      expect(scan.explain.hasSort).toBe(false);
     } finally {
       await harness.close();
     }
@@ -1867,6 +2099,33 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
         expect(created.name).toBe('Hybrid Collection');
 
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.listRebuildCollections({
+            teamId: 'invalid',
+            datasetId,
+            inclusive: false,
+            limit: 1,
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.prepareRebuildCollections({
+            teamId,
+            datasetId,
+            ids: [],
+            disableImageIndex: true,
+            tx
+          })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.listDatasetDeletionBatch({ teamId: 'invalid', datasetId, tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.markForDeletion({ teamId, datasetId, collectionIds: [], tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.iterateActiveDeletionBatches({ teamId, datasetId: 'invalid', tx }).next()
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
         );

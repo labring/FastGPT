@@ -13,6 +13,7 @@ import type { UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api
 import { RebuildEmbeddingBodySchema } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
+  AuthUserTypeEnum,
   ManageRoleVal,
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -30,6 +31,7 @@ import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catal
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { getLegacyDatasetTrainingCollection } from '@test/utils/legacyDatasetTrainingFixture';
+import * as permissionSwitch from '@fastgpt/service/support/permission/collection/enable';
 import {
   disableDatasetCollectionPermissions,
   enableDatasetCollectionPermissions
@@ -41,6 +43,7 @@ import {
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
+import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -396,7 +399,7 @@ describe('update dataset', () => {
     // by the parseHeaderCert mock which grants access based on the auth object
     const apikeyAuth = {
       ...users.members[0],
-      authType: 'apikey' as const,
+      authType: AuthUserTypeEnum.apikey,
       apikey: 'test-api-key'
     };
 
@@ -990,7 +993,7 @@ describe('dataset permission sync switch', () => {
     }
   };
 
-  it('enables collection permissions inside the update transaction and enqueues a full sync', async () => {
+  it('publishes collection permissions together with the managed config and enqueues a full sync', async () => {
     const { owner } = await getFakeUsers(1);
     const teamId = String(owner.teamId);
     const dataset = await createDatasetWithOwnerSnapshot({
@@ -1033,6 +1036,41 @@ describe('dataset permission sync switch', () => {
     expect(enqueueDatasetPermissionSync).toHaveBeenCalledWith({
       datasetId: String(dataset._id)
     });
+  });
+
+  it('托管任务登记后请求中断，只记录已经提交的普通配置', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const dataset = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId: String(owner.tmbId),
+      name: 'before',
+      type: DatasetTypeEnum.dataset
+    });
+    const run = vi
+      .spyOn(permissionSwitch, 'runPermissionSwitch')
+      .mockRejectedValueOnce(new Error('interrupted'));
+    try {
+      const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+        auth: owner,
+        body: { id: dataset._id, name: 'after', ...permissionSyncBody }
+      });
+      expect(res.code).not.toBe(200);
+      expect(await injectRepo(DatasetRepoToken).findById({ id: dataset._id })).toMatchObject({
+        name: 'after',
+        collectionPermissionTask: { enable: true }
+      });
+      const logs = await findTeamAuditDocs({
+        teamId,
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+      });
+      expect(logs.map((log) => log.metadata?.changeItem)).toEqual([
+        'account_team:dataset_config_item_name'
+      ]);
+      expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it('repairs an enabled-permission-sync dataset whose collection flag is still off', async () => {
@@ -1370,6 +1408,41 @@ describe('dataset permission sync switch', () => {
     expect(res.code).toBe(200);
     expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
   });
+});
+
+it('defers website re-chunking until sync and keeps it pending across repeated saves', async () => {
+  const { root, scope } = await createDatasetCollectionFixture();
+  const { datasetId, collectionId } = scope;
+  const models = getModelTestDefaults();
+  await connectionMongo.connection.collection('datasets').updateOne(
+    { _id: new Types.ObjectId(datasetId) },
+    {
+      $set: {
+        type: DatasetTypeEnum.websiteDataset,
+        websiteConfig: { url: 'https://docs.example.org' },
+        agentModelId: models.llm!.modelId,
+        vectorModelId: models.embedding!.modelId,
+        chunkSettings: { chunkSettingMode: 'custom', chunkSize: 512 }
+      }
+    }
+  );
+  const repo = injectRepo(DatasetRepoToken);
+  const save = async (chunkSize: number) => {
+    const res = await Call(updateHandler, {
+      auth: root,
+      body: { id: datasetId, chunkSettings: { chunkSettingMode: 'custom', chunkSize } }
+    });
+    expect(res.code).toBe(200);
+    return repo.findById({ id: datasetId });
+  };
+
+  expect(await save(512)).not.toHaveProperty('websiteRebuildPending', true);
+  expect(await save(1024)).toMatchObject({
+    chunkSettings: { chunkSize: 1024 },
+    websiteRebuildPending: true
+  });
+  expect(await save(1024)).toMatchObject({ websiteRebuildPending: true });
+  expect(await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId })).toBeTruthy();
 });
 
 describe('update dataset audit', () => {

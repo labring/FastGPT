@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from '@fastgpt/service/core/workflow/dispatch/schedule/messages';
 import { ServerResponse } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
@@ -37,6 +38,33 @@ const httpObjects = (headers: Record<string, string> = {}) => {
 };
 
 describe('createApiI18n and translateApiMessage', () => {
+  it.each([
+    [
+      'NEXT_LOCALE=zh-CN',
+      '工作流已达到最大运行步数，请检查循环逻辑',
+      '工作流存在死循环，请修改后重试'
+    ],
+    [
+      'NEXT_LOCALE=en',
+      'The workflow reached its step limit. Check the loop logic.',
+      'The workflow contains an infinite loop. Fix it and try again.'
+    ],
+    [
+      '',
+      'The workflow reached its step limit. Check the loop logic.',
+      'The workflow contains an infinite loop. Fix it and try again.'
+    ]
+  ])('按 Cookie 翻译工作流调度错误，缺省使用英文 %s', async (cookie, steps, loop) => {
+    const http = httpObjects(cookie ? { cookie } : {});
+    await withI18n(http, () => {
+      const error = new UserError(workflowScheduleMessages.stepLimit);
+      jsonRes(http.res, { error });
+      expect(http.res.json).toHaveBeenCalledWith(expect.objectContaining({ message: steps }));
+      const frame = getSseErrorResponse(new UserError(workflowScheduleMessages.deadLoop), http.res);
+      expect(JSON.parse(frame.data).message).toBe(loop);
+    });
+  });
+
   it.each([
     ['zh-CN', '凭证错误'],
     ['en', 'Unauthorized'],
@@ -183,12 +211,19 @@ describe('createApiI18n and translateApiMessage', () => {
     });
     const keys = [
       ...Object.values(WORKFLOW_SERVICE_UNAVAILABLE_I18N_MESSAGES),
+      ...Object.values(workflowScheduleMessages),
+      'common:api_error.workflow_invalid_structure',
+      'common:api_error.workflow_invalid_entry',
+      'common:api_error.workflow_invalid_reference',
       WORKFLOW_INTERRUPTED_I18N_MESSAGE
     ];
     for (const locale of LocaleList) {
       const common = (await generatedLoaders[locale].common()).default;
-      for (const k of keys)
-        expect(common[k.replace(/^common:/, '')], `${locale}:${k}`).toBeTruthy();
+      for (const k of keys) {
+        const message = common[k.replace(/^common:/, '')];
+        expect(message, `${locale}:${k}`).toBeTruthy();
+        expect(message, `${locale}:${k}`).not.toContain('{{');
+      }
     }
   });
 

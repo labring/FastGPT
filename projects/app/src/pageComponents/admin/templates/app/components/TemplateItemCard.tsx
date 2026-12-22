@@ -4,7 +4,7 @@ import type { UpdateTemplateBodyType } from '@fastgpt/global/openapi/admin/app/t
 import { Box, Checkbox, Flex, Switch, Td, Tr } from '@chakra-ui/react';
 import { AppTemplateTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
+import { isKnownAppType, type AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import type {
   DraggableProvided,
@@ -160,7 +160,7 @@ const TemplateCard = ({
       </Td>
       <Td px={0} pl={3}>
         <Box as={'span'} fontWeight={'medium'} color={'myGray.600'}>
-          {appTypeMap[template?.type as keyof typeof appTypeMap]}
+          {isKnownAppType(template?.type) ? appTypeMap[template.type] : t('app:type.Unknown')}
         </Box>
       </Td>
       <Td px={0} pl={3}>

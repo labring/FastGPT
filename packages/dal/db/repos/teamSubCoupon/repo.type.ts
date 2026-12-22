@@ -1,21 +1,29 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { CouponTypeEnum } from '@fastgpt/global/support/wallet/sub/coupon/constants';
-import { PartialCustomSubConfigSchema } from '@fastgpt/global/support/wallet/sub/coupon/type';
-import { SubscriptionGrantPointsSchema } from '@fastgpt/global/support/wallet/sub/type';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  CouponTypeWriteSchema,
+  PartialCustomSubConfigSchema
+} from '@fastgpt/global/support/wallet/sub/coupon/type';
+import {
+  StandardSubLevelWriteSchema,
+  SubscriptionGrantPointsSchema,
+  SubTypeWriteSchema
+} from '@fastgpt/global/support/wallet/sub/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /**
- * 团队兑换码单条套餐权益读契约（宽容兼容历史库中含小数积分、以及非对象 `customConfig` 等旧券值，
- * 例如 v4.18.0 允许额外积分券原样落库 `customConfig: ''`；兑换与展示入口按权益类型按需校验和消费）。
+ * 团队兑换码单条套餐权益读契约（宽容兼容历史库中的小数积分、非对象 `customConfig` 以及未知或空枚举值，
+ * 例如 v4.18.0 允许额外积分券原样落库 `customConfig: ''` 或 `level: ''`；
+ * 保留原始枚举字符串由兑换入口严格校验返回 `CouponErrEnum.invalid`，由列表与详情展示入口按需降级，
+ * 绝不将非法等级静默映射为可发放套餐）。
  */
 export const TeamSubCouponSubReadSchema = z.object({
-  type: z.enum(SubTypeEnum),
+  type: z.string(),
   durationDay: z.number(),
-  level: optionalNullToUndefined(z.enum(StandardSubLevelEnum)),
+  level: optionalNullToUndefined(z.string()),
   extraDatasetSize: optionalNullToUndefined(z.number()),
   totalPoints: optionalNullToUndefined(z.number()),
   customConfig: optionalNullToUndefined(z.unknown())
@@ -25,9 +33,9 @@ export type TeamSubCouponSubDTO = z.infer<typeof TeamSubCouponSubReadSchema>;
 /** 团队兑换码单条套餐权益写契约（严进校验：新发放积分强制非负整数、标准套餐必含等级且共享部分配置校验）。 */
 export const CreateTeamSubCouponSubWriteSchema = z
   .object({
-    type: z.enum(SubTypeEnum),
+    type: SubTypeWriteSchema,
     durationDay: z.number().positive(),
-    level: z.enum(StandardSubLevelEnum).optional(),
+    level: StandardSubLevelWriteSchema.optional(),
     extraDatasetSize: z.number().nonnegative().optional(),
     totalPoints: SubscriptionGrantPointsSchema.optional(),
     customConfig: PartialCustomSubConfigSchema
@@ -51,7 +59,7 @@ export type CreateTeamSubCouponSubWriteInput = z.input<typeof CreateTeamSubCoupo
 export const TeamSubCouponReadSchema = z.object({
   _id: EntityIdSchema,
   key: z.string().min(1),
-  type: optionalNullToUndefined(z.enum(CouponTypeEnum)),
+  type: optionalNullToUndefined(z.string()),
   price: optionalNullToUndefined(z.number()),
   paidAmount: optionalNullToUndefined(z.number()),
   transactionId: optionalNullToUndefined(z.string()),
@@ -77,7 +85,7 @@ export type TeamSubCouponActiveListItemDTO = z.infer<typeof TeamSubCouponActiveL
 export const CreateTeamSubCouponWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   key: z.string().min(1),
-  type: z.enum(CouponTypeEnum),
+  type: CouponTypeWriteSchema,
   price: z.number().nonnegative().optional(),
   paidAmount: z.number().nonnegative().optional(),
   transactionId: z.string().optional(),

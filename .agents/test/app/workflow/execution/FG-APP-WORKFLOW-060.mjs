@@ -6,6 +6,13 @@ import { workflowScenario } from './workflow-api.mjs';
 import { fixtureNode, fixtureEdge, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 import { verifyParallelRetry } from './workflow-parallel-retry.mjs';
 
+/** 同一用例的多个场景共用 HTTP 服务，按会话和节点核对是否重放。 */
+async function countGateCalls(c, { chatId, node }) {
+  return (await c.gateObservations()).filter(
+    (entry) => entry.path === '/count' && entry.body.runId === chatId && entry.body.node === node
+  ).length;
+}
+
 await runNodeCase('FG-APP-WORKFLOW-060', {
   async C1(context) {
     const c = await workflowScenario(context);
@@ -115,7 +122,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
             })),
             edges: data.memoryEdges,
             usageId: data.usageId,
-            skipNodeQueue: data.skipNodeQueue
+            debugCheckpoint: data.debugCheckpoint
           };
         }
         assert.ok(verified, '真实条件节点必须消费更新后的普通值和密码明文');
@@ -247,7 +254,9 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         const written = persisted.rows.filter((row) => row.data.nodeId === id);
         assert.ok(written.length, `${id} 必须通过真实 writer 持久化`);
         assert.equal(new Set(written.map((row) => row.data.id)).size, 1);
-        assert.ok(written.every((row) => row.chatItemDataId === `${c.run}-response`));
+        assert.ok(
+          written.every((row) => row.chatId === run && row.chatItemDataId === `${run}-response`)
+        );
       }
       c.record('工具调用/完成顺序与父差量', { order, ...result });
     }
@@ -257,6 +266,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
     const c = await workflowScenario(context),
       model = await workflowModel(context, c);
     for (const mode of ['error', 'interactive']) {
+      const chatId = c.run + '-' + mode;
       const graph = await c.load('tool-concurrent', { __MODEL_ID__: model.modelId });
       const removed = new Set(['Fast', 'FastGate', 'FastUpdate']);
       graph.nodes = graph.nodes.filter((node) => !removed.has(node.nodeId));
@@ -280,7 +290,12 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
               kind: 'http',
               id: 'StopPoint',
               values: {
-                system_httpReqUrl: c.fixture.workflowRuntime.gateUrl + '/fail'
+                system_httpReqUrl: c.fixture.workflowRuntime.gateUrl + '/fail',
+                // 工具内的输出只在当前工具作用域消费，父流程读取变量提交结果。
+                system_httpJsonBody: JSON.stringify({
+                  runId: chatId,
+                  completed: '{{$CompletedOutput.system_text$}}'
+                })
               }
             })
           : fixtureNode({
@@ -303,13 +318,8 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         fixtureEdge({ source: 'SlowUpdate', target: 'CompletedOutput' }),
         fixtureEdge({ source: 'CompletedOutput', target: 'StopPoint' })
       );
-      graph.nodes
-        .find((node) => node.nodeId === 'ReadVariables')
-        .inputs.find((input) => input.key === 'text').value +=
-        '|completed={{$CompletedOutput.system_text$}}';
-      const appId = await c.create('tool-settlement-' + mode, graph),
-        chatId = c.run + '-' + mode;
-      const result = await c.complete(appId, { chatId, stream: true });
+      const appId = await c.create('tool-settlement-' + mode, graph);
+      const result = await c.complete(appId, { chatId, question: chatId, stream: true });
       assert.equal(result.http, 200);
       assert.equal(result.done, true);
       const stored = await c.persisted(appId, chatId);
@@ -322,10 +332,12 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         )
       );
       if (mode === 'error') {
-        assert.ok(
-          result.text.includes('completed=NODE-OUTPUT-KEPT'),
-          '已完成节点输出按 runner finally 提交，与全局变量事务不同'
+        const attempts = (await c.gateObservations()).filter(
+          (entry) => entry.path === '/fail' && entry.body.runId === chatId
         );
+        assert.ok(attempts.length > 0);
+        for (const attempt of attempts) assert.equal(attempt.body.completed, 'NODE-OUTPUT-KEPT');
+        c.record('失败前工具内已消费的节点输出', attempts);
         assert.ok(result.text.includes('a=A0'));
         assert.ok(stored.rows.some((row) => row.data.nodeId === 'StopPoint' && row.data.errorText));
       } else {
@@ -335,9 +347,8 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
           ),
           '必须真实暂停而非模拟失败'
         );
-        const countBefore = (await c.gateObservations()).filter(
-          (entry) => entry.path === '/count'
-        ).length;
+        const countBefore = await countGateCalls(c, { chatId, node: 'SlowGate' });
+        assert.equal(countBefore, 1);
         const resumed = await c.complete(appId, {
           chatId,
           question: '{"value":"RESUME-RUN"}',
@@ -350,7 +361,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         assert.equal(final.chats[0].variables.a, 'A1');
         assert.equal(final.chats[0].variables.stamp, 'slow');
         assert.equal(
-          (await c.gateObservations()).filter((entry) => entry.path === '/count').length,
+          await countGateCalls(c, { chatId, node: 'SlowGate' }),
           countBefore,
           '恢复不能重放暂停前 gate'
         );
@@ -367,10 +378,11 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
         modelCalls: model.calls
       });
     }
-    return '真实 ToolCall 错误分支保留父变量基线；正常表单暂停提交 A1/slow，同会话恢复后仍可读取且前序 gate 未重跑；已完成节点输出按 finally 保留。';
+    return '真实 ToolCall 错误分支保留父变量基线；正常表单暂停提交 A1/slow，同会话恢复后仍可读取且前序 gate 未重跑；已完成节点输出在工具内可读，失败后仍有持久化记录。';
   },
   async C4(context) {
     const c = await workflowScenario(context);
+    const chatId = c.run + '-checkpoint';
     const graph = await c.load('loop-checkpoint');
     const update = graph.nodes.find((node) => node.nodeId === 'BodyUpdate');
     update.inputs.find((input) => input.key === 'updateList').value[0].value = ['', 'checkpoint'];
@@ -379,7 +391,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
       id: 'Once',
       values: {
         system_httpReqUrl: context.fixture.workflowRuntime.gateUrl + '/count',
-        system_httpJsonBody: JSON.stringify({ runId: c.run, node: 'Once' })
+        system_httpJsonBody: JSON.stringify({ runId: chatId, node: 'Once' })
       },
       extra: { parentNodeId: 'Container' }
     });
@@ -396,7 +408,6 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
       fixtureEdge({ source: 'Once', target: 'BodyUpdate' })
     );
     const appId = await c.create('loop-checkpoint', graph);
-    const chatId = c.run + '-checkpoint';
     const paused = await c.complete(appId, { chatId, stream: true });
     success(paused);
     const pauseState = await c.persisted(appId, chatId);
@@ -407,10 +418,8 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
       ),
       '必须真实停在交互节点'
     );
-    const before = (await c.gateObservations()).filter(
-      (entry) => entry.path === '/count' && entry.body.runId === c.run
-    );
-    assert.equal(before.length, 1);
+    const before = await countGateCalls(c, { chatId, node: 'Once' });
+    assert.equal(before, 1);
     const resumed = await c.complete(appId, {
       chatId,
       question: JSON.stringify({ value: 'RESUME-RUN' }),
@@ -419,13 +428,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
     success(resumed);
     const final = await c.persisted(appId, chatId);
     assert.equal(final.chats[0].variables.a, 'checkpoint');
-    assert.equal(
-      (await c.gateObservations()).filter(
-        (entry) => entry.path === '/count' && entry.body.runId === c.run
-      ).length,
-      1,
-      '恢复不得重放已完成 gate'
-    );
+    assert.equal(await countGateCalls(c, { chatId, node: 'Once' }), 1, '恢复不得重放已完成 gate');
     assert.ok(resumed.text.includes('a=checkpoint'));
     assert.ok(
       !resumed.events.some(
@@ -436,7 +439,7 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
     );
     c.record('暂停/恢复对照', {
       chatId,
-      gateBefore: before.length,
+      gateBefore: before,
       finalGateCount: 1,
       parentA: final.chats[0].variables.a
     });

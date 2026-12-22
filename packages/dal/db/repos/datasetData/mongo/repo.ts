@@ -1,6 +1,10 @@
 import type { AnyBulkWriteOperation, FilterQuery, Types, UpdateQuery } from 'mongoose';
 import z from 'zod';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  EntityIdSchema,
+  EntityIdStringSchema
+} from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   DatasetDataIndexStageEnum,
@@ -39,7 +43,6 @@ import {
   DatasetDataEditableTrainingItemReadSchema,
   DatasetDataEnhancementStateReadSchema,
   DatasetDataHistoryWriteSchema,
-  DatasetDataImageRefReadSchema,
   DatasetDataIndexItemWriteSchema,
   DatasetDataListItemReadSchema,
   DatasetDataQuoteDetailReadSchema,
@@ -65,7 +68,6 @@ import {
   type DatasetDataEditableTrainingItemDTO,
   type DatasetDataEnhancementStateDTO,
   type DatasetDataHistoryWriteInput,
-  type DatasetDataImageRefDTO,
   type DatasetDataIndexItemWriteInput,
   type DatasetDataListItemDTO,
   type DatasetDataQuoteDetailDTO,
@@ -186,12 +188,6 @@ const DATASET_DATA_SYNONYM_SNAPSHOT_PROJECTION = {
   a: 1,
   imageDescMap: 1,
   updateTime: 1
-} as const;
-
-const DATASET_DATA_IMAGE_REF_PROJECTION = {
-  _id: 1,
-  datasetId: 1,
-  imageId: 1
 } as const;
 
 const DATASET_DATA_ARCHIVE_IMAGE_PROJECTION = {
@@ -361,6 +357,8 @@ const buildRebuildableDataMatch = (synonymVersion?: number): FilterQuery<Dataset
 });
 
 /* ===== Aggregation Output Parsers ===== */
+
+const RebuildPageRowSchema = z.object({ _id: EntityIdSchema, collectionId: EntityIdSchema });
 
 const DatasetDataDatasetCountAggRowSchema = z.object({
   _id: EntityIdSchema,
@@ -895,60 +893,6 @@ export class MongoDatasetDataRepository
     });
   }
 
-  async listImageRefsByCollections({
-    teamId,
-    datasetIds,
-    collectionIds,
-    requireImageIdExists = false,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetIds: readonly string[];
-    collectionIds?: readonly string[];
-    requireImageIdExists?: boolean;
-  } & DbReadOptions): Promise<DatasetDataImageRefDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOids = this.validUniqueOids(datasetIds);
-    if (teamOid === null || datasetOids.length === 0) {
-      return [];
-    }
-
-    const datasetFilter = buildEqOrInFilter(datasetOids);
-
-    if (collectionIds !== undefined) {
-      const collectionOids = this.validUniqueOids(collectionIds);
-      if (collectionOids.length === 0) {
-        return [];
-      }
-      return this.findManyByInChunks({
-        values: collectionOids,
-        projection: DATASET_DATA_IMAGE_REF_PROJECTION,
-        readSchema: DatasetDataImageRefReadSchema,
-        readOpts,
-        buildFilter: (collectionFilter) => ({
-          teamId: teamOid,
-          datasetId: datasetFilter,
-          collectionId: collectionFilter,
-          ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
-        })
-      });
-    }
-
-    return this.findManyByInChunks({
-      values: datasetOids,
-      projection: DATASET_DATA_IMAGE_REF_PROJECTION,
-      readSchema: DatasetDataImageRefReadSchema,
-      readOpts,
-      buildFilter: (dsFilter) => ({
-        teamId: teamOid,
-        datasetId: dsFilter,
-        ...(requireImageIdExists ? { imageId: { $exists: true } } : {})
-      })
-    });
-  }
-
   async *iterateArchiveImageFilesByCollectionIds({
     teamId,
     datasetId,
@@ -1344,15 +1288,18 @@ export class MongoDatasetDataRepository
     collectionIds,
     tx
   }: Parameters<DatasetDataRepository['listDeletionBatch']>[0]) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    // 整库按集合索引顺序聚合向量登记，覆盖已失去集合记录的分块。图片由知识库前缀统一回收。
+    const all = collectionIds === 'all';
     const docs = await this.model
       .find(
         {
           teamId: this.oid(teamId),
           datasetId: this.oid(datasetId),
-          collectionId: { $in: this.validUniqueOids(collectionIds) }
+          ...(all ? {} : { collectionId: { $in: this.validUniqueOids(collectionIds) } })
         },
-        { _id: 1, collectionId: 1, imageId: 1, 'indexes.dataId': 1 },
-        this.readOpts({ tx })
+        { _id: 1, collectionId: 1, 'indexes.dataId': 1, ...(all ? {} : { imageId: 1 }) },
+        { ...readOpts, batchSize: 500, ...(all ? { sort: { collectionId: 1 } } : {}) }
       )
       .limit(500)
       .lean();
@@ -1377,13 +1324,15 @@ export class MongoDatasetDataRepository
     ids,
     tx
   }: Parameters<DatasetDataRepository['deleteBatch']>[0]) {
+    // 按本批主键定位。仅用 teamId + datasetId 索引时，每一批都可能扫描全库剩余分块。
+    const txOpts = { ...this.txOpts(tx), hint: { _id: 1 } };
     return this.deleteManyCount(
       {
         teamId: this.oid(teamId),
         datasetId: this.oid(datasetId),
         _id: { $in: this.validUniqueOids(ids) }
       },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
@@ -1797,38 +1746,45 @@ export class MongoDatasetDataRepository
     return this.parseList(rows, GroupIdAggRowSchema).map((row) => row._id);
   }
 
-  async findCollectionIdsWithRebuildableData({
+  async listRebuildPage({
     teamId,
     datasetId,
+    collectionIds: ids,
+    after: cursor,
     synonymVersion,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    synonymVersion?: number;
-  } & DbReadOptions): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return [];
-    }
-
-    const rows = await this.model.aggregate(
-      [
-        {
-          $match: {
-            teamId: teamOid,
-            datasetId: datasetOid,
+    limit,
+    tx
+  }: Parameters<DatasetDataRepository['listRebuildPage']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    // 先统一文档和断点的 ID 格式，避免字符串比较与 Mongo 主键排序不一致。
+    const collectionIds = ids.map((id) => EntityIdStringSchema.parse(id));
+    const after = cursor && {
+      collectionId: EntityIdStringSchema.parse(cursor.collectionId),
+      dataId: EntityIdStringSchema.parse(cursor.dataId)
+    };
+    const read = (pageIds: readonly string[], size: number, dataId?: string) =>
+      this.model
+        .find(
+          {
+            teamId: this.oid(teamId),
+            datasetId: this.oid(datasetId),
+            collectionId: buildEqOrInFilter(pageIds.map((id) => this.oid(id))),
+            ...(dataId && { _id: { $gt: this.oid(dataId) } }),
             ...buildRebuildableDataMatch(synonymVersion)
-          }
-        },
-        { $group: { _id: '$collectionId' } }
-      ],
-      readOpts
-    );
-    return this.parseList(rows, GroupIdAggRowSchema).map((row) => row._id);
+          },
+          { _id: 1, collectionId: 1 },
+          opts
+        )
+        .sort({ collectionId: 1, _id: 1 })
+        .limit(size)
+        .lean();
+
+    // 跨批先通过文档等值 + 分块主键范围定位断点。把两个游标拼成 $or 会重扫大文档前缀。
+    const continuing = after && collectionIds.includes(after.collectionId);
+    const rows = continuing ? await read([after.collectionId], limit, after.dataId) : [];
+    const rest = after ? collectionIds.filter((id) => id > after.collectionId) : collectionIds;
+    if (rows.length < limit && rest.length) rows.push(...(await read(rest, limit - rows.length)));
+    return rows.map((row) => this.parseRow(row, RebuildPageRowSchema));
   }
 
   async listRunnableIndexWork({
@@ -2280,14 +2236,14 @@ export class MongoDatasetDataRepository
   async markCollectionsRebuildPending({
     teamId,
     datasetId,
-    collectionIds,
+    dataIds,
     indexStatus,
     synonymVersion,
     tx
   }: {
     teamId: string;
     datasetId: string;
-    collectionIds: readonly string[];
+    dataIds: readonly string[];
     indexStatus:
       | DatasetDataIndexStageEnum.rebuildIndexPending
       | DatasetDataIndexStageEnum.rebuildSynonymPending;
@@ -2296,8 +2252,8 @@ export class MongoDatasetDataRepository
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    const collectionOids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || datasetOid === null || collectionOids.length === 0) {
+    const dataOids = this.validUniqueOids(dataIds);
+    if (teamOid === null || datasetOid === null || dataOids.length === 0) {
       return 0;
     }
 
@@ -2305,7 +2261,7 @@ export class MongoDatasetDataRepository
       {
         teamId: teamOid,
         datasetId: datasetOid,
-        collectionId: buildEqOrInFilter(collectionOids),
+        _id: buildEqOrInFilter(dataOids),
         ...buildRebuildableDataMatch(synonymVersion)
       },
       {

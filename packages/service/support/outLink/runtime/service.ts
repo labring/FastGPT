@@ -1,3 +1,5 @@
+import { translateApiMessage } from '../../../common/i18n/request';
+import { workflowScheduleMessages } from '../../../core/workflow/dispatch/schedule/messages';
 import { Readable } from 'node:stream';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -243,6 +245,8 @@ export const dispatchOutlinkProviderMessage = <T extends OutlinkAppType>({
   })().catch(onResponseError);
 };
 
+const scheduleMessages = new Set<string>(Object.values(workflowScheduleMessages));
+
 /**
  * Runs a platform-agnostic outlink chat and bridges synchronous workflow events into an ordered
  * response stream.
@@ -250,8 +254,22 @@ export const dispatchOutlinkProviderMessage = <T extends OutlinkAppType>({
 export async function runOutlinkRuntime<T extends OutlinkAppType>({
   outLinkConfig,
   message: { chatId, query, messageId, chatUserId, resolveQuery },
+  translateError = translateApiMessage,
   respond
 }: RunOutlinkRuntimeProps<T>): Promise<OutlinkMessageHandleResult> {
+  // 仅翻译登记过的调度错误，保留普通节点的原始提示和可再次翻译的存储值。
+  const formatFailure = async (error: unknown) => {
+    const message: string = getErrText(error);
+    if (!scheduleMessages.has(message)) return `App run error: ${message}`;
+    try {
+      const text = await translateError(message);
+      if (text && text !== message) return `App run error: ${text}`;
+    } catch (error) {
+      logger.warn('Failed to translate outlink workflow error', { error });
+    }
+    return 'App run error';
+  };
+
   // 分享链接没有用户 Session，使用发布链接绑定的 tmb/team 校验账号可用性
   await assertCancellation({
     teamId: String(outLinkConfig.teamId),
@@ -451,7 +469,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
     if (workflowRuntimeSummary.errorCount > 0) {
       responseController.push({
         type: 'error',
-        content: `App run error: ${getErrText(workflowRuntimeSummary.errorText)}`
+        content: await formatFailure(workflowRuntimeSummary.errorText)
       });
     } else {
       responseController.push({ type: 'done', content: responseContent || DEFAULT_REPLY });
@@ -537,7 +555,7 @@ export async function runOutlinkRuntime<T extends OutlinkAppType>({
 
     responseController ??= createResponseController(respond);
     if (!responseController.terminal) {
-      responseController.push({ type: 'error', content: `App run error: ${getErrText(error)}` });
+      responseController.push({ type: 'error', content: await formatFailure(error) });
     }
     const result = await responseController.result;
     if (!result.success) {

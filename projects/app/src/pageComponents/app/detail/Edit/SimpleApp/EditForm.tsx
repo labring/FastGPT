@@ -14,6 +14,7 @@ import type {
   AppFormEditFormType,
   SelectedToolItemType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useMemo, useState, useTransition } from 'react';
 import OptimizerPopover from '@/components/common/PromptEditor/OptimizerPopover';
@@ -30,6 +31,7 @@ import { TTSTypeEnum } from '@/web/core/app/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { removeSelectedTool, upsertSelectedTool } from '../ChatAgent/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
@@ -204,13 +206,12 @@ const EditForm = ({
                 onChange={({ modelId, maxHistories = 6, ...data }) => {
                   setAppForm((state) => ({
                     ...state,
-                    aiSettings: {
-                      ...state.aiSettings,
+                    aiSettings: mergeAiSettingsFromModal(state.aiSettings, {
                       ...data,
                       modelId,
                       model: undefined,
                       maxHistories
-                    }
+                    })
                   }));
                 }}
               />
@@ -369,6 +370,7 @@ const EditForm = ({
                 similarity={appForm.dataset.similarity}
                 limit={appForm.dataset.limit}
                 usingReRank={appForm.dataset.usingReRank}
+                hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
                 usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
                 queryExtensionModel={
                   appForm.dataset.datasetSearchExtensionModelId ||
@@ -540,6 +542,8 @@ const EditForm = ({
             vectorModel: item.vectorModel,
             error: item.error
           }))}
+          searchMode={appForm.dataset.searchMode}
+          usingReRank={appForm.dataset.usingReRank}
           onClose={onCloseDatasetSelect}
           onChange={(e) => {
             setAppForm((state) => ({
@@ -559,6 +563,7 @@ const EditForm = ({
           maxTokens={tokenLimit}
           showTagFilter={!!feConfigs?.isPlus}
           datasetIds={datasetIds}
+          hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
           tagFilterReferenceList={tagFilterReferenceList}
           onClose={onCloseDatasetParams}
           onSuccess={(e) => {

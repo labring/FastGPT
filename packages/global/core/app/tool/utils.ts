@@ -1,6 +1,6 @@
 import { AppToolSourceEnum } from '../tool/constants';
 import { FlowNodeTypeEnum } from '../../workflow/node/constant';
-import type { NodeToolConfigType } from '../../workflow/type/node';
+import type { NodeToolConfigReadType, NodeToolConfigType } from '../../workflow/type/node';
 import type { SelectedToolItemType } from '../formEdit/type';
 import { hashStr } from '../../../common/string/tools';
 
@@ -289,7 +289,7 @@ export const mergeToolSetChildDescriptions = ({
   savedToolConfig,
   templateToolConfig
 }: {
-  savedToolConfig?: NodeToolConfigType;
+  savedToolConfig?: NodeToolConfigReadType;
   templateToolConfig?: NodeToolConfigType;
 }) => {
   if (!templateToolConfig) return templateToolConfig;

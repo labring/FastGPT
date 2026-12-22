@@ -1,21 +1,30 @@
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
-  assertPhase1APureOceanBaseFailClosed,
+  getOceanBaseExecutor,
+  isOceanBaseUniqueConflictOnKey
+} from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  explainCapturedOceanBaseQueries,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -35,6 +44,11 @@ import {
   s3UploadSessionMongoCollection,
   type S3UploadSessionMongoDoc
 } from '../../../../db/repos/s3UploadSession/mongo/schema';
+import {
+  S3_UPLOAD_SESSION_OCEANBASE_DDL,
+  S3UploadSessionTableName,
+  type S3UploadSessionDatabase
+} from '../../../../db/repos/s3UploadSession/oceanbase/table';
 
 const makeTokenHash = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
 
@@ -55,167 +69,235 @@ const S3_UPLOAD_SESSION_EXPLAIN_PROJECTION = {
   __dbNow: '$$NOW'
 } as const;
 
-describe('S3UploadSessionRepository Phase 1A dialect, hybrid mode & contract backend guards', () => {
+const getCurrentServerNow = async (dialect: ContractBackendContext['dialect']): Promise<Date> => {
+  if (dialect === 'mongo') {
+    return getCurrentMongoServerTime(s3UploadSessionMongoCollection);
+  }
+  const db = getOceanBaseExecutor({ datasource: 'main' });
+  const row = await db
+    .selectNoFrom(() => sql<Date>`UTC_TIMESTAMP(3)`.as('db_now'))
+    .executeTakeFirstOrThrow();
+  return row.db_now;
+};
+
+describe('S3UploadSessionRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
-    const repo = injectRepo(S3UploadSessionRepoToken);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 60_000);
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: {
-              tokenHash: makeTokenHash('failclosed'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/a.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              expiresAt
-            }
-          }),
-        () => repo.findByTokenHash({ tokenHash: makeTokenHash('failclosed') }),
-        () => repo.markUsed({ tokenHash: makeTokenHash('failclosed'), usedAt: now }),
-        () =>
-          repo.markMultipartCompleting({
-            tokenHash: makeTokenHash('failclosed'),
-            completionAttemptId: 'attempt-1'
-          }),
-        () =>
-          repo.markMultipartCompleted({
-            tokenHash: makeTokenHash('failclosed'),
-            completionAttemptId: 'attempt-1',
-            completedAt: now
-          }),
-        () =>
-          repo.markMultipartCompleteFailed({
-            tokenHash: makeTokenHash('failclosed'),
-            completionAttemptId: 'attempt-1',
-            abortedAt: now
-          }),
-        () => repo.markMultipartAborted({ tokenHash: makeTokenHash('failclosed'), abortedAt: now }),
-        () => repo.revoke({ tokenHash: makeTokenHash('failclosed'), revokedAt: now })
-      ],
-      expectedMessagePattern: /S3UploadSessionRepository/
-    });
+  it('declares native OceanBase utf8mb4_bin DDL with CAS multipart columns and fg_ indexes', () => {
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `s3_upload_sessions`'
+    );
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain('`upload_policy` JSON NOT NULL');
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain('`multipart_upload_id` VARCHAR(512) NULL');
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain('`multipart_status` VARCHAR(32) NULL');
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain('`multipart_completing_at` DATETIME(3) NULL');
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_s3_us_token_hash` (`token_hash`)'
+    );
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain('KEY `fg_s3_us_expires_at` (`expires_at`)');
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain(
+      'KEY `fg_s3_us_bucket_obj` (`bucket_name`, `object_key`)'
+    );
+    expect(S3_UPLOAD_SESSION_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase tables & DDLs are configured', () => {
     const backends = createContractBackends({
       mongoCollections: [s3UploadSessionMongoCollection],
+      oceanBaseTables: [S3UploadSessionTableName],
+      oceanBaseDdls: [S3_UPLOAD_SESSION_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
   });
 
-  it('routes to fallbackMongo in OceanBase hybrid mode, supports repos-inferred tx, and rejects OceanBase or log DbSession', async () => {
-    await runPhase1AHybridVerification({
-      collections: [s3UploadSessionMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(S3UploadSessionRepoToken);
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
-        const tokenHash = makeTokenHash('hybrid1');
+  it('compiles UTC_TIMESTAMP(3) TTL queries, JSON payload parsing, BIGINT coercion, and multipart CAS transitions (L0)', async () => {
+    const now = new Date('2026-12-15T10:00:00.123Z');
+    const expiresAt = new Date('2026-12-15T11:00:00.123Z');
+    const validId = createEntityId();
+    const validToken = makeTokenHash('l0valid');
+    const corruptedToken = makeTokenHash('l0bad');
+    const dupToken = makeTokenHash('l0dup');
 
-        // 混合模式下通过 { repos: [S3UploadSessionRepoToken] } 自动推导 mongo 事务并提交。
-        const created = await runInTransaction(
-          async (mongoTx) =>
-            repo.create({
-              data: {
-                tokenHash,
-                bucketName: 'fastgpt-private',
-                objectKey: 'chat/hybrid-1.txt',
-                maxSize: 4096,
-                uploadPolicy: { defaultContentType: 'text/plain' },
-                metadata: { originFilename: 'hybrid-1.txt', customTag: 'v1' },
-                expiresAt
-              },
-              tx: mongoTx
-            }),
-          { repos: [S3UploadSessionRepoToken] }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(created.tokenHash).toBe(tokenHash);
-        expect(await repo.findByTokenHash({ tokenHash })).toEqual(created);
-
-        // 混合模式事务异常回滚验证
-        const rollbackHash = makeTokenHash('hybridrollback');
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.create({
-                data: {
-                  tokenHash: rollbackHash,
-                  bucketName: 'fastgpt-private',
-                  objectKey: 'chat/hybrid-rollback.txt',
-                  maxSize: 4096,
-                  uploadPolicy: { defaultContentType: 'text/plain' },
-                  expiresAt
-                },
-                tx: mongoTx
-              });
-              throw new Error('simulated hybrid rollback');
-            },
-            { repos: [S3UploadSessionRepoToken] }
-          )
-        ).rejects.toThrow('simulated hybrid rollback');
-        expect(await repo.findByTokenHash({ tokenHash: rollbackHash })).toBeNull();
-
-        // 主 OceanBase DbSession 传入 Mongo-only 仓储必须在首行校验阶段 fail-closed 拒绝（含空 tokenHash 早退路径）。
-        await assertRejectsOceanBaseTx((obTx) => repo.findByTokenHash({ tokenHash: '', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: {
-              tokenHash: makeTokenHash('hybridbadtx'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/hybrid-bad.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              expiresAt
-            },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.markUsed({ tokenHash, usedAt: now, tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.revoke({ tokenHash, revokedAt: now, tx: obTx })
-        );
-
-        // 独立 log 数据源 DbSession 传入 main 仓储同样在首行拒绝。
-        await expect(
-          runInTransaction(
-            (logSession) => repo.findByTokenHash({ tokenHash: '', tx: logSession }),
-            {
-              dialect: 'mongo',
-              datasource: 'log'
-            }
-          )
-        ).rejects.toThrow(/datasource mismatch/i);
-        await expect(
-          runInTransaction(
-            (logSession) =>
-              repo.markMultipartAborted({ tokenHash, abortedAt: now, tx: logSession }),
-            { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow(/datasource mismatch/i);
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      const normalized = q.sql.toLowerCase();
+      if (normalized.startsWith('insert into `s3_upload_sessions`')) {
+        if (q.parameters.includes(dupToken)) {
+          throw Object.assign(new Error("Duplicate entry for key 'fg_s3_us_token_hash'"), {
+            code: 'ER_DUP_ENTRY',
+            errno: 1062
+          });
+        }
+        return { rows: [], numAffectedRows: 1n };
       }
+      if (normalized === 'select utc_timestamp(3) as now_utc') {
+        return { rows: [{ now_utc: now }] };
+      }
+      if (normalized.includes('where `token_hash` = ?')) {
+        if (normalized.startsWith('update `s3_upload_sessions`')) {
+          return { rows: [], numAffectedRows: 1n };
+        }
+        const token = q.parameters[0];
+        if (token === corruptedToken) {
+          return {
+            rows: [
+              {
+                _id: 'bad-id',
+                token_hash: corruptedToken,
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/bad.txt',
+                max_size: '1024',
+                upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                file_hint: null,
+                metadata: null,
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null,
+                multipart_upload_id: null,
+                multipart_part_size: null,
+                multipart_total_size: null,
+                multipart_status: null,
+                multipart_completion_attempt_id: null,
+                multipart_completing_at: null,
+                multipart_completed_at: null,
+                multipart_aborted_at: null
+              }
+            ]
+          };
+        }
+        if (token === validToken) {
+          return {
+            rows: [
+              {
+                _id: validId,
+                token_hash: validToken,
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/valid.txt',
+                max_size: '2048',
+                upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                file_hint: JSON.stringify({ filename: 'valid.txt' }),
+                metadata: JSON.stringify({ customKey: 'v1' }),
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null,
+                multipart_upload_id: 'up-1',
+                multipart_part_size: '512',
+                multipart_total_size: '2048',
+                multipart_status: 'active',
+                multipart_completion_attempt_id: null,
+                multipart_completing_at: null,
+                multipart_completed_at: null,
+                multipart_aborted_at: null
+              }
+            ]
+          };
+        }
+        return { rows: [] };
+      }
+      if (normalized.startsWith('delete from `s3_upload_sessions`')) {
+        return { rows: [], numAffectedRows: 3n };
+      }
+      return { rows: [] };
     });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(S3UploadSessionRepoToken);
+
+    const found = await repo.findByTokenHash({ tokenHash: validToken });
+    expect(found?._id).toBe(validId);
+    expect(found?.maxSize).toBe(2048);
+    expect(found?.multipart?.partSize).toBe(512);
+    expect(found?.multipart?.totalSize).toBe(2048);
+    expect(found?.metadata).toEqual({ customKey: 'v1' });
+
+    await expect(repo.findByTokenHash({ tokenHash: corruptedToken })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    expect(
+      await repo.markMultipartCompleting({
+        tokenHash: validToken,
+        completionAttemptId: 'attempt-l0',
+        leaseMs: 30_500
+      })
+    ).toBe('attempt-l0');
+    expect(
+      await repo.markMultipartCompleted({
+        tokenHash: validToken,
+        completionAttemptId: 'attempt-l0',
+        completedAt: now
+      })
+    ).toBe(true);
+    expect(
+      await repo.markMultipartCompleteFailed({
+        tokenHash: validToken,
+        completionAttemptId: 'attempt-l0',
+        abortedAt: now
+      })
+    ).toBe(true);
+    expect(await repo.markMultipartAborted({ tokenHash: validToken, abortedAt: now })).toBe(true);
+    expect(await repo.markUsed({ tokenHash: validToken, usedAt: now })).toBe(true);
+    expect(await repo.revoke({ tokenHash: validToken, revokedAt: now })).toBe(true);
+    expect(await repo.deleteExpiredBefore({ before: now, limit: 10 })).toBe(3);
+    const serverTimeQueriesBefore = queries.filter(
+      (q) => q.sql.toLowerCase() === 'select utc_timestamp(3) as now_utc'
+    ).length;
+    expect(await repo.deleteExpiredBefore({ limit: 10 })).toBe(3);
+    expect(
+      queries.filter((q) => q.sql.toLowerCase() === 'select utc_timestamp(3) as now_utc')
+    ).toHaveLength(serverTimeQueriesBefore + 1);
+    const lastDeleteQuery = queries.at(-1);
+    expect(lastDeleteQuery?.sql.toLowerCase()).toContain('delete from `s3_upload_sessions`');
+    expect(lastDeleteQuery?.parameters[0]).toEqual(now);
+
+    await expect(
+      repo.create({
+        data: {
+          tokenHash: dupToken,
+          bucketName: 'fastgpt-private',
+          objectKey: 'chat/dup.txt',
+          maxSize: 1024,
+          uploadPolicy: { defaultContentType: 'text/plain' },
+          expiresAt
+        }
+      })
+    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+    const casQuery = queries.find((q) =>
+      q.sql.includes(
+        'DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+      )
+    );
+    expect(casQuery).toBeDefined();
+    expect(casQuery?.sql).toContain('`expires_at` > UTC_TIMESTAMP(3)');
+    expect(casQuery?.parameters).toContain(30);
+    expect(casQuery?.parameters).toContain(500_000);
+    const allSql = queries.map((q) => q.sql).join('\n');
+    expect(allSql).toContain('UTC_TIMESTAMP(3)');
+    expect(allSql).not.toContain('NOW(');
   });
 });
 
-describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
+describe('S3UploadSessionRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [s3UploadSessionMongoCollection]
+    mongoCollections: [s3UploadSessionMongoCollection],
+    oceanBaseTables: [S3UploadSessionTableName],
+    oceanBaseDdls: [S3_UPLOAD_SESSION_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -225,7 +307,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 60_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -233,7 +315,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 60_000);
 
       it('normalizes IDs, preserves uploadPolicy/fileHint/metadata dynamic keys/multipart, handles legacy nulls, and enforces strict writes', async () => {
         const explicitId = createEntityId();
@@ -345,8 +427,62 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           await repo.findByTokenHash({ tokenHash: minimal.tokenHash, useReadReplica: true })
         ).toEqual(minimal);
+        expect(minimal.metadata).toBeUndefined();
         expect(await repo.findByTokenHash({ tokenHash: '' })).toBeNull();
         expect(await repo.findByTokenHash({ tokenHash: makeTokenHash('missing') })).toBeNull();
+
+        // 空 metadata: {} 与缺省在 Mongo 和 OceanBase 下均保持 create/findByTokenHash 返回 undefined 且落库省略/NULL，非空键完整保留。
+        const emptyMetaHash = makeTokenHash('empty-meta');
+        const createdEmptyMeta = await repo.create({
+          data: {
+            tokenHash: emptyMetaHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/empty-meta.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            metadata: {},
+            expiresAt
+          }
+        });
+        expect(createdEmptyMeta.metadata).toBeUndefined();
+        const readBackEmptyMeta = await repo.findByTokenHash({ tokenHash: emptyMetaHash });
+        expect(readBackEmptyMeta).not.toBeNull();
+        expect(readBackEmptyMeta!.metadata).toBeUndefined();
+        if (ctx.dialect === 'mongo') {
+          const rawEmptyMetaDoc = await getDbRuntime()
+            .bindMongoModel<
+              S3UploadSessionMongoDoc,
+              Model<S3UploadSessionMongoDoc>
+            >(s3UploadSessionMongoCollection)
+            .collection.findOne({ tokenHash: emptyMetaHash });
+          expect(rawEmptyMetaDoc).not.toBeNull();
+          expect(rawEmptyMetaDoc!.metadata).toBeUndefined();
+        } else {
+          const rawEmptyMetaRow = await getOceanBaseExecutor<S3UploadSessionDatabase>({
+            datasource: 'main'
+          })
+            .selectFrom(S3UploadSessionTableName)
+            .select(['metadata'])
+            .where('token_hash', '=', emptyMetaHash)
+            .executeTakeFirstOrThrow();
+          expect(rawEmptyMetaRow.metadata).toBeNull();
+        }
+
+        const nonEmptyMetaHash = makeTokenHash('non-empty-meta');
+        const createdNonEmptyMeta = await repo.create({
+          data: {
+            tokenHash: nonEmptyMetaHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/non-empty-meta.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            metadata: { source: 'web' },
+            expiresAt
+          }
+        });
+        expect(createdNonEmptyMeta.metadata).toEqual({ source: 'web' });
+        const readBackNonEmptyMeta = await repo.findByTokenHash({ tokenHash: nonEmptyMetaHash });
+        expect(readBackNonEmptyMeta?.metadata).toEqual({ source: 'web' });
 
         // markUsed / revoke 支持幂等更新，未知 tokenHash 返回 false
         const usedAt = new Date('2026-12-01T08:10:00.000Z');
@@ -362,45 +498,75 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(updatedMinimal?.usedAt).toEqual(usedAt);
         expect(updatedMinimal?.revokedAt).toEqual(revokedAt);
 
-        // 历史原始行携带 null 可选字段及嵌套 null 时安全归一化为 undefined，且保留 __v 兼容
+        // 历史原始行携带 null 可选字段及嵌套 null 时安全归一化为 undefined。
         const legacyId = createEntityId();
         const legacyHash = makeTokenHash('legacy1');
         const legacyCreateTime = new Date('2026-12-01T07:00:00.000Z');
-        await ctx.insertRawRow({
-          table: S3UploadSessionCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            tokenHash: legacyHash,
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/legacy.txt',
-            maxSize: 2048,
-            uploadPolicy: {
-              defaultContentType: 'text/plain',
-              allowedExtensions: null,
-              extensionRules: [{ extension: '.txt', source: null, verification: null }],
-              allowedMimeTypes: null,
-              fallbackExtension: null,
-              allowMissingExtension: null,
-              allowAnyFileType: null,
-              textFallbackExtension: null
-            },
-            fileHint: {
-              filename: 'legacy.txt',
-              contentType: null,
-              declaredExtension: null,
-              declaredFilename: null,
-              source: null,
-              size: null
-            },
-            metadata: null,
-            createTime: legacyCreateTime,
-            expiresAt,
-            usedAt: null,
-            revokedAt: null,
-            multipart: null,
-            __v: 0
-          }
-        });
+        const legacyUploadPolicy = {
+          defaultContentType: 'text/plain',
+          allowedExtensions: null,
+          extensionRules: [{ extension: '.txt', source: null, verification: null }],
+          allowedMimeTypes: null,
+          fallbackExtension: null,
+          allowMissingExtension: null,
+          allowAnyFileType: null,
+          textFallbackExtension: null
+        };
+        const legacyFileHint = {
+          filename: 'legacy.txt',
+          contentType: null,
+          declaredExtension: null,
+          declaredFilename: null,
+          source: null,
+          size: null
+        };
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: S3UploadSessionCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  tokenHash: legacyHash,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/legacy.txt',
+                  maxSize: 2048,
+                  uploadPolicy: legacyUploadPolicy,
+                  fileHint: legacyFileHint,
+                  metadata: null,
+                  createTime: legacyCreateTime,
+                  expiresAt,
+                  usedAt: null,
+                  revokedAt: null,
+                  multipart: null,
+                  __v: 0
+                }
+              }
+            : {
+                table: S3UploadSessionTableName,
+                row: {
+                  _id: legacyId,
+                  token_hash: legacyHash,
+                  bucket_name: 'fastgpt-private',
+                  object_key: 'chat/legacy.txt',
+                  max_size: 2048,
+                  upload_policy: JSON.stringify(legacyUploadPolicy),
+                  file_hint: JSON.stringify(legacyFileHint),
+                  metadata: null,
+                  create_time: legacyCreateTime,
+                  expires_at: expiresAt,
+                  used_at: null,
+                  revoked_at: null,
+                  multipart_upload_id: null,
+                  multipart_part_size: null,
+                  multipart_total_size: null,
+                  multipart_status: null,
+                  multipart_completion_attempt_id: null,
+                  multipart_completing_at: null,
+                  multipart_completed_at: null,
+                  multipart_aborted_at: null
+                }
+              }
+        );
         expect(await repo.findByTokenHash({ tokenHash: legacyHash })).toEqual({
           _id: legacyId,
           tokenHash: legacyHash,
@@ -521,100 +687,213 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           )
         ).toBe(true);
 
-        const corruptedFixtures: Array<{ tokenHash: string; row: Record<string, unknown> }> = [
-          {
-            tokenHash: makeTokenHash('badcreatetime'),
-            row: {
+        if (ctx.dialect === 'mongo') {
+          const mongoCorruptedFixtures: Array<{
+            tokenHash: string;
+            row: Record<string, unknown>;
+          }> = [
+            {
               tokenHash: makeTokenHash('badcreatetime'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/corrupt-1.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              createTime: null,
-              expiresAt
-            }
-          },
-          {
-            tokenHash: makeTokenHash('badstringdate'),
-            row: {
+              row: {
+                tokenHash: makeTokenHash('badcreatetime'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/corrupt-1.txt',
+                maxSize: 1024,
+                uploadPolicy: { defaultContentType: 'text/plain' },
+                createTime: null,
+                expiresAt
+              }
+            },
+            {
               tokenHash: makeTokenHash('badstringdate'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/corrupt-2.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              createTime: now,
-              expiresAt: expiresAt.toISOString()
-            }
-          },
-          {
-            tokenHash: makeTokenHash('badusedat'),
-            row: {
+              row: {
+                tokenHash: makeTokenHash('badstringdate'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/corrupt-2.txt',
+                maxSize: 1024,
+                uploadPolicy: { defaultContentType: 'text/plain' },
+                createTime: now,
+                expiresAt: expiresAt.toISOString()
+              }
+            },
+            {
               tokenHash: makeTokenHash('badusedat'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/corrupt-3.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              createTime: now,
-              expiresAt,
-              usedAt: '2026-12-01T00:00:00.000Z'
-            }
-          },
-          {
-            tokenHash: makeTokenHash('badmultipartstatus'),
-            row: {
+              row: {
+                tokenHash: makeTokenHash('badusedat'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/corrupt-3.txt',
+                maxSize: 1024,
+                uploadPolicy: { defaultContentType: 'text/plain' },
+                createTime: now,
+                expiresAt,
+                usedAt: '2026-12-01T00:00:00.000Z'
+              }
+            },
+            {
               tokenHash: makeTokenHash('badmultipartstatus'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/corrupt-4.txt',
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              createTime: now,
-              expiresAt,
-              multipart: {
-                uploadId: 'u-corrupt',
-                partSize: 512,
-                totalSize: 1024,
-                status: 'unknown_status'
+              row: {
+                tokenHash: makeTokenHash('badmultipartstatus'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/corrupt-4.txt',
+                maxSize: 1024,
+                uploadPolicy: { defaultContentType: 'text/plain' },
+                createTime: now,
+                expiresAt,
+                multipart: {
+                  uploadId: 'u-corrupt',
+                  partSize: 512,
+                  totalSize: 1024,
+                  status: 'unknown_status'
+                }
               }
             }
+          ];
+
+          for (const fixture of mongoCorruptedFixtures) {
+            await ctx.insertRawRow({
+              table: S3UploadSessionCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                ...fixture.row
+              }
+            });
+
+            await expect(
+              repo.findByTokenHash({ tokenHash: fixture.tokenHash })
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
           }
-        ];
-
-        for (const fixture of corruptedFixtures) {
-          await ctx.insertRawRow({
-            table: S3UploadSessionCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              ...fixture.row
+        } else {
+          const obCorruptedFixtures: Array<{ tokenHash: string; row: Record<string, unknown> }> = [
+            {
+              tokenHash: makeTokenHash('obbadentityid'),
+              row: {
+                _id: 'corrupted-entity-id',
+                token_hash: makeTokenHash('obbadentityid'),
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/ob-corrupt-1.txt',
+                max_size: 1024,
+                upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                file_hint: null,
+                metadata: null,
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null
+              }
+            },
+            {
+              tokenHash: makeTokenHash('obbadmaxsize'),
+              row: {
+                _id: createEntityId(),
+                token_hash: makeTokenHash('obbadmaxsize'),
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/ob-corrupt-2.txt',
+                max_size: 0,
+                upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                file_hint: null,
+                metadata: null,
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null
+              }
+            },
+            {
+              tokenHash: makeTokenHash('obbadmpstatus'),
+              row: {
+                _id: createEntityId(),
+                token_hash: makeTokenHash('obbadmpstatus'),
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/ob-corrupt-3.txt',
+                max_size: 1024,
+                upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                file_hint: null,
+                metadata: null,
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null,
+                multipart_upload_id: 'u-corrupt',
+                multipart_part_size: 512,
+                multipart_total_size: 1024,
+                multipart_status: 'unknown_status'
+              }
+            },
+            {
+              tokenHash: makeTokenHash('obbadpolicytype'),
+              row: {
+                _id: createEntityId(),
+                token_hash: makeTokenHash('obbadpolicytype'),
+                bucket_name: 'fastgpt-private',
+                object_key: 'chat/ob-corrupt-4.txt',
+                max_size: 1024,
+                upload_policy: JSON.stringify('corrupted-policy'),
+                file_hint: null,
+                metadata: null,
+                create_time: now,
+                expires_at: expiresAt,
+                used_at: null,
+                revoked_at: null
+              }
             }
-          });
+          ];
 
-          await expect(
-            repo.findByTokenHash({ tokenHash: fixture.tokenHash })
-          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          for (const fixture of obCorruptedFixtures) {
+            await ctx.insertRawRow({
+              table: S3UploadSessionTableName,
+              row: fixture.row
+            });
+
+            await expect(
+              repo.findByTokenHash({ tokenHash: fixture.tokenHash })
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          }
         }
 
         // 跨版本未知规则来源与文件提示来源在读路径安全归约为 undefined，未知安全校验模式仍 fail-closed 抛错。
         const futureSourceToken = makeTokenHash('futuresource');
-        await ctx.insertRawRow({
-          table: S3UploadSessionCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tokenHash: futureSourceToken,
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/future-source.txt',
-            maxSize: 1024,
-            uploadPolicy: {
-              defaultContentType: 'text/plain',
-              extensionRules: [{ extension: '.txt', source: 'future-plugin', verification: 'text' }]
-            },
-            fileHint: {
-              filename: 'future-source.txt',
-              source: 'future-origin'
-            },
-            createTime: now,
-            expiresAt
-          }
-        });
+        const futureUploadPolicy = {
+          defaultContentType: 'text/plain',
+          extensionRules: [{ extension: '.txt', source: 'future-plugin', verification: 'text' }]
+        };
+        const futureFileHint = {
+          filename: 'future-source.txt',
+          source: 'future-origin'
+        };
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: S3UploadSessionCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tokenHash: futureSourceToken,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/future-source.txt',
+                  maxSize: 1024,
+                  uploadPolicy: futureUploadPolicy,
+                  fileHint: futureFileHint,
+                  createTime: now,
+                  expiresAt
+                }
+              }
+            : {
+                table: S3UploadSessionTableName,
+                row: {
+                  _id: createEntityId(),
+                  token_hash: futureSourceToken,
+                  bucket_name: 'fastgpt-private',
+                  object_key: 'chat/future-source.txt',
+                  max_size: 1024,
+                  upload_policy: JSON.stringify(futureUploadPolicy),
+                  file_hint: JSON.stringify(futureFileHint),
+                  metadata: null,
+                  create_time: now,
+                  expires_at: expiresAt,
+                  used_at: null,
+                  revoked_at: null
+                }
+              }
+        );
         const futureSourceDoc = await repo.findByTokenHash({ tokenHash: futureSourceToken });
         expect(futureSourceDoc).not.toBeNull();
         expect(futureSourceDoc!.uploadPolicy.extensionRules).toEqual([
@@ -692,56 +971,117 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByTokenHash({ tokenHash: badHintSourceToken })).toBeNull();
 
         const badVerificationToken = makeTokenHash('badverification');
-        await ctx.insertRawRow({
-          table: S3UploadSessionCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tokenHash: badVerificationToken,
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/bad-verify.txt',
-            maxSize: 1024,
-            uploadPolicy: {
-              defaultContentType: 'text/plain',
-              extensionRules: [{ extension: '.txt', verification: 'future-scan' }]
-            },
-            createTime: now,
-            expiresAt
-          }
-        });
+        const badVerificationPolicy = {
+          defaultContentType: 'text/plain',
+          extensionRules: [{ extension: '.txt', verification: 'future-scan' }]
+        };
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: S3UploadSessionCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tokenHash: badVerificationToken,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/bad-verify.txt',
+                  maxSize: 1024,
+                  uploadPolicy: badVerificationPolicy,
+                  createTime: now,
+                  expiresAt
+                }
+              }
+            : {
+                table: S3UploadSessionTableName,
+                row: {
+                  _id: createEntityId(),
+                  token_hash: badVerificationToken,
+                  bucket_name: 'fastgpt-private',
+                  object_key: 'chat/bad-verify.txt',
+                  max_size: 1024,
+                  upload_policy: JSON.stringify(badVerificationPolicy),
+                  file_hint: null,
+                  metadata: null,
+                  create_time: now,
+                  expires_at: expiresAt,
+                  used_at: null,
+                  revoked_at: null
+                }
+              }
+        );
         await expect(
           repo.findByTokenHash({ tokenHash: badVerificationToken })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 已过期会话（expiresAt <= $$NOW）即使尚未被后台 TTL 清扫也必须立即拦截返回 null，且未过期会话正常返回
-        const serverNow = await getCurrentMongoServerTime(s3UploadSessionMongoCollection);
+        // 已过期会话（expiresAt <= dbNow）即使尚未被后台 TTL 清扫也必须立即拦截返回 null，且未过期会话正常返回
+        const serverNow = await getCurrentServerNow(ctx.dialect);
         const expiredHash = makeTokenHash('inlinettlexpired');
         const activeHash = makeTokenHash('inlinettlactive');
-        await ctx.insertRawRow({
-          table: S3UploadSessionCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tokenHash: expiredHash,
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/expired.txt',
-            maxSize: 1024,
-            uploadPolicy: { defaultContentType: 'text/plain' },
-            createTime: new Date(serverNow.getTime() - 10_000),
-            expiresAt: new Date(serverNow.getTime() - 1_500)
-          }
-        });
-        await ctx.insertRawRow({
-          table: S3UploadSessionCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tokenHash: activeHash,
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/active.txt',
-            maxSize: 1024,
-            uploadPolicy: { defaultContentType: 'text/plain' },
-            createTime: new Date(serverNow.getTime() - 10_000),
-            expiresAt: new Date(serverNow.getTime() + 60 * 60 * 1000)
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: S3UploadSessionCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tokenHash: expiredHash,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/expired.txt',
+                  maxSize: 1024,
+                  uploadPolicy: { defaultContentType: 'text/plain' },
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiresAt: new Date(serverNow.getTime() - 1_500)
+                }
+              }
+            : {
+                table: S3UploadSessionTableName,
+                row: {
+                  _id: createEntityId(),
+                  token_hash: expiredHash,
+                  bucket_name: 'fastgpt-private',
+                  object_key: 'chat/expired.txt',
+                  max_size: 1024,
+                  upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                  file_hint: null,
+                  metadata: null,
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expires_at: new Date(serverNow.getTime() - 1_500),
+                  used_at: null,
+                  revoked_at: null
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: S3UploadSessionCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tokenHash: activeHash,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/active.txt',
+                  maxSize: 1024,
+                  uploadPolicy: { defaultContentType: 'text/plain' },
+                  createTime: new Date(serverNow.getTime() - 10_000),
+                  expiresAt: new Date(serverNow.getTime() + 60 * 60 * 1000)
+                }
+              }
+            : {
+                table: S3UploadSessionTableName,
+                row: {
+                  _id: createEntityId(),
+                  token_hash: activeHash,
+                  bucket_name: 'fastgpt-private',
+                  object_key: 'chat/active.txt',
+                  max_size: 1024,
+                  upload_policy: JSON.stringify({ defaultContentType: 'text/plain' }),
+                  file_hint: null,
+                  metadata: null,
+                  create_time: new Date(serverNow.getTime() - 10_000),
+                  expires_at: new Date(serverNow.getTime() + 60 * 60 * 1000),
+                  used_at: null,
+                  revoked_at: null
+                }
+              }
+        );
         expect(await repo.findByTokenHash({ tokenHash: expiredHash })).toBeNull();
         expect((await repo.findByTokenHash({ tokenHash: activeHash }))?.tokenHash).toBe(activeHash);
       });
@@ -780,9 +1120,19 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           tokenConflict = error;
         }
         expect(tokenConflict).toBeInstanceOf(DbUniqueConflictError);
-        expect(isMongoUniqueConflictOnFields({ error: tokenConflict, fields: ['tokenHash'] })).toBe(
-          true
-        );
+        if (ctx.dialect === 'mongo') {
+          expect(
+            isMongoUniqueConflictOnFields({ error: tokenConflict, fields: ['tokenHash'] })
+          ).toBe(true);
+        } else {
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: tokenConflict,
+              table: S3UploadSessionTableName,
+              keyNames: ['fg_s3_us_token_hash']
+            })
+          ).toBe(true);
+        }
 
         // 2. 主键 _id 冲突
         let idConflict: unknown;
@@ -802,7 +1152,17 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           idConflict = error;
         }
         expect(idConflict).toBeInstanceOf(DbUniqueConflictError);
-        expect(isMongoUniqueConflictOnFields({ error: idConflict, fields: ['_id'] })).toBe(true);
+        if (ctx.dialect === 'mongo') {
+          expect(isMongoUniqueConflictOnFields({ error: idConflict, fields: ['_id'] })).toBe(true);
+        } else {
+          expect(
+            isOceanBaseUniqueConflictOnKey({
+              error: idConflict,
+              table: S3UploadSessionTableName,
+              keyNames: ['PRIMARY']
+            })
+          ).toBe(true);
+        }
 
         // 3. 活跃事务内触发 E11000（直接中止服务端事务）：不复用已中止 tx，直接映射 DbUniqueConflictError 并回滚前序写入
         const preConflictHash = makeTokenHash('txpreconflict');
@@ -836,15 +1196,29 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByTokenHash({ tokenHash: preConflictHash })).toBeNull();
       });
 
-      it('enforces atomic multipart CAS transitions using MongoDB $$NOW lease clock, fences stale attempts, and heals missing/null/corrupted completingAt', async () => {
+      it('enforces atomic multipart CAS transitions using DB server lease clock, fences stale attempts, and heals missing/null/corrupted completingAt', async () => {
         const leaseMs = 5 * 60 * 1000;
         const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-        const rawCollection = getDbRuntime().bindMongoModel<
-          S3UploadSessionMongoDoc,
-          Model<S3UploadSessionMongoDoc>
-        >(s3UploadSessionMongoCollection).collection;
+        const setCompletingAt = async (tokenHash: string, targetDate: Date) => {
+          if (ctx.dialect === 'mongo') {
+            const rawCollection = getDbRuntime().bindMongoModel<
+              S3UploadSessionMongoDoc,
+              Model<S3UploadSessionMongoDoc>
+            >(s3UploadSessionMongoCollection).collection;
+            await rawCollection.updateOne(
+              { tokenHash },
+              { $set: { 'multipart.completingAt': targetDate } }
+            );
+            return;
+          }
+          await getOceanBaseExecutor<S3UploadSessionDatabase>({ datasource: 'main' })
+            .updateTable(S3UploadSessionTableName)
+            .set({ multipart_completing_at: targetDate })
+            .where('token_hash', '=', tokenHash)
+            .execute();
+        };
 
-        // 1. 并发抢占 active -> completing：仅 1 个 contender 胜出，completingAt 由 MongoDB $$NOW 写入
+        // 1. 并发抢占 active -> completing：仅 1 个 contender 胜出，completingAt 由服务端时钟写入
         const raceHash = makeTokenHash('casrace');
         await repo.create({
           data: {
@@ -863,9 +1237,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const beforeAcquireServerTime = await getCurrentMongoServerTime(
-          s3UploadSessionMongoCollection
-        );
+        const beforeAcquireServerTime = await getCurrentServerNow(ctx.dialect);
         const raceResults = await Promise.all(
           Array.from({ length: 5 }, (_, index) =>
             repo.markMultipartCompleting({
@@ -874,9 +1246,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             })
           )
         );
-        const afterAcquireServerTime = await getCurrentMongoServerTime(
-          s3UploadSessionMongoCollection
-        );
+        const afterAcquireServerTime = await getCurrentServerNow(ctx.dialect);
         const winners = raceResults.filter((id): id is string => id !== null);
         expect(winners).toHaveLength(1);
         const winningAttemptId = winners[0]!;
@@ -897,14 +1267,10 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             completionAttemptId: 'attempt-no-lease'
           })
         ).toBeNull();
-        const serverNowNearExpiry = await getCurrentMongoServerTime(s3UploadSessionMongoCollection);
-        await rawCollection.updateOne(
-          { tokenHash: raceHash },
-          {
-            $set: {
-              'multipart.completingAt': new Date(serverNowNearExpiry.getTime() - (leaseMs - 5_000))
-            }
-          }
+        const serverNowNearExpiry = await getCurrentServerNow(ctx.dialect);
+        await setCompletingAt(
+          raceHash,
+          new Date(serverNowNearExpiry.getTime() - (leaseMs - 5_000))
         );
         expect(
           await repo.markMultipartCompleting({
@@ -914,18 +1280,12 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBeNull();
 
-        // 租约到期（completingAt <= $$NOW - leaseMs）可原子抢占，使用 $literal 保护 `$` 前缀 token，旧 attempt 立即失效
-        await rawCollection.updateOne(
-          { tokenHash: raceHash },
-          {
-            $set: {
-              'multipart.completingAt': new Date(serverNowNearExpiry.getTime() - (leaseMs + 2_000))
-            }
-          }
+        // 租约到期（completingAt <= dbNow - leaseMs）可原子抢占，使用字面值保护 `$` 前缀 token，旧 attempt 立即失效
+        await setCompletingAt(
+          raceHash,
+          new Date(serverNowNearExpiry.getTime() - (leaseMs + 2_000))
         );
-        const beforeReclaimServerTime = await getCurrentMongoServerTime(
-          s3UploadSessionMongoCollection
-        );
+        const beforeReclaimServerTime = await getCurrentServerNow(ctx.dialect);
         const reclaimedAttemptId = await repo.markMultipartCompleting({
           tokenHash: raceHash,
           completionAttemptId: '$attempt-reclaimed',
@@ -990,34 +1350,69 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           completedAt
         });
 
-        // 2. 缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时必须可抢占并由 $$NOW 原地自愈
-        for (const variant of ['missing', 'null', 'string'] as const) {
+        // 2. 缺失、null 或损坏/超期 completingAt 在传入 leaseMs 时必须可抢占并由服务端时钟原地自愈
+        const orphanVariants =
+          ctx.dialect === 'mongo'
+            ? (['missing', 'null', 'string'] as const)
+            : (['null', 'stale'] as const);
+        for (const variant of orphanVariants) {
           const orphanHash = makeTokenHash(`orphan${variant}`);
-          await ctx.insertRawRow({
-            table: S3UploadSessionCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              tokenHash: orphanHash,
-              bucketName: 'fastgpt-private',
-              objectKey: `dataset/team-1/orphan-${variant}.bin`,
-              maxSize: 1024,
-              uploadPolicy: { defaultContentType: 'application/octet-stream' },
-              createTime: now,
-              expiresAt,
-              multipart: {
-                uploadId: `upload-orphan-${variant}`,
-                partSize: 512,
-                totalSize: 1024,
-                status: 'completing',
-                completionAttemptId: 'crashed-attempt',
-                ...(variant === 'null'
-                  ? { completingAt: null }
-                  : variant === 'string'
-                    ? { completingAt: '2020-01-01T00:00:00.000Z' }
-                    : {})
-              }
-            }
-          });
+          await ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: S3UploadSessionCollectionName,
+                  row: {
+                    _id: new Types.ObjectId(),
+                    tokenHash: orphanHash,
+                    bucketName: 'fastgpt-private',
+                    objectKey: `dataset/team-1/orphan-${variant}.bin`,
+                    maxSize: 1024,
+                    uploadPolicy: { defaultContentType: 'application/octet-stream' },
+                    createTime: now,
+                    expiresAt,
+                    multipart: {
+                      uploadId: `upload-orphan-${variant}`,
+                      partSize: 512,
+                      totalSize: 1024,
+                      status: 'completing',
+                      completionAttemptId: 'crashed-attempt',
+                      ...(variant === 'null'
+                        ? { completingAt: null }
+                        : variant === 'string'
+                          ? { completingAt: '2020-01-01T00:00:00.000Z' }
+                          : {})
+                    }
+                  }
+                }
+              : {
+                  table: S3UploadSessionTableName,
+                  row: {
+                    _id: createEntityId(),
+                    token_hash: orphanHash,
+                    bucket_name: 'fastgpt-private',
+                    object_key: `dataset/team-1/orphan-${variant}.bin`,
+                    max_size: 1024,
+                    upload_policy: JSON.stringify({
+                      defaultContentType: 'application/octet-stream'
+                    }),
+                    file_hint: null,
+                    metadata: null,
+                    create_time: now,
+                    expires_at: expiresAt,
+                    used_at: null,
+                    revoked_at: null,
+                    multipart_upload_id: `upload-orphan-${variant}`,
+                    multipart_part_size: 512,
+                    multipart_total_size: 1024,
+                    multipart_status: 'completing',
+                    multipart_completion_attempt_id: 'crashed-attempt',
+                    multipart_completing_at:
+                      variant === 'stale' ? new Date('2020-01-01T00:00:00.000Z') : null,
+                    multipart_completed_at: null,
+                    multipart_aborted_at: null
+                  }
+                }
+          );
 
           // 未传 leaseMs 不抢占
           expect(
@@ -1101,6 +1496,96 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.markMultipartAborted({ tokenHash: singlePutHash, abortedAt: now })).toBe(
           false
         );
+
+        // 4. 写操作服务端时钟判活：已过期但尚未物理清理的 active / 租约超期 completing 会话均不可被占用或抢占复活。
+        const currentServerNow = await getCurrentServerNow(ctx.dialect);
+        const pastExpiresAt = new Date(currentServerNow.getTime() - 2_000);
+        const expiredActiveHash = makeTokenHash('expactive');
+        const expiredCompletingHash = makeTokenHash('expcompleting');
+
+        await repo.create({
+          data: {
+            tokenHash: expiredActiveHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'dataset/team-1/expired-active.bin',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'application/octet-stream' },
+            expiresAt: pastExpiresAt,
+            multipart: {
+              uploadId: 'upload-expired-active',
+              partSize: 512,
+              totalSize: 1024,
+              status: 'active'
+            }
+          }
+        });
+        await repo.create({
+          data: {
+            tokenHash: expiredCompletingHash,
+            bucketName: 'fastgpt-private',
+            objectKey: 'dataset/team-1/expired-completing.bin',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'application/octet-stream' },
+            expiresAt: pastExpiresAt,
+            multipart: {
+              uploadId: 'upload-expired-completing',
+              partSize: 512,
+              totalSize: 1024,
+              status: 'completing',
+              completionAttemptId: 'stale-expired-attempt',
+              completingAt: new Date(currentServerNow.getTime() - (leaseMs + 5_000))
+            }
+          }
+        });
+
+        expect(
+          await repo.markMultipartCompleting({
+            tokenHash: expiredActiveHash,
+            completionAttemptId: 'should-not-claim-expired-active'
+          })
+        ).toBeNull();
+        expect(
+          await repo.markMultipartCompleting({
+            tokenHash: expiredActiveHash,
+            completionAttemptId: 'should-not-claim-expired-active-lease',
+            leaseMs
+          })
+        ).toBeNull();
+        expect(
+          await repo.markMultipartCompleting({
+            tokenHash: expiredCompletingHash,
+            completionAttemptId: 'should-not-takeover-expired-completing',
+            leaseMs
+          })
+        ).toBeNull();
+
+        if (ctx.dialect === 'mongo') {
+          const rawCollection = getDbRuntime().bindMongoModel<
+            S3UploadSessionMongoDoc,
+            Model<S3UploadSessionMongoDoc>
+          >(s3UploadSessionMongoCollection).collection;
+          const activeDoc = await rawCollection.findOne({ tokenHash: expiredActiveHash });
+          const completingDoc = await rawCollection.findOne({ tokenHash: expiredCompletingHash });
+          expect(activeDoc?.multipart?.status).toBe('active');
+          expect(activeDoc?.multipart?.completionAttemptId).toBeUndefined();
+          expect(completingDoc?.multipart?.completionAttemptId).toBe('stale-expired-attempt');
+        } else {
+          const [activeRow, completingRow] = await Promise.all([
+            getOceanBaseExecutor<S3UploadSessionDatabase>({ datasource: 'main' })
+              .selectFrom(S3UploadSessionTableName)
+              .select(['multipart_status', 'multipart_completion_attempt_id'])
+              .where('token_hash', '=', expiredActiveHash)
+              .executeTakeFirstOrThrow(),
+            getOceanBaseExecutor<S3UploadSessionDatabase>({ datasource: 'main' })
+              .selectFrom(S3UploadSessionTableName)
+              .select(['multipart_status', 'multipart_completion_attempt_id'])
+              .where('token_hash', '=', expiredCompletingHash)
+              .executeTakeFirstOrThrow()
+          ]);
+          expect(activeRow.multipart_status).toBe('active');
+          expect(activeRow.multipart_completion_attempt_id).toBeNull();
+          expect(completingRow.multipart_completion_attempt_id).toBe('stale-expired-attempt');
+        }
       });
 
       it('commits with ordered afterCommit hooks, executes runTransactionalReadPair inside active tx, and rolls back on failure', async () => {
@@ -1184,7 +1669,104 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByTokenHash({ tokenHash: hashA }))?.usedAt).toBeUndefined();
       });
 
+      it('deletes expired sessions in bounded batches via deleteExpiredBefore while preserving active sessions', async () => {
+        const serverNow = await getCurrentServerNow(ctx.dialect);
+        const cutoff = new Date(serverNow.getTime() + 10_000);
+
+        await repo.create({
+          data: {
+            tokenHash: makeTokenHash('expclean1'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'cleanup/1.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            expiresAt: new Date(cutoff.getTime() - 2_000)
+          }
+        });
+        await repo.create({
+          data: {
+            tokenHash: makeTokenHash('expclean2'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'cleanup/2.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            expiresAt: cutoff
+          }
+        });
+        await repo.create({
+          data: {
+            tokenHash: makeTokenHash('actclean1'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'cleanup/keep.txt',
+            maxSize: 1024,
+            uploadPolicy: { defaultContentType: 'text/plain' },
+            expiresAt: new Date(cutoff.getTime() + 60 * 60 * 1000)
+          }
+        });
+
+        expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
+        expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 1 })).toBe(1);
+        expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 10 })).toBe(1);
+        expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 10 })).toBe(0);
+        expect(
+          await repo.findByTokenHash({ tokenHash: makeTokenHash('actclean1') })
+        ).not.toBeNull();
+      });
+
+      it('validates session dialect and datasource on the very first line before empty short-circuits', async () => {
+        const wrongDialectTx = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'main',
+          nativeTx: {}
+        }).session;
+        const wrongDatasourceTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: {}
+        }).session;
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 60_000);
+
+        for (const badTx of [wrongDialectTx, wrongDatasourceTx]) {
+          await expect(repo.findByTokenHash({ tokenHash: '', tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.create({
+              data: {
+                tokenHash: makeTokenHash('badtx'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'tx/bad.txt',
+                maxSize: 1024,
+                uploadPolicy: { defaultContentType: 'text/plain' },
+                expiresAt
+              },
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.markUsed({ tokenHash: makeTokenHash('badtx'), usedAt: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.revoke({ tokenHash: makeTokenHash('badtx'), revokedAt: now, tx: badTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.markMultipartAborted({
+              tokenHash: makeTokenHash('badtx'),
+              abortedAt: now,
+              tx: badTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.deleteExpiredBefore({ limit: 0, tx: badTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+        }
+      });
+
       it('forwards non-transactional ClientSession (inTransaction === false) and respects useReadReplica', async () => {
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
         const boundModel = getDbRuntime().bindMongoModel<
           S3UploadSessionMongoDoc,
           Model<S3UploadSessionMongoDoc>
@@ -1251,6 +1833,76 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           findOneSpy.mockRestore();
           await rawSession.endSession();
         }
+      });
+
+      it('uses declared OceanBase indexes across primary query paths (EXPLAIN)', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor<S3UploadSessionDatabase>({ datasource: 'main' });
+        const serverNow = await getCurrentServerNow('oceanbase');
+        const baseExpMs = serverNow.getTime() + 60 * 60 * 1000;
+        await obDb
+          .insertInto(S3UploadSessionTableName)
+          .values(
+            Array.from({ length: 80 }, (_, index) => ({
+              _id: createEntityId(),
+              token_hash: makeTokenHash(`explain-us-${index}-`),
+              bucket_name: index % 2 === 0 ? 'fastgpt-private' : 'fastgpt-public',
+              object_key: `explain/us-${index}.bin`,
+              max_size: 1024,
+              upload_policy: JSON.stringify({ defaultContentType: 'application/octet-stream' }),
+              file_hint: null,
+              metadata: null,
+              create_time: serverNow,
+              expires_at: new Date(baseExpMs + index * 1000),
+              used_at: null,
+              revoked_at: null,
+              multipart_upload_id: index === 0 ? 'mp-explain-0' : null,
+              multipart_part_size: index === 0 ? 512 : null,
+              multipart_total_size: index === 0 ? 1024 : null,
+              multipart_status: index === 0 ? 'active' : null,
+              multipart_completion_attempt_id: null,
+              multipart_completing_at: null,
+              multipart_completed_at: null,
+              multipart_aborted_at: null
+            }))
+          )
+          .execute();
+        await sql`ANALYZE TABLE ${sql.table(S3UploadSessionTableName)}`.execute(obDb);
+
+        const findPlans = await explainCapturedOceanBaseQueries({
+          db: obDb,
+          run: () => repo.findByTokenHash({ tokenHash: makeTokenHash('explain-us-0-') })
+        });
+        expect(findPlans).toHaveLength(1);
+        expect(findPlans[0]?.plan).toContain('fg_s3_us_token_hash');
+        expect(findPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+
+        const casPlans = await explainCapturedOceanBaseQueries({
+          db: obDb,
+          run: () =>
+            repo.markMultipartCompleting({
+              tokenHash: makeTokenHash('explain-us-0-'),
+              completionAttemptId: 'attempt-ob-explain-1',
+              leaseMs: 300_000
+            })
+        });
+        expect(casPlans).toHaveLength(1);
+        expect(casPlans[0]?.plan).toContain('fg_s3_us_token_hash');
+        expect(casPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
+
+        const deleteExpiredPlans = await explainCapturedOceanBaseQueries({
+          db: obDb,
+          run: () =>
+            repo.deleteExpiredBefore({
+              before: new Date(baseExpMs - 1000),
+              limit: 10
+            })
+        });
+        expect(deleteExpiredPlans).toHaveLength(1);
+        expect(deleteExpiredPlans[0]?.plan).toContain('fg_s3_us_expires_at');
+        expect(deleteExpiredPlans[0]?.plan).not.toContain('TABLE FULL SCAN');
       });
     });
   }

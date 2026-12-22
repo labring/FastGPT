@@ -78,9 +78,9 @@ getAuthorizedModelIds({ actor, handle, includeInactive? }): Promise<Set<string>>
 
 ## 缓存
 
-- 成员 `use` 集合只包含 active 模型，继续缓存在 `TmpDataEnum.MemberModels`（存储值仍为 `my_models`）；命中条件为 catalogVersion 与 `hasManagePer` 一致。
-- catalogVersion 已包含系统与团队修订号，模型写入后缓存自动失效，不需要主动清理；ACL、用户组、组织、成员变更仍调用 `clearMemberModelsCache` 清理团队缓存。
-- 删除只写不读的 `version` 字段；`hasManagePer` 改为必填；清理函数只按 dataId 前缀匹配（dataId 固定为 `my_models--{teamId}--{tmbId}`）。
+- 成员 `use` 集合只包含 active 模型，继续缓存在 `TmpDataEnum.MemberModels`（存储值仍为 `my_models`），命中条件为 `catalogVersion` 与 `hasManagePer` 同时一致。
+- `catalogVersion` 已包含系统与团队修订号，模型写入后缓存自动失效，不需要主动清理；ACL、用户组、组织、成员变更通过 `clearMemberModelsCache` 按规范化小写 `teamId` 清理本团队 `TmpData`（`ResourcePermissionService`、`syncCollaborators`、`MemberGroupService.transferOwnedMemberGroups` 与团队注销流程已内置自动清理；省略 `teamId` 删除协作者时先定位受影响的模型 ACL 团队再逐团队清理，不触发跨团队全站删除）。
+- 删除只写不读的 `version` 字段；`hasManagePer` 改为必填；缓存键与清理前缀统一使用 `normalizeEntityId` 规整实体 ID（`dataId` 固定为 `my_models--{teamId}--{tmbId}`）。
 - 外链身份不读写缓存。
 
 ## TODO

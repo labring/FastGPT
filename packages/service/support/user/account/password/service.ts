@@ -338,7 +338,7 @@ export const updateRootPassword = async ({
       if (!updated) throw new Error('Failed to update password');
       return passwordUpdateTime;
     },
-    { repos: [UserRepoToken], timeoutScope: 'commit' }
+    { repos: [UserRepoToken] }
   );
 
 /** 未激活账号首次设置密码；仅此路径无需旧密码，并在成功后标记账号已激活。 */
@@ -373,7 +373,7 @@ export const activateAccount = async ({
       if (!updated) throw new Error('Failed to update password');
       return passwordUpdateTime;
     },
-    { repos: [UserRepoToken], timeoutScope: 'commit' }
+    { repos: [UserRepoToken] }
   );
 
 /** 拒绝与持久化密码不匹配的旧密码；UserRepository 负责把单层摘要对齐为存储格式。 */

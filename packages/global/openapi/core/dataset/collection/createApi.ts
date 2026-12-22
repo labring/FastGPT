@@ -99,7 +99,7 @@ export type CreateCollectionResponseType = z.infer<typeof CreateCollectionRespon
  * API: 重新训练集合
  * Route: POST /core/dataset/collection/create/reTrainingCollection
  * ============================================================================ */
-// 重训沿用原集合的 inheritPermission（handler 里 `{ ...collection, ...data }`），不由请求覆盖。
+// 重训保留原集合及其权限，不接受客户端变更继承关系。
 export const ReTrainingCollectionBodySchema = DatasetCollectionStoreDataSchema.omit({
   inheritPermission: true
 }).extend({
@@ -108,7 +108,7 @@ export const ReTrainingCollectionBodySchema = DatasetCollectionStoreDataSchema.o
 export type ReTrainingCollectionBodyType = z.infer<typeof ReTrainingCollectionBodySchema>;
 
 export const ReTrainingCollectionResponseSchema = z.object({
-  collectionId: ObjectIdSchema.meta({ description: '新集合 ID' })
+  collectionId: ObjectIdSchema.meta({ description: '原集合 ID' })
 });
 export type ReTrainingCollectionResponseType = z.infer<typeof ReTrainingCollectionResponseSchema>;
 

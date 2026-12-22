@@ -7,7 +7,11 @@ import {
   SUB_AGENT_RUN_STATUS_VALUES
 } from '@fastgpt/global/core/chat/constants';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
-import { AIChatItemValueSchema, UserChatItemValueItemSchema } from '@fastgpt/global/core/chat/type';
+import {
+  AIChatItemValueSchema,
+  AIChatItemValueWriteSchema,
+  UserChatItemValueItemSchema
+} from '@fastgpt/global/core/chat/type';
 import { PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -49,7 +53,7 @@ export const CreateChatSubagentRunWriteSchema = z.object({
   }),
   createdAt: PersistedDateSchema.optional(),
   input: z.array(UserChatItemValueItemSchema),
-  steps: z.array(AIChatItemValueSchema)
+  steps: z.array(AIChatItemValueWriteSchema)
 });
 export type CreateChatSubagentRunWrite = z.input<typeof CreateChatSubagentRunWriteSchema>;
 
@@ -70,6 +74,8 @@ export type ChatSubagentItemRepository = {
   /** 按根来源物理删除；省略 `chatIds` 整源清理，空数组严格 no-op 返回 `0`。 */
   deleteBySource: (
     params: {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       sourceType: ChatSourceTypeEnum;
       sourceId: string;
       chatIds?: readonly string[];

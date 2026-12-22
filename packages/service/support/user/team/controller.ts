@@ -325,7 +325,8 @@ export async function updateTeam({
         await getS3AvatarSource().refreshAvatar(avatar, updated?.previousAvatar, tx);
       }
     },
-    { repos: [TeamRepoToken, MemberGroupRepoToken, S3TtlRepoToken], timeoutScope: 'commit' }
+    // Team、MemberGroup 与 S3Ttl 均已支持 OceanBase，移除 Phase 1A commit-only timeoutScope 防止 OB 事务报错。
+    { repos: [TeamRepoToken, MemberGroupRepoToken, S3TtlRepoToken] }
   );
 }
 

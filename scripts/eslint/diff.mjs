@@ -144,9 +144,12 @@ export const filterLintResultsByChangedLines = ({ results, changedLinesByFile, r
 export const parseCliArgs = (argv) => {
   let base = /** @type {string | undefined} */ (undefined);
   let head = /** @type {string | undefined} */ (undefined);
+  let gitRoot = /** @type {string | undefined} */ (undefined);
   let staged = false;
   let workingTree = false;
   let includeUntracked = true;
+  let redactPaths = false;
+  let twoDot = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -156,6 +159,23 @@ export const parseCliArgs = (argv) => {
       workingTree = true;
     } else if (arg === '--no-untracked') {
       includeUntracked = false;
+    } else if (arg === '--redact-paths') {
+      redactPaths = true;
+    } else if (arg === '--two-dot') {
+      twoDot = true;
+    } else if (arg === '--git-root') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('Missing value for --git-root');
+      }
+      gitRoot = value;
+      i += 1;
+    } else if (arg.startsWith('--git-root=')) {
+      const value = arg.slice('--git-root='.length);
+      if (!value) {
+        throw new Error('Missing value for --git-root');
+      }
+      gitRoot = value;
     } else if (arg === '--base') {
       const value = argv[i + 1];
       if (!value || value.startsWith('--')) {
@@ -187,17 +207,20 @@ export const parseCliArgs = (argv) => {
     }
   }
 
-  if (staged && (base !== undefined || head !== undefined || workingTree)) {
-    throw new Error('--staged cannot be combined with --base, --head, or --working-tree');
+  if (staged && (base !== undefined || head !== undefined || workingTree || twoDot)) {
+    throw new Error('--staged cannot be combined with --base, --head, --working-tree, or --two-dot');
   }
   if (head !== undefined && base === undefined) {
     throw new Error('--head requires --base');
+  }
+  if (twoDot && (base === undefined || workingTree)) {
+    throw new Error('--two-dot requires --base and cannot be combined with --working-tree');
   }
   if (workingTree && head !== undefined) {
     throw new Error('--working-tree cannot be combined with --head');
   }
 
-  return { base, head, staged, workingTree, includeUntracked };
+  return { base, head, gitRoot, staged, workingTree, includeUntracked, redactPaths, twoDot };
 };
 
 /**
@@ -208,6 +231,7 @@ const runGit = (gitArgs, cwd) =>
   execFileSync('git', ['-c', 'core.quotepath=false', ...gitArgs], {
     cwd,
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024
   });
 
@@ -266,6 +290,7 @@ const readTargetFileContent = ({ relPath, absPath, repoRoot, contentSource }) =>
  *   staged?: boolean;
  *   workingTree?: boolean;
  *   includeUntracked?: boolean;
+ *   twoDot?: boolean;
  * }} options
  * @returns {Map<string, Set<number>>}
  */
@@ -275,7 +300,8 @@ const collectChangedLines = ({
   head,
   staged = false,
   workingTree = false,
-  includeUntracked = true
+  includeUntracked = true,
+  twoDot = false
 }) => {
   const diffCommon = ['diff', '--unified=0', '--no-renames', '--diff-filter=ACMR'];
   let diffText = '';
@@ -283,8 +309,22 @@ const collectChangedLines = ({
   if (staged) {
     diffText = runGit([...diffCommon, '--cached'], repoRoot);
   } else if (base) {
-    const range = workingTree ? [base] : [`${base}...${head ?? 'HEAD'}`];
-    diffText = runGit([...diffCommon, ...range], repoRoot);
+    if (workingTree) {
+      diffText = runGit([...diffCommon, base], repoRoot);
+    } else {
+      const resolvedHead = head ?? 'HEAD';
+      if (twoDot) {
+        // 子模块两端快照比较（与 affected.mjs 一致）：确保指针回退至祖先或分叉提交时仍检出真实恢复的改动。
+        diffText = runGit([...diffCommon, base, resolvedHead], repoRoot);
+      } else {
+        try {
+          diffText = runGit([...diffCommon, `${base}...${resolvedHead}`], repoRoot);
+        } catch {
+          // 浅克隆缺少共同祖先时回退两点 diff。
+          diffText = runGit([...diffCommon, base, resolvedHead], repoRoot);
+        }
+      }
+    }
   } else {
     diffText = runGit([...diffCommon, 'HEAD'], repoRoot);
   }
@@ -322,6 +362,7 @@ const collectChangedLines = ({
  *   staged?: boolean;
  *   workingTree?: boolean;
  *   includeUntracked?: boolean;
+ *   twoDot?: boolean;
  * }} options
  */
 export const runDiffLint = async ({
@@ -332,7 +373,8 @@ export const runDiffLint = async ({
   head,
   staged = false,
   workingTree = false,
-  includeUntracked = true
+  includeUntracked = true,
+  twoDot = false
 }) => {
   const changedLinesByFile = collectChangedLines({
     repoRoot,
@@ -340,7 +382,8 @@ export const runDiffLint = async ({
     head,
     staged,
     workingTree,
-    includeUntracked
+    includeUntracked,
+    twoDot
   });
   const contentSource = resolveContentSource({ base, head, staged, workingTree });
   const eslint = new ESLint({
@@ -389,9 +432,52 @@ export const runDiffLint = async ({
   };
 };
 
+/**
+ * 生成脱敏摘要文本（用于公开 CI 对私有子模块执行增量 ESLint），仅输出文件数、错误计数与公开规则 ID，
+ * 不包含任何文件路径或源码片段。
+ *
+ * @param {{
+ *   checkedCount: number;
+ *   filteredResults: import('eslint').ESLint.LintResult[];
+ *   errorCount: number;
+ *   warningCount: number;
+ * }} params
+ * @returns {string}
+ */
+export const formatRedactedDiffLintSummary = ({
+  checkedCount,
+  filteredResults,
+  errorCount,
+  warningCount
+}) => {
+  const fatalErrorCount = filteredResults.reduce((sum, result) => sum + result.fatalErrorCount, 0);
+  /** @type {Map<string, number>} */
+  const errorCountByRule = new Map();
+  for (const result of filteredResults) {
+    for (const message of result.messages) {
+      if (message.severity !== 2) continue;
+      const ruleKey = message.ruleId ?? (message.fatal ? 'parsing-error' : 'unknown-rule');
+      errorCountByRule.set(ruleKey, (errorCountByRule.get(ruleKey) ?? 0) + 1);
+    }
+  }
+
+  const lines = [
+    `[lint:diff] Checked ${checkedCount} changed file(s): ${errorCount} error(s) (${fatalErrorCount} fatal), ${warningCount} warning(s) on changed lines.`
+  ];
+  if (errorCountByRule.size > 0) {
+    const breakdown = [...errorCountByRule.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([ruleId, count]) => `${ruleId}=${count}`)
+      .join(', ');
+    lines.push(`[lint:diff] Violated rules (redacted): ${breakdown}`);
+  }
+  return `${lines.join('\n')}\n`;
+};
+
 const main = async () => {
-  const repoRoot = process.cwd();
+  const eslintCwd = process.cwd();
   const options = parseCliArgs(process.argv.slice(2));
+  const repoRoot = options.gitRoot ? path.resolve(eslintCwd, options.gitRoot) : eslintCwd;
 
   if (!options.staged && !options.base) {
     const envBaseSha = process.env.LINT_DIFF_BASE?.trim();
@@ -402,11 +488,30 @@ const main = async () => {
 
   const { eslint, checkedFiles, filteredResults, errorCount, warningCount } = await runDiffLint({
     repoRoot,
+    eslintCwd,
     ...options
   });
 
   if (checkedFiles.length === 0) {
     process.stdout.write('[lint:diff] No changed TypeScript files to lint.\n');
+    return;
+  }
+
+  if (options.redactPaths) {
+    process.stdout.write(
+      formatRedactedDiffLintSummary({
+        checkedCount: checkedFiles.length,
+        filteredResults,
+        errorCount,
+        warningCount
+      })
+    );
+    if (errorCount > 0) {
+      process.stderr.write(
+        '[lint:diff] Diff ESLint failed in redacted mode. Run `pnpm lint:diff --git-root pro --two-dot --base <old> --head <new>` locally to inspect details.\n'
+      );
+      process.exitCode = 1;
+    }
     return;
   }
 
@@ -431,10 +536,18 @@ const isDirectEntry =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectEntry) {
+  const isRedactedCli = process.argv.slice(2).includes('--redact-paths');
   main().catch((error) => {
-    process.stderr.write(
-      `[lint:diff] ${error instanceof Error ? error.stack || error.message : String(error)}\n`
-    );
+    if (isRedactedCli) {
+      // 脱敏模式下严禁打印原始异常文案或堆栈（ESLint 规则异常与 Git 错误会携带私有源码绝对路径）。
+      process.stderr.write(
+        '[lint:diff] Diff ESLint aborted with an error in redacted mode. Run `pnpm lint:diff --git-root pro --two-dot --base <old> --head <new>` locally to inspect details.\n'
+      );
+    } else {
+      process.stderr.write(
+        `[lint:diff] ${error instanceof Error ? error.stack || error.message : String(error)}\n`
+      );
+    }
     process.exitCode = 1;
   });
 }

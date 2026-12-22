@@ -24,6 +24,7 @@ describe('system configuration database consistency', () => {
     // 使用同一个隔离测试库，以真实的连接级副本偏好验证模型可以覆盖它。
     connection = await connectionMongo
       .createConnection(inject('MONGODB_URI'), {
+        dbName: connectionMongo.connection.name,
         readPreference: 'secondaryPreferred',
         autoCreate: false,
         autoIndex: false

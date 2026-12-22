@@ -15,6 +15,7 @@ import { NodeInputKeyEnum } from '../../constants';
 import type { StoreEdgeItemType } from '../../type/edge';
 import type { StoreNodeItemType } from '../../type/node';
 import type { LegacyStoreNodeItem, LegacyWorkflowData, LegacyWorkflowDataInput } from './schema';
+import { stripInvalidTimeGranularity } from './structure';
 
 /**
  * Legacy `FlowNodeTypeEnum.systemConfig`.
@@ -101,10 +102,14 @@ export function migrateSystemConfigToChatConfig(input: LegacyWorkflowDataInput) 
   const configValues: Array<[keyof AppChatConfigType, unknown]> = [
     [
       'variables',
-      variables?.map((variable) => ({
-        ...variable,
-        description: variable.description ?? ''
-      }))
+      Array.isArray(variables)
+        ? variables.map((variable) =>
+            stripInvalidTimeGranularity({
+              ...variable,
+              description: variable.description ?? ''
+            })
+          )
+        : undefined
     ],
     [
       'questionGuide',

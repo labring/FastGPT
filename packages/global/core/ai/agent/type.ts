@@ -1,12 +1,13 @@
 import { getNanoid } from '../../../common/string/tools';
+import { fallbackEnum, strictEnum, UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
 import z from 'zod';
 
-export const AgentAskBlockerTypeSchema = z.enum([
-  'missing_required_input',
-  'tool_unavailable',
-  'ambiguous_goal',
-  'user_choice'
-]);
+export const AgentAskBlockerTypeSchema = strictEnum(
+  ['missing_required_input', 'tool_unavailable', 'ambiguous_goal', 'user_choice'] as const,
+  {
+    reason: 'Agent Ask 实时工具调用参数契约校验，非法 blockerType 必须返回校验错误供模型修正'
+  }
+);
 export type AgentAskBlockerType = z.infer<typeof AgentAskBlockerTypeSchema>;
 
 export const AgentAskOptionSchema = z.object({
@@ -92,7 +93,7 @@ export type AgentAskAnswerPayload = z.infer<typeof AgentAskAnswerPayloadSchema>;
 
 export const AgentPlanStatusSchema = z
   .object({
-    status: z.enum(['generating', 'updating']).meta({
+    status: fallbackEnum(['generating', 'updating'] as const).meta({
       description: '计划状态：generating 生成计划中，updating 更新计划中'
     })
   })
@@ -102,14 +103,16 @@ export const AgentPlanStatusSchema = z
   });
 export type AgentPlanStatusType = z.infer<typeof AgentPlanStatusSchema>;
 
-export const AgentPlanStepStatusSchema = z.enum([
-  'pending',
-  'in_progress',
-  'done',
-  'blocked',
-  'skipped'
-]);
+const AGENT_PLAN_STEP_STATUSES = ['pending', 'in_progress', 'done', 'blocked', 'skipped'] as const;
+
+export const AgentPlanStepStatusSchema = strictEnum(AGENT_PLAN_STEP_STATUSES, {
+  reason: 'Agent update_plan 实时工具调用与计划写入契约强校验，非法步骤状态必须拒绝并反馈给模型'
+});
 export type AgentPlanStepStatusType = z.infer<typeof AgentPlanStepStatusSchema>;
+
+/** 持久化与历史展示读路径步骤状态契约：未知跨版本状态回退为 `'unknown'`，避免前端索引崩溃或误判为未完成。 */
+export const AgentPlanStepStatusReadSchema = fallbackEnum(AGENT_PLAN_STEP_STATUSES);
+export type AgentPlanStepStatusReadType = z.infer<typeof AgentPlanStepStatusReadSchema>;
 
 export const AgentStepItemSchema = z.object({
   id: z
@@ -143,9 +146,28 @@ export const AgentPlanSchema = z.object({
 });
 export type AgentPlanType = z.infer<typeof AgentPlanSchema>;
 
+const AgentStepItemReadSchema = AgentStepItemSchema.extend({
+  // 缺失/undefined 保持历史默认 pending；显式未知跨版本字符串降级为 'unknown'，严禁伪造为 pending。
+  status: AgentPlanStepStatusReadSchema.optional()
+    .transform((value): AgentPlanStepStatusReadType => value ?? 'pending')
+    .meta({
+      type: 'string',
+      enum: [...AGENT_PLAN_STEP_STATUSES, UNKNOWN_ENUM_VALUE],
+      description:
+        '步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown'
+    })
+});
+
+const AgentPlanReadBaseSchema = AgentPlanSchema.extend({
+  steps: z
+    .array(AgentStepItemReadSchema)
+    .min(1)
+    .meta({ description: '计划步骤列表，至少包含一个可执行或可验证的步骤' })
+});
+
 /**
- * 读取持久化计划时兼容旧版 task/title 字段，并统一输出当前计划结构。
- * 新计划的生成与更新仍使用 AgentPlanSchema，避免旧字段继续进入写入链路。
+ * 读取持久化计划时兼容旧版 task/title 字段与跨版本未知步骤状态，并统一输出当前计划读结构。
+ * 新计划的生成与更新仍使用 AgentPlanSchema，避免旧字段与未知状态继续进入写入链路。
  */
 export const AgentPlanReadSchema = z.preprocess((value) => {
   const isRecord = (input: unknown): input is Record<string, unknown> =>
@@ -167,7 +189,8 @@ export const AgentPlanReadSchema = z.preprocess((value) => {
         )
       : value.steps
   };
-}, AgentPlanSchema);
+}, AgentPlanReadBaseSchema);
+export type AgentPlanReadType = z.infer<typeof AgentPlanReadSchema>;
 
 export const AgentLoopPlanUpdateSchema = z
   .object({

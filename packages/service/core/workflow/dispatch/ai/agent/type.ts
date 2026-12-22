@@ -1,5 +1,6 @@
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { NodeToolConfigTypeSchema } from '@fastgpt/global/core/workflow/type/node';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { ChatHistoryItemResType, SubAgentToolRefType } from '@fastgpt/global/core/chat/type';
@@ -58,7 +59,9 @@ export type DispatchSubAppResponse = {
 };
 
 export const SubAppRuntimeSchema = z.object({
-  type: z.enum(['tool', 'workflow', 'toolWorkflow', 'commercialTool']),
+  type: strictEnum(['tool', 'workflow', 'toolWorkflow', 'commercialTool'] as const, {
+    reason: 'Agent 运行期子应用工具分发类型决定执行路由，非法值必须 fail-closed 拒绝'
+  }),
   id: z.string(),
   name: z.string(),
   avatar: z.string().optional(),

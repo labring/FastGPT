@@ -19,11 +19,8 @@ import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/cons
 import { McpToolSetNode } from '@fastgpt/global/core/workflow/template/system/mcpToolSet';
 import { CanonicalWorkflowDataSchema } from '@fastgpt/global/core/workflow/migration/schema';
 import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
-import {
-  getInputComponentProps,
-  nodeTemplate2FlowNode,
-  storeNode2FlowNode
-} from '@/web/core/workflow/utils';
+import { getInputComponentProps } from '@/global/core/workflow/materializeNode';
+import { nodeTemplate2FlowNode, storeNode2FlowNode } from '@/web/core/workflow/utils';
 import { uiWorkflow2StoreWorkflow } from '@/web/core/workflow/editor/codec';
 import { hasDynamicToolInput } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/RenderToolInput';
 

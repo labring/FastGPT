@@ -12,6 +12,7 @@ import {
   DatasetCollectionParseStatusSchema,
   DatasetCollectionTrainingStatusSchema,
   type CollectionTagValueType,
+  type DatasetCollectionParsePayload,
   type DatasetCollectionParseStatus,
   type DatasetCollectionTrainingStatus
 } from '@fastgpt/global/core/dataset/type';
@@ -26,6 +27,7 @@ export type DatasetCollectionParseMongoDoc = {
   rawTextS3Key?: string;
   pendingName?: string;
   clearBeforePromote?: boolean;
+  retrainSettings?: DatasetCollectionParsePayload['retrainSettings'];
   parseRunId?: string;
   stagedCount?: number;
   nextPromoteSeq?: number;
@@ -142,6 +144,10 @@ const CollectionParseMongoSchema = new Schema(
     rawTextS3Key: String,
     pendingName: String,
     clearBeforePromote: Boolean,
+    retrainSettings: new Schema(
+      { ...ChunkSettingsMongoDefinition, customPdfParse: Boolean, metadata: Schema.Types.Mixed },
+      { _id: false }
+    ),
     parseRunId: String,
     stagedCount: Number,
     nextPromoteSeq: Number,
@@ -283,6 +289,10 @@ DatasetCollectionMongoSchema.pre(
 );
 
 const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
+  {
+    key: { teamId: 1, datasetId: 1, deleteTime: 1, _id: 1 },
+    options: { name: 'fg_dataset_col_rebuild_page' }
+  },
   {
     key: { teamId: 1, datasetId: 1, deleteTime: 1 },
     options: {

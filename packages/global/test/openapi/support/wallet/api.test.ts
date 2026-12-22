@@ -20,7 +20,26 @@ import {
   UpdatePaymentPropsSchema
 } from '../../../../openapi/support/wallet/bill/api';
 import { GetPaysBodySchema, GetPaysResponseSchema } from '../../../../openapi/admin/wallet/pay/api';
-import { CreateCouponBodySchema } from '../../../../openapi/admin/wallet/coupon/api';
+import {
+  DiscountCouponItemSchema,
+  DiscountCouponListResponseSchema
+} from '../../../../openapi/support/wallet/discountCoupon/api';
+import {
+  CreateCouponBodySchema,
+  ListCouponResponseSchema
+} from '../../../../openapi/admin/wallet/coupon/api';
+import {
+  DiscountCouponStatusEnum,
+  DiscountCouponTypeEnum
+} from '../../../../support/wallet/sub/discountCoupon/constants';
+import {
+  DiscountCouponTypeWriteSchema,
+  isKnownDiscountCouponType
+} from '../../../../support/wallet/sub/discountCoupon/type';
+import {
+  UsageCommonFiltersSchema,
+  UsageFilterContextSchema
+} from '../../../../support/wallet/usage/filter';
 import {
   GetTeamHeaderResponseSchema,
   InvoiceRecordsResponseSchema,
@@ -127,6 +146,111 @@ describe('wallet OpenAPI contracts', () => {
         subjectFilter: { type: 'member', ids: [] }
       }).success
     ).toBe(false);
+
+    // UsageCommonFiltersSchema.sources 强校验拒绝未知来源
+    expect(
+      UsageCommonFiltersSchema.parse({
+        sources: [UsageSourceEnum.fastgpt, UsageSourceEnum.api]
+      }).sources
+    ).toEqual([UsageSourceEnum.fastgpt, UsageSourceEnum.api]);
+    expect(UsageCommonFiltersSchema.safeParse({ sources: ['future_source'] }).success).toBe(false);
+    expect(UsageCommonFiltersSchema.safeParse({ sources: [UNKNOWN_ENUM_VALUE] }).success).toBe(
+      false
+    );
+
+    // UsageFilterContextSchema 在读路径将未知 notices 降级为 'unknown'、未知 scope 安全收敛为 'self'
+    const parsedContext = UsageFilterContextSchema.parse({
+      canManageMembers: true,
+      scope: 'future_scope',
+      subjectFilter: { type: 'member', ids: [] },
+      selectedItems: [],
+      notices: ['GROUP_INVALID', 'FUTURE_NOTICE'],
+      selectionChanged: false,
+      scopeChanged: false,
+      resetPagination: false
+    });
+    expect(parsedContext.scope).toBe('self');
+    expect(parsedContext.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
+  });
+
+  it('degrades unknown discount coupon type/status on read while enforcing write schemas strictly', () => {
+    expect(isKnownDiscountCouponType(DiscountCouponTypeEnum.monthStandardDiscount70)).toBe(true);
+    expect(isKnownDiscountCouponType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownDiscountCouponType('future_discount_v9')).toBe(false);
+
+    expect(
+      DiscountCouponTypeWriteSchema.safeParse(DiscountCouponTypeEnum.yearStandardDiscount90).success
+    ).toBe(true);
+    expect(DiscountCouponTypeWriteSchema.safeParse('future_discount_v9').success).toBe(false);
+    expect(DiscountCouponTypeWriteSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
+
+    const parsedList = DiscountCouponListResponseSchema.parse([
+      {
+        _id: '68ee0bd23d17260b7829b139',
+        teamId: '68ee0bd23d17260b7829b137',
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        expiredTime: '2026-02-01T00:00:00.000Z',
+        createTime: '2026-01-01T00:00:00.000Z',
+        name: 'common:old_user_month_discount_70',
+        description: 'common:old_user_month_discount_70_description',
+        discount: 0.7,
+        iconZh: '/imgs/system/discount70CN.svg',
+        iconEn: '/imgs/system/discount70EN.svg',
+        status: DiscountCouponStatusEnum.active
+      },
+      {
+        _id: '68ee0bd23d17260b7829b140',
+        teamId: '68ee0bd23d17260b7829b137',
+        type: 'future_discount_v9',
+        expiredTime: '2026-02-01T00:00:00.000Z',
+        createTime: '2026-01-02T00:00:00.000Z',
+        name: 'common:UnKnow',
+        description: '',
+        discount: 1,
+        iconZh: '',
+        iconEn: '',
+        status: 'future_status_v9'
+      }
+    ]);
+    expect(parsedList[0]?.type).toBe(DiscountCouponTypeEnum.monthStandardDiscount70);
+    expect(parsedList[0]?.status).toBe(DiscountCouponStatusEnum.active);
+    expect(parsedList[1]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedList[1]?.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(
+      DiscountCouponItemSchema.parse({
+        ...parsedList[1],
+        type: null,
+        status: null
+      })
+    ).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      status: UNKNOWN_ENUM_VALUE
+    });
+
+    // Admin 兑换码写契约严格拒绝未知套餐类型与等级，列表读契约保持宽容降级
+    expect(
+      CreateCouponBodySchema.safeParse({
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: 'future_sub_type', durationDay: 30 }]
+      }).success
+    ).toBe(false);
+    expect(
+      CreateCouponBodySchema.safeParse({
+        type: CouponTypeEnum.activity,
+        subscriptions: [{ type: SubTypeEnum.standard, durationDay: 30, level: 'platinum' }]
+      }).success
+    ).toBe(false);
+    const listedCoupons = ListCouponResponseSchema.parse([
+      {
+        key: 'k1',
+        expiredAt: '2026-03-24T00:00:00.000Z',
+        subscriptions: [{ type: 'future_sub_type', durationDay: 30, level: 'platinum' }]
+      }
+    ]);
+    expect(listedCoupons[0]?.subscriptions[0]).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      level: undefined
+    });
   });
 
   it('registers all wallet routes with their real proApi paths and methods', () => {
@@ -210,6 +334,37 @@ describe('wallet OpenAPI contracts', () => {
 
     expect(bill.metadata).toMatchObject({ extraPoints: 10000.5, totalPoints: 0.125 });
     expect(bill.couponDetail?.subscriptions[0].totalPoints).toBe(10000.5);
+  });
+
+  it('degrades unknown couponDetail enums and empty legacy sub levels on BillDetailResponseSchema', () => {
+    const bill = BillDetailResponseSchema.parse({
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'coupon-legacy-enum-order',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.extraPoints,
+      price: 0,
+      metadata: { payWay: BillPayWayEnum.coupon, extraPoints: 500 },
+      couponDetail: {
+        key: 'legacy-enum-coupon',
+        type: 'future_coupon_type',
+        subscriptions: [
+          { type: 'future_sub_type', durationDay: 30, level: 'future_level' },
+          { type: SubTypeEnum.extraPoints, durationDay: 30, level: '', totalPoints: 500 }
+        ]
+      }
+    });
+
+    expect(bill.couponDetail).toEqual({
+      key: 'legacy-enum-coupon',
+      type: 'unknown',
+      subscriptions: [
+        { type: 'unknown', durationDay: 30, level: undefined },
+        { type: SubTypeEnum.extraPoints, durationDay: 30, level: undefined, totalPoints: 500 }
+      ]
+    });
   });
 
   it('strips internal wecomLicense fulfillment errors from team bill list and detail while retaining admin reconciliation view', () => {
@@ -507,7 +662,12 @@ describe('wallet OpenAPI contracts', () => {
       BillSchema.parse({ ...baseBill, metadata: { month: 1 } }).metadata.payWay
     ).toBeUndefined();
     expect(
-      BillSchema.parse({ ...baseBill, status: 'INVALID_STATUS', type: 'INVALID_TYPE', metadata: {} })
+      BillSchema.parse({
+        ...baseBill,
+        status: 'INVALID_STATUS',
+        type: 'INVALID_TYPE',
+        metadata: {}
+      })
     ).toMatchObject({
       status: UNKNOWN_ENUM_VALUE,
       type: UNKNOWN_ENUM_VALUE
@@ -558,9 +718,9 @@ describe('wallet OpenAPI contracts', () => {
     });
     expect(unknownDetail.couponDetail?.type).toBe(UNKNOWN_ENUM_VALUE);
     expect(unknownDetail.couponDetail?.subscriptions[0]).toMatchObject({
-      type: UNKNOWN_ENUM_VALUE,
-      level: UNKNOWN_ENUM_VALUE
+      type: UNKNOWN_ENUM_VALUE
     });
+    expect(unknownDetail.couponDetail?.subscriptions[0]?.level).toBeUndefined();
     expect(unknownDetail.couponDetail?.subscriptions[1]?.type).toBe(SubTypeEnum.extraPoints);
     expect(unknownDetail.couponDetail?.subscriptions[1]?.level).toBeUndefined();
 
@@ -653,6 +813,94 @@ describe('wallet OpenAPI contracts', () => {
 
     expect(GetPaysBodySchema.safeParse({ type: 'future_type' }).success).toBe(false);
     expect(GetPaysBodySchema.safeParse({ status: 'PROCESSING_V2' }).success).toBe(false);
+  });
+
+  it('maps null and empty paidAmount or month to undefined while accepting partial refundData and custom activitySource in GetPaysResponseSchema', () => {
+    const baseBill = {
+      _id: '68ee0bd23d17260b7829b137',
+      teamId: '68ee0bd23d17260b7829b138',
+      tmbId: '68ee0bd23d17260b7829b139',
+      createTime: '2026-01-01T00:00:00.000Z',
+      orderId: 'null-paid-order',
+      status: BillStatusEnum.SUCCESS,
+      type: BillTypeEnum.balance,
+      price: 100
+    };
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: null,
+        metadata: { payWay: BillPayWayEnum.wx, month: null }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: '',
+        metadata: { payWay: BillPayWayEnum.wx, month: '' }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    expect(
+      BillSchema.parse({
+        ...baseBill,
+        paidAmount: 0,
+        metadata: { payWay: BillPayWayEnum.wx, month: 0 }
+      })
+    ).toMatchObject({
+      paidAmount: 0,
+      metadata: { payWay: BillPayWayEnum.wx, month: 0 }
+    });
+
+    expect(
+      BillItemSchema.parse({
+        ...baseBill,
+        paidAmount: null,
+        refundData: null,
+        metadata: { payWay: BillPayWayEnum.wx, month: '' }
+      })
+    ).toMatchObject({
+      paidAmount: undefined,
+      refundData: undefined,
+      metadata: { payWay: BillPayWayEnum.wx, month: undefined }
+    });
+
+    const paysRes = GetPaysResponseSchema.parse({
+      list: [
+        {
+          ...baseBill,
+          username: 'legacy@example.com',
+          paidAmount: null,
+          refundData: { amount: 12 },
+          metadata: { activitySource: 'customPromo', month: null }
+        },
+        {
+          ...baseBill,
+          _id: '68ee0bd23d17260b7829b140',
+          orderId: 'str-paid-order',
+          username: 'legacy@example.com',
+          paidAmount: '12.5',
+          refundData: null,
+          metadata: { activitySource: null }
+        }
+      ],
+      total: 2
+    });
+    expect(paysRes.list[0].paidAmount).toBeUndefined();
+    expect(paysRes.list[0].refundData).toEqual({ amount: 12 });
+    expect(paysRes.list[0].metadata.activitySource).toBe('customPromo');
+    expect(paysRes.list[0].metadata.month).toBeUndefined();
+    expect(paysRes.list[1].paidAmount).toBe(12.5);
+    expect(paysRes.list[1].refundData).toBeUndefined();
+    expect(paysRes.list[1].metadata.activitySource).toBeUndefined();
   });
 
   it('groups wallet tags under auxiliary wallet', () => {

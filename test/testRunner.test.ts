@@ -48,6 +48,15 @@ describe('resolveTestPlan', () => {
     );
   });
 
+  it('passes the CI coverage opt-out through Turbo to full workspace tests', () => {
+    const [command] = resolveTestPlan({ scopeValue: 'web', noCoverageValue: '1' });
+    expect(command.args.slice(-3)).toEqual([
+      '--filter=@fastgpt/web',
+      '--',
+      '--coverage.enabled=false'
+    ]);
+  });
+
   it('supports optional workflow package scopes used by the CI workflows', () => {
     const workflowScopes = ['workflow-core'];
     const availableScopes = workflowScopes.filter((scope) =>
@@ -185,12 +194,7 @@ describe('resolveTestPlan', () => {
       ]);
 
       // 2. DB 包增量且无本包源码变更 → 包 withMongo + 关闭 coverage
-      const servicePlan = resolveTestPlan({
-        scopeValue: 'service',
-        planFileValue: planPath,
-        shardValue: '1/2'
-      });
-      expect(servicePlan[0]?.args).not.toContain('--shard=1/2');
+      const servicePlan = resolveTestPlan({ scopeValue: 'service', planFileValue: planPath });
       expect(servicePlan[0]?.command).toBe('node');
       expect(servicePlan[0]?.args).toEqual(
         expect.arrayContaining([
@@ -235,12 +239,6 @@ describe('resolveTestPlan', () => {
               selectedTests: ['test/pageComponents/app/detail/Edit/useDebugFullscreen.test.ts'],
               changedCoverageFiles: ['src/pageComponents/app/detail/Edit/useDebugFullscreen.ts'],
               needsMongo: false
-            },
-            dal: {
-              mode: 'incremental',
-              selectedTests: ['test/db/package-exports.test.ts'],
-              changedCoverageFiles: [],
-              needsMongo: false
             }
           }
         })
@@ -250,10 +248,26 @@ describe('resolveTestPlan', () => {
       expect(appPlan).toHaveLength(1);
       expect(appPlan[0]?.command).toBe('pnpm');
       expect(appPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
-      expect(resolveTestPlan({ scopeValue: 'dal', planFileValue: planPath })[0]).toMatchObject({
-        command: 'pnpm',
-        env: { FASTGPT_TEST_NO_SHARED_MONGO: '1' }
-      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the same incremental filters to Vitest on every shard', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'fastgpt-test-runner-shard-'));
+    try {
+      const planFileValue = join(tempDir, 'test-plan.json');
+      const selectedTests = ['test/a.test.ts', 'test/b.test.ts', 'test/c.test.ts'];
+      const app = { mode: 'incremental', selectedTests, needsMongo: true };
+      writeFileSync(planFileValue, JSON.stringify({ scopes: { app } }));
+
+      for (const shardValue of ['1/2', '2/2']) {
+        const [command] = resolveTestPlan({ scopeValue: 'app', planFileValue, shardValue });
+        expect(command.args[0]).toBe('./scripts/test/withMongo.mjs');
+        expect(command.args).toContain(`--shard=${shardValue}`);
+        expect(command.args).not.toContain('--passWithNoTests');
+        expect(command.args.slice(-selectedTests.length)).toEqual(selectedTests);
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -282,6 +296,14 @@ describe('resolveTestPlan', () => {
     expect(() => resolveTestPlan({ scopeValue: 'global,service', shardValue: '1/2' })).toThrow(
       'FASTGPT_TEST_SHARD requires a single unit workspace'
     );
+    const [admin] = resolveTestPlan({
+      scopeValue: 'admin',
+      shardValue: '2/2',
+      noCoverageValue: '1'
+    });
+    expect(admin.args).toContain('./scripts/test/withMongo.mjs');
+    expect(admin.args).toContain('pro/admin');
+    expect(admin.args.slice(-2)).toEqual(['--shard=2/2', '--coverage.enabled=false']);
 
     const mongoFreeMulti = resolveTestPlan({ scopeValue: 'global,web,cli' });
     expect(mongoFreeMulti[0]?.command).toBe('pnpm');

@@ -27,6 +27,7 @@ import type {
   InvokeUserInfoResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
+import { getTeamModelHandle } from '../../core/ai/model/catalog/service';
 import { SystemToolRepo } from '../../core/app/tool/systemTool/systemTool.repo';
 import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
@@ -165,13 +166,10 @@ const extractExplicitModelIds = (rawValue: unknown): string[] => {
 const extractExplicitDatasetIds = (rawValue: unknown): string[] =>
   normalizeDatasetIdList(rawValue).map((id) => normalizeEntityId(id));
 
-const resolveAuthorizedInvokeResourceIds = ({
+const getSameTeamSnapshotIds = ({
   resourceContext,
   teamId,
-  resourceType,
-  schemaKeys,
-  toolInput,
-  extractInputIds
+  resourceType
 }: {
   resourceContext?: {
     teamId?: string;
@@ -179,38 +177,58 @@ const resolveAuthorizedInvokeResourceIds = ({
   };
   teamId: string;
   resourceType: 'model' | 'dataset';
+}): Set<string> => {
+  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
+    return new Set();
+  }
+  const ids = new Set<string>();
+  for (const item of resourceContext.resourceMap.values()) {
+    if (item.type === resourceType) {
+      ids.add(normalizeEntityId(item.id.trim()));
+    }
+  }
+  return ids;
+};
+
+const resolveAuthorizedInvokeResourceIds = ({
+  snapshotIds,
+  schemaKeys,
+  toolInput,
+  extractInputIds
+}: {
+  snapshotIds: ReadonlySet<string>;
   schemaKeys: string[];
   toolInput?: Record<string, unknown>;
   extractInputIds: (rawValue: unknown) => string[];
-}): string[] => {
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return [];
-  }
-
-  const snapshotIds = new Set(
-    Array.from(resourceContext.resourceMap.values())
-      .filter((item) => item.type === resourceType)
-      .map((item) => normalizeEntityId(item.id.trim()))
-  );
+}): { authorizedIds: string[]; authorizedGroups: string[][] } => {
   if (snapshotIds.size === 0 || !toolInput || schemaKeys.length === 0) {
-    return [];
+    return { authorizedIds: [], authorizedGroups: [] };
   }
 
   const authorizedIds = new Set<string>();
+  const authorizedGroups: string[][] = [];
   for (const key of schemaKeys) {
     // 仅授权当前调用显式传入的参数，不采信插件 Schema 静态默认值。
     if (!Object.hasOwn(toolInput, key)) {
       continue;
     }
 
+    const keyAuthorizedIds = new Set<string>();
     for (const id of extractInputIds(toolInput[key])) {
       if (snapshotIds.has(id)) {
         authorizedIds.add(id);
+        keyAuthorizedIds.add(id);
       }
+    }
+    if (keyAuthorizedIds.size >= 2) {
+      authorizedGroups.push(Array.from(keyAuthorizedIds));
     }
   }
 
-  return Array.from(authorizedIds);
+  return {
+    authorizedIds: Array.from(authorizedIds),
+    authorizedGroups
+  };
 };
 
 const normalizeInvokeToolDatasetInputsByKeys = (
@@ -236,8 +254,11 @@ const normalizeInvokeToolDatasetInputsByKeys = (
 /**
  * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
  * 与反向调用 `invokeToken` 签发（按发布快照收敛本次调用的模型与知识库授权白名单）。
+ * 当工具拥有 `dataset:read` 权限、同团队发布快照含模型资源且存在至少一组 `>= 2` 个静态已授权知识库时，
+ * 按需读取一次团队模型目录，将命中快照的全局默认重排模型签发为限于该静态库组自动重排的 `autoRerankAuthorization`，
+ * 绝不混入通用 `authorizedModelIds`。
  */
-export const prepareSystemToolInvoke = ({
+export const prepareSystemToolInvoke = async ({
   appId,
   chatId,
   uId,
@@ -275,11 +296,11 @@ export const prepareSystemToolInvoke = ({
    * 仅此处的资源 ID 允许与工作流发布快照取交集签发预授权白名单，缺省时 fail-closed 不签发预授权。
    */
   boundToolInput?: Record<string, unknown>;
-}): {
+}): Promise<{
   toolInput: Record<string, unknown>;
   pluginInput: Record<string, unknown>;
   invokeToken?: string;
-} => {
+}> => {
   const { modelKeys, datasetKeys } = extractSystemToolResourceKeys(inputSchema);
   const toolInput = normalizeInvokeToolDatasetInputsByKeys(datasetKeys, rawToolInput);
   const pluginInput = stripUnsetOptionalToolInputs({
@@ -289,28 +310,48 @@ export const prepareSystemToolInvoke = ({
   const authorizationInput = boundToolInput
     ? normalizeInvokeToolDatasetInputsByKeys(datasetKeys, boundToolInput)
     : undefined;
-  const authorizedModelIds =
+  const canAuthorizeModels = Boolean(
     permissions?.includes(PluginPermissionEnum['model:invoke']) ||
     permissions?.includes(PluginPermissionEnum['dataset:read'])
-      ? resolveAuthorizedInvokeResourceIds({
-          resourceContext,
-          teamId,
-          resourceType: 'model',
-          schemaKeys: modelKeys,
-          toolInput: authorizationInput,
-          extractInputIds: extractExplicitModelIds
-        })
-      : [];
-  const authorizedDatasetIds = permissions?.includes(PluginPermissionEnum['dataset:read'])
+  );
+  const snapshotModelIds = canAuthorizeModels
+    ? getSameTeamSnapshotIds({ resourceContext, teamId, resourceType: 'model' })
+    : new Set<string>();
+  const authorizedModelIds = canAuthorizeModels
     ? resolveAuthorizedInvokeResourceIds({
-        resourceContext,
-        teamId,
-        resourceType: 'dataset',
-        schemaKeys: datasetKeys,
+        snapshotIds: snapshotModelIds,
+        schemaKeys: modelKeys,
         toolInput: authorizationInput,
-        extractInputIds: extractExplicitDatasetIds
-      })
+        extractInputIds: extractExplicitModelIds
+      }).authorizedIds
     : [];
+  const hasDatasetRead = Boolean(permissions?.includes(PluginPermissionEnum['dataset:read']));
+  const { authorizedIds: authorizedDatasetIds, authorizedGroups: authorizedDatasetGroups } =
+    hasDatasetRead
+      ? resolveAuthorizedInvokeResourceIds({
+          snapshotIds: getSameTeamSnapshotIds({
+            resourceContext,
+            teamId,
+            resourceType: 'dataset'
+          }),
+          schemaKeys: datasetKeys,
+          toolInput: authorizationInput,
+          extractInputIds: extractExplicitDatasetIds
+        })
+      : { authorizedIds: [], authorizedGroups: [] };
+  const defaultRerankModelId =
+    appId && authorizedDatasetGroups.length > 0 && snapshotModelIds.size > 0
+      ? (await getTeamModelHandle({ teamId })).getDefaultModelData('rerank', {
+          optional: true
+        })?.modelId
+      : undefined;
+  const normalizedDefaultRerankId = defaultRerankModelId
+    ? normalizeEntityId(defaultRerankModelId.trim())
+    : undefined;
+  const snapshotAutoRerankModelId =
+    normalizedDefaultRerankId && snapshotModelIds.has(normalizedDefaultRerankId)
+      ? normalizedDefaultRerankId
+      : undefined;
   const invokeToken = appId
     ? new InvokeProcessor({
         appId,
@@ -325,7 +366,15 @@ export const prepareSystemToolInvoke = ({
         ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
         ...(resourceContext?.isRoot ? { isRoot: true } : {}),
         ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
-        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
+        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {}),
+        ...(snapshotAutoRerankModelId
+          ? {
+              autoRerankAuthorization: {
+                modelId: snapshotAutoRerankModelId,
+                datasetGroups: authorizedDatasetGroups
+              }
+            }
+          : {})
       }).generateToken()
     : undefined;
 

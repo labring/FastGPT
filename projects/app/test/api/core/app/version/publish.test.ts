@@ -1,3 +1,6 @@
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
+import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
+import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import handler from '@/pages/api/core/app/version/publish';
 import versionDetailHandler from '@/pages/api/core/app/version/detail';
 import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/codec';
@@ -21,15 +24,20 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
+import {
+  getWorkflowEntryNodeIds,
+  storeEdges2RuntimeEdges
+} from '@fastgpt/global/core/workflow/runtime/utils';
+import { USER_SELECT_DEFAULT_OPTIONS } from '@fastgpt/global/core/workflow/template/system/interactive/userSelect';
+import { WorkflowStart } from '@fastgpt/global/core/workflow/template/system/workflowStart';
+import { runGraph } from '@fastgpt/service/test/core/workflow/dispatch/testUtils/workflowGraph';
 import type {
   GetAppVersionDetailQueryType,
   GetAppVersionDetailResponseType,
@@ -63,7 +71,7 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import {
-  loadWorkflowDatasetResource,
+  loadWorkflowDatasetResources,
   loadWorkflowModelResource
 } from '@fastgpt/service/core/workflow/resource/service';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
@@ -74,6 +82,430 @@ import { Call } from '@test/utils/request';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHTTPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/httpTool/utils';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
+import {
+  answerGraph,
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
+
+describe('workflow publication boundary', () => {
+  const setupDraft = async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      teamId: auth.teamId,
+      tmbId: auth.tmbId,
+      type: AppTypeEnum.workflow,
+      name: 'Publication boundary'
+    });
+    const appId = String(app._id);
+    const save = (body: PublishAppBodyType) =>
+      Call<PublishAppBodyType, { appId: string }, PublishAppResponseType>(handler, {
+        auth,
+        query: { appId },
+        body
+      });
+    return { app, appId, save };
+  };
+
+  const runPublished = async (appId: string) => {
+    const workflow = await getAppLatestVersion(appId);
+    return runGraph({
+      nodes: storeNodes2RuntimeNodes(workflow.nodes, getWorkflowEntryNodeIds(workflow.nodes)),
+      edges: storeEdges2RuntimeEdges(workflow.edges),
+      overrides: { query: [{ text: { content: 'hello' } }], chatConfig: workflow.chatConfig }
+    });
+  };
+
+  it('runs the same static output that resolved a text reference at publication', async () => {
+    const { appId, save } = await setupDraft();
+    const graph = answerGraph();
+    graph.nodes[1].inputs[0].value = 'answer:{{$start.userChatInput$}}';
+    expect((await save({ ...graph, isPublish: true })).code).toBe(200);
+    const { result } = await runPublished(appId);
+    expect(result.assistantResponses).toEqual([{ text: { content: '\nanswer:hello' } }]);
+  });
+
+  it('persists the same template options that the editor validated and suspends with a usable card', async () => {
+    const { appId, save } = await setupDraft();
+    const graph = {
+      nodes: [
+        startNode,
+        { ...startNode, nodeId: 'select', flowNodeType: FlowNodeTypeEnum.userSelect }
+      ],
+      edges: [startEdge('select')]
+    };
+    const draft = await save({ ...graph, autoSave: true, returnWorkflow: true });
+    expect(draft.data?.workflow?.nodes[1].inputs).toEqual([]);
+    const live = (await save({ ...graph, isPublish: true })).data?.versionId;
+    expect(live).toBeDefined();
+    const emptyOptions = {
+      key: NodeInputKeyEnum.userSelectOptions,
+      label: 'Options',
+      renderTypeList: [FlowNodeInputTypeEnum.custom],
+      value: []
+    };
+    const invalid = await save({
+      ...graph,
+      nodes: [startNode, { ...graph.nodes[1], inputs: [emptyOptions] }],
+      isPublish: true
+    });
+    expect(invalid.error).toMatchObject({ name: 'UserConfigError' });
+    expect(String((await findAppById(appId))?.publishedVersionId)).toBe(live);
+    const { result } = await runPublished(appId);
+    expect(result.workflowSuspendResult?.pendingInterrupts).toMatchObject([
+      {
+        sourceNodeId: 'select',
+        prompt: { params: { userSelectOptions: USER_SELECT_DEFAULT_OPTIONS } }
+      }
+    ]);
+  });
+
+  it.each(['inputs', 'outputs'] as const)(
+    'rejects duplicate %s before template lookup can hide them',
+    async (field) => {
+      const { appId, save } = await setupDraft();
+      const graph = answerGraph();
+      const live = (await save({ ...graph, isPublish: true })).data?.versionId;
+      expect(live).toBeDefined();
+      const [start, reply] = graph.nodes;
+      const nodes =
+        field === 'inputs'
+          ? [
+              start,
+              {
+                ...reply,
+                inputs: [...reply.inputs, { ...reply.inputs[0], value: '{{$gone.answer$}}' }]
+              }
+            ]
+          : [
+              {
+                ...start,
+                outputs: [...WorkflowStart.outputs, { ...WorkflowStart.outputs[0], id: 'another' }]
+              },
+              reply
+            ];
+      expect((await save({ ...graph, nodes, isPublish: true })).error).toMatchObject({
+        name: 'UserConfigError'
+      });
+      expect(String((await findAppById(appId))?.publishedVersionId)).toBe(live);
+    }
+  );
+
+  it.each([
+    {
+      title: 'circular parents',
+      graph: {
+        nodes: ['a', 'b'].map((nodeId) => ({
+          ...startNode,
+          flowNodeType: FlowNodeTypeEnum.loopRun,
+          nodeId,
+          parentNodeId: nodeId === 'a' ? 'b' : 'a'
+        })),
+        edges: []
+      },
+      message: 'Circular workflow parent: a'
+    },
+    {
+      title: 'duplicate node IDs',
+      graph: { nodes: [startNode, { ...startNode, name: 'Duplicate' }], edges: [] },
+      message: 'Duplicate workflow node id: start'
+    },
+    {
+      title: 'blank node IDs',
+      graph: { nodes: [{ ...startNode, nodeId: ' ' }], edges: [] },
+      message: 'Empty workflow node id'
+    }
+  ])(
+    'keeps the previous autosave and live version after rejecting $title',
+    async ({ graph, message }) => {
+      const { save, appId } = await setupDraft();
+      const live = (await save({ ...answerGraph(), isPublish: true })).data?.versionId;
+      const draft = (await save({ ...answerGraph(), autoSave: true })).data?.versionId;
+      expect(live).toBeDefined();
+      expect(draft).toBeDefined();
+      const previous = await findOneAppVersionDoc({ appId, _id: draft });
+      expect(previous).not.toBeNull();
+      const count = await countAppVersionDocs({ appId });
+      const { processError } = await vi.importActual<
+        typeof import('@fastgpt/service/common/response')
+      >('@fastgpt/service/common/response');
+      for (const flags of [{ autoSave: true }, { isPublish: false }, { isPublish: true }]) {
+        const result = await save({ ...graph, ...flags });
+        expect(result.error).toMatchObject({ message });
+        expect(processError({ error: result.error })).toMatchObject({
+          code: 400,
+          httpStatus: 400,
+          message: 'common:api_error.workflow_invalid_structure'
+        });
+      }
+      expect(await countAppVersionDocs({ appId })).toBe(count);
+      const kept = await findOneAppVersionDoc({ appId, isAutoSave: true });
+      expect(String(kept?._id)).toBe(draft);
+      expect(kept).toEqual(previous);
+      expect(String((await findAppById(appId))?.publishedVersionId)).toBe(live);
+    }
+  );
+
+  it('removes only dangling edges before storage and reopens the saved draft in the editor', async () => {
+    const { save, appId } = await setupDraft();
+    const graph = answerGraph();
+    const edges = [
+      ...graph.edges,
+      startEdge('deleted'),
+      { ...startEdge('answer'), source: 'deleted' }
+    ];
+    for (const flags of [
+      { autoSave: false, isPublish: false },
+      { autoSave: true, isPublish: false },
+      { autoSave: true, isPublish: true }
+    ]) {
+      const result = await save({ ...graph, edges, ...flags, returnWorkflow: true });
+      expect(result.code).toBe(200);
+      expect(result.data?.workflow?.edges).toEqual(graph.edges);
+      const saved = await findOneAppVersionDoc({ appId, _id: result.data?.versionId });
+      expect(saved?.edges).toEqual(graph.edges);
+      expect(saved?.isPublish).not.toBe(true);
+      expect(Boolean(saved?.isAutoSave)).toBe(flags.autoSave);
+      const editor = hydrateRuntime({
+        input: result.data?.workflow,
+        t: ((key: string) => key) as TFunction
+      });
+      try {
+        const reopened = serializeRuntime(editor);
+        expect(reopened.nodes.map((node) => node.nodeId)).toEqual(['start', 'answer']);
+        expect(reopened.edges).toEqual(graph.edges);
+      } finally {
+        editor.dispose();
+      }
+    }
+    const count = await countAppVersionDocs({ appId });
+    expect((await save({ ...graph, edges, isPublish: true })).code).not.toBe(200);
+    expect(await countAppVersionDocs({ appId })).toBe(count);
+    expect((await findAppById(appId))?.publishedVersionId).toBeUndefined();
+    expect((await save({ ...graph, isPublish: true })).code).toBe(200);
+  });
+
+  it('keeps nested text in a draft and rejects the same broken reference in the editor and publish API', async () => {
+    const { save } = await setupDraft();
+    const graph = answerGraph();
+    const payload = {
+      key: 'payload',
+      label: 'Payload',
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.object,
+      value: { messages: [{ content: 'prefix {{$deleted.text$}}' }] }
+    };
+    const nodes = [startNode, { ...graph.nodes[1], inputs: [...graph.nodes[1].inputs, payload] }];
+    const result = await save({ ...graph, nodes, autoSave: true, returnWorkflow: true });
+    expect(result.code).toBe(200);
+    const editor = hydrateRuntime({
+      input: result.data?.workflow,
+      t: ((key: string) => key) as TFunction
+    });
+    try {
+      const snapshot = editor.getWorkflowData();
+      const check = checkWorkflowBeforeRunOrPublish({
+        ...snapshot,
+        nodes: snapshot.nodes.map((node) => ({
+          id: node.nodeId,
+          data: { ...node, id: node.nodeId },
+          position: node.position ?? { x: 0, y: 0 }
+        }))
+      });
+      expect(check.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: WorkflowDiagnosticCodeEnum.referenceOutputNotFound,
+          nodeId: 'answer',
+          inputKey: 'payload'
+        })
+      );
+    } finally {
+      editor.dispose();
+    }
+    expect((await save({ ...graph, nodes, isPublish: true })).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_reference'
+    });
+    payload.value.messages[0].content = 'prefix {{$start.userChatInput$}}';
+    expect((await save({ ...graph, nodes, isPublish: true })).code).toBe(200);
+  });
+
+  it('allows saving a draft with a debug source but never publishes it', async () => {
+    const { save } = await setupDraft();
+    const graph = answerGraph();
+    const nodes = [startNode, { ...graph.nodes[1], source: 'debug:tmbId:member' }];
+    expect((await save({ ...graph, nodes, autoSave: true })).code).toBe(200);
+    expect((await save({ ...graph, nodes, isPublish: true })).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'app:publish_remove_debug_tool_tip'
+    });
+  });
+
+  it('preserves the live version and the stale optional input until the user clears it', async () => {
+    const { save, appId, app } = await setupDraft();
+    expect((await save({ ...answerGraph(), isPublish: true })).code).toBe(200);
+    const live = (await findAppById(appId))?.publishedVersionId;
+    expect(live).toBeDefined();
+    const graph = answerGraph();
+    const optional = {
+      key: 'optional',
+      label: 'Optional',
+      required: false,
+      renderTypeList: [FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.reference,
+      value: ['deleted', 'out']
+    };
+    const draft = {
+      ...graph,
+      nodes: [startNode, { ...graph.nodes[1], inputs: [...graph.nodes[1].inputs, optional] }]
+    };
+    for (const autoSave of [true, false]) {
+      const saved = await save({ ...draft, isPublish: false, autoSave, returnWorkflow: true });
+      expect(
+        saved.data?.workflow?.nodes[1].inputs.find((input) => input.key === 'optional')?.value
+      ).toEqual(optional.value);
+    }
+    const count = await countAppVersionDocs({ appId: app._id });
+    const stale = await save({ ...draft, isPublish: true });
+    expect(stale.error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_reference'
+    });
+    expect((await save({ ...graph, edges: [], isPublish: true })).code).not.toBe(200);
+    expect(
+      (await save({ ...graph, edges: [...graph.edges, ...graph.edges], isPublish: true })).code
+    ).not.toBe(200);
+    expect((await save({ nodes: [], edges: [], isPublish: true })).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_entry'
+    });
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(count);
+    expect((await findAppById(appId))?.publishedVersionId).toEqual(live);
+    const cleared = {
+      ...draft,
+      nodes: [
+        startNode,
+        { ...graph.nodes[1], inputs: [...graph.nodes[1].inputs, { ...optional, value: undefined }] }
+      ]
+    };
+    expect((await save({ ...cleared, isPublish: true })).code).toBe(200);
+    expect((await findAppById(appId))?.publishedVersionId).not.toEqual(live);
+  });
+
+  it('migrates a unique legacy key, but never rebinds an output ID recorded in the inherited draft snapshot', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      teamId: auth.teamId,
+      tmbId: auth.tmbId,
+      type: AppTypeEnum.workflow,
+      name: 'Legacy references'
+    });
+    const appId = String(app._id);
+    const reference: [string, string] = ['start', NodeOutputKeyEnum.userChatInput];
+    const graph = answerGraph();
+    const body = {
+      nodes: [
+        {
+          ...startNode,
+          outputs: [
+            {
+              key: NodeOutputKeyEnum.userChatInput,
+              id: 'current-id',
+              type: FlowNodeOutputTypeEnum.static,
+              valueType: WorkflowIOValueTypeEnum.string
+            }
+          ]
+        },
+        {
+          ...graph.nodes[1],
+          inputs: [
+            {
+              ...graph.nodes[1].inputs[0],
+              selectedType: FlowNodeInputTypeEnum.reference,
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              value: reference
+            }
+          ]
+        }
+      ],
+      edges: graph.edges
+    };
+    const save = (options: PublishAppBodyType) =>
+      Call<PublishAppBodyType>(handler, { auth, query: { appId }, body: { ...body, ...options } });
+    expect((await save({ isPublish: true })).code).toBe(200);
+    const published = await getAppLatestVersion(appId);
+    expect(published.nodes[1].inputs[0].value).toEqual(['start', 'current-id']);
+    expect(
+      (
+        await save({
+          isPublish: false,
+          referenceSnapshots: [{ reference, sourceLabel: 'Old start' }]
+        })
+      ).code
+    ).toBe(200);
+    expect((await save({ isPublish: true })).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_reference'
+    });
+    expect((await getAppLatestVersion(appId)).versionId).toBe(published.versionId);
+  });
+
+  it('rejects stale text references, the wrong entry type and unconditional feedback before writing a version', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      teamId: auth.teamId,
+      tmbId: auth.tmbId,
+      type: AppTypeEnum.workflow,
+      name: 'Full graph'
+    });
+    const save = (body: PublishAppBodyType) =>
+      Call(handler, {
+        auth,
+        query: { appId: String(app._id) },
+        body: { ...body, isPublish: true }
+      });
+    const graph = answerGraph();
+    const answer = graph.nodes[1];
+    expect(
+      (
+        await save({
+          ...graph,
+          nodes: [{ ...startNode, flowNodeType: FlowNodeTypeEnum.pluginInput }, answer]
+        })
+      ).error
+    ).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_entry'
+    });
+    const cycle = {
+      nodes: [...graph.nodes, { ...answer, nodeId: 'other' }],
+      edges: [
+        ...graph.edges,
+        ...[
+          ['answer', 'other'],
+          ['other', 'answer']
+        ].map(([source, target]) => ({
+          source,
+          target,
+          sourceHandle: source + '-source-right',
+          targetHandle: target + '-target-left'
+        }))
+      ]
+    };
+    expect((await save(cycle)).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_dead_loop'
+    });
+    answer.inputs[0].value = '{{$deleted.output$}}';
+    expect((await save(graph)).error).toMatchObject({
+      name: 'UserConfigError',
+      message: 'common:api_error.workflow_invalid_reference'
+    });
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
+  });
+});
 
 describe('publish legacy Agent tool configuration', () => {
   it('preserves a constructor parameter through publish, version hydration and canvas save', async () => {
@@ -145,15 +577,21 @@ describe('publish legacy Agent tool configuration', () => {
                     config: {}
                   }
                 ]
-              }
+              },
+              questionInput(NodeInputKeyEnum.userChatInput),
+              modelInput()
             ]
-          }
-        ]
+          },
+          startNode
+        ],
+        edges: [startEdge('agent')]
       }
     });
     expect(result.code, JSON.stringify(result)).toBe(200);
     const workflow = await getAppLatestVersion(String(app._id));
-    expect(workflow.nodes[0].inputs[0].value).toEqual([
+    expect(
+      workflow.nodes[0].inputs.find(({ key }) => key === NodeInputKeyEnum.selectedTools)?.value
+    ).toEqual([
       {
         id: String(toolApp._id),
         inputs: [{ key: 'constructor', mode: 'manual' }],
@@ -171,11 +609,17 @@ describe('publish legacy Agent tool configuration', () => {
       query: { appId: String(app._id), versionId: workflow.versionId! }
     });
     expect(loaded.code, JSON.stringify(loaded)).toBe(200);
-    const tools = loaded.data.nodes[0].inputs[0].value as SelectedToolItemType[];
+    const tools = loaded.data.nodes[0].inputs.find(
+      ({ key }) => key === NodeInputKeyEnum.selectedTools
+    )?.value;
+    expect(tools).toMatchObject([
+      {
+        inputs: expect.arrayContaining([
+          expect.objectContaining({ key: 'constructor', value: 'fixed constructor value' })
+        ])
+      }
+    ]);
     expect(tools[0].pluginData?.error).toBeUndefined();
-    expect(tools[0].inputs.find(({ key }) => key === 'constructor')?.value).toBe(
-      'fixed constructor value'
-    );
     const editor = hydrateRuntime({
       input: loaded.data,
       t: ((key: string) => key) as TFunction
@@ -241,7 +685,9 @@ describe('publish toolset App workflow', () => {
 
     expect(result.code, JSON.stringify(result)).toBe(200);
     const workflow = await getAppLatestVersion(String(app._id), { _id: String(app._id), type });
-    expect(workflow.nodes[0].toolConfig?.[configKey]?.toolList[0]).toHaveProperty('inputSchema');
+    expect(workflow?.nodes[0]?.toolConfig?.[configKey]?.toolList?.[0]).toHaveProperty(
+      'inputSchema'
+    );
   });
 
   it('rejects a complete toolset root on a normal workflow App', async () => {
@@ -270,15 +716,21 @@ describe('publish toolset App workflow', () => {
 });
 
 const PUBLISH_TEST_EMBEDDING_MODEL_ID = 'publish-test-embedding';
-const createEmbeddingTestModel = (baseModel: AIModelDataType, modelId: string) =>
-  AIModelDataSchema.parse({
+const createEmbeddingTestModel = (baseModel: AIModelDataType, modelId: string) => {
+  const parsed = AIModelDataSchema.parse({
     ...baseModel,
     modelId,
     model: 'publish-test-embedding',
     name: 'Publish test embedding',
     type: ModelTypeEnum.embedding,
+    pricing: undefined,
     config: { defaultToken: 512, maxToken: 8192, batchSize: 64 }
   });
+  if (parsed.type !== ModelTypeEnum.embedding) {
+    throw new Error('Expected embedding model');
+  }
+  return parsed;
+};
 
 describe('publish manually selected datasets', () => {
   let previousModels: AIModelDataType[];
@@ -323,7 +775,8 @@ describe('publish manually selected datasets', () => {
         label: 'Datasets',
         renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
         value: [{ datasetId }]
-      }
+      },
+      questionInput(NodeInputKeyEnum.datasetSearchInput)
     ]
   });
 
@@ -396,7 +849,8 @@ describe('publish manually selected datasets', () => {
       query: { appId: String(app._id) },
       body: {
         isPublish: scenario.isPublish,
-        nodes: [createDatasetNode(String(dataset._id))]
+        nodes: [createDatasetNode(String(dataset._id)), startNode],
+        edges: [startEdge('search')]
       }
     });
     const version = await findOneAppVersionDoc({ appId: app._id });
@@ -433,7 +887,8 @@ describe('publish manually selected datasets', () => {
       query: { appId: String(app._id) },
       body: {
         isPublish: true,
-        nodes: [createDatasetNode(String(dataset._id))]
+        nodes: [createDatasetNode(String(dataset._id)), startNode],
+        edges: [startEdge('search')]
       }
     });
 
@@ -463,7 +918,8 @@ describe('publish manually selected datasets', () => {
       query: { appId: String(app._id) },
       body: {
         isPublish: false,
-        nodes: [createDatasetNode(String(dataset._id))]
+        nodes: [createDatasetNode(String(dataset._id)), startNode],
+        edges: [startEdge('search')]
       }
     });
 
@@ -489,7 +945,8 @@ describe('publish manually selected datasets', () => {
     });
     const body: PublishAppBodyType = {
       isPublish: true,
-      nodes: [createDatasetNode(String(dataset._id))]
+      nodes: [createDatasetNode(String(dataset._id)), startNode],
+      edges: [startEdge('search')]
     };
     await createAppVersionDoc({
       appId: app._id,
@@ -515,7 +972,7 @@ describe('publish manually selected datasets', () => {
     expect(saved.code, JSON.stringify(saved)).toBe(200);
     const draft = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(draft?.resources).toEqual([]);
-    expect(draft?.nodes).toHaveLength(1);
+    expect(draft?.nodes).toHaveLength(2);
   });
 
   it('autoSave only touches updateTime and never overwrites version, publishedVersionId, or pluginData.nodeVersion', async () => {
@@ -561,13 +1018,17 @@ describe('publish manually selected datasets', () => {
     const result = await Call<PublishAppBodyType>(handler, {
       auth: root,
       query: { appId: String(app._id) },
-      body: { isPublish: true, nodes: [createDatasetNode(String(dataset._id))] }
+      body: {
+        isPublish: true,
+        nodes: [createDatasetNode(String(dataset._id)), startNode],
+        edges: [startEdge('search')]
+      }
     });
 
     expect(result.code, JSON.stringify(result)).toBe(200);
     const version = await getAppLatestVersion(String(app._id));
     expect(version.resources).toEqual([{ type: 'dataset', id: String(dataset._id) }]);
-    const loadedDataset = await runWithContext(
+    const loadedDatasets = await runWithContext(
       {
         mcpClientMemory: {},
         checkIsStopping: () => false,
@@ -577,9 +1038,9 @@ describe('publish manually selected datasets', () => {
           teamId: owner.teamId
         })
       },
-      () => loadWorkflowDatasetResource({ datasetId: String(dataset._id), tmbId: owner.tmbId })
+      () => loadWorkflowDatasetResources({ datasetIds: [String(dataset._id)], tmbId: owner.tmbId })
     );
-    expect(String(loadedDataset._id)).toBe(String(dataset._id));
+    expect(loadedDatasets.map((item) => String(item._id))).toEqual([String(dataset._id)]);
   });
 
   it.each([false, true])(
@@ -607,7 +1068,7 @@ describe('publish manually selected datasets', () => {
       const result = await Call<PublishAppBodyType>(handler, {
         auth: root,
         query: { appId: String(app._id) },
-        body: { isPublish: true, nodes }
+        body: { isPublish: true, nodes: [...nodes, startNode], edges: [startEdge('search')] }
       });
 
       expect(result.error).toBe(DatasetErrEnum.unAuthDataset);
@@ -677,6 +1138,7 @@ describe('publish optional model defaults', () => {
     const llm = previousDefaults.llm!;
     const rerank: RerankModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: 'default-rerank',
       model: 'rerank',
       type: ModelTypeEnum.rerank,
@@ -684,6 +1146,7 @@ describe('publish optional model defaults', () => {
     };
     const tts: TTSModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: 'default-tts',
       model: 'tts',
       type: ModelTypeEnum.tts,
@@ -718,7 +1181,11 @@ describe('publish optional model defaults', () => {
       Call(handler, {
         auth: member,
         query: { appId: String(app._id) },
-        body: { isPublish, nodes: [], chatConfig: { questionGuide: { open: true, modelId } } }
+        body: {
+          isPublish,
+          ...answerGraph(),
+          chatConfig: { questionGuide: { open: true, modelId } }
+        }
       });
 
     expect((await save(deprecated.modelId, true)).code).toBe(200);
@@ -737,49 +1204,74 @@ describe('publish optional model defaults', () => {
     expect(await findAppById(app._id)).not.toHaveProperty('modelIssues');
   });
 
-  const makeBody = (enabled: boolean, value?: string | null): PublishAppBodyType => ({
-    isPublish: true,
-    versionName: 'Model defaults',
-    edges: [],
-    nodes: [
-      {
-        nodeId: 'search',
-        name: 'Search',
-        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
-        outputs: [],
-        inputs: [
-          {
-            key: NodeInputKeyEnum.datasetSearchUsingReRank,
-            label: 'Rerank',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value: enabled
-          },
-          {
-            key: NodeInputKeyEnum.datasetSearchRerankModelId,
-            label: 'Rerank model',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value
-          },
-          {
-            key: NodeInputKeyEnum.datasetSearchUsingExtensionQuery,
-            label: 'Query extension',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value: enabled
-          },
-          {
-            key: NodeInputKeyEnum.datasetSearchExtensionModelId,
-            label: 'Query model',
-            renderTypeList: [FlowNodeInputTypeEnum.hidden],
-            value
-          }
-        ]
+  const makeBody = async (
+    root: Awaited<ReturnType<typeof getRootUser>>,
+    enabled: boolean,
+    value?: string | null
+  ): Promise<PublishAppBodyType> => {
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Model defaults',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        type: DatasetTypeEnum.dataset,
+        vectorModelId: PUBLISH_TEST_EMBEDDING_MODEL_ID,
+        vectorModel: 'text-embedding-3-small',
+        agentModel: previousDefaults.llm!.model
       }
-    ],
-    chatConfig: {
-      questionGuide: { open: enabled, modelId: value ?? undefined },
-      ttsConfig: { type: enabled ? 'model' : 'none', modelId: value ?? undefined }
-    }
-  });
+    });
+    return {
+      isPublish: true,
+      versionName: 'Model defaults',
+      edges: [startEdge('search')],
+      nodes: [
+        {
+          nodeId: 'search',
+          name: 'Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.datasetSelectList,
+              label: 'Datasets',
+              renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+              value: [{ datasetId: String(dataset._id) }]
+            },
+            questionInput(NodeInputKeyEnum.datasetSearchInput),
+            {
+              key: NodeInputKeyEnum.datasetSearchUsingReRank,
+              label: 'Rerank',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: enabled
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchRerankModelId,
+              label: 'Rerank model',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchUsingExtensionQuery,
+              label: 'Query extension',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: enabled
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchExtensionModelId,
+              label: 'Query model',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value
+            }
+          ]
+        },
+        startNode
+      ],
+      chatConfig: {
+        questionGuide: { open: enabled, modelId: value ?? undefined },
+        ttsConfig: { type: enabled ? 'model' : 'none', modelId: value ?? undefined }
+      }
+    };
+  };
 
   /** 应用属于发布成员，但系统默认模型仅授权给另一成员，验证应用权限不能替代模型权限。 */
   const createRestrictedModelScenario = async () => {
@@ -820,7 +1312,7 @@ describe('publish optional model defaults', () => {
       query: { appId: String(app._id) },
       body: {
         isPublish: true,
-        nodes: [],
+        ...answerGraph(),
         chatConfig: { questionGuide: { open: true, modelId: restrictedModel.modelId } }
       }
     });
@@ -834,7 +1326,7 @@ describe('publish optional model defaults', () => {
     const result = await Call(handler, {
       auth: member,
       query: { appId: String(app._id) },
-      body: { isPublish: true, nodes: [], chatConfig: { questionGuide: { open: true } } }
+      body: { isPublish: true, ...answerGraph(), chatConfig: { questionGuide: { open: true } } }
     });
     expect(result.code).toBe(200);
     const version = await findOneAppVersionDoc({ appId: app._id, isPublish: true });
@@ -848,7 +1340,7 @@ describe('publish optional model defaults', () => {
     const result = await Call(handler, {
       auth: member,
       query: { appId: String(app._id) },
-      body: { isPublish: true, nodes: [], chatConfig: { questionGuide: { open: true } } }
+      body: { isPublish: true, ...answerGraph(), chatConfig: { questionGuide: { open: true } } }
     });
     expect(result.code).not.toBe(200);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
@@ -871,7 +1363,7 @@ describe('publish optional model defaults', () => {
       query: { appId: String(app._id) },
       body: {
         isPublish: true,
-        nodes: [],
+        ...answerGraph(),
         chatConfig: { questionGuide: { open: true, modelId: restrictedModel.modelId } }
       }
     });
@@ -931,8 +1423,23 @@ describe('publish optional model defaults', () => {
       body: {
         isPublish: true,
         versionName: 'tool set resources',
-        edges: [],
+        edges: [
+          startEdge('caller'),
+          ...['external-mcp-set', 'external-http-set'].map((target) => ({
+            source: 'caller',
+            target,
+            sourceHandle: NodeOutputKeyEnum.selectedTools,
+            targetHandle: NodeOutputKeyEnum.selectedTools
+          }))
+        ],
         nodes: [
+          {
+            nodeId: 'caller',
+            name: 'Call tools',
+            flowNodeType: FlowNodeTypeEnum.toolCall,
+            inputs: [questionInput(NodeInputKeyEnum.userChatInput), modelInput()],
+            outputs: []
+          },
           {
             nodeId: 'external-mcp-set',
             name: 'External MCP',
@@ -950,7 +1457,8 @@ describe('publish optional model defaults', () => {
             inputs: [],
             outputs: [],
             toolConfig: { httpToolSet: { toolId: String(nestedHttp._id), toolList: [] } }
-          }
+          },
+          startNode
         ] as any
       }
     });
@@ -961,7 +1469,10 @@ describe('publish optional model defaults', () => {
       isPublish: true
     });
     const nestedIds = [String(nestedMcp._id), String(nestedHttp._id)].sort();
-    expect(version?.resources).toEqual(nestedIds.map((id) => ({ type: 'tool', id })));
+    expect(version?.resources?.filter((item) => item.type === 'tool')).toEqual(
+      nestedIds.map((id) => ({ type: 'tool', id }))
+    );
+    expect(version?.resources).toContainEqual({ type: 'model', id: modelInput().value });
   });
 
   it('preserves restricted model references when saving a draft', async () => {
@@ -992,7 +1503,7 @@ describe('publish optional model defaults', () => {
         teamId: root.teamId,
         tmbId: root.tmbId
       });
-      const body = makeBody(true, value);
+      const body = await makeBody(root, true, value);
       // HTTP 入参也覆盖 null，而不是只在节点 value 中模拟。
       if (value === null) {
         Object.assign(body.chatConfig!.questionGuide!, { modelId: null });
@@ -1042,13 +1553,13 @@ describe('publish optional model defaults', () => {
           auth: root,
           headers: {},
           query: { appId: String(app._id) },
-          body: { ...makeBody(true), autoSave, isPublish, returnWorkflow: true }
+          body: { ...(await makeBody(root, true)), autoSave, isPublish, returnWorkflow: true }
         }
       );
 
       expect(result.code, String(result.error ?? JSON.stringify(result))).toBe(200);
       const version = await findOneAppVersionDoc({ appId: app._id });
-      expect(result.data?.workflow.chatConfig.questionGuide?.modelId).toBe(
+      expect(result.data?.workflow?.chatConfig.questionGuide?.modelId).toBe(
         previousDefaults.llm!.modelId
       );
       const loaded = await Call<
@@ -1061,9 +1572,9 @@ describe('publish optional model defaults', () => {
         query: { appId: String(app._id), versionId: String(version?._id) }
       });
       expect(loaded.code, JSON.stringify(loaded)).toBe(200);
-      expect(result.data?.workflow.chatConfig).toEqual(loaded.data.chatConfig);
-      expect(result.data?.workflow.nodes).toEqual(loaded.data.nodes);
-      expect(result.data?.workflow.edges).toEqual(loaded.data.edges);
+      expect(result.data?.workflow?.chatConfig).toEqual(loaded.data.chatConfig);
+      expect(result.data?.workflow?.nodes).toEqual(loaded.data.nodes);
+      expect(result.data?.workflow?.edges).toEqual(loaded.data.edges);
     }
   );
 
@@ -1074,11 +1585,13 @@ describe('publish optional model defaults', () => {
       teamId: root.teamId,
       tmbId: root.tmbId
     });
-    setModelTestSnapshot({ models: [] });
+    setModelTestSnapshot({
+      models: [createEmbeddingTestModel(previousDefaults.llm!, PUBLISH_TEST_EMBEDDING_MODEL_ID)]
+    });
     const result = await Call<PublishAppBodyType, { appId: string }, undefined>(handler, {
       auth: root,
       query: { appId: String(app._id) },
-      body: makeBody(false, 'deleted-id')
+      body: await makeBody(root, false, 'deleted-id')
     });
     expect(result.code).toBe(200);
     const version = await findOneAppVersionDoc({ appId: app._id, isPublish: true });
@@ -1096,53 +1609,11 @@ describe('publish optional model defaults', () => {
     const result = await Call<PublishAppBodyType, { appId: string }, undefined>(handler, {
       auth: root,
       query: { appId: String(app._id) },
-      body: makeBody(true, 'deleted-id')
+      body: await makeBody(root, true, 'deleted-id')
     });
     expect(result.code).not.toBe(200);
     expect(await countAppVersionDocs({ appId: app._id, isPublish: true })).toBe(0);
   });
-
-  it.each([true, false])(
-    'rejects a circular workflow parent chain before saving (%s)',
-    async (autoSave) => {
-      const root = await getRootUser();
-      const app = await insertAppDoc({
-        name: 'Loop workflow',
-        type: AppTypeEnum.workflow,
-        teamId: root.teamId,
-        tmbId: root.tmbId
-      });
-      const result = await Call<PublishAppBodyType>(handler, {
-        auth: root,
-        query: { appId: String(app._id) },
-        body: {
-          nodes: [
-            { nodeId: 'loop-a', parentNodeId: 'loop-b' },
-            { nodeId: 'loop-b', parentNodeId: 'loop-a' }
-          ].map((node) => ({
-            ...node,
-            flowNodeType: FlowNodeTypeEnum.loopRun,
-            name: node.nodeId,
-            inputs: [],
-            outputs: []
-          })),
-          autoSave,
-          isPublish: !autoSave
-        }
-      });
-
-      // Call 使用测试 HTTP 入口；生产响应按同一业务异常映射为可读的 400。
-      const { processError } = await vi.importActual<
-        typeof import('@fastgpt/service/common/response')
-      >('@fastgpt/service/common/response');
-      expect(processError({ error: result.error })).toMatchObject({
-        code: 400,
-        httpStatus: 400,
-        message: 'Circular workflow parent: loop-a'
-      });
-      expect(await countAppVersionDocs({ appId: app._id })).toBe(0);
-    }
-  );
 
   type ReferenceSnapshot = NonNullable<PublishAppBodyType['referenceSnapshots']>[number];
   const snapshot = (
@@ -1340,7 +1811,7 @@ describe('publish optional model defaults', () => {
     options: Pick<PublishAppBodyType, 'referenceSnapshots' | 'returnWorkflow'> = {}
   ) => {
     const { root, app } = await createReferenceSnapshotApp();
-    const versionName = 'Reference snapshot publish';
+    const versionName = 'Reference snapshot draft';
     const result = await Call<PublishAppBodyType, { appId: string }, PublishAppResponseType>(
       handler,
       {
@@ -1350,7 +1821,7 @@ describe('publish optional model defaults', () => {
         body: {
           ...referenceWorkflow,
           ...options,
-          ...(autoSave ? { autoSave: true } : { isPublish: true, versionName })
+          ...(autoSave ? { autoSave: true } : { isPublish: false, versionName })
         }
       }
     );
@@ -1358,7 +1829,7 @@ describe('publish optional model defaults', () => {
     const version = await findOneAppVersionDoc(
       autoSave
         ? { appId: app._id, isAutoSave: true }
-        : { appId: app._id, isPublish: true, versionName }
+        : { appId: app._id, isPublish: false, versionName }
     );
     return { result, snapshots: version?.referenceSnapshots };
   };
@@ -1370,7 +1841,7 @@ describe('publish optional model defaults', () => {
         returnWorkflow: true
       });
       expect(snapshots).toEqual([...referenceSnapshots.slice(0, 3), loopReferenceSnapshots[0]]);
-      expect(result.data?.workflow.referenceSnapshots).toEqual(snapshots);
+      expect(result.data?.workflow?.referenceSnapshots).toEqual(snapshots);
 
       const editor = createWorkflowEditor(
         migrateWorkflowToCurrent({
@@ -1415,7 +1886,7 @@ describe('publish optional model defaults', () => {
     expect(result.code).toBe(200);
     const saved = await findOneAppVersionDoc({ appId: app._id, isAutoSave: true });
     expect(saved?.referenceSnapshots).toEqual([referenceSnapshots[0], loopReferenceSnapshots[0]]);
-    expect(result.data?.workflow.referenceSnapshots).toEqual([
+    expect(result.data?.workflow?.referenceSnapshots).toEqual([
       referenceSnapshots[0],
       loopReferenceSnapshots[0]
     ]);
@@ -1442,6 +1913,7 @@ describe('publish optional model defaults', () => {
     const llm = previousDefaults.llm!;
     const gteRerank: RerankModelDataType = {
       ...llm,
+      pricing: undefined,
       modelId: '68ad85a7463006c963799aff',
       model: 'gte-rerank-v2',
       type: ModelTypeEnum.rerank,
@@ -1549,7 +2021,6 @@ describe('publish optional model defaults', () => {
                 },
                 type: 'rerank',
                 modelId: params[NodeInputKeyEnum.datasetSearchRerankModelId],
-                model: params[NodeInputKeyEnum.datasetSearchRerankModel],
                 fallbackToDefault: true
               });
             }
@@ -1583,8 +2054,14 @@ describe('publish optional model defaults', () => {
       body: {
         isPublish: true,
         versionName: 'v1',
-        edges: [],
-        nodes: createWorkflowNodes() as any
+        edges: [startEdge('search-disabled-rerank')],
+        nodes: [
+          ...createWorkflowNodes().map((n) => ({
+            ...n,
+            inputs: [...n.inputs, questionInput(NodeInputKeyEnum.datasetSearchInput)]
+          })),
+          startNode
+        ]
       }
     });
     expect(publishResult.code, JSON.stringify(publishResult)).toBe(200);

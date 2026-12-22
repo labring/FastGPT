@@ -4,6 +4,7 @@
  * 所有远端 stop/delete 都在 Lifecycle Lease 内先抢占 Mongo operation。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type {
   SandboxInstanceDTO,
@@ -224,6 +225,13 @@ export async function stopSandboxResourceWithinLease(params: {
   });
 }
 
+const hasCommittedSandboxArchive = (resource: SandboxInstanceDTO): boolean => {
+  const archive = resource.storage?.archive;
+  return Boolean(
+    archive?.objectKey && typeof archive.sizeBytes === 'number' && archive.sizeBytes > 0
+  );
+};
+
 /**
  * 在已持有的 Lifecycle Lease 内删除单条 v3 资源。
  */
@@ -276,18 +284,31 @@ export async function deleteSandboxResourceWithinLease({
       steps,
       finish: {
         type: 'delete',
+        // 仅当实例确实存在已提交的非空归档时才声明 S3TtlRepoToken；无归档实例在混合模式下可直接走 OceanBase 事务删除。
+        getTxRepos: (target) =>
+          hasCommittedSandboxArchive(target)
+            ? [SandboxInstanceRepoToken, S3TtlRepoToken]
+            : [SandboxInstanceRepoToken],
+        // 动态裁剪 S3TtlRepoToken 时必须在事务内复核最新归档状态，防止 TOCTOU 越界漏写 Outbox 或撞方言错误。
+        beforeDeleteTx: async ({ resource, tx, txRepos }) => {
+          if (txRepos.includes(S3TtlRepoToken)) return;
+          const latest = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+            sandboxId: resource.sandboxId,
+            tx
+          });
+          if (latest && hasCommittedSandboxArchive(latest)) {
+            throw new Error(
+              `Sandbox ${resource.sandboxId} archive changed after delete claim; retrying with S3TtlRepoToken required`
+            );
+          }
+        },
         onDeleteTx: async ({ resource, tx }) => {
-          const archive = resource.storage?.archive;
           // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
           // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
-          if (
-            archive?.objectKey &&
-            typeof archive.sizeBytes === 'number' &&
-            archive.sizeBytes > 0
-          ) {
+          if (hasCommittedSandboxArchive(resource)) {
             await scheduleS3Deletion({
               bucketName: 'private',
-              key: archive.objectKey,
+              key: resource.storage!.archive!.objectKey!,
               delayMs: 0,
               tx
             });

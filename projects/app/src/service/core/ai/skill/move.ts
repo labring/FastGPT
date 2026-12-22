@@ -4,6 +4,7 @@ import {
   AgentSkillCreationStatusEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import { isOperablePersonalSkillNode } from '@fastgpt/global/core/ai/skill/utils';
 import {
   ManagePermissionVal,
   PerResourceTypeEnum,
@@ -12,6 +13,7 @@ import {
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -70,6 +72,10 @@ export const moveSkill = async ({
     authToken: true,
     authApiKey: true
   });
+
+  if (!isOperablePersonalSkillNode(skill)) {
+    return Promise.reject(SkillErrEnum.unAuthSkill);
+  }
 
   if (skill.creationStatus && skill.creationStatus !== AgentSkillCreationStatusEnum.ready) {
     return Promise.reject(skill.creationError || 'Skill is not ready');
@@ -176,7 +182,9 @@ export const moveSkill = async ({
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken]
+    }
   );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

@@ -8,24 +8,21 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { getResourceOwnedClbs } from '../controller';
-import { syncRootCollections } from './controller';
+import { createHash, randomUUID } from 'node:crypto';
+import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
+import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
+import type { CollectionPermissionTask } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type { DatasetCollectionPermissionItemDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
+import type { ResourcePermissionUpsertEntryWriteInput } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
+import { toInheritedCollaborators, toInheritedPermissionValue } from '../resourcePermissionPolicy';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
+import { writeDatasetConfigAuditLogs } from '../../../core/dataset/audit/config';
+import { buildDatasetConfigAuditChanges } from '../../../core/dataset/audit/utils';
+import { buildDatasetConfigUpdatePatch } from '../../../core/dataset/audit/patch';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { setDatasetCollectionPermissionEnabled } from './datasetSwitch';
 
 const logger = getLogger(LogCategories.MODULE.PERMISSION.INHERIT);
-
-/**
- * 启用 / 关闭 collection 级权限（替代原存量迁移方案）。
- *
- * 关闭态（默认，含全部存量数据）读路径短路到 dataset 有效权限，不需要任何 collection ACL 行，
- * 因此升级无需迁移；只有用户显式启用时才按需物化，关闭时清理。
- *
- * 关键不变量：
- *  - **开关最后置位**：物化 / 清理失败时开关保持原值，读语义不变，重试即再执行一次（幂等）；
- *  - **关闭态无残留**：关闭会删除 ACL 行并把 collection 的 `inheritPermission` 重置为 `true`，
- *    因此「关闭后再启用」等价于首次启用；已启用时再次启用是 no-op。
- */
 
 type CollectionForEnable = {
   _id: unknown;
@@ -93,7 +90,7 @@ export const analyzeCollectionTree = (
   const queue = Array.from(inDegree.keys()).filter((id) => (inDegree.get(id) ?? 0) === 0);
   const processed = new Set<string>();
   while (queue.length) {
-    const id = queue.shift()!;
+    const id = queue.pop()!;
     if (processed.has(id)) continue;
     processed.add(id);
     for (const childId of childrenMap.get(id) ?? []) {
@@ -124,227 +121,343 @@ export type EnableDatasetCollectionResult = {
   collectionCount: number;
 };
 
-/**
- * 在给定事务会话内启用 collection 级权限。所有读写在调用方事务中完成，
- * 重试由调用方（`enableDatasetCollectionPermissions` 或 update 接口）负责。
- *
- * 顺序（与设计 §12.1 一致）：
- *  1. 只读前置：父级图校验（孤儿 / 循环即报错）+ dataset 有效 clbs；
- *  2. 事务内：非独立态 collection 归位继承态 → 清空待刷新 collection 的旧 ACL 行 →
- *     upsert owner 行 → `syncRootCollections` 重建根级快照并递归 folder 子树；
- *  3. 开关最后置位。
- *
- * 幂等：已启用时直接返回；首次启用失败中断后重跑会重新执行，开关最后置位保证读语义不变。
- */
-const enableWithinTx = async ({
-  teamId,
-  datasetId,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  tx: DbSession;
-}): Promise<number> => {
-  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-  const normalizedTeamId = String(teamId);
-  const normalizedDatasetId = String(datasetId);
-  // 每次事务重试都重读开关：并发启停会让本轮事务重试，重试后才看得到最新状态。
-  const dataset = await injectRepo(DatasetRepoToken).findCollectionPermissionFlag({
-    datasetId: normalizedDatasetId,
-    teamId: normalizedTeamId,
-    tx
-  });
-  if (!dataset) {
-    throw new Error(`Dataset ${datasetId} not found in team ${teamId}`);
-  }
+type Scope = { teamId: string; datasetId: string };
+type Progress = CollectionPermissionTask['progress'];
+type PermissionNode = DatasetCollectionPermissionItemDTO;
 
-  // 已启用即 no-op：开关与物化在同一事务提交，true 代表快照完整。
-  // 重跑若继续「清空 + 重建」，会跳过独立节点整棵子树，误删其继承后代已物化的 ACL 行。
-  if (dataset.collectionPermissionEnabled === true) {
-    logger.info(`[collectionPermission] enable skipped: already enabled, datasetId=${datasetId}`);
-    return datasetCollectionRepo.countByDataset({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      tx
+const repos = [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken];
+const nodeLimit = 500;
+const rowLimit = 1000;
+const resourceType = PerResourceTypeEnum.collection;
+
+// 首次构建只保留一份共享的继承权限，发布事务只逐页复核摘要。顺序与断点都以 ACL 主键为准。
+async function readSource({ teamId, datasetId }: Scope, tx?: DbSession) {
+  const acl = injectRepo(ResourcePermissionRepoToken);
+  const digest = createHash('sha256');
+  const inherited: CollaboratorItemType[] = [];
+  let afterId: string | undefined;
+  do {
+    const page = await acl.listResourcePage({
+      teamId,
+      resourceType: PerResourceTypeEnum.dataset,
+      resourceId: datasetId,
+      afterId,
+      limit: rowLimit,
+      tx,
+      useReadReplica: false
     });
-  }
+    for (const c of toInheritedCollaborators(page.items)) {
+      digest.update(JSON.stringify([getCollaboratorId(c), c.permission]));
+      if (!tx) inherited.push(c);
+    }
+    afterId = page.nextCursor;
+  } while (afterId);
+  return { inherited, source: digest.digest('hex') };
+}
 
-  // 每次事务重试都重读集合和 dataset ACL，避免复用并发创建前的旧快照。
-  const { items: collections, skippedCount } = await datasetCollectionRepo.listPermissionItems({
-    teamId: normalizedTeamId,
-    datasetId: normalizedDatasetId,
-    tx
+/** offset=0 从文档 owner 开始，后续偏移按共享来源的位置推进，跳过的角色也占一个位置。 */
+function* permissionsFor(
+  node: PermissionNode,
+  nodes: Map<string, PermissionNode>,
+  inherited: CollaboratorItemType[],
+  offset: number
+) {
+  if (!offset) yield { collaborator: { tmbId: node.tmbId }, permission: OwnerRoleVal, offset: 1 };
+  if (node.inheritPermission === false) return;
+  const folderOwners = new Set<string>();
+  let root = node;
+  while (root.parentId) {
+    const parent = nodes.get(root.parentId);
+    if (!parent) throw new Error('Missing permission parent');
+    if (parent.inheritPermission === false) return;
+    folderOwners.add(parent.tmbId);
+    root = parent;
+  }
+  // 根目录自己的 owner 保持不变，不向下传播该项。
+  for (let i = Math.max(offset - 1, 0); i < inherited.length; i++) {
+    const { permission, ...collaborator } = inherited[i];
+    const { tmbId } = collaborator;
+    if (!permission || tmbId === node.tmbId || tmbId === root.tmbId) continue;
+    yield {
+      collaborator,
+      permission:
+        tmbId && folderOwners.has(tmbId) ? toInheritedPermissionValue(OwnerRoleVal) : permission,
+      offset: i + 2
+    };
+  }
+}
+
+// 只在开关或清理结果生效的事务登记回调。断点被其他执行者抢先推进时，回滚不会留下日志。
+async function auditPermissionSwitch(
+  { teamId, datasetId }: Scope,
+  { actorTmbId, managed }: Progress,
+  action: 'enable' | 'disable' | 'cleanup',
+  tx: DbSession
+) {
+  if (!actorTmbId) return;
+  const dataset = await injectRepo(DatasetRepoToken).findById({ id: datasetId, teamId, tx });
+  if (!dataset) throw DatasetErrEnum.unExist;
+  const changes = buildDatasetConfigAuditChanges({
+    item:
+      action === 'cleanup'
+        ? DatasetConfigAuditItemEnum.COLLECTION_PERMISSION_CLEANUP
+        : DatasetConfigAuditItemEnum.COLLECTION_PERMISSION,
+    oldValue: action === 'disable',
+    newValue: action !== 'disable'
   });
-  if (skippedCount > 0) {
-    throw new Error(
-      `Cannot materialize collection permissions for dataset ${datasetId}: ${skippedCount} collection record(s) failed validation`
+  if (managed) {
+    const oldValue = dataset.apiDatasetServer;
+    const { effectiveValue } = buildDatasetConfigUpdatePatch({
+      currentValue: oldValue,
+      patchValue: managed.patch,
+      rootPath: 'apiDatasetServer'
+    });
+    changes.push(
+      ...buildDatasetConfigAuditChanges({
+        item: DatasetConfigAuditItemEnum.API_DATASET_SERVER,
+        oldValue,
+        newValue: effectiveValue
+      })
     );
   }
+  tx.afterCommit(() => writeDatasetConfigAuditLogs({ tmbId: actorTmbId, dataset, changes }));
+}
 
-  assertValidCollectionTree(collections, datasetId);
-
-  // dataset 已完全物化权限：有效 clbs = 自身快照（无需沿 parentId 链合并）。
-  const datasetEffectiveClbs = await getResourceOwnedClbs({
-    resourceType: PerResourceTypeEnum.dataset,
-    teamId,
-    resourceId: datasetId,
-    tx
-  });
-
-  // 启用态下不应存在独立态 collection（关闭会重置、未启用时创建被拒）；这里防御性保留，
-  // 避免异常数据被静默改写语义。
-  const preservedCollectionIds = new Set(
-    collections
-      .filter((collection) => collection.inheritPermission === false)
-      .map((collection) => String(collection._id))
-  );
-  const collectionsToRefresh = collections.filter(
-    (collection) => !preservedCollectionIds.has(String(collection._id))
-  );
-
-  if (collectionsToRefresh.length > 0) {
-    // 1. 未配置独立 ACL 的 collection 统一回到继承态，建立可重放的纯继承基线。
-    await datasetCollectionRepo.resetInheritPermissionByDataset({
-      teamId: normalizedTeamId,
-      datasetId: normalizedDatasetId,
-      onlyInheriting: true,
-      tx
-    });
-
-    // 2. 旧 ACL 不能参与快照计算，否则会被误当成子级独有权限保留。
-    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
-      teamId: normalizedTeamId,
-      resourceType: PerResourceTypeEnum.collection,
-      resourceIds: collectionsToRefresh.map((collection) => String(collection._id)),
-      tx
-    });
+/** 在业务配置事务中登记，关闭时立即改读知识库权限。校验错误不会留下锁。 */
+export async function beginPermissionSwitch(
+  scope: Scope,
+  {
+    enable,
+    tx,
+    managed,
+    actorTmbId
+  }: { enable: boolean; tx: DbSession; managed?: Progress['managed']; actorTmbId?: string }
+) {
+  const repo = injectRepo(DatasetRepoToken);
+  const dataset = await repo.findCollectionPermissionFlag({ ...scope, tx });
+  if (!dataset) throw DatasetErrEnum.unExist;
+  if (dataset.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
+  const collections = injectRepo(DatasetCollectionRepoToken);
+  if (enable && dataset.collectionPermissionEnabled) {
+    return { collectionCount: await collections.countByDataset({ ...scope, tx }) };
   }
-
-  if (collections.length > 0) {
-    // 3. 重建 owner 行（待刷新记录刚被清空；独立态记录补 owner，保证 owner 唯一不变量）。
-    await injectRepo(ResourcePermissionRepoToken).upsertResourceCollaborators({
-      teamId: String(teamId),
-      resourceType: PerResourceTypeEnum.collection,
-      entries: collections.map((collection) => ({
-        resourceId: String(collection._id),
-        collaborator: { tmbId: String(collection.tmbId) },
-        permission: OwnerRoleVal
-      })),
-      tx
-    });
+  if (!enable) {
+    const config = await repo.findApiServerById({ ...scope, tx });
+    if (isPermissionSyncDataset(config?.apiDatasetServer))
+      throw DatasetErrEnum.permissionSyncManaged;
   }
+  const { items, skippedCount } = enable
+    ? await collections.listPermissionItems({ ...scope, tx })
+    : { items: undefined, skippedCount: 0 };
+  const collectionCount = items?.length ?? (await collections.countByDataset({ ...scope, tx }));
+  if (skippedCount)
+    throw new Error(
+      `Cannot materialize collection permissions for dataset ${scope.datasetId}: ${skippedCount} collection record(s) failed validation`
+    );
+  if (items) assertValidCollectionTree(items, scope.datasetId);
+  const task: CollectionPermissionTask = {
+    enable,
+    progress: { runId: randomUUID(), step: 0, managed, actorTmbId }
+  };
+  if (!(await repo.advancePermissionTask({ ...scope, next: task, tx })))
+    throw DatasetErrEnum.collectionPermissionBusy;
+  if (!enable && dataset.collectionPermissionEnabled)
+    await auditPermissionSwitch(scope, task.progress, 'disable', tx);
+  return { collectionCount, task, items };
+}
 
-  // 4. 重建根级继承态 collection 快照（父级 = dataset 有效 clbs），folder 递归子树。
-  // 独立态节点由 syncRootCollections / syncResourceTreePermissions 自动跳过。
-  await syncRootCollections({
-    teamId,
-    datasetId,
-    oldRootClbs: [],
-    rootClbs: datasetEffectiveClbs,
-    tx
-  });
+/** 仅以最后一笔已提交的游标续跑。权限和游标在同一事务写入，另一执行者先推进会使本批回滚。 */
+export async function runPermissionSwitch(
+  scope: Scope,
+  {
+    task: initial,
+    items: initialItems,
+    assertValid
+  }: { task: CollectionPermissionTask; items?: PermissionNode[]; assertValid?: () => void }
+) {
+  const repo = injectRepo(DatasetRepoToken);
+  const collections = injectRepo(DatasetCollectionRepoToken);
+  const acl = injectRepo(ResourcePermissionRepoToken);
+  const { teamId, datasetId } = scope;
+  let items = initialItems;
+  if (initial.enable && !items) {
+    const page = await collections.listPermissionItems({ ...scope, useReadReplica: false });
+    if (page.skippedCount) throw new Error('Invalid collection permission data');
+    items = page.items;
+    assertValidCollectionTree(items, datasetId);
+  }
+  const nodes = new Map(items?.map((node) => [node._id, node]));
+  // 关闭仅依赖 ID，历史文档其他字段异常不影响清理。
+  const ids = (
+    initial.enable
+      ? Array.from(nodes.keys())
+      : await collections.listIdsByDatasets({
+          teamId,
+          datasetIds: [datasetId],
+          useReadReplica: false
+        })
+  ).sort();
+  let task = initial;
+  let source = task.enable ? await readSource(scope) : undefined;
+  let index = 0;
+  while (true) {
+    assertValid?.();
+    const p: Progress = task.progress;
+    const building = Boolean(p.building);
+    const stale = building && p.source !== source?.source;
+    if (p.cursor) {
+      while (
+        index < ids.length &&
+        (ids[index] < p.cursor || (ids[index] === p.cursor && !p.offset))
+      )
+        index++;
+    }
+    const page = ids.slice(index, index + nodeLimit);
+    const next = await runInTransaction(
+      async (tx): Promise<CollectionPermissionTask | undefined> => {
+        const advance = async (progress?: Partial<Progress>) => {
+          const nextTask = progress
+            ? {
+                enable: task.enable,
+                progress: {
+                  runId: p.runId,
+                  step: p.step + 1,
+                  managed: p.managed,
+                  actorTmbId: p.actorTmbId,
+                  ...progress
+                }
+              }
+            : undefined;
+          if (
+            !(await repo.advancePermissionTask({ ...scope, expected: task, next: nextTask, tx }))
+          ) {
+            throw DatasetErrEnum.collectionPermissionBusy;
+          }
+          return nextTask;
+        };
+        if (stale) return advance({});
+        if (!page.length) {
+          if (task.enable && !building) return advance({ building: true, source: source?.source });
+          if (task.enable) {
+            // 组织变动等也能影响上级 ACL。旧来源不可发布，清掉本轮继承行后自动按新来源重建。
+            const latest = await readSource(scope, tx);
+            if (latest.source !== p.source) return advance({});
+            await auditPermissionSwitch(scope, p, 'enable', tx);
+            if (p.managed?.patch) {
+              await repo.updateConfigById({
+                id: datasetId,
+                data: { apiDatasetServerPatch: p.managed.patch },
+                tx
+              });
+            }
+          } else {
+            await auditPermissionSwitch(scope, p, 'cleanup', tx);
+          }
+          return advance();
+        }
+        if (!building) {
+          const resourceIds = task.enable
+            ? page.filter((id) => nodes.get(id)?.inheritPermission !== false)
+            : page;
+          const deleted = await acl.deleteByResources({
+            teamId,
+            resourceType,
+            resourceIds,
+            limit: rowLimit,
+            tx
+          });
+          // 以尚未删除的行作为页内断点。未清空时保留原文档游标。
+          if (deleted === rowLimit) return advance({ cursor: p.cursor });
+          await collections.resetInheritPermissionByDataset({
+            ...scope,
+            ids: resourceIds,
+            onlyInheriting: task.enable,
+            tx
+          });
+          return advance({ cursor: page[page.length - 1] });
+        }
+        // 删除仍然允许。以事务内当前存活集合为准，不能为已删除的文档补回权限。
+        const live = new Set(
+          (await collections.listPermissionItemsByIds({ ...scope, ids: page, tx })).map(
+            (row) => row._id
+          )
+        );
+        const entries: ResourcePermissionUpsertEntryWriteInput[] = [];
+        let cursor = p.cursor;
+        let offset = 0;
+        for (const id of page) {
+          cursor = id;
+          const node = nodes.get(id);
+          if (!node || !live.has(id)) continue;
+          const start = id === p.cursor ? (p.offset ?? 0) : 0;
+          for (const row of permissionsFor(node, nodes, source?.inherited ?? [], start)) {
+            entries.push({
+              resourceId: id,
+              collaborator: row.collaborator,
+              permission: row.permission
+            });
+            if (entries.length === rowLimit) {
+              offset = row.offset;
+              break;
+            }
+          }
+          if (entries.length === rowLimit) break;
+        }
+        if (entries.length)
+          await acl.upsertResourceCollaborators({ teamId, resourceType, entries, tx });
+        return advance({ building: true, source: p.source, cursor, offset });
+      },
+      { repos, timeoutScope: 'commit' }
+    );
+    if (!next) return;
+    task = next;
+    if (!task.progress.cursor) {
+      index = 0;
+      if (stale || building) source = await readSource(scope);
+    }
+  }
+}
 
-  // 5. 开关最后置位：失败时读语义保持关闭态，重试即再执行一次。
-  await setDatasetCollectionPermissionEnabled({ datasetId, enabled: true, tx });
-  return collections.length;
-};
-
-/**
- * 启用 collection 级权限：物化该 dataset 全部 collection 快照，成功后置位开关。
- *
- * 传入 `tx` 时在调用方事务内执行（开启权限同步要求与 dataset 配置同事务），
- * 否则自建事务。两种方式都保持「开关最后置位」的幂等语义。
- */
-export const enableDatasetCollectionPermissions = async ({
-  teamId,
-  datasetId,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  /** 可选：外部事务会话；由调用方保证该事务的重试与提交。 */
-  tx?: DbSession;
-}): Promise<EnableDatasetCollectionResult> => {
-  logger.info(`[collectionPermission] enable dataset: datasetId=${datasetId} teamId=${teamId}`);
-
-  const run = (activeTx: DbSession) => enableWithinTx({ teamId, datasetId, tx: activeTx });
-  const collectionCount = tx
-    ? await run(tx)
-    : await runInTransaction(run, {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-        timeoutScope: 'commit'
-      });
-
-  return { collectionCount };
-};
-
-export type DisableDatasetCollectionResult = {
-  /** 被清理的 collection 数量。 */
-  collectionCount: number;
-};
-
-/**
- * 关闭 collection 级权限：清理该 dataset 全部 collection 的 ACL 行、把 collection 重置为继承态，
- * 最后置位开关为 `false`。
- *
- * 清理是「关闭」语义的一部分：只改开关会让重新启用进入「独立态但无行」的悬空状态。
- * 关闭后读路径全部短路到 dataset 有效权限，重新启用等价于首次启用。
- */
-export const disableDatasetCollectionPermissions = async ({
-  teamId,
-  datasetId
-}: {
-  teamId: string;
-  datasetId: string;
-}): Promise<DisableDatasetCollectionResult> => {
-  logger.info(`[collectionPermission] disable dataset: datasetId=${datasetId} teamId=${teamId}`);
-
-  const collectionCount = await runInTransaction(
-    async (tx) => {
-      const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
-      const normalizedTeamId = String(teamId);
-      const normalizedDatasetId = String(datasetId);
-      // 外部权限同步托管时，关闭 collection 权限会让同步无处落 ACL，也会让读路径整体短路。
-      // 且 permissionSync=true ⇒ collectionPermissionEnabled=true 是硬不变量，关闭必须先退出托管。
-      const datasetConfig = await injectRepo(DatasetRepoToken).findApiServerById({
-        datasetId: normalizedDatasetId,
-        teamId: normalizedTeamId,
-        tx
-      });
-      if (datasetConfig && isPermissionSyncDataset(datasetConfig.apiDatasetServer)) {
-        return Promise.reject(DatasetErrEnum.permissionSyncManaged);
-      }
-
-      // 重试时必须包含刚提交的新集合，不能在事务外固定待清理 ID 列表。
-      const collectionIds = await datasetCollectionRepo.listIdsByDatasets({
-        teamId: normalizedTeamId,
-        datasetIds: [normalizedDatasetId],
-        tx
-      });
-      if (collectionIds.length > 0) {
-        await injectRepo(ResourcePermissionRepoToken).deleteByResources({
-          teamId: normalizedTeamId,
-          resourceType: PerResourceTypeEnum.collection,
-          resourceIds: collectionIds,
-          tx
-        });
-      }
-
-      // 关闭即清理：collection 回到纯继承，避免重新启用时出现「独立态但无行」的悬空状态。
-      await datasetCollectionRepo.resetInheritPermissionByDataset({
-        teamId: normalizedTeamId,
-        datasetId: normalizedDatasetId,
-        tx
-      });
-
-      await setDatasetCollectionPermissionEnabled({ datasetId, enabled: false, tx });
-      return collectionIds.length;
-    },
+type SwitchRequest = Scope & { actorTmbId?: string };
+async function switchPermissions({ actorTmbId, ...scope }: SwitchRequest, enable: boolean) {
+  const result = await runInTransaction(
+    (tx) => beginPermissionSwitch(scope, { enable, tx, actorTmbId }),
     {
-      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+      repos,
       timeoutScope: 'commit'
     }
   );
+  if (result.task) await runPermissionSwitch(scope, { task: result.task, items: result.items });
+  return { collectionCount: result.collectionCount };
+}
 
-  return { collectionCount };
-};
+export const enableDatasetCollectionPermissions = (
+  scope: SwitchRequest
+): Promise<EnableDatasetCollectionResult> => switchPermissions(scope, true);
+export type DisableDatasetCollectionResult = EnableDatasetCollectionResult;
+export const disableDatasetCollectionPermissions = (
+  scope: SwitchRequest
+): Promise<DisableDatasetCollectionResult> => switchPermissions(scope, false);
+
+/** 复用应用补偿轮次。任务异常不影响其他库，提交结果未知时留待下轮按持久状态判断。 */
+export async function recoverPermissionSwitches(
+  assertValid: () => void,
+  enqueueSync: (args: { datasetId: string }) => Promise<unknown>
+) {
+  for await (const row of injectRepo(DatasetRepoToken).iteratePermissionTasks(10 * 60 * 1000)) {
+    assertValid();
+    const { teamId, _id: datasetId, collectionPermissionTask } = row;
+    try {
+      await runPermissionSwitch(
+        { teamId, datasetId },
+        { task: collectionPermissionTask, assertValid }
+      );
+      if (collectionPermissionTask.progress.managed) await enqueueSync({ datasetId });
+    } catch (error) {
+      assertValid();
+      if (isDbTransactionOutcomeUnknownError(error)) throw error;
+      if (error !== DatasetErrEnum.collectionPermissionBusy)
+        logger.error('Permission switch recovery failed', { datasetId, error });
+    }
+  }
+}

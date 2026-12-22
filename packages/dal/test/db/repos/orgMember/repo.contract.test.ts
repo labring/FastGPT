@@ -1,29 +1,39 @@
+import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { isOceanBaseUniqueConflictOnKey } from '@fastgpt/dal/db/oceanbase/base';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import type { OrgMemberRepository } from '@fastgpt/dal/db/repos/orgMember/repo.type';
-import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
-  runPhase1AHybridVerification,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
   OrgMemberCollectionName,
   orgMemberMongoCollection
 } from '../../../../db/repos/orgMember/mongo/schema';
+import {
+  ORG_MEMBER_OCEANBASE_DDL,
+  OrgMemberTableName,
+  type OrgMemberDatabase
+} from '../../../../db/repos/orgMember/oceanbase/table';
 
 const backends = createContractBackends({
-  mongoCollections: [orgMemberMongoCollection]
+  mongoCollections: [orgMemberMongoCollection],
+  oceanBaseTables: [OrgMemberTableName],
+  // 全量注册表幂等建表由 schema-drift-guard.test.ts 覆盖，单域契约仅建本表避免共享 SeekDB 启动超时。
+  oceanBaseDdls: [ORG_MEMBER_OCEANBASE_DDL]
 });
 
 describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
@@ -66,9 +76,22 @@ describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
     ).toBe(4);
 
     // 重复 (teamId, orgId, tmbId) 映射为 DbUniqueConflictError
-    await expect(
-      repo.createMany({ items: [{ teamId: teamA, orgId: org1, tmbId: tmb1 }] })
-    ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    let duplicateError: unknown;
+    try {
+      await repo.createMany({ items: [{ teamId: teamA, orgId: org1, tmbId: tmb1 }] });
+    } catch (error) {
+      duplicateError = error;
+    }
+    expect(duplicateError).toBeInstanceOf(DbUniqueConflictError);
+    if (ctx.dialect === 'oceanbase') {
+      expect(
+        isOceanBaseUniqueConflictOnKey({
+          error: duplicateError,
+          table: OrgMemberTableName,
+          keyNames: ['fg_tom_team_org_tmb']
+        })
+      ).toBe(true);
+    }
 
     // listOrgIdsByTeamAndTmb
     const tmb1Orgs = await repo.listOrgIdsByTeamAndTmb({
@@ -209,6 +232,164 @@ describe.each(backends)('OrgMemberRepository contract ($name)', (backend) => {
     expect(cleared).toBe(0);
     expect(await repo.listTmbIdsByTeamAndOrgIds({ teamId, orgIds: [orgId] })).toEqual([]);
   });
+
+  it('rejects foreign dialect and wrong-datasource DbSession even on early-return inputs', async () => {
+    const teamId = createEntityId();
+    const orgId = createEntityId();
+    const foreignDialect = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const wrongDatasource = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: {}
+    });
+
+    try {
+      for (const invalidTx of [foreignDialect.session, wrongDatasource.session]) {
+        await expect(
+          repo.listOrgIdsByTeamAndTmb({ teamId: 'invalid', tmbId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.listTmbIdsByTeamAndOrgIds({ teamId: 'invalid', orgIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.listByOrgIds({ teamId: 'invalid', orgIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.listByTeam({ teamId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.listByTmbs({ teamId: 'invalid', tmbIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.existsByTeamOrgAndTmb({
+            teamId: 'invalid',
+            orgId: 'invalid',
+            tmbId: 'invalid',
+            tx: invalidTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.countByTeamAndOrg({ teamId: 'invalid', orgId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.createMany({ items: [], tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.replaceByTeamAndOrg({ teamId, orgId, tmbIds: [], tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.deleteOne({ teamId: 'invalid', orgId: 'invalid', tmbId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.deleteByTeamAndOrg({ teamId: 'invalid', orgId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.deleteByTeamAndTmb({ teamId: 'invalid', tmbId: 'invalid', tx: invalidTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.deleteByTeam({ teamId: 'invalid', tx: invalidTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+      }
+    } finally {
+      foreignDialect.dispose('aborted');
+      wrongDatasource.dispose('aborted');
+    }
+  });
+
+  it('uses declared OceanBase fg_tom_* indexes without TABLE FULL SCAN', async () => {
+    if (ctx.dialect !== 'oceanbase') {
+      return;
+    }
+
+    const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main'
+    }) as Kysely<OrgMemberDatabase>;
+
+    // 10 个团队 × 每团队 10 个组织 × 每组织 5 名不同成员（从每团队 20 名成员中轮转选取，共 500 行）。
+    const teamIds = Array.from({ length: 10 }, () => createEntityId());
+    const noiseRows: Array<{ _id: string; team_id: string; org_id: string; tmb_id: string }> = [];
+    let targetTeamId = '';
+    let targetOrgId = '';
+    let targetTmbId = '';
+
+    for (const [teamIdx, tid] of teamIds.entries()) {
+      const orgIds = Array.from({ length: 10 }, () => createEntityId());
+      const tmbIds = Array.from({ length: 20 }, () => createEntityId());
+      if (teamIdx === 0) {
+        targetTeamId = tid;
+        targetOrgId = orgIds[0]!;
+        targetTmbId = tmbIds[0]!;
+      }
+      for (const [orgIdx, oid] of orgIds.entries()) {
+        for (let memberIdx = 0; memberIdx < 5; memberIdx += 1) {
+          noiseRows.push({
+            _id: createEntityId(),
+            team_id: tid,
+            org_id: oid,
+            tmb_id: tmbIds[(orgIdx * 3 + memberIdx) % tmbIds.length]!
+          });
+        }
+      }
+    }
+
+    await obDb.insertInto(OrgMemberTableName).values(noiseRows).execute();
+    await sql.raw(`ANALYZE TABLE \`${OrgMemberTableName}\``).execute(obDb);
+
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<OrgMemberDatabase>({
+      executor: obDb,
+      repoToken: OrgMemberRepoToken
+    });
+
+    const cases: Array<{ name: string; expectedIndex: string; run: () => Promise<unknown> }> = [
+      {
+        name: 'listOrgIdsByTeamAndTmb',
+        expectedIndex: 'team_org_members(fg_tom_team_tmb)',
+        run: () => repo.listOrgIdsByTeamAndTmb({ teamId: targetTeamId, tmbId: targetTmbId })
+      },
+      {
+        name: 'listByTmbs',
+        expectedIndex: 'team_org_members(fg_tom_team_tmb)',
+        run: () => repo.listByTmbs({ teamId: targetTeamId, tmbIds: [targetTmbId] })
+      },
+      {
+        name: 'listByOrgIds',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.listByOrgIds({ teamId: targetTeamId, orgIds: [targetOrgId] })
+      },
+      {
+        name: 'listTmbIdsByTeamAndOrgIds',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.listTmbIdsByTeamAndOrgIds({ teamId: targetTeamId, orgIds: [targetOrgId] })
+      },
+      {
+        name: 'existsByTeamOrgAndTmb',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () =>
+          repo.existsByTeamOrgAndTmb({
+            teamId: targetTeamId,
+            orgId: targetOrgId,
+            tmbId: targetTmbId
+          })
+      },
+      {
+        name: 'countByTeamAndOrg',
+        expectedIndex: 'team_org_members(fg_tom_team_org_tmb)',
+        run: () => repo.countByTeamAndOrg({ teamId: targetTeamId, orgId: targetOrgId })
+      }
+    ];
+
+    for (const target of cases) {
+      const captured = await captureNonTx(target.run);
+      expect(captured, target.name).toHaveLength(1);
+      const [explain] = await explainQueries(captured);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).toContain(target.expectedIndex);
+      expect(explain?.plan, `${target.name}: ${explain?.sql}`).not.toContain('TABLE FULL SCAN');
+    }
+  });
 });
 
 describe('OrgMemberRepository MongoDB explain, index upgrade & Phase 1A topology', () => {
@@ -295,74 +476,25 @@ describe('OrgMemberRepository MongoDB explain, index upgrade & Phase 1A topology
     }
   }, 60_000);
 
-  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx', async () => {
-    const teamId = createEntityId();
-    const orgId = createEntityId();
-    const tmbId = createEntityId();
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers both backends', () => {
+    expect(ORG_MEMBER_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `team_org_members`');
+    expect(ORG_MEMBER_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_tom_team_org_tmb` (`team_id`, `org_id`, `tmb_id`)'
+    );
+    expect(ORG_MEMBER_OCEANBASE_DDL).toContain('KEY `fg_tom_team_tmb` (`team_id`, `tmb_id`)');
+    expect(ORG_MEMBER_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => injectRepo(OrgMemberRepoToken).listOrgIdsByTeamAndTmb({ teamId, tmbId }),
-        () => injectRepo(OrgMemberRepoToken).createMany({ items: [{ teamId, orgId, tmbId }] }),
-        () => injectRepo(OrgMemberRepoToken).deleteByTeam({ teamId })
-      ],
-      expectedMessagePattern: /OceanBase OrgMemberRepository is not yet implemented/
-    });
-
-    await runPhase1AHybridVerification({
-      collections: [orgMemberMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(OrgMemberRepoToken);
-        const inserted = await runInTransaction(
-          (tx) => repo.createMany({ items: [{ teamId, orgId, tmbId }], tx }),
-          { repos: [OrgMemberRepoToken] }
-        );
-        expect(inserted).toBe(1);
-
-        // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listOrgIdsByTeamAndTmb({ teamId: 'invalid', tmbId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listTmbIdsByTeamAndOrgIds({ teamId: 'invalid', orgIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listByOrgIds({ teamId: 'invalid', orgIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.listByTeam({ teamId: 'invalid', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listByTmbs({ teamId: 'invalid', tmbIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.existsByTeamOrgAndTmb({
-            teamId: 'invalid',
-            orgId: 'invalid',
-            tmbId: 'invalid',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.countByTeamAndOrg({ teamId: 'invalid', orgId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.replaceByTeamAndOrg({ teamId, orgId, tmbIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteOne({ teamId: 'invalid', orgId: 'invalid', tmbId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTeamAndOrg({ teamId: 'invalid', orgId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTeamAndTmb({ teamId: 'invalid', tmbId: 'invalid', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByTeam({ teamId: 'invalid', tx: obTx })
-        );
+    const dualBackends = createContractBackends({
+      mongoCollections: [orgMemberMongoCollection],
+      oceanBaseTables: [OrgMemberTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
+      env: {
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1',
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://127.0.0.1:2881/fastgpt_test'
       }
     });
-  }, 60_000);
+    expect(dualBackends.map((backend) => backend.dialect)).toEqual(['mongo', 'oceanbase']);
+  });
 
   it('enforces explicit local readConcern on replica listByOrgIds under majority connection while preserving tx readConcern', async () => {
     const harness = await createMongoTestHarness({

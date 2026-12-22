@@ -1,5 +1,5 @@
 import { getNanoid } from '../../../../common/string/tools';
-import { type PathDataType, type HttpToolConfigType } from './type';
+import { type PathDataType, type HttpToolConfigReadType, type HttpToolConfigType } from './type';
 import { type RuntimeNodeItemType } from '../../../workflow/runtime/type';
 import { FlowNodeOutputTypeEnum, FlowNodeTypeEnum } from '../../../workflow/node/constant';
 import { AppToolSourceEnum } from '../constants';
@@ -126,7 +126,7 @@ export const getHTTPToolRuntimeNode = ({
   toolSetId,
   toolsetName
 }: {
-  tool: Omit<HttpToolConfigType, 'path' | 'method' | 'headerSecret'>;
+  tool: Omit<HttpToolConfigReadType, 'path' | 'method' | 'headerSecret'>;
   nodeId: string;
   avatar?: string;
   toolSetId: string;

@@ -36,7 +36,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const {
     nodes = [],
     edges = [],
-    skipNodeQueue,
     variables = {},
     appId,
     query = [],
@@ -153,9 +152,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       responseChatItemId,
       runtimeNodes: nodes,
       runtimeEdges: edges,
-      defaultSkipNodeQueue: skipNodeQueue,
       checkpointContext,
       debugResumeNodeIds: debugCheckpoint?.debugResumeNodeIds,
+      debugSchedule: debugCheckpoint?.schedule,
       variables,
       query: workflowQuery,
       maxFileAmount,
@@ -169,6 +168,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       },
       resourceContext
     });
+  if (debugResponse?.scheduleError) throw new UserError(debugResponse.scheduleError);
   const nodeResponses = composeDebugNodeResponseMap({
     detailTree: getWorkflowFinalResponseData({
       flatNodeResponses,
@@ -177,10 +177,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     currentNodeResponses: debugResponse?.nodeResponses ?? {}
   });
 
-  // 根层单步调度以画布 nodes/edges/skipNodeQueue 为准，debugCheckpoint 仅回传嵌套作用域与续跑入口节点。
+  // 画布仍负责保存输出值。调度游标仅携带轮次和信号，无交互的中间步骤也需要回传。
   const nextDebugCheckpoint = (() => {
     if (!workflowSuspendResult || workflowSuspendResult.pendingInterrupts.length === 0) {
-      return undefined;
+      return debugResponse?.schedule
+        ? { scopes: {}, pendingInterrupts: [], schedule: debugResponse.schedule }
+        : undefined;
     }
     const nestedScopes = Object.fromEntries(
       Object.entries(workflowSuspendResult.scopes).filter(
@@ -203,6 +205,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
         : [...new Set(workflowSuspendResult.pendingInterrupts.map((item) => item.rootEntryNodeId))];
 
     return {
+      schedule: debugResponse?.schedule,
       scopes: nestedScopes,
       pendingInterrupts: workflowSuspendResult.pendingInterrupts,
       ...(nextResumeNodeIds.length > 0 ? { debugResumeNodeIds: nextResumeNodeIds } : {})
@@ -211,6 +214,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
 
   return WorkflowDebugResponseSchema.parse({
     ...debugResponse!,
+    // 旧画布读取该数组，新调试只通过 debugCheckpoint.schedule 恢复。
+    skipNodeQueue: [],
     nodeResponses,
     newVariables,
     usageId: newUsageId,

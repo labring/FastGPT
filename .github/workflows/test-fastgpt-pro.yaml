@@ -55,9 +55,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 同一只读 runner 先用受信任的规划器计算计划，再执行需要的检查。
-  # 私有计划和子模块始终留在本机，凭据只传入 submodule 步骤。
-  test:
+  detect-changes:
     if: >-
       github.event.action != 'closed' &&
       (github.event_name != 'pull_request_target' ||
@@ -68,12 +66,10 @@ jobs:
     outputs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
+      shards_admin: ${{ steps.plan.outputs.shards_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
-      selected_admin: ${{ steps.plan.outputs.selected_admin }}
-      total_admin: ${{ steps.plan.outputs.total_admin }}
-      reason_admin: ${{ steps.plan.outputs.reason_admin }}
-      global_full: ${{ steps.plan.outputs.global_full }}
-      global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
+      run_pro_lint_diff: ${{ steps.plan.outputs.run_pro_lint_diff }}
+      base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
       - uses: actions/checkout@v4
@@ -137,8 +133,8 @@ jobs:
               exit 1
             fi
             AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 --depth=50 -- pro || \
-              git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
+            git -c "${AUTH_CFG}" submodule update --init --depth=50 pro || \
+              git -c "${AUTH_CFG}" submodule update --init pro
 
             # 仅在子模块指针相对基线发生变化且基线提交不在浅克隆内时，按需补充拉取基线提交。
             if [ -n "${RESOLVED_BASE}" ]; then
@@ -197,34 +193,133 @@ jobs:
             --include-pro \
             --redact-pro-paths \
             --full-probability 0.05 \
-            --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
             --github-output "${GITHUB_OUTPUT}" \
             --summary-file "${GITHUB_STEP_SUMMARY}" \
             "${EXTRA_ARGS[@]}"
 
-      - name: Install missing system dependencies for node-canvas
-        if: steps.plan.outputs.run_admin == 'true'
+  test:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_admin == 'true' || needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.detect-changes.outputs.shards_admin || '[1]') }}
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' &&
+            github.event.pull_request.head.sha || github.ref }}
+          repository: ${{ github.event_name == 'pull_request_target' &&
+            github.event.pull_request.head.repo.full_name || github.repository }}
+          fetch-depth: ${{ (needs.detect-changes.outputs.mode_admin == 'incremental' || needs.detect-changes.outputs.run_pro_lint_diff == 'true') && 50 || 1 }}
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+
+      - name: Checkout trusted base planner & fetch diff base
+        env:
+          BASE_REPO: ${{ github.repository }}
+          TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
-          missing=()
-          for pkg in libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev; do
-            dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
-          done
-          if [ ${#missing[@]} -gt 0 ]; then
-            sudo apt-get update
-            sudo apt-get install -y "${missing[@]}"
+          set -euo pipefail
+          PLANNER_DIR="${RUNNER_TEMP}/base-planner"
+          rm -rf "${PLANNER_DIR}"
+          mkdir -p "${PLANNER_DIR}"
+          git -C "${PLANNER_DIR}" init -q
+          git -C "${PLANNER_DIR}" sparse-checkout set --no-cone /scripts/test/ /packages/service/vitestProjectRules.mjs /projects/app/vitestProjectRules.mjs
+          git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
+            "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
+          git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
+
+          if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
           fi
 
+      - name: Update submodules (scoped credentials)
+        env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ -f .gitmodules ]; then
+            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
+              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
+              exit 1
+            fi
+            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
+            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
+
+            if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ]; then
+              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
+                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
+                fi
+              fi
+            fi
+          fi
+
+      - name: Install system deps for node-canvas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
+
       - uses: pnpm/action-setup@v4
-        if: steps.plan.outputs.run_admin == 'true'
 
       - uses: actions/setup-node@v4
-        if: steps.plan.outputs.run_admin == 'true'
         with:
           node-version: '24'
-          cache: 'pnpm'
+
+      # 复用 setup-node 的 pnpm key，只读恢复，避免分片结束后重复打包和争抢保存。
+      - name: Resolve pnpm store
+        id: pnpm-store
+        run: |
+          set -euo pipefail
+          STORE_PATH="$(pnpm store path --silent)"
+          echo "path=${STORE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Generate local-only incremental test plan
+        if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
+        env:
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ -n "${RESOLVED_BASE}" ]; then
+            EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
+          else
+            EXTRA_ARGS+=(--force-full --force-full-reason "missing-base-sha")
+          fi
+          # 完整测试计划仅保存在本 runner 临时目录中消费，不上传为公开 artifact。
+          node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
+            --repo-root "${GITHUB_WORKSPACE}" \
+            --scopes admin \
+            --include-pro \
+            --redact-pro-paths \
+            --full-probability 0 \
+            --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
+            "${EXTRA_ARGS[@]}"
 
       - name: Verify Incremental Planner & Pro FS Guard
-        if: steps.plan.outputs.run_admin == 'true'
+        if: matrix.shard == 1
         run: |
           set -euo pipefail
           # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
@@ -245,11 +340,48 @@ jobs:
           fi
 
       - name: Install Deps
-        if: steps.plan.outputs.run_admin == 'true'
-        run: pnpm --filter '!./document' install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Pro Diff ESLint
+        if: ${{ matrix.shard == 1 && needs.detect-changes.outputs.run_pro_lint_diff == 'true' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RESOLVED_BASE}" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" != "incremental" ]; then
+              echo "[pro-lint-diff] Skipping diff ESLint on manual full workflow_dispatch (no diff base)."
+              exit 0
+            fi
+            echo "::error::[pro-lint-diff] Failed to resolve base commit for Pro diff ESLint. Retry the workflow or rebase onto main."
+            exit 1
+          fi
+          MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+          OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+          NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+          if [ -z "${OLD_PRO_SHA}" ] || [ -z "${NEW_PRO_SHA}" ]; then
+            echo "::error::[pro-lint-diff] Failed to resolve pro submodule gitlink commits for diff ESLint."
+            exit 1
+          fi
+          if [ "${OLD_PRO_SHA}" = "${NEW_PRO_SHA}" ]; then
+            echo "[pro-lint-diff] No pro submodule commit diff to lint."
+            exit 0
+          fi
+          if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::[pro-lint-diff] Base pro commit is unavailable for diff ESLint. Rebase onto main and retry."
+            exit 1
+          fi
+          # 兼容尚未同步 main 的旧 PR：仅在 PR 分支支持子仓两点增量脱敏参数时执行全 Pro 增量 ESLint。
+          if grep -q -- '--git-root' scripts/eslint/diff.mjs && grep -q -- '--redact-paths' scripts/eslint/diff.mjs && grep -q -- '--two-dot' scripts/eslint/diff.mjs; then
+            pnpm lint:diff --git-root pro --two-dot --base "${OLD_PRO_SHA}" --head "${NEW_PRO_SHA}" --redact-paths
+          else
+            echo "[pro-lint-diff] Skipping on pre-migration branch without --git-root/--two-dot/--redact-paths support."
+          fi
 
       - name: Verify DAL & Pro Schema Guard
-        if: ${{ steps.plan.outputs.checks_admin == 'true' || steps.plan.outputs.mode_admin == 'full' }}
+        if: ${{ matrix.shard == 1 && (needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full') }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
         run: |
@@ -294,220 +426,17 @@ jobs:
           node ./scripts/test/withMongo.mjs sh -c "pnpm --filter @fastgpt/dal exec vitest run --no-coverage test/db/schema-drift-guard.test.ts test/db/package-exports.test.ts && pnpm --filter @fastgpt/admin exec vitest run --no-coverage test/dal/db/schema-drift-guard.test.ts"
 
       - name: Test
-        id: run_test
-        if: ${{ steps.plan.outputs.mode_admin != 'skip' }}
+        if: ${{ needs.detect-changes.outputs.mode_admin != 'skip' }}
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
-          MODE_ADMIN: ${{ steps.plan.outputs.mode_admin }}
+          FASTGPT_TEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.shard, strategy.job-total) || '' }}
+          FASTGPT_TEST_NO_COVERAGE: '1'
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
         run: |
           set -euo pipefail
           # 兼容尚未同步 main 的旧 PR：若 PR head 的 scripts/test/run.mjs 尚未支持 FASTGPT_TEST_PLAN_FILE，沿用全量入口。
           if [ "${MODE_ADMIN}" = "incremental" ] && [ -f "${RUNNER_TEMP}/test-plan-pro.json" ] && grep -q 'FASTGPT_TEST_PLAN_FILE' scripts/test/run.mjs; then
             export FASTGPT_TEST_PLAN_FILE="${RUNNER_TEMP}/test-plan-pro.json"
-            echo "effective_mode=incremental" >> "${GITHUB_OUTPUT}"
-          else
-            echo "effective_mode=full" >> "${GITHUB_OUTPUT}"
           fi
           pnpm test
-
-      - name: Extract sanitized coverage totals
-        if: ${{ !cancelled() && steps.plan.outputs.run_admin == 'true' }}
-        env:
-          MODE_ADMIN: ${{ steps.plan.outputs.mode_admin }}
-          EFFECTIVE_MODE: ${{ steps.run_test.outputs.effective_mode }}
-        run: |
-          # 在 Pro runner 内仅提取汇总百分比，绝不上传含私有文件路径的 coverage-summary.json / coverage-final.json。
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
-          const runnerTemp = process.env.RUNNER_TEMP;
-          const planPath = path.join(runnerTemp, "test-plan-pro.json");
-          const rawSummaryPath = path.join(process.cwd(), "pro/admin/coverage/coverage-summary.json");
-          const allowedModes = new Set(["full", "incremental", "skip"]);
-          let effectiveMode = allowedModes.has(process.env.EFFECTIVE_MODE)
-            ? process.env.EFFECTIVE_MODE
-            : (allowedModes.has(process.env.MODE_ADMIN) ? process.env.MODE_ADMIN : "skip");
-          if (effectiveMode === "incremental" && fs.existsSync(planPath)) {
-            const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
-            const plannedMode = plan && plan.scopes && plan.scopes.admin && plan.scopes.admin.mode;
-            if (allowedModes.has(plannedMode)) {
-              effectiveMode = plannedMode;
-            }
-          }
-          const pickPct = (metric) =>
-            metric && typeof metric.pct === "number" && Number.isFinite(metric.pct) ? metric.pct : null;
-          let hasSummary = false;
-          let total = null;
-          if (fs.existsSync(rawSummaryPath)) {
-            const raw = JSON.parse(fs.readFileSync(rawSummaryPath, "utf8"));
-            const t = raw && raw.total ? raw.total : null;
-            if (t) {
-              hasSummary = true;
-              total = {
-                statements: pickPct(t.statements),
-                branches: pickPct(t.branches),
-                functions: pickPct(t.functions),
-                lines: pickPct(t.lines)
-              };
-            }
-          }
-          fs.writeFileSync(
-            path.join(runnerTemp, "coverage-summary-pro.json"),
-            JSON.stringify({ effectiveMode, hasSummary, total }, null, 2) + "\n",
-            "utf8"
-          );
-          '
-
-      - name: Upload Sanitized Coverage Summary
-        if: ${{ !cancelled() && steps.plan.outputs.run_admin == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-summary-pro
-          path: ${{ runner.temp }}/coverage-summary-pro.json
-          if-no-files-found: ignore
-          retention-days: 1
-
-  report-coverage:
-    needs: test
-    if: ${{ !cancelled() && needs.test.outputs.run_admin == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Download Sanitized Coverage Summary
-        uses: actions/download-artifact@v4
-        with:
-          name: coverage-summary-pro
-          path: ${{ runner.temp }}/coverage-summary-pro
-        continue-on-error: true
-
-      - name: Report Coverage
-        uses: actions/github-script@v7
-        env:
-          SUMMARY_PATH: ${{ runner.temp }}/coverage-summary-pro/coverage-summary-pro.json
-          MODE_ADMIN: ${{ needs.test.outputs.mode_admin }}
-          CHECKS_ADMIN: ${{ needs.test.outputs.checks_admin }}
-          SELECTED_ADMIN: ${{ needs.test.outputs.selected_admin }}
-          TOTAL_ADMIN: ${{ needs.test.outputs.total_admin }}
-          REASON_ADMIN: ${{ needs.test.outputs.reason_admin }}
-          GLOBAL_FULL: ${{ needs.test.outputs.global_full }}
-          GLOBAL_FULL_REASON: ${{ needs.test.outputs.global_full_reason }}
-        with:
-          script: |
-            const fs = require('fs');
-
-            const marker = '<!-- fastgpt-pro-coverage-report -->';
-            const summaryPath = process.env.SUMMARY_PATH;
-            const summary =
-              summaryPath && fs.existsSync(summaryPath)
-                ? JSON.parse(fs.readFileSync(summaryPath, 'utf8'))
-                : null;
-
-            const allowedModes = new Set(['full', 'incremental', 'skip']);
-            const plannedMode = allowedModes.has(process.env.MODE_ADMIN)
-              ? process.env.MODE_ADMIN
-              : 'full';
-            const effectiveMode = allowedModes.has(summary?.effectiveMode)
-              ? summary.effectiveMode
-              : plannedMode;
-            const hasSummary = Boolean(summary?.hasSummary && summary?.total);
-            const checksAdmin = process.env.CHECKS_ADMIN === 'true';
-            const selectedAdmin = process.env.SELECTED_ADMIN || '0';
-            const totalAdmin = process.env.TOTAL_ADMIN || '0';
-
-            const formatPct = (value) => {
-              if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-              return `${value.toFixed(2)}%`;
-            };
-
-            const modeLabel = (() => {
-              if (effectiveMode === 'full') return 'Full';
-              if (effectiveMode === 'skip') return checksAdmin ? 'Checks only' : 'Skipped';
-              return hasSummary ? 'Incremental (Diff)' : 'Incremental (No pkg diff)';
-            })();
-
-            const testsLabel = (() => {
-              if (!totalAdmin || totalAdmin === '0') return '—';
-              if (effectiveMode === 'full') return `${totalAdmin}/${totalAdmin}`;
-              if (effectiveMode === 'skip') return `0/${totalAdmin}`;
-              return `${selectedAdmin}/${totalAdmin}`;
-            })();
-
-            const total = hasSummary ? summary.total : null;
-            const row = hasSummary
-              ? [
-                  '| Admin (Pro)',
-                  modeLabel,
-                  testsLabel,
-                  formatPct(total.statements),
-                  formatPct(total.branches),
-                  formatPct(total.functions),
-                  `${formatPct(total.lines)} |`
-                ].join(' | ')
-              : `| Admin (Pro) | ${modeLabel} | ${testsLabel} | — | — | — | — |`;
-
-            const modeSubtitle =
-              process.env.GLOBAL_FULL === 'true'
-                ? `> Mode: **Full** (${process.env.GLOBAL_FULL_REASON || 'full'})`
-                : effectiveMode === 'full'
-                  ? `> Mode: **Full** (${plannedMode === 'full' ? process.env.REASON_ADMIN || 'full' : 'fallback-full'})`
-                  : '> Mode: **Incremental** (5% random full regression · Diff coverage for changed files)';
-
-            const body = [
-              marker,
-              '## Pro Coverage Report',
-              '',
-              modeSubtitle,
-              '',
-              '| Package | Mode | Tests | Statements | Branches | Functions | Lines |',
-              '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
-              row
-            ].join('\n');
-
-            await core.summary.addRaw(body).write();
-
-            if (
-              context.eventName === 'pull_request_target' &&
-              context.payload.pull_request?.number
-            ) {
-              const { owner, repo } = context.repo;
-              const issue_number = context.payload.pull_request.number;
-              try {
-                const comments = await github.rest.issues.listComments({
-                  owner,
-                  repo,
-                  issue_number,
-                  per_page: 100
-                });
-                const existing = comments.data.find((comment) =>
-                  comment.body?.includes(marker)
-                );
-
-                if (existing) {
-                  await github.rest.issues.updateComment({
-                    owner,
-                    repo,
-                    comment_id: existing.id,
-                    body
-                  });
-                } else {
-                  await github.rest.issues.createComment({
-                    owner,
-                    repo,
-                    issue_number,
-                    body
-                  });
-                }
-              } catch (error) {
-                core.warning(`Failed to publish Pro coverage comment: ${error.message}`);
-              }
-            }
-
-      - name: Check Test Results
-        run: |
-          if [ "${{ needs.test.result }}" != "success" ] && [ "${{ needs.test.result }}" != "skipped" ]; then
-            exit 1
-          fi

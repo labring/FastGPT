@@ -61,10 +61,7 @@ jobs:
             const incomplete = Number.isInteger(pr.changed_files)
               ? changedFiles.length !== pr.changed_files
               : changedFiles.length >= 3000;
-            // 重命名同时检查新旧路径。只改测试目录时不生成部署镜像。
-            const fileNames = changedFiles
-              .flatMap((file) => [file.filename, file.previous_filename].filter(Boolean))
-              .filter((file) => !/^packages\/[^/]+\/test\//.test(file));
+            const fileNames = changedFiles.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
             const hasPath = (paths) => incomplete || fileNames.some((fileName) =>
               paths.some((targetPath) => fileName === targetPath || fileName.startsWith(`${targetPath}/`))
             );
@@ -140,7 +137,7 @@ jobs:
               exit 1
             fi
             git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-              submodule update --init --depth=1 -- pro
+              submodule update --init --recursive -- pro
           fi
 
       - name: Diff pro submodule changes
@@ -161,7 +158,7 @@ jobs:
           for sha in "${BASE_PRO_SHA}" "${HEAD_SHA}"; do
             if ! git -C pro cat-file -e "${sha}^{commit}" 2>/dev/null; then
               git -C pro -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-                fetch --no-tags --depth=1 origin "${sha}"
+                fetch origin "${sha}"
             fi
           done
 
@@ -281,7 +278,7 @@ jobs:
               exit 1
             fi
             git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-              submodule update --init --depth=1 --recursive --jobs 8 -- pro
+              submodule update --init --recursive -- pro
           fi
 
       - name: Set up Docker Buildx

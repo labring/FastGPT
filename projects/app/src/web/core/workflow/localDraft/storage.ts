@@ -1,3 +1,4 @@
+import { getWorkflowDraftEdges } from '@fastgpt/global/common/workflow/connection';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -14,6 +15,8 @@ export type WorkflowLocalDraft = {
   tmbId: string;
   savedAt: number;
   restoreAfterLogin?: boolean;
+  /** 记录本地草稿所基于的远端版本 ID，供登录后补保存时校验语音配置来源。 */
+  sourceVersionId?: string;
   data: {
     nodes: StoreNodeItemType[];
     edges: StoreEdgeItemType[];
@@ -129,12 +132,14 @@ export const saveWorkflowLocalDraft = ({
   appId,
   tmbId,
   data,
-  restoreAfterLogin = true
+  restoreAfterLogin = true,
+  sourceVersionId
 }: {
   appId: string;
   tmbId: string;
   data: WorkflowLocalDraft['data'];
   restoreAfterLogin?: boolean;
+  sourceVersionId?: string;
 }) => {
   if (typeof window === 'undefined' || !appId || !tmbId) return;
 
@@ -145,7 +150,8 @@ export const saveWorkflowLocalDraft = ({
       tmbId,
       savedAt: Date.now(),
       restoreAfterLogin,
-      data
+      ...(sourceVersionId ? { sourceVersionId } : {}),
+      data: { ...data, edges: getWorkflowDraftEdges(data) }
     };
 
     window.localStorage.setItem(getDraftKey(draft), JSON.stringify(draft));

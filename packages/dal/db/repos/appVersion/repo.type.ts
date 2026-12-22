@@ -2,7 +2,6 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { NumSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   AppResourceSchema,
   AppResourcesSchema,
@@ -11,6 +10,7 @@ import {
   type AppResourceType
 } from '@fastgpt/global/core/app/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
 import {
   WorkflowReferenceSnapshotSchema,
@@ -203,9 +203,7 @@ export type AppVersionResourceMatcher = {
 };
 
 const StoredFlowNodeTypeWriteSchema = z.union([
-  strictEnum(FlowNodeTypeEnum, {
-    reason: '应用版本写契约校验合法工作流节点类型，拒绝任意非法类型写入'
-  }),
+  FlowNodeTypeWriteSchema,
   z.literal('userGuide'),
   z.literal('pluginConfig'),
   z.literal('lafModule')

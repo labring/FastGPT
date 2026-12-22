@@ -146,7 +146,6 @@ describe('createWorkflowDebugData', () => {
     expect(result).toEqual(
       expect.objectContaining({
         entryNodeIds: ['entry-node'],
-        skipNodeQueue: [],
         chatId: 'debug-session-chat-id'
       })
     );
@@ -203,7 +202,6 @@ describe('createNextWorkflowDebugData', () => {
         memoryNodes: [{ nodeId: 'next-node', inputs: [] }] as any,
         memoryEdges: [],
         entryNodeIds: ['next-node'],
-        skipNodeQueue: [],
         newVariables: { result: 'done' },
         usageId: 'usage-id',
         debugCheckpoint

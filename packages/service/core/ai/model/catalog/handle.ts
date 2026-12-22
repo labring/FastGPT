@@ -1,4 +1,5 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -58,7 +59,7 @@ export const resolveDefaultModelIds = ({
   configuredDefaults: ModelDefaultIds;
 }): DefaultIdsBySlot => {
   const candidates = models.filter((model) => model.isActive && isSystemModel(model));
-  const modelMap = new Map(candidates.map((model) => [model.modelId, model]));
+  const modelMap = new Map(candidates.map((model) => [normalizeEntityId(model.modelId), model]));
   const resolve = ({
     configuredId,
     type,
@@ -70,17 +71,19 @@ export const resolveDefaultModelIds = ({
   }) => {
     const isCandidate = (model?: DefaultModelCandidate) =>
       !!model && model.type === type && (!predicate || predicate(model));
-    const configuredModel = configuredId ? modelMap.get(configuredId) : undefined;
+    const configuredModel = configuredId
+      ? modelMap.get(normalizeEntityId(configuredId))
+      : undefined;
     return isCandidate(configuredModel)
       ? configuredModel?.modelId
       : candidates.find((model) => isCandidate(model))?.modelId;
   };
 
   const configuredChatTitle = configuredDefaults.chatTitleLLM
-    ? modelMap.get(configuredDefaults.chatTitleLLM)
+    ? modelMap.get(normalizeEntityId(configuredDefaults.chatTitleLLM))
     : undefined;
   const configuredDatasetImage = configuredDefaults.datasetImageLLM
-    ? modelMap.get(configuredDefaults.datasetImageLLM)
+    ? modelMap.get(normalizeEntityId(configuredDefaults.datasetImageLLM))
     : undefined;
 
   const llm = resolve({ configuredId: configuredDefaults.llm, type: ModelTypeEnum.llm });
@@ -104,7 +107,8 @@ export const resolveDefaultModelIds = ({
     }),
     datasetTextLLM: resolve({
       configuredId:
-        modelMap.get(configuredDefaults.datasetTextLLM ?? '')?.type === ModelTypeEnum.llm
+        modelMap.get(normalizeEntityId(configuredDefaults.datasetTextLLM ?? ''))?.type ===
+        ModelTypeEnum.llm
           ? configuredDefaults.datasetTextLLM
           : llm,
       type: ModelTypeEnum.llm
@@ -134,7 +138,9 @@ export const createModelHandle = (input: ModelSnapshot) => {
     return value;
   };
   const snapshot = freeze(cloneDeep(input));
-  const modelsById = new Map(snapshot.models.map((model) => [model.modelId, model]));
+  const modelsById = new Map(
+    snapshot.models.map((model) => [normalizeEntityId(model.modelId), model])
+  );
   const modelsByName = new Map(
     snapshot.models.filter(isSystemModel).map((model) => [model.model, model])
   );
@@ -160,7 +166,7 @@ export const createModelHandle = (input: ModelSnapshot) => {
         snapshot.defaultModels
           ? snapshot.defaultModels[slot]
           : resolvedDefaultIds[slot]
-            ? modelsById.get(resolvedDefaultIds[slot]!)
+            ? modelsById.get(normalizeEntityId(resolvedDefaultIds[slot]!))
             : undefined
       ])
     ) as DefaultModelsBySlot
@@ -171,8 +177,18 @@ export const createModelHandle = (input: ModelSnapshot) => {
 
   /** modelId 一旦出现就禁止按旧名称回退；展示名不作为模型身份。 */
   const resolve = (reference: ModelReferenceType) => {
-    if (!isEmptyModelValue(reference.modelId)) return modelsById.get(reference.modelId!);
+    if (!isEmptyModelValue(reference.modelId)) {
+      return modelsById.get(normalizeEntityId(reference.modelId!));
+    }
     if (!isEmptyModelValue(reference.model)) return modelsByName.get(reference.model!);
+  };
+
+  const normalizeIdSet = (ids: ReadonlySet<string>): ReadonlySet<string> => {
+    const normalized = new Set<string>();
+    for (const id of ids) {
+      normalized.add(normalizeEntityId(id));
+    }
+    return normalized;
   };
 
   /**
@@ -182,8 +198,9 @@ export const createModelHandle = (input: ModelSnapshot) => {
    */
   const getDefaultModelIds = (authorizedIds?: ReadonlySet<string>): DefaultIdsBySlot => {
     if (!authorizedIds) return defaultIds;
+    const normalizedAuth = normalizeIdSet(authorizedIds);
     return resolveDefaultModelIds({
-      models: systemModels.filter((model) => authorizedIds.has(model.modelId)),
+      models: systemModels.filter((model) => normalizedAuth.has(normalizeEntityId(model.modelId))),
       configuredDefaults: effectiveConfiguredDefaults
     });
   };
@@ -207,7 +224,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       slot === 'datasetImageLLM' || slot === 'chatTitleLLM' || Boolean(options?.optional);
     const configuredId = effectiveConfiguredDefaults[slot];
     const rawConfigured =
-      defaultModels[slot] ?? (configuredId ? modelsById.get(configuredId) : undefined);
+      defaultModels[slot] ??
+      (configuredId ? modelsById.get(normalizeEntityId(configuredId)) : undefined);
 
     const isConfiguredValid =
       !!rawConfigured?.isActive &&
@@ -227,7 +245,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       return rawConfigured as Result;
     }
 
-    if (isConfiguredValid && options.authorizedIds.has(rawConfigured.modelId)) {
+    const normalizedAuth = normalizeIdSet(options.authorizedIds);
+    if (isConfiguredValid && normalizedAuth.has(normalizeEntityId(rawConfigured.modelId))) {
       return rawConfigured as Result;
     }
     if (
@@ -246,8 +265,8 @@ export const createModelHandle = (input: ModelSnapshot) => {
       }
     }
 
-    const modelId = getDefaultModelIds(options.authorizedIds)[slot];
-    const model = modelId ? modelsById.get(modelId) : undefined;
+    const modelId = getDefaultModelIds(normalizedAuth)[slot];
+    const model = modelId ? modelsById.get(normalizeEntityId(modelId)) : undefined;
     if (model) return model as Result;
     if (isOptionalSlot) return undefined as Result;
     if (isConfiguredValid || resolvedDefaultIds[slot]) {
@@ -296,8 +315,11 @@ export const createModelHandle = (input: ModelSnapshot) => {
       }
       const model = resolve(reference);
       assertModelAvailable({ model, type: options?.type, vision: options?.vision });
-      if (options?.authorizedIds && !options.authorizedIds.has(model!.modelId)) {
-        throw new UserError(ModelErrEnum.unAuthModel);
+      if (options?.authorizedIds) {
+        const normalizedAuth = normalizeIdSet(options.authorizedIds);
+        if (!normalizedAuth.has(normalizeEntityId(model!.modelId))) {
+          throw new UserError(ModelErrEnum.unAuthModel);
+        }
       }
       return model as ModelByType[T];
     };
@@ -343,8 +365,14 @@ export const createModelHandle = (input: ModelSnapshot) => {
     getAllModels: () => snapshot.models,
     getActiveModels: () => activeModels,
     getSystemModels: () => systemModels,
-    getTeamModels: (tmbId?: string) =>
-      tmbId ? teamModels.filter((model) => model.tmbId === tmbId) : teamModels,
+    getTeamModels: (tmbId?: string) => {
+      if (!tmbId) return teamModels;
+      const normalizedTmbId = normalizeEntityId(tmbId);
+      return teamModels.filter(
+        (model) =>
+          typeof model.tmbId === 'string' && normalizeEntityId(model.tmbId) === normalizedTmbId
+      );
+    },
     defaultModels
   });
 };

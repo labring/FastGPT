@@ -519,6 +519,9 @@ export const contentTypeMap = {
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
+/** 工作流时间选择类输入、变量及交互表单共用的合法时间粒度集合。 */
+export const WorkflowTimeGranularityValues = ['day', 'hour', 'minute', 'second'] as const;
+
 export const ArrayTypeMap: Record<WorkflowIOValueTypeEnum, WorkflowIOValueTypeEnum> = {
   [WorkflowIOValueTypeEnum.string]: WorkflowIOValueTypeEnum.arrayString,
   [WorkflowIOValueTypeEnum.number]: WorkflowIOValueTypeEnum.arrayNumber,

@@ -10,7 +10,8 @@ import MyTag from '@fastgpt/web/components/common/Tag/index';
 import { useContextSelector } from 'use-context-selector';
 import { ChatContext } from '@/web/core/chat/context/chatContext';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { isAppFolderType, isKnownAppType } from '@fastgpt/global/core/app/type';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import LightRowTabs from '@fastgpt/web/components/common/Tabs/LightRowTabs';
 import { useRouter } from 'next/router';
@@ -129,7 +130,8 @@ const MobileDrawer = ({ onCloseDrawer, appId }: { onCloseDrawer: () => void; app
           id: item._id,
           name: item.name,
           avatar: item.avatar,
-          isFolder: AppFolderTypeList.includes(item.type)
+          isFolder: isAppFolderType(item.type),
+          disabled: !isKnownAppType(item.type)
         }))
       })),
     []

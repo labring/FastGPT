@@ -1,3 +1,4 @@
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import updateHandler from '@/pages/api/core/ai/skill/update';
 import moveHandler from '@/pages/api/core/ai/skill/batch/move';
@@ -433,4 +434,38 @@ it('rejects moving a leaf beneath another leaf without changing its parent', asy
   });
   expect(res.error).toBe(CommonErrEnum.invalidParams);
   expect((await findAgentSkillById(source._id))?.parentId).toBeNull();
+});
+
+it('rejects moving an unknown-type node even when it resides in a manageable folder', async () => {
+  const { owner } = await getFakeUsers(1);
+  const folder = await createSkillWithOwnerSnapshot({
+    teamId: owner.teamId,
+    tmbId: owner.tmbId,
+    name: 'parent-folder',
+    type: AgentSkillTypeEnum.folder
+  });
+  const targetFolder = await createSkillWithOwnerSnapshot({
+    teamId: owner.teamId,
+    tmbId: owner.tmbId,
+    name: 'target-folder',
+    type: AgentSkillTypeEnum.folder
+  });
+  const unknownNode = await insertAgentSkillDoc({
+    teamId: owner.teamId,
+    tmbId: owner.tmbId,
+    parentId: folder._id,
+    name: 'future-node',
+    type: AgentSkillTypeEnum.skill,
+    source: AgentSkillSourceEnum.personal
+  });
+  await connectionMongo.connection
+    .db!.collection('agent_skills')
+    .updateOne({ _id: unknownNode._id }, { $set: { type: 'bundle_v2' } });
+
+  const res = await Call(updateHandler, {
+    auth: owner,
+    body: { skillId: String(unknownNode._id), parentId: String(targetFolder._id) }
+  });
+  expect(res.error).toBe(SkillErrEnum.unAuthSkill);
+  expect(String((await findAgentSkillById(unknownNode._id))?.parentId)).toBe(String(folder._id));
 });

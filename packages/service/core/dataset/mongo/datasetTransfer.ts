@@ -1,3 +1,4 @@
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -86,6 +87,7 @@ export const lockDatasetCollectionPermissionMeta = async ({
           teamId: normalizedTeamId
         });
     if (!dataset) continue;
+    if (tx && dataset.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
     result.set(datasetId, {
       collectionPermissionEnabled: Boolean(dataset.collectionPermissionEnabled),
       isPermissionSync: isPermissionSyncDataset(dataset.apiDatasetServer)

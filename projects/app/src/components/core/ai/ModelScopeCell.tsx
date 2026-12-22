@@ -13,6 +13,7 @@ import { useUserStore } from '@/web/support/user/useUserStore';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import type { ModelScopeRead } from '@fastgpt/global/core/ai/model/schema';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import {
@@ -23,7 +24,7 @@ import {
 
 export type ModelScopeCellProps = BoxProps & {
   modelId?: string;
-  scope?: ModelScopeEnum;
+  scope?: ModelScopeRead;
   /** 团队模型的归属成员，用于区分所有者与共享接收方。 */
   ownerTmbId?: string | null;
   /** 是否为账号下的模型配置表格（系统模型在模型配置中只读不可配） */
@@ -57,18 +58,19 @@ const ModelScopeCell = ({
 
   const isSystem = scope === ModelScopeEnum.system;
   const isTeam = scope === ModelScopeEnum.team;
+  const isKnownScope = isSystem || isTeam;
   const isOwner = Boolean(ownerTmbId && ownerTmbId === userInfo?.team.tmbId);
   const isShared = isTeam && !isOwner;
-  // 共享接收方只展示授权关系，不请求其无权查看的完整协作者名单。
-  const { clbs, failed } = useModelCollaborators(isShared ? undefined : modelId);
-  const canManage = isTeam ? isOwner : hasManagePer && (!isAccountConfig || !isSystem);
+  // 共享接收方与未知作用域不请求协作者名单，未知作用域保持 fail-closed。
+  const { clbs, failed } = useModelCollaborators(!isKnownScope || isShared ? undefined : modelId);
+  const canManage = isTeam ? isOwner : isSystem ? hasManagePer && !isAccountConfig : false;
   const teamPermission = userInfo?.team?.permission;
   const canOpenManageModal = Boolean(
     canManage && modelId && feConfigs.isPlus && clbs !== undefined && teamPermission
   );
 
   const renderContent = () => {
-    if (!modelId || !feConfigs.isPlus) {
+    if (!modelId || !feConfigs.isPlus || !isKnownScope) {
       return (
         <Box color={'myGray.700'} fontSize={'sm'}>
           -

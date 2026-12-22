@@ -11,6 +11,10 @@ import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import MyAvatar from '@fastgpt/web/components/common/Avatar';
 import type { SelectedAgentSkillItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  isKnownAgentSkillSource,
+  isSelectableAgentSkill
+} from '@fastgpt/global/core/ai/skill/utils';
 import FolderPath from '@/components/common/folder/Path';
 import { useSkillSelectData, type SkillSelectItemType } from './hooks/useSkillSelectData';
 import { useSkillSandboxOperationGuard } from '@/components/core/skill/useSkillSandboxOperationGuard';
@@ -161,6 +165,14 @@ const SkillSelectModal = ({
         }
 
         const detail = await getSkillDetail({ skillId });
+        if (
+          !isSelectableAgentSkill({
+            source: detail.source,
+            type: detail.type ?? AgentSkillTypeEnum.skill
+          })
+        ) {
+          return;
+        }
         onAddSkill({
           skillId: detail._id,
           source: detail.source,
@@ -274,15 +286,16 @@ const SkillSelectModal = ({
                       item={item}
                       isSelected={selectedSkills.some((s) => s.skillId === item._id)}
                       isAtLimit={isAtLimit}
-                      onAdd={() =>
+                      onAdd={() => {
+                        if (!isSelectableAgentSkill(item)) return;
                         onAddSkill({
                           skillId: item._id,
                           source: item.source,
                           name: item.name,
                           description: item.description,
                           avatar: item.avatar
-                        })
-                      }
+                        });
+                      }}
                       onRemove={() => onRemoveSkill(item._id)}
                       onOpenFolder={() => onEnterFolder(item)}
                     />
@@ -341,7 +354,8 @@ const SkillCard = React.memo(function SkillCard({
   onOpenFolder: () => void;
 }) {
   const { t } = useTranslation();
-  const isFolder = item.type === AgentSkillTypeEnum.folder;
+  const isFolder = isKnownAgentSkillSource(item.source) && item.type === AgentSkillTypeEnum.folder;
+  const canAddSkill = isSelectableAgentSkill(item);
 
   return (
     <MyTooltip
@@ -429,7 +443,7 @@ const SkillCard = React.memo(function SkillCard({
             icon={<MyIcon name={'delete'} w={'13px'} />}
             onClick={onRemove}
           />
-        ) : (
+        ) : canAddSkill ? (
           <MyTooltip label={isAtLimit ? t('skill:skill_select_limit_tip') : undefined}>
             <Button
               size={'sm'}
@@ -443,7 +457,7 @@ const SkillCard = React.memo(function SkillCard({
               {t('common:Add')}
             </Button>
           </MyTooltip>
-        )}
+        ) : null}
       </Grid>
     </MyTooltip>
   );

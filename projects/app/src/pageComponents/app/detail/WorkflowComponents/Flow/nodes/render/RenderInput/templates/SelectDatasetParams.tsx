@@ -6,7 +6,9 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useTranslation } from 'next-i18next';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowQuoteLimit } from '../../../../hooks/useWorkflowQuoteLimit';
@@ -45,6 +47,15 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
     );
   }, [currentInputs]);
 
+  const hasMultiEmbeddingModels = useMemo(() => {
+    const datasetsInput = currentInputs.find(
+      (input) => input.key === NodeInputKeyEnum.datasetSelectList
+    );
+    return Array.isArray(datasetsInput?.value)
+      ? hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(datasetsInput.value))
+      : false;
+  }, [currentInputs]);
+
   const { isOpen, onOpen, onClose } = useDisclosure();
 
   return (
@@ -68,6 +79,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
         similarity={data.similarity}
         limit={data.limit}
         usingReRank={data.usingReRank}
+        hasMultiEmbeddingModels={hasMultiEmbeddingModels}
         usingExtensionQuery={data.datasetSearchUsingExtensionQuery}
         queryExtensionModel={data.datasetSearchExtensionModelId}
       />
@@ -77,6 +89,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
           {...data}
           appId={appId || undefined}
           maxTokens={llmMaxQuoteContext}
+          hasMultiEmbeddingModels={hasMultiEmbeddingModels}
           onClose={onClose}
           onSuccess={(e) => {
             // 记录级增改：以派发瞬间的 inputs 为基准合并后一次提交，避免逐条提交产生多条历史。

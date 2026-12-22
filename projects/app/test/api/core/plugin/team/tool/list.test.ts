@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { TeamPluginPolicyStatusEnum } from '@fastgpt/global/core/plugin/schema/type';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
 const mocks = vi.hoisted(() => ({
   authUserPer: vi.fn(),
@@ -269,7 +271,7 @@ describe('team system plugin list handler', () => {
     });
 
     expect(res.code).toBe(200);
-    expect(res.data.map((tool) => tool.id)).toEqual(['system-tool']);
+    expect(res.data.map((tool: { id: string }) => tool.id)).toEqual(['system-tool']);
   });
 
   it('returns deleted team plugin placeholders when requested', async () => {
@@ -354,5 +356,63 @@ describe('team system plugin list handler', () => {
         source: 'system'
       })
     );
+  });
+
+  it('rejects invalid source query filter and surfaces unknown teamInstallStatus when includeDeleted is true', async () => {
+    const invalidRes = await Call(handler, {
+      query: {
+        source: 'invalid'
+      }
+    });
+    expect(invalidRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    expect(mocks.authUserPer).not.toHaveBeenCalled();
+
+    mocks.getSystemToolList.mockResolvedValueOnce([
+      {
+        id: 'systemTool-suspended-tool',
+        version: '1.0.0',
+        status: PluginStatusEnum.Normal,
+        source: 'teamId:team-1',
+        isToolSet: false,
+        avatar: '',
+        name: 'Suspended Tool',
+        intro: '',
+        author: '',
+        tags: [],
+        currentCost: 0,
+        systemKeyCost: 0,
+        hasTokenFee: false,
+        hasSystemSecret: false
+      }
+    ]);
+    mocks.getTeamPluginPolicyMap.mockResolvedValueOnce(
+      new Map([
+        [
+          'suspended-tool',
+          {
+            teamId: 'team-1',
+            pluginId: 'suspended-tool',
+            pluginType: 'tool',
+            status: UNKNOWN_ENUM_VALUE,
+            installed: true
+          }
+        ]
+      ])
+    );
+
+    const res = await Call(handler, {
+      query: {
+        includeDeleted: true,
+        source: 'team'
+      }
+    });
+    expect(res.code).toBe(200);
+    expect(res.data).toEqual([
+      expect.objectContaining({
+        id: 'systemTool-suspended-tool',
+        registrySource: 'team',
+        teamInstallStatus: UNKNOWN_ENUM_VALUE
+      })
+    ]);
   });
 });

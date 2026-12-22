@@ -1,3 +1,4 @@
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { compactAssistantPlanSnapshots } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
@@ -140,5 +141,33 @@ describe('readAgentLoopCoreActivePlan', () => {
     expect(readAgentLoopCoreActivePlan({ histories })).toMatchObject({
       planId: 'plan_1'
     });
+  });
+
+  it('fails closed and returns undefined when the latest plan contains an unknown step status', () => {
+    const histories: ChatItemMiniType[] = [
+      createPlanHistory({
+        planId: 'plan_old',
+        name: 'Older unfinished plan',
+        steps: [{ id: 'step_old', name: 'Old work', status: 'in_progress' }]
+      }),
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            plan: {
+              planId: 'plan_future',
+              name: 'Future plan',
+              steps: [
+                { id: 'step_1', name: 'Running', status: 'in_progress' },
+                { id: 'step_2', name: 'Future status', status: UNKNOWN_ENUM_VALUE }
+              ]
+            }
+          }
+        ]
+      }
+    ];
+
+    // 即使存在更早未完成计划或同计划内有 in_progress 步骤，遇到未知状态必须 fail-closed 停止恢复
+    expect(readAgentLoopCoreActivePlan({ histories })).toBeUndefined();
   });
 });

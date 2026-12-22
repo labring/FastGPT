@@ -1,7 +1,11 @@
 import CostTooltip from '@/components/core/app/tool/CostTooltip';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
-import { getNewToolPreviewNode } from '@/web/core/app/api/tool';
+import {
+  getNewToolPreviewNode,
+  isUnknownTeamAppTemplate,
+  type TeamAppTemplateListItemType
+} from '@/web/core/app/api/tool';
 import { nodeTemplate2FlowNode } from '@/web/core/workflow/utils';
 import { applyWorkflowStartInputAutoFill } from '@fastgpt/global/common/workflow/editor/startAutoFill';
 import {
@@ -78,7 +82,7 @@ export type TemplateListProps = {
     newNodes: Node<FlowNodeItemType, FlowNodeTypeEnum>[];
   }) => Promise<WorkflowDispatchResult | undefined>;
   isPopover?: boolean;
-  templates: NodeTemplateListItemType[];
+  templates: TeamAppTemplateListItemType[];
   templateType: TemplateTypeEnum;
   onUpdateParentId: (parentId: string, source?: string) => void;
   ScrollData?: ScrollListType;
@@ -110,10 +114,10 @@ const NodeTemplateListItem = ({
   isPopover,
   onUpdateParentId
 }: {
-  template: NodeTemplateListItemType;
+  template: TeamAppTemplateListItemType;
   templateType: TemplateTypeEnum;
   handleAddNode: (e: {
-    template: NodeTemplateListItemType;
+    template: TeamAppTemplateListItemType;
     position: { x: number; y: number };
   }) => void;
   isPopover?: boolean;
@@ -125,13 +129,17 @@ const NodeTemplateListItem = ({
   const { screenToFlowPosition } = useReactFlow();
   const handleParams = useWorkflowModalValue((v) => v.handleParams);
   const isSystemTool = templateType === TemplateTypeEnum.systemTools;
+  const isUnknownAppType = isUnknownTeamAppTemplate(template);
   const isToolSet = template.flowNodeType === FlowNodeTypeEnum.toolSet;
   const isToolSelector = handleParams?.handleId === NodeOutputKeyEnum.selectedTools;
   const isLocalToolSet = isLocalToolSetTemplate(template);
   const allowDirectAddToolSet = canDirectAddToolSet({ template, isPopover, isToolSelector });
   const canDragCreateNode =
-    !isPopover && (!template.isFolder || isToolSet) && (!isToolSet || allowDirectAddToolSet);
-  const showExpandArrow = (template.isFolder || isToolSet) && !isLocalToolSet;
+    !isUnknownAppType &&
+    !isPopover &&
+    (!template.isFolder || isToolSet) &&
+    (!isToolSet || allowDirectAddToolSet);
+  const showExpandArrow = !isUnknownAppType && (template.isFolder || isToolSet) && !isLocalToolSet;
   const isDebugTool = isDebugToolSource(template.source);
   const isSystemSource = template.source === 'system';
 
@@ -158,8 +166,10 @@ const NodeTemplateListItem = ({
             )}
           </Flex>
           <Box mt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
-            {t(selectPluginText(template.intro, i18n.language)) ||
-              t('common:core.workflow.Not intro')}
+            {isUnknownAppType
+              ? t('app:unknown_app_type_tip')
+              : t(selectPluginText(template.intro, i18n.language)) ||
+                t('common:core.workflow.Not intro')}
           </Box>
           {isSystemTool && (
             <CostTooltip
@@ -177,13 +187,19 @@ const NodeTemplateListItem = ({
         alignItems={'center'}
         py={isPopover ? 2 : 3}
         px={isPopover ? 2 : 3}
-        cursor={'pointer'}
-        _hover={{
-          bg: 'myWhite.600',
-          '& .arrowIcon': {
-            display: 'flex'
-          }
-        }}
+        cursor={isUnknownAppType ? 'not-allowed' : 'pointer'}
+        opacity={isUnknownAppType ? 0.5 : 1}
+        aria-disabled={isUnknownAppType || undefined}
+        _hover={
+          isUnknownAppType
+            ? undefined
+            : {
+                bg: 'myWhite.600',
+                '& .arrowIcon': {
+                  display: 'flex'
+                }
+              }
+        }
         borderRadius={'sm'}
         whiteSpace={'nowrap'}
         overflow={'hidden'}
@@ -199,6 +215,7 @@ const NodeTemplateListItem = ({
           });
         }}
         onClick={() => {
+          if (isUnknownAppType) return;
           if (isToolSet && !allowDirectAddToolSet) {
             onUpdateParentId(template.id, template.source);
             return;
@@ -296,9 +313,10 @@ const NodeTemplateList = ({
       template,
       position
     }: {
-      template: NodeTemplateListItemType;
+      template: TeamAppTemplateListItemType;
       position: { x: number; y: number };
     }) => {
+      if (isUnknownTeamAppTemplate(template)) return;
       try {
         const templateNode = await (async () => {
           try {

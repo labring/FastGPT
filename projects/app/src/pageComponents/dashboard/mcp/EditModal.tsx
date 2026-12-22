@@ -33,7 +33,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getAppBasicInfoByIds, getMyAppsV2 } from '@/web/core/app/api';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { getAppFolderPath } from '@/web/core/app/api/app';
-import { AppFolderTypeList } from '@fastgpt/global/core/app/constants';
+import { isAppFolderType, isKnownAppType } from '@fastgpt/global/core/app/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { postCreateMcpServer, putUpdateMcpServer } from '../../../web/support/mcp/api';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -167,9 +167,11 @@ const SelectAppModal = ({
             <ScrollList mt="3" flex={'1 0 0'} minH={0} minW={0} w={'100%'}>
               {scrollDataList.map(({ data: item }) => {
                 const selected = selectedList.some((app) => app.appId === item._id);
-                const isFolder = AppFolderTypeList.includes(item.type);
+                const isKnownType = isKnownAppType(item.type);
+                const isFolder = isAppFolderType(item.type);
 
                 const handleItemClick = () => {
+                  if (!isKnownType) return;
                   if (isFolder) {
                     setParentId(item._id);
                   } else if (selected) {
@@ -194,12 +196,17 @@ const SelectAppModal = ({
                     py={2}
                     px={3}
                     borderRadius={'md'}
-                    cursor={'pointer'}
+                    cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                    opacity={isKnownType ? 1 : 0.5}
                     minW={0}
                     overflow={'hidden'}
-                    _hover={{
-                      bg: 'myGray.100'
-                    }}
+                    _hover={
+                      isKnownType
+                        ? {
+                            bg: 'myGray.100'
+                          }
+                        : undefined
+                    }
                     onClick={handleItemClick}
                   >
                     <Flex
@@ -208,7 +215,9 @@ const SelectAppModal = ({
                       w={'1.25rem'}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {!isFolder && <Checkbox isChecked={selected} onChange={handleItemClick} />}
+                      {isKnownType && !isFolder && (
+                        <Checkbox isChecked={selected} onChange={handleItemClick} />
+                      )}
                     </Flex>
                     <Avatar src={item.avatar} w="1.5rem" borderRadius={'sm'} flexShrink={0} />
                     <Box flex={'1 1 0'} minW={0}>

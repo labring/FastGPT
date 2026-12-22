@@ -50,8 +50,8 @@ import HttpInput from '@fastgpt/web/components/common/Input/HttpInput';
 import { putUpdateHttpTool } from '@/web/core/app/api/httpTools';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import CurlImportModal from './CurlImportModal';
+import { resolveHttpToolSetEditorState } from './utils';
 import type { EditorVariableLabelPickerType } from '@fastgpt/web/components/common/Textarea/PromptEditor/type';
 import PromptEditor from '@fastgpt/web/components/common/Textarea/PromptEditor';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -89,17 +89,27 @@ export type ParamItemType = {
 
 const ManualToolModal = ({
   onClose,
-  editingTool
+  editingTool,
+  editingToolIndex
 }: {
   onClose: () => void;
   editingTool: HttpToolConfigType;
+  editingToolIndex?: number;
 }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const reloadApp = useContextSelector(AppContext, (v) => v.reloadApp);
 
-  const isEditMode = !!editingTool.name;
+  const isEditMode = editingToolIndex !== undefined;
+  const toolSetData = useMemo(() => {
+    const toolSetNode = appDetail.nodes.find(
+      (item) => item.flowNodeType === FlowNodeTypeEnum.toolSet
+    );
+    return toolSetNode?.toolConfig?.httpToolSet;
+  }, [appDetail.nodes]);
+  const editorState = useMemo(() => resolveHttpToolSetEditorState(toolSetData), [toolSetData]);
+  const isUnsupportedConfig = editorState.status === 'unsupported';
 
   const { register, handleSubmit, watch, setValue } = useForm<ManualToolFormType>({
     defaultValues: {
@@ -195,30 +205,40 @@ const ManualToolModal = ({
         headerSecret: data.headerSecret
       };
 
-      const toolSetNode = appDetail.nodes.find(
+      const currentToolSetNode = appDetail.nodes.find(
         (item) => item.flowNodeType === FlowNodeTypeEnum.toolSet
       );
-      const toolSet = toolSetNode?.toolConfig?.httpToolSet;
-      const runtimeToolSet =
-        toolSet && !('toolId' in toolSet)
-          ? HttpToolSetRuntimeConfigSchema.safeParse(toolSet).data
-          : undefined;
-      const existingToolList = runtimeToolSet?.toolList ?? [];
+      const currentEditorState = resolveHttpToolSetEditorState(
+        currentToolSetNode?.toolConfig?.httpToolSet
+      );
+      // 严禁在包含不支持配置的工具集上按空列表整份覆盖写回，避免丢失原有合法及未来工具。
+      if (currentEditorState.status !== 'editable') {
+        toast({
+          status: 'warning',
+          title: t('app:http_toolset_unsupported_edit_tips')
+        });
+        return false;
+      }
+      const existingToolList = currentEditorState.toolSet?.toolList ?? [];
 
       const updatedToolList = (() => {
-        if (isEditMode) {
-          return existingToolList.map((tool) => (tool.name === editingTool.name ? newTool : tool));
+        if (editingToolIndex !== undefined) {
+          return existingToolList.map((tool, index) =>
+            index === editingToolIndex ? newTool : tool
+          );
         }
         return [...existingToolList, newTool];
       })();
 
-      return putUpdateHttpTool({
+      await putUpdateHttpTool({
         appId: appDetail._id,
         toolList: updatedToolList
       });
+      return true;
     },
     {
-      onSuccess: () => {
+      onSuccess: (updated) => {
+        if (!updated) return;
         reloadApp();
         onClose();
       }
@@ -494,7 +514,11 @@ const ManualToolModal = ({
         <Button variant={'whiteBase'} mr={3} onClick={onClose}>
           {t('common:Close')}
         </Button>
-        <Button onClick={handleSubmit((data) => onSubmit(data))} isLoading={isSubmitting}>
+        <Button
+          isDisabled={isUnsupportedConfig}
+          onClick={handleSubmit((data) => onSubmit(data))}
+          isLoading={isSubmitting}
+        >
           {t('common:Confirm')}
         </Button>
       </ModalFooter>

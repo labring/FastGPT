@@ -8,14 +8,17 @@ import {
   postUpdateDatasetCollaborators
 } from '@/web/core/dataset/api/collaborator';
 import { postRebuildEmbedding } from '@/web/core/dataset/api/training';
-import { postDisableCollectionPermission } from '@/web/core/dataset/api';
+import { postDisableCollectionPermission, putDatasetById } from '@/web/core/dataset/api';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { Box, Flex, Input, Switch, Skeleton, SkeletonText } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
 import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
-import type { MyEmbeddingModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
+import type {
+  MyEmbeddingModelItemType,
+  MyLLMModelItemType
+} from '@fastgpt/global/openapi/core/ai/model/api';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { DatasetRoleList } from '@fastgpt/global/support/permission/dataset/constant';
 import Avatar from '@fastgpt/web/components/common/Avatar';
@@ -38,14 +41,24 @@ import type { EditAPIDatasetInfoFormType } from './components/EditApiServiceModa
 const EditResourceModal = dynamic(() => import('@/components/common/Modal/EditResourceModal'));
 const EditAPIDatasetInfoModal = dynamic(() => import('./components/EditApiServiceModal'));
 
+/** 表单同时承接接口返回的初始模型对象与目录选择器新选中的 `MyModelItemType`，提交时仅提取稳定 `modelId`。 */
+type DatasetInfoFormType = Omit<DatasetItemType, 'vectorModel' | 'agentModel' | 'vlmModel'> & {
+  vectorModel?: DatasetItemType['vectorModel'] | MyEmbeddingModelItemType;
+  agentModel?: DatasetItemType['agentModel'] | MyLLMModelItemType;
+  vlmModel?: DatasetItemType['vlmModel'] | MyLLMModelItemType;
+};
+
 const Info = ({ datasetId }: { datasetId: string }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const {
     datasetDetail,
+    permissionSwitch,
+    runPermissionSwitch,
     loadDatasetDetail,
     updateDataset,
     hasTrainingTask,
+    rebuild,
     refreshCollectionList
   } = useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
@@ -57,7 +70,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
     DatasetPageContext,
     (v) => v.refetchDatasetTraining
   );
-  const { setValue, register, handleSubmit, watch, reset } = useForm<DatasetItemType>({
+  const { setValue, register, handleSubmit, watch, reset } = useForm<DatasetInfoFormType>({
     defaultValues: datasetDetail
   });
 
@@ -89,13 +102,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   });
 
   /**
-   * 关闭数据集权限：清理全部 collection 协作者配置后刷新知识库详情。
-   * 该流程独立于确认框执行，失败由请求层提示且开关保持原值。
+   * 确认后先切回知识库权限，清理阶段中断由后台继续。
    */
   const { runAsync: disableCollectionPer, loading: isDisablingCollectionPer } = useRequest(
     async () => {
-      await postDisableCollectionPermission({ datasetId });
-      await loadDatasetDetail(datasetId);
+      await runPermissionSwitch('disable', () => postDisableCollectionPermission({ datasetId }));
     }
   );
 
@@ -121,13 +132,13 @@ const Info = ({ datasetId }: { datasetId: string }) => {
 
   const { runAsync: onTogglePermissionSync, loading: isUpdatingPermissionSync } = useRequest(
     async (permissionSync: boolean) => {
-      await updateDataset({
-        id: datasetId,
-        apiDatasetServer: {
-          permissionSync
-        }
-      });
-      refreshCollectionList();
+      const data = { id: datasetId, apiDatasetServer: { permissionSync } };
+      if (permissionSync && !datasetDetail.collectionPermissionEnabled) {
+        await runPermissionSwitch('sync', () => putDatasetById(data));
+      } else {
+        await updateDataset(data);
+        refreshCollectionList();
+      }
       return permissionSync;
     },
     {
@@ -143,7 +154,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   );
 
   const { runAsync: onSave } = useRequest(
-    (data: DatasetItemType, clearVlmModel = false) => {
+    (data: DatasetInfoFormType, clearVlmModel = false) => {
       if (clearVlmModel) return updateDataset({ id: datasetId, vlmModelId: null });
       return updateDataset({
         id: datasetId,
@@ -170,6 +181,9 @@ const Info = ({ datasetId }: { datasetId: string }) => {
         refreshCollectionList();
         refetchDatasetTraining();
         loadDatasetDetail(datasetId);
+      },
+      onError() {
+        refetchDatasetTraining();
       },
       successToast: t('dataset:rebuild_embedding_start_tip'),
       errorToast: t('common:update_failed')
@@ -266,6 +280,13 @@ const Info = ({ datasetId }: { datasetId: string }) => {
               {t('common:core.ai.model.Vector Model')}
             </FormLabel>
           </Flex>
+          {rebuild && (
+            <Box role="status" fontSize="xs" color="myGray.600" mt={1}>
+              {Date.now() - new Date(rebuild.updatedAt).getTime() >= 600000
+                ? t('dataset:rebuild_waiting')
+                : t('dataset:rebuild_preparing', { amount: rebuild.affectedDataCount })}
+            </Box>
+          )}
           <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
             <AIModelSelector
               modelType={ModelTypeEnum.embedding}
@@ -401,7 +422,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
             <Box flex={1} />
             <Switch
               isChecked={Boolean(datasetDetail.apiDatasetServer?.permissionSync)}
-              isDisabled={!datasetDetail.permission.hasManagePer || isUpdatingPermissionSync}
+              isDisabled={
+                !datasetDetail.permission.hasManagePer ||
+                isUpdatingPermissionSync ||
+                !!permissionSwitch
+              }
               onChange={(e) => {
                 e.preventDefault();
                 const permissionSync = e.target.checked;
@@ -544,6 +569,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
       </Box>
 
       {datasetDetail.permission.hasManagePer &&
+        !permissionSwitch &&
         datasetDetail.collectionPermissionEnabled === true && (
           <>
             <MyDivider my={4} h={'2px'} maxW={'500px'} />
@@ -582,6 +608,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
           <MyDivider my={4} h={'2px'} maxW={'500px'} />
           <Box>
             <MemberManager
+              disabled={!!permissionSwitch}
               managePer={{
                 defaultRole: ReadRoleVal,
                 permission: datasetDetail.permission,

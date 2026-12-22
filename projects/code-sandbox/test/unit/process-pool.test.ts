@@ -11,9 +11,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { BaseProcessPool } from '../../src/pool/base-process-pool';
 import { ProcessPool } from '../../src/pool/process-pool';
+import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 import { getWorkerPid, waitForCondition } from '../helpers/custom-process-pool';
 import { useShortTaskTimeout } from '../helpers/task-timeout';
-import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 
 // ============================================================
 // JS ProcessPool

@@ -1192,7 +1192,7 @@ export type ChatInitRes =
           };
           /** 语音播报配置 */
           ttsConfig?: {
-            /** 语音播报方式：关闭、浏览器播报或模型播报 */
+            /** 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none */
             type: 'none' | 'web' | 'model';
             /** 模型播报时使用的语音模型 ID */
             modelId?: string;
@@ -1281,7 +1281,8 @@ export type ChatInitRes =
           | 'httpToolSet'
           | 'hidden'
           | 'tool'
-          | 'httpPlugin';
+          | 'httpPlugin'
+          | 'unknown';
         /** 插件输入 */
         pluginInputs: Array<{
           /** 变量键名，用于在提示词或工作流中引用该输入 */
@@ -1989,7 +1990,7 @@ export type ChatInitRes =
           };
           /** 语音播报配置 */
           ttsConfig?: {
-            /** 语音播报方式：关闭、浏览器播报或模型播报 */
+            /** 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none */
             type: 'none' | 'web' | 'model';
             /** 模型播报时使用的语音模型 ID */
             modelId?: string;
@@ -2078,7 +2079,8 @@ export type ChatInitRes =
           | 'httpToolSet'
           | 'hidden'
           | 'tool'
-          | 'httpPlugin';
+          | 'httpPlugin'
+          | 'unknown';
         /** 插件输入 */
         pluginInputs: Array<{
           /** 变量键名，用于在提示词或工作流中引用该输入 */
@@ -2786,7 +2788,7 @@ export type ChatInitRes =
           };
           /** 语音播报配置 */
           ttsConfig?: {
-            /** 语音播报方式：关闭、浏览器播报或模型播报 */
+            /** 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none */
             type: 'none' | 'web' | 'model';
             /** 模型播报时使用的语音模型 ID */
             modelId?: string;
@@ -2875,7 +2877,8 @@ export type ChatInitRes =
           | 'httpToolSet'
           | 'hidden'
           | 'tool'
-          | 'httpPlugin';
+          | 'httpPlugin'
+          | 'unknown';
         /** 插件输入 */
         pluginInputs: Array<{
           /** 变量键名，用于在提示词或工作流中引用该输入 */
@@ -3581,7 +3584,7 @@ export type ChatInitRes =
           };
           /** 语音播报配置 */
           ttsConfig?: {
-            /** 语音播报方式：关闭、浏览器播报或模型播报 */
+            /** 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none */
             type: 'none' | 'web' | 'model';
             /** 模型播报时使用的语音模型 ID */
             modelId?: string;
@@ -3670,7 +3673,8 @@ export type ChatInitRes =
           | 'httpToolSet'
           | 'hidden'
           | 'tool'
-          | 'httpPlugin';
+          | 'httpPlugin'
+          | 'unknown';
         /** 插件输入 */
         pluginInputs: Array<{
           /** 变量键名，用于在提示词或工作流中引用该输入 */
@@ -4351,7 +4355,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           | 'rebuildIndexFailed'
           | 'rebuildSynonymPending'
           | 'rebuildSynonymRunning'
-          | 'rebuildSynonymFailed';
+          | 'rebuildSynonymFailed'
+          | 'unknown';
         /** 索引错误信息 */
         indexErrorMsg?: string;
         /** 图片描述映射 */
@@ -4359,7 +4364,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -4392,7 +4397,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -4406,11 +4411,12 @@ export type ChatRecordsGetResponseDataRes = Array<{
   reasoningText?: string;
   /** 上下文预览 */
   historyPreview?: Array<{
-    obj: 'System' | 'Human' | 'AI';
+    obj: 'System' | 'Human' | 'AI' | 'unknown';
     value: string;
   }>;
   /** 模型完成原因 */
   finishReason?:
+    | null
     | 'error'
     | 'close'
     | 'abnormal_close'
@@ -4418,8 +4424,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
     | 'length'
     | 'tool_calls'
     | 'content_filter'
-    | 'function_call'
-    | null;
+    | 'function_call';
   /** 嵌入模型 */
   embeddingModel?: string;
   /** 嵌入 token */
@@ -4429,7 +4434,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
   /** 限制 */
   limit?: number;
   /** 搜索模式 */
-  searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall';
+  searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall' | 'unknown';
   /** 嵌入权重 */
   embeddingWeight?: number;
   /** 检索词 */
@@ -4477,7 +4482,8 @@ export type ChatRecordsGetResponseDataRes = Array<{
           | 'rebuildIndexFailed'
           | 'rebuildSynonymPending'
           | 'rebuildSynonymRunning'
-          | 'rebuildSynonymFailed';
+          | 'rebuildSynonymFailed'
+          | 'unknown';
         /** 索引错误信息 */
         indexErrorMsg?: string;
         /** 图片描述映射 */
@@ -4485,7 +4491,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -4518,7 +4524,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
-          type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+          type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
           /** 评分值 */
           value: number;
           /** 索引 */
@@ -4860,7 +4866,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -4868,7 +4875,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -4901,7 +4908,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -4977,7 +4984,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -4985,7 +4993,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -5018,7 +5026,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -5157,6 +5165,15 @@ export type ChatRecordsListByAnchorRes = {
           toolResponses?: Array<{
             id: string;
             response: string;
+            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
+            subAgentRef?: {
+              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
+              subSessionId: unknown;
+              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
+              runSeq: number;
+              /** 本次子 Agent 调用的运行状态 */
+              status: 'completed' | 'failed' | 'stopped' | 'unknown';
+            };
             /** 子工具恢复时返回给模型的结构化内容 */
             content?: Array<
               | {
@@ -5173,15 +5190,6 @@ export type ChatRecordsListByAnchorRes = {
                   key?: string;
                 }
             >;
-            /** 子 Agent 工具恢复完成后回填的执行引用指针 */
-            subAgentRef?: {
-              /** 子 Agent 会话 ID（同时作为 resumeAgentId 续跑凭证） */
-              subSessionId: unknown;
-              /** 本次工具调用对应的子 Agent 单调运行轮次号 */
-              runSeq: number;
-              /** 本次子 Agent 调用的运行状态 */
-              status: 'completed' | 'failed' | 'stopped' | 'unknown';
-            };
           }>;
           /**
            * 旧版 Ask 关联字段，新消息停止写入
@@ -5384,8 +5392,8 @@ export type ChatRecordsListByAnchorRes = {
               name: string;
               /** 步骤说明，描述执行该步骤时需要关注的目标和边界 */
               description?: string | null;
-              /** 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过 */
-              status: 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped';
+              /** 步骤状态：pending 待执行，in_progress 执行中，done 已完成，blocked 受阻，skipped 已跳过；未知跨版本状态回退为 unknown */
+              status: 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped' | 'unknown';
               /** 步骤备注，记录完成结果、阻塞原因、跳过原因或当前进展 */
               note?: string | null;
             }>;
@@ -5396,7 +5404,7 @@ export type ChatRecordsListByAnchorRes = {
            */
           planStatus?: {
             /** 计划状态：generating 生成计划中，updating 更新计划中 */
-            status: 'generating' | 'updating';
+            status: 'generating' | 'updating' | 'unknown';
           } | null;
           agentPlanUpdate?: {
             /** update_plan 工具调用 ID */
@@ -5836,7 +5844,8 @@ export type ChatRecordsListByAnchorRes = {
                   | 'rebuildIndexFailed'
                   | 'rebuildSynonymPending'
                   | 'rebuildSynonymRunning'
-                  | 'rebuildSynonymFailed';
+                  | 'rebuildSynonymFailed'
+                  | 'unknown';
                 /** 索引错误信息 */
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
@@ -5844,7 +5853,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -5877,7 +5886,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -5891,11 +5900,12 @@ export type ChatRecordsListByAnchorRes = {
           reasoningText?: string;
           /** 上下文预览 */
           historyPreview?: Array<{
-            obj: 'System' | 'Human' | 'AI';
+            obj: 'System' | 'Human' | 'AI' | 'unknown';
             value: string;
           }>;
           /** 模型完成原因 */
           finishReason?:
+            | null
             | 'error'
             | 'close'
             | 'abnormal_close'
@@ -5903,8 +5913,7 @@ export type ChatRecordsListByAnchorRes = {
             | 'length'
             | 'tool_calls'
             | 'content_filter'
-            | 'function_call'
-            | null;
+            | 'function_call';
           /** 嵌入模型 */
           embeddingModel?: string;
           /** 嵌入 token */
@@ -5914,7 +5923,7 @@ export type ChatRecordsListByAnchorRes = {
           /** 限制 */
           limit?: number;
           /** 搜索模式 */
-          searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall';
+          searchMode?: 'embedding' | 'fullTextRecall' | 'mixedRecall' | 'unknown';
           /** 嵌入权重 */
           embeddingWeight?: number;
           /** 检索词 */
@@ -5962,7 +5971,8 @@ export type ChatRecordsListByAnchorRes = {
                   | 'rebuildIndexFailed'
                   | 'rebuildSynonymPending'
                   | 'rebuildSynonymRunning'
-                  | 'rebuildSynonymFailed';
+                  | 'rebuildSynonymFailed'
+                  | 'unknown';
                 /** 索引错误信息 */
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
@@ -5970,7 +5980,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6003,7 +6013,7 @@ export type ChatRecordsListByAnchorRes = {
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
-                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                  type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                   /** 评分值 */
                   value: number;
                   /** 索引 */
@@ -6214,7 +6224,8 @@ export type ChatRecordsListByAnchorRes = {
                 | 'rebuildIndexFailed'
                 | 'rebuildSynonymPending'
                 | 'rebuildSynonymRunning'
-                | 'rebuildSynonymFailed';
+                | 'rebuildSynonymFailed'
+                | 'unknown';
               /** 索引错误信息 */
               indexErrorMsg?: string;
               /** 图片描述映射 */
@@ -6222,7 +6233,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -6255,7 +6266,7 @@ export type ChatRecordsListByAnchorRes = {
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
-                type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+                type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
                 /** 评分值 */
                 value: number;
                 /** 索引 */
@@ -6673,7 +6684,7 @@ export type DatasetsCollectionsDetailRes = {
   /** 名称 */
   name: string;
   /** 集合类型 */
-  type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images';
+  type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images' | 'unknown';
   /** 标签。string 为标签名；新格式为 { tag, value } */
   tags?: Array<
     | string
@@ -6710,13 +6721,14 @@ export type DatasetsCollectionsDetailRes = {
   rawTextLength?: number;
   /** 文本哈希 */
   hashRawText?: string;
+  /** 正式分块已被部分清旧或部分转正但尚未完整落地；下轮同步必须清旧重跑 */
+  parseIncomplete?: boolean;
   /** 其他元数据 */
   metadata?: Record<string, unknown>;
   /** 自定义 PDF 解析 */
   customPdfParse?: boolean;
   /** 训练类型 */
   trainingType?: 'chunk' | 'qa' | 'imageParse' | 'backup' | 'template' | 'auto';
-  /** 知识库 */
   dataset: {
     /** 数据集 ID */
     _id: string;
@@ -6756,7 +6768,8 @@ export type DatasetsCollectionsDetailRes = {
       | 'apiDataset'
       | 'feishu'
       | 'yuque'
-      | 'dingtalk';
+      | 'dingtalk'
+      | 'unknown';
     /** 向量模型 ID */
     vectorModelId?: string;
     /** AI 模型 ID */
@@ -6974,9 +6987,10 @@ export type DatasetsCollectionsDetailRes = {
     | 'qa'
     | 'auto'
     | 'image'
-    | 'imageParse';
+    | 'imageParse'
+    | 'unknown';
   /** 最慢训练阶段状态 */
-  slowestTrainingStatus: 'running' | 'error' | 'ready';
+  slowestTrainingStatus: 'running' | 'error' | 'ready' | 'unknown';
   /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
   pausedStatus?: 'paused_unpaid' | 'paused_capacity';
 };
@@ -7041,7 +7055,15 @@ export type DatasetsCollectionsListRes = {
     /** 名称 */
     name: string;
     /** 集合类型 */
-    type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images';
+    type:
+      | 'folder'
+      | 'virtual'
+      | 'file'
+      | 'link'
+      | 'externalFile'
+      | 'apiFile'
+      | 'images'
+      | 'unknown';
     /** 创建时间 */
     createTime: string;
     /** 更新时间 */
@@ -7110,9 +7132,10 @@ export type DatasetsCollectionsListRes = {
       | 'qa'
       | 'auto'
       | 'image'
-      | 'imageParse';
+      | 'imageParse'
+      | 'unknown';
     /** 最慢训练阶段状态 */
-    slowestTrainingStatus: 'running' | 'error' | 'ready';
+    slowestTrainingStatus: 'running' | 'error' | 'ready' | 'unknown';
     /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
     pausedStatus?: 'paused_unpaid' | 'paused_capacity';
   }>;
@@ -7306,7 +7329,7 @@ export type DatasetsDataDetailRes = {
   /** 向量索引 */
   indexes: Array<{
     /** 索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的 */
-    type: 'default' | 'imageEmbedding' | 'summary' | 'question' | 'image' | 'custom';
+    type: 'default' | 'imageEmbedding' | 'summary' | 'question' | 'image' | 'custom' | 'unknown';
     /** 向量库里数据 ID（可选），可用于相同索引不重复创建，节省一次向量更新 */
     dataId: string;
     /**
@@ -7325,7 +7348,8 @@ export type DatasetsDataDetailRes = {
     | 'rebuildIndexFailed'
     | 'rebuildSynonymPending'
     | 'rebuildSynonymRunning'
-    | 'rebuildSynonymFailed';
+    | 'rebuildSynonymFailed'
+    | 'unknown';
   /** 索引错误信息 */
   indexErrorMsg?: string;
   /** 图片描述映射 */
@@ -7384,7 +7408,8 @@ export type DatasetsDataListRes = {
       | 'rebuildIndexFailed'
       | 'rebuildSynonymPending'
       | 'rebuildSynonymRunning'
-      | 'rebuildSynonymFailed';
+      | 'rebuildSynonymFailed'
+      | 'unknown';
     /** 索引错误信息 */
     indexErrorMsg?: string;
     /** 是否已更新 */
@@ -7528,7 +7553,8 @@ export type DatasetsDetailRes = {
     | 'apiDataset'
     | 'feishu'
     | 'yuque'
-    | 'dingtalk';
+    | 'dingtalk'
+    | 'unknown';
   /** 向量模型 ID */
   vectorModelId?: string;
   /** AI 模型 ID */
@@ -7678,13 +7704,13 @@ export type DatasetsDetailRes = {
     workspaceName?: string;
   };
   /** 状态 */
-  status: 'active' | 'syncing' | 'waiting' | 'error';
+  status: 'active' | 'syncing' | 'waiting' | 'error' | 'unknown';
   /** 是否存在普通训练任务或待处理、处理中、失败的索引/同义词重建数据 */
   hasTrainingTask: boolean;
   /** 错误信息 */
   errorMsg?: string;
   /** 外部文件权限同步状态；仅在 permissionSync 开启时返回 */
-  permissionSyncStatus?: 'active' | 'syncing' | 'waiting' | 'error';
+  permissionSyncStatus?: 'active' | 'syncing' | 'waiting' | 'error' | 'unknown';
   /** 外部文件权限同步失败信息 */
   permissionSyncErrorMsg?: string;
   /** 向量模型；模型已删除时为空，已停用模型仍返回展示数据 */
@@ -7941,7 +7967,8 @@ export type DatasetsListRes = {
       | 'apiDataset'
       | 'feishu'
       | 'yuque'
-      | 'dingtalk';
+      | 'dingtalk'
+      | 'unknown';
     /** 权限对象序列化后的 JSON 结构 */
     permission: {
       /** 权限角色值 */
@@ -8025,7 +8052,7 @@ export type DatasetsListRes = {
 export type DatasetsSearchReq = {
   /** 搜索范围 */
   scope: {
-    /** 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限 */
+    /** 目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型 */
     datasetIds: string[];
     /** 集合与标签筛选，需要服务端提供筛选能力 */
     filter?: {
@@ -8146,10 +8173,10 @@ export type DatasetsSearchReq = {
     /** 混合检索中向量结果的融合权重 */
     embeddingWeight?: number;
   };
-  /** 重排配置；关闭时不能传模型或权重 */
+  /** 重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用系统默认重排模型融合（未配置默认重排模型或无使用权限时直接报错）；显式传入 enabled=false 仅支持单索引模型或纯全文检索，跨不同索引模型非全文检索将拒绝执行；关闭时不能传模型或权重 */
   rerank?:
     | {
-        /** 关闭重排 */
+        /** 显式关闭重排（仅单索引模型或纯全文检索支持；跨不同索引模型非全文检索将报错） */
         enabled: false;
       }
     | {
@@ -8181,13 +8208,13 @@ export type DatasetsSearchReq = {
     | {
         /** 结果总 token 预算，无业务上限；保留完整数据块，最后一块可能使预算超出 */
         maxTokens: number;
-        /** 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准 */
+        /** 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准 */
         similarity?: number;
       }
     | {
         /** 返回排序后的前 k 条，范围 1–100；未传两种预算时默认 20，不做 token 过滤 */
         topk?: number;
-        /** 沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准 */
+        /** 沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准 */
         similarity?: number;
       };
   /** 账单用途：search 显示知识库搜索，searchTest 显示搜索测试；不影响检索和权限 */
@@ -8230,7 +8257,8 @@ export type DatasetsSearchRes = {
       | 'rebuildIndexFailed'
       | 'rebuildSynonymPending'
       | 'rebuildSynonymRunning'
-      | 'rebuildSynonymFailed';
+      | 'rebuildSynonymFailed'
+      | 'unknown';
     /** 索引错误信息 */
     indexErrorMsg?: string;
     /** 图片描述映射 */
@@ -8238,7 +8266,7 @@ export type DatasetsSearchRes = {
     /** 评分列表 */
     score: Array<{
       /** 评分类型 */
-      type: 'embedding' | 'fullText' | 'reRank' | 'rrf';
+      type: 'embedding' | 'fullText' | 'reRank' | 'rrf' | 'unknown';
       /** 评分值 */
       value: number;
       /** 索引 */
@@ -8410,7 +8438,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8483,7 +8511,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8531,7 +8559,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8573,7 +8601,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8627,7 +8655,7 @@ export type ModelsCatalogRes = {
           /** 模型提供商标识 */
           provider: string;
           /** 模型实例作用域 */
-          scope: 'system' | 'team';
+          scope: 'system' | 'team' | 'unknown';
           /** 同一作用域内的模型展示 rank，数值越小越靠前 */
           sortOrder?: number;
           /** 模型归属成员 ID */
@@ -8688,6 +8716,8 @@ export type ModelsCatalogRes = {
       datasetImageLLM?: string;
       chatTitleLLM?: string;
     };
+    /** 当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（available=可用，unconfigured=系统未配置默认重排模型，unauthorized=已配置但无使用权限；与服务端自动重排口径一致，不回退到次选重排模型） */
+    autoRerankStatus?: 'available' | 'unconfigured' | 'unauthorized';
   };
 };
 
