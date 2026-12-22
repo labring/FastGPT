@@ -1,0 +1,43 @@
+<svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="32" height="32" fill="url(#paint0_linear_plugin_dataset)" />
+  <path
+    d="M15 10H10.5C8.84315 10 7.5 11.3431 7.5 13V21.5C7.5 23.1569 8.84315 24.5 10.5 24.5H19C20.6569 24.5 22 23.1569 22 21.5V17"
+    stroke="white"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M19 7.5H24.5V13"
+    stroke="white"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M16.5 15.5L24.2 7.8"
+    stroke="white"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M11.2 18.2H18.2M11.2 21.2H15.8"
+    stroke="white"
+    stroke-width="2"
+    stroke-linecap="round"
+  />
+  <defs>
+    <linearGradient
+      id="paint0_linear_plugin_dataset"
+      x1="2.4"
+      y1="32"
+      x2="32"
+      y2="0"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop stop-color="#12B76A" />
+      <stop offset="1" stop-color="#47D996" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -82,6 +82,7 @@ const MarkdownRender = ({
 
   chatAuthData,
   allowedCitationIds,
+  externalQuoteMap,
   onOpenCiteModal,
   onSendQuestion,
   onEditQuestion,
@@ -106,6 +107,7 @@ const MarkdownRender = ({
       markdownClassName: className,
       chatAuthData,
       allowedCitationIds: normalizedAllowedCitationIds,
+      externalQuoteMap,
       onOpenCiteModal,
       onSendQuestion,
       onEditQuestion,
@@ -116,6 +118,7 @@ const MarkdownRender = ({
       autoPreviewHtmlCodeBlock,
       chatAuthData,
       className,
+      externalQuoteMap,
       onOpenCiteModal,
       onSendQuestion,
       onEditQuestion,

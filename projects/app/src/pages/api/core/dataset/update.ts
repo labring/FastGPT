@@ -15,6 +15,11 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
+import {
+  buildExternalDatasetConfigForSave,
+  resolveExternalDatasetPluginDetailForSave
+} from '@fastgpt/service/core/dataset/externalDataset/service';
+import { getExternalDatasetSecretKeys } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -71,6 +76,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       websiteConfig,
       externalReadUrl,
       apiDatasetServer,
+      externalDatasetConfig: incomingExternalDatasetConfig,
       autoSync,
       syncAll,
       sangforFileParseConfig,
@@ -103,6 +109,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     websiteConfig !== undefined ||
     externalReadUrl !== undefined ||
     apiDatasetServer !== undefined ||
+    incomingExternalDatasetConfig !== undefined ||
     autoSync !== undefined ||
     syncAll !== undefined ||
     sangforFileParseConfig !== undefined ||
@@ -122,9 +129,41 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     per: ManagePermissionVal
   });
 
+  const isExternalDataset = dataset.type === DatasetTypeEnum.externalDataset;
+  if (
+    isExternalDataset &&
+    (agentModelId !== undefined ||
+      agentModel !== undefined ||
+      vlmModelId !== undefined ||
+      vlmModel !== undefined ||
+      websiteConfig !== undefined ||
+      externalReadUrl !== undefined ||
+      apiDatasetServer !== undefined ||
+      autoSync !== undefined ||
+      syncAll !== undefined ||
+      sangforFileParseConfig !== undefined ||
+      rawChunkSettings !== undefined)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   if (typeof syncAll === 'boolean' && !dataset.apiDatasetServer && !apiDatasetServer) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
+  if (incomingExternalDatasetConfig !== undefined && !isExternalDataset) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+  // 插件元数据查询属于外部网络 I/O，留在事务外执行；密钥合并与目标地址绑定校验推迟到事务锁住最新记录后执行，
+  // 防止并发密钥轮换期间被旧快照掩码覆盖回滚。
+  const externalPluginDetail =
+    incomingExternalDatasetConfig !== undefined
+      ? await resolveExternalDatasetPluginDetailForSave({
+          pluginId: incomingExternalDatasetConfig.pluginId,
+          source:
+            incomingExternalDatasetConfig.source?.trim() ||
+            dataset.externalDatasetConfig?.source ||
+            'system'
+        })
+      : undefined;
 
   // Root 可以跨团队管理，模型目录和写入范围都以知识库归属为准。
   const datasetTeamId = String(dataset.teamId);
@@ -203,6 +242,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       { inputSource: 'body' }
     );
   }
+
   const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (tx: DbSession) => {
     // 资源范围以 dataset 归属为准：root 可以跨团队，用 header 的 teamId 锁不到目标库。
@@ -218,6 +258,16 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     if (!lockedDataset) throw DatasetErrEnum.unExist;
     if (lockedDataset.collectionPermissionTask && hasApiDatasetServerUpdate)
       throw DatasetErrEnum.collectionPermissionBusy;
+
+    // 外部知识库配置在锁后最新记录上重新合并并做目标地址绑定校验，防止并发轮换密钥被锁前旧密文覆盖。
+    const nextExternalDatasetConfig =
+      incomingExternalDatasetConfig !== undefined && externalPluginDetail
+        ? buildExternalDatasetConfigForSave({
+            incoming: incomingExternalDatasetConfig,
+            existing: lockedDataset.externalDatasetConfig,
+            pluginDetail: externalPluginDetail
+          })
+        : undefined;
 
     // 局部 patch 必须在锁后配置上重新合并：事务外快照可能已被并发启停改写，
     // 用它算出的有效值会重新开启刚被关闭的文件权限。空 patch 不产生写入，沿用锁后配置。
@@ -320,6 +370,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(hasApiDatasetServerUpdate && !pending?.task
           ? { apiDatasetServerPatch: apiDatasetServer }
           : {}),
+        ...(nextExternalDatasetConfig !== undefined
+          ? { externalDatasetConfig: nextExternalDatasetConfig }
+          : {}),
         updateTime: new Date()
       },
       tx
@@ -368,7 +421,15 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         syncAll,
         chunkSettings,
         chunkSettingsEnabled: rawChunkSettings !== undefined,
-        fileParseConfig: sangforFileParseConfig
+        fileParseConfig: sangforFileParseConfig,
+        externalDatasetConfig: {
+          enabled: incomingExternalDatasetConfig !== undefined,
+          oldValue: lockedDataset.externalDatasetConfig,
+          newValue: nextExternalDatasetConfig,
+          secretKeys: externalPluginDetail
+            ? getExternalDatasetSecretKeys(externalPluginDetail.secretSchema)
+            : undefined
+        }
       }
     });
 
@@ -410,5 +471,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   if (shouldEnqueueFullSync) {
     await enqueueDatasetPermissionSync({ datasetId: String(id) });
   }
+
 }
 export default NextAPI(handler);

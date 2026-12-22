@@ -196,5 +196,8 @@
   "toolkit_marketplace_submit_request": "提交需求",
   "toolkit_marketplace_title": "探索更多資源",
   "toolkit_uninstalled_only": "僅看未安裝",
-  "toolkit_updatable": "可更新"
+  "toolkit_updatable": "可更新",
+  "admin_type_external_dataset_full": "外部知識庫 (externalDataset)",
+  "confirm_disable_external_dataset_with_refs": "目前有 {{count}} 個知識庫正在使用此插件。停用後不會刪除這些知識庫，但它們的檢索將暫時無法使用，確認繼續停用嗎？",
+  "tab_external_dataset": "外部知識庫"
 }

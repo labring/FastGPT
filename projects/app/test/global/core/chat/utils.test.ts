@@ -910,4 +910,49 @@ describe('addStatisticalDataToHistoryItem', () => {
     });
     expect(item.errorText?.errorText).toBe('raw diagnostic');
   });
+
+  it('extracts non-ObjectId external dataset citations (UUIDs) into totalQuoteList', () => {
+    const extChunkId = '01a27cd5-c157-751c-b919-3023ce6c2825';
+    const historyItem: ChatItemMiniType = {
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          text: {
+            content: `阀门腐蚀对应的图号是 EF-05[${extChunkId}](CITE)。`
+          }
+        }
+      ],
+      responseData: [
+        {
+          id: 'ds-node-1',
+          nodeId: 'ds_m',
+          moduleName: '知识库搜索',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            {
+              id: extChunkId,
+              datasetId: '6b220aca5b4c43c90e8fcb66',
+              collectionId: 'external:6b220aca5b4c43c90e8fcb66:doc.md',
+              sourceName: 'doc.md',
+              q: '图 EF-05 阀门腐蚀',
+              a: '',
+              chunkIndex: 0,
+              score: [{ type: SearchScoreTypeEnum.embedding, value: 0.86, index: 0 }],
+              isExternalDataset: true
+            }
+          ]
+        }
+      ]
+    };
+
+    const result = addStatisticalDataToHistoryItem(historyItem);
+    expect(result.totalQuoteList).toHaveLength(1);
+    expect(result.totalQuoteList?.[0]).toEqual(
+      expect.objectContaining({
+        id: extChunkId,
+        q: '图 EF-05 阀门腐蚀',
+        isExternalDataset: true
+      })
+    );
+  });
 });

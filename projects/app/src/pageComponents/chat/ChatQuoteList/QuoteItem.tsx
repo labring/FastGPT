@@ -1,4 +1,4 @@
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Flex, Link } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import Markdown from '@/components/Markdown';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -8,6 +8,7 @@ import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 const QuoteItem = ({
   icon,
   sourceName,
+  sourceUrl,
   onClick,
   alwaysShowCopy = false,
   q,
@@ -15,6 +16,7 @@ const QuoteItem = ({
 }: {
   icon: string;
   sourceName: string;
+  sourceUrl?: string;
   onClick?: () => void;
   alwaysShowCopy?: boolean;
   q: string;
@@ -65,6 +67,20 @@ const QuoteItem = ({
             </MyTooltip>
           </Flex>
         </Box>
+        {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
+          <Link
+            href={sourceUrl}
+            isExternal
+            rel={'noopener noreferrer'}
+            fontSize={'10px'}
+            color={'primary.600'}
+            flexShrink={0}
+            ml={'auto'}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {t('dataset:external_dataset_view_source')}
+          </Link>
+        )}
       </Flex>
       {!isDeleted ? (
         <>

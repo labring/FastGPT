@@ -550,6 +550,15 @@ describe('DatasetSelectModal', () => {
     expect(searchMarkup).toContain('BGE-M3');
     expect(searchMarkup).toContain('Text Embedding 3');
     expect(searchMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+=======
+
+    expect(mocks.rowCheckboxes).toEqual([
+      { isChecked: false, isDisabled: false },
+      { isChecked: false, isDisabled: false },
+      { isChecked: false, isDisabled: false }
+    ]);
+    expect(mocks.selectAllCheckbox).toEqual({ isChecked: false, isDisabled: false });
+>>>>>>> 0a8a3f917c (feat(dataset): support read-only external knowledge base plugins across DAL, search, chat citations, admin marketplace, and UI)
   });
 });
 

@@ -14,7 +14,7 @@ import {
   getFlatAppResponses
 } from '@fastgpt/global/core/chat/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { sandboxToolMap } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -181,8 +181,8 @@ const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
 const extractCitationIdsFromText = (text: string): string[] => {
   if (!text) return [];
 
-  // Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
-  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
+  // Match [id](CITE|QUOTE) format for both Mongo ObjectIds and external dataset chunk IDs (e.g. UUID).
+  const citeRegex = /\[([^\[\]()\s]+)\]\((?:CITE|QUOTE)\)/gi;
   const ids = new Set<string>();
   for (const match of text.matchAll(citeRegex)) {
     const id = match[1];
@@ -194,9 +194,9 @@ const extractCitationIdsFromText = (text: string): string[] => {
   return Array.from(ids);
 };
 
-/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记。 */
+/** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 引文标记（用于本地分块权限回退判断）。 */
 export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
-  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
+  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).some(isValidEntityId);
 
 const filterCitedQuotesFromFlatResponses = ({
   value,

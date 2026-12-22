@@ -41,28 +41,40 @@ const QuoteList = React.memo(function QuoteList({
     (v) => v.showRouteToDatasetDetail
   );
 
+  const nativeRawSearch = useMemo(
+    () => rawSearch.filter((item) => !item.isExternalDataset),
+    [rawSearch]
+  );
+
   const { data: quoteList, loading } = useRequest(
     async () =>
-      !!chatItemDataId
+      !!chatItemDataId && nativeRawSearch.length > 0
         ? await getQuoteDataList({
-            datasetDataIdList: rawSearch.map((item) => item.id),
-            collectionIdList: [...new Set(rawSearch.map((item) => item.collectionId))],
+            datasetDataIdList: nativeRawSearch.map((item) => item.id),
+            collectionIdList: [...new Set(nativeRawSearch.map((item) => item.collectionId))],
             ...chatAuthTarget,
             chatId,
             chatItemDataId
           })
         : [],
     {
-      refreshDeps: [rawSearch, chatId, chatItemDataId, chatAuthTarget],
+      refreshDeps: [nativeRawSearch, chatId, chatItemDataId, chatAuthTarget],
       manual: false
     }
   );
-  const isLoadingQuoteList = !!chatItemDataId && loading;
+  const isLoadingQuoteList = !!chatItemDataId && nativeRawSearch.length > 0 && loading;
 
   const formatedDataList = useMemo(() => {
     if (isLoadingQuoteList) return [];
 
     const processedData = rawSearch.map((item) => {
+      if (item.isExternalDataset) {
+        return {
+          ...item,
+          q: item.q || '',
+          a: ''
+        };
+      }
       if (chatItemDataId && quoteList) {
         const normalizedItemId = normalizeEntityId(item.id);
         const currentFilterItem = quoteList.find(
@@ -76,7 +88,7 @@ const QuoteList = React.memo(function QuoteList({
         };
       }
 
-      return { ...item, q: 'q' in item ? item.q : '' };
+      return { ...item, q: ('q' in item ? item.q : undefined) || '' };
     });
 
     return processedData.sort((a, b) => {
@@ -118,9 +130,9 @@ const QuoteList = React.memo(function QuoteList({
         >
           <QuoteItem
             quoteItem={item}
-            canDownloadSource={canDownloadSource}
-            canEditData={showRouteToDatasetDetail}
-            canEditDataset={showRouteToDatasetDetail}
+            canDownloadSource={item.isExternalDataset ? false : canDownloadSource}
+            canEditData={item.isExternalDataset ? false : showRouteToDatasetDetail}
+            canEditDataset={item.isExternalDataset ? false : showRouteToDatasetDetail}
             {...rawSourceBoxProps}
           />
         </Box>

@@ -104,6 +104,7 @@
   "dataset_config_item_syncAll": "Full sync",
   "dataset_config_item_chunkSettings": "Chunk settings",
   "dataset_config_item_fileParseConfig": "File parsing configuration",
+  "dataset_config_item_externalDatasetConfig": "External knowledge base configuration",
   "dataset_config_field_websiteConfig_url": "Base URL",
   "dataset_config_field_websiteConfig_selector": "Selector",
   "dataset_config_field_chunkSettings_trainingType": "Processing mode",

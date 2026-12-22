@@ -104,6 +104,7 @@
   "dataset_config_item_syncAll": "المزامنة الكاملة",
   "dataset_config_item_chunkSettings": "إعدادات المقاطع",
   "dataset_config_item_fileParseConfig": "إعدادات تحليل الملفات",
+  "dataset_config_item_externalDatasetConfig": "إعدادات قاعدة المعرفة الخارجية",
   "dataset_config_field_websiteConfig_url": "الرابط الأساسي",
   "dataset_config_field_websiteConfig_selector": "المحدد",
   "dataset_config_field_chunkSettings_trainingType": "وضع المعالجة",

@@ -155,6 +155,22 @@ describe('app marketplace api client read boundary', () => {
       { id: 'mod-a', type: 'moderation' }
     ]);
     expect(cards.find((card) => card.id === 'tool-a')?.tags).toEqual(['Search']);
+
+    // 指定 activeTab 时过滤掉不匹配的类型（兼容旧版未实现 type 筛选的远端市场）
+    const externalCards = buildMarketplaceDisplayTools({
+      tools: response.list,
+      allTags: [],
+      language: 'en',
+      activeTab: 'externalDataset'
+    });
+    expect(externalCards).toEqual([]);
+    const moderationCards = buildMarketplaceDisplayTools({
+      tools: response.list,
+      allTags: [],
+      language: 'en',
+      activeTab: 'moderation'
+    });
+    expect(moderationCards.map((card) => card.id)).toEqual(['mod-a']);
   });
 
   it('normalizes tool types in getMarketplaceToolDetail and getMarketplaceToolVersions responses', async () => {

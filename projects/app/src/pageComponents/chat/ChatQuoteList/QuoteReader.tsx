@@ -48,17 +48,26 @@ const QuoteReader = ({
     );
   }, [rawSearch, normalizedCollectionIds]);
 
+  const nativeRawSearch = useMemo(() => {
+    return filterRawSearch.filter((item) => !item.isExternalDataset);
+  }, [filterRawSearch]);
+
   const { data: quoteList, loading } = useRequest(
-    async () =>
-      await getQuoteDataList({
-        datasetDataIdList: filterRawSearch.map((item) => item.id),
-        collectionIdList: metadata.collectionIdList,
+    async () => {
+      if (nativeRawSearch.length === 0) return [];
+      const nativeCollectionIds = Array.from(
+        new Set(nativeRawSearch.map((item) => item.collectionId))
+      );
+      return await getQuoteDataList({
+        datasetDataIdList: nativeRawSearch.map((item) => item.id),
+        collectionIdList: nativeCollectionIds,
         ...getChatAuthTargetInput(metadata),
         chatId: metadata.chatId,
         chatItemDataId: metadata.chatItemDataId
-      }),
+      });
+    },
     {
-      refreshDeps: [metadata, filterRawSearch],
+      refreshDeps: [metadata, nativeRawSearch],
       manual: false
     }
   );
@@ -66,6 +75,26 @@ const QuoteReader = ({
   const formatedDataList = useMemo(() => {
     return filterRawSearch
       .map((searchItem) => {
+        if (searchItem.isExternalDataset) {
+          return {
+            id: searchItem.id,
+            q: searchItem.q || 'Can not find Data',
+            a: '',
+            score: searchItem.score,
+            quoteId: searchItem.id,
+            collectionId: searchItem.collectionId,
+            datasetId: searchItem.datasetId,
+            sourceId: searchItem.sourceId,
+            sourceName: searchItem?.sourceName || '',
+            sourceUrl: searchItem.sourceUrl,
+            isExternalDataset: true,
+            icon: getSourceNameIcon({
+              sourceId: searchItem.sourceId,
+              sourceName: searchItem.sourceName
+            })
+          };
+        }
+
         const normalizedSearchId = normalizeEntityId(searchItem.id);
         const dataItem = quoteList?.find(
           (item) => normalizeEntityId(item._id) === normalizedSearchId
@@ -81,6 +110,8 @@ const QuoteReader = ({
           datasetId: searchItem.datasetId,
           sourceId: searchItem.sourceId,
           sourceName: searchItem?.sourceName || '',
+          sourceUrl: undefined,
+          isExternalDataset: false,
           icon: getSourceNameIcon({
             sourceId: searchItem.sourceId,
             sourceName: searchItem.sourceName
@@ -110,6 +141,7 @@ const QuoteReader = ({
       datasetId: item.datasetId,
       sourceId: item.sourceId,
       sourceName: item.sourceName || '',
+      isExternalDataset: !!item.isExternalDataset,
       icon: getSourceNameIcon({
         sourceId: item.sourceId,
         sourceName: item.sourceName
@@ -122,15 +154,17 @@ const QuoteReader = ({
     collectionId,
     sourceId,
     sourceName,
-    datasetId
+    datasetId,
+    isExternalDataset
   }: {
     quoteId: string;
     collectionId: string;
     sourceId?: string;
     sourceName: string;
     datasetId: string;
+    isExternalDataset?: boolean;
   }) => {
-    if (!sourceId) return;
+    if (!sourceId || isExternalDataset) return;
 
     onOpenCollectionQuote({
       ...getChatAuthTargetInput(metadata),
@@ -159,10 +193,15 @@ const QuoteReader = ({
               key={item.id}
               icon={item.icon}
               sourceName={item.sourceName}
+              sourceUrl={item.sourceUrl}
               q={item.q}
               a={item.a}
               alwaysShowCopy={singleQuote}
-              onClick={singleQuote || !item.sourceId ? undefined : () => openCollectionQuote(item)}
+              onClick={
+                singleQuote || !item.sourceId || item.isExternalDataset
+                  ? undefined
+                  : () => openCollectionQuote(item)
+              }
             />
           ))}
         </Flex>
@@ -185,9 +224,9 @@ const QuoteReader = ({
             color={'myGray.900'}
             fontSize={'14px'}
             lineHeight={'20px'}
-            cursor={item.sourceId ? 'pointer' : 'default'}
+            cursor={item.sourceId && !item.isExternalDataset ? 'pointer' : 'default'}
             _hover={
-              item.sourceId
+              item.sourceId && !item.isExternalDataset
                 ? {
                     bg: 'rgba(51, 112, 255, 0.08)',
                     color: 'primary.600'

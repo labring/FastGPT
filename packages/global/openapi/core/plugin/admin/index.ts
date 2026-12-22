@@ -9,10 +9,12 @@ import {
 import { DevApiTagsMap } from '../../../tag';
 import { AdminPluginToolPath } from './tool';
 import { AdminPluginModerationPath } from './moderation';
+import { AdminPluginExternalDatasetPath } from './externalDataset';
 
 export const PluginAdminPath: OpenAPIPath = {
   ...AdminPluginToolPath,
   ...AdminPluginModerationPath,
+  ...AdminPluginExternalDatasetPath,
 
   '/core/plugin/admin/pkg/upload': {
     post: {

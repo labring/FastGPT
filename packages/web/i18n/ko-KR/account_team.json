@@ -100,6 +100,7 @@
   "dataset_config_item_syncAll": "전체 동기화",
   "dataset_config_item_chunkSettings": "청크 설정",
   "dataset_config_item_fileParseConfig": "파일 파싱 설정",
+  "dataset_config_item_externalDatasetConfig": "외부 지식베이스 설정",
   "dataset_config_field_websiteConfig_url": "기본 URL",
   "dataset_config_field_websiteConfig_selector": "선택자",
   "dataset_config_field_chunkSettings_trainingType": "학습 모드",

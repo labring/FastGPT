@@ -3,6 +3,7 @@ import {
   GetMarketplaceDownloadUrlQuerySchema,
   GetMarketplaceDownloadUrlsBodySchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
 import { getToolList } from '@/service/tool/data';
@@ -12,7 +13,7 @@ import { increaseDownloadCount } from '@/service/downloadCount';
 export type GetDownloadURLQuery = {
   toolId?: string;
   version?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
 };
 export type GetDownloadURLBody = {
   toolIds?: string[];

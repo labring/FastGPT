@@ -7,6 +7,7 @@ import MyIcon from '../../../common/Icon';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
 import type { PluginTextType } from '@fastgpt/global/core/plugin/type';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import DebugToolTag from './DebugToolTag';
 import SystemToolTag from './SystemToolTag';
 import { normalizeToolCardTags } from './utils';
@@ -30,7 +31,7 @@ export type ToolCardItemType = {
   etag?: string;
   downloadCount?: number;
   associatedPluginId?: string;
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   source?: string;
   registrySource?: 'system' | 'team';
   isDebug?: boolean;

@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import type { RenderInputProps } from '../type';
 import { Box, Button, Flex, Grid, Switch, useDisclosure } from '@chakra-ui/react';
 import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { useTranslation } from 'next-i18next';
 import dynamic from 'next/dynamic';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -120,6 +121,7 @@ export const SelectDatasetRender = React.memo(function SelectDatasetRender({
             datasetId: dataset.datasetId,
             name: dataset.name,
             avatar: dataset.avatar,
+            type: dataset.type,
             vectorModel: dataset.vectorModel,
             error: dataset.error
           }))}
@@ -158,6 +160,14 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
   } = useDisclosure();
 
   const hasInlineDatasetParams = useMemo(() => hasInlineDatasetParamsInput(inputs), [inputs]);
+  const hasExternalDataset = useMemo(
+    () =>
+      Array.isArray(item?.value) &&
+      (item.value as SelectedDatasetType[]).some(
+        (d) => d?.type === DatasetTypeEnum.externalDataset
+      ),
+    [item?.value]
+  );
   const datasetIds = useMemo(() => getStaticDatasetIds(item), [item]);
   const hasMultiEmbeddingModels = useMemo(
     () =>
@@ -222,7 +232,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           />
         </Flex>
       )}
-      {hasInlineDatasetParams && (
+      {hasInlineDatasetParams && !hasExternalDataset && (
         <Button
           variant={'transparentBase'}
           leftIcon={<MyIcon name={'edit'} w={'12px'} />}
@@ -236,7 +246,7 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           {t('common:Params')}
         </Button>
       )}
-      {isOpenDatasetParams && (
+      {isOpenDatasetParams && !hasExternalDataset && (
         <DatasetParamsModal
           {...datasetParams}
           appId={appId || undefined}

@@ -7,6 +7,7 @@ export const removeDatasetCiteText = (text: string, retainDatasetCite: boolean) 
     ? text.replace(/[\[【]id[\]】]\(CITE\)/g, '')
     : text
         .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
+        .replace(/[\[【][^\[\]【】()\s]+[\]】]\((?:CITE|QUOTE)\)/gi, '')
         .replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };
 

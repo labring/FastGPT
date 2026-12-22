@@ -10,6 +10,7 @@ import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
 import { resolveAutoRerankModel } from './autoRerank';
 import { defaultSearchDatasetData } from './index';
+import { filterNativeSearchDatasets, searchExternalDatasetCore } from './externalDataset';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
 
@@ -56,14 +57,21 @@ export const createDatasetSearchRuntime = ({
         ? actor
         : { ...actor, teamPermission: (await getTmbInfo(actor)).permission };
       const authorizedIds = await getAuthorizedModelIds({ actor: modelActor, handle });
-      // 沿用索引模型校验：停用或无权使用的模型必须在召回前拒绝，且复用同一目录快照。
-      const embeddingModels = await assertAppDatasetIndexModelsAvailable({
-        resources: datasets.map((dataset) => ({ type: 'dataset', id: String(dataset._id) })),
-        teamId: actor.teamId,
-        modelHandle: handle,
-        authorizedIds
-      });
-      const embeddings = datasets.map((dataset) =>
+      const nativeDatasets = filterNativeSearchDatasets(datasets);
+      // 沿用索引模型校验：停用或无权使用的模型必须在召回前拒绝，且复用同一目录快照；第三方只读库无本地向量模型。
+      const embeddingModels =
+        nativeDatasets.length > 0
+          ? await assertAppDatasetIndexModelsAvailable({
+              resources: nativeDatasets.map((dataset) => ({
+                type: 'dataset',
+                id: String(dataset._id)
+              })),
+              teamId: actor.teamId,
+              modelHandle: handle,
+              authorizedIds
+            })
+          : new Map();
+      const embeddings = nativeDatasets.map((dataset) =>
         getAssertedDatasetEmbeddingModel(embeddingModels, String(dataset._id))
       );
       const explicitRerankModel = rerank.enabled
@@ -104,7 +112,7 @@ export const createDatasetSearchRuntime = ({
         embeddings,
         rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
-        imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
+        imageCaption: findFirstDatasetSearchVlmModel(nativeDatasets, handle)
       };
     },
     images: {
@@ -114,6 +122,7 @@ export const createDatasetSearchRuntime = ({
         return url;
       }
     },
-    recall: defaultSearchDatasetData
+    recall: defaultSearchDatasetData,
+    externalRecall: searchExternalDatasetCore
   };
 };

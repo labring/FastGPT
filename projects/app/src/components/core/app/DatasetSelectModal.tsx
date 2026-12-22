@@ -42,14 +42,13 @@ import { getAllDatasets, getDatasetPaths } from '@/web/core/dataset/api';
 import { getAutoRerankStatus, peekAutoRerankStatus } from '@/web/core/ai/model/modelData';
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 
-type SelectableDatasetListItem = DatasetListItemType & {
-  vectorModel: NonNullable<DatasetListItemType['vectorModel']>;
-};
+const isExternalDatasetItem = (item: Pick<DatasetListItemType, 'type'>) =>
+  item.type === DatasetTypeEnum.externalDataset;
 
-const isSelectableDataset = (item: DatasetListItemType): item is SelectableDatasetListItem =>
+const isSelectableDataset = (item: DatasetListItemType): boolean =>
   item.type !== DatasetTypeEnum.folder &&
   item.type !== UNKNOWN_ENUM_VALUE &&
-  item.vectorModel?.isActive === true;
+  (isExternalDatasetItem(item) || item.vectorModel?.isActive === true);
 
 // Dataset selection modal component
 export const DatasetSelectModal = ({
@@ -185,10 +184,10 @@ export const DatasetSelectModal = ({
     [availableSelectedDatasets]
   );
 
-  // 仅禁用文件夹、未知类型或索引模型缺失/停用的知识库，允许自由多选不同 Embedding 模型的原生知识库。
+  // 仅禁用文件夹、未知类型或索引模型缺失/停用的知识库，允许自由多选不同 Embedding 模型的原生知识库与外部知识库。
   const isDatasetDisabled = (item: DatasetListItemType) => !isSelectableDataset(item);
 
-  // 当前列表内全部可选知识库（不再按首个选中库的向量模型过滤）。
+  // 当前列表内全部可选知识库。
   const selectableDatasets = useMemo(() => datasets.filter(isSelectableDataset), [datasets]);
 
   // Check if all selectable datasets in current view are selected
@@ -216,13 +215,15 @@ export const DatasetSelectModal = ({
           title: t('app:dataset.Missing_index_model_select_tip')
         });
       }
+
       setSelectedDatasets((prev) => [
         ...prev,
         {
           datasetId: item._id,
           avatar: item.avatar,
           name: item.name,
-          vectorModel: item.vectorModel
+          type: item.type,
+          vectorModel: item.vectorModel ?? { model: '' }
         }
       ]);
     } else {
@@ -496,10 +497,12 @@ export const DatasetSelectModal = ({
                                 <>{t('common:Folder')}</>
                               ) : item.type === UNKNOWN_ENUM_VALUE ? (
                                 <>{t('common:UnKnow')}</>
+                              ) : item.type === DatasetTypeEnum.externalDataset ? (
+                                <>{t('dataset:external_dataset')}</>
                               ) : (
                                 <>
                                   {t('app:Index')}:{' '}
-                                  {isSelectableDataset(item) ? (
+                                  {isSelectableDataset(item) && item.vectorModel ? (
                                     item.vectorModel.name
                                   ) : (
                                     <Box as="span" color="red.500" fontWeight="500">
@@ -537,7 +540,8 @@ export const DatasetSelectModal = ({
                               datasetId: item._id,
                               avatar: item.avatar,
                               name: item.name,
-                              vectorModel: item.vectorModel
+                              type: item.type,
+                              vectorModel: item.vectorModel ?? { model: '' }
                             }));
                             setSelectedDatasets((prev) => [...prev, ...newSelections]);
                           } else {
