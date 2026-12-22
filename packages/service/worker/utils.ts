@@ -985,7 +985,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
           // 同步解析无法响应取消信号，沿用执行超时的线程回收路径。
           const worker = this.workerQueue.find((item) => item.currentTask === task);
-          if (worker) this.deleteWorker({ workerId: worker.id, error: reason, reason: 'cancelled' });
+          if (worker)
+            this.deleteWorker({ workerId: worker.id, error: reason, reason: 'cancelled' });
         });
       }
       this.dispatchTasks();
@@ -1039,13 +1040,15 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       eventName,
       error,
       outcome,
-      details
+      details,
+      alreadyExited
     }: {
       message: string;
       eventName: string;
       error: unknown;
       outcome: Extract<WorkerTaskOutcome, 'worker_error' | 'message_error' | 'protocol_error'>;
       details?: Record<string, unknown>;
+      alreadyExited?: boolean;
     }) => {
       logger.error(message, {
         eventName,
@@ -1057,7 +1060,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         error,
         ...this.getPoolSnapshot()
       });
-      this.deleteWorker({ workerId, error, reason: outcome });
+      this.deleteWorker({ workerId, error, reason: outcome, alreadyExited });
     };
 
     // watch response
@@ -1128,7 +1131,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         eventName: 'worker.thread.exit',
         error,
         outcome: 'worker_error',
-        details: { exitCode: code }
+        details: { exitCode: code },
+        alreadyExited: true
       });
     });
 
@@ -1166,7 +1170,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
             ? 'resource_recycle'
             : undefined;
     if (!deleteReason) {
-      this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
+      this.releaseReservedResourceBytes(task.resourceBytes);
     }
 
     if (result.type === 'error') {
@@ -1441,11 +1445,17 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       });
   }
 
+  private releaseReservedResourceBytes(bytes: number) {
+    if (bytes <= 0) return;
+    this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - bytes);
+  }
+
   private deleteWorker({
     workerId,
     error = new Error('Worker terminated'),
     reason = 'terminated',
-    heldResourceBytes = 0
+    heldResourceBytes = 0,
+    alreadyExited = false
   }: {
     workerId: string;
     error?: unknown;
@@ -1457,16 +1467,12 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       | 'config_change'
       | 'terminated';
     heldResourceBytes?: number;
+    alreadyExited?: boolean;
   }) {
     const item = this.workerQueue.find((item) => item.id === workerId);
     this.workerQueue = this.workerQueue.filter((item) => item.id !== workerId);
     if (!item) {
-      if (heldResourceBytes > 0) {
-        this.reservedResourceBytes = Math.max(
-          0,
-          this.reservedResourceBytes - heldResourceBytes
-        );
-      }
+      this.releaseReservedResourceBytes(heldResourceBytes);
       this.dispatchTasks();
       return;
     }
@@ -1474,10 +1480,16 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     clearTimeout(item.timeoutId);
     clearTimeout(item.idleTimeoutId);
     const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
+    const releaseBytes = heldResourceBytes + (task?.resourceBytes ?? 0);
+    // 正常回收与超时/取消/异常终止共用延迟释放逻辑：未退出的持额度线程必须等 terminate 完成后再释放并派发。
+    const deferRelease = !alreadyExited && releaseBytes > 0;
+    if (deferRelease) {
+      this.terminatingWorkerCount += 1;
+    }
+
     if (task) {
       task.abortController?.abort();
       item.currentTask = undefined;
-      this.reservedResourceBytes = Math.max(0, this.reservedResourceBytes - task.resourceBytes);
       const outcome: WorkerTaskOutcome =
         reason === 'idle_timeout' ||
         reason === 'max_tasks' ||
@@ -1495,31 +1507,26 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       });
       task.reject(error);
     }
+
     item.handlers = undefined;
     item.worker.removeAllListeners();
-    let termination: Promise<number>;
-    try {
-      termination = Promise.resolve(item.worker.terminate());
-    } catch {
-      termination = Promise.resolve(0);
-    }
-    const deferDispatch = heldResourceBytes > 0;
-    if (deferDispatch) {
-      this.terminatingWorkerCount += 1;
-      void termination
-        .catch(() => undefined)
-        .finally(() => {
-          this.terminatingWorkerCount -= 1;
-          this.reservedResourceBytes = Math.max(
-            0,
-            this.reservedResourceBytes - heldResourceBytes
-          );
-          // 旧线程完全退出后再派发，避免终止中的线程与新解析任务内存重叠。
-          this.dispatchTasks();
-        });
-    } else {
-      void termination.catch(() => undefined);
-    }
+    const termination = (() => {
+      if (alreadyExited) return Promise.resolve(0);
+      try {
+        return Promise.resolve(item.worker.terminate());
+      } catch {
+        return Promise.resolve(0);
+      }
+    })();
+
+    const finalizeRelease = () => {
+      if (deferRelease) {
+        this.terminatingWorkerCount -= 1;
+      }
+      this.releaseReservedResourceBytes(releaseBytes);
+      this.dispatchTasks();
+    };
+
     this.logger.debug('Worker thread deleted', {
       eventName: 'worker.instance.deleted',
       workerName: this.name,
@@ -1527,7 +1534,13 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       reason,
       ...this.getPoolSnapshot()
     });
-    if (!deferDispatch) this.dispatchTasks();
+
+    if (deferRelease) {
+      void termination.catch(() => undefined).finally(finalizeRelease);
+    } else {
+      void termination.catch(() => undefined);
+      finalizeRelease();
+    }
   }
 }
 

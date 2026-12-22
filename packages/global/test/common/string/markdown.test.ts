@@ -229,28 +229,55 @@ describe('markdown 字符串处理函数测试', () => {
         '[  [  ]  `  ~  '.repeat(10_000),
         'a\t\tb\u3000\u3000c\u00a0\u00a0d  '.repeat(10_000)
       ];
+      const originalReplace = String.prototype.replace;
       for (const input of inputs) {
-        expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+        const expected = originalSimpleMarkdownText(input);
+        let maxReplaceLength = 0;
+        const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+          this: string,
+          searchValue,
+          replaceValue
+        ) {
+          maxReplaceLength = Math.max(maxReplaceLength, this.length);
+          return originalReplace.call(this, searchValue, replaceValue);
+        });
+        try {
+          expect(simpleMarkdownText(input)).toBe(expected);
+        } finally {
+          replaceSpy.mockRestore();
+        }
+        // 单片控制在 48 KiB + 16 KiB 搜索窗口 + 1 哨兵字符以内，防止整行回退为单次大串 replace。
+        expect(maxReplaceLength).toBeLessThanOrEqual(65_537);
       }
     });
 
-    it('单行多片重复半开区间且后文无闭合链接时保持线性耗时', () => {
+    it('单行多片重复半开区间且后文无闭合链接时保持线性扫描距离', () => {
       const build = (repeats: number) =>
         `[intro](https://example.com) ${'[0, 1) '.repeat(repeats)}`;
       const smallInput = build(100_000);
       const largeInput = build(400_000);
+      const originalIndexOf = String.prototype.indexOf;
 
-      const smallStart = performance.now();
-      const smallResult = simpleMarkdownText(smallInput);
-      const smallMs = performance.now() - smallStart;
+      expect(simpleMarkdownText(smallInput)).toBe(smallInput.trim());
 
-      const largeStart = performance.now();
-      const largeResult = simpleMarkdownText(largeInput);
-      const largeMs = performance.now() - largeStart;
-
-      expect(smallResult).toBe(smallInput.trim());
-      expect(largeResult).toBe(largeInput.trim());
-      expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 150));
+      let scannedChars = 0;
+      const indexOfSpy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+        this: string,
+        searchString: string,
+        position?: number
+      ) {
+        const start = Math.max(0, position ?? 0);
+        const found = originalIndexOf.call(this, searchString, position);
+        scannedChars += (found === -1 ? this.length : found) - start;
+        return found;
+      });
+      try {
+        expect(simpleMarkdownText(largeInput)).toBe(largeInput.trim());
+      } finally {
+        indexOfSpy.mockRestore();
+      }
+      // 单调游标与缺失括号剪枝应将累计扫描距离控制在输入长度的线性倍数内（退化回退会达到 ~30 倍）。
+      expect(scannedChars).toBeLessThanOrEqual(largeInput.length * 4);
 
       const multiUnclosedUrl = `${'[a]('.repeat(400)}${'x'.repeat(60_000)}\n`;
       expect(simpleMarkdownText(multiUnclosedUrl)).toBe(

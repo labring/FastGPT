@@ -51,6 +51,14 @@ export async function readStreamToBuffer(params: {
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    if (expectedSize === undefined && maxBytes === undefined && !onReadBytes) {
+      return await consumeStreamToBuffer(stream);
+    }
+
+    const createExceededError = () =>
+      new Error(exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`);
+
+    let targetBuffer: Buffer | undefined;
     if (expectedSize !== undefined) {
       if (!Number.isSafeInteger(expectedSize) || expectedSize < 0) {
         stream.destroy();
@@ -58,53 +66,10 @@ export async function readStreamToBuffer(params: {
       }
       if (maxBytes !== undefined && expectedSize > maxBytes) {
         stream.destroy();
-        throw new Error(
-          exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`
-        );
+        throw createExceededError();
       }
       // 独占 ArrayBuffer 可直接 transfer 给 worker，且避免 chunks 与 concat 结果同时驻留。
-      const targetBuffer = Buffer.from(new ArrayBuffer(expectedSize));
-      let writtenBytes = 0;
-
-      for await (const chunk of stream) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        const nextTotalSize = writtenBytes + buffer.length;
-
-        if (maxBytes !== undefined && nextTotalSize > maxBytes) {
-          stream.destroy();
-          throw new Error(
-            exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`
-          );
-        }
-        if (nextTotalSize > expectedSize) {
-          stream.destroy();
-          throw new Error(
-            `File stream exceeded expected size (${nextTotalSize} > ${expectedSize} bytes)`
-          );
-        }
-
-        try {
-          onReadBytes?.(nextTotalSize);
-        } catch (error) {
-          stream.destroy(error instanceof Error ? error : undefined);
-          throw error;
-        }
-
-        buffer.copy(targetBuffer, writtenBytes);
-        writtenBytes = nextTotalSize;
-      }
-
-      if (writtenBytes !== expectedSize) {
-        throw new Error(
-          `File stream ended before expected size (${writtenBytes} < ${expectedSize} bytes)`
-        );
-      }
-
-      return targetBuffer;
-    }
-
-    if (maxBytes === undefined && !onReadBytes) {
-      return await consumeStreamToBuffer(stream);
+      targetBuffer = Buffer.from(new ArrayBuffer(expectedSize));
     }
 
     const chunks: Buffer[] = [];
@@ -112,23 +77,41 @@ export async function readStreamToBuffer(params: {
 
     for await (const chunk of stream) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      totalSize += buffer.length;
+      const nextTotalSize = totalSize + buffer.length;
 
-      if (maxBytes !== undefined && totalSize > maxBytes) {
+      if (maxBytes !== undefined && nextTotalSize > maxBytes) {
+        stream.destroy();
+        throw createExceededError();
+      }
+      if (expectedSize !== undefined && nextTotalSize > expectedSize) {
         stream.destroy();
         throw new Error(
-          exceededMessage ?? `S3 object exceeds maximum allowed size (${maxBytes} bytes)`
+          `File stream exceeded expected size (${nextTotalSize} > ${expectedSize} bytes)`
         );
       }
 
       try {
-        onReadBytes?.(totalSize);
+        onReadBytes?.(nextTotalSize);
       } catch (error) {
         stream.destroy(error instanceof Error ? error : undefined);
         throw error;
       }
 
-      chunks.push(buffer);
+      if (targetBuffer) {
+        buffer.copy(targetBuffer, totalSize);
+      } else {
+        chunks.push(buffer);
+      }
+      totalSize = nextTotalSize;
+    }
+
+    if (targetBuffer) {
+      if (totalSize !== expectedSize) {
+        throw new Error(
+          `File stream ended before expected size (${totalSize} < ${expectedSize} bytes)`
+        );
+      }
+      return targetBuffer;
     }
 
     return Buffer.concat(chunks, totalSize);

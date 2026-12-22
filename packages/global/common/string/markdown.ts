@@ -1,13 +1,11 @@
 import { batchRun } from '../system/utils';
+import { normalizeSimpleText } from './tools';
 
 // 单片控制为 48 KiB 字符（UTF-16 约 96 KiB < V8 128 KiB 大对象阈值），让正则中间串在新生代即可回收。
 const SIMPLE_MARKDOWN_CHUNK_SIZE = 48 * 1024;
 const SIMPLE_MARKDOWN_NEWLINE_SCAN_LIMIT = 16 * 1024;
 const SIMPLE_MARKDOWN_MAX_LINK_SPAN = 256 * 1024;
 
-// 用捕获左侧字符 + 前瞻右侧字符代替后行断言，兼容 iOS < 16.4 Safari。
-const SIMPLE_MARKDOWN_INLINE_WS_REG = /(\S)[^\S\r\n]{2,}(?=\S)/g;
-const SIMPLE_MARKDOWN_CONTROL_REG = /[\x00-\x08]/g;
 const SIMPLE_MARKDOWN_LINK_REG = /\[([^\]]+)\]\((.+?)\)/g;
 // 连字符放在字符组末尾，避免形成包含数字和大写字母的 +-_ 范围。
 const SIMPLE_MARKDOWN_ESCAPE_REG = /\\([#`!*()+_\[\]{}\\.-])/g;
@@ -55,16 +53,6 @@ const isSafeIntraLineCut = (text: string, index: number) => {
   );
 };
 
-/** 执行 simpleText 的正文归一化（不含首尾 trim，供分块复用）。 */
-const normalizeSimpleTextSlice = (slice: string) => {
-  let text = slice;
-  if (text.includes('\r')) text = text.replace(/\r\n|\r/g, '\n');
-  if (text.includes('\n\n\n')) text = text.replace(/\n{3,}/g, '\n\n');
-  text = text.replace(SIMPLE_MARKDOWN_INLINE_WS_REG, '$1 ');
-  text = text.replace(SIMPLE_MARKDOWN_CONTROL_REG, ' ');
-  return text;
-};
-
 /** 执行链接清理后的转义符移除、\\n 折叠与标题/代码块行首去空格。 */
 const cleanMarkdownPostRules = (slice: string) => {
   let text = slice;
@@ -79,7 +67,7 @@ const cleanMarkdownPostRules = (slice: string) => {
 };
 
 const cleanMarkdownSlice = (slice: string) => {
-  let text = normalizeSimpleTextSlice(slice);
+  let text = normalizeSimpleText(slice);
   if (text.includes('](')) {
     text = text.replace(SIMPLE_MARKDOWN_LINK_REG, (_match, linkText: string, url: string) => {
       const cleanedLinkText = linkText.replace(/\n/g, ' ').trim();
@@ -110,7 +98,7 @@ const findLinkEnd = ({
     if (code === 41 && i > urlStart) {
       if (!hasLineSep) return i + 1;
       // 含 `\u2028`/`\u2029` 时连同首尾 `(`/`)` 一起归一化，确保行内空白折叠与整串行为完全一致。
-      const normalizedParen = normalizeSimpleTextSlice(text.slice(closeIndex + 1, i + 1));
+      const normalizedParen = normalizeSimpleText(text.slice(closeIndex + 1, i + 1));
       return normalizedParen.length >= 3 &&
         !SIMPLE_MARKDOWN_LINE_TERMINATOR_REG.test(normalizedParen)
         ? i + 1
@@ -218,8 +206,8 @@ const appendGiantLinkChunks = ({
     const rawPiece = text.slice(cursor, next);
     const normalized = (
       linkPrecededByNonWs
-        ? normalizeSimpleTextSlice(`x${rawPiece}`).slice(1)
-        : normalizeSimpleTextSlice(rawPiece)
+        ? normalizeSimpleText(`x${rawPiece}`).slice(1)
+        : normalizeSimpleText(rawPiece)
     ).replace(/\n/g, ' ');
     if (normalized) linkPieces.push(normalized);
     linkPrecededByNonWs = next < closeIndex && isInlineWhitespaceCode(text.charCodeAt(next));
@@ -242,7 +230,7 @@ const appendGiantLinkChunks = ({
     }
   }
 
-  const normalizedParen = normalizeSimpleTextSlice(text.slice(closeIndex + 1, linkEnd));
+  const normalizedParen = normalizeSimpleText(text.slice(closeIndex + 1, linkEnd));
   out.push(cleanMarkdownPostRules(`${trailingSlashes}]${normalizedParen}`));
 };
 
@@ -319,12 +307,8 @@ export const simpleMarkdownText = (rawText = '') => {
       }
 
       if (spanEnd !== -1) {
-        const afterCode = spanEnd < end ? rawText.charCodeAt(spanEnd) : -1;
-        const linkNextPrecededByNonWs = afterCode !== -1 && isInlineWhitespaceCode(afterCode);
-
         if (spanEnd - pos <= SIMPLE_MARKDOWN_MAX_LINK_SPAN) {
           cut = spanEnd;
-          nextOpenIndex = rawText.indexOf('[', spanEnd);
         } else {
           appendGiantLinkChunks({
             text: rawText,
@@ -337,7 +321,7 @@ export const simpleMarkdownText = (rawText = '') => {
           });
           changed = true;
           pos = spanEnd;
-          precededByNonWs = linkNextPrecededByNonWs;
+          precededByNonWs = pos < end && isInlineWhitespaceCode(rawText.charCodeAt(pos));
           nextOpenIndex = rawText.indexOf('[', pos);
           continue;
         }

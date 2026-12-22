@@ -4,6 +4,7 @@ import {
   formatNumberWithUnit,
   getNanoid,
   hashStr,
+  normalizeSimpleText,
   replaceRegChars,
   replaceSensitiveText,
   simpleText,
@@ -35,6 +36,8 @@ describe('string tools', () => {
     expect(simpleText('a   b')).toBe('a b');
     // 连续多处空白都要压缩（不能因捕获右侧字符而隔处漏压）
     expect(simpleText('a   b   c\t\td')).toBe('a b c d');
+    expect(normalizeSimpleText(input)).toBe('  你 好 \n\nfoo bar  ');
+    expect(normalizeSimpleText('  a   b  \n')).toBe('  a b  \n');
   });
 
   it('should preserve single separators and collapse repeated blanks between Chinese characters', () => {
