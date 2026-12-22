@@ -1,4 +1,4 @@
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isNestedChildSystemNodeType } from '@fastgpt/global/core/workflow/node/constant';
 import {
   WorkflowDiagnosticCodeEnum as Code,
@@ -23,7 +23,11 @@ import type {
 } from '@fastgpt/global/common/workflow/editor/runtime/types';
 import type { WorkflowDiagnostic } from '../domain/diagnostic';
 import { checkWorkflowModels } from '../validation/model';
-import { getDiagnosticIssueCode, getDiagnosticInputKey } from '../validation/issues';
+import {
+  getDiagnosticIssueCode,
+  getDiagnosticInputKey,
+  getDiagnosticFieldNameParams
+} from '../validation/issues';
 import { getNodeConnectionDiagnostic, validateWorkflowNode } from '../validation/index';
 
 type IssueRuleInput = {
@@ -100,12 +104,9 @@ export const collectNodeIssues = (
     if (!code) continue;
     const issue: WorkflowCheckIssue = { code, nodeId, level, ...(inputKey ? { inputKey } : {}) };
     const input = node.inputs.find((input) => input.key === inputKey);
-    const field = params?.field ?? inputKey?.match(/\.(variable|value)$/)?.[1];
-    if (field === 'variable' || field === 'value') {
-      issue.params = {
-        ...(inputKey?.startsWith(NodeInputKeyEnum.updateList) ? { field } : {}),
-        inputNameKey: field === 'variable' ? 'common:core.workflow.variable' : 'common:value'
-      };
+    const fieldNameParams = getDiagnosticFieldNameParams({ diagnostic, node });
+    if (fieldNameParams) {
+      issue.params = fieldNameParams;
     } else if (
       inputKey &&
       (kind === Code.requiredInputMissing ||
@@ -132,11 +133,11 @@ export const collectNodeIssues = (
 
 /** 聊天模型错误定位到全局配置，不挂到画布节点。 */
 export const collectConfigIssues = (context: IssueRuleInput): WorkflowConfigIssue[] =>
-  modelIssues(context).map(({ code, severity, params, path }) => {
+  modelIssues(context).map((diagnostic) => {
+    const { code, severity, params } = diagnostic;
     const inputNameKey =
-      path?.[1] === 'questionGuide'
-        ? 'common:core.app.Question Guide'
-        : 'common:core.app.tts.Speech model';
+      getDiagnosticFieldNameParams({ diagnostic })?.inputNameKey ??
+      i18nT('common:core.app.tts.Speech model');
     return {
       level: severity,
       code: code === Code.modelUnavailable ? 'model_unavailable_short' : 'model_required',

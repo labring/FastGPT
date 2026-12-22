@@ -4,6 +4,7 @@ import {
 } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { WorkflowDiagnostic } from '../domain/diagnostic';
 
 const issueCodes: Partial<Record<WorkflowDiagnosticCodeEnum, WorkflowCheckIssueCodeEnum>> = {
@@ -80,4 +81,67 @@ export const getDiagnosticInputKey = ({ code, inputKey }: WorkflowDiagnostic) =>
   if (code === WorkflowDiagnosticCodeEnum.codeInputIncomplete) return;
   if (code === WorkflowDiagnosticCodeEnum.toolRequired) return NodeInputKeyEnum.useAgentSandbox;
   return inputKey;
+};
+
+/**
+ * 解析无模板标签或子字段级的诊断名称参数（inputName / inputNameKey / field），
+ * 供编辑器实时规则与运行/发布前校验共用，避免双轨字段映射漂移。
+ */
+export const getDiagnosticFieldNameParams = ({
+  diagnostic,
+  node
+}: {
+  diagnostic: WorkflowDiagnostic;
+  node?: { flowNodeType: FlowNodeTypeEnum };
+}): Record<string, string> | undefined => {
+  const { code, inputKey, params, path } = diagnostic;
+
+  if (
+    code === WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing ||
+    code === WorkflowDiagnosticCodeEnum.variableUpdateValueMissing
+  ) {
+    const field =
+      code === WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing ? 'variable' : 'value';
+    return {
+      field,
+      inputNameKey:
+        field === 'variable' ? i18nT('common:core.workflow.variable') : i18nT('common:value')
+    };
+  }
+
+  const rowField =
+    inputKey?.startsWith(`${NodeInputKeyEnum.updateList}[`) ||
+    inputKey?.startsWith(`${NodeInputKeyEnum.ifElseList}[`)
+      ? inputKey.match(/\.(variable|value)$/)?.[1]
+      : undefined;
+  if (rowField === 'variable' || rowField === 'value') {
+    return {
+      ...(inputKey?.startsWith(NodeInputKeyEnum.updateList) ? { field: rowField } : {}),
+      inputNameKey:
+        rowField === 'variable' ? i18nT('common:core.workflow.variable') : i18nT('common:value')
+    };
+  }
+
+  if (code === WorkflowDiagnosticCodeEnum.requiredInputMissing) {
+    if (inputKey === NodeInputKeyEnum.userInputForms && typeof params?.fieldLabel === 'string') {
+      return { inputName: params.fieldLabel };
+    }
+    if (
+      node?.flowNodeType === FlowNodeTypeEnum.datasetConcatNode &&
+      inputKey === NodeInputKeyEnum.datasetQuoteList
+    ) {
+      return { inputNameKey: i18nT('common:core.workflow.Dataset quote') };
+    }
+  }
+
+  if (path?.[0] === 'chatConfig') {
+    return {
+      inputNameKey:
+        path[1] === 'questionGuide'
+          ? i18nT('common:core.app.Question Guide')
+          : i18nT('common:core.app.tts.Speech model')
+    };
+  }
+
+  return undefined;
 };

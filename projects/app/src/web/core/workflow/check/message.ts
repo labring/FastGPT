@@ -33,14 +33,6 @@ export const getWorkflowInputName = (
   );
 };
 
-const fieldLabelKeys = {
-  variable: i18nT('common:core.workflow.variable'),
-  value: i18nT('common:value'),
-  dataset_quote: i18nT('common:core.workflow.Dataset quote'),
-  question_guide: i18nT('common:core.app.Question Guide'),
-  tts: i18nT('common:core.app.tts.Speech model')
-} as const;
-
 /** 每个翻译 key 保留静态字面量，避免清理脚本漏识别。 */
 const workflowCheckMessageKeys = {
   [WorkflowCheckIssueCodeEnum.sandboxSkillUnavailable]: i18nT(
@@ -291,16 +283,10 @@ export const formatWorkflowRuleIssue = ({
 }): WorkflowCheckIssue => {
   const translateLabel = (label: string) => (t ? translateDynamicKey(t, { key: label }) : label);
 
-  const inputName = (() => {
-    if (issue.fieldLabel) {
-      return translateLabel(fieldLabelKeys[issue.fieldLabel]);
-    }
-    return (
-      getWorkflowInputName(issue.params, t) ??
-      getWorkflowInputName(getWorkflowInputNameParams({ node, input: issue.input }), t) ??
-      (issue.fallbackLabel ? translateLabel(issue.fallbackLabel) : issue.input?.key)
-    );
-  })();
+  const inputName =
+    getWorkflowInputName(issue.params, t) ??
+    getWorkflowInputName(getWorkflowInputNameParams({ node, input: issue.input }), t) ??
+    (issue.fallbackLabel ? translateLabel(issue.fallbackLabel) : issue.input?.key);
 
   return {
     nodeId: node?.nodeId ?? '__chat_config__',

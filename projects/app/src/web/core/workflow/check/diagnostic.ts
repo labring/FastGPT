@@ -1,13 +1,13 @@
 import {
   getDiagnosticIssueCode,
-  getDiagnosticInputKey
+  getDiagnosticInputKey,
+  getDiagnosticFieldNameParams
 } from '@fastgpt/workflow-core/validation/issues';
 import {
   WorkflowDiagnosticCodeEnum,
   WorkflowCheckIssueCodeEnum
 } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import type { WorkflowDiagnostic } from '@fastgpt/workflow-core/domain/diagnostic';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { workflowSystemModelSlots } from '@fastgpt/global/core/workflow/model/constants';
 import { getWorkflowInputNameParams } from '@fastgpt/global/common/workflow/editor/utils';
@@ -146,43 +146,17 @@ export const formatWorkflowDiagnostic = ({
       : node?.inputs.find((item) => item.key === diagnostic.inputKey);
   const slot = workflowSystemModelSlots.find((item) => item.modelIdKey === params.slotKey);
   const issueCode = getDiagnosticIssueCode(diagnostic, node);
+  const fieldNameParams = getDiagnosticFieldNameParams({ diagnostic, node });
   const issue: WorkflowRuleIssue = {
     code: issueCode ?? diagnostic.code,
     inputKey: getDiagnosticInputKey(diagnostic),
     input,
     level: diagnostic.severity,
+    params: fieldNameParams,
     fallbackLabel: slot?.label,
     model: typeof params.model === 'string' ? params.model : undefined
   };
 
-  if (diagnostic.code === WorkflowDiagnosticCodeEnum.requiredInputMissing) {
-    if (
-      diagnostic.inputKey === NodeInputKeyEnum.userInputForms &&
-      typeof params.fieldLabel === 'string'
-    ) {
-      // 表单内的动态选项错误应显示具体字段，不能被外层“表单配置”标签覆盖。
-      issue.input = undefined;
-      issue.params = { inputName: params.fieldLabel };
-    }
-    if (
-      node?.flowNodeType === FlowNodeTypeEnum.datasetConcatNode &&
-      diagnostic.inputKey === NodeInputKeyEnum.datasetQuoteList
-    ) {
-      issue.fieldLabel = 'dataset_quote';
-    }
-  }
-  if (
-    diagnostic.code === WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing ||
-    diagnostic.code === WorkflowDiagnosticCodeEnum.variableUpdateValueMissing
-  ) {
-    const field =
-      diagnostic.code === WorkflowDiagnosticCodeEnum.variableUpdateTargetMissing
-        ? 'variable'
-        : 'value';
-    issue.fieldLabel = field;
-    // 两条必填诊断共用 code 和 inputKey，子字段参与提示去重。
-    issue.params = { field };
-  }
   if (diagnostic.code === WorkflowDiagnosticCodeEnum.branchConfigurationInvalid) {
     if (params.reason === 'invalid_keys') {
       const key = i18nT('common:core.workflow.check.option_keys_invalid');
@@ -199,10 +173,11 @@ export const formatWorkflowDiagnostic = ({
         : key;
     }
   }
-  if (diagnostic.path?.[0] === 'chatConfig') {
-    issue.fieldLabel = diagnostic.path[1] === 'questionGuide' ? 'question_guide' : 'tts';
-    if (diagnostic.code === WorkflowDiagnosticCodeEnum.modelUnavailable)
-      issue.messageCode = WorkflowCheckIssueCodeEnum.modelUnavailableShort;
+  if (
+    diagnostic.path?.[0] === 'chatConfig' &&
+    diagnostic.code === WorkflowDiagnosticCodeEnum.modelUnavailable
+  ) {
+    issue.messageCode = WorkflowCheckIssueCodeEnum.modelUnavailableShort;
   }
   // Agent 的 datasetParams 本身不是模型选择器，使用具体槽位的标签。
   if (diagnostic.inputKey === NodeInputKeyEnum.datasetParams && slot) issue.input = undefined;
@@ -217,7 +192,7 @@ export const formatWorkflowDiagnostic = ({
           targetHandle?: string;
         }
       | undefined;
-    const inputNameParams = getWorkflowInputNameParams({ node, input });
+    const inputNameParams = fieldNameParams ?? getWorkflowInputNameParams({ node, input });
     const values = {
       ...params,
       nodeId: diagnostic.nodeId ?? node?.nodeId,
