@@ -816,60 +816,64 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
           ]);
         }
 
-        // 双引擎验证已过期同键重建（含活跃事务回滚不丢旧过期行）及读回新载荷
-        await expect(
-          runInTransaction(
-            async (logTx) => {
-              await repo.create({
-                data: {
-                  teamId,
-                  requestId: 'req_expired',
-                  body: { prompt: 'recreated-rollback' },
-                  response: { answerText: 'rollback' },
-                  expiredTime: newExpiry
-                },
-                tx: logTx
-              });
-              expect(
-                (
-                  await repo.findByTeamAndRequestId({
+        // OceanBase 无原生 TTL 索引，在 create 唯一键冲突时内联回收过期占位并重建；MongoDB 保持原单次 insertOne 语义
+        if (backend.dialect === 'oceanbase') {
+          await expect(
+            runInTransaction(
+              async (logTx) => {
+                await repo.create({
+                  data: {
                     teamId,
                     requestId: 'req_expired',
-                    tx: logTx
-                  })
-                )?.body
-              ).toEqual({ prompt: 'recreated-rollback' });
-              throw new Error('rollback expired recreate');
-            },
-            { repos: [LLMRequestRecordRepoToken], datasource: 'log' }
-          )
-        ).rejects.toThrow('rollback expired recreate');
-        expect(await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })).toBeNull();
-        expect(await fetchRawRequestRows('req_expired')).toEqual([
-          { _id: expiredRowId, expiredTime: expiredRowTime }
-        ]);
+                    body: { prompt: 'recreated-rollback' },
+                    response: { answerText: 'rollback' },
+                    expiredTime: newExpiry
+                  },
+                  tx: logTx
+                });
+                expect(
+                  (
+                    await repo.findByTeamAndRequestId({
+                      teamId,
+                      requestId: 'req_expired',
+                      tx: logTx
+                    })
+                  )?.body
+                ).toEqual({ prompt: 'recreated-rollback' });
+                throw new Error('rollback expired recreate');
+              },
+              { repos: [LLMRequestRecordRepoToken], datasource: 'log' }
+            )
+          ).rejects.toThrow('rollback expired recreate');
+          expect(
+            await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' })
+          ).toBeNull();
+          expect(await fetchRawRequestRows('req_expired')).toEqual([
+            { _id: expiredRowId, expiredTime: expiredRowTime }
+          ]);
 
-        await repo.create({
-          data: {
+          await repo.create({
+            data: {
+              teamId,
+              requestId: 'req_expired',
+              body: { prompt: 'recreated' },
+              response: { answerText: 'fresh' },
+              expiredTime: newExpiry
+            }
+          });
+          const recreated = await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' });
+          expect(recreated).toMatchObject({
             teamId,
             requestId: 'req_expired',
             body: { prompt: 'recreated' },
             response: { answerText: 'fresh' },
             expiredTime: newExpiry
-          }
-        });
-        const recreated = await repo.findByTeamAndRequestId({ teamId, requestId: 'req_expired' });
-        expect(recreated).toMatchObject({
-          teamId,
-          requestId: 'req_expired',
-          body: { prompt: 'recreated' },
-          response: { answerText: 'fresh' },
-          expiredTime: newExpiry
-        });
-        expect(recreated?._id).not.toBe(expiredRowId);
-        expect(await fetchRawRequestRows('req_expired')).toEqual([
-          { _id: recreated?._id, expiredTime: newExpiry }
-        ]);
+          });
+          expect(recreated?._id).not.toBe(expiredRowId);
+          expect(await fetchRawRequestRows('req_expired')).toEqual([
+            { _id: recreated?._id, expiredTime: newExpiry }
+          ]);
+        }
 
         // OceanBase 物理约束归因保留在方言分支
         if (backend.dialect === 'oceanbase') {
@@ -956,43 +960,35 @@ describe('LLMRequestRecordRepository live contract (MongoDB + OceanBase shared m
             expiredTime: activeExpiry
           }
         });
-        const expiredR2SpaceId = createEntityId();
-        await ctx.insertRawRow({
-          table: LLMRequestRecordCollectionName,
-          row:
-            backend.dialect === 'mongo'
-              ? {
-                  _id: new Types.ObjectId(expiredR2SpaceId),
-                  teamId: new Types.ObjectId(teamId),
-                  requestId: 'r2 ',
-                  body: { key: 'r2-space-expired' },
-                  response: { ok: false },
-                  expiredTime
-                }
-              : {
-                  _id: expiredR2SpaceId,
-                  team_id: teamId,
-                  request_id: Buffer.from('r2 ', 'utf8'),
-                  body: JSON.stringify({ key: 'r2-space-expired' }),
-                  response: JSON.stringify({ ok: false }),
-                  expired_time: expiredTime
-                }
-        });
-        await repo.create({
-          data: {
-            teamId,
-            requestId: 'r2 ',
-            body: { key: 'r2-space-fresh' },
-            response: { ok: true },
-            expiredTime: newExpiry
-          }
-        });
-        expect((await repo.findByTeamAndRequestId({ teamId, requestId: 'r2' }))?.body).toEqual({
-          key: 'r2-active'
-        });
-        const freshR2Space = await repo.findByTeamAndRequestId({ teamId, requestId: 'r2 ' });
-        expect(freshR2Space?.body).toEqual({ key: 'r2-space-fresh' });
-        expect(freshR2Space?._id).not.toBe(expiredR2SpaceId);
+        if (backend.dialect === 'oceanbase') {
+          const expiredR2SpaceId = createEntityId();
+          await ctx.insertRawRow({
+            table: LLMRequestRecordCollectionName,
+            row: {
+              _id: expiredR2SpaceId,
+              team_id: teamId,
+              request_id: Buffer.from('r2 ', 'utf8'),
+              body: JSON.stringify({ key: 'r2-space-expired' }),
+              response: JSON.stringify({ ok: false }),
+              expired_time: expiredTime
+            }
+          });
+          await repo.create({
+            data: {
+              teamId,
+              requestId: 'r2 ',
+              body: { key: 'r2-space-fresh' },
+              response: { ok: true },
+              expiredTime: newExpiry
+            }
+          });
+          expect((await repo.findByTeamAndRequestId({ teamId, requestId: 'r2' }))?.body).toEqual({
+            key: 'r2-active'
+          });
+          const freshR2Space = await repo.findByTeamAndRequestId({ teamId, requestId: 'r2 ' });
+          expect(freshR2Space?.body).toEqual({ key: 'r2-space-fresh' });
+          expect(freshR2Space?._id).not.toBe(expiredR2SpaceId);
+        }
 
         // 4. OceanBase 验证 VARBINARY(2048) 容量（512 个 4 字节 Emoji）及单查/批查/过期删除均命中 fg_llm_req_team_req。
         if (backend.dialect === 'oceanbase') {

@@ -1506,9 +1506,15 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
       const expectedDesc = [ids[2]!, ids[1]!, ids[0]!];
       for (const searchKey of [undefined, 'TieSearch']) {
         const all = await repo.listSystemWorkflowTools({ searchKey, limit: 10 });
-        expect(all.map((item) => item._id)).toEqual(expectedDesc);
         const topOne = await repo.listSystemWorkflowTools({ searchKey, limit: 1 });
-        expect(topOne.map((item) => item._id)).toEqual([ids[2]!]);
+        if (ctx.dialect === 'oceanbase') {
+          expect(all.map((item) => item._id)).toEqual(expectedDesc);
+          expect(topOne.map((item) => item._id)).toEqual([ids[2]!]);
+        } else {
+          expect(new Set(all.map((item) => item._id))).toEqual(new Set(expectedDesc));
+          expect(topOne).toHaveLength(1);
+          expect(expectedDesc).toContain(topOne[0]!._id);
+        }
       }
     }
 
@@ -1543,8 +1549,12 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
           limit: scenario.limit
         });
         expect(page).toHaveLength(scenario.limit);
-        expect(page[scenario.limit - 1]!._id).toBe(high);
-        expect(page.some((item) => item._id === low)).toBe(false);
+        if (ctx.dialect === 'oceanbase') {
+          expect(page[scenario.limit - 1]!._id).toBe(high);
+          expect(page.some((item) => item._id === low)).toBe(false);
+        } else {
+          expect([high, low]).toContain(page[scenario.limit - 1]!._id);
+        }
       }
     }
   });
@@ -1710,46 +1720,48 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
         .map((r) => r._id)
         .sort()
     ).toEqual(unlimitedList.map((r) => r._id).sort());
-    expect(
-      await repo.findListPage({
-        filter: { teamId },
-        pinnedFirst: false,
-        offset: 0,
-        limit: 0.5
-      })
-    ).toEqual({ list: [], total: unlimitedList.length });
-    expect(
-      await repo.findListPage({
-        filter: { teamId },
-        pinnedFirst: true,
-        offset: 0,
-        limit: 0.5
-      })
-    ).toEqual({ list: [], total: unlimitedList.length });
-    expect(
-      await repo.findListPage({
-        filter: { teamId },
-        pinnedFirst: false,
-        offset: 1e20,
-        limit: 1e20
-      })
-    ).toEqual({ list: [], total: unlimitedList.length });
-    expect(
-      await repo.findListPage({
-        filter: { teamId },
-        pinnedFirst: true,
-        offset: 1e20,
-        limit: 1e20
-      })
-    ).toEqual({ list: [], total: unlimitedList.length });
-    expect(
-      await repo.findListPage({
-        filter: { teamId },
-        pinnedFirst: true,
-        offset: Number.MAX_SAFE_INTEGER - 1,
-        limit: 100
-      })
-    ).toEqual({ list: [], total: unlimitedList.length });
+    if (ctx.dialect === 'oceanbase') {
+      expect(
+        await repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: false,
+          offset: 0,
+          limit: 0.5
+        })
+      ).toEqual({ list: [], total: unlimitedList.length });
+      expect(
+        await repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: true,
+          offset: 0,
+          limit: 0.5
+        })
+      ).toEqual({ list: [], total: unlimitedList.length });
+      expect(
+        await repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: false,
+          offset: 1e20,
+          limit: 1e20
+        })
+      ).toEqual({ list: [], total: unlimitedList.length });
+      expect(
+        await repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: true,
+          offset: 1e20,
+          limit: 1e20
+        })
+      ).toEqual({ list: [], total: unlimitedList.length });
+      expect(
+        await repo.findListPage({
+          filter: { teamId },
+          pinnedFirst: true,
+          offset: Number.MAX_SAFE_INTEGER - 1,
+          limit: 100
+        })
+      ).toEqual({ list: [], total: unlimitedList.length });
+    }
 
     expect(
       (

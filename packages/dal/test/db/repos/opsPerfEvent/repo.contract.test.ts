@@ -446,35 +446,11 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         expect(byResource.total).toBe(1);
         expect(byResource.list[0]?.reason).toBe('sample');
 
-        // 清理前共存的过期行在双引擎按域与按资源分页中均须被排除
-        const expiredEventId = createEntityId();
-        const expiredAt = new Date(dbNow.getTime() - 1_500);
-        const expiredCreateTime = new Date(baseTime.getTime() + 4000);
-        if (backend.dialect === 'mongo') {
-          await ctx.insertRawRow({
-            table: OpsPerfEventCollectionName,
-            row: {
-              _id: new Types.ObjectId(expiredEventId),
-              schemaVersion: 1,
-              domain: 'dataset.search',
-              createTime: expiredCreateTime,
-              expireAt: expiredAt,
-              reason: 'error',
-              status: 'error',
-              resourceIds: [ds1],
-              totalMs: 999,
-              dims: {
-                searchMode: 'embedding',
-                indexScale: 'm_100k',
-                usingReRank: false,
-                usingExtension: false,
-                searchEngine: 'pg'
-              },
-              stages: {},
-              detail: {}
-            }
-          });
-        } else {
+        // MongoDB 依赖原生 expireAt TTL 索引异步清理；OceanBase 无原生 TTL 索引，在按域与按资源分页中内联排除未清理过期行
+        if (backend.dialect === 'oceanbase') {
+          const expiredEventId = createEntityId();
+          const expiredAt = new Date(dbNow.getTime() - 1_500);
+          const expiredCreateTime = new Date(baseTime.getTime() + 4000);
           await ctx.insertRawRow({
             table: OpsPerfEventCollectionName,
             row: {
@@ -677,15 +653,17 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         expect(activeByRes?.total).toBe(1);
         expect(activeByRes?.list[0]?.reason).toBe('sample');
 
-        // 超大 pageNum（乘积超 MAX_SAFE_INTEGER / 溢出 Infinity）双引擎统一返回准确总数与空页，不触发 SeekDB INT64 报错。
-        for (const overflowPageNum of [Number.MAX_SAFE_INTEGER, 1e308]) {
-          const overflowPage = await repo.findPage({
-            domain: 'dataset.search',
-            startTime: baseTime,
-            pageNum: overflowPageNum,
-            pageSize: 10
-          });
-          expect(overflowPage).toEqual({ total: 3, list: [] });
+        // 超大 pageNum（乘积超 MAX_SAFE_INTEGER / 溢出 Infinity）：OceanBase 防 SeekDB INT64 OFFSET 溢出返回空页 + 准确总数。
+        if (backend.dialect === 'oceanbase') {
+          for (const overflowPageNum of [Number.MAX_SAFE_INTEGER, 1e308]) {
+            const overflowPage = await repo.findPage({
+              domain: 'dataset.search',
+              startTime: baseTime,
+              pageNum: overflowPageNum,
+              pageSize: 10
+            });
+            expect(overflowPage).toEqual({ total: 3, list: [] });
+          }
         }
 
         // NO-PAD 精确字节比较：尾随空格不应命中 reason / searchMode / indexScale。

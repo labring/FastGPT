@@ -1,10 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import {
-  buildEqOrInFilter,
-  buildMongoExpiredDateExpr,
-  isMongoDocExpiredByProjectedNow
-} from '../../../mongo/query';
+import { buildEqOrInFilter, isMongoDocExpiredByProjectedNow } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -16,8 +12,6 @@ import {
   type LLMRequestRecordRepository
 } from '../repo.type';
 import { llmRequestRecordMongoCollection, type LLMRequestRecordMongoDoc } from './schema';
-
-const MAX_LLM_REQUEST_CREATE_ATTEMPTS = 3;
 
 const LLM_REQUEST_RECORD_PROJECTION = {
   _id: 1,
@@ -56,68 +50,23 @@ export class MongoLLMRequestRecordRepository
   }): Promise<void> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateLLMRequestRecordWriteSchema.parse(data);
-    const teamOid = this.oid(parsed.teamId);
-
-    const deleteExpiredPlaceholder = () =>
-      this.model.deleteOne(
-        {
-          teamId: teamOid,
-          requestId: parsed.requestId,
-          // 用 $expr 内的 $type 严格限定标量 BSON Date，避免缺失、null、字符串或数组脏值被误删。
-          $expr: buildMongoExpiredDateExpr('expiredTime')
-        },
-        txOpts
-      );
 
     // 显式省略 createdAt，防止旧版 createdAt_1 TTL 索引提前删除新记录。
-    const insertRecord = () =>
-      this.withUniqueConflict(() =>
-        this.model.create(
-          [
-            {
-              _id: this.oid(createEntityId()),
-              teamId: teamOid,
-              requestId: parsed.requestId,
-              body: parsed.body,
-              response: parsed.response,
-              expiredTime: parsed.expiredTime
-            }
-          ],
-          txOpts
-        )
-      );
-
-    // 活跃事务内触发 E11000 会被服务端立即中止，因此先按唯一键条件删除过期占位行再插入；
-    // 若事务随后回滚，被删除的过期占位行会由事务原子恢复。
-    if (this.isInActiveTransaction(txOpts)) {
-      await deleteExpiredPlaceholder();
-      await insertRecord();
-      return;
-    }
-
-    // 非事务及普通非事务会话路径保持正常写入零额外往返；
-    // 仅命中 (teamId, requestId) 唯一冲突且确实删掉过期占位行时有限重试。
-    for (let attempt = 0; attempt < MAX_LLM_REQUEST_CREATE_ATTEMPTS; attempt += 1) {
-      try {
-        await insertRecord();
-        return;
-      } catch (error) {
-        if (
-          attempt + 1 < MAX_LLM_REQUEST_CREATE_ATTEMPTS &&
-          this.isUniqueConflictOnFields({
-            error,
-            fields: ['teamId', 'requestId'],
-            strict: true
-          })
-        ) {
-          const deleteResult = await deleteExpiredPlaceholder();
-          if ((deleteResult.deletedCount ?? 0) > 0) {
-            continue;
+    await this.withUniqueConflict(() =>
+      this.model.create(
+        [
+          {
+            _id: this.oid(createEntityId()),
+            teamId: this.oid(parsed.teamId),
+            requestId: parsed.requestId,
+            body: parsed.body,
+            response: parsed.response,
+            expiredTime: parsed.expiredTime
           }
-        }
-        throw error;
-      }
-    }
+        ],
+        txOpts
+      )
+    );
   }
 
   async findByTeamAndRequestId({

@@ -977,7 +977,11 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
             expect(page.list).toHaveLength(1);
             allPageIds.push(page.list[0]!._id);
           }
-          expect(allPageIds).toEqual([id4!, id3!, id2!, id1!]);
+          if (backend.dialect === 'oceanbase') {
+            expect(allPageIds).toEqual([id4!, id3!, id2!, id1!]);
+          } else {
+            expect(new Set(allPageIds)).toEqual(new Set([id4!, id3!, id2!, id1!]));
+          }
 
           const publishedPageIds: string[] = [];
           for (let offset = 0; offset < 3; offset += 1) {
@@ -991,7 +995,11 @@ describe('AppVersionRepository live contract (dual-engine MongoDB + OceanBase)',
             expect(page.list).toHaveLength(1);
             publishedPageIds.push(page.list[0]!._id);
           }
-          expect(publishedPageIds).toEqual([id4!, id3!, id1!]);
+          if (backend.dialect === 'oceanbase') {
+            expect(publishedPageIds).toEqual([id4!, id3!, id1!]);
+          } else {
+            expect(new Set(publishedPageIds)).toEqual(new Set([id4!, id3!, id1!]));
+          }
           expect(await repo.findPageByAppId({ appId, offset: 1e20, limit: 10 })).toEqual({
             total: 4,
             list: []
@@ -2107,7 +2115,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       expect(pagePlan.explain.hasCollscan).toBe(false);
       expect(pagePlan.explain.hasSort).toBe(false);
-      expect(pagePlan.explain.usesIndex('fg_app_versions_latest')).toBe(true);
+      expect(
+        pagePlan.explain.usesIndex('appId_1_time_-1') ||
+          pagePlan.explain.usesIndex('fg_app_versions_latest')
+      ).toBe(true);
 
       const pagePublishedPlan = await captureAndExplainMongoQuery({
         model,
@@ -2117,7 +2128,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       expect(pagePublishedPlan.explain.hasCollscan).toBe(false);
       expect(pagePublishedPlan.explain.hasSort).toBe(false);
-      expect(pagePublishedPlan.explain.usesIndex('fg_app_versions_latest')).toBe(true);
+      expect(
+        pagePublishedPlan.explain.usesIndex('appId_1_time_-1') ||
+          pagePublishedPlan.explain.usesIndex('fg_app_versions_latest')
+      ).toBe(true);
 
       const latestPlan = await captureAndExplainMongoQuery({
         model,

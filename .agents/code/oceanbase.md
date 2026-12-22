@@ -26,7 +26,7 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
 3. **单 PR 改动面严格收敛与 MongoDB 零改动红线**
    - OceanBase 适配 PR 的改动面限定为：目标域 `oceanbase/{table.ts,repo.ts}`、`repo.ts` 双引擎挂载、`registry.ts` 与版本化 `migrations/registry.ts` 登记、目标域 `repo.contract.test.ts` 启用 SeekDB 后端、从 `PENDING_OCEANBASE_REPOS` 移除该域，以及同事务全量适配后的 `{ dialect: 'mongo' }` 方言收尾。
-   - **非必要严禁修改任何 MongoDB 内容（硬红线）**：OceanBase DAL 改造属于存储引擎适配，**禁止**为规避 OceanBase 事务/批量/索引限制反过来改动 MongoDB——包括禁止新建 MongoDB 集合（`mongoCollectionNames.ts` / 新 `mongo/schema.ts`）、禁止修改既有 `**/mongo/schema.ts` 的字段结构或索引声明、禁止无充分依据改动既有 `**/mongo/repo.ts` 行为。遇到 OceanBase 侧约束须在 OceanBase 仓储、DDL/索引或上层编排层解决；确属存量 Mongo 缺陷、独立业务需求或双引擎契约必须对齐且无法单侧消解时，须拆分独立非 OB PR 或先获维护者明确批准，严禁在 OB PR 中静默夹带。
+   - **严禁因为 OceanBase 去修改 MongoDB，而是通过统一的接口协议进行业务编排（硬红线）**：OceanBase DAL 改造属于存储引擎适配，**必须以既有 MongoDB 冻结索引与生产行为为基准，通过 `repo.type.ts` 统一业务接口协议完成双引擎编排**，**严禁**为规避 OceanBase 事务/批量/索引限制或为追求双引擎实现细节对拍（如追加同毫秒 `_id` 副键排序、补内联 TTL 过滤、改写 IANA 时区分片或大面积重写分页/游标/`bulkWrite`/聚合管道）反过来改动 MongoDB——包括禁止新建 MongoDB 集合（`mongoCollectionNames.ts` / 新 `mongo/schema.ts`）、禁止修改既有 `**/mongo/schema.ts` 的字段结构或索引声明、禁止无充分依据改动既有 `**/mongo/repo.ts` 行为。遇到 OceanBase 侧约束须在 OceanBase 仓储、DDL/索引或上层统一接口编排层解决；双引擎契约测试仅断言业务协议本身（如同毫秒平局顺序、OB 侧内联 TTL 隐藏等引擎内部实现差异不得反向倒逼 Mongo 改造）。确属存量 Mongo 线上缺陷或独立业务需求时，须拆分独立非 OB PR 或先获维护者明确批准，严禁在 OB PR 中静默夹带。
    - 严禁在 OB 适配 PR 中顺带改造无关业务逻辑或放宽/收紧未涉及的 `repo.type.ts` 契约。
 4. **方法与契约 1:1 对称，零预测性方法**
    - `oceanbase/repo.ts` 实现 `repo.type.ts` 声明的全部公开方法，入参默认值、返回 DTO 字段集合、`null`/`undefined` 形态、非法 ID 早退、排序/分页边界与唯一冲突类型必须与同域 `mongo/repo.ts` 100% 一致；严禁为 SQL 方便新增无生产调用方的预测性方法。

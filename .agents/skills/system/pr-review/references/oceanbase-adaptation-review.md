@@ -15,7 +15,7 @@ PR 命中以下任意一项（不含历史既有向量库 `packages/service/comm
 > **非 DAL 业务 PR 过渡期豁免**：在全量 OceanBase 改造收口前，普通业务功能 PR 新增物理表或 CQRS 只读视图允许按 Mongo-only 形态落地（不要求同步创建 `oceanbase/`、登记 `coreOceanBaseDdls`/`proOceanBaseDdls` 与版本化建表迁移，也不必修改 `PENDING_OCEANBASE_REPOS`）；审查**不得**因此要求非 DAL PR 顺带补写 OceanBase 表。仅当 PR 主动引入/改动 `oceanbase/`，或修改**已适配 OceanBase 的存量仓储**导致其既有双引擎实现编译/契约失配时，才按本清单从严把关。
 
 **一审强制输出要求（同轮独立小节）**：命中本清单的 PR，一审必须在报告 `## 验证与摘要` 中**单列 `- **OceanBase 接入专项审核**：` 子项**（遵守主 skill 固定顶层二级标题约束，不自造新的顶层 `##` 标题），逐项给出以下五部分核验结论；违反任一红线直接列 `必须修复`：
-0. **架构整洁与防发散**：目录纯净度（仅 `table.ts`/`repo.ts`、无平行 `helpers.ts`）、对照 `packages/dal/db/oceanbase/base.ts` 的 `rg` 查重、无过度抽象与改动收敛度；
+0. **架构整洁、MongoDB 零改动与防发散**：目录纯净度（仅 `table.ts`/`repo.ts`、无平行 `helpers.ts`）、对照 `packages/dal/db/oceanbase/base.ts` 的 `rg` 查重、Mongo 零越界（禁改表/索引与反向改写 `mongo/repo.ts`）、无过度抽象与改动收敛度；
 1. **Repo 对外契约一致性**：`repo.type.ts` 纯净度及 `oceanbase/repo.ts` 与 `mongo/repo.ts` 公开方法/DTO/空值/ID/时间/排序分页/错误映射等价性；
 2. **表结构与 DDL 设计原则**：四信号拆表、字符集/主键/列类型、索引命名与唯一键可空列哨兵值、DDL 注册与二次建表幂等；
 3. **事务、运行时、TTL、迁移与物理隔离**：显式 `tx?: DbSession`、错误分类、TTL 内联过期过滤、方言收尾与向量库物理隔离；
@@ -37,7 +37,7 @@ Phase 1B 并行接入多个领域仓储，防止各 PR 各自造轮子或架构�
    - 核验写事务统一使用 `const writeTx = this.prepareWriteTx(tx)` 与 `writeTx.run(fn)`（向子表透传 `activeTx`），不保留绕过 `this.db(tx)` 校验的冗余旁路参数。
 3. **单 PR 改动面克制与 MongoDB 零改动红线**
    - OB 适配 PR 只允许包含目标域 OB 实现、`repo.ts` 挂载、注册表与版本化迁移登记、契约测试与必要的 `{ dialect: 'mongo' }` 方言收尾；严禁顺带修改无关业务逻辑或随意改动 `repo.type.ts` 契约。
-   - **非必要严禁修改 MongoDB 内容**：核查 `git diff --name-status` 中所有 `**/mongo/**` 与 `mongoCollectionNames.ts` 改动——**严禁**为 OceanBase 改造新建 MongoDB 集合、修改既有 `**/mongo/schema.ts`（字段或索引）或无充分依据改动既有 `**/mongo/repo.ts` 行为；命中且无维护者前置批准直接列 `必须修复`（若确因底层语义分歧无法避免改动 Mongo，转 `needs_human` 交维护者裁决）。
+   - **严禁因为 OceanBase 去修改 MongoDB，通过统一接口协议进行业务编排**：核查 `git diff --name-status` 中所有 `**/mongo/**` 与 `mongoCollectionNames.ts` 改动——**必须以既有 MongoDB 冻结索引与生产行为为基准，在 `repo.type.ts` 统一业务接口协议层完成双引擎编排**，**严禁**为 OceanBase 改造新建 MongoDB 集合、修改既有 `**/mongo/schema.ts`（字段或索引），亦**严禁**为了与 OB 实现细节对拍（例如追加同毫秒 `_id` 副键排序导致补 Mongo 索引或重写数百行边界回表排序、为对齐 OB 内联 TTL 重写 Mongo 读写/upsert/`bulkWrite`、或为迁就 OB `CONVERT_TZ` 改写 Mongo 原生时区聚合）而反向改造既有 `**/mongo/repo.ts`；命中且无维护者前置批准直接列 `必须修复`（若确因底层业务协议无法单侧收敛必须改动 Mongo，转 `needs_human` 交维护者裁决）。
 
 ---
 
