@@ -2005,8 +2005,9 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             }))
           );
 
-          // Mongo 侧保持原有递归 .find().lean() 且不加 .sort({ _id: 1 })，避免冻结索引引入阻塞内存 SORT。
+          // Mongo 侧使用游标分批读取且不加 .sort({ _id: 1 })，避免冻结索引引入阻塞内存 SORT。
           const sortSpy = vi.spyOn(Query.prototype, 'sort');
+          const cursorSpy = vi.spyOn(Query.prototype, 'cursor');
           try {
             const singleLinks = await repo.findChildrenLinksByParentIds({
               teamId,
@@ -2023,32 +2024,34 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             expect(singleLinksWithDeleted.map((item) => item._id).sort()).toEqual(singleIds);
             expect(sortSpy).not.toHaveBeenCalled();
 
+            cursorSpy.mockClear();
             const singleNarrowSubtree = await repo.findSubtree({
               teamId,
               skillId: wideRootId,
               fields: ['parentId']
             });
-            expect(singleNarrowSubtree[0]?._id).toBe(wideRootId);
-            expect(
-              singleNarrowSubtree
-                .slice(1)
-                .map((item) => item._id)
-                .sort()
-            ).toEqual(singleActiveIds);
+            expect(singleNarrowSubtree.map((item) => item._id)).toEqual([
+              wideRootId,
+              ...singleActiveIds
+            ]);
             expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
+            expect(
+              cursorSpy.mock.calls.every(
+                ([opts]) => opts?.batchSize === DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE
+              )
+            ).toBe(true);
 
+            cursorSpy.mockClear();
             const singleCatSubtree = await repo.findSubtree({
               teamId,
               skillId: wideRootId,
               fields: ['name', 'category']
             });
-            expect(singleCatSubtree[0]?._id).toBe(wideRootId);
-            expect(
-              singleCatSubtree
-                .slice(1)
-                .map((item) => item._id)
-                .sort()
-            ).toEqual(singleActiveIds);
+            expect(singleCatSubtree.map((item) => item._id)).toEqual([
+              wideRootId,
+              ...singleActiveIds
+            ]);
             expect(singleCatSubtree.find((item) => item._id === singleTailId)?.category).toEqual(
               duplicateCategories
             );
@@ -2056,6 +2059,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
               singleCatSubtree.find((item) => item._id === singleActiveIds[500])?.category
             ).toEqual([AgentSkillCategoryEnum.coding]);
             expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
 
             const multiLinks = await repo.findChildrenLinksByParentIds({
               teamId,
@@ -2064,21 +2068,21 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
             expect(multiLinks.map((item) => item._id).sort()).toEqual(multiLeafIds);
             expect(sortSpy).not.toHaveBeenCalled();
 
+            cursorSpy.mockClear();
             const multiSubtree = await repo.findSubtree({
               teamId,
               skillId: multiRootId,
               fields: ['name', 'category']
             });
-            expect(multiSubtree[0]?._id).toBe(multiRootId);
-            expect(multiSubtree.map((item) => item._id).sort()).toEqual(
-              [...expectedMultiOrder].sort()
-            );
+            expect(multiSubtree.map((item) => item._id)).toEqual(expectedMultiOrder);
             expect(multiSubtree.find((item) => item._id === multiTailId)?.category).toEqual(
               duplicateCategories
             );
             expect(sortSpy).not.toHaveBeenCalled();
+            expect(cursorSpy).toHaveBeenCalled();
           } finally {
             sortSpy.mockRestore();
+            cursorSpy.mockRestore();
           }
           return;
         }
@@ -3849,14 +3853,7 @@ describe('AgentSkillRepository live contract (MongoDB & OceanBase)', () => {
           skillId: revParentId,
           fields: ['_id']
         });
-        if (ctx.dialect === 'oceanbase') {
-          expect(revSubtree.map((node) => node._id)).toEqual([revParentId, revLowId, revHighId]);
-        } else {
-          expect(revSubtree[0]?._id).toBe(revParentId);
-          expect(new Set(revSubtree.map((node) => node._id))).toEqual(
-            new Set([revParentId, revLowId, revHighId])
-          );
-        }
+        expect(revSubtree.map((node) => node._id)).toEqual([revParentId, revLowId, revHighId]);
 
         // 7. 默认 maxDepth=null 兼容存量 >20 层树；显式传 defaultSubtreeMaxDepth (20) 超限抛错
         const baseTs = Date.now() + 20_000;
