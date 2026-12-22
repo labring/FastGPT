@@ -987,9 +987,45 @@ export type OceanBaseAllowedFullScanIndex = {
   indexNames: readonly string[];
 };
 
-export type OceanBaseExplainQueriesOptions = {
-  includePrefixes?: readonly string[];
+/**
+ * 无筛选 `TABLE FULL SCAN` 窄例外允许的目标表（及可选托管二级索引白名单）。
+ * 仅在 SQL 形态、执行计划算子与详情段均满足对应窄例外时生效。
+ */
+export type OceanBaseAllowedUnfilteredFullScan = {
+  table: string;
+  /** 可选 `fg_*` 二级索引白名单；省略时接受该目标表上任意托管 `fg_*` 二级索引。 */
+  indexNames?: readonly string[];
+};
+
+/**
+ * OceanBase CE 5.0.1.0 / SeekDB 结构性输出带索引后缀的 `TABLE FULL SCAN` 的两类窄例外。
+ * 必须显式声明目标表（及可选 `fg_*` 索引）后才生效，其他任何全表扫描仍严格拒绝。
+ */
+export type OceanBaseAllowedUnfilteredFullScans = {
+  /**
+   * 例外 1：无 `WHERE`/`GROUP BY`/`JOIN` 的单表精确 `SELECT COUNT(*) [AS alias] FROM <table>`，
+   * 允许覆盖二级索引下推聚合（`is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])`，无 `SORT`）。
+   */
+  exactCount?: readonly OceanBaseAllowedUnfilteredFullScan[];
+  /**
+   * 例外 2：无 `WHERE` 的单表稳定逆序分页 `ORDER BY <col1> DESC [, <col2> DESC ...], _id DESC LIMIT n [OFFSET m]`，
+   * 允许 `fg_*` 二级索引反向扫描（`table(index,Reverse)`，详情含 `limit(N)`，无 `SORT`）。
+   */
+  reversePagination?: readonly OceanBaseAllowedUnfilteredFullScan[];
+};
+
+export type OceanBaseExplainFullScanOptions = {
+  /**
+   * 兼容既有覆盖索引扫描白名单（`is_index_back=false`）；与 `allowedUnfilteredFullScans` 取并集，
+   * 且旧覆盖索引分支优先匹配（同时声明不会收紧旧白名单）。
+   */
   allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[];
+  /** 两类无筛选窄例外白名单；与 `allowedCoveringIndexes` 取并集。空配置等同未启用。 */
+  allowedUnfilteredFullScans?: OceanBaseAllowedUnfilteredFullScans;
+};
+
+export type OceanBaseExplainQueriesOptions = OceanBaseExplainFullScanOptions & {
+  includePrefixes?: readonly string[];
 };
 
 export type OceanBaseExplainCapture = {
@@ -1003,86 +1039,458 @@ export type OceanBaseExplainCapture = {
 
 class RollbackCaptureSentinel extends Error {}
 
+type OceanBasePlanScan = {
+  table: string;
+  index: string;
+};
+
+type OceanBasePlanFullScanOperator = {
+  opId: string;
+  scanTarget: string;
+  table?: string;
+  indexName?: string;
+  isReverse: boolean;
+};
+
+type ParsedOceanBasePlan = {
+  lines: readonly string[];
+  scans: readonly OceanBasePlanScan[];
+  fullScanOperators: readonly OceanBasePlanFullScanOperator[];
+  hasSortOperator: boolean;
+  hasUnparseableFullScan: boolean;
+};
+
 /**
- * 校验单条 OceanBase/SeekDB `EXPLAIN` 计划文本未触发未豁免的 `TABLE FULL SCAN`。
- * 仅在显式提供 `allowedCoveringIndexes` 时，允许目标表上无回表（`is_index_back=false`）的窄覆盖二级索引扫描，
- * 始终拒绝裸基表全扫、未登记索引全扫以及无法解析的 `TABLE FULL SCAN` 文本。
+ * 同包 `explainCapturedOceanBaseQueries` 等工具返回 `JSON.stringify(explainResult.rows)` 形式的一行计划；
+ * 若识别为行对象数组（含 `Query Plan` 字段或字符串行），归一化为换行文本供统一解析。
+ * 无法识别时原样返回，由计划树未解析全扫守卫兜底拒绝。
  */
-export const assertOceanBasePlanNoFullTableScan = (
-  entry: OceanBaseExplainPlanEntry,
-  options?: { allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[] }
-): void => {
-  if (entry.plan.trim().length === 0) {
-    throw new Error(`OceanBase EXPLAIN returned an empty plan for SQL:\n${entry.sql}`);
+const normalizeOceanBaseExplainPlanText = (plan: string): string => {
+  const trimmed = plan.trim();
+  if (!trimmed.startsWith('[')) {
+    return plan;
   }
-  if (!/TABLE FULL SCAN/i.test(entry.plan)) {
-    return;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return plan;
+    }
+    const planLines: string[] = [];
+    for (const row of parsed) {
+      const line =
+        typeof row === 'string'
+          ? row
+          : typeof row === 'object' && row !== null && 'Query Plan' in row
+            ? row['Query Plan']
+            : undefined;
+      if (typeof line !== 'string') {
+        return plan;
+      }
+      planLines.push(line);
+    }
+    return planLines.join('\n');
+  } catch {
+    return plan;
+  }
+};
+
+/**
+ * 一次性解析计划树算子行与详情文本来源，供全扫例外校验与规则断言共用同一份解析结果。
+ * - 支持换行文本计划及同包捕获工具返回的 JSON 行数组计划；
+ * - 仅严格锚定 `|id |operator|name|...|` 计划树行（忽略 `Outputs & filters:` 及之后的文本），
+ *   并统一识别多空格/制表符分隔的 `TABLE FULL SCAN` 算子；
+ * - 计划树段内出现无法归属到标准算子行的全扫标记时标记 `hasUnparseableFullScan`，由校验器 fail-closed 拒绝。
+ */
+const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => {
+  const lines = normalizeOceanBaseExplainPlanText(plan).split(/\r?\n/);
+  const outputsIdx = lines.findIndex((line) =>
+    /^[ \t]*Outputs[ \t]*&[ \t]*filters[ \t]*:/i.test(line)
+  );
+  const planTreeEnd = outputsIdx === -1 ? lines.length : outputsIdx;
+  const fullScanOperators: OceanBasePlanFullScanOperator[] = [];
+  const scans: OceanBasePlanScan[] = [];
+  let hasSortOperator = false;
+  let hasUnparseableFullScan = false;
+
+  for (let idx = 0; idx < planTreeEnd; idx += 1) {
+    const line = lines[idx]!;
+    if (!/^\|[ \t]*\d+[ \t]*\|/.test(line)) {
+      if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(line)) {
+        hasUnparseableFullScan = true;
+      }
+      continue;
+    }
+    const cols = line.split('|');
+    const opId = (cols[1] ?? '').trim();
+    const operator = (cols[2] ?? '').trim();
+    const name = (cols[3] ?? '').trim();
+    if (/\bSORT\b/i.test(operator)) {
+      hasSortOperator = true;
+    }
+    if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
+      const targetMatch = name.match(/^([A-Za-z0-9_]+)\(([A-Za-z0-9_]+)(?:,\s*(Reverse))?\)$/i);
+      fullScanOperators.push({
+        opId,
+        scanTarget: name,
+        table: targetMatch?.[1],
+        indexName: targetMatch?.[2],
+        isReverse: targetMatch?.[3] !== undefined
+      });
+      continue;
+    }
+    if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(line)) {
+      hasUnparseableFullScan = true;
+      continue;
+    }
+    if (/\bTABLE[ \t]+(?:GET|RANGE[ \t]+SCAN|SKIP[ \t]+SCAN)\b/i.test(operator)) {
+      const match = name.match(/^([A-Za-z0-9_$]+)(?:\(([A-Za-z0-9_$]+)(?:[ \t]*,[^)]*)?\))?$/);
+      if (match !== null && match[1] !== undefined) {
+        scans.push({
+          table: match[1],
+          index: match[2] ?? 'PRIMARY'
+        });
+      }
+    }
+  }
+  return { lines, scans, fullScanOperators, hasSortOperator, hasUnparseableFullScan };
+};
+
+type UnfilteredFullScanExceptionKind = keyof OceanBaseAllowedUnfilteredFullScans;
+
+const SIMPLE_SQL_IDENTIFIER_SOURCE = '(?:`[A-Za-z0-9_]+`|[A-Za-z0-9_]+)';
+const SIMPLE_SQL_COLUMN_REF_SOURCE = `(?:${SIMPLE_SQL_IDENTIFIER_SOURCE}\\.)?(?:\\*|${SIMPLE_SQL_IDENTIFIER_SOURCE})`;
+const SIMPLE_SQL_PROJECTION_RE = new RegExp(
+  `^(?:\\*|${SIMPLE_SQL_COLUMN_REF_SOURCE}(?:\\s+as\\s+${SIMPLE_SQL_IDENTIFIER_SOURCE})?(?:\\s*,\\s*${SIMPLE_SQL_COLUMN_REF_SOURCE}(?:\\s+as\\s+${SIMPLE_SQL_IDENTIFIER_SOURCE})?)*)$`,
+  'i'
+);
+const UNFILTERED_EXACT_COUNT_SQL_RE =
+  /^select\s+count\(\s*\*\s*\)(?:\s+as\s+(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+)))?\s+from\s+(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+))\s*;?$/i;
+const UNFILTERED_REVERSE_PAGINATION_SQL_RE =
+  /^select\s+(.+?)\s+from\s+(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+))\s+order\s+by\s+(.+?)\s+limit\s+(?:\?|\d+)(?:\s+offset\s+(?:\?|\d+))?\s*;?$/i;
+const UNFILTERED_COUNT_PUSHDOWN_RE =
+  /\bpushdown_aggregation\(\s*\[[^\]]*T_FUN_COUNT\(\s*\*\s*\)[^\]]*\]\s*\)/i;
+
+const normalizeSqlForExceptionMatch = (sql: string): string => sql.trim().replace(/\s+/g, ' ');
+
+const parseExactCountExceptionSql = (sql: string): { table: string } | null => {
+  const match = normalizeSqlForExceptionMatch(sql).match(UNFILTERED_EXACT_COUNT_SQL_RE);
+  if (match === null) {
+    return null;
+  }
+  const table = match[3] ?? match[4];
+  return table === undefined ? null : { table };
+};
+
+const parseDescOrderByColumn = (rawItem: string, table: string): string | null => {
+  const match = rawItem.match(
+    /^(?:(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+))\.)?(?:`([A-Za-z0-9_]+)`|([A-Za-z0-9_]+))\s+desc$/i
+  );
+  if (match === null) {
+    return null;
+  }
+  const qualifier = match[1] ?? match[2];
+  const column = match[3] ?? match[4];
+  if (column === undefined) {
+    return null;
+  }
+  if (qualifier !== undefined && qualifier !== table) {
+    return null;
+  }
+  return column;
+};
+
+const parseReversePaginationExceptionSql = (
+  sql: string
+): { table: string; orderColumns: readonly string[] } | null => {
+  const match = normalizeSqlForExceptionMatch(sql).match(UNFILTERED_REVERSE_PAGINATION_SQL_RE);
+  if (match === null) {
+    return null;
+  }
+  const projection = match[1]?.trim() ?? '';
+  const table = match[2] ?? match[3];
+  const orderByClause = match[4]?.trim() ?? '';
+  if (table === undefined || !SIMPLE_SQL_PROJECTION_RE.test(projection)) {
+    return null;
+  }
+  const orderColumns: string[] = [];
+  for (const rawItem of orderByClause.split(',')) {
+    const column = parseDescOrderByColumn(rawItem.trim(), table);
+    if (column === null) {
+      return null;
+    }
+    orderColumns.push(column);
+  }
+  // 稳定分页必须携带唯一副键 `_id DESC` 且所有排序列均为反向（与全升序 fg_* 索引倒扫一致）。
+  if (orderColumns.length < 2 || orderColumns.at(-1) !== '_id') {
+    return null;
+  }
+  return { table, orderColumns };
+};
+
+const normalizeUnfilteredFullScanTargets = (
+  rawTargets: readonly OceanBaseAllowedUnfilteredFullScan[] | undefined,
+  kind: UnfilteredFullScanExceptionKind
+): readonly OceanBaseAllowedUnfilteredFullScan[] => {
+  if (rawTargets === undefined || rawTargets.length === 0) {
+    return [];
+  }
+  return rawTargets.map((target) => {
+    const table = target.table.trim();
+    if (table.length === 0) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedUnfilteredFullScans.${kind} requires non-empty table name`
+      );
+    }
+    if (target.indexNames === undefined) {
+      return { table };
+    }
+    if (target.indexNames.length === 0) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedUnfilteredFullScans.${kind} for "${table}" must declare at least one fg_* index`
+      );
+    }
+    const indexNames = target.indexNames.map((rawIndexName) => {
+      const indexName = rawIndexName.trim();
+      if (indexName.length === 0) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedUnfilteredFullScans.${kind} for "${table}" has an empty index name`
+        );
+      }
+      if (!/^fg_/.test(indexName)) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedUnfilteredFullScans.${kind} for "${table}" only allows managed fg_* secondary indexes, got "${indexName}"`
+        );
+      }
+      return indexName;
+    });
+    return { table, indexNames };
+  });
+};
+
+const matchesUnfilteredFullScanTarget = (
+  target: OceanBaseAllowedUnfilteredFullScan,
+  scan: Pick<OceanBasePlanFullScanOperator, 'table' | 'indexName'>
+): boolean =>
+  scan.table !== undefined &&
+  scan.indexName !== undefined &&
+  target.table === scan.table &&
+  scan.indexName.startsWith('fg_') &&
+  (target.indexNames === undefined || target.indexNames.includes(scan.indexName));
+
+const extractTableFullScanDetail = (lines: readonly string[], opId: string): string | null => {
+  const detailStartIdx = lines.findIndex((candidate) =>
+    new RegExp(`^\\s*${opId}\\s*-\\s`).test(candidate)
+  );
+  if (detailStartIdx === -1) {
+    return null;
+  }
+  const detailLines: string[] = [];
+  for (let idx = detailStartIdx; idx < lines.length; idx += 1) {
+    if (idx > detailStartIdx && /^\s*\d+\s*-\s/.test(lines[idx]!)) {
+      break;
+    }
+    detailLines.push(lines[idx]!);
+  }
+  return detailLines.join('\n');
+};
+
+type NormalizedOceanBaseFullScanOptions = {
+  allowedCoveringIndexes: readonly OceanBaseAllowedFullScanIndex[];
+  exactCountTargets: readonly OceanBaseAllowedUnfilteredFullScan[];
+  reversePaginationTargets: readonly OceanBaseAllowedUnfilteredFullScan[];
+  hasUnfilteredExceptionTargets: boolean;
+};
+
+const normalizeOceanBaseFullScanOptions = (
+  options?: OceanBaseExplainFullScanOptions
+): NormalizedOceanBaseFullScanOptions => {
+  const exactCountTargets = normalizeUnfilteredFullScanTargets(
+    options?.allowedUnfilteredFullScans?.exactCount,
+    'exactCount'
+  );
+  const reversePaginationTargets = normalizeUnfilteredFullScanTargets(
+    options?.allowedUnfilteredFullScans?.reversePagination,
+    'reversePagination'
+  );
+  return {
+    allowedCoveringIndexes: options?.allowedCoveringIndexes ?? [],
+    exactCountTargets,
+    reversePaginationTargets,
+    hasUnfilteredExceptionTargets:
+      exactCountTargets.length > 0 || reversePaginationTargets.length > 0
+  };
+};
+
+/**
+ * 校验已解析计划中的全部 `TABLE FULL SCAN` 算子，仅返回逐个校验通过的扫描记录供规则匹配。
+ */
+const validateOceanBasePlanFullScans = ({
+  entry,
+  parsedPlan,
+  options
+}: {
+  entry: OceanBaseExplainPlanEntry;
+  parsedPlan: ParsedOceanBasePlan;
+  options: NormalizedOceanBaseFullScanOptions;
+}): readonly OceanBasePlanScan[] => {
+  if (parsedPlan.hasUnparseableFullScan) {
+    throw new Error(
+      `OceanBase EXPLAIN contains unparseable TABLE FULL SCAN for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+    );
+  }
+  if (parsedPlan.fullScanOperators.length === 0) {
+    return [];
   }
 
-  const allowed = options?.allowedCoveringIndexes ?? [];
-  if (allowed.length === 0) {
+  const { allowedCoveringIndexes, exactCountTargets, reversePaginationTargets } = options;
+  if (allowedCoveringIndexes.length === 0 && !options.hasUnfilteredExceptionTargets) {
     throw new Error(
       `OceanBase EXPLAIN detected TABLE FULL SCAN for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
     );
   }
 
-  // SeekDB 计划表形如 `|1 |TABLE FULL SCAN |table(index_name[,Reverse]) |...|`，
-  // 详情段以 `<id> - ` 开头，仅允许显式登记的窄覆盖二级索引且 `is_index_back=false`。
-  const lines = entry.plan.split('\n');
-  let matchedOperatorLine = false;
-  for (const line of lines) {
-    if (!/TABLE FULL SCAN/i.test(line)) {
-      continue;
-    }
-    const rowMatch = line.match(/^\|\s*(\d+)\s*\|[\s│├└─]*TABLE FULL SCAN\s*\|\s*([^|\s]+)\s*\|/i);
-    if (rowMatch === null || rowMatch[1] === undefined || rowMatch[2] === undefined) {
-      throw new Error(
-        `OceanBase EXPLAIN contains unparseable TABLE FULL SCAN for SQL:\n${entry.sql}\nLine: ${line}\nPlan:\n${entry.plan}`
-      );
-    }
-    matchedOperatorLine = true;
-    const opId = rowMatch[1];
-    const scanTarget = rowMatch[2];
-    const targetMatch = scanTarget.match(/^([A-Za-z0-9_]+)\(([A-Za-z0-9_]+)(?:,Reverse)?\)$/);
-    const targetTable = targetMatch?.[1];
-    const targetIndex = targetMatch?.[2];
-    const isAllowedIndex =
+  const exactCountSql = parseExactCountExceptionSql(entry.sql);
+  const reversePaginationSql = parseReversePaginationExceptionSql(entry.sql);
+  const validatedFullScans: OceanBasePlanScan[] = [];
+  let usedUnfilteredException = false;
+
+  for (const operator of parsedPlan.fullScanOperators) {
+    const { opId, scanTarget, table: targetTable, indexName: targetIndex, isReverse } = operator;
+    const getDetailBlock = (): string => {
+      const detailBlock = extractTableFullScanDetail(parsedPlan.lines, opId);
+      if (detailBlock === null) {
+        throw new Error(
+          `OceanBase EXPLAIN missing operator detail block for TABLE FULL SCAN op ${opId} on "${scanTarget}"\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      return detailBlock;
+    };
+    const recordValidatedScan = (): void => {
+      if (targetTable !== undefined && targetIndex !== undefined) {
+        validatedFullScans.push({ table: targetTable, index: targetIndex });
+      }
+    };
+
+    const isAllowedCoveringIndex =
       targetTable !== undefined &&
       targetIndex !== undefined &&
-      allowed.some((item) => item.table === targetTable && item.indexNames.includes(targetIndex));
-    if (!isAllowedIndex) {
+      allowedCoveringIndexes.some(
+        (item) => item.table === targetTable && item.indexNames.includes(targetIndex)
+      );
+    const coveringDetailBlock = isAllowedCoveringIndex ? getDetailBlock() : null;
+    if (coveringDetailBlock !== null && /\bis_index_back=false\b/i.test(coveringDetailBlock)) {
+      recordValidatedScan();
+      continue;
+    }
+
+    const exactCountTargetMatched = exactCountTargets.some((item) =>
+      matchesUnfilteredFullScanTarget(item, operator)
+    );
+    const reversePaginationTargetMatched = reversePaginationTargets.some((item) =>
+      matchesUnfilteredFullScanTarget(item, operator)
+    );
+    const isExactCountSqlShape = exactCountSql !== null && exactCountSql.table === targetTable;
+    const isReversePaginationSqlShape =
+      reversePaginationSql !== null && reversePaginationSql.table === targetTable;
+
+    if (exactCountTargetMatched && isExactCountSqlShape) {
+      // 例外 1：仅允许无 WHERE/GROUP BY/JOIN 的精确 COUNT(*) 覆盖二级索引下推。
+      if (isReverse) {
+        throw new Error(
+          `OceanBase EXPLAIN unfiltered COUNT(*) exception only allows unfiltered SELECT COUNT(*) FROM "${targetTable}" with a non-Reverse covering index scan for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      const detailBlock = getDetailBlock();
+      if (parsedPlan.hasSortOperator) {
+        throw new Error(
+          `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" contains disallowed SORT operator under unfiltered COUNT(*) exception\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      if (!/\bis_index_back=false\b/i.test(detailBlock)) {
+        throw new Error(
+          `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" under unfiltered COUNT(*) exception requires is_index_back=false\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      if (!UNFILTERED_COUNT_PUSHDOWN_RE.test(detailBlock)) {
+        throw new Error(
+          `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" under unfiltered COUNT(*) exception requires pushdown_aggregation([T_FUN_COUNT(*)])\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      usedUnfilteredException = true;
+      recordValidatedScan();
+      continue;
+    }
+
+    if (reversePaginationTargetMatched && isReversePaginationSqlShape) {
+      // 例外 2：仅允许无 WHERE（禁止伪谓词）的稳定逆序分页走 fg_* 索引倒扫 + limit 下推且无 SORT。
+      if (!isReverse) {
+        throw new Error(
+          `OceanBase EXPLAIN unfiltered reverse pagination exception only allows unfiltered SELECT ... FROM "${targetTable}" ORDER BY <col1> DESC [, <col2> DESC ...], _id DESC LIMIT n [OFFSET m] with a Reverse index scan for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      const detailBlock = getDetailBlock();
+      if (parsedPlan.hasSortOperator) {
+        throw new Error(
+          `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" contains disallowed SORT operator under unfiltered reverse pagination exception\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      if (!/\blimit\(\s*[1-9]\d*\s*\)/i.test(detailBlock)) {
+        throw new Error(
+          `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" under unfiltered reverse pagination exception requires limit(N) in operator details\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      usedUnfilteredException = true;
+      recordValidatedScan();
+      continue;
+    }
+
+    if (exactCountTargetMatched || reversePaginationTargetMatched) {
+      const matchedKinds = [
+        ...(exactCountTargetMatched ? ['unfiltered COUNT(*) exception'] : []),
+        ...(reversePaginationTargetMatched ? ['unfiltered reverse pagination exception'] : [])
+      ].join(' / ');
       throw new Error(
-        `OceanBase EXPLAIN detected disallowed TABLE FULL SCAN on "${scanTarget}" for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        `OceanBase EXPLAIN ${matchedKinds} target matched "${scanTarget}" but SQL shape is invalid for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
       );
     }
 
-    const detailStartIdx = lines.findIndex((candidate) =>
-      new RegExp(`^\\s*${opId}\\s*-\\s`).test(candidate)
-    );
-    if (detailStartIdx === -1) {
-      throw new Error(
-        `OceanBase EXPLAIN missing operator detail block for TABLE FULL SCAN op ${opId} on "${scanTarget}"\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
-      );
-    }
-    const detailLines: string[] = [];
-    for (let idx = detailStartIdx; idx < lines.length; idx += 1) {
-      if (idx > detailStartIdx && /^\s*\d+\s*-\s/.test(lines[idx]!)) {
-        break;
-      }
-      detailLines.push(lines[idx]!);
-    }
-    if (!/is_index_back=false\b/i.test(detailLines.join('\n'))) {
+    if (isAllowedCoveringIndex) {
       throw new Error(
         `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" is missing is_index_back=false\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
       );
     }
-  }
 
-  if (!matchedOperatorLine) {
     throw new Error(
-      `OceanBase EXPLAIN detected unexpected TABLE FULL SCAN text for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+      `OceanBase EXPLAIN detected disallowed TABLE FULL SCAN on "${scanTarget}" for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
     );
   }
+
+  if (usedUnfilteredException && parsedPlan.fullScanOperators.length > 1) {
+    throw new Error(
+      `OceanBase EXPLAIN allowedUnfilteredFullScans allows only one TABLE FULL SCAN operator for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+    );
+  }
+  return validatedFullScans;
+};
+
+/**
+ * 校验单条 OceanBase/SeekDB `EXPLAIN` 计划文本未触发未豁免的 `TABLE FULL SCAN`。
+ * - 显式提供 `allowedCoveringIndexes` 时，允许目标表上无回表（`is_index_back=false`）的窄覆盖二级索引扫描；
+ * - 显式提供 `allowedUnfilteredFullScans` 时，仅允许两类固化窄例外：
+ *   无 `WHERE` 精确 `COUNT(*)` 覆盖索引下推（`is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])`，无 `SORT`）
+ *   与无 `WHERE` 稳定逆序分页 `fg_*` 索引倒扫（`Reverse`、`limit(N)`、无 `SORT`）；
+ * - 仅解析计划树算子行（忽略 `Outputs & filters:` 文本），始终拒绝裸基表全扫、`PRIMARY` 全扫与未登记索引全扫。
+ */
+export const assertOceanBasePlanNoFullTableScan = (
+  entry: OceanBaseExplainPlanEntry,
+  options?: OceanBaseExplainFullScanOptions
+): void => {
+  if (entry.plan.trim().length === 0) {
+    throw new Error(`OceanBase EXPLAIN returned an empty plan for SQL:\n${entry.sql}`);
+  }
+  const normalizedOptions = normalizeOceanBaseFullScanOptions(options);
+  const parsedPlan = parseOceanBaseExplainPlan(entry.plan);
+  validateOceanBasePlanFullScans({ entry, parsedPlan, options: normalizedOptions });
 };
 
 /**
@@ -1151,7 +1559,8 @@ export const createOceanBaseExplainCapture = <TDatabase>({
       const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
       const entry: OceanBaseExplainPlanEntry = { sql: query.sql, plan };
       assertOceanBasePlanNoFullTableScan(entry, {
-        allowedCoveringIndexes: options?.allowedCoveringIndexes
+        allowedCoveringIndexes: options?.allowedCoveringIndexes,
+        allowedUnfilteredFullScans: options?.allowedUnfilteredFullScans
       });
       results.push(entry);
     }
@@ -1181,45 +1590,7 @@ export type OceanBaseExplainPlanRule = {
   label: string;
 };
 
-const extractPlanTreeSection = (plan: string): string => {
-  const outputsIdx = plan.search(/^[ \t]*Outputs[ \t]*&[ \t]*filters[ \t]*:/im);
-  return outputsIdx === -1 ? plan : plan.slice(0, outputsIdx);
-};
-
-const extractPlanScans = (
-  planTree: string
-): { fullScans: string[]; scans: Array<{ table: string; index: string }> } => {
-  const fullScans: string[] = [];
-  const scans: Array<{ table: string; index: string }> = [];
-  for (const line of planTree.split(/\r?\n/)) {
-    // 严格锚定 SeekDB/OceanBase 计划树算子行，忽略非算子文本与 Outputs & filters。
-    if (!/^\|[ \t]*\d+[ \t]*\|/.test(line)) {
-      continue;
-    }
-    const cols = line.split('|');
-    const operator = (cols[2] ?? '').trim();
-    const name = (cols[3] ?? '').trim();
-    if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
-      fullScans.push(line.trim());
-      continue;
-    }
-    if (/\bTABLE[ \t]+(?:GET|RANGE[ \t]+SCAN|SKIP[ \t]+SCAN)\b/i.test(operator)) {
-      const match = name.match(/^([A-Za-z0-9_$]+)(?:\(([A-Za-z0-9_$]+)(?:[ \t]*,[^)]*)?\))?$/);
-      if (match !== null && match[1] !== undefined) {
-        scans.push({
-          table: match[1],
-          index: match[2] ?? 'PRIMARY'
-        });
-      }
-    }
-  }
-  return { fullScans, scans };
-};
-
-const matchesScanRule = (
-  actual: { table: string; index: string },
-  rule: OceanBaseExplainScanRule
-): boolean => {
+const matchesScanRule = (actual: OceanBasePlanScan, rule: OceanBaseExplainScanRule): boolean => {
   const expectedIndexes = Array.isArray(rule.index) ? rule.index : [rule.index];
   return actual.table === rule.table && expectedIndexes.includes(actual.index);
 };
@@ -1227,24 +1598,34 @@ const matchesScanRule = (
 /**
  * 校验捕获到的非 `INSERT` SQL 数量、语句前缀及可选正则约束，并逐条核实 SeekDB/OceanBase 执行计划：
  * - 校验 `rules.length > 0` 与非空 `table` / `index`；
- * - 仅解析计划树算子行（截断 `Outputs & filters:`），显式拒绝 `TABLE FULL SCAN`；
+ * - 共用 `parseOceanBaseExplainPlan` 仅解析计划树算子行（忽略 `Outputs & filters:` 文本）：
+ *   默认拒绝任何 `TABLE FULL SCAN`，仅当声明了有效 `allowedUnfilteredFullScans` 时才把逐个校验通过的全扫算子纳入规则匹配
+ *   （`{}` / 空数组等同未启用，配置无关表或遗漏目标仍一律拒绝）；
  * - 双向核对预期与实际扫描算子，严禁漏声明或放行多余表扫描。
  */
 export const assertOceanBaseExplainEntries = async ({
   captured,
   explainQueries,
   rules,
-  label
+  label,
+  allowedUnfilteredFullScans
 }: {
   captured: readonly CompiledQuery[];
   explainQueries: OceanBaseExplainCapture['explainQueries'];
   rules: readonly OceanBaseExplainPlanRule[];
   label: string;
+  allowedUnfilteredFullScans?: OceanBaseAllowedUnfilteredFullScans;
 }): Promise<OceanBaseExplainPlanEntry[]> => {
   if (rules.length === 0) {
     throw new Error(`Expected ${label} to declare at least one EXPLAIN rule`);
   }
-  const plans = await explainQueries(captured);
+  const normalizedOptions = normalizeOceanBaseFullScanOptions(
+    allowedUnfilteredFullScans === undefined ? undefined : { allowedUnfilteredFullScans }
+  );
+  const plans = await explainQueries(
+    captured,
+    normalizedOptions.hasUnfilteredExceptionTargets ? { allowedUnfilteredFullScans } : undefined
+  );
   if (plans.length !== rules.length) {
     throw new Error(
       `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
@@ -1290,12 +1671,21 @@ export const assertOceanBaseExplainEntries = async ({
       }
     }
 
-    const planTree = extractPlanTreeSection(entry.plan);
-    const { fullScans, scans: actualScans } = extractPlanScans(planTree);
-    if (fullScans.length > 0) {
-      throw new Error(
-        `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
-      );
+    const parsedPlan = parseOceanBaseExplainPlan(entry.plan);
+    let actualScans: readonly OceanBasePlanScan[] = parsedPlan.scans;
+    if (parsedPlan.hasUnparseableFullScan || parsedPlan.fullScanOperators.length > 0) {
+      if (!normalizedOptions.hasUnfilteredExceptionTargets) {
+        throw new Error(
+          `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+        );
+      }
+      // 即使调用方传入自定义 explainQueries，也仅把逐个校验通过的全扫算子交给规则匹配。
+      const validatedFullScans = validateOceanBasePlanFullScans({
+        entry,
+        parsedPlan,
+        options: normalizedOptions
+      });
+      actualScans = [...actualScans, ...validatedFullScans];
     }
     if (actualScans.length === 0) {
       throw new Error(
