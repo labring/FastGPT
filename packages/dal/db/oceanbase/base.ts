@@ -14,12 +14,14 @@ import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/strin
 import { hashStr, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
+  DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
+import { assertValidTtlMs } from '../parse';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
 import {
   buildDbTimezoneChunks,
@@ -31,6 +33,8 @@ import type { DbDatasource, DbSession } from '../types';
 
 export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
+export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
+export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -388,6 +392,24 @@ export const sqlLikeWithEscape = (
   const lhs =
     typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
   return sql<SqlBool>`${lhs} LIKE ${sqlOceanBaseUtf8Bin(pattern)} ESCAPE '!'`;
+};
+
+/**
+ * 构造适用于 `VARBINARY` / `BINARY` / `MEDIUMBLOB` 列的显式非反斜杠 `ESCAPE '!'` 字节级 `LIKE` 条件表达式。
+ *
+ * 直接绑定 UTF-8 或原始 `Buffer`（`mysql2` 文本协议输出十六进制字面量 `X'...'`），避免 `CONVERT(... USING utf8mb4)`
+ * 导致二进制列发生隐式字符集转换而退化为 `TABLE FULL SCAN`，同时免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍
+ * 及反转字节序列经字符串往返被 U+FFFD 破坏。
+ * 调用方需先转义 `!`/`%`/`_` 字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
+ */
+export const sqlBinaryLikeWithEscape = (
+  column: string | RawBuilder<unknown>,
+  pattern: string | Buffer
+): RawBuilder<SqlBool> => {
+  const lhs =
+    typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
+  const patternBytes = Buffer.isBuffer(pattern) ? pattern : Buffer.from(pattern, 'utf8');
+  return sql<SqlBool>`${lhs} LIKE ${patternBytes} ESCAPE '!'`;
 };
 
 /**
@@ -949,6 +971,44 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
 };
 
 /**
+ * 构造基于数据库服务端 `UTC_TIMESTAMP(3)` 的毫秒精度增/减偏移 SQL 表达式（匹配连接池 `timezone: 'Z'`）。
+ * 拆分为 `DAY` / `SECOND` / `MICROSECOND`（并处理微秒→秒→天进位），避免 SeekDB 1.0.1.0 对
+ * `INTERVAL > 2_147_483_647 SECOND` 触发 1690 `ER_DATA_OUT_OF_RANGE`，同时保留毫秒/微秒精度。
+ */
+export const utcTimestampOffsetExpr = (
+  offsetMs: number,
+  direction: 'add' | 'sub' = 'add'
+): RawBuilder<Date> => {
+  assertValidTtlMs(offsetMs, { label: 'utcTimestampOffsetExpr offsetMs' });
+  const MS_PER_SECOND = 1_000;
+  const MS_PER_DAY = 86_400_000;
+  let days = Math.floor(offsetMs / MS_PER_DAY);
+  const remAfterDays = offsetMs - days * MS_PER_DAY;
+  let seconds = Math.floor(remAfterDays / MS_PER_SECOND);
+  let microseconds = Math.round((remAfterDays - seconds * MS_PER_SECOND) * 1_000);
+  if (microseconds === 1_000_000) {
+    microseconds = 0;
+    seconds += 1;
+  }
+  if (seconds === 86_400) {
+    seconds = 0;
+    days += 1;
+  }
+
+  const parts: Array<readonly ['DAY' | 'SECOND' | 'MICROSECOND', number]> = [];
+  if (days > 0) parts.push(['DAY', days]);
+  if (seconds > 0) parts.push(['SECOND', seconds]);
+  if (microseconds > 0) parts.push(['MICROSECOND', microseconds]);
+
+  const fn = direction === 'sub' ? 'DATE_SUB' : 'DATE_ADD';
+  let expr = sql<Date>`UTC_TIMESTAMP(3)`;
+  for (const [unit, value] of parts) {
+    expr = sql<Date>`${sql.raw(fn)}(${expr}, INTERVAL ${value} ${sql.raw(unit)})`;
+  }
+  return expr;
+};
+
+/**
  * 跨多个严格互斥的有序分片流执行受界 K 路归并分页：
  * - 调用方必须保证各 `partitions` 产出的数据集两两互斥（无重复项）且单分片内部按与 `compare` 一致的顺序单调产出；
  * - 每轮按全局比较器选出队首最小项（`compare(a, b) < 0` 排在前面），仅在当前流缓冲耗尽时串行拉取下一批（兼容活跃 `DbSession` 事务）；
@@ -1402,6 +1462,59 @@ export abstract class OceanBaseRepositoryBase<
     );
 
     return Number(result?.numInsertedOrUpdatedRows ?? 0n);
+  }
+
+  /**
+   * 按 `LIMIT batchSize` 循环执行批量删除，直至单批实际删除行数 `< limit`：
+   * - 无外部事务时每批自动提交，避免单笔超长删除事务，失败重试可从剩余行继续；
+   * - 外部事务内全部批次复用调用方事务连接，绝不擅自提交、完整保留回滚原子性，同时借助 `LIMIT` 防止 SeekDB 优化器在中低选择性删除上退化为全表扫描；
+   * - 传入正安全整数 `maxRows` 时限制累计删除行数（末批收窄至 `remaining + 1` 做精确越界探测）；一旦累计删除行数超过 `maxRows` 即抛出 `DbBoundedDeleteBudgetError`（`code: 'DB_OPERATION_FAILED'`），交由外层事务整体回滚（零部分提交）并由调用方改走事务外分批清理后重试。
+   */
+  protected async deleteInBoundedBatches({
+    batchSize = DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
+    maxRows,
+    executeBatch
+  }: {
+    batchSize?: number;
+    maxRows?: number;
+    executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
+  }): Promise<number> {
+    if (
+      !Number.isInteger(batchSize) ||
+      batchSize < 1 ||
+      batchSize > MAX_OCEANBASE_DELETE_BATCH_LIMIT
+    ) {
+      throw new RangeError(
+        `deleteInBoundedBatches batchSize must be an integer between 1 and ${MAX_OCEANBASE_DELETE_BATCH_LIMIT}, got ${batchSize}`
+      );
+    }
+    if (maxRows !== undefined && (!Number.isSafeInteger(maxRows) || maxRows < 1)) {
+      throw new RangeError(
+        `deleteInBoundedBatches maxRows must be a positive safe integer, got ${maxRows}`
+      );
+    }
+    let totalDeleted = 0;
+    for (;;) {
+      const limit = (() => {
+        if (maxRows === undefined) {
+          return batchSize;
+        }
+        const remaining = maxRows - totalDeleted;
+        return remaining >= batchSize ? batchSize : remaining + 1;
+      })();
+      const result = await executeBatch(limit);
+      const affected = Number(result.numDeletedRows ?? 0n);
+      totalDeleted += affected;
+      if (maxRows !== undefined && totalDeleted > maxRows) {
+        throw new DbBoundedDeleteBudgetError({
+          table: this.tableName,
+          maxRows
+        });
+      }
+      if (affected < limit) {
+        return totalDeleted;
+      }
+    }
   }
 
   /**

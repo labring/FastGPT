@@ -7,6 +7,7 @@ import resumeInheritHandler from '@/pages/api/core/ai/skill/resumeInheritPermiss
 import updateHandler from '@/pages/api/core/ai/skill/update';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -49,6 +50,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     name = 'Hybrid Skill',
     type = AgentSkillTypeEnum.skill,
     parentId = null,
+    seededImages = [],
+    failOnSql,
     app
   }: {
     /** OB-15 后鉴权查询会访问 OceanBase 身份/团队表；传入后复用共享只读鉴权夹具。 */
@@ -62,6 +65,15 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     name?: string;
     type?: AgentSkillTypeEnum;
     parentId?: string | null;
+    seededImages?: Array<{
+      _id: string;
+      team_id: string;
+      binary: Buffer;
+      metadata?: Record<string, unknown> | null;
+      create_time?: Date;
+      expired_time?: Date | null;
+    }>;
+    failOnSql?: (sql: string) => Error | undefined;
     /** OB-17 后 authApp 会读取 OceanBase `apps` 表；传入后在 mock 执行器内返回该应用行以抵达事务边界。 */
     app?: {
       _id: string;
@@ -75,55 +87,189 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     configureDalRuntime({ dialect: 'mongo' });
     const defaultGroup = await ensureHybridAuthDefaultGroup(String(owner.teamId));
     const now = new Date('2026-06-01T00:00:00Z');
-    const { db, queries } = createHybridAuthMockExecutor({
-      owner,
-      defaultGroup,
-      mockObHandler: (q) => {
-        const lowerSql = q.sql.trim().toLowerCase();
-        if (lowerSql.startsWith('select') && lowerSql.includes('from `apps`')) {
-          if (!app) {
-            return { rows: [] };
-          }
-          return {
-            rows: [
-              {
-                _id: app._id,
-                parent_id: null,
-                ancestor_ids: null,
-                team_id: app.teamId,
-                tmb_id: app.tmbId,
-                name: app.name ?? 'Hybrid App',
-                type: app.type ?? AppTypeEnum.workflow,
-                version: 'v2',
-                avatar: '/icon/logo.svg',
-                intro: '',
-                intro_is_null: 0,
-                template_id: null,
-                update_time: now,
-                update_time_is_null: 0,
-                create_time: now,
-                modules_json: [],
-                edges_json: [],
-                chat_config_json: {},
-                resource_refs_json: null,
-                plugin_data_json: null,
-                scheduled_trigger_config_json: null,
-                scheduled_trigger_next_time: null,
-                published_version_id: null,
-                inherit_permission: 1,
-                favourite: 0,
-                quick: 0,
-                is_pinned: 0,
-                pinned_at: null,
-                default_permission: null,
-                inited: 1,
-                delete_time: null
-              }
-            ]
-          };
+    const authMock = createHybridAuthMockExecutor({ owner, defaultGroup });
+    type MockTmpDataRow = {
+      _id: string;
+      data_id: Buffer;
+      data: string | null;
+      data_is_null: number;
+      expire_at: Date;
+    };
+    type MockImageRow = {
+      _id: string;
+      team_id: string;
+      create_time: Date;
+      expired_time: Date | null;
+      binary: Buffer;
+      metadata: string | null;
+      metadata_is_null: number;
+    };
+    const committedTmpDataById = new Map<string, MockTmpDataRow>();
+    const committedTmpDataByDataId = new Map<string, MockTmpDataRow>();
+    const committedImagesById = new Map<string, MockImageRow>();
+    for (const img of seededImages) {
+      const hasMetadata = img.metadata !== undefined && img.metadata !== null;
+      committedImagesById.set(img._id, {
+        _id: img._id,
+        team_id: img.team_id,
+        create_time: img.create_time ?? now,
+        expired_time: img.expired_time ?? null,
+        binary: img.binary,
+        metadata: hasMetadata
+          ? JSON.stringify(img.metadata)
+          : img.metadata === null
+            ? 'null'
+            : null,
+        metadata_is_null: img.metadata === undefined ? 1 : 0
+      });
+    }
+    const committedInsertedSkills: Array<{ _id: string; avatar: string | null }> = [];
+    const queries: ReturnType<typeof createMockOceanBaseKysely>['queries'] = [];
+    const txLogs: string[][] = [];
+
+    const replaceMap = <K, V>(target: Map<K, V>, source: Map<K, V>) => {
+      target.clear();
+      for (const [k, v] of source) {
+        target.set(k, v);
+      }
+    };
+
+    const createSqlHandler =
+      ({
+        tmpDataById,
+        tmpDataByDataId,
+        imagesById,
+        insertedSkills,
+        txLog
+      }: {
+        tmpDataById: Map<string, MockTmpDataRow>;
+        tmpDataByDataId: Map<string, MockTmpDataRow>;
+        imagesById: Map<string, MockImageRow>;
+        insertedSkills: Array<{ _id: string; avatar: string | null }>;
+        txLog?: string[];
+      }) =>
+      async (q: (typeof queries)[number]) => {
+        queries.push(q);
+        txLog?.push(q.sql);
+        const injectedError = failOnSql?.(q.sql);
+        if (injectedError) {
+          throw injectedError;
         }
-        if (lowerSql.startsWith('select') && lowerSql.includes('from `app_versions`')) {
-          return { rows: [] };
+        if (q.sql.includes('`tmp_datas`')) {
+          const lowerSql = q.sql.trim().toLowerCase();
+          if (lowerSql.startsWith('insert into `tmp_datas`')) {
+            const id = String(q.parameters[0]);
+            const dataIdBuf = Buffer.isBuffer(q.parameters[1])
+              ? q.parameters[1]
+              : Buffer.from(String(q.parameters[1]), 'utf8');
+            const rawData = q.parameters[2];
+            const isNull = rawData === null || rawData === undefined;
+            const row: MockTmpDataRow = {
+              _id: id,
+              data_id: dataIdBuf,
+              data: isNull
+                ? null
+                : Buffer.isBuffer(rawData)
+                  ? rawData.toString('utf8')
+                  : String(rawData),
+              data_is_null: isNull ? 1 : 0,
+              expire_at: new Date(Date.now() + 300_000)
+            };
+            tmpDataById.set(id, row);
+            tmpDataByDataId.set(dataIdBuf.toString('utf8'), row);
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('update `tmp_datas`')) {
+            const id = String(q.parameters[q.parameters.length - 1]);
+            const existing = tmpDataById.get(id);
+            if (!existing) {
+              return { rows: [], numAffectedRows: 0n };
+            }
+            const rawData = q.parameters[0];
+            const isNull = rawData === null || rawData === undefined;
+            existing.data = isNull
+              ? null
+              : Buffer.isBuffer(rawData)
+                ? rawData.toString('utf8')
+                : String(rawData);
+            existing.data_is_null = isNull ? 1 : 0;
+            existing.expire_at = new Date(Date.now() + 300_000);
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('delete from `tmp_datas`')) {
+            const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
+            const existing = targetBuf
+              ? tmpDataByDataId.get(targetBuf.toString('utf8'))
+              : undefined;
+            if (!existing) {
+              return { rows: [], numAffectedRows: 0n };
+            }
+            tmpDataByDataId.delete(existing.data_id.toString('utf8'));
+            tmpDataById.delete(existing._id);
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('select')) {
+            const row = lowerSql.includes('where `_id` = ?')
+              ? tmpDataById.get(String(q.parameters[0]))
+              : (() => {
+                  const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
+                  return targetBuf ? tmpDataByDataId.get(targetBuf.toString('utf8')) : undefined;
+                })();
+            return { rows: row ? [row] : [] };
+          }
+        }
+        if (q.sql.includes('`images`')) {
+          const lowerSql = q.sql.trim().toLowerCase();
+          if (lowerSql.startsWith('select')) {
+            const targetId = String(q.parameters[0]);
+            const row = imagesById.get(targetId);
+            if (!row) {
+              return { rows: [] };
+            }
+            if (lowerSql.includes('`team_id` = ?')) {
+              const targetTeamId = String(q.parameters[q.parameters.length - 1]);
+              if (row.team_id !== targetTeamId) {
+                return { rows: [] };
+              }
+            }
+            return { rows: [{ ...row, __db_now: new Date() }] };
+          }
+          if (lowerSql.startsWith('insert into `images`')) {
+            const id = String(q.parameters[0]);
+            const rowTeamId = String(q.parameters[1]);
+            const createTime = q.parameters[3] instanceof Date ? q.parameters[3] : new Date();
+            const expiredTime = q.parameters[4] instanceof Date ? q.parameters[4] : null;
+            const binary = Buffer.isBuffer(q.parameters[5])
+              ? q.parameters[5]
+              : Buffer.from(String(q.parameters[5]));
+            const rawMeta = q.parameters[6];
+            const isNull = rawMeta === null || rawMeta === undefined;
+            imagesById.set(id, {
+              _id: id,
+              team_id: rowTeamId,
+              create_time: createTime,
+              expired_time: expiredTime,
+              binary,
+              metadata: isNull
+                ? null
+                : Buffer.isBuffer(rawMeta)
+                  ? rawMeta.toString('utf8')
+                  : String(rawMeta),
+              metadata_is_null: isNull ? 1 : 0
+            });
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('delete from `images`')) {
+            const deleted = imagesById.delete(String(q.parameters[0])) ? 1n : 0n;
+            return { rows: [], numAffectedRows: deleted };
+          }
+        }
+        if (q.sql.startsWith('insert into `agent_skills`')) {
+          insertedSkills.push({
+            _id: String(q.parameters[0]),
+            avatar: typeof q.parameters[6] === 'string' ? q.parameters[6] : null
+          });
+          return { rows: [], numAffectedRows: 1n };
         }
         if (q.sql.includes('from `agent_skills_versions`')) {
           if (!versionId || !skillId || !tmbId) {
@@ -175,11 +321,109 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         if (q.sql.includes('from `agent_skill_categories`')) {
           return { rows: [] };
         }
+        const lowerSql = q.sql.trim().toLowerCase();
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `apps`')) {
+          if (!app) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: app._id,
+                parent_id: null,
+                ancestor_ids: null,
+                team_id: app.teamId,
+                tmb_id: app.tmbId,
+                name: app.name ?? 'Hybrid App',
+                type: app.type ?? AppTypeEnum.workflow,
+                version: 'v2',
+                avatar: '/icon/logo.svg',
+                intro: '',
+                intro_is_null: 0,
+                template_id: null,
+                update_time: now,
+                update_time_is_null: 0,
+                create_time: now,
+                modules_json: [],
+                edges_json: [],
+                chat_config_json: {},
+                resource_refs_json: null,
+                plugin_data_json: null,
+                scheduled_trigger_config_json: null,
+                scheduled_trigger_next_time: null,
+                published_version_id: null,
+                inherit_permission: 1,
+                favourite: 0,
+                quick: 0,
+                is_pinned: 0,
+                pinned_at: null,
+                default_permission: null,
+                inited: 1,
+                delete_time: null
+              }
+            ]
+          };
+        }
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `app_versions`')) {
+          return { rows: [] };
+        }
+        if (
+          lowerSql.startsWith('select') &&
+          (lowerSql.includes('from `team_members`') ||
+            lowerSql.includes('from `teams`') ||
+            lowerSql.includes('from `users`') ||
+            lowerSql.includes('from `resource_permissions`') ||
+            lowerSql.includes('from `account_cancellation`') ||
+            lowerSql.includes('from `team_group_members`') ||
+            lowerSql.includes('from `team_member_groups`') ||
+            lowerSql.includes('from `team_org_members`'))
+        ) {
+          return authMock.db.executeQuery(q);
+        }
         return { rows: [], numAffectedRows: 1n };
-      }
-    });
+      };
 
-    const obTxSpy = vi.fn(async ({ execute }) => execute(db));
+    // 非事务执行器直接读写 committed stores 且不记入 txLogs，精确镜像真实 runtime 的 nativeTx 分支。
+    const { db: nonTxDb } = createMockOceanBaseKysely(
+      createSqlHandler({
+        tmpDataById: committedTmpDataById,
+        tmpDataByDataId: committedTmpDataByDataId,
+        imagesById: committedImagesById,
+        insertedSkills: committedInsertedSkills
+      })
+    );
+
+    const obTxSpy = vi.fn(async ({ execute }) => {
+      const txTmpDataById = new Map(
+        Array.from(committedTmpDataById.entries()).map(([key, row]) => [key, { ...row }])
+      );
+      // 让 txTmpDataByDataId 与 txTmpDataById 共享克隆后的行对象，确保同事务内的 update 立即可见。
+      const txTmpDataByDataId = new Map<string, MockTmpDataRow>();
+      for (const row of txTmpDataById.values()) {
+        txTmpDataByDataId.set(row.data_id.toString('utf8'), row);
+      }
+      const txImagesById = new Map(committedImagesById);
+      const txInsertedSkills = [...committedInsertedSkills];
+      const log: string[] = [];
+      txLogs.push(log);
+      const { db: txDb } = createMockOceanBaseKysely(
+        createSqlHandler({
+          tmpDataById: txTmpDataById,
+          tmpDataByDataId: txTmpDataByDataId,
+          imagesById: txImagesById,
+          insertedSkills: txInsertedSkills,
+          txLog: log
+        })
+      );
+      const result = await execute(txDb);
+      // 仅在事务成功提交时合并暂存状态；抛错直接丢弃暂存状态，使误走 nonTxDb 的写入真实泄漏。
+      replaceMap(committedTmpDataById, txTmpDataById);
+      replaceMap(committedTmpDataByDataId, txTmpDataByDataId);
+      replaceMap(committedImagesById, txImagesById);
+      committedInsertedSkills.length = 0;
+      committedInsertedSkills.push(...txInsertedSkills);
+      return result;
+    });
     const mongoDeps = createMongoRuntimeDeps({
       getMainClient: () => connectionMongo
     });
@@ -187,7 +431,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => db,
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as typeof nonTxDb) : nonTxDb,
       transactionRunner: obTxSpy,
       fallbackMongo: {
         mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
@@ -198,7 +443,13 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
-    return { queries, obTxSpy };
+    return {
+      queries,
+      obTxSpy,
+      txLogs,
+      imagesById: committedImagesById,
+      insertedSkills: committedInsertedSkills
+    };
   };
 
   it('fails closed before callback when saving or publishing a workflow without skills in hybrid mode, while keeping pure Mongo green', async () => {
@@ -212,7 +463,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const appId = String(app._id);
     const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
 
-    const { obTxSpy, queries } = await enableHybridRuntime({
+    const { txLogs, queries } = await enableHybridRuntime({
       owner,
       app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
     });
@@ -231,7 +482,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(String(saveRes.error)).toMatch(
       /Cannot mix oceanbase-capable and mongo-only repositories/
     );
-    expect(obTxSpy).not.toHaveBeenCalled();
+    // OB-1 后 getAuthorizedModelIds 的模型权限缓存可独立走 tmp_datas 事务，但绝不应触达应用发布或其他表。
+    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
 
     const publishRes = await Call(publishHandler, {
       auth: owner,
@@ -246,8 +498,12 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(String(publishRes.error)).toMatch(
       /Cannot mix oceanbase-capable and mongo-only repositories/
     );
-    expect(obTxSpy).not.toHaveBeenCalled();
-    expect(queries.every((q) => q.sql.trim().toLowerCase().startsWith('select'))).toBe(true);
+    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
+    expect(
+      queries
+        .filter((q) => !q.sql.includes('`tmp_datas`'))
+        .every((q) => q.sql.trim().toLowerCase().startsWith('select'))
+    ).toBe(true);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
 
     // 恢复纯 Mongo 运行时后，无技能应用的保存与正式发布均保持正常成功。
@@ -289,7 +545,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const appId = String(app._id);
     const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
     const skillId = createEntityId();
-    const { obTxSpy, queries } = await enableHybridRuntime({
+    const { txLogs, queries } = await enableHybridRuntime({
       owner,
       app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
     });
@@ -322,8 +578,12 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     expect(res.code).not.toBe(200);
     expect(String(res.error)).toMatch(/Cannot mix oceanbase-capable and mongo-only repositories/);
-    expect(obTxSpy).not.toHaveBeenCalled();
-    expect(queries.every((q) => q.sql.trim().toLowerCase().startsWith('select'))).toBe(true);
+    expect(txLogs.every((log) => log.every((s) => s.includes('`tmp_datas`')))).toBe(true);
+    expect(
+      queries
+        .filter((q) => !q.sql.includes('`tmp_datas`'))
+        .every((q) => q.sql.trim().toLowerCase().startsWith('select'))
+    ).toBe(true);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
   });
 
@@ -365,7 +625,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     ).toBe(true);
   });
 
-  it('copies skills with no/S3 avatar on OceanBase and fails closed before S3 copy for legacy Mongo avatar', async () => {
+  it('copies skills with no, S3, and legacy avatars in the same OceanBase transaction and rolls back on failure', async () => {
     const { owner } = await getFakeUsers(0);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -423,6 +683,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     copyPackageSpy.mockClear();
     prepareAvatarSpy.mockClear();
     const legacyAvatarId = createEntityId();
+    const legacyBinary = Buffer.from([137, 80, 78, 71]);
     const legacyMock = await enableHybridRuntime({
       owner,
       skillId,
@@ -430,19 +691,67 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       avatar: `/api/system/img/${legacyAvatarId}.png`,
       teamId,
       tmbId,
-      inheritPermission: false
+      inheritPermission: false,
+      seededImages: [
+        {
+          _id: legacyAvatarId,
+          team_id: teamId,
+          binary: legacyBinary,
+          metadata: { mime: 'image/png' }
+        }
+      ]
     });
     const legacyRes = await Call(copyHandler, {
       auth: owner,
       body: { skillId }
     });
-    expect(legacyRes.code).not.toBe(200);
-    expect(String(legacyRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
-    );
-    expect(copyPackageSpy).not.toHaveBeenCalled();
-    expect(prepareAvatarSpy).not.toHaveBeenCalled();
-    expect(legacyMock.obTxSpy).not.toHaveBeenCalled();
+    expect(legacyRes.code, JSON.stringify(legacyRes)).toBe(200);
+    expect(copyPackageSpy).toHaveBeenCalledTimes(1);
+    expect(prepareAvatarSpy).toHaveBeenCalledTimes(1);
+    expect(legacyMock.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(legacyMock.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    const copyTxLog = legacyMock.txLogs[0] ?? [];
+    expect(copyTxLog.some((s) => s.includes('from `images`'))).toBe(true);
+    expect(copyTxLog.some((s) => s.startsWith('insert into `images`'))).toBe(true);
+    expect(copyTxLog.some((s) => s.startsWith('insert into `agent_skills`'))).toBe(true);
+    expect(copyTxLog.some((s) => s.startsWith('insert into `agent_skills_versions`'))).toBe(true);
+    expect(copyTxLog.some((s) => s.startsWith('insert into `resource_permissions`'))).toBe(true);
+    expect(legacyMock.imagesById.size).toBe(2);
+    const copiedImageId = [...legacyMock.imagesById.keys()].find((id) => id !== legacyAvatarId);
+    expect(copiedImageId).toBeDefined();
+    expect(legacyMock.imagesById.get(copiedImageId!)?.binary.equals(legacyBinary)).toBe(true);
+
+    // 事务后续步骤失败时，同事务内复制的图片与技能记录必须一并回滚
+    const rollbackMock = await enableHybridRuntime({
+      owner,
+      skillId,
+      versionId,
+      avatar: `/api/system/img/${legacyAvatarId}.png`,
+      teamId,
+      tmbId,
+      inheritPermission: false,
+      seededImages: [
+        {
+          _id: legacyAvatarId,
+          team_id: teamId,
+          binary: legacyBinary,
+          metadata: { mime: 'image/png' }
+        }
+      ],
+      failOnSql: (sqlText) =>
+        sqlText.startsWith('insert into `agent_skills_versions`')
+          ? new Error('simulated version insert failure')
+          : undefined
+    });
+    const rollbackRes = await Call(copyHandler, {
+      auth: owner,
+      body: { skillId }
+    });
+    expect(rollbackRes.code).not.toBe(200);
+    expect(rollbackMock.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(rollbackMock.imagesById.size).toBe(1);
+    expect(rollbackMock.imagesById.has(legacyAvatarId)).toBe(true);
+    expect(rollbackMock.insertedSkills).toHaveLength(0);
   });
 
   it('moves non-inheriting and inheriting skills directly on OceanBase without commit-only timeoutScope in hybrid mode', async () => {

@@ -6,7 +6,13 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbBoundedDeleteBudgetError,
+  DbConfigurationError,
+  DbError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
@@ -16,11 +22,13 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   getOceanBaseExecutor,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   mergeSortedPartitionWindow,
@@ -37,6 +45,7 @@ import {
   sqlBitmaskOr,
   sqlBinaryEq,
   sqlBinaryIn,
+  sqlBinaryLikeWithEscape,
   sqlCaseInsensitiveContains,
   sqlIndexedBinaryEq,
   sqlLikeWithEscape,
@@ -44,7 +53,8 @@ import {
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseUtf8Bin,
+  utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -331,6 +341,14 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   checkIsInActiveTransaction(tx?: DbSession): boolean {
     return this.isInActiveTransaction(tx);
   }
+
+  deleteBounded(params: {
+    batchSize?: number;
+    maxRows?: number;
+    executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
+  }): Promise<number> {
+    return this.deleteInBoundedBatches(params);
+  }
 }
 
 describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
@@ -441,6 +459,81 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    // sqlOceanBaseJsonLiteral 接收已序列化 JSON 文本，避免对 OB-15 等调用方双重编码
+    const preEncodedCompiled = sqlOceanBaseJsonLiteral('{"k":"a\\\\b"}').compile(codecMock.db);
+    expect(preEncodedCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(preEncodedCompiled.parameters).toEqual([Buffer.from('{"k":"a\\\\b"}', 'utf8')]);
+
+    // sqlOceanBaseJson 统一绑定 UTF-8 Buffer 并显式 CAST AS JSON，不可序列化顶层值 fail-closed 抛 TypeError
+    const jsonNullCompiled = sqlOceanBaseJson(null).compile(codecMock.db);
+    expect(jsonNullCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonNullCompiled.parameters).toEqual([Buffer.from('null', 'utf8')]);
+    const jsonStringCompiled = sqlOceanBaseJson('a\\b"c').compile(codecMock.db);
+    expect(jsonStringCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonStringCompiled.parameters).toEqual([Buffer.from(JSON.stringify('a\\b"c'), 'utf8')]);
+    const jsonObjCompiled = sqlOceanBaseJson({ path: 'x\\y', q: '"' }).compile(codecMock.db);
+    expect(jsonObjCompiled.parameters).toEqual([
+      Buffer.from(JSON.stringify({ path: 'x\\y', q: '"' }), 'utf8')
+    ]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(Symbol('skip'))).toThrow(TypeError);
+
+    // utcTimestampOffsetExpr 校验正有限数及 MAX_UTC_TIMESTAMP_OFFSET_MS 安全上限，并拆分 DAY/SECOND/MICROSECOND 避免 SeekDB INT32 秒溢出
+    const addSecCompiled = utcTimestampOffsetExpr(5_000, 'add').compile(codecMock.db);
+    expect(addSecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(addSecCompiled.parameters).toEqual([5]);
+    const addMicrosCompiled = utcTimestampOffsetExpr(500, 'add').compile(codecMock.db);
+    expect(addMicrosCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MICROSECOND)');
+    expect(addMicrosCompiled.parameters).toEqual([500_000]);
+    const addBothCompiled = utcTimestampOffsetExpr(1_250, 'add').compile(codecMock.db);
+    expect(addBothCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addBothCompiled.parameters).toEqual([1, 250_000]);
+    const subBothCompiled = utcTimestampOffsetExpr(1_250, 'sub').compile(codecMock.db);
+    expect(subBothCompiled.sql).toBe(
+      'DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(subBothCompiled.parameters).toEqual([1, 250_000]);
+    const addDaySecMicroCompiled = utcTimestampOffsetExpr(86_401_250, 'add').compile(codecMock.db);
+    expect(addDaySecMicroCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addDaySecMicroCompiled.parameters).toEqual([1, 1, 250_000]);
+    const carrySecCompiled = utcTimestampOffsetExpr(1_999.9996, 'add').compile(codecMock.db);
+    expect(carrySecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(carrySecCompiled.parameters).toEqual([2]);
+    const carryDayCompiled = utcTimestampOffsetExpr(86_399_999.9996, 'add').compile(codecMock.db);
+    expect(carryDayCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(carryDayCompiled.parameters).toEqual([1]);
+    const subMicroOnlyCompiled = utcTimestampOffsetExpr(0.0001, 'sub').compile(codecMock.db);
+    expect(subMicroOnlyCompiled.sql).toBe('UTC_TIMESTAMP(3)');
+    expect(subMicroOnlyCompiled.parameters).toEqual([]);
+    const maxAddCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'add').compile(
+      codecMock.db
+    );
+    expect(maxAddCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxAddCompiled.parameters).toEqual([36_500]);
+    const maxSubCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'sub').compile(
+      codecMock.db
+    );
+    expect(maxSubCompiled.sql).toBe('DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxSubCompiled.parameters).toEqual([36_500]);
+    for (const invalidOffset of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      MAX_UTC_TIMESTAMP_OFFSET_MS + 1,
+      1e15,
+      Number.MAX_SAFE_INTEGER
+    ]) {
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'add')).toThrow(RangeError);
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'sub')).toThrow(RangeError);
+    }
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
@@ -910,6 +1003,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(OCEANBASE_LIKE_ESCAPE_CHAR).toBe('!');
     expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
     expect(() => sqlLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
+    expect(() => sqlBinaryLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
 
     const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const likeSql = mockDb
@@ -921,6 +1015,15 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "`code` LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(likeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
+
+    const binaryLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryLikeWithEscape('code', `${escapeOceanBaseLikePattern('100%_!\\')}%`))
+      .compile();
+    expect(binaryLikeSql.sql).toContain("`code` LIKE ? ESCAPE '!'");
+    expect(binaryLikeSql.sql).not.toContain('CONVERT(');
+    expect(binaryLikeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
 
     const rawLikeSql = mockDb
       .selectFrom('ob_helper_items')
@@ -2262,6 +2365,128 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('bounds deletes in deleteInBoundedBatches for both non-tx and external tx callers with fail-closed batchSize', async () => {
+    const mock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    const repo = new TestHelperOceanBaseRepository();
+
+    expect(DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE).toBe(500);
+    for (const invalidSize of [0, -5, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(
+        repo.deleteBounded({
+          batchSize: invalidSize,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const nonTxLimits: number[] = [];
+    const sequence = [500n, 500n, 50n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          nonTxLimits.push(limit);
+          return { numDeletedRows: sequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1050);
+    expect(nonTxLimits).toEqual([500, 500, 500]);
+
+    const txLimits: number[] = [];
+    const txSequence = [500n, 500n, 200n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          txLimits.push(limit);
+          return { numDeletedRows: txSequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1200);
+    expect(txLimits).toEqual([500, 500, 500]);
+
+    let calls = 0;
+    await expect(
+      repo.deleteBounded({
+        batchSize: 500,
+        executeBatch: async () => {
+          calls += 1;
+          if (calls === 2) {
+            throw new Error('mid-batch failure');
+          }
+          return { numDeletedRows: 500n };
+        }
+      })
+    ).rejects.toThrow('mid-batch failure');
+    expect(calls).toBe(2);
+
+    for (const invalidMaxRows of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        repo.deleteBounded({
+          maxRows: invalidMaxRows,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const exactLimits: number[] = [];
+    const exactSeq = [500n, 500n, 0n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exactLimits.push(limit);
+          return { numDeletedRows: exactSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(1_000);
+    expect(exactLimits).toEqual([500, 500, 1]);
+
+    const partialLimits: number[] = [];
+    const partialSeq = [500n, 250n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 750,
+        executeBatch: async (limit) => {
+          partialLimits.push(limit);
+          return { numDeletedRows: partialSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(750);
+    expect(partialLimits).toEqual([500, 251]);
+
+    const exceededLimits: number[] = [];
+    const exceededSeq = [500n, 500n, 1n];
+    await expect(
+      repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exceededLimits.push(limit);
+          return { numDeletedRows: exceededSeq.shift() ?? 0n };
+        }
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DbBoundedDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.maxRows === 1_000
+    );
+    expect(exceededLimits).toEqual([500, 500, 1]);
+
+    expect(
+      await repo.deleteBounded({
+        maxRows: Number.MAX_SAFE_INTEGER,
+        executeBatch: async (limit) => {
+          expect(limit).toBe(500);
+          return { numDeletedRows: 12n };
+        }
+      })
+    ).toBe(12);
   });
 
   it('compiles sqlIndexedBinaryEq with Buffer parameters, rejects invalid identifiers, and avoids backslashes', () => {

@@ -1,12 +1,12 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbBoundedDeleteBudgetError, DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
-import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -32,6 +32,11 @@ import {
   WritePermissionVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import {
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError
+} from '@fastgpt/service/support/permission/model/cache';
+import { getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import {
   ResourcePermissionService,
   resourcePermissionService
@@ -279,11 +284,13 @@ describe('ResourcePermissionService L0 unit tests (constructor DI fake repo)', (
       });
       expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(3, {
         teamId,
-        tx: managedTx.session
+        tx: managedTx.session,
+        maxRows: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS
       });
       expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(4, {
         teamId: otherTeamId,
-        tx: managedTx.session
+        tx: managedTx.session,
+        maxRows: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS
       });
       expect(invalidateMemberModelsCache).toHaveBeenNthCalledWith(5, {
         teamId,
@@ -908,7 +915,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     }
   });
 
-  it('declares TmpDataRepoToken in self-started transactions that can invalidate model auth cache', async () => {
+  it('declares TmpDataRepoToken only in model-touching self-started transactions', async () => {
     const localTeamId = createEntityId();
     const tmbId = createEntityId();
     const modelId = createEntityId();
@@ -1359,6 +1366,105 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       txSpy.mockRestore();
       await closeDbRuntime();
       configureDalRuntime({ dialect: 'mongo' });
+    }
+  });
+
+  it('shares cumulative cache delete budget across multiple teams in deleteCollaboratorPermissions (rollback with outer tx, auto-recover without outer tx)', async () => {
+    const teamIds = [createEntityId(), createEntityId(), createEntityId()];
+    const controlTeamId = createEntityId();
+    const groupId = createEntityId();
+    const modelId = createEntityId();
+    const expireAt = new Date(Date.now() + 600_000);
+    const cacheCounts = [600, 600, 5] as const;
+
+    const tmpDataCol = getTmpDataCollection();
+    const countTeamCache = (tid: string) =>
+      tmpDataCol.countDocuments({ dataId: new RegExp(`^my_models--${tid}--`) });
+
+    await clearResourcePermissionCollection();
+    await tmpDataCol.deleteMany({ dataId: /^my_models--/ });
+    try {
+      await insertResourcePermissionDocs([
+        ...teamIds.map((tid) => ({
+          teamId: tid,
+          resourceType: PerResourceTypeEnum.model,
+          resourceId: modelId,
+          groupId,
+          permission: ReadRoleVal
+        })),
+        {
+          teamId: controlTeamId,
+          resourceType: PerResourceTypeEnum.model,
+          resourceId: modelId,
+          groupId: createEntityId(),
+          permission: ReadRoleVal
+        }
+      ]);
+
+      await tmpDataCol.insertMany([
+        ...teamIds.flatMap((tid, teamIdx) =>
+          Array.from({ length: cacheCounts[teamIdx] }, (_, i) => ({
+            dataId: `my_models--${tid}--m-${i}`,
+            data: { teamId: tid, tmbId: `m-${i}`, modelIds: [modelId] },
+            expireAt
+          }))
+        ),
+        ...Array.from({ length: 2 }, (_, i) => ({
+          dataId: `my_models--${controlTeamId}--m-${i}`,
+          data: { teamId: controlTeamId, tmbId: `m-${i}`, modelIds: [modelId] },
+          expireAt
+        }))
+      ]);
+
+      // 1. 外传 tx 时，累计删除 600 + 600 + 5 > 1,000，整笔事务回滚三队 ACL 与全部 1,205 条缓存。
+      await expect(
+        runInTransaction(
+          (tx) =>
+            resourcePermissionService.deleteCollaboratorPermissions({
+              collaborator: { groupId },
+              tx
+            }),
+          { repos: [ResourcePermissionRepoToken, TmpDataRepoToken] }
+        )
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof MemberModelsCacheDeleteBudgetError &&
+          error instanceof DbBoundedDeleteBudgetError &&
+          error.teamIds.length === 3 &&
+          teamIds.every((tid) => error.teamIds.includes(tid))
+      );
+
+      for (const [idx, tid] of teamIds.entries()) {
+        expect(await countTeamCache(tid)).toBe(cacheCounts[idx]);
+      }
+      expect(await countTeamCache(controlTeamId)).toBe(2);
+      expect(
+        await countResourcePermissionDocs({
+          resourceType: PerResourceTypeEnum.model,
+          groupId
+        })
+      ).toBe(3);
+
+      // 2. 不传外层 tx 时，由自身事务恢复路径分批清理全部三队缓存并原子完成删除，对照团队完好。
+      expect(MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS).toBe(1_000);
+      expect(
+        await resourcePermissionService.deleteCollaboratorPermissions({
+          collaborator: { groupId }
+        })
+      ).toBe(3);
+      for (const tid of teamIds) {
+        expect(await countTeamCache(tid)).toBe(0);
+      }
+      expect(await countTeamCache(controlTeamId)).toBe(2);
+      expect(
+        await countResourcePermissionDocs({
+          resourceType: PerResourceTypeEnum.model,
+          groupId
+        })
+      ).toBe(0);
+    } finally {
+      await clearResourcePermissionCollection();
+      await tmpDataCol.deleteMany({ dataId: /^my_models--/ });
     }
   });
 });

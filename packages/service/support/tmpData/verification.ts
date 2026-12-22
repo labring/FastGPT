@@ -60,13 +60,8 @@ export type VerificationConsumeContext<T extends Type> = {
   tx: DbSession;
 };
 
+/** 消费事务选项：调用方须声明回调内（含被调函数）实际访问的仓储 Token，由 DAL 自动推导事务方言。 */
 export type VerificationConsumeOptions = {
-  /**
-   * 声明事务回调内（含被调函数）实际访问的仓储 Token。
-   * 将与 TmpDataRepoToken 合并后交给 runInTransaction 推导事务方言：
-   * - 纯材料消费（未传额外 repos）仍由 [TmpDataRepoToken] 推导为 Mongo；
-   * - 若包含已迁 OceanBase 的双引擎仓储，混合模式下在回调前 fail-closed 抛 DbConfigurationError。
-   */
   repos?: readonly DialectAwareRepoToken[];
 };
 
@@ -175,23 +170,18 @@ const toMaterialTupleFor = <Types extends readonly Type[]>(
 
 /**
  * 在同一事务内消费多个互相绑定的验证材料。
- * 事务方言由 TmpDataRepoToken 与调用方声明的 options.repos 共同推导：
- * 纯材料消费仍走 Mongo，混合模式下若回调涉及已迁 OceanBase 的仓储会在进入回调前拒绝。
  * 任一材料不存在、过期或已被并发请求消费，整个事务都会回滚。
  * params 与回调 materials 按位置逐位绑定类型，交换 params 顺序会在编译期报错。
+ * 事务方言由 `[TmpDataRepoToken, ...(options?.repos ?? [])]` 自动推导；混合模式下若回调混入未适配仓储将在回调前 fail-closed。
  */
 const consumeManyInTransaction = async <Types extends readonly Type[], R>(
   params: { [K in keyof Types]: VerificationConsumeParams<Types[K]> },
   handler: (context: VerificationConsumeManyContextFor<Types>) => Promise<R>,
   options?: VerificationConsumeOptions
 ): Promise<R> => {
-  const repos = options?.repos?.length
-    ? Array.from(new Set([TmpDataRepoToken, ...options.repos]))
-    : [TmpDataRepoToken];
-
   return runInTransaction(
     async (tx) => {
-      // MongoDB 不允许在同一事务会话上并行执行操作，按材料顺序串行读取。
+      // 同一事务会话内按材料顺序串行读取，兼容 MongoDB 禁并行约束并保持确定性错误顺序。
       const records: (VerificationRecord | null)[] = [];
       for (const item of params) {
         records.push(await findActiveRecord(item, tx));
@@ -218,7 +208,9 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
 
       return result;
     },
-    { repos, timeoutScope: 'commit' }
+    {
+      repos: Array.from(new Set([TmpDataRepoToken, ...(options?.repos ?? [])]))
+    }
   );
 };
 

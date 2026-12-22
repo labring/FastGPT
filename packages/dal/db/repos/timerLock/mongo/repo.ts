@@ -8,6 +8,7 @@ import {
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
+import { assertValidTtlMs } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -84,6 +85,7 @@ export class MongoTimerLockRepository
   }): Promise<AcquiredTimerLockDTO | null> {
     const txOpts = this.txOpts(tx);
     const parsed = AcquireTimerLockWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs, { integer: true });
     const id = parsed._id ?? createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
     // 只有已开启活跃事务的会话才会受 E11000 中止事务语义影响；普通 startSession() 走单次原子 upsert 并透传 session。

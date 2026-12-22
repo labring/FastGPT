@@ -186,14 +186,22 @@ describe('login verification service', () => {
       ttlPreset: 'medium'
     });
 
+    const consumeManySpy = vi.spyOn(verification, 'consumeManyInTransaction');
     const handler = vi.fn(async ({ challenge: material }: { challenge: { userId: string } }) => {
       expect(material.userId).toBe('user-id');
       return { loggedIn: true };
     });
 
     await expect(
-      consumeLoginVerification({ challenge: challenge.challenge, code }, handler)
+      consumeLoginVerification(
+        { challenge: challenge.challenge, code, repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS },
+        handler
+      )
     ).resolves.toEqual({ loggedIn: true });
+    expect(consumeManySpy).toHaveBeenCalledWith(expect.any(Array), expect.any(Function), {
+      repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+    });
+    consumeManySpy.mockRestore();
     expect(handler).toHaveBeenCalledTimes(1);
     expect(mocks.withUserLock).toHaveBeenCalledWith('user-id', expect.any(Function));
     expect(mocks.assertCodeVerificationConsumeRateLimit).toHaveBeenCalledWith({
@@ -334,23 +342,36 @@ describe('login verification service', () => {
 
     await withHybridOceanBaseMongoRuntime(
       async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
-        const attempt = consumeLoginVerification(
-          {
-            challenge: challenge.challenge,
-            code: '123456',
-            repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
-          },
-          handler
-        );
-        await expect(attempt).rejects.toThrow(DbConfigurationError);
-        await expect(attempt).rejects.toThrow(
-          'Cannot mix oceanbase-capable and mongo-only repositories'
-        );
-        expect(hasCallbackExecuted()).toBe(false);
-        expect(handler).not.toHaveBeenCalled();
-        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-        expect(mockOb.queries).toHaveLength(0);
+        // TmpData 已适配 OceanBase；此处模拟无执行器的混合运行时测试事务预检，仅桩化事务外 getLoginChallenge 读取。
+        const getSpy = vi.spyOn(verification, 'get').mockResolvedValueOnce({
+          userId: '507f1f77bcf86cd799439011',
+          username: 'hybrid-verify@example.com',
+          method: 'code',
+          channel: 'email',
+          target: 'hybrid-verify@example.com',
+          language: 'zh-CN'
+        });
+        try {
+          const attempt = consumeLoginVerification(
+            {
+              challenge: challenge.challenge,
+              code: '123456',
+              repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+            },
+            handler
+          );
+          await expect(attempt).rejects.toThrow(DbConfigurationError);
+          await expect(attempt).rejects.toThrow(
+            'Cannot mix oceanbase-capable and mongo-only repositories'
+          );
+          expect(hasCallbackExecuted()).toBe(false);
+          expect(handler).not.toHaveBeenCalled();
+          expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(mockOb.queries).toHaveLength(0);
+        } finally {
+          getSpy.mockRestore();
+        }
       }
     );
 

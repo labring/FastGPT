@@ -1,22 +1,23 @@
-import { Types } from 'mongoose';
+import { sql } from 'kysely';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
+  getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -24,8 +25,15 @@ import { TimerLockRepoToken } from '@fastgpt/dal/db/repos/timerLock/repo';
 import { DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/timerLock/repo.type';
 import {
   TimerLockCollectionName,
-  timerLockMongoCollection
+  timerLockMongoCollection,
+  type TimerLockMongoDoc
 } from '../../../../db/repos/timerLock/mongo/schema';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import {
+  TIMER_LOCK_OCEANBASE_DDL,
+  TimerLockTableName,
+  type TimerLockDatabase
+} from '../../../../db/repos/timerLock/oceanbase/table';
 
 /**
  * 构造相对真实墙钟未来 2 小时的逻辑基准时间。
@@ -33,59 +41,227 @@ import {
  */
 const createLogicalNow = () => new Date(Date.now() + 2 * 60 * 60 * 1000);
 
-describe('TimerLockRepository Phase 1A dialect & contract backend guards', () => {
+describe('TimerLockRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ unique, reverse suffix, and expiry indexes', () => {
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `system_timer_locks`');
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`timer_id` MEDIUMBLOB NOT NULL');
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      '`timer_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`timer_id`, 256)) STORED NOT NULL'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      '`timer_id_rev` VARBINARY(191) GENERATED ALWAYS AS (REVERSE(RIGHT(`timer_id`, 191))) STORED NOT NULL'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`expired_time` DATETIME(3) NULL');
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('`owner_token` MEDIUMBLOB NULL');
+    expect(TIMER_LOCK_OCEANBASE_DDL).not.toContain('`timer_id_len`');
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_timer_locks_timer_id` (`timer_id_hash`)'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      'KEY `fg_timer_locks_timer_id_rev` (`timer_id_rev`)'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain(
+      'KEY `fg_timer_locks_expired_time` (`expired_time`)'
+    );
+    expect(TIMER_LOCK_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+  });
+
+  it('compiles UTC_TIMESTAMP(3) preemption, readback expiry guard, ESCAPE ! LIKE, and unique conflict mapping', async () => {
+    const id = createEntityId();
+    const dupId = createEntityId();
+    const badRowId = createEntityId();
+    const futureExpiry = createLogicalNow();
+    let returnEmptyReadback = false;
+    let preemptAffectedRows = 0n;
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('update `system_timer_locks`')) {
+        return { rows: [], numAffectedRows: preemptAffectedRows };
+      }
+      if (q.sql.startsWith('insert into `system_timer_locks`')) {
+        if (q.parameters[0] === dupId) {
+          throw Object.assign(new Error("Duplicate entry 'dup' for key 'PRIMARY'"), {
+            code: 'ER_DUP_ENTRY',
+            errno: 1062
+          });
+        }
+        if (
+          Buffer.isBuffer(q.parameters[1]) &&
+          q.parameters[1].equals(Buffer.from('contended-lock', 'utf8'))
+        ) {
+          throw Object.assign(
+            new Error("Duplicate entry 'contended-lock' for key 'fg_timer_locks_timer_id'"),
+            {
+              code: 'ER_DUP_ENTRY',
+              errno: 1062
+            }
+          );
+        }
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.includes('where `_id` = ?')) {
+        if (returnEmptyReadback) {
+          return { rows: [] };
+        }
+        if (q.parameters[0] === badRowId) {
+          return {
+            rows: [
+              {
+                _id: badRowId,
+                timer_id: Buffer.from('bad-row', 'utf8'),
+                expired_time: '2026-06-01T00:00:00.000Z',
+                owner_token: Buffer.from('tok', 'utf8')
+              }
+            ]
+          };
+        }
+        return {
+          rows: [
+            {
+              _id: id,
+              timer_id: Buffer.from('created-lock', 'utf8'),
+              expired_time: futureExpiry,
+              owner_token: Buffer.from('tok-1', 'utf8')
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('where `timer_id_hash` = ?')) {
+        if (returnEmptyReadback) {
+          return { rows: [] };
+        }
+        return {
+          rows: [
+            {
+              _id: id,
+              timer_id: Buffer.from('legacy-lock', 'utf8'),
+              expired_time: futureExpiry,
+              owner_token: null
+            }
+          ]
+        };
+      }
+      if (q.sql.startsWith('delete from `system_timer_locks`')) {
+        return { rows: [], numAffectedRows: 2n };
+      }
+      return { rows: [] };
+    });
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
 
     const repo = injectRepo(TimerLockRepoToken);
-    const future = createLogicalNow();
 
-    expect(() => repo.findById({ id: createEntityId() })).toThrow(DbConfigurationError);
-    expect(() => repo.findByTimerId({ timerId: 'modelStatusProbe' })).toThrow(
-      /TimerLockRepository/
-    );
-    expect(() =>
-      repo.tryAcquire({
-        data: {
-          timerId: 'modelStatusProbe',
-          ttlMs: 60_000
-        }
-      })
-    ).toThrow(DbConfigurationError);
-    expect(() =>
-      repo.releaseByOwner({ timerId: 'modelStatusProbe', ownerToken: 'token-1' })
-    ).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByTimerId({ timerId: 'modelStatusProbe' })).toThrow(
-      DbConfigurationError
-    );
-    expect(() => repo.deleteByTimerIdSuffix({ suffix: '--team1' })).toThrow(DbConfigurationError);
-    expect(() => repo.deleteExpiredBefore({ before: future })).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [timerLockMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+    const acquired = await repo.tryAcquire({
+      data: {
+        _id: id.toUpperCase(),
+        timerId: 'created-lock',
+        ttlMs: 5_000,
+        ownerToken: 'tok-1'
       }
     });
+    expect(acquired?._id).toBe(id);
+    const updateQuery = queries.find((q) => q.sql.startsWith('update `system_timer_locks`'));
+    expect(updateQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(updateQuery?.sql).not.toContain('NOW(3)');
+    expect(updateQuery?.sql).toContain('`owner_token` is not null');
+    expect(updateQuery?.sql).not.toContain('`owner_token` !=');
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    const createdReadbackQuery = queries.find(
+      (q) =>
+        q.sql.includes('where `_id` = ?') &&
+        q.sql.includes('`timer_id_hash` = ?') &&
+        q.sql.includes('`timer_id` = ?') &&
+        q.sql.includes('`owner_token` = ?')
+    );
+    expect(createdReadbackQuery).toBeDefined();
+    expect(createdReadbackQuery?.sql).not.toContain('`expired_time` > UTC_TIMESTAMP(3)');
+
+    // 写后回读若行已被并发删除或改写（0 行返回），返回 null 而非虚假成功
+    returnEmptyReadback = true;
+    expect(
+      await repo.tryAcquire({
+        data: { timerId: 'expired-on-create-readback', ttlMs: 5_000, ownerToken: 'tok-exp-1' }
+      })
+    ).toBeNull();
+
+    preemptAffectedRows = 1n;
+    expect(
+      await repo.tryAcquire({
+        data: { timerId: 'expired-on-preempt-readback', ttlMs: 5_000, ownerToken: 'tok-exp-2' }
+      })
+    ).toBeNull();
+    const preemptReadbackQuery = queries.find(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`timer_id_hash` = ?') &&
+        q.sql.includes('`timer_id` = ?') &&
+        q.sql.includes('`owner_token` = ?') &&
+        !q.sql.includes('where `_id` = ?')
+    );
+    expect(preemptReadbackQuery).toBeDefined();
+    expect(preemptReadbackQuery?.sql).not.toContain('`expired_time` > UTC_TIMESTAMP(3)');
+    preemptAffectedRows = 0n;
+    returnEmptyReadback = false;
+
+    // 业务唯一键冲突映射为 null，主键冲突映射为 DbUniqueConflictError
+    expect(
+      await repo.tryAcquire({
+        data: { timerId: 'contended-lock', ttlMs: 5_000 }
+      })
+    ).toBeNull();
+
+    let pkError: unknown;
+    try {
+      await repo.tryAcquire({
+        data: { _id: dupId, timerId: 'pk-conflict', ttlMs: 5_000 }
+      });
+    } catch (error) {
+      pkError = error;
+    }
+    expect(pkError).toBeInstanceOf(DbUniqueConflictError);
+    if (pkError instanceof DbUniqueConflictError) {
+      expect(pkError.table).toBe(TimerLockTableName);
+    }
+
+    // 历史 null ownerToken 归一为 undefined；损坏日期行 Fail-Fast
+    expect((await repo.findByTimerId({ timerId: 'legacy-lock' }))?.ownerToken).toBeUndefined();
+    await expect(repo.findById({ id: badRowId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+    // SQL LIKE 使用 reversed prefix 索引 + 原值 sqlBinaryLikeWithEscape 精确复验（直绑 Buffer + ESCAPE '!'）
+    expect(await repo.deleteByTimerIdSuffix({ suffix: '--team_1%!\\a' })).toBe(2);
+    const likeQuery = queries.find((q) => q.sql.includes("ESCAPE '!'"));
+    expect(likeQuery?.sql).toContain("`timer_id_rev` LIKE ? ESCAPE '!'");
+    expect(likeQuery?.sql).toContain("`timer_id` LIKE ? ESCAPE '!'");
+    expect(likeQuery?.sql).toContain('limit ?');
+    expect(likeQuery?.sql).not.toContain('CONVERT(');
+    expect(likeQuery?.parameters).toEqual([
+      Buffer.from('a\\!!!%1!_maet--%', 'utf8'),
+      Buffer.from('%--team!_1!%!!\\a', 'utf8'),
+      500
+    ]);
+
+    expect(await repo.deleteExpiredBefore()).toBe(2);
+    const cleanupQuery = queries.find((q) =>
+      q.sql.includes('order by `expired_time` asc, `_id` asc limit ?')
+    );
+    expect(cleanupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(cleanupQuery?.parameters).toEqual([DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT]);
   });
 });
 
-describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('TimerLockRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [timerLockMongoCollection]
+    mongoCollections: [timerLockMongoCollection],
+    oceanBaseTables: [TimerLockTableName],
+    oceanBaseDdls: [TIMER_LOCK_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -103,6 +279,462 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.findByTimerId({ timerId: '', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.tryAcquire({ data: { timerId: 'guard-lock', ttlMs: 5_000 }, tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.releaseByOwner({ timerId: '', ownerToken: '', tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteByTimerId({ timerId: '', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.deleteByTimerIdSuffix({ suffix: '', tx }), label).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.deleteExpiredBefore({ limit: 0, tx }), label).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      it('preempts expired empty-string ownerToken locks while preserving expired null-token legacy locks', async () => {
+        const serverNow =
+          ctx.dialect === 'mongo'
+            ? await getCurrentMongoServerTime(timerLockMongoCollection)
+            : (
+                await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(
+                  getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' })
+                )
+              ).rows[0].now;
+        const expiredAt = new Date(serverNow.getTime() - 1_500);
+        const emptyTokenId = createEntityId();
+        const nullTokenId = createEntityId();
+
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(emptyTokenId),
+                  timerId: 'expired-empty-token',
+                  expiredTime: expiredAt,
+                  ownerToken: ''
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: emptyTokenId,
+                  timer_id: 'expired-empty-token',
+                  expired_time: expiredAt,
+                  owner_token: ''
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullTokenId),
+                  timerId: 'expired-null-token',
+                  expiredTime: expiredAt,
+                  ownerToken: null
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: nullTokenId,
+                  timer_id: 'expired-null-token',
+                  expired_time: expiredAt,
+                  owner_token: null
+                }
+              }
+        );
+
+        // Empty-string ownerToken lock is expired and preemptable
+        const taken = await repo.tryAcquire({
+          data: { timerId: 'expired-empty-token', ttlMs: 60_000, ownerToken: 'new-owner' }
+        });
+        expect(taken?._id).toBe(emptyTokenId);
+        expect(taken?.ownerToken).toBe('new-owner');
+
+        // Null ownerToken legacy lock must NOT be preempted
+        expect(
+          await repo.tryAcquire({
+            data: { timerId: 'expired-null-token', ttlMs: 60_000, ownerToken: 'new-owner-2' }
+          })
+        ).toBeNull();
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('bounds non-tx deleteByTimerIdSuffix to 500 rows per statement while keeping sibling suffixes intact', async () => {
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const futureExpireAt = new Date(Date.now() + 600_000);
+          const suffix = '--bounded-suffix-team-a';
+          const siblingSuffix = '--bounded-suffix-team-b';
+          const rows = [
+            ...Array.from({ length: 550 }, (_, i) => ({
+              _id: createEntityId(),
+              timer_id: Buffer.from(`lock-${i}${suffix}`, 'utf8'),
+              expired_time: futureExpireAt,
+              owner_token: Buffer.from(`tok-${i}`, 'utf8')
+            })),
+            ...Array.from({ length: 3 }, (_, i) => ({
+              _id: createEntityId(),
+              timer_id: Buffer.from(`lock-${i}${siblingSuffix}`, 'utf8'),
+              expired_time: futureExpireAt,
+              owner_token: Buffer.from(`tok-b-${i}`, 'utf8')
+            }))
+          ];
+          for (let offset = 0; offset < rows.length; offset += 250) {
+            await obDb
+              .insertInto(TimerLockTableName)
+              .values(rows.slice(offset, offset + 250))
+              .execute();
+          }
+
+          const captured = await createOceanBaseExplainCapture<TimerLockDatabase>({
+            executor: obDb,
+            repoToken: TimerLockRepoToken
+          }).captureNonTx(async () => {
+            expect(await repo.deleteByTimerIdSuffix({ suffix })).toBe(550);
+          });
+          const deleteQueries = captured.filter((q) =>
+            q.sql.startsWith(`delete from \`${TimerLockTableName}\``)
+          );
+          expect(deleteQueries).toHaveLength(2);
+          for (const q of deleteQueries) {
+            expect(q.sql).toMatch(/limit \?$/i);
+            expect(q.parameters.at(-1)).toBe(500);
+          }
+          expect(await repo.findByTimerId({ timerId: `lock-0${siblingSuffix}` })).not.toBeNull();
+          expect(await repo.findByTimerId({ timerId: `lock-0${suffix}` })).toBeNull();
+        }, 60_000);
+
+        it('executes bounded deleteExpiredBefore batching and indexed EXPLAIN plans on OceanBase/SeekDB', async () => {
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const base = createLogicalNow();
+          const cutoff = new Date(base.getTime() + 10_000);
+          const activeLockId = createEntityId();
+          const rows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            timer_id: Buffer.from(`ob-batch-lock-${i}`, 'utf8'),
+            expired_time: new Date(base.getTime() - (120 - i) * 100),
+            owner_token: Buffer.from(`tok-${i}`, 'utf8')
+          }));
+          for (let i = 0; i < 480; i++) {
+            rows.push({
+              _id: createEntityId(),
+              timer_id: Buffer.from(`ob-active-noise-${i}`, 'utf8'),
+              expired_time: new Date(base.getTime() + 600_000),
+              owner_token: Buffer.from(`tok-noise-${i}`, 'utf8')
+            });
+          }
+          rows.push(
+            {
+              _id: activeLockId,
+              timer_id: Buffer.from('ob-active-lock-keep', 'utf8'),
+              expired_time: new Date(base.getTime() + 600_000),
+              owner_token: Buffer.from('tok-active', 'utf8')
+            },
+            {
+              _id: createEntityId(),
+              timer_id: Buffer.from('ob-expired-preempt-target', 'utf8'),
+              expired_time: new Date(Date.now() - 5_000),
+              owner_token: Buffer.from('tok-expired-old', 'utf8')
+            },
+            {
+              _id: createEntityId(),
+              timer_id: Buffer.from('ob-sfx-a--team-explain', 'utf8'),
+              expired_time: new Date(base.getTime() + 600_000),
+              owner_token: Buffer.from('tok-sfx-a', 'utf8')
+            },
+            {
+              _id: createEntityId(),
+              timer_id: Buffer.from('ob-sfx-b--team-explain', 'utf8'),
+              expired_time: new Date(base.getTime() + 600_000),
+              owner_token: Buffer.from('tok-sfx-b', 'utf8')
+            }
+          );
+          await obDb.insertInto(TimerLockTableName).values(rows).execute();
+          await sql.raw(`ANALYZE TABLE \`${TimerLockTableName}\``).execute(obDb);
+
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<TimerLockDatabase>({
+              executor: obDb,
+              repoToken: TimerLockRepoToken
+            });
+
+          const findByIdCaptured = await captureNonTx(async () => {
+            expect((await repo.findById({ id: activeLockId }))?._id).toBe(activeLockId);
+          });
+          const findByIdPlans = await explainQueries(findByIdCaptured);
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*system_timer_locks/);
+          expect(findByIdPlans[0]?.plan).toContain('range_key([system_timer_locks._id])');
+          expect(findByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const findCaptured = await captureNonTx(async () => {
+            expect((await repo.findByTimerId({ timerId: 'ob-active-lock-keep' }))?.timerId).toBe(
+              'ob-active-lock-keep'
+            );
+          });
+          const findPlans = await explainQueries(findCaptured);
+          expect(findPlans).toHaveLength(1);
+          expect(findPlans[0]?.plan).toContain('fg_timer_locks_timer_id');
+          expect(findPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const acquireInsertCaptured = await captureNonTx(async () => {
+            expect(
+              await repo.tryAcquire({
+                data: {
+                  timerId: 'ob-explain-new-lock',
+                  ttlMs: 60_000,
+                  ownerToken: 'tok-explain-new'
+                }
+              })
+            ).not.toBeNull();
+          });
+          const acquireInsertPlans = await explainQueries(acquireInsertCaptured);
+          const acquireInsertUpdate = acquireInsertPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('update ')
+          );
+          const acquireInsertReadback = acquireInsertPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          expect(acquireInsertUpdate?.plan).toContain('fg_timer_locks_timer_id');
+          expect(acquireInsertUpdate?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(acquireInsertReadback?.plan).toMatch(/TABLE GET\s*\|\s*system_timer_locks/);
+          expect(acquireInsertReadback?.plan).toContain('range_key([system_timer_locks._id])');
+          expect(acquireInsertReadback?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const acquirePreemptCaptured = await captureNonTx(async () => {
+            expect(
+              await repo.tryAcquire({
+                data: {
+                  timerId: 'ob-expired-preempt-target',
+                  ttlMs: 60_000,
+                  ownerToken: 'tok-explain-preempt'
+                }
+              })
+            ).not.toBeNull();
+          });
+          const acquirePreemptPlans = await explainQueries(acquirePreemptCaptured);
+          const acquirePreemptUpdate = acquirePreemptPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('update ')
+          );
+          const acquirePreemptReadback = acquirePreemptPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          expect(acquirePreemptUpdate?.plan).toContain('fg_timer_locks_timer_id');
+          expect(acquirePreemptUpdate?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(acquirePreemptReadback?.plan).toContain('fg_timer_locks_timer_id');
+          expect(acquirePreemptReadback?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const releaseCaptured = await captureNonTx(async () => {
+            expect(
+              await repo.releaseByOwner({
+                timerId: 'ob-explain-new-lock',
+                ownerToken: 'tok-explain-new'
+              })
+            ).toBe(1);
+          });
+          const releasePlans = await explainQueries(releaseCaptured);
+          expect(releasePlans).toHaveLength(1);
+          expect(releasePlans[0]?.plan).toContain('fg_timer_locks_timer_id');
+          expect(releasePlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const deleteByTimerCaptured = await captureNonTx(async () => {
+            expect(await repo.deleteByTimerId({ timerId: 'ob-expired-preempt-target' })).toBe(1);
+          });
+          const deleteByTimerPlans = await explainQueries(deleteByTimerCaptured);
+          expect(deleteByTimerPlans).toHaveLength(1);
+          expect(deleteByTimerPlans[0]?.plan).toContain('fg_timer_locks_timer_id');
+          expect(deleteByTimerPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const txDeleteBySuffixPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain', tx })).toBe(2);
+            })
+          );
+          expect(txDeleteBySuffixPlans).toHaveLength(1);
+          expect(txDeleteBySuffixPlans[0]?.plan).toContain('fg_timer_locks_timer_id_rev');
+          expect(txDeleteBySuffixPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const deleteBySuffixCaptured = await captureNonTx(async () => {
+            expect(await repo.deleteByTimerIdSuffix({ suffix: '--team-explain' })).toBe(2);
+          });
+          const deleteBySuffixPlans = await explainQueries(deleteBySuffixCaptured);
+          expect(deleteBySuffixPlans).toHaveLength(1);
+          expect(deleteBySuffixPlans[0]?.plan).toContain('fg_timer_locks_timer_id_rev');
+          expect(deleteBySuffixPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const cleanupCaptured = await captureNonTx(async () => {
+            expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(50);
+          });
+          const cleanupPlans = await explainQueries(cleanupCaptured);
+          expect(cleanupPlans).toHaveLength(1);
+          expect(cleanupPlans[0]?.plan).toContain('fg_timer_locks_expired_time');
+          expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(50);
+          expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(20);
+          expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 50 })).toBe(0);
+          expect((await repo.findByTimerId({ timerId: 'ob-active-lock-keep' }))?.timerId).toBe(
+            'ob-active-lock-keep'
+          );
+        });
+
+        it('returns acquired lock even if TTL elapses between write and post-write readback', async () => {
+          const expireBeforeReadback = async (
+            timerId: string,
+            ownerToken: string,
+            phase: 'preempt' | 'insert'
+          ) => {
+            await runInTransaction(async (tx) => {
+              const db = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main', tx });
+              const executor = db.getExecutor();
+              const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+              const originalExecuteQuery = executor.executeQuery.bind(executor);
+              let expiredInjected = false;
+              let internalBypass = false;
+              Object.defineProperty(executor, 'executeQuery', {
+                value: async (...args: Parameters<typeof executor.executeQuery>) => {
+                  const res = await originalExecuteQuery(...args);
+                  const stmt = args[0]?.sql.toLowerCase() ?? '';
+                  const matchedWrite =
+                    phase === 'preempt' ? stmt.startsWith('update ') : stmt.startsWith('insert ');
+                  if (!internalBypass && !expiredInjected && matchedWrite) {
+                    expiredInjected = true;
+                    internalBypass = true;
+                    try {
+                      await sql`UPDATE \`system_timer_locks\` SET \`expired_time\` = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 5 SECOND) WHERE \`timer_id_hash\` = ${hashStr(timerId)} AND \`timer_id\` = ${Buffer.from(timerId, 'utf8')}`.execute(
+                        db
+                      );
+                    } finally {
+                      internalBypass = false;
+                    }
+                  }
+                  return res;
+                },
+                configurable: true,
+                writable: true
+              });
+              try {
+                const acquired = await repo.tryAcquire({
+                  data: { timerId, ttlMs: 60_000, ownerToken },
+                  tx
+                });
+                expect(expiredInjected).toBe(true);
+                expect(acquired).not.toBeNull();
+                expect(acquired?.timerId).toBe(timerId);
+                expect(acquired?.ownerToken).toBe(ownerToken);
+              } finally {
+                if (originalDescriptor !== undefined) {
+                  Object.defineProperty(executor, 'executeQuery', originalDescriptor);
+                } else {
+                  Reflect.deleteProperty(executor, 'executeQuery');
+                }
+              }
+            });
+          };
+
+          await expireBeforeReadback('readback-expired-insert', 'tok-insert', 'insert');
+
+          const staleTimerId = 'readback-expired-preempt';
+          const staleId = createEntityId();
+          await ctx.insertRawRow({
+            table: TimerLockTableName,
+            row: {
+              _id: staleId,
+              timer_id: staleTimerId,
+              expired_time: new Date(Date.now() - 5_000),
+              owner_token: 'old-tok'
+            }
+          });
+          await expireBeforeReadback(staleTimerId, 'tok-preempt', 'preempt');
+          expect((await repo.findById({ id: staleId }))?.ownerToken).toBe('tok-preempt');
+        });
+      }
+
+      it('enforces shared MAX_UTC_TIMESTAMP_OFFSET_MS TTL boundary identically across MongoDB and OceanBase', async () => {
+        const maxTimerId = 'ttl-boundary-max-lock';
+        const serverBefore =
+          ctx.dialect === 'mongo'
+            ? await getCurrentMongoServerTime(timerLockMongoCollection)
+            : (
+                await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(
+                  getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' })
+                )
+              ).rows[0].now;
+        const acquired = await repo.tryAcquire({
+          data: { timerId: maxTimerId, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS, ownerToken: 'tok-max' }
+        });
+        expect(acquired).not.toBeNull();
+        expect(acquired?.expiredTime).toBeInstanceOf(Date);
+        expect(acquired!.expiredTime.getTime()).toBeGreaterThanOrEqual(
+          serverBefore.getTime() + MAX_UTC_TIMESTAMP_OFFSET_MS - 5_000
+        );
+        expect(await repo.findByTimerId({ timerId: maxTimerId })).toMatchObject({
+          _id: acquired!._id,
+          timerId: maxTimerId,
+          ownerToken: 'tok-max'
+        });
+        expect(await repo.releaseByOwner({ timerId: maxTimerId, ownerToken: 'tok-max' })).toBe(1);
+
+        const rejectedTimerId = 'ttl-overflow-lock';
+        for (const invalidTtlMs of [MAX_UTC_TIMESTAMP_OFFSET_MS + 1, 1e15]) {
+          await expect(
+            repo.tryAcquire({
+              data: { timerId: rejectedTimerId, ttlMs: invalidTtlMs, ownerToken: 'tok-overflow' }
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+        }
+
+        expect(await repo.findByTimerId({ timerId: rejectedTimerId })).toBeNull();
+        if (ctx.dialect === 'oceanbase') {
+          const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
+          const row = await obDb
+            .selectFrom(TimerLockTableName)
+            .select(['_id'])
+            .where('timer_id', '=', Buffer.from(rejectedTimerId, 'utf8'))
+            .executeTakeFirst();
+          expect(row).toBeUndefined();
+        } else {
+          const boundModel = getDbRuntime().bindMongoModel<
+            TimerLockMongoDoc,
+            Model<TimerLockMongoDoc>
+          >(timerLockMongoCollection);
+          const doc = await boundModel.findOne({ timerId: rejectedTimerId }).lean();
+          expect(doc).toBeNull();
+        }
       });
 
       it('normalizes IDs, handles CRUD lookups, reads legacy rows without ownerToken, and fails fast on corrupted rows', async () => {
@@ -136,14 +768,26 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
         // 兼容滚动升级前的存量文档（无 ownerToken 或 ownerToken: null），等待旧版本释放或 TTL 回收，避免旧回调误删新锁
         const legacyId = createEntityId();
         const legacyExpiry = new Date(Date.now() - 1_500);
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            timerId: 'legacy-no-token-lock',
-            expiredTime: legacyExpiry
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  timerId: 'legacy-no-token-lock',
+                  expiredTime: legacyExpiry
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: legacyId,
+                  timer_id: 'legacy-no-token-lock',
+                  expired_time: legacyExpiry,
+                  owner_token: null
+                }
+              }
+        );
         expect(await repo.findById({ id: legacyId })).toEqual({
           _id: legacyId,
           timerId: 'legacy-no-token-lock',
@@ -153,15 +797,27 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
 
         const nullTokenId = createEntityId();
         const nullTokenExpiry = new Date(Date.now() + 60_000);
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullTokenId),
-            timerId: 'legacy-null-token-lock',
-            expiredTime: nullTokenExpiry,
-            ownerToken: null
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullTokenId),
+                  timerId: 'legacy-null-token-lock',
+                  expiredTime: nullTokenExpiry,
+                  ownerToken: null
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: nullTokenId,
+                  timer_id: 'legacy-null-token-lock',
+                  expired_time: nullTokenExpiry,
+                  owner_token: null
+                }
+              }
+        );
         expect(await repo.findById({ id: nullTokenId })).toEqual({
           _id: nullTokenId,
           timerId: 'legacy-null-token-lock',
@@ -202,65 +858,90 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toThrow();
 
-        // 读路径单行 Zod Fail-Fast：严格要求 BSON Date，拒绝 ISO 字符串/bool/null/空串/非法日期/空 timerId/空 ownerToken
+        // 读路径单行 Zod Fail-Fast：严格要求有效 Date，拒绝 null/空 timerId/空 ownerToken（及 Mongo BSON 非 Date 字符串/布尔）
         const futureExpiry = new Date(Date.now() + 60_000);
         const futureIsoExpiry = new Date(Date.now() + 5 * 60_000).toISOString();
         const corruptedRows: Array<{
           timerId: string;
-          raw: Record<string, unknown>;
+          mongoRaw: Record<string, unknown>;
+          oceanBaseRaw?: Record<string, unknown>;
           selfHealable?: boolean;
         }> = [
           {
             timerId: 'corrupt-iso-string-date',
-            raw: { timerId: 'corrupt-iso-string-date', expiredTime: futureIsoExpiry },
+            mongoRaw: { timerId: 'corrupt-iso-string-date', expiredTime: futureIsoExpiry },
             selfHealable: true
           },
           {
             timerId: 'corrupt-bool-date',
-            raw: { timerId: 'corrupt-bool-date', expiredTime: true },
+            mongoRaw: { timerId: 'corrupt-bool-date', expiredTime: true },
             selfHealable: true
           },
           {
             timerId: 'corrupt-null-date',
-            raw: { timerId: 'corrupt-null-date', expiredTime: null },
+            mongoRaw: { timerId: 'corrupt-null-date', expiredTime: null },
+            oceanBaseRaw: { timer_id: 'corrupt-null-date', expired_time: null, owner_token: null },
             selfHealable: true
           },
           {
             timerId: 'corrupt-empty-date',
-            raw: { timerId: 'corrupt-empty-date', expiredTime: '' }
+            mongoRaw: { timerId: 'corrupt-empty-date', expiredTime: '' }
           },
           {
             timerId: 'corrupt-bad-date',
-            raw: { timerId: 'corrupt-bad-date', expiredTime: 'not-a-date' }
+            mongoRaw: { timerId: 'corrupt-bad-date', expiredTime: 'not-a-date' }
           },
           {
             timerId: 'corrupt-empty-timer-id',
-            raw: { timerId: '', expiredTime: futureExpiry }
+            mongoRaw: { timerId: '', expiredTime: futureExpiry },
+            oceanBaseRaw: { timer_id: '', expired_time: futureExpiry, owner_token: null }
           },
           {
             timerId: 'corrupt-empty-owner-token',
-            raw: { timerId: 'corrupt-empty-owner-token', expiredTime: futureExpiry, ownerToken: '' }
+            mongoRaw: {
+              timerId: 'corrupt-empty-owner-token',
+              expiredTime: futureExpiry,
+              ownerToken: ''
+            },
+            oceanBaseRaw: {
+              timer_id: 'corrupt-empty-owner-token',
+              expired_time: futureExpiry,
+              owner_token: ''
+            }
           }
         ];
 
         for (const item of corruptedRows) {
+          if (ctx.dialect === 'oceanbase' && item.oceanBaseRaw === undefined) {
+            continue;
+          }
           const badId = createEntityId();
-          await ctx.insertRawRow({
-            table: TimerLockCollectionName,
-            row: {
-              _id: new Types.ObjectId(badId),
-              ...item.raw
-            }
-          });
+          await ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: TimerLockCollectionName,
+                  row: {
+                    _id: new Types.ObjectId(badId),
+                    ...item.mongoRaw
+                  }
+                }
+              : {
+                  table: TimerLockTableName,
+                  row: {
+                    _id: badId,
+                    ...item.oceanBaseRaw
+                  }
+                }
+          );
 
           await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
-          if (typeof item.raw.timerId === 'string' && item.raw.timerId.length > 0) {
-            await expect(repo.findByTimerId({ timerId: item.raw.timerId })).rejects.toBeInstanceOf(
-              DbRecordCorruptedError
-            );
+          if (typeof item.mongoRaw.timerId === 'string' && item.mongoRaw.timerId.length > 0) {
+            await expect(
+              repo.findByTimerId({ timerId: item.mongoRaw.timerId })
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
           }
 
-          // 非 BSON Date 损坏行无法被 TTL 清理；tryAcquire 显式按 $type !== 'date' 原地自愈覆写为合法 BSON Date
+          // 损坏 expiredTime 无法被 TTL 清理；tryAcquire 原地自愈覆写为合法未来时间
           if (item.selfHealable) {
             const healed = await repo.tryAcquire({
               data: {
@@ -307,15 +988,27 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
 
         // 2. 过期锁（expiredTime <= $$NOW，距 5s TTL 仍有余裕）原地接管：保留原 _id，替换 ownerToken
         const staleId = createEntityId();
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(staleId),
-            timerId: 'atomic-preempt-expired',
-            expiredTime: new Date(Date.now() - 1_500),
-            ownerToken: 'stale-owner'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(staleId),
+                  timerId: 'atomic-preempt-expired',
+                  expiredTime: new Date(Date.now() - 1_500),
+                  ownerToken: 'stale-owner'
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: staleId,
+                  timer_id: 'atomic-preempt-expired',
+                  expired_time: new Date(Date.now() - 1_500),
+                  owner_token: 'stale-owner'
+                }
+              }
+        );
 
         const preempted = await repo.tryAcquire({
           data: {
@@ -332,15 +1025,27 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
 
       it('enforces fencing releaseByOwner so a stale holder cannot delete a taken-over lock', async () => {
         const staleId = createEntityId();
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(staleId),
-            timerId: 'fenced-cron-lock',
-            expiredTime: new Date(Date.now() - 1_500),
-            ownerToken: 'holder-a-token'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(staleId),
+                  timerId: 'fenced-cron-lock',
+                  expiredTime: new Date(Date.now() - 1_500),
+                  ownerToken: 'holder-a-token'
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: staleId,
+                  timer_id: 'fenced-cron-lock',
+                  expired_time: new Date(Date.now() - 1_500),
+                  owner_token: 'holder-a-token'
+                }
+              }
+        );
 
         // B 接管已过期锁，_id 保留但 ownerToken 已轮换
         const holderB = await repo.tryAcquire({
@@ -394,6 +1099,170 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
         ).not.toBeNull();
       });
 
+      it('round-trips unbounded timerId (2049B, >4KB), long ownerToken (513B, >2KB), and long/emoji suffix deletes identically across engines', async () => {
+        const samples = [
+          {
+            timerId: `a${'😀'.repeat(512)}`,
+            ownerToken: 'o'.repeat(513)
+          },
+          {
+            timerId: `lock\\id'"${'k'.repeat(4_097)} `,
+            ownerToken: `t${'😀'.repeat(512)} `
+          }
+        ];
+        for (const { timerId, ownerToken } of samples) {
+          const acquired = await repo.tryAcquire({
+            data: { timerId, ttlMs: 60_000, ownerToken }
+          });
+          expect(acquired).not.toBeNull();
+          expect(acquired?.timerId).toBe(timerId);
+          expect(acquired?.ownerToken).toBe(ownerToken);
+
+          expect(await repo.findByTimerId({ timerId })).toEqual(acquired);
+          if (
+            ctx.dialect === 'oceanbase' ||
+            timerId.length === Buffer.byteLength(timerId, 'utf8')
+          ) {
+            // MongoDB 服务端在 E11000 dup key 错误消息中按字节截断超长 4 字节 Emoji 会产生非法 UTF-8 触发 bson BSONError（存量 Mongo 行为，不在 OB 适配 PR 改动）；
+            // OceanBase 全量样本与 MongoDB ASCII >4KiB 样本均完整验证活跃锁竞争返回 null。
+            expect(
+              await repo.tryAcquire({
+                data: { timerId, ttlMs: 60_000, ownerToken: 'other-owner' }
+              })
+            ).toBeNull();
+          }
+
+          const spacedToken = ownerToken.endsWith(' ') ? ownerToken.trimEnd() : `${ownerToken} `;
+          expect(await repo.releaseByOwner({ timerId, ownerToken: spacedToken })).toBe(0);
+          expect(await repo.releaseByOwner({ timerId, ownerToken })).toBe(1);
+          expect(await repo.findByTimerId({ timerId })).toBeNull();
+        }
+
+        // Suffix > 191B sharing the last 200 bytes + emoji/LIKE metacharacter suffix
+        const sharedTail = `--tail_${'z'.repeat(195)}%😀!\\end`;
+        const idA = `prefix-A${sharedTail}`;
+        const idB = `prefix-B${sharedTail}`;
+        await repo.tryAcquire({ data: { timerId: idA, ttlMs: 60_000, ownerToken: 'tok-a' } });
+        await repo.tryAcquire({ data: { timerId: idB, ttlMs: 60_000, ownerToken: 'tok-b' } });
+        expect(await repo.deleteByTimerIdSuffix({ suffix: idA })).toBe(1);
+        expect(await repo.findByTimerId({ timerId: idA })).toBeNull();
+        expect(await repo.findByTimerId({ timerId: idB })).not.toBeNull();
+        expect(await repo.deleteByTimerIdSuffix({ suffix: sharedTail })).toBe(1);
+        expect(await repo.findByTimerId({ timerId: idB })).toBeNull();
+      });
+
+      it('enforces NO-PAD byte-exact matching for ownerToken and timerId trailing spaces (and backslash under NO_BACKSLASH_ESCAPES)', async () => {
+        const acquired = await repo.tryAcquire({
+          data: { timerId: 'exact-lock', ttlMs: 60_000, ownerToken: 'abc' }
+        });
+        expect(acquired?.ownerToken).toBe('abc');
+
+        // 尾空格不同的 ownerToken 或 timerId 均不得误释放、误查或误删
+        expect(await repo.releaseByOwner({ timerId: 'exact-lock', ownerToken: 'abc ' })).toBe(0);
+        expect(await repo.releaseByOwner({ timerId: 'exact-lock ', ownerToken: 'abc' })).toBe(0);
+        expect(await repo.findByTimerId({ timerId: 'exact-lock ' })).toBeNull();
+        expect(await repo.deleteByTimerId({ timerId: 'exact-lock ' })).toBe(0);
+        expect((await repo.findByTimerId({ timerId: 'exact-lock' }))?._id).toBe(acquired?._id);
+
+        // 正确持有者仍可正常释放
+        expect(await repo.releaseByOwner({ timerId: 'exact-lock', ownerToken: 'abc' })).toBe(1);
+        expect(await repo.findByTimerId({ timerId: 'exact-lock' })).toBeNull();
+
+        // 已过期锁不被带尾空格的 timerId 抢占覆盖
+        const expiredId = createEntityId();
+        const serverNow =
+          ctx.dialect === 'mongo'
+            ? await getCurrentMongoServerTime(timerLockMongoCollection)
+            : (
+                await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(
+                  getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' })
+                )
+              ).rows[0].now;
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredId),
+                  timerId: 'exp-exact',
+                  expiredTime: new Date(serverNow.getTime() - 1_500),
+                  ownerToken: 'old'
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: expiredId,
+                  timer_id: 'exp-exact',
+                  expired_time: new Date(serverNow.getTime() - 1_500),
+                  owner_token: 'old'
+                }
+              }
+        );
+        // 双引擎一致：唯一键按字节长度区分尾空格，'exp-exact' 与 'exp-exact ' 可共存且互不覆写，完全重复仍返回 null
+        const spacedLock = await repo.tryAcquire({
+          data: { timerId: 'exp-exact ', ttlMs: 60_000, ownerToken: 'other' }
+        });
+        expect(spacedLock).not.toBeNull();
+        expect(spacedLock?.timerId).toBe('exp-exact ');
+        expect(spacedLock?._id).not.toBe(expiredId);
+        expect(
+          await repo.tryAcquire({
+            data: { timerId: 'exp-exact ', ttlMs: 60_000, ownerToken: 'dup' }
+          })
+        ).toBeNull();
+        expect((await repo.findById({ id: expiredId }))?.ownerToken).toBe('old');
+        expect((await repo.findByTimerId({ timerId: 'exp-exact ' }))?._id).toBe(spacedLock?._id);
+
+        if (ctx.dialect === 'oceanbase') {
+          // 同连接开启 NO_BACKSLASH_ESCAPES 后，验证含单反斜杠与引号的 timerId / ownerToken 全链路写入/读取/抢占/释放，并在归还连接池前恢复原 sql_mode
+          await runInTransaction(async (tx) => {
+            const db = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main', tx });
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            const noBackslashMode = originalSqlMode
+              ? originalSqlMode.includes('NO_BACKSLASH_ESCAPES')
+                ? originalSqlMode
+                : `${originalSqlMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            try {
+              await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
+              const bsLock = await repo.tryAcquire({
+                data: { timerId: "bs\\lock'1", ttlMs: 60_000, ownerToken: "tok\\1'a" },
+                tx
+              });
+              expect(bsLock?.timerId).toBe("bs\\lock'1");
+              expect(bsLock?.ownerToken).toBe("tok\\1'a");
+              expect((await repo.findByTimerId({ timerId: "bs\\lock'1", tx }))?._id).toBe(
+                bsLock?._id
+              );
+
+              await sql`UPDATE \`system_timer_locks\` SET \`expired_time\` = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 5 SECOND) WHERE \`_id\` = ${bsLock!._id}`.execute(
+                db
+              );
+              const preempted = await repo.tryAcquire({
+                data: { timerId: "bs\\lock'1", ttlMs: 60_000, ownerToken: "tok\\2'b" },
+                tx
+              });
+              expect(preempted?._id).toBe(bsLock?._id);
+              expect(preempted?.ownerToken).toBe("tok\\2'b");
+
+              expect(
+                await repo.releaseByOwner({ timerId: "bs\\lock'1", ownerToken: "tok\\2'b ", tx })
+              ).toBe(0);
+              expect(
+                await repo.releaseByOwner({ timerId: "bs\\lock'1", ownerToken: "tok\\2'b", tx })
+              ).toBe(1);
+              expect(await repo.findByTimerId({ timerId: "bs\\lock'1", tx })).toBeNull();
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
+          });
+        }
+      });
+
       it('allows only one winner under concurrent tryAcquire contention on empty and expired slots', async () => {
         const emptySlotResults = await Promise.all(
           Array.from({ length: 20 }, (_, index) =>
@@ -415,15 +1284,27 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
 
         // 过期后再起 20 路并发抢占：恰好 1 路成功、保留原 _id 且轮换 ownerToken
         const expiredId = createEntityId();
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(expiredId),
-            timerId: 'concurrent-expired-slot',
-            expiredTime: new Date(Date.now() - 1_500),
-            ownerToken: 'pre-race-stale-owner'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredId),
+                  timerId: 'concurrent-expired-slot',
+                  expiredTime: new Date(Date.now() - 1_500),
+                  ownerToken: 'pre-race-stale-owner'
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: expiredId,
+                  timer_id: 'concurrent-expired-slot',
+                  expired_time: new Date(Date.now() - 1_500),
+                  owner_token: 'pre-race-stale-owner'
+                }
+              }
+        );
 
         const preemptResults = await Promise.all(
           Array.from({ length: 20 }, (_, index) =>
@@ -502,7 +1383,9 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
           'inform--EXPIRE_SOON--teamA1',
           'inform--teamA--other',
           'inform--CUSTOM--team.1+x',
-          'inform--CUSTOM--teamX1x'
+          'inform--CUSTOM--teamX1x',
+          'inform--LIKE--team_1%\\end',
+          'inform--LIKE--teamX1abc\\end'
         ];
 
         for (const timerId of seedIds) {
@@ -518,10 +1401,16 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByTimerId({ timerId: 'inform--EXPIRE_SOON--teamA1' })).not.toBeNull();
         expect(await repo.findByTimerId({ timerId: 'inform--teamA--other' })).not.toBeNull();
 
-        // 正则元字符 . 与 + 必须按字面量转义，不得误删 teamX1x
+        // 正则/SQL LIKE 元字符 . + _ % \ 必须按字面量转义，不得误删相邻模式
         expect(await repo.deleteByTimerIdSuffix({ suffix: '--team.1+x' })).toBe(1);
         expect(await repo.findByTimerId({ timerId: 'inform--CUSTOM--team.1+x' })).toBeNull();
         expect(await repo.findByTimerId({ timerId: 'inform--CUSTOM--teamX1x' })).not.toBeNull();
+
+        expect(await repo.deleteByTimerIdSuffix({ suffix: '--team_1%\\end' })).toBe(1);
+        expect(await repo.findByTimerId({ timerId: 'inform--LIKE--team_1%\\end' })).toBeNull();
+        expect(
+          await repo.findByTimerId({ timerId: 'inform--LIKE--teamX1abc\\end' })
+        ).not.toBeNull();
       });
 
       it('supports transaction commit/rollback, afterCommit, active-lock non-poisoning, and concurrent tx retry', async () => {
@@ -575,15 +1464,27 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
         // 3. 事务异常回滚：同时回滚新建锁与对已有过期锁的原地抢占，且不触发 afterCommit
         const staleExpiry = new Date(Date.now() - 1_500);
         const preemptTargetId = createEntityId();
-        await ctx.insertRawRow({
-          table: TimerLockCollectionName,
-          row: {
-            _id: new Types.ObjectId(preemptTargetId),
-            timerId: 'tx-rollback-preempt-target',
-            expiredTime: staleExpiry,
-            ownerToken: 'preempt-original-owner'
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TimerLockCollectionName,
+                row: {
+                  _id: new Types.ObjectId(preemptTargetId),
+                  timerId: 'tx-rollback-preempt-target',
+                  expiredTime: staleExpiry,
+                  ownerToken: 'preempt-original-owner'
+                }
+              }
+            : {
+                table: TimerLockTableName,
+                row: {
+                  _id: preemptTargetId,
+                  timer_id: 'tx-rollback-preempt-target',
+                  expired_time: staleExpiry,
+                  owner_token: 'preempt-original-owner'
+                }
+              }
+        );
         const preemptTarget = await repo.findById({ id: preemptTargetId });
         const abortedHook = vi.fn();
 
@@ -934,40 +1835,5 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes TimerLockRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    await runPhase1AHybridVerification({
-      collections: [timerLockMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(TimerLockRepoToken);
-
-        const acquired = await runInTransaction(
-          (tx) =>
-            repo.tryAcquire({
-              data: {
-                timerId: 'hybrid-mongo-tx-lock',
-                ttlMs: 60_000
-              },
-              tx
-            }),
-          { dialect: 'mongo' }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(acquired?.timerId).toBe('hybrid-mongo-tx-lock');
-        expect(await repo.findByTimerId({ timerId: 'hybrid-mongo-tx-lock' })).toEqual(acquired);
-
-        // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
-        await assertRejectsOceanBaseTx((tx) =>
-          repo.tryAcquire({
-            data: {
-              timerId: 'hybrid-ob-tx-mismatch',
-              ttlMs: 60_000
-            },
-            tx
-          })
-        );
-      }
-    });
   });
 });

@@ -102,6 +102,32 @@ export class DbTransactionOutcomeUnknownError extends DbError {
   }
 }
 
+/**
+ * 标记有界删除触及 `maxRows` 预算上限、需中止当前事务并确认零部分提交的异常。
+ * 保持 `code: 'DB_OPERATION_FAILED'` 兼容既有调用方，同时允许上层精确区分
+ * “提交前确认回滚的删除预算超限”与 `DbTransactionOutcomeUnknownError` 或其他操作失败。
+ */
+export class DbBoundedDeleteBudgetError extends DbError {
+  readonly table: string;
+  readonly maxRows: number;
+
+  constructor({
+    table,
+    maxRows,
+    message = `Bounded delete on "${table}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`,
+    cause
+  }: {
+    table: string;
+    maxRows: number;
+    message?: string;
+    cause?: unknown;
+  }) {
+    super({ message, code: 'DB_OPERATION_FAILED', cause });
+    this.table = table;
+    this.maxRows = maxRows;
+  }
+}
+
 /** 单条记录出口未通过领域 Zod Schema 校验时抛出的内部数据损坏异常。 */
 export class DbRecordCorruptedError extends DbError {
   readonly table: string;

@@ -30,6 +30,74 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
     ]
   },
   {
+    id: '20261215_0100_infra_locks',
+    datasource: 'main',
+    description:
+      'Create buffer_tts, system_timer_locks, system_count_limits, tmp_datas, images tables (PR OB-1)',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`buffer_tts\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`buffer_id\` MEDIUMBLOB NOT NULL,
+  \`buffer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`buffer_id\`, 256)) STORED NOT NULL,
+  \`text\` MEDIUMTEXT NOT NULL,
+  \`text_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`text\`, 256)) STORED NOT NULL,
+  \`buffer\` LONGBLOB NOT NULL,
+  \`create_time\` DATETIME(3) NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_buffer_tts_key_create_time\` (\`buffer_id_hash\`, \`text_hash\`, \`create_time\`, \`_id\`),
+  KEY \`fg_buffer_tts_create_time\` (\`create_time\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`system_timer_locks\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`timer_id\` MEDIUMBLOB NOT NULL,
+  \`timer_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`timer_id\`, 256)) STORED NOT NULL,
+  \`timer_id_rev\` VARBINARY(191) GENERATED ALWAYS AS (REVERSE(RIGHT(\`timer_id\`, 191))) STORED NOT NULL,
+  \`expired_time\` DATETIME(3) NULL,
+  \`owner_token\` MEDIUMBLOB NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_timer_locks_timer_id\` (\`timer_id_hash\`),
+  KEY \`fg_timer_locks_timer_id_rev\` (\`timer_id_rev\`),
+  KEY \`fg_timer_locks_expired_time\` (\`expired_time\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`system_count_limits\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`type\` MEDIUMBLOB NOT NULL,
+  \`type_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`type\`, 256)) STORED NOT NULL,
+  \`key\` MEDIUMBLOB NOT NULL,
+  \`key_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`key\`, 256)) STORED NOT NULL,
+  \`count\` DOUBLE NULL,
+  \`create_time\` DATETIME(3) NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_count_limits_type_key\` (\`type_hash\`, \`key_hash\`),
+  KEY \`fg_count_limits_key\` (\`key_hash\`, \`_id\`),
+  KEY \`fg_count_limits_create_time\` (\`create_time\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`tmp_datas\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`data_id\` MEDIUMBLOB NOT NULL,
+  \`data_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`data_id\`, 256)) STORED NOT NULL,
+  \`data\` JSON NULL,
+  \`expire_at\` DATETIME(3) NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_tmp_datas_data_id\` (\`data_id_hash\`),
+  KEY \`fg_tmp_datas_data_id_prefix\` (\`data_id\`(191)),
+  KEY \`fg_tmp_datas_expire_at\` (\`expire_at\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`images\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`related_id\` VARBINARY(2048) NULL,
+  \`create_time\` DATETIME(3) NULL,
+  \`expired_time\` DATETIME(3) NULL,
+  \`binary\` LONGBLOB NULL,
+  \`metadata\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_images_expired_time\` (\`expired_time\`),
+  KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
+  },
+  {
     id: '20261215_0200_s3_moderation',
     datasource: 'main',
     description:

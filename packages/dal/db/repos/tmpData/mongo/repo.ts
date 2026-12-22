@@ -2,14 +2,23 @@ import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
+import {
+  DbBoundedDeleteBudgetError,
+  DbTransactionConflictError,
+  isDbUniqueConflictError
+} from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import {
   matchesUniqueConflictTarget,
   resolveUniqueIndexNamesForFields
 } from '../../../mongo/errors';
-import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import {
+  assertValidTtlMs,
+  PersistedDateSchema,
+  clampQueryLimit,
+  dedupeNonEmptyStrings
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -21,6 +30,7 @@ import {
   TmpDataReadSchema,
   UpdateTmpDataIfActiveWriteSchema,
   type CreateTmpDataWriteInput,
+  type DeleteTmpDataByPrefixParams,
   type IncrementTmpDataAttemptsWriteInput,
   type TmpDataDTO,
   type TmpDataDataMatch,
@@ -41,6 +51,8 @@ const TMP_DATA_DATA_ID_ONLY_PROJECTION = {
   _id: 0,
   dataId: 1
 } as const;
+
+const TMP_DATA_DELETE_PREFIX_PAGE_SIZE = 500;
 
 const TmpDataDataIdRowSchema = z.object({
   dataId: z.string()
@@ -128,6 +140,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = this.oid(parsed._id ?? createEntityId());
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
@@ -152,6 +165,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO | null> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = this.oid(parsed._id ?? createEntityId());
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
@@ -255,6 +269,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
     const { set, unset } = buildSetAndUnsetPayload({
@@ -281,6 +296,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataUpdateIfActiveResult> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateTmpDataIfActiveWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
     const { set, unset } = buildSetAndUnsetPayload({
@@ -402,15 +418,64 @@ export class MongoTmpDataRepository
     );
   }
 
-  async deleteByDataIdPrefix({ prefix, tx }: { prefix: string; tx?: DbSession }): Promise<number> {
+  async deleteByDataIdPrefix({
+    prefix,
+    maxRows,
+    tx
+  }: DeleteTmpDataByPrefixParams): Promise<number> {
     const txOpts = this.txOpts(tx);
+    if (maxRows !== undefined) {
+      if (!this.isInActiveTransaction(txOpts)) {
+        throw new RangeError('deleteByDataIdPrefix maxRows requires an active transaction (tx)');
+      }
+      if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
+        throw new RangeError(
+          `deleteByDataIdPrefix maxRows must be a positive safe integer, got ${maxRows}`
+        );
+      }
+    }
     if (prefix.length === 0) {
       return 0;
     }
 
     // 使用左锚定转义正则确保命中 dataId_1 唯一索引 IXSCAN，同时防止元字符注入。
     const prefixRegex = new RegExp(`^${replaceRegChars(prefix)}`);
-    return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+    if (maxRows !== undefined) {
+      const matched = await this.model
+        .find({ dataId: { $regex: prefixRegex } }, { _id: 1 }, { ...txOpts, limit: maxRows + 1 })
+        .lean();
+      if (matched.length > maxRows) {
+        throw new DbBoundedDeleteBudgetError({
+          table: this.collection.name,
+          maxRows
+        });
+      }
+      const deletedCount = await this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+      if (deletedCount > maxRows) {
+        throw new DbBoundedDeleteBudgetError({
+          table: this.collection.name,
+          maxRows
+        });
+      }
+      return deletedCount;
+    }
+    if (this.isInActiveTransaction(txOpts)) {
+      return this.deleteManyCount({ dataId: { $regex: prefixRegex } }, txOpts);
+    }
+
+    // 事务外回收全队前缀缓存时复用 deleteManyPage 固定页大小逐批删除（与 OceanBase 默认批大小 500 对齐），避免单条无上限 deleteMany。
+    let totalDeleted = 0;
+    for (;;) {
+      const deleted = await this.deleteManyPage({
+        filter: { dataId: { $regex: prefixRegex } },
+        limit: TMP_DATA_DELETE_PREFIX_PAGE_SIZE,
+        txOpts
+      });
+      if (deleted === 0) {
+        return totalDeleted;
+      }
+      totalDeleted += deleted;
+    }
   }
 
   async incrementActiveAttempts({

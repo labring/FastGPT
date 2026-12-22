@@ -56,7 +56,11 @@ import {
   insertResourcePermissionDocs,
   type ResourcePermissionRawDocInput
 } from '@test/utils/resourcePermissionFixture';
-import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import {
+  TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+  transferTeamMemberResources
+} from '@fastgpt/service/support/user/team/transfer';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers } from '@test/datas/users';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -847,6 +851,7 @@ describe('transferTeamMemberResources', () => {
       });
       expect(getDbRuntime().dialect).toBe('oceanbase');
       expect(getDbRuntime('mongo').dialect).toBe('mongo');
+      expect(TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS).toContain(TmpDataRepoToken);
 
       const transferAttempt = transferTeamMemberResources({
         teamId,
@@ -857,7 +862,11 @@ describe('transferTeamMemberResources', () => {
       await expect(transferAttempt).rejects.toThrow(
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
-      await expect(transferAttempt).rejects.toThrow(/TmpDataRepository/);
+      await expect(transferAttempt).rejects.toThrow(/DatasetRepository/);
+      await expect(transferAttempt).rejects.not.toThrow(/AppRepository/);
+      await expect(transferAttempt).rejects.not.toThrow(/TeamMemberRepository/);
+      await expect(transferAttempt).rejects.not.toThrow(/ResourcePermissionRepository/);
+      await expect(transferAttempt).rejects.not.toThrow(/TmpDataRepository/);
 
       expect(obTxSpy).not.toHaveBeenCalled();
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
