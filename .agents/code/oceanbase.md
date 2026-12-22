@@ -188,11 +188,11 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 ### 4.7 慎用 `INSERT IGNORE`、TTL 语义与动态分段保护
 
 - **慎用 `INSERT IGNORE`**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（含 `this.insertChunked({ ..., ignore: true })`，会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一冲突。
-- **TTL 过期表（仅 OceanBase 侧补偿，区分「读/抢占」与「写后回查」）**：
-  - 本条内联过滤与过期占位回收**仅适用于 OceanBase 侧**（因其无原生 TTL 索引）；MongoDB 侧常规 TTL 集合直接依赖原生 TTL 索引自动清理以减少手动处理，严禁反向改造 Mongo。
-  - OceanBase 侧所有读与抢占 SQL 内联未过期条件（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`）；写路径命中 `1062` 后若碰撞行瞬间过期未查到活跃行，清理过期占位行并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
-  - **写后回查禁重附过期条件**：`UPDATE`/`INSERT` 写入唯一凭据（`owner_token` / `_id`）后回读本行时，**严禁**再叠加 `expired_time > UTC_TIMESTAMP(3)`（防短 TTL 跨界导致已持锁却返回 `null`）；
-  - 过期列须建支撑有界分批清理（`ORDER BY expires_at ASC LIMIT N`）的 `fg_` 索引。
+- **TTL 过期表（Mongo 用原生 TTL 索引，OceanBase 走集中声明式 TTL 框架）**：
+  - **MongoDB 一律使用数据库原生 TTL 索引**（`expireAfterSeconds`）自动回收，无需业务或仓储手动清理，严禁反向在 Mongo 侧叠加内联过期过滤或过期占位回收逻辑。
+  - **OceanBase 统一走集中声明式 TTL 定时清理框架**（主仓 `packages/dal/db/oceanbase/ttl/registry.ts`、Pro `pro/admin/src/dal/db/oceanbase/ttl/registry.ts`）做有界分批删除，过期列建支撑 `ORDER BY <time_col> ASC LIMIT N` 的 `fg_` 索引；**无需**在单个 `oceanbase/repo.ts` 各自暴露清理方法或污染 `repo.type.ts`。
+  - **区分两类 TTL 业务语义**：① **常规生命周期表**（日志、运维事件、监控统计桶、长周期站内信等）在 OceanBase 侧由集中 TTL 定时任务定期回收即可，不强制复杂内联占位重试；② **强时效/并发控制表**（租约锁、验证码、短期幂等令牌等）读与抢占 SQL 须内联未过期条件（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`），写路径命中 `1062` 且碰撞行瞬间过期时清理过期占位并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
+  - **写后回查禁重附过期条件**：`UPDATE`/`INSERT` 写入唯一凭据（`owner_token` / `_id`）后回读本行时，**严禁**再叠加 `expired_time > UTC_TIMESTAMP(3)`（防短 TTL 跨界导致已持锁却返回 `null`）。
 - **动态分段 SQL（如 IANA DST）**：探测跨度须设安全年份上限与粗粒度步长（7–14 天），禁止 12h 密步长无界循环阻塞事件循环；无上界查询的偏移表至少覆盖 `max(maxTime, now + 1d)`。
 
 ---
@@ -238,7 +238,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 | **修改任何 MongoDB 内容**（新建 Mongo 集合、修改既有 `mongo/schema.ts` 字段/索引、`mongoCollectionNames.ts` 或修改既有 `mongo/repo.ts`）；或违反架构整洁与多轮防发散红线（新建平行 `helpers.ts`/`utils.ts`、对照最新 `upstream/main` 重复造 `base.ts` 轮子或调已删 API、`base.ts` 缺边界/安全整数/`undefined` 透传校验、加 `resolveConstraint` 抹除驱动证据、自造 mini-ORM 或泛化动态扩容重试封装、多轮叠补丁/双路径/残骸未清、暴露零调用预测方法、泄露驱动/SQL 到 `repo.type.ts`、`pro` 指针未同步） | `必须修复`（规范 / 方案 / 收敛） |
 | **对外最终结果或边界行为错误**：最终返回 DTO、`null`/`undefined`、非法 ID 早退、毫秒时间、业务筛选/分页/计数结果、跨分片 UTF-8 字符序或唯一冲突归因（含 ER 子表漏传 `{ table }`）偏离接口契约；未在首行调 `readDb`/`db`；`NO_BACKSLASH_ESCAPES` 下写 JSON 报 `3140`/翻倍 `\`/`CAST(${str} AS BINARY)`/混用明文 `=` 与 `Buffer`/`LIKE` 缺 `ESCAPE '!'`；`PAD SPACE` 致尾空格冲突、`col > ''` 漏纯空格、单片 `IN` 绕过黑名单；空数组 `IN ()` 未短路、多分支 `OR×IN` 参数超预算、动态 DST 扫描无上限；ER 父子无事务并行读撕裂 | `必须修复`（BUG / 兼容 / 性能） |
 | **违反表与 DDL 设计原则**：机械拆表或无界数组塞单行 `JSON`；漏 `COLLATE=utf8mb4_bin`；主键非 `VARCHAR(24)` 或非 24-hex 列盲设 `VARCHAR(24)`；时间列非 `DATETIME(3)`；无上限正文/日志列用 `TEXT(64KB)`；`UNIQUE KEY` 含可 `NULL` 列或未 trim 精确业务键用 `VARCHAR utf8mb4_bin`；索引命名违规、公网/key 点查缺索引、`EXISTS` 漏下推过滤、`CASE WHEN` 排序；漏登记 `coreOceanBaseDdls`/`proOceanBaseDdls` 或 DDL 二次不幂等 | `必须修复`（方案 / 规范 / BUG） |
-| **事务、TTL、运维与测试门禁违规**：TTL 读/抢占漏内联过期过滤、写后回查冗余附带过期条件或 `1062` 过期碰撞未自愈；长事务跨 LLM/S3/HTTP、副作用未挂 `tx.afterCommit`；重放/吞掉写入 `DbTransactionOutcomeUnknownError` 或误判只读 `4012`；后台调度器缺 `'closing'` 短路或 `beforeShutdownHooks`；日志打参数明文；与 `VectorController` 混池/混事务；已合入 OB 表改结构缺版本化迁移；同事务全适配后遗留 `{ dialect: 'mongo' }` 或 `*_TX_REPOS` 脏项；`repo.contract.test.ts` 漏传 `oceanBaseTables`/`oceanBaseDdls` 或违反 SeekDB `EXPLAIN` 四红线 | `必须修复`（规范 / BUG / 测试） |
+| **事务、TTL、运维与测试门禁违规**：强时效/并发 TTL 表读/抢占漏内联过期过滤、写后回查冗余附带过期条件或 `1062` 过期碰撞未自愈；长事务跨 LLM/S3/HTTP、副作用未挂 `tx.afterCommit`；重放/吞掉写入 `DbTransactionOutcomeUnknownError` 或误判只读 `4012`；后台调度器缺 `'closing'` 短路或 `beforeShutdownHooks`；日志打参数明文；与 `VectorController` 混池/混事务；已合入 OB 表改结构缺版本化迁移；同事务全适配后遗留 `{ dialect: 'mongo' }` 或 `*_TX_REPOS` 脏项；`repo.contract.test.ts` 漏传 `oceanBaseTables`/`oceanBaseDdls` 或违反 SeekDB `EXPLAIN` 四红线 | `必须修复`（规范 / BUG / 测试） |
 | **仅因双引擎实现方式或数据过程不同**（如物理拆表 vs `JSON`、查询/分批步骤、无序平局顺序、Mongo 后台 TTL vs OB 内联 TTL），但对外最终业务结果与契约一致且无上述缺陷 | **不判问题（放行）** |
 | 存在存储引擎底层能力差异导致客观无法仅在 OceanBase 侧收敛、需调整领域接口契约或业务语义 | `讨论项` → `needs_human`（交维护者拍板） |
 | 无自动二审宿主且缺少同一 `HEAD_SHA` 的真实 SeekDB / OceanBase 契约与 DDL 实测证据 | `blocked` |

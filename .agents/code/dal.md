@@ -116,7 +116,7 @@ Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始
 - **公共原语单一收口，禁止平行造轮子**：跨多个仓储或跨主仓/`pro` 复用的底层能力（隐式写事务封装、列/文档双态解析、服务端时钟读取、模式转义、唯一冲突映射）必须沉淀到 `@fastgpt/dal` 对应方言基类（`MongoRepositoryBase` / `OceanBaseRepositoryBase`）；严禁在单个业务域或 `pro/admin/src/dal/` 内复制平行 `helpers.ts`，更不得覆写唯一冲突的 `constraint` / `table` 归因语义导致同一仓储内不同写方法行为分裂。
 - 分片读写、分页与批量写入优先复用基类：`findManyByInChunks`、`deleteManyByInChunks`、`chunkBatch`、`insertChunked` / `insertChunkedCount`、`findOffsetPage`、`findKeysetPage`、`findAllByIdCursor`、`bulkUpsertChunked`、`upsertRow`、`deleteExpiredBatch`。基类只抽象被 2–3 个以上仓储复用或具备复杂并发状态机的原语，不新增单调用方薄壳。
 - 数据规模由用户决定的读写必须分批（游标或固定批大小），排序附带 `_id` 副键；多分支 `OR` / 复合 `IN` 批处理必须按**单条查询累计参数或总条目预算**切批，严禁仅按外层分支数切批导致乘积突破数据库占位符上限或租户内存上限；列表与回表显式投影，不拉取 `content`、`vectorData`、`fileContent` 等大字段。
-- **优先利用数据库原生能力（尤其是 TTL），减少业务与仓储手动处理**：日志、运维事件、监控统计桶、长周期站内信等常规生命周期数据，在 MongoDB 侧直接依赖原生 TTL 索引（`expireAfterSeconds`）自动清理并接受其约 60 秒后台回收窗口，不得为了对齐 OceanBase 内联过滤或消除非强一致集合的回收窗口而在 Mongo 读写路径叠加手动 `$expr` 过滤、聚合管道重写或占位回收逻辑；仅对强时效安全/并发原语（租约锁、验证码、短期幂等令牌）才在读写路径显式使用数据库服务端时钟（`$$NOW` / `this.getServerTime()`）做过期校验，且一律不使用应用进程时钟。
+- **MongoDB TTL 直接使用数据库原生 TTL 索引，优先利用各数据库原生能力减少手动处理**：日志、运维事件、监控统计桶、长周期站内信等常规生命周期数据，在 MongoDB 侧一律直接依赖原生 TTL 索引（`expireAfterSeconds`）由后台自动清理（接受其约 60 秒异步回收窗口），无需业务或仓储手动清理，严禁为了对齐 OceanBase 内联过滤而在 Mongo 读写路径叠加手动 `$expr` 过滤、聚合管道重写或占位回收逻辑；OceanBase 侧物理回收统一登记到集中声明式 TTL 框架（`oceanbase/ttl/registry.ts`），不在 `repo.type.ts` 为每张表各加清理方法。仅对强时效安全/并发原语（租约锁、验证码、短期幂等令牌）才在读写路径显式使用数据库服务端时钟（`$$NOW` / `this.getServerTime()`）做过期校验，且一律不使用应用进程时钟。
 - 活跃事务内不得在同一会话上并发查询，需要两次读取时使用 `this.runMongoReadPair` 串行。
 - 沿 `parentId`、`path` 等持久化引用遍历树或图时，按层迭代并记录已访问节点、设置深度上限；历史成环数据只能终止遍历，不得引发无限查询。
 
