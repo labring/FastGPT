@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { format as formatMysqlSql } from 'mysql2';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +29,6 @@ import {
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
   getOceanBaseExecutor,
-  hashOceanBaseUtf8Sha256,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
@@ -53,7 +51,6 @@ import {
   sqlBinaryIn,
   sqlBinaryLikeWithEscape,
   sqlCaseInsensitiveContains,
-  sqlExactUtf8ByteLength,
   sqlIndexedBinaryEq,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,

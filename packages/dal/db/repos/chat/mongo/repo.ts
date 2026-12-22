@@ -1876,19 +1876,27 @@ export class MongoChatRepository
       }
       return compareMongoTieId(a._id, b._id, -1);
     };
-    const hydrateByIds = async (ids: readonly unknown[]) => {
-      if (closed || ids.length === 0) return [];
+    type ExportKeyEntry = { _id: unknown; expectedTimeMs: number | undefined };
+    const hydrateByKeys = async (entries: readonly ExportKeyEntry[]) => {
+      if (closed || entries.length === 0) return [];
+      // 取键与回表之间可能发生续聊或撤赞：回表必须与原筛选条件求交并核对排序键，避免过期 ID 带回筛选外或错序版本。
       const hydrated = await model
-        .find({ _id: { $in: [...ids] }, appId: appOid }, fullProjection, localReadOpts)
+        .find(
+          { $and: [mongoFilter, { _id: { $in: entries.map((entry) => entry._id) } }] },
+          fullProjection,
+          localReadOpts
+        )
         .lean();
-      const order = new Map<string, number>();
-      ids.forEach((id, index) => {
-        order.set(toCanonicalMongoId(id), index);
-      });
-      return hydrated.sort((a, b) => {
-        const idxA = order.get(toCanonicalMongoId(a._id)) ?? Number.MAX_SAFE_INTEGER;
-        const idxB = order.get(toCanonicalMongoId(b._id)) ?? Number.MAX_SAFE_INTEGER;
-        return idxA - idxB;
+      const byId = new Map<string, (typeof hydrated)[number]>();
+      for (const doc of hydrated) {
+        byId.set(toCanonicalMongoId(doc._id), doc);
+      }
+      return entries.flatMap((entry) => {
+        const doc = byId.get(toCanonicalMongoId(entry._id));
+        if (doc === undefined || getDocTimeMs(doc) !== entry.expectedTimeMs) {
+          return [];
+        }
+        return [doc];
       });
     };
 
@@ -1898,9 +1906,9 @@ export class MongoChatRepository
       async *[Symbol.asyncIterator]() {
         let emitted = 0;
         let completedUpperTimeMs: number | undefined;
-        const yieldRows = async function* (ids: readonly unknown[]) {
-          if (closed || emitted >= safeLimit || ids.length === 0) return;
-          const hydratedRows = await hydrateByIds(ids);
+        const yieldRows = async function* (entries: readonly ExportKeyEntry[]) {
+          if (closed || emitted >= safeLimit || entries.length === 0) return;
+          const hydratedRows = await hydrateByKeys(entries);
           for (const row of hydratedRows) {
             if (closed || emitted >= safeLimit) return;
             const parsed = parseList([row]);
@@ -1933,7 +1941,9 @@ export class MongoChatRepository
 
             if (!isRightSplit) {
               const orderedKeys = [...windowDocs].sort(compareExportKeyDesc);
-              yield* yieldRows(orderedKeys.map((doc) => doc._id));
+              yield* yieldRows(
+                orderedKeys.map((doc) => ({ _id: doc._id, expectedTimeMs: getDocTimeMs(doc) }))
+              );
               if (nextNeighbor === undefined || lastTimeMs === undefined) break;
               completedUpperTimeMs = lastTimeMs;
               continue;
@@ -1942,7 +1952,9 @@ export class MongoChatRepository
             const prefixKeys = windowDocs
               .filter((doc) => getDocTimeMs(doc) !== lastTimeMs)
               .sort(compareExportKeyDesc);
-            yield* yieldRows(prefixKeys.map((doc) => doc._id));
+            yield* yieldRows(
+              prefixKeys.map((doc) => ({ _id: doc._id, expectedTimeMs: getDocTimeMs(doc) }))
+            );
             if (closed || emitted >= safeLimit) break;
 
             let groupLastId: unknown;
@@ -1965,7 +1977,9 @@ export class MongoChatRepository
 
               groupLastId = groupKeyDocs[groupKeyDocs.length - 1]!._id;
               hasGroupCursor = true;
-              yield* yieldRows(groupKeyDocs.map((doc) => doc._id));
+              yield* yieldRows(
+                groupKeyDocs.map((doc) => ({ _id: doc._id, expectedTimeMs: lastTimeMs }))
+              );
               if (groupKeyDocs.length < groupPageLimit) break;
             }
 

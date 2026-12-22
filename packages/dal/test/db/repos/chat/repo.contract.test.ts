@@ -6,7 +6,7 @@ import {
   type Model,
   type ProjectionType
 } from 'mongoose';
-import { sql, type Kysely } from 'kysely';
+import { sql, type CompiledQuery, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -4540,7 +4540,9 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(captured[1]!.sql).toMatch(/^\s*select\s+`_id`,\s*`update_time`/i);
           expect(captured[2]!.sql).not.toMatch(/,\s*`metadata`\s*(?:,|\bfrom\b)/i);
           expect(captured[2]!.sql).toMatch(/JSON_EXTRACT\(metadata,\s*'\$\.originIp'\)/i);
-          expect(captured[2]!.parameters).toHaveLength(2);
+          expect(captured[2]!.sql).toMatch(/`_id`\s+in\s*\(/i);
+          expect(captured[2]!.sql).toMatch(/`app_id`\s*=\s*\?/i);
+          expect(captured[2]!.parameters.length).toBeLessThanOrEqual(1000);
           const multiPlans = await capture.explainQueries(captured);
           for (const { sql: qSql, plan } of multiPlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
@@ -4623,17 +4625,29 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             const limitParam = q.parameters[q.parameters.length - 1];
             expect(Number(limitParam)).toBeLessThanOrEqual(1000);
           }
-          const deepHydrateQuery = deepCaptured[deepCaptured.length - 1]!;
-          expect(deepHydrateQuery.parameters).toHaveLength(5);
-          const deepPlans = await capture.explainQueries([...deepKeyQueries, deepHydrateQuery]);
+          const deepHydrateQueries = deepCaptured.filter(
+            (q) => !/^\s*select\s+`_id`,\s*`update_time`/i.test(q.sql)
+          );
+          expect(deepHydrateQueries).toHaveLength(2);
+          for (const hq of deepHydrateQueries) {
+            expect(hq.sql).toMatch(/`_id`\s+in\s*\(/i);
+            expect(hq.sql).toMatch(/`app_id`\s*=\s*\?/i);
+            expect(hq.parameters.length).toBeLessThanOrEqual(1000);
+          }
+          const deepPlans = await capture.explainQueries([
+            ...deepKeyQueries,
+            ...deepHydrateQueries
+          ]);
           for (const keyPlan of deepPlans.slice(0, deepKeyQueries.length)) {
             expect(keyPlan.plan, keyPlan.sql).not.toMatch(/TABLE FULL SCAN/i);
             expect(keyPlan.plan, keyPlan.sql).toMatch(
               /fg_chats_app_utime_id|fg_chats_app_tmb_utime/i
             );
           }
-          expect(deepPlans[deepPlans.length - 1]!.plan).not.toMatch(/TABLE FULL SCAN/i);
-          expect(deepPlans[deepPlans.length - 1]!.plan).toMatch(/range_key\(\[chats\._id\]\)/i);
+          for (const hydratePlan of deepPlans.slice(deepKeyQueries.length)) {
+            expect(hydratePlan.plan, hydratePlan.sql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(hydratePlan.plan, hydratePlan.sql).toMatch(/range_key\(\[chats\._id\]\)/i);
+          }
 
           // Extreme offset (130,000) must not throw RangeError or send LIMIT = skip + limit.
           const extremeCaptured = await capture.captureNonTx(async () => {
@@ -5041,9 +5055,10 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
               expect(findCalls[0]?.[1]).toEqual({ _id: 1, updateTime: 1 });
               expect(findCalls[1]?.[1]).toEqual({ _id: 1 });
               const hydrateFilter1 = findCalls[2]?.[0] as {
-                _id?: { $in?: unknown[] };
+                $and?: Array<{ _id?: { $in?: unknown[] } }>;
               };
-              expect(hydrateFilter1._id?.$in).toHaveLength(1);
+              expect(hydrateFilter1.$and).toHaveLength(2);
+              expect(hydrateFilter1.$and?.[1]?._id?.$in).toHaveLength(1);
             } finally {
               findSpy.mockRestore();
             }
@@ -5212,6 +5227,738 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             await model.collection.deleteMany({ appId: { $in: [hugeAppOid, errAppOid] } });
           }
         }, 120_000);
+
+        it('skips concurrently mutated rows during Mongo filtered app log export hydration', async () => {
+          const chatRepo = injectRepo(ChatRepoToken);
+          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+            chatMongoCollection
+          );
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const appId = createEntityId();
+          const baseMs = Date.parse('2026-12-12T00:00:00.000Z');
+          const atSec = (sec: number) => new Date(baseMs + sec * 1000);
+          const dateStart = atSec(0);
+          const dateEnd = atSec(100); // 00:01:40Z
+
+          const seedScenario = async (
+            rows: Array<{
+              chatId: string;
+              updateTime: Date;
+              variables: Record<string, unknown>;
+              hasGoodFeedback?: boolean;
+            }>
+          ) => {
+            await model.collection.deleteMany({ appId: new Types.ObjectId(appId) });
+            await model.collection.insertMany(
+              rows.map((r) => ({
+                _id: new Types.ObjectId(),
+                chatId: r.chatId,
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                source: ChatSourceEnum.online,
+                title: '',
+                variables: r.variables,
+                errorCount: 0,
+                ...(r.hasGoodFeedback !== undefined ? { hasGoodFeedback: r.hasGoodFeedback } : {}),
+                createTime: r.updateTime,
+                updateTime: r.updateTime
+              }))
+            );
+          };
+
+          const runExportWithHydrateHook = async (opts: {
+            filter: ChatAppLogFilter;
+            limit: number;
+            batchSize: number;
+            onHydrate?: (callIndex: number) => Promise<void>;
+          }) => {
+            const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
+            let hydrateCount = 0;
+            let inHook = false;
+            const spy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
+              const proj = args[1] as Record<string, unknown> | undefined;
+              const isHydrate = Boolean(proj && 'variables' in proj);
+              const q = origFind(...args) as { lean: () => Promise<unknown[]> };
+              if (isHydrate && opts.onHydrate && !inHook) {
+                const currentIdx = hydrateCount;
+                hydrateCount += 1;
+                const origLean = q.lean.bind(q);
+                q.lean = async () => {
+                  inHook = true;
+                  try {
+                    await opts.onHydrate!(currentIdx);
+                  } finally {
+                    inHook = false;
+                  }
+                  return origLean();
+                };
+              }
+              return q as ReturnType<typeof model.find>;
+            });
+            try {
+              return await Array.fromAsync(
+                chatRepo.openAppLogExportStream({
+                  filter: opts.filter,
+                  needVersionName: false,
+                  needVariables: true,
+                  limit: opts.limit,
+                  batchSize: opts.batchSize
+                })
+              );
+            } finally {
+              spy.mockRestore();
+            }
+          };
+
+          const mutateRound = (chatId: string, newTime: Date, variables: Record<string, unknown>) =>
+            chatRepo.finalizeRound({
+              data: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                teamId,
+                tmbId,
+                variables,
+                metadata: {},
+                updateTime: newTime,
+                llmInputTokensDelta: 1,
+                llmOutputTokensDelta: 1,
+                errorCountDelta: 0
+              }
+            });
+
+          const baseRows = () => [
+            { chatId: 'c-100', updateTime: atSec(100), variables: { round: 1 } },
+            { chatId: 'c-080', updateTime: atSec(80), variables: { round: 1 } },
+            { chatId: 'c-070', updateTime: atSec(70), variables: { round: 1 } },
+            { chatId: 'c-060', updateTime: atSec(60), variables: { round: 1 } },
+            { chatId: 'c-050', updateTime: atSec(50), variables: { round: 1 } },
+            { chatId: 'c-040', updateTime: atSec(40), variables: { round: 1 } }
+          ];
+          const tmbFilter: ChatAppLogFilter = {
+            appId,
+            dateStart,
+            dateEnd,
+            tmbIds: [tmbId]
+          };
+
+          try {
+            // 1. Control without mutation
+            await seedScenario(baseRows());
+            const control = await runExportWithHydrateHook({
+              filter: tmbFilter,
+              limit: 5,
+              batchSize: 5
+            });
+            expect(control.map((r) => r.chatId)).toEqual([
+              'c-100',
+              'c-080',
+              'c-070',
+              'c-060',
+              'c-050'
+            ]);
+
+            // 2. Normal window: finalizeRound moves c-080 past dateEnd (00:03:20Z) with round-2 variables
+            await seedScenario(baseRows());
+            const outOfRange = await runExportWithHydrateHook({
+              filter: tmbFilter,
+              limit: 5,
+              batchSize: 5,
+              onHydrate: async (idx) => {
+                if (idx === 0) {
+                  expect(await mutateRound('c-080', atSec(200), { round: 2 })).toBe(true);
+                }
+              }
+            });
+            expect(outOfRange.map((r) => r.chatId)).toEqual([
+              'c-100',
+              'c-070',
+              'c-060',
+              'c-050',
+              'c-040'
+            ]);
+            expect(outOfRange.every((r) => r.variables?.round === 1)).toBe(true);
+
+            // 3. Normal window: finalizeRound moves c-080 inside dateEnd (00:01:35Z) -> skipped to preserve sort order
+            await seedScenario(baseRows());
+            const movedInRange = await runExportWithHydrateHook({
+              filter: tmbFilter,
+              limit: 5,
+              batchSize: 5,
+              onHydrate: async (idx) => {
+                if (idx === 0) {
+                  expect(await mutateRound('c-080', atSec(95), { round: 2 })).toBe(true);
+                }
+              }
+            });
+            expect(movedInRange.map((r) => r.chatId)).toEqual([
+              'c-100',
+              'c-070',
+              'c-060',
+              'c-050',
+              'c-040'
+            ]);
+
+            // 4. Split same-ms tie-group: mutate prefix row and tie-group row before their hydrations
+            await seedScenario([
+              { chatId: 'split-prefix', updateTime: atSec(90), variables: { round: 1 } },
+              { chatId: 'split-tie-a', updateTime: atSec(80), variables: { round: 1 } },
+              { chatId: 'split-tie-b', updateTime: atSec(80), variables: { round: 1 } },
+              { chatId: 'split-tie-c', updateTime: atSec(80), variables: { round: 1 } },
+              { chatId: 'split-older-1', updateTime: atSec(70), variables: { round: 1 } },
+              { chatId: 'split-older-2', updateTime: atSec(60), variables: { round: 1 } }
+            ]);
+            const splitRes = await runExportWithHydrateHook({
+              filter: tmbFilter,
+              limit: 3,
+              batchSize: 2,
+              onHydrate: async (idx) => {
+                if (idx === 0) {
+                  expect(await mutateRound('split-prefix', atSec(210), { round: 2 })).toBe(true);
+                } else if (idx === 1) {
+                  // Tie-group returns _id DESC; mutate the newest row by finding its chatId via real DB read
+                  const topTie = await model
+                    .find(
+                      { appId: new Types.ObjectId(appId), updateTime: atSec(80) },
+                      { chatId: 1 }
+                    )
+                    .sort({ _id: -1 })
+                    .limit(1)
+                    .lean();
+                  expect(topTie).toHaveLength(1);
+                  expect(await mutateRound(topTie[0]!.chatId, atSec(220), { round: 2 })).toBe(true);
+                }
+              }
+            });
+            expect(splitRes).toHaveLength(3);
+            expect(splitRes.map((r) => r.chatId)).not.toContain('split-prefix');
+            expect(splitRes.every((r) => r.variables?.round === 1)).toBe(true);
+            const splitTimes = splitRes.map((r) => r.updateTime!.getTime());
+            expect(splitTimes).toEqual([...splitTimes].sort((a, b) => b - a));
+            expect(splitRes[2]?.chatId).toBe('split-older-1');
+
+            // 5. Feedback export: syncFeedbackFlags clears hasGoodFeedback between key-fetch and hydrate
+            await seedScenario(baseRows().map((r) => ({ ...r, hasGoodFeedback: true })));
+            const goodFilter: ChatAppLogFilter = {
+              appId,
+              dateStart,
+              dateEnd,
+              feedbackType: 'good'
+            };
+            const unlikedRes = await runExportWithHydrateHook({
+              filter: goodFilter,
+              limit: 5,
+              batchSize: 5,
+              onHydrate: async (idx) => {
+                if (idx === 0) {
+                  expect(
+                    await chatRepo.syncFeedbackFlags({
+                      sourceType: ChatSourceTypeEnum.app,
+                      sourceId: appId,
+                      chatId: 'c-080',
+                      flags: {
+                        hasGoodFeedback: false,
+                        hasBadFeedback: false,
+                        hasUnreadGoodFeedback: false,
+                        hasUnreadBadFeedback: false
+                      }
+                    })
+                  ).toBe(true);
+                }
+              }
+            });
+            expect(unlikedRes.map((r) => r.chatId)).toEqual([
+              'c-100',
+              'c-070',
+              'c-060',
+              'c-050',
+              'c-040'
+            ]);
+          } finally {
+            await model.collection.deleteMany({ appId: new Types.ObjectId(appId) });
+          }
+        }, 60_000);
+      }
+
+      if (backend.dialect === 'oceanbase') {
+        it('skips concurrently mutated rows during OceanBase multi-slice listAppLogsPage hydration', async () => {
+          const chatRepo = injectRepo(ChatRepoToken);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const teamId = createEntityId();
+          const tmbShard0 = createEntityId();
+          const tmbShard1 = createEntityId();
+          const multiTmbIds = [
+            tmbShard0,
+            ...Array.from({ length: 499 }, () => createEntityId()),
+            tmbShard1
+          ];
+          const appId = createEntityId();
+          const baseMs = Date.parse('2026-12-12T00:00:00.000Z');
+          const atMin = (min: number) => new Date(baseMs + min * 60_000);
+          const dateStart = atMin(0);
+          const dateEnd = atMin(120); // 02:00Z
+
+          const seedRows = async (
+            rows: Array<{
+              chatId: string;
+              tmbId: string;
+              updateTime: Date;
+              hasGoodFeedback?: number;
+            }>
+          ) => {
+            await sql`DELETE FROM chats WHERE app_id = ${appId}`.execute(obDb);
+            await obDb
+              .insertInto(ChatTableName)
+              .values(
+                rows.map((r) => ({
+                  _id: createEntityId(),
+                  chat_id: Buffer.from(r.chatId, 'utf8'),
+                  team_id: teamId,
+                  tmb_id: r.tmbId,
+                  source_type: ChatSourceTypeEnum.app,
+                  app_id: appId,
+                  source: ChatSourceEnum.online,
+                  title: '',
+                  title_is_null: 0,
+                  error_count: 0,
+                  summary_llm_input_tokens: 0,
+                  summary_llm_output_tokens: 0,
+                  ...(r.hasGoodFeedback !== undefined
+                    ? { has_good_feedback: r.hasGoodFeedback }
+                    : {}),
+                  create_time: r.updateTime,
+                  update_time: r.updateTime
+                }))
+              )
+              .execute();
+          };
+
+          const runListWithHydrateHook = async (opts: {
+            filter: ChatAppLogFilter;
+            limit: number;
+            onBeforeFirstHydrate: () => Promise<void>;
+          }) => {
+            const capture = createOceanBaseExplainCapture({
+              executor: obDb,
+              repoToken: ChatRepoToken
+            });
+            const executor = obDb.getExecutor();
+            const originalExecuteDescriptor = Object.getOwnPropertyDescriptor(
+              executor,
+              'executeQuery'
+            );
+            const origExecuteQuery = executor.executeQuery as (...args: unknown[]) => unknown;
+            const capturedQueries: CompiledQuery[] = [];
+            let hookFired = false;
+            let inHook = false;
+            Object.defineProperty(executor, 'executeQuery', {
+              value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+                if (!inHook && compiledQuery !== undefined) {
+                  const isHydrate =
+                    !/^\s*select\s+`_id`,\s*`update_time`/i.test(compiledQuery.sql) &&
+                    /`_id`\s+in\s*\(/i.test(compiledQuery.sql);
+                  if (isHydrate && !hookFired) {
+                    hookFired = true;
+                    inHook = true;
+                    return (async () => {
+                      try {
+                        await opts.onBeforeFirstHydrate();
+                        capturedQueries.push(compiledQuery);
+                        return await origExecuteQuery.call(this, compiledQuery, ...rest);
+                      } finally {
+                        inHook = false;
+                      }
+                    })();
+                  }
+                  capturedQueries.push(compiledQuery);
+                }
+                return origExecuteQuery.call(this, compiledQuery, ...rest);
+              },
+              configurable: true,
+              writable: true
+            });
+            let rows: Awaited<ReturnType<typeof chatRepo.listAppLogsPage>> = [];
+            try {
+              rows = await chatRepo.listAppLogsPage({
+                filter: opts.filter,
+                limit: opts.limit
+              });
+            } finally {
+              if (originalExecuteDescriptor !== undefined) {
+                Object.defineProperty(executor, 'executeQuery', originalExecuteDescriptor);
+              } else {
+                Reflect.deleteProperty(executor, 'executeQuery');
+              }
+            }
+            expect(hookFired).toBe(true);
+            const hydrateQueries = capturedQueries.filter((q) => /`_id`\s+in\s*\(/i.test(q.sql));
+            expect(hydrateQueries.length).toBeGreaterThanOrEqual(1);
+            for (const hq of hydrateQueries) {
+              expect(hq.parameters.length).toBeLessThanOrEqual(1000);
+            }
+            const plans = await capture.explainQueries(capturedQueries);
+            for (const { sql: qSql, plan } of plans) {
+              expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            }
+            return rows;
+          };
+
+          const baseFilter: ChatAppLogFilter = {
+            appId,
+            dateStart,
+            dateEnd,
+            tmbIds: multiTmbIds
+          };
+
+          try {
+            // Case A: 3 rows only, 01:30 moves past dateEnd (03:00Z) -> must return [01:45, 01:00], never 03:00
+            await seedRows([
+              { chatId: 'm-0145', tmbId: tmbShard0, updateTime: atMin(105) },
+              { chatId: 'm-0130', tmbId: tmbShard1, updateTime: atMin(90) },
+              { chatId: 'm-0100', tmbId: tmbShard0, updateTime: atMin(60) }
+            ]);
+            const threeRowRes = await runListWithHydrateHook({
+              filter: baseFilter,
+              limit: 3,
+              onBeforeFirstHydrate: async () => {
+                expect(
+                  await chatRepo.updateInteractiveRound({
+                    data: {
+                      sourceType: ChatSourceTypeEnum.app,
+                      sourceId: appId,
+                      chatId: 'm-0130',
+                      updateTime: atMin(180),
+                      llmInputTokensDelta: 1,
+                      llmOutputTokensDelta: 1,
+                      errorCountDelta: 0
+                    }
+                  })
+                ).toBe(true);
+              }
+            });
+            expect(threeRowRes.map((r) => r.chatId)).toEqual(['m-0145', 'm-0100']);
+
+            // Case B: 4 rows with backup 00:30, 01:30 moves to 03:00 -> replenishes to [01:45, 01:00, 00:30]
+            await seedRows([
+              { chatId: 'm-0145', tmbId: tmbShard0, updateTime: atMin(105) },
+              { chatId: 'm-0130', tmbId: tmbShard1, updateTime: atMin(90) },
+              { chatId: 'm-0100', tmbId: tmbShard0, updateTime: atMin(60) },
+              { chatId: 'm-0030', tmbId: tmbShard0, updateTime: atMin(30) }
+            ]);
+            const replenishedRes = await runListWithHydrateHook({
+              filter: baseFilter,
+              limit: 3,
+              onBeforeFirstHydrate: async () => {
+                expect(
+                  await chatRepo.updateInteractiveRound({
+                    data: {
+                      sourceType: ChatSourceTypeEnum.app,
+                      sourceId: appId,
+                      chatId: 'm-0130',
+                      updateTime: atMin(180),
+                      llmInputTokensDelta: 1,
+                      llmOutputTokensDelta: 1,
+                      errorCountDelta: 0
+                    }
+                  })
+                ).toBe(true);
+              }
+            });
+            expect(replenishedRes.map((r) => r.chatId)).toEqual(['m-0145', 'm-0100', 'm-0030']);
+
+            // Case C: 01:30 moves to 01:40 (still <= dateEnd) -> skipped to keep descending order
+            await seedRows([
+              { chatId: 'm-0145', tmbId: tmbShard0, updateTime: atMin(105) },
+              { chatId: 'm-0130', tmbId: tmbShard1, updateTime: atMin(90) },
+              { chatId: 'm-0100', tmbId: tmbShard0, updateTime: atMin(60) },
+              { chatId: 'm-0030', tmbId: tmbShard0, updateTime: atMin(30) }
+            ]);
+            const inRangeRes = await runListWithHydrateHook({
+              filter: baseFilter,
+              limit: 3,
+              onBeforeFirstHydrate: async () => {
+                expect(
+                  await chatRepo.updateInteractiveRound({
+                    data: {
+                      sourceType: ChatSourceTypeEnum.app,
+                      sourceId: appId,
+                      chatId: 'm-0130',
+                      updateTime: atMin(100),
+                      llmInputTokensDelta: 1,
+                      llmOutputTokensDelta: 1,
+                      errorCountDelta: 0
+                    }
+                  })
+                ).toBe(true);
+              }
+            });
+            expect(inRangeRes.map((r) => r.chatId)).toEqual(['m-0145', 'm-0100', 'm-0030']);
+
+            // Case D: feedbackType 'good' with concurrent unlike via syncFeedbackFlags
+            await seedRows([
+              { chatId: 'm-0145', tmbId: tmbShard0, updateTime: atMin(105), hasGoodFeedback: 1 },
+              { chatId: 'm-0130', tmbId: tmbShard1, updateTime: atMin(90), hasGoodFeedback: 1 },
+              { chatId: 'm-0100', tmbId: tmbShard0, updateTime: atMin(60), hasGoodFeedback: 1 },
+              { chatId: 'm-0030', tmbId: tmbShard0, updateTime: atMin(30), hasGoodFeedback: 1 }
+            ]);
+            const unlikedRes = await runListWithHydrateHook({
+              filter: { ...baseFilter, feedbackType: 'good' },
+              limit: 3,
+              onBeforeFirstHydrate: async () => {
+                expect(
+                  await chatRepo.syncFeedbackFlags({
+                    sourceType: ChatSourceTypeEnum.app,
+                    sourceId: appId,
+                    chatId: 'm-0130',
+                    flags: {
+                      hasGoodFeedback: false,
+                      hasBadFeedback: false,
+                      hasUnreadGoodFeedback: false,
+                      hasUnreadBadFeedback: false
+                    }
+                  })
+                ).toBe(true);
+              }
+            });
+            expect(unlikedRes.map((r) => r.chatId)).toEqual(['m-0145', 'm-0100', 'm-0030']);
+          } finally {
+            await sql`DELETE FROM chats WHERE app_id = ${appId}`.execute(obDb);
+          }
+        }, 120_000);
+
+        it('uses fg_chats_app_err_utime without SORT or TABLE FULL SCAN on skewed SeekDB error exports', async () => {
+          const chatRepo = injectRepo(ChatRepoToken);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const otherAppId = createEntityId();
+          const targetAppId = createEntityId();
+          const baseMs = Date.parse('2026-12-12T00:00:00.000Z');
+          const baseDate = new Date(baseMs);
+          const totalOtherNoise = 100_004;
+          const totalTargetRows = 11_000; // every 11th row has error_count = 1 => 1,000 error rows
+
+          const digitsTable = sql.raw(
+            `(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)`
+          );
+          // 单条 SQL 生成批量样本行（每批 ≤ 10,000 行，低于 SeekDB 默认 60s ob_query_timeout）。
+          const insertSkewedRange = async (opts: {
+            appId: string;
+            teamId: string;
+            tmbId: string;
+            chatPrefix: string;
+            offset: number;
+            idOffset: number;
+            count: number;
+            markEvery11: boolean;
+          }) => {
+            if (opts.count <= 0) return;
+            await sql`
+              INSERT INTO chats (
+                _id, chat_id, team_id, tmb_id, source_type, app_id, source, title, title_is_null,
+                error_count, summary_llm_input_tokens, summary_llm_output_tokens, create_time, update_time
+              )
+              SELECT
+                LOWER(LPAD(CONV(seq.n + ${opts.idOffset}, 10, 16), 24, '0')),
+                CAST(CONCAT(${opts.chatPrefix}, seq.n) AS BINARY),
+                ${opts.teamId},
+                ${opts.tmbId},
+                'app',
+                ${opts.appId},
+                'online',
+                '',
+                0,
+                ${opts.markEvery11 ? sql`CASE WHEN MOD(seq.n, 11) = 10 THEN 1 ELSE 0 END` : sql`0`},
+                0,
+                0,
+                TIMESTAMPADD(SECOND, seq.n, ${baseDate}),
+                TIMESTAMPADD(SECOND, seq.n, ${baseDate})
+              FROM (
+                SELECT local.n + ${opts.offset} AS n
+                FROM (
+                  SELECT d0.n + d1.n * 10 + d2.n * 100 + d3.n * 1000 + d4.n * 10000 AS n
+                  FROM ${digitsTable} d0
+                  CROSS JOIN ${digitsTable} d1
+                  CROSS JOIN ${digitsTable} d2
+                  CROSS JOIN ${digitsTable} d3
+                  CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) d4
+                ) local
+                WHERE local.n < ${opts.count}
+              ) seq
+            `.execute(obDb);
+          };
+
+          const otherTeamId = createEntityId();
+          const otherTmbId = createEntityId();
+          for (let offset = 0; offset < totalOtherNoise; offset += 10_000) {
+            await insertSkewedRange({
+              appId: otherAppId,
+              teamId: otherTeamId,
+              tmbId: otherTmbId,
+              chatPrefix: 'err-noise-',
+              offset,
+              idOffset: 0,
+              count: Math.min(10_000, totalOtherNoise - offset),
+              markEvery11: false
+            });
+          }
+
+          const expectedErrorIdsDesc: string[] = [];
+          for (let offset = 0; offset < totalTargetRows; offset += 10_000) {
+            const count = Math.min(10_000, totalTargetRows - offset);
+            await insertSkewedRange({
+              appId: targetAppId,
+              teamId,
+              tmbId,
+              chatPrefix: 'skew-err-',
+              offset,
+              idOffset: 500_000,
+              count,
+              markEvery11: true
+            });
+            for (let i = offset; i < offset + count; i += 1) {
+              if (i % 11 === 10) expectedErrorIdsDesc.push(`skew-err-${i}`);
+            }
+          }
+          expectedErrorIdsDesc.reverse();
+          expect(expectedErrorIdsDesc).toHaveLength(1000);
+
+          await sql`ANALYZE TABLE chats`.execute(obDb);
+
+          const errFilter: ChatAppLogFilter = {
+            appId: targetAppId,
+            dateStart: new Date(baseMs - 1000),
+            dateEnd: new Date(baseMs + totalTargetRows * 1000 + 1000),
+            errorFilter: 'has_error'
+          };
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatRepoToken
+          });
+
+          // 1. Export limit=7, batchSize=1000
+          const smallCaptured = await capture.captureNonTx(async () => {
+            const rows = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: errFilter,
+                needVersionName: false,
+                needVariables: false,
+                limit: 7,
+                batchSize: 1000
+              })
+            );
+            expect(rows.map((r) => r.chatId)).toEqual(expectedErrorIdsDesc.slice(0, 7));
+          });
+          expect(smallCaptured).toHaveLength(1);
+          const smallPlans = await capture.explainQueries(smallCaptured);
+          for (const { sql: qSql, plan } of smallPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+            expect(plan, qSql).toMatch(/fg_chats_app_err_utime/i);
+          }
+
+          // 2. Default batchSize=1000 with non-empty continuation page (1000 + 200)
+          const defaultBatchCaptured = await capture.captureNonTx(async () => {
+            const rows = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: errFilter,
+                needVersionName: false,
+                needVariables: false,
+                limit: 1500,
+                batchSize: 1000
+              })
+            );
+            expect(rows.map((r) => r.chatId)).toEqual(expectedErrorIdsDesc);
+          });
+          expect(defaultBatchCaptured).toHaveLength(2);
+          const defaultBatchPlans = await capture.explainQueries(defaultBatchCaptured);
+          for (const { sql: qSql, plan } of defaultBatchPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+            expect(plan, qSql).toMatch(/fg_chats_app_err_utime/i);
+          }
+
+          // 3. batchSize=400 with two non-empty continuation pages (400 + 400 + 100)
+          const b400Captured = await capture.captureNonTx(async () => {
+            const rows = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: errFilter,
+                needVersionName: false,
+                needVariables: false,
+                limit: 900,
+                batchSize: 400
+              })
+            );
+            expect(rows.map((r) => r.chatId)).toEqual(expectedErrorIdsDesc.slice(0, 900));
+          });
+          expect(b400Captured).toHaveLength(3);
+          const b400Plans = await capture.explainQueries(b400Captured);
+          for (const { sql: qSql, plan } of b400Plans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+            expect(plan, qSql).toMatch(/fg_chats_app_err_utime/i);
+          }
+
+          // 4. Symmetric listAppLogsPage and countAppLogs
+          const listCaptured = await capture.captureNonTx(async () => {
+            const rows = await chatRepo.listAppLogsPage({
+              filter: { ...errFilter, feedbackType: 'all' },
+              limit: 500
+            });
+            expect(rows.map((r) => r.chatId)).toEqual(expectedErrorIdsDesc.slice(0, 500));
+            expect(await chatRepo.countAppLogs({ filter: errFilter })).toBe(1000);
+          });
+          expect(listCaptured).toHaveLength(2);
+          const listPlans = await capture.explainQueries(listCaptured);
+          expect(listPlans[0]!.plan, listPlans[0]!.sql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(listPlans[0]!.plan, listPlans[0]!.sql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+          expect(listPlans[0]!.plan, listPlans[0]!.sql).toMatch(/fg_chats_app_err_utime/i);
+          expect(listPlans[1]!.plan, listPlans[1]!.sql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(listPlans[1]!.plan, listPlans[1]!.sql).toMatch(/fg_chats_app_err_utime/i);
+
+          // 5. Negative controls: feedbackType / tmbIds / exact chatId must NOT emit error-index hint
+          const negCaptured = await capture.captureNonTx(async () => {
+            await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: { ...errFilter, feedbackType: 'good' },
+                needVersionName: false,
+                needVariables: false,
+                limit: 10,
+                batchSize: 10
+              })
+            );
+            await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: { ...errFilter, tmbIds: [tmbId] },
+                needVersionName: false,
+                needVariables: false,
+                limit: 10,
+                batchSize: 10
+              })
+            );
+            await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: { ...errFilter, chatSearch: 'skew-err-10', searchType: 'chatId' },
+                needVersionName: false,
+                needVariables: false,
+                limit: 10,
+                batchSize: 10
+              })
+            );
+          });
+          for (const q of negCaptured) {
+            expect(q.sql).not.toMatch(/fg_chats_app_err_utime/i);
+          }
+        }, 300_000);
       }
     });
   }

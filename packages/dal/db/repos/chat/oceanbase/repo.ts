@@ -177,6 +177,25 @@ const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof 
 
 const MAX_APP_LOG_USER_SLICE_SIZE = 500;
 const MAX_APP_LOG_KEY_MERGE_BATCH_SIZE = 1000;
+// 单切片回表需叠加原分片筛选（最多 500 个成员参数），分块限制 _id IN 确保单条 SQL 参数 ≤ 1,000（Case B1）。
+const APP_LOG_HYDRATE_ID_CHUNK_SIZE = 200;
+
+/**
+ * 仅对无成员/反馈/精确 chatId 过滤的报错日志查询固定已有 `fg_chats_app_err_utime` 索引，
+ * 避免在正常日志远多于报错日志的偏斜分布下 SeekDB CBO 退化为 `TOP-N SORT + TABLE FULL SCAN`。
+ */
+const shouldUseAppErrorIndexHint = (
+  filter: ChatAppLogFilter,
+  slice: AppLogUserFilterSlice
+): boolean =>
+  filter.errorFilter === 'has_error' &&
+  slice.kind === 'all' &&
+  (filter.feedbackType === undefined || filter.feedbackType === 'all') &&
+  !(filter.chatSearch && filter.searchType === 'chatId');
+const APP_LOG_ERROR_INDEX_HINT_RAW = sql<string>`/*+ INDEX(chats fg_chats_app_err_utime) */ ${sql.ref('_id')}`;
+const APP_LOG_ERROR_COUNT_EXPR = sql<
+  number | string
+>`/*+ INDEX(chats fg_chats_app_err_utime) */ COUNT(*)`;
 
 const applyAppLogKeysetCursor = <T extends WhereInterface<ChatDatabase, typeof ChatTableName>>(
   query: T,
@@ -251,6 +270,8 @@ const APP_LOG_PAGE_SELECT_COLS = [
   sql<string | null>`JSON_TYPE(JSON_EXTRACT(metadata, '$.originIp'))`.as('metadata_origin_ip_type'),
   sql<unknown>`JSON_EXTRACT(metadata, '$.originIp')`.as('metadata_origin_ip')
 ] as const;
+
+const APP_LOG_PAGE_REST_SELECT_COLS = APP_LOG_PAGE_SELECT_COLS.slice(1);
 
 /**
  * 将 `tmbIds` / `outLinkUids` 拆分为互斥且单条 SQL 绑定参数 ≤ 1,000 的切片（Case B1）。
@@ -2022,34 +2043,48 @@ export class OceanBaseChatRepository
         return [];
       }
       rows = await filtered
-        .select(APP_LOG_PAGE_SELECT_COLS)
+        .select(() =>
+          shouldUseAppErrorIndexHint(filter, slices[0]!)
+            ? [APP_LOG_ERROR_INDEX_HINT_RAW.as('_id'), ...APP_LOG_PAGE_REST_SELECT_COLS]
+            : [...APP_LOG_PAGE_SELECT_COLS]
+        )
         .orderBy('update_time', updateDir)
         .orderBy('_id', idDir)
         .limit(safeLimit)
         .offset(safeSkip)
         .execute();
     } else {
-      // 多分片仅维护定长游标批（≤ 1,000）做 k-路归并，边弹出边丢弃前 safeSkip 项，避免深偏移触发栈溢出与内存线性膨胀。
-      const targetBig = safeSkipBig + BigInt(safeLimit);
+      // 多分片仅维护定长游标批（≤ 1,000）做 k-路归并，边弹出边丢弃前 safeSkip 项，避免深偏移触发栈溢出与内存线性膨胀；
+      // 回表时按来源分片复用完整筛选条件并校验排序键，跳过并发续聊/撤赞后不再匹配或移位的记录并继续补齐页内条数。
       type KeyRow = { _id: string; update_time: Date | null };
       type KeySliceState = {
+        sliceIdx: number;
         slice: AppLogUserFilterSlice;
         cursor: { updateTime: Date; _id: string } | undefined;
         buffer: KeyRow[];
         idx: number;
         exhausted: boolean;
       };
-      const states: KeySliceState[] = slices.map((slice) => ({
+      type SelectedKey = {
+        _id: string;
+        expectedTimeMs: number | null;
+        sliceIdx: number;
+      };
+      const states: KeySliceState[] = slices.map((slice, sliceIdx) => ({
+        sliceIdx,
         slice,
         cursor: undefined,
         buffer: [],
         idx: 0,
         exhausted: false
       }));
+      const emittedIds = new Set<string>();
       let consumedBig = 0n;
       const refill = async (state: KeySliceState): Promise<boolean> => {
         if (state.exhausted || state.idx < state.buffer.length) return true;
-        const remainingBig = targetBig - consumedBig;
+        const skipRemainingBig = consumedBig < safeSkipBig ? safeSkipBig - consumedBig : 0n;
+        const needRowsBig = BigInt(safeLimit - rows.length);
+        const remainingBig = skipRemainingBig + needRowsBig;
         if (remainingBig <= 0n) {
           state.exhausted = true;
           return true;
@@ -2096,53 +2131,99 @@ export class OceanBaseChatRepository
         return true;
       };
 
-      const pageIds: string[] = [];
-      while (consumedBig < targetBig) {
-        let bestState: KeySliceState | undefined;
-        for (const state of states) {
-          if (state.idx >= state.buffer.length && !state.exhausted) {
-            const ok = await refill(state);
-            if (!ok) {
-              return [];
+      while (rows.length < safeLimit) {
+        const needed = safeLimit - rows.length;
+        const selected: SelectedKey[] = [];
+        while (selected.length < needed) {
+          let bestState: KeySliceState | undefined;
+          for (const state of states) {
+            if (state.idx >= state.buffer.length && !state.exhausted) {
+              const ok = await refill(state);
+              if (!ok) {
+                return [];
+              }
+            }
+            if (state.idx >= state.buffer.length) continue;
+            const candidate = state.buffer[state.idx]!;
+            if (
+              bestState === undefined ||
+              compareAppLogRows(candidate, bestState.buffer[bestState.idx]!, resolvedSort) < 0
+            ) {
+              bestState = state;
             }
           }
-          if (state.idx >= state.buffer.length) continue;
-          const candidate = state.buffer[state.idx]!;
-          if (
-            bestState === undefined ||
-            compareAppLogRows(candidate, bestState.buffer[bestState.idx]!, resolvedSort) < 0
-          ) {
-            bestState = state;
+          if (bestState === undefined) break;
+          const chosen = bestState.buffer[bestState.idx]!;
+          bestState.idx += 1;
+          if (bestState.idx >= bestState.buffer.length) {
+            bestState.buffer = [];
+            bestState.idx = 0;
           }
+          if (consumedBig < safeSkipBig) {
+            consumedBig += 1n;
+            continue;
+          }
+          consumedBig += 1n;
+          if (emittedIds.has(chosen._id)) {
+            continue;
+          }
+          selected.push({
+            _id: chosen._id,
+            expectedTimeMs:
+              chosen.update_time instanceof Date ? chosen.update_time.getTime() : null,
+            sliceIdx: bestState.sliceIdx
+          });
         }
-        if (bestState === undefined) break;
-        const chosen = bestState.buffer[bestState.idx]!;
-        bestState.idx += 1;
-        if (bestState.idx >= bestState.buffer.length) {
-          bestState.buffer = [];
-          bestState.idx = 0;
-        }
-        if (consumedBig >= safeSkipBig) {
-          pageIds.push(chosen._id);
-        }
-        consumedBig += 1n;
-      }
 
-      if (pageIds.length > 0) {
-        const hydratedById = new Map<string, (typeof rows)[number]>();
-        for (const idChunk of this.chunkBatch(pageIds, CHAT_CHUNK_SIZE)) {
-          const hydratedChunk = await executor
-            .selectFrom(ChatTableName)
-            .select(APP_LOG_PAGE_SELECT_COLS)
-            .where('_id', 'in', idChunk)
-            .execute();
-          for (const row of hydratedChunk) {
-            hydratedById.set(row._id, row);
+        if (selected.length === 0) break;
+
+        const idsBySlice = new Map<number, string[]>();
+        for (const entry of selected) {
+          const list = idsBySlice.get(entry.sliceIdx);
+          if (list !== undefined) {
+            list.push(entry._id);
+          } else {
+            idsBySlice.set(entry.sliceIdx, [entry._id]);
           }
         }
-        rows = pageIds
-          .map((id) => hydratedById.get(id))
-          .filter((row): row is (typeof rows)[number] => row !== undefined);
+
+        const hydratedById = new Map<string, (typeof rows)[number]>();
+        for (const [sliceIdx, ids] of idsBySlice) {
+          for (const idChunk of this.chunkBatch(ids, APP_LOG_HYDRATE_ID_CHUNK_SIZE)) {
+            const filtered = this.applyAppLogFilter(
+              executor.selectFrom(ChatTableName),
+              filter,
+              slices[sliceIdx]!
+            );
+            if (filtered === null) {
+              continue;
+            }
+            const hydratedChunk = await filtered
+              .select(APP_LOG_PAGE_SELECT_COLS)
+              .where('_id', 'in', idChunk)
+              .execute();
+            for (const row of hydratedChunk) {
+              hydratedById.set(row._id, row);
+            }
+          }
+        }
+
+        for (const entry of selected) {
+          if (rows.length >= safeLimit) break;
+          const row = hydratedById.get(entry._id);
+          if (row === undefined || emittedIds.has(row._id)) continue;
+          const actualTimeMs = row.update_time instanceof Date ? row.update_time.getTime() : null;
+          if (actualTimeMs !== entry.expectedTimeMs) continue;
+          emittedIds.add(row._id);
+          rows.push(row);
+        }
+
+        if (
+          rows.length < safeLimit &&
+          states.every((state) => state.exhausted && state.idx >= state.buffer.length)
+        ) {
+          break;
+        }
       }
     }
 
@@ -2185,7 +2266,11 @@ export class OceanBaseChatRepository
         return 0;
       }
       const row = await filtered
-        .select((eb) => eb.fn.countAll<number | string>().as('cnt'))
+        .select((eb) =>
+          shouldUseAppErrorIndexHint(filter, slice)
+            ? APP_LOG_ERROR_COUNT_EXPR.as('cnt')
+            : eb.fn.countAll<number | string>().as('cnt')
+        )
         .executeTakeFirst();
       total += Number(row?.cnt ?? 0);
     }
@@ -2263,6 +2348,7 @@ export class OceanBaseChatRepository
         : []),
       ...(needVersionName ? (['app_version_id'] as const) : [])
     ] as const;
+    const exportRestSelectCols = selectCols.slice(1);
 
     let closed = false;
     const close = async () => {
@@ -2332,7 +2418,11 @@ export class OceanBaseChatRepository
               if (filtered === null) break;
               const rows = (await filtered
                 .$if(cursor !== undefined, (qb) => applyAppLogKeysetCursor(qb, cursor!, exportSort))
-                .select(selectCols)
+                .select(() =>
+                  slices.length === 1 && shouldUseAppErrorIndexHint(filter, slices[0]!)
+                    ? [APP_LOG_ERROR_INDEX_HINT_RAW.as('_id'), ...exportRestSelectCols]
+                    : [...selectCols]
+                )
                 .orderBy('update_time', 'desc')
                 .orderBy('_id', 'desc')
                 .limit(pageLimit)
