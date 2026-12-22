@@ -1,6 +1,5 @@
-import type { Kysely } from 'kysely';
+import { sql } from 'kysely';
 import type z from 'zod';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
@@ -9,10 +8,14 @@ import {
   DbTransactionConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import {
+  decodeOceanBaseThreeStateJson,
+  OceanBaseRepositoryBase,
+  sqlOceanBaseJson
+} from '../../../oceanbase/base';
+import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
+import { sanitizeDefaultModelIds } from '../../_shared/aiModel';
 import {
   AIModelCatalogDefaultsReadSchema,
   AIModelCatalogDomainReadSchema,
@@ -27,37 +30,14 @@ import {
   type UpsertSystemDefaultModelIdsWriteInput
 } from '../repo.type';
 import {
+  AIModelCatalogPendingScanTableName,
   AIModelCatalogTableName,
   type AIModelCatalogDatabase,
   type AIModelCatalogOceanBaseRow
 } from './table';
 
 const AI_MODEL_CATALOG_SCOPE_KEY_INDEX = 'fg_ai_model_cat_scope_key';
-
-/**
- * 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串
- * （受 PR OB-4 只读边界约束暂置于单仓储内，后续统一收敛至 OceanBaseRepositoryBase）。
- */
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return value;
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
-};
-
-/** 剔除默认槽位中值为 `undefined` 的键，与 Mongo 存储形态保持一致。 */
-const sanitizeDefaultModelIds = (defaults: ModelDefaultIds): ModelDefaultIds =>
-  Object.fromEntries(
-    Object.entries(defaults).filter(([, value]) => value !== undefined)
-  ) as ModelDefaultIds;
+const PENDING_SCAN_SCOPE_PAGE_SIZE = 100;
 
 const buildScopeKey = (scope: z.output<typeof AIModelCatalogScopeSchema>): string =>
   scope.scope === ModelScopeEnum.system ? 'system' : `team:${scope.teamId}`;
@@ -83,13 +63,16 @@ export class OceanBaseAIModelCatalogRepository
     row: Pick<
       AIModelCatalogOceanBaseRow,
       '_id' | 'scope' | 'team_id' | 'default_model_ids' | 'catalog_revision'
-    >
+    > & { default_model_ids_json_type: unknown }
   ) {
     return {
       _id: row._id,
       scope: row.scope,
       teamId: row.team_id,
-      defaultModelIds: parseJsonColumn(row.default_model_ids),
+      defaultModelIds: decodeOceanBaseThreeStateJson(
+        row.default_model_ids,
+        row.default_model_ids_json_type
+      ),
       catalogRevision: row.catalog_revision
     };
   }
@@ -101,15 +84,11 @@ export class OceanBaseAIModelCatalogRepository
     scope: AIModelCatalogScope;
     tx?: DbSession;
   }): Promise<number> {
-    const initialExecutor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     const scopeKey = buildScopeKey(parsedScope);
 
-    const executeIncrement = async (
-      activeTx: DbSession,
-      boundExecutor?: Kysely<AIModelCatalogDatabase>
-    ): Promise<number> => {
-      const txExecutor = boundExecutor ?? this.db(activeTx);
+    return writeTx.run(async (txExecutor, activeTx) => {
       const lockedRows = await this.selectForUpdate<
         Pick<AIModelCatalogOceanBaseRow, '_id' | 'catalog_revision'>
       >({
@@ -151,9 +130,8 @@ export class OceanBaseAIModelCatalogRepository
                 _id: createEntityId(),
                 scope: parsedScope.scope,
                 team_id: parsedScope.scope === ModelScopeEnum.team ? parsedScope.teamId : null,
-                default_model_ids: JSON.stringify({}),
-                catalog_revision: 1,
-                pending_issue_scans: null
+                default_model_ids: sqlOceanBaseJson({}),
+                catalog_revision: 1
               })
               .execute(),
           { table: AIModelCatalogTableName }
@@ -176,20 +154,6 @@ export class OceanBaseAIModelCatalogRepository
         }
         throw error;
       }
-    };
-
-    if (tx !== undefined) {
-      return executeIncrement(tx, initialExecutor);
-    }
-
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => executeIncrement(activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
@@ -209,16 +173,12 @@ export class OceanBaseAIModelCatalogRepository
     const parsedBatch = PendingModelIssueScanSchema.parse(batch);
     const scopeKey = buildScopeKey(parsedScope);
 
-    const lockedRows = await this.selectForUpdate<
-      Pick<AIModelCatalogOceanBaseRow, '_id' | 'pending_issue_scans'>
-    >({
+    // 锁定目录父行串行化同一作用域的修订号追加与确认，确保批次按事务顺序落子表。
+    const lockedRows = await this.selectForUpdate<Pick<AIModelCatalogOceanBaseRow, '_id'>>({
       tx,
       skipLocked: false,
       buildQuery: (db) =>
-        db
-          .selectFrom(AIModelCatalogTableName)
-          .select(['_id', 'pending_issue_scans'])
-          .where('scope_key', '=', scopeKey)
+        db.selectFrom(AIModelCatalogTableName).select(['_id']).where('scope_key', '=', scopeKey)
     });
 
     const locked = lockedRows[0];
@@ -226,113 +186,114 @@ export class OceanBaseAIModelCatalogRepository
       return;
     }
 
-    const rawScans = parseJsonColumn(locked.pending_issue_scans);
-    const nextScans = Array.isArray(rawScans) ? [...rawScans, parsedBatch] : [parsedBatch];
-
-    await executor
-      .updateTable(AIModelCatalogTableName)
-      .set({ pending_issue_scans: JSON.stringify(nextScans) })
-      .where('_id', '=', locked._id)
-      .execute();
+    await this.withUniqueConflict(
+      () =>
+        executor
+          .insertInto(AIModelCatalogPendingScanTableName)
+          .values({
+            catalog_id: locked._id,
+            revision: parsedBatch.revision,
+            changes: sqlOceanBaseJson(parsedBatch.changes),
+            created_at_ms: parsedBatch.createdAt ?? null,
+            due_at_ms: parsedBatch.dueAt ?? null
+          })
+          .execute(),
+      { table: AIModelCatalogPendingScanTableName }
+    );
   }
 
   async listPendingIssueScans(scope: AIModelCatalogScope): Promise<PendingModelIssueScan[]> {
     const executor = this.readDb();
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
-    const row = await executor
+    const catalog = await executor
       .selectFrom(AIModelCatalogTableName)
-      .select(['pending_issue_scans'])
+      .select(['_id'])
       .where('scope_key', '=', buildScopeKey(parsedScope))
       .limit(1)
       .executeTakeFirst();
 
-    const rawScans = parseJsonColumn(row?.pending_issue_scans);
-    const scans = Array.isArray(rawScans) ? rawScans : [];
-    return scans.map((batch) => PendingModelIssueScanSchema.parse(batch));
+    if (catalog === undefined) {
+      return [];
+    }
+
+    const rows = await executor
+      .selectFrom(AIModelCatalogPendingScanTableName)
+      .select([
+        'revision',
+        'changes',
+        'created_at_ms',
+        'due_at_ms',
+        sql<unknown>`JSON_TYPE(changes)`.as('changes_json_type')
+      ])
+      .where('catalog_id', '=', catalog._id)
+      .orderBy('revision', 'asc')
+      .execute();
+
+    return rows.map((row) =>
+      PendingModelIssueScanSchema.parse({
+        revision: row.revision,
+        ...(row.created_at_ms !== null ? { createdAt: row.created_at_ms } : {}),
+        ...(row.due_at_ms !== null ? { dueAt: row.due_at_ms } : {}),
+        changes: decodeOceanBaseThreeStateJson(row.changes, row.changes_json_type)
+      })
+    );
   }
 
   async acknowledgeIssueScans({
     scope,
     revisions
   }: Parameters<AIModelCatalogRepository['acknowledgeIssueScans']>[0]): Promise<void> {
-    const _executor = this.db();
+    const writeTx = this.prepareWriteTx();
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     if (revisions.length === 0) {
       return;
     }
     const scopeKey = buildScopeKey(parsedScope);
-    const acknowledged = new Set(revisions);
+    const acknowledged = Array.from(new Set(revisions));
 
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
+    await writeTx.run(async (txExecutor, activeTx) => {
+      const lockedRows = await this.selectForUpdate<Pick<AIModelCatalogOceanBaseRow, '_id'>>({
+        tx: activeTx,
+        skipLocked: false,
+        buildQuery: (db) =>
+          db.selectFrom(AIModelCatalogTableName).select(['_id']).where('scope_key', '=', scopeKey)
+      });
 
-    await runInTransaction(
-      async (activeTx) => {
-        const txExecutor = this.db(activeTx);
-        const lockedRows = await this.selectForUpdate<
-          Pick<AIModelCatalogOceanBaseRow, '_id' | 'pending_issue_scans'>
-        >({
-          tx: activeTx,
-          skipLocked: false,
-          buildQuery: (db) =>
-            db
-              .selectFrom(AIModelCatalogTableName)
-              .select(['_id', 'pending_issue_scans'])
-              .where('scope_key', '=', scopeKey)
-        });
-
-        const locked = lockedRows[0];
-        if (locked === undefined) {
-          return;
-        }
-        const rawScans = parseJsonColumn(locked.pending_issue_scans);
-        if (!Array.isArray(rawScans) || rawScans.length === 0) {
-          return;
-        }
-
-        const remaining = rawScans.filter((batch) =>
-          isPlainRecord(batch) && typeof batch.revision === 'number'
-            ? !acknowledged.has(batch.revision)
-            : true
-        );
-        if (remaining.length === rawScans.length) {
-          return;
-        }
-
-        await txExecutor
-          .updateTable(AIModelCatalogTableName)
-          .set({
-            pending_issue_scans: remaining.length > 0 ? JSON.stringify(remaining) : null
-          })
-          .where('_id', '=', locked._id)
-          .execute();
-      },
-      {
-        dialect: 'oceanbase',
-        datasource: this.datasource
+      const locked = lockedRows[0];
+      if (locked === undefined) {
+        return;
       }
-    );
+
+      await txExecutor
+        .deleteFrom(AIModelCatalogPendingScanTableName)
+        .where('catalog_id', '=', locked._id)
+        .where('revision', 'in', acknowledged)
+        .executeTakeFirst();
+    });
   }
 
   async *iterateScopesWithPendingIssueScans(): AsyncGenerator<AIModelCatalogScope> {
     const executor = this.readDb();
-    let lastId: string | undefined;
+    let lastId = '';
 
     while (true) {
-      let query = executor
+      const rows = await executor
         .selectFrom(AIModelCatalogTableName)
         .select(['_id', 'scope', 'team_id'])
-        .where('has_pending_scans', '=', 1)
-        .where('scope', 'in', [ModelScopeEnum.system, ModelScopeEnum.team]);
+        .where('scope', 'in', [ModelScopeEnum.system, ModelScopeEnum.team])
+        .where('_id', '>', lastId)
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom(AIModelCatalogPendingScanTableName)
+              .select('catalog_id')
+              .whereRef('catalog_id', '=', `${AIModelCatalogTableName}._id`)
+          )
+        )
+        .orderBy('_id', 'asc')
+        .limit(PENDING_SCAN_SCOPE_PAGE_SIZE)
+        .execute();
 
-      if (lastId !== undefined) {
-        query = query.where('_id', '>', lastId);
-      }
-
-      const rows = await query.orderBy('_id', 'asc').limit(100).execute();
       if (rows.length === 0) {
         break;
       }
@@ -345,10 +306,11 @@ export class OceanBaseAIModelCatalogRepository
         }
       }
 
-      lastId = rows[rows.length - 1]._id;
-      if (rows.length < 100) {
+      const nextLastId = rows[rows.length - 1]!._id;
+      if (rows.length < PENDING_SCAN_SCOPE_PAGE_SIZE || nextLastId === lastId) {
         break;
       }
+      lastId = nextLastId;
     }
   }
 
@@ -389,7 +351,14 @@ export class OceanBaseAIModelCatalogRepository
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
     const row = await executor
       .selectFrom(AIModelCatalogTableName)
-      .select(['_id', 'scope', 'team_id', 'default_model_ids', 'catalog_revision'])
+      .select([
+        '_id',
+        'scope',
+        'team_id',
+        'default_model_ids',
+        'catalog_revision',
+        sql<unknown>`JSON_TYPE(default_model_ids)`.as('default_model_ids_json_type')
+      ])
       .where('scope_key', '=', buildScopeKey(parsedScope))
       .limit(1)
       .executeTakeFirst();
@@ -404,7 +373,11 @@ export class OceanBaseAIModelCatalogRepository
     const executor = this.readDb({ tx, useReadReplica });
     const row = await executor
       .selectFrom(AIModelCatalogTableName)
-      .select(['_id', 'default_model_ids'])
+      .select([
+        '_id',
+        'default_model_ids',
+        sql<unknown>`JSON_TYPE(default_model_ids)`.as('default_model_ids_json_type')
+      ])
       .where('scope_key', '=', ModelScopeEnum.system)
       .limit(1)
       .executeTakeFirst();
@@ -414,7 +387,13 @@ export class OceanBaseAIModelCatalogRepository
     }
 
     return this.parseRow(
-      { _id: row._id, defaultModelIds: parseJsonColumn(row.default_model_ids) },
+      {
+        _id: row._id,
+        defaultModelIds: decodeOceanBaseThreeStateJson(
+          row.default_model_ids,
+          row.default_model_ids_json_type
+        )
+      },
       AIModelCatalogDefaultsReadSchema
     ).defaultModelIds;
   }
@@ -430,19 +409,17 @@ export class OceanBaseAIModelCatalogRepository
     const parsedDefaults = sanitizeDefaultModelIds(
       UpsertSystemDefaultModelIdsWriteSchema.parse(defaultModelIds)
     );
-    const serializedDefaults = JSON.stringify(parsedDefaults);
 
     await this.upsertRow({
       values: {
         _id: createEntityId(),
         scope: ModelScopeEnum.system,
         team_id: null,
-        default_model_ids: serializedDefaults,
-        catalog_revision: 0,
-        pending_issue_scans: null
+        default_model_ids: sqlOceanBaseJson(parsedDefaults),
+        catalog_revision: 0
       },
       update: {
-        default_model_ids: serializedDefaults
+        default_model_ids: sqlOceanBaseJson(parsedDefaults)
       },
       tx
     });

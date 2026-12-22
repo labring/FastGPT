@@ -11,7 +11,10 @@ import { AGENT_SKILLS_VERSION_OCEANBASE_DDL } from './agentSkillsVersion/oceanba
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { AI_MODEL_OCEANBASE_DDL } from './aiModel/oceanbase/table';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
-import { AI_MODEL_CATALOG_OCEANBASE_DDL } from './aiModelCatalog/oceanbase/table';
+import {
+  AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL
+} from './aiModelCatalog/oceanbase/table';
 import { appMongoCollection } from './app/mongo/schema';
 import {
   APP_ANCESTOR_OCEANBASE_DDL,
@@ -295,5 +298,6 @@ export const coreOceanBaseDdls: readonly string[] = [
   SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL,
   MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL,
   AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL,
   AI_MODEL_OCEANBASE_DDL
 ];

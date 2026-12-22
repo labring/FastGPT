@@ -1,12 +1,20 @@
 import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import { hashStr } from '@fastgpt/global/common/string/tools';
+import {
+  compareOceanBaseUtf8,
+  OceanBaseRepositoryBase,
+  sqlOceanBaseBinary,
+  sqlOceanBaseExactSha256Match,
+  sqlOceanBaseUtf8Bin,
+  utcTimestampOffsetExpr
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateModelStatusProbeRecordWriteSchema,
-  MODEL_STATUS_PROBE_RECORD_TTL_SECONDS,
+  MODEL_STATUS_PROBE_RECORD_TTL_MS,
   ModelStatusProbeRecordDomainReadSchema,
   ModelStatusProbeRecordStatusReadSchema,
   type CreateModelStatusProbeRecordWriteInput,
@@ -20,8 +28,32 @@ import {
   type ModelStatusProbeRecordOceanBaseRow
 } from './table';
 
+const MODEL_STATUS_PROBE_RECORD_COLUMNS = [
+  '_id',
+  'model_id',
+  'name',
+  'model',
+  'provider',
+  'type',
+  'status',
+  'latency_ms',
+  'attempts',
+  'error',
+  'started_at',
+  'request_started_at',
+  'request_ended_at'
+] as const;
+
+type ModelStatusProbeRecordSelectedRow = Pick<
+  ModelStatusProbeRecordOceanBaseRow,
+  (typeof MODEL_STATUS_PROBE_RECORD_COLUMNS)[number]
+>;
+
 const buildInlineTtlFilter = (): RawBuilder<SqlBool> =>
-  sql<SqlBool>`${sql.ref('request_ended_at')} > DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${MODEL_STATUS_PROBE_RECORD_TTL_SECONDS} SECOND)`;
+  sql<SqlBool>`${sql.ref('request_ended_at')} > ${utcTimestampOffsetExpr(
+    MODEL_STATUS_PROBE_RECORD_TTL_MS,
+    'sub'
+  )}`;
 
 /** ModelStatusProbeRecord 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseModelStatusProbeRecordRepository
@@ -40,7 +72,7 @@ export class OceanBaseModelStatusProbeRecordRepository
     });
   }
 
-  private mapRow(row: ModelStatusProbeRecordOceanBaseRow) {
+  private mapRow(row: ModelStatusProbeRecordSelectedRow) {
     return {
       _id: row._id,
       modelId: row.model_id,
@@ -67,7 +99,7 @@ export class OceanBaseModelStatusProbeRecordRepository
   }): Promise<ModelStatusProbeRecordDomainDTO> {
     const executor = this.db(tx);
     const parsed = CreateModelStatusProbeRecordWriteSchema.parse(data);
-    const id = parsed._id ?? createEntityId();
+    const id = this.normalizeId(parsed._id ?? createEntityId());
     const startedAt = parsed.startedAt ?? new Date();
 
     await this.withUniqueConflict(() =>
@@ -75,15 +107,15 @@ export class OceanBaseModelStatusProbeRecordRepository
         .insertInto(ModelStatusProbeRecordTableName)
         .values({
           _id: id,
-          model_id: parsed.modelId,
-          name: parsed.name,
-          model: parsed.model,
-          provider: parsed.provider,
+          model_id: sqlOceanBaseUtf8Bin(parsed.modelId),
+          name: sqlOceanBaseUtf8Bin(parsed.name),
+          model: sqlOceanBaseUtf8Bin(parsed.model),
+          provider: sqlOceanBaseUtf8Bin(parsed.provider),
           type: parsed.type,
           status: parsed.status,
           latency_ms: parsed.latencyMs ?? null,
           attempts: parsed.attempts,
-          error: parsed.error ?? null,
+          error: parsed.error !== undefined ? sqlOceanBaseUtf8Bin(parsed.error) : null,
           started_at: startedAt,
           request_started_at: parsed.requestStartedAt,
           request_ended_at: parsed.requestEndedAt
@@ -127,25 +159,40 @@ export class OceanBaseModelStatusProbeRecordRepository
     }
 
     const chunks = this.chunkBatch(uniqueModelIds);
-    const collectedRows: ModelStatusProbeRecordOceanBaseRow[] = [];
+    const collectedRows: ModelStatusProbeRecordSelectedRow[] = [];
 
     for (const chunk of chunks) {
       const rows = await executor
         .selectFrom(ModelStatusProbeRecordTableName)
-        .selectAll()
-        .where('model_id', 'in', chunk)
+        .select(MODEL_STATUS_PROBE_RECORD_COLUMNS)
+        .where('model_id_hash', 'in', chunk.map(hashStr))
+        .where(
+          sql<SqlBool>`CAST(${sql.ref('model_id')} AS BINARY) IN (${sql.join(
+            chunk.map(sqlOceanBaseBinary)
+          )})`
+        )
         .where('request_ended_at', '>=', validSince)
         .where(buildInlineTtlFilter)
         .orderBy('request_ended_at', 'asc')
+        .orderBy('_id', 'asc')
         .execute();
       collectedRows.push(...rows);
     }
 
     if (chunks.length > 1) {
       collectedRows.sort((a, b) => {
-        const aTime = a.request_ended_at instanceof Date ? a.request_ended_at.getTime() : 0;
-        const bTime = b.request_ended_at instanceof Date ? b.request_ended_at.getTime() : 0;
-        return aTime - bTime;
+        const aTime =
+          a.request_ended_at instanceof Date
+            ? a.request_ended_at.getTime()
+            : Number.NEGATIVE_INFINITY;
+        const bTime =
+          b.request_ended_at instanceof Date
+            ? b.request_ended_at.getTime()
+            : Number.NEGATIVE_INFINITY;
+        if (aTime !== bTime) {
+          return aTime - bTime;
+        }
+        return compareOceanBaseUtf8(a._id, b._id);
       });
     }
 
@@ -173,14 +220,24 @@ export class OceanBaseModelStatusProbeRecordRepository
     let query = executor
       .selectFrom(ModelStatusProbeRecordTableName)
       .select(['_id', 'status'])
-      .where('model_id', '=', modelId)
+      .where(
+        sqlOceanBaseExactSha256Match({
+          hashColumn: 'model_id_hash',
+          valueColumn: 'model_id',
+          value: modelId
+        })
+      )
       .where(buildInlineTtlFilter);
 
     if (validMinEndedAt !== undefined) {
       query = query.where('request_ended_at', '>', validMinEndedAt);
     }
 
-    const row = await query.orderBy('request_ended_at', 'desc').limit(1).executeTakeFirst();
+    const row = await query
+      .orderBy('request_ended_at', 'desc')
+      .orderBy('_id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
 
     return this.parseNullable(
       row !== undefined ? { _id: row._id, status: row.status } : undefined,
@@ -205,7 +262,12 @@ export class OceanBaseModelStatusProbeRecordRepository
     for (const chunk of this.chunkBatch(uniqueModelIds)) {
       const res = await executor
         .deleteFrom(ModelStatusProbeRecordTableName)
-        .where('model_id', 'in', chunk)
+        .where('model_id_hash', 'in', chunk.map(hashStr))
+        .where(
+          sql<SqlBool>`CAST(${sql.ref('model_id')} AS BINARY) IN (${sql.join(
+            chunk.map(sqlOceanBaseBinary)
+          )})`
+        )
         .executeTakeFirst();
       totalDeleted += Number(res?.numDeletedRows ?? 0n);
     }

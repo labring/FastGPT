@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelCatalogScope } from './entity';
@@ -33,7 +35,13 @@ export const runModelTransaction = <T>(
       return write(tx, revision);
     },
     {
-      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      repos: [
+        AIModelCatalogRepoToken,
+        AIModelRepoToken,
+        // 删除/导入级联清理与模型写入同事务原子提交：权限与探测记录仓储一并在场，混合模式统一路由主方言
+        ResourcePermissionRepoToken,
+        ModelStatusProbeRecordRepoToken
+      ],
       readConsistency: 'snapshot',
       writeDurability: 'majority'
     }

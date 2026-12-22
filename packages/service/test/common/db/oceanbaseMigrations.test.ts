@@ -133,6 +133,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`system_migration_failed_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`model_status_probe_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`ai_default_models`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`ai_default_model_pending_scans`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`ai_models`'))).toBe(true);
   });
 });

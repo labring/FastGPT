@@ -1,8 +1,8 @@
 import type { AnyBulkWriteOperation, FilterQuery, UpdateQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import { omitUndefinedDeep, omitUndefinedRecord } from '../../_shared/aiModel';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
@@ -119,39 +119,6 @@ const AI_MODEL_DEPRECATION_CONFIG_PROJECTION = {
   scope: 1,
   isUpcomingDeprecation: 1
 } as const;
-
-const isLiteralPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (!isPlainRecord(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
-
-/** 递归剔除普通对象中的 `undefined` 键（严格保留 `null`、`0`、`false`、`''`、`{}` 与数组），对齐旧版 Mongoose 落库语义。 */
-const omitUndefinedDeep = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map((item) => omitUndefinedDeep(item));
-  }
-  if (!isLiteralPlainObject(value)) {
-    return value;
-  }
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      cleaned[key] = omitUndefinedDeep(entry);
-    }
-  }
-  return cleaned;
-};
-
-const omitUndefinedRecord = (record: Record<string, unknown>): Record<string, unknown> => {
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(record)) {
-    if (entry !== undefined) {
-      cleaned[key] = omitUndefinedDeep(entry);
-    }
-  }
-  return cleaned;
-};
 
 const buildMongoConfigUpdate = (
   patch: z.output<typeof AIModelConfigPatchSchema>

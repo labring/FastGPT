@@ -1,11 +1,17 @@
-import { sql, type Kysely, type SqlBool } from 'kysely';
+import { sql, type SqlBool } from 'kysely';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { DbConfigurationError } from '../../../errors';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  decodeOceanBaseThreeStateJson,
+  OceanBaseRepositoryBase,
+  sqlOceanBaseBinary,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
+  utcTimestampOffsetExpr
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
-import { getConfiguredDbRuntime, type DbRuntime } from '../../../runtime';
-import { runInTransaction } from '../../../transaction';
+import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   SystemMigrationClaimedLeaseReadSchema,
@@ -31,26 +37,41 @@ import {
   type SystemMigrationStateOceanBaseRow
 } from './table';
 
+const exactIdMatch = (migrationId: string) =>
+  sql<SqlBool>`${sql.ref('_id')} = ${sqlOceanBaseUtf8Bin(migrationId)} AND CAST(${sql.ref('_id')} AS BINARY) = ${sqlOceanBaseBinary(migrationId)}`;
+
+const exactRunIdMatch = (runId: string) =>
+  sql<SqlBool>`${sql.ref('run_id')} = ${sqlOceanBaseUtf8Bin(runId)} AND CAST(${sql.ref('run_id')} AS BINARY) = ${sqlOceanBaseBinary(runId)}`;
+
 const ISO_DATE_STRING_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
-/**
- * 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串
- * （受 PR OB-4 只读边界约束暂置于单仓储内，后续统一收敛至 OceanBaseRepositoryBase）。
- */
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return value;
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
+const SYSTEM_MIGRATION_STATE_SELECT = [
+  '_id',
+  'status',
+  'run_id',
+  'heartbeat_at',
+  'lease_expire_at',
+  'checkpoint',
+  'progress',
+  'result',
+  'last_error',
+  'started_at',
+  'last_started_at',
+  'completed_at',
+  'created_at',
+  'updated_at',
+  sql<unknown>`JSON_TYPE(checkpoint)`.as('checkpoint_json_type'),
+  sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type'),
+  sql<unknown>`JSON_TYPE(result)`.as('result_json_type'),
+  sql<unknown>`JSON_TYPE(last_error)`.as('last_error_json_type')
+] as const;
+
+type SystemMigrationStateSelectedRow = SystemMigrationStateOceanBaseRow & {
+  checkpoint_json_type: unknown;
+  progress_json_type: unknown;
+  result_json_type: unknown;
+  last_error_json_type: unknown;
 };
 
 /** 仅将 JSON 序列化产生的标准 ISO-8601 时间戳还原为 JS `Date`，保留非法字符串以便 Zod Fail-Fast 检出。 */
@@ -65,8 +86,7 @@ const hydrateJsonIsoDate = (value: unknown): unknown => {
   return Number.isNaN(parsed.getTime()) ? value : parsed;
 };
 
-const hydrateLastError = (raw: unknown): unknown => {
-  const parsed = parseJsonColumn(raw);
+const hydrateLastError = (parsed: unknown): unknown => {
   if (!isPlainRecord(parsed)) {
     return parsed;
   }
@@ -78,8 +98,7 @@ const hydrateLastError = (raw: unknown): unknown => {
   };
 };
 
-const hydrateProgress = (raw: unknown): unknown => {
-  const parsed = parseJsonColumn(raw);
+const hydrateProgress = (parsed: unknown): unknown => {
   if (!Array.isArray(parsed)) {
     return parsed;
   }
@@ -95,13 +114,6 @@ const hydrateProgress = (raw: unknown): unknown => {
       ...(Object.hasOwn(item, 'error') ? { error: hydrateLastError(item.error) } : {})
     };
   });
-};
-
-const toValidMicroseconds = (leaseDurationMs: number): number => {
-  if (!Number.isFinite(leaseDurationMs)) {
-    throw new RangeError(`leaseDurationMs must be a finite number, got ${String(leaseDurationMs)}`);
-  }
-  return Math.trunc(leaseDurationMs) * 1000;
 };
 
 /** 系统升级任务状态 OceanBase（Kysely + mysql2）仓储实现。 */
@@ -121,17 +133,21 @@ export class OceanBaseSystemMigrationStateRepository
     });
   }
 
-  private mapRow(row: SystemMigrationStateOceanBaseRow) {
+  private mapRow(row: SystemMigrationStateSelectedRow) {
     return {
       _id: row._id,
       status: row.status,
       runId: row.run_id,
       heartbeatAt: row.heartbeat_at,
       leaseExpireAt: row.lease_expire_at,
-      checkpoint: parseJsonColumn(row.checkpoint),
-      progress: hydrateProgress(row.progress),
-      result: parseJsonColumn(row.result),
-      lastError: hydrateLastError(row.last_error),
+      checkpoint: decodeOceanBaseThreeStateJson(row.checkpoint, row.checkpoint_json_type),
+      progress: hydrateProgress(
+        decodeOceanBaseThreeStateJson(row.progress, row.progress_json_type)
+      ),
+      result: decodeOceanBaseThreeStateJson(row.result, row.result_json_type),
+      lastError: hydrateLastError(
+        decodeOceanBaseThreeStateJson(row.last_error, row.last_error_json_type)
+      ),
       startedAt: row.started_at,
       lastStartedAt: row.last_started_at,
       completedAt: row.completed_at,
@@ -147,24 +163,33 @@ export class OceanBaseSystemMigrationStateRepository
     entries: readonly SystemMigrationStateEnsureEntry[];
     tx?: DbSession;
   }): Promise<void> {
-    const _executor = this.db(tx);
+    const executor = this.db(tx);
     if (entries.length === 0) {
       return;
     }
 
     const now = new Date();
     const rows = entries.map(({ id: migrationId, manual }) => ({
-      _id: migrationId,
+      _id: sqlOceanBaseUtf8Bin(migrationId),
       status: manual ? SystemMigrationStatusEnum.waiting : SystemMigrationStatusEnum.pending,
       created_at: now,
       updated_at: now
     }));
 
-    await this.insertChunked({
-      rows,
-      ignore: true,
-      tx
-    });
+    // 使用 ON DUPLICATE KEY UPDATE 保持幂等且不覆盖既有状态，同时保留严格模式长度/类型校验（避免 INSERT IGNORE 静默截断）。
+    for (const chunk of this.chunkBatch(rows)) {
+      await this.withUniqueConflict(
+        () =>
+          executor
+            .insertInto(SystemMigrationStateTableName)
+            .values(chunk)
+            .onDuplicateKeyUpdate({
+              status: sql`${sql.ref('status')}`
+            })
+            .execute(),
+        { table: SystemMigrationStateTableName }
+      );
+    }
   }
 
   async findByIds({
@@ -181,11 +206,16 @@ export class OceanBaseSystemMigrationStateRepository
     }
 
     const results: SystemMigrationStateDTO[] = [];
-    for (const chunk of this.chunkBatch(targetIds)) {
+    for (const chunk of this.chunkBatch(targetIds, 400)) {
       const rows = await executor
         .selectFrom(SystemMigrationStateTableName)
-        .selectAll()
-        .where('_id', 'in', chunk)
+        .select(SYSTEM_MIGRATION_STATE_SELECT)
+        .where(sql<SqlBool>`${sql.ref('_id')} IN (${sql.join(chunk.map(sqlOceanBaseUtf8Bin))})`)
+        .where(
+          sql<SqlBool>`CAST(${sql.ref('_id')} AS BINARY) IN (${sql.join(
+            chunk.map(sqlOceanBaseBinary)
+          )})`
+        )
         .execute();
       for (const row of rows) {
         results.push(this.parseRow(this.mapRow(row)));
@@ -203,7 +233,7 @@ export class OceanBaseSystemMigrationStateRepository
     const row = await executor
       .selectFrom(SystemMigrationStateTableName)
       .select(['status'])
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .limit(1)
       .executeTakeFirst();
 
@@ -215,10 +245,8 @@ export class OceanBaseSystemMigrationStateRepository
     return parsed.status === SystemMigrationStatusEnum.succeeded;
   }
 
-  async getServerTime(): Promise<Date> {
-    const executor = this.readDb();
-    const res = await sql<{ now: unknown }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(executor);
-    return PersistedDateSchema.parse(res.rows[0]?.now);
+  override getServerTime(): Promise<Date> {
+    return super.getServerTime();
   }
 
   async claimLease({
@@ -231,7 +259,7 @@ export class OceanBaseSystemMigrationStateRepository
     tx
   }: ClaimSystemMigrationLeaseInput): Promise<SystemMigrationClaimedLeaseDTO | null> {
     const executor = this.db(tx);
-    const durationUs = toValidMicroseconds(leaseDurationMs);
+    const leaseExpireAtExpr = utcTimestampOffsetExpr(leaseDurationMs, 'add');
     const expiredStatuses = allowFailed
       ? [SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.failed]
       : [SystemMigrationStatusEnum.running];
@@ -240,15 +268,15 @@ export class OceanBaseSystemMigrationStateRepository
       .updateTable(SystemMigrationStateTableName)
       .set((eb) => ({
         status: SystemMigrationStatusEnum.running,
-        run_id: runId,
+        run_id: sqlOceanBaseUtf8Bin(runId),
         started_at: sql<Date>`COALESCE(${eb.ref('started_at')}, UTC_TIMESTAMP(3))`,
         last_started_at: sql<Date>`UTC_TIMESTAMP(3)`,
         heartbeat_at: sql<Date>`UTC_TIMESTAMP(3)`,
         result: null,
-        lease_expire_at: sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${durationUs} MICROSECOND)`,
+        lease_expire_at: leaseExpireAtExpr,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       }))
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where((eb) =>
         eb.or([
           eb('status', '=', SystemMigrationStatusEnum.pending),
@@ -279,10 +307,12 @@ export class OceanBaseSystemMigrationStateRepository
         'lease_expire_at',
         'last_started_at',
         'checkpoint',
-        'progress'
+        'progress',
+        sql<unknown>`JSON_TYPE(checkpoint)`.as('checkpoint_json_type'),
+        sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')
       ])
-      .where('_id', '=', migrationId)
-      .where('run_id', '=', runId)
+      .where(exactIdMatch(migrationId))
+      .where(exactRunIdMatch(runId))
       .limit(1)
       .executeTakeFirst();
 
@@ -290,7 +320,7 @@ export class OceanBaseSystemMigrationStateRepository
       return null;
     }
 
-    const rawProgress = parseJsonColumn(row.progress);
+    const rawProgress = decodeOceanBaseThreeStateJson(row.progress, row.progress_json_type);
     const projectedProgress = Array.isArray(rawProgress)
       ? rawProgress.map((item) =>
           isPlainRecord(item) ? { key: item.key, status: item.status } : item
@@ -305,7 +335,7 @@ export class OceanBaseSystemMigrationStateRepository
         heartbeatAt: row.heartbeat_at,
         leaseExpireAt: row.lease_expire_at,
         lastStartedAt: row.last_started_at,
-        checkpoint: parseJsonColumn(row.checkpoint),
+        checkpoint: decodeOceanBaseThreeStateJson(row.checkpoint, row.checkpoint_json_type),
         progress: projectedProgress
       },
       SystemMigrationClaimedLeaseReadSchema
@@ -320,7 +350,7 @@ export class OceanBaseSystemMigrationStateRepository
     tx
   }: RenewSystemMigrationLeaseInput): Promise<boolean> {
     const executor = this.db(tx);
-    const durationUs = toValidMicroseconds(leaseDurationMs);
+    const leaseExpireAtExpr = utcTimestampOffsetExpr(leaseDurationMs, 'add');
     const allowedStatuses = allowFailed
       ? [SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.failed]
       : [SystemMigrationStatusEnum.running];
@@ -329,12 +359,12 @@ export class OceanBaseSystemMigrationStateRepository
       .updateTable(SystemMigrationStateTableName)
       .set({
         heartbeat_at: sql<Date>`UTC_TIMESTAMP(3)`,
-        lease_expire_at: sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${durationUs} MICROSECOND)`,
+        lease_expire_at: leaseExpireAtExpr,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', 'in', allowedStatuses)
-      .where('run_id', '=', runId)
+      .where(exactRunIdMatch(runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -346,9 +376,9 @@ export class OceanBaseSystemMigrationStateRepository
     const row = await executor
       .selectFrom(SystemMigrationStateTableName)
       .select(['_id'])
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
-      .where('run_id', '=', runId)
+      .where(exactRunIdMatch(runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       .limit(1)
       .executeTakeFirst();
@@ -366,12 +396,12 @@ export class OceanBaseSystemMigrationStateRepository
     const res = await executor
       .updateTable(SystemMigrationStateTableName)
       .set({
-        checkpoint: JSON.stringify(checkpoint),
+        checkpoint: sqlOceanBaseJson(checkpoint),
         updated_at: new Date()
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
-      .where('run_id', '=', runId)
+      .where(exactRunIdMatch(runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -390,9 +420,9 @@ export class OceanBaseSystemMigrationStateRepository
       .set({
         updated_at: now
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
-      .where('run_id', '=', runId)
+      .where(exactRunIdMatch(runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -405,30 +435,28 @@ export class OceanBaseSystemMigrationStateRepository
     progress,
     tx
   }: SaveSystemMigrationStageProgressInput): Promise<boolean> {
-    const initialExecutor = this.db(tx);
+    const writeTx = this.prepareWriteTx(tx);
     const updatedAt = new Date();
     const storedProgress = {
       ...progress,
       updatedAt
     };
 
-    const executeUpdate = async (
-      activeTx: DbSession,
-      boundExecutor?: Kysely<SystemMigrationStateDatabase>
-    ): Promise<boolean> => {
-      const txExecutor = boundExecutor ?? this.db(activeTx);
+    return writeTx.run(async (txExecutor, activeTx) => {
       const lockedRows = await this.selectForUpdate<
-        Pick<SystemMigrationStateOceanBaseRow, '_id' | 'progress'>
+        Pick<SystemMigrationStateOceanBaseRow, '_id' | 'progress'> & {
+          progress_json_type: unknown;
+        }
       >({
         tx: activeTx,
         skipLocked: false,
         buildQuery: (db) =>
           db
             .selectFrom(SystemMigrationStateTableName)
-            .select(['_id', 'progress'])
-            .where('_id', '=', migrationId)
+            .select(['_id', 'progress', sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')])
+            .where(exactIdMatch(migrationId))
             .where('status', '=', SystemMigrationStatusEnum.running)
-            .where('run_id', '=', runId)
+            .where(exactRunIdMatch(runId))
             .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       });
 
@@ -437,44 +465,33 @@ export class OceanBaseSystemMigrationStateRepository
         return false;
       }
 
-      const rawProgress = parseJsonColumn(locked.progress);
-      const nextProgress = (() => {
-        if (!Array.isArray(rawProgress)) {
-          return [storedProgress];
-        }
+      const rawProgress = decodeOceanBaseThreeStateJson(locked.progress, locked.progress_json_type);
+      let nextProgress: unknown[];
+      if (rawProgress === undefined || rawProgress === null) {
+        nextProgress = [storedProgress];
+      } else if (Array.isArray(rawProgress)) {
         const existingIndex = rawProgress.findIndex(
           (item) => isPlainRecord(item) && item.key === progress.key
         );
-        if (existingIndex >= 0) {
-          return rawProgress.map((item, idx) => (idx === existingIndex ? storedProgress : item));
-        }
-        return [...rawProgress, storedProgress];
-      })();
+        nextProgress =
+          existingIndex >= 0
+            ? rawProgress.map((item, idx) => (idx === existingIndex ? storedProgress : item))
+            : [...rawProgress, storedProgress];
+      } else {
+        // 历史单对象/标量等异常形态：不静默覆盖原值，交由读出口暴露损坏并保留原快照。
+        return false;
+      }
 
       await txExecutor
         .updateTable(SystemMigrationStateTableName)
         .set({
-          progress: JSON.stringify(nextProgress),
+          progress: sqlOceanBaseJson(nextProgress),
           updated_at: updatedAt
         })
-        .where('_id', '=', migrationId)
+        .where(exactIdMatch(migrationId))
         .execute();
 
       return true;
-    };
-
-    if (tx !== undefined) {
-      return executeUpdate(tx, initialExecutor);
-    }
-
-    if (getConfiguredDbRuntime('oceanbase') !== this.runtime) {
-      throw new DbConfigurationError(
-        `Cannot open implicit OceanBase transaction for "${this.tableName}" when repository is bound to a non-active DbRuntime`
-      );
-    }
-    return runInTransaction((activeTx) => executeUpdate(activeTx), {
-      dialect: 'oceanbase',
-      datasource: this.datasource
     });
   }
 
@@ -492,16 +509,16 @@ export class OceanBaseSystemMigrationStateRepository
       .updateTable(SystemMigrationStateTableName)
       .set({
         status: SystemMigrationStatusEnum.succeeded,
-        result: hasResult ? JSON.stringify(migrationResult) : null,
+        result: hasResult ? sqlOceanBaseJson(migrationResult) : null,
         completed_at: completedAt,
         updated_at: completedAt,
         lease_expire_at: null,
         run_id: null,
         last_error: null
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
-      .where('run_id', '=', runId)
+      .where(exactRunIdMatch(runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
       .executeTakeFirst();
 
@@ -525,17 +542,19 @@ export class OceanBaseSystemMigrationStateRepository
     }
 
     const lockedRows = await this.selectForUpdate<
-      Pick<SystemMigrationStateOceanBaseRow, '_id' | 'progress'>
+      Pick<SystemMigrationStateOceanBaseRow, '_id' | 'progress'> & {
+        progress_json_type: unknown;
+      }
     >({
       tx,
       skipLocked: false,
       buildQuery: (db) =>
         db
           .selectFrom(SystemMigrationStateTableName)
-          .select(['_id', 'progress'])
-          .where('_id', '=', migrationId)
+          .select(['_id', 'progress', sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')])
+          .where(exactIdMatch(migrationId))
           .where('status', '=', SystemMigrationStatusEnum.running)
-          .where('run_id', '=', runId)
+          .where(exactRunIdMatch(runId))
           .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
     });
 
@@ -545,11 +564,18 @@ export class OceanBaseSystemMigrationStateRepository
     }
 
     const failedStageKeySet = new Set(failedStageKeys);
-    const rawProgress = parseJsonColumn(locked.progress);
-    const isArrayProgress = Array.isArray(rawProgress);
-    const nextProgressList: unknown[] = isArrayProgress ? [...rawProgress] : [];
+    const rawProgress = decodeOceanBaseThreeStateJson(locked.progress, locked.progress_json_type);
+    const nextProgressList: unknown[] | null = Array.isArray(rawProgress)
+      ? [...rawProgress]
+      : rawProgress === undefined || rawProgress === null
+        ? []
+        : null;
+    let progressChanged = false;
 
     const updateExistingStage = (targetKey: string, includeError: boolean): boolean => {
+      if (nextProgressList === null) {
+        return false;
+      }
       const idx = nextProgressList.findIndex(
         (item) => isPlainRecord(item) && item.key === targetKey
       );
@@ -566,6 +592,7 @@ export class OceanBaseSystemMigrationStateRepository
         ...(includeError ? { error: lastError } : {}),
         updatedAt: now
       };
+      progressChanged = true;
       return true;
     };
 
@@ -573,32 +600,34 @@ export class OceanBaseSystemMigrationStateRepository
       updateExistingStage(stageKey, true);
     }
 
-    let appended = false;
     for (const failedStageKey of failedStageKeySet) {
       const includeError = failedStageKey === stageKey;
       if (!updateExistingStage(failedStageKey, includeError)) {
-        appended = true;
+        if (nextProgressList === null) {
+          // 异常非数组 progress 保持原值，不追加也不清空。
+          continue;
+        }
         nextProgressList.push({
           key: failedStageKey,
           status: SystemMigrationStatusEnum.failed,
           ...(includeError ? { error: lastError } : {}),
           updatedAt: now
         });
+        progressChanged = true;
       }
     }
-
-    const serializedProgress =
-      isArrayProgress || appended ? JSON.stringify(nextProgressList) : null;
 
     await executor
       .updateTable(SystemMigrationStateTableName)
       .set({
         status: SystemMigrationStatusEnum.failed,
-        last_error: JSON.stringify(lastError),
-        progress: serializedProgress,
+        last_error: sqlOceanBaseJson(lastError),
+        ...(progressChanged && nextProgressList !== null
+          ? { progress: sqlOceanBaseJson(nextProgressList) }
+          : {}),
         updated_at: now
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .execute();
 
     return true;
@@ -621,7 +650,7 @@ export class OceanBaseSystemMigrationStateRepository
         heartbeat_at: null,
         lease_expire_at: null
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.failed)
       .executeTakeFirst();
 
@@ -642,7 +671,7 @@ export class OceanBaseSystemMigrationStateRepository
         status: SystemMigrationStatusEnum.pending,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       })
-      .where('_id', '=', migrationId)
+      .where(exactIdMatch(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.waiting)
       .executeTakeFirst();
 

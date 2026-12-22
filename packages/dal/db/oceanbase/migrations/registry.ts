@@ -1143,7 +1143,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
     id: '20261215_0400_migration_ai_models',
     datasource: 'main',
     description:
-      'Create system_migration_states, system_migration_failed_records, model_status_probe_records, ai_default_models, and ai_models tables (PR OB-4)',
+      'Create system_migration_states, system_migration_failed_records, model_status_probe_records, ai_default_models, ai_default_model_pending_scans, and ai_models tables (PR OB-4)',
     up: [
       `CREATE TABLE IF NOT EXISTS \`system_migration_states\` (
   \`_id\` VARCHAR(191) NOT NULL,
@@ -1175,21 +1175,22 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`model_status_probe_records\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`model_id\` VARCHAR(255) NOT NULL,
-  \`name\` VARCHAR(255) NULL,
-  \`model\` VARCHAR(255) NOT NULL,
-  \`provider\` VARCHAR(255) NOT NULL,
+  \`model_id\` MEDIUMTEXT NOT NULL,
+  \`model_id_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`model_id\`, 256)) STORED NOT NULL,
+  \`name\` MEDIUMTEXT NULL,
+  \`model\` MEDIUMTEXT NOT NULL,
+  \`provider\` MEDIUMTEXT NOT NULL,
   \`type\` VARCHAR(64) NOT NULL,
   \`status\` VARCHAR(32) NOT NULL,
   \`latency_ms\` DOUBLE NULL,
   \`attempts\` DOUBLE NULL,
-  \`error\` TEXT NULL,
+  \`error\` MEDIUMTEXT NULL,
   \`started_at\` DATETIME(3) NULL,
   \`request_started_at\` DATETIME(3) NULL,
   \`request_ended_at\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_model_probe_model_ended\` (\`model_id\`, \`request_ended_at\`),
-  KEY \`fg_model_probe_ended_at\` (\`request_ended_at\`)
+  KEY \`fg_model_probe_model_ended\` (\`model_id_hash\`, \`request_ended_at\`, \`_id\`),
+  KEY \`fg_model_probe_ended_at\` (\`request_ended_at\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`ai_default_models\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -1198,18 +1199,24 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`scope_key\` VARCHAR(40) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' THEN 'system' WHEN \`scope\` = 'team' AND \`team_id\` IS NOT NULL THEN CONCAT('team:', \`team_id\`) ELSE NULL END) VIRTUAL,
   \`default_model_ids\` JSON NULL,
   \`catalog_revision\` DOUBLE NULL,
-  \`pending_issue_scans\` JSON NULL,
-  \`has_pending_scans\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`pending_issue_scans\` IS NOT NULL THEN 1 ELSE NULL END) VIRTUAL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ai_model_cat_scope_key\` (\`scope_key\`),
-  KEY \`fg_ai_model_cat_pending\` (\`has_pending_scans\`, \`_id\`, \`scope\`, \`team_id\`)
+  UNIQUE KEY \`fg_ai_model_cat_scope_key\` (\`scope_key\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`ai_default_model_pending_scans\` (
+  \`catalog_id\` VARCHAR(24) NOT NULL,
+  \`revision\` DOUBLE NOT NULL,
+  \`changes\` JSON NOT NULL,
+  \`created_at_ms\` DOUBLE NULL,
+  \`due_at_ms\` DOUBLE NULL,
+  PRIMARY KEY (\`catalog_id\`, \`revision\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`ai_models\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`model\` VARCHAR(255) NOT NULL,
+  \`model\` MEDIUMTEXT NOT NULL,
+  \`model_hash\` CHAR(64) GENERATED ALWAYS AS (SHA2(\`model\`, 256)) STORED NOT NULL,
   \`type\` VARCHAR(64) NOT NULL,
-  \`provider\` VARCHAR(128) NOT NULL,
-  \`name\` VARCHAR(255) NOT NULL,
+  \`provider\` MEDIUMTEXT NOT NULL,
+  \`name\` MEDIUMTEXT NOT NULL,
   \`scope\` VARCHAR(32) NULL DEFAULT 'system',
   \`sort_order\` DOUBLE NULL,
   \`tmb_id\` VARCHAR(24) NULL,
@@ -1217,21 +1224,22 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`is_active\` TINYINT(1) NULL,
   \`is_upcoming_deprecation\` TINYINT(1) NULL,
   \`delete_time\` DATETIME(3) NULL,
-  \`request_url\` TEXT NULL,
-  \`request_auth\` TEXT NULL,
+  \`request_url\` MEDIUMTEXT NULL,
+  \`request_auth\` MEDIUMTEXT NULL,
   \`test_mode\` TINYINT(1) NULL,
   \`pricing\` JSON NULL,
   \`config\` JSON NULL,
   \`null_fields\` JSON NULL,
-  \`system_active_model\` VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' AND \`delete_time\` IS NULL THEN \`model\` ELSE NULL END) VIRTUAL,
+  \`system_active_model_hash\` CHAR(64) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'system' AND \`delete_time\` IS NULL THEN SHA2(\`model\`, 256) ELSE NULL END) VIRTUAL,
   \`member_active_tmb_id\` VARCHAR(24) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'team' AND \`delete_time\` IS NULL THEN COALESCE(\`tmb_id\`, '') ELSE NULL END) VIRTUAL,
-  \`member_active_model\` VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'team' AND \`delete_time\` IS NULL THEN \`model\` ELSE NULL END) VIRTUAL,
+  \`member_active_model_hash\` CHAR(64) GENERATED ALWAYS AS (CASE WHEN \`scope\` = 'team' AND \`delete_time\` IS NULL THEN SHA2(\`model\`, 256) ELSE NULL END) VIRTUAL,
   PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ai_model_system_name\` (\`system_active_model\`),
-  UNIQUE KEY \`fg_ai_model_member_name\` (\`member_active_tmb_id\`, \`member_active_model\`),
-  KEY \`fg_ai_model_scope_team_del_model\` (\`scope\`, \`team_id\`, \`delete_time\`, \`model\`),
-  KEY \`fg_ai_model_scope_del_model\` (\`scope\`, \`delete_time\`, \`model\`),
-  KEY \`fg_ai_model_del_time\` (\`delete_time\`)
+  UNIQUE KEY \`fg_ai_model_system_name\` (\`system_active_model_hash\`),
+  UNIQUE KEY \`fg_ai_model_member_name\` (\`member_active_tmb_id\`, \`member_active_model_hash\`),
+  KEY \`fg_ai_model_scope_team_del_model\` (\`scope\`, \`team_id\`, \`delete_time\`, \`model_hash\`),
+  KEY \`fg_ai_model_scope_del_model\` (\`scope\`, \`delete_time\`, \`model_hash\`),
+  KEY \`fg_ai_model_scope_team_del_id\` (\`scope\`, \`team_id\`, \`delete_time\`, \`_id\`),
+  KEY \`fg_ai_model_scope_del_id\` (\`scope\`, \`delete_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
   }

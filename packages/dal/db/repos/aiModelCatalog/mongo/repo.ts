@@ -2,6 +2,7 @@ import type { FilterQuery } from 'mongoose';
 import type z from 'zod';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import { sanitizeDefaultModelIds } from '../../_shared/aiModel';
 import {
   DbTransactionConflictError,
   DbUniqueConflictError,
@@ -45,12 +46,6 @@ const AI_MODEL_CATALOG_DEFAULTS_PROJECTION = {
 } as const;
 
 const CATALOG_REVISION_READ_MAX_TIME_MS = 10_000;
-
-/** 剔除默认槽位中值为 `undefined` 的键，避免 MongoDB 将未配置槽位落库为 `null`。 */
-const sanitizeDefaultModelIds = (defaults: ModelDefaultIds): ModelDefaultIds =>
-  Object.fromEntries(
-    Object.entries(defaults).filter(([, value]) => value !== undefined)
-  ) as ModelDefaultIds;
 
 /** AIModelCatalog 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAIModelCatalogRepository

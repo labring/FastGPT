@@ -3,16 +3,30 @@ import {
   type InsertObject,
   type RawBuilder,
   type SelectQueryBuilder,
+  type SqlBool,
   type UpdateObject
 } from 'kysely';
 import z from 'zod';
-import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  EntityIdStringSchema,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
+import {
+  decodeOceanBaseThreeStateJson,
+  OceanBaseRepositoryBase,
+  sqlOceanBaseBinary,
+  sqlOceanBaseExactSha256Match,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin
+} from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
+import { omitUndefinedDeep, omitUndefinedRecord } from '../../_shared/aiModel';
 import {
   AIModelConfigPatchSchema,
   AIModelDefaultCheckReadSchema,
@@ -73,10 +87,21 @@ const AI_MODEL_FULL_SELECT_COLUMNS = [
   'null_fields'
 ] as const;
 
+const AI_MODEL_FULL_SELECT = [
+  ...AI_MODEL_FULL_SELECT_COLUMNS,
+  sql<unknown>`JSON_TYPE(pricing)`.as('pricing_json_type'),
+  sql<unknown>`JSON_TYPE(config)`.as('config_json_type'),
+  sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
+] as const;
+
 type AIModelFullSelectedRow = Pick<
   AIModelOceanBaseRow,
   (typeof AI_MODEL_FULL_SELECT_COLUMNS)[number]
->;
+> & {
+  pricing_json_type: unknown;
+  config_json_type: unknown;
+  null_fields_json_type: unknown;
+};
 
 type NullTrackableField =
   | 'sortOrder'
@@ -94,62 +119,8 @@ type NullTrackableField =
 type AIModelInsertRow = InsertObject<AIModelDatabase, typeof AIModelTableName>;
 type AIModelUpdateRow = UpdateObject<AIModelDatabase, typeof AIModelTableName>;
 
-const isLiteralPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (!isPlainRecord(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
-
-/** 递归剔除普通对象中的 `undefined` 键（保留 `null`、`0`、`false`、`''`、`{}` 与数组），对齐 Mongo 落库形态。 */
-const omitUndefinedDeep = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map((item) => omitUndefinedDeep(item));
-  }
-  if (!isLiteralPlainObject(value)) {
-    return value;
-  }
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      cleaned[key] = omitUndefinedDeep(entry);
-    }
-  }
-  return cleaned;
-};
-
-const omitUndefinedRecord = (record: Record<string, unknown>): Record<string, unknown> => {
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(record)) {
-    if (entry !== undefined) {
-      cleaned[key] = omitUndefinedDeep(entry);
-    }
-  }
-  return cleaned;
-};
-
-/**
- * 兼容 mysql2 已解析对象与驱动/桩返回的 JSON 文本双态，避免双重 `JSON.parse` 误转标量字符串
- * （受 PR OB-4 只读边界约束暂置于单仓储内，后续统一收敛至 OceanBaseRepositoryBase）。
- */
-const parseJsonColumn = (value: unknown): unknown => {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return value;
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
-};
-
-const parseNullFieldsMap = (value: unknown): Record<string, unknown> | undefined => {
-  const parsed = parseJsonColumn(value);
-  return isPlainRecord(parsed) ? parsed : undefined;
-};
+const parseNullFieldsMap = (value: unknown): Record<string, unknown> | undefined =>
+  isPlainRecord(value) ? value : undefined;
 
 const hasExplicitNullFlag = (
   nullFields: Record<string, unknown> | undefined,
@@ -214,13 +185,13 @@ const buildConfigPatchUpdate = (
   const clearNull: NullTrackableField[] = [];
 
   if ('model' in cleanedSet && patch.set.model !== undefined) {
-    update.model = patch.set.model;
+    update.model = sqlOceanBaseUtf8Bin(patch.set.model);
   }
   if ('provider' in cleanedSet && patch.set.provider !== undefined) {
-    update.provider = patch.set.provider;
+    update.provider = sqlOceanBaseUtf8Bin(patch.set.provider);
   }
   if ('name' in cleanedSet && patch.set.name !== undefined) {
-    update.name = patch.set.name;
+    update.name = sqlOceanBaseUtf8Bin(patch.set.name);
   }
   if ('isActive' in cleanedSet && patch.set.isActive !== undefined) {
     update.is_active = patch.set.isActive ? 1 : 0;
@@ -231,11 +202,11 @@ const buildConfigPatchUpdate = (
     clearNull.push('isUpcomingDeprecation');
   }
   if ('requestUrl' in cleanedSet && patch.set.requestUrl !== undefined) {
-    update.request_url = patch.set.requestUrl;
+    update.request_url = sqlOceanBaseUtf8Bin(patch.set.requestUrl);
     clearNull.push('requestUrl');
   }
   if ('requestAuth' in cleanedSet && patch.set.requestAuth !== undefined) {
-    update.request_auth = patch.set.requestAuth;
+    update.request_auth = sqlOceanBaseUtf8Bin(patch.set.requestAuth);
     clearNull.push('requestAuth');
   }
   if ('testMode' in cleanedSet && patch.set.testMode !== undefined) {
@@ -243,11 +214,11 @@ const buildConfigPatchUpdate = (
     clearNull.push('testMode');
   }
   if ('pricing' in cleanedSet && patch.set.pricing !== undefined) {
-    update.pricing = JSON.stringify(omitUndefinedDeep(patch.set.pricing));
+    update.pricing = sqlOceanBaseJson(omitUndefinedDeep(patch.set.pricing));
     clearNull.push('pricing');
   }
   if ('config' in cleanedSet && patch.set.config !== undefined) {
-    update.config = JSON.stringify(cleanedSet.config);
+    update.config = sqlOceanBaseJson(cleanedSet.config);
     clearNull.push('config');
   }
 
@@ -303,10 +274,10 @@ const buildInsertRowAndNullMap = (
   return {
     row: {
       _id: id,
-      model: parsed.model,
+      model: sqlOceanBaseUtf8Bin(parsed.model),
       type: parsed.type,
-      provider: parsed.provider,
-      name: parsed.name,
+      provider: sqlOceanBaseUtf8Bin(parsed.provider),
+      name: sqlOceanBaseUtf8Bin(parsed.name),
       scope: parsed.scope,
       sort_order: parsed.sortOrder ?? null,
       tmb_id: parsed.tmbId ?? null,
@@ -315,13 +286,14 @@ const buildInsertRowAndNullMap = (
       is_upcoming_deprecation:
         parsed.isUpcomingDeprecation === undefined ? null : parsed.isUpcomingDeprecation ? 1 : 0,
       delete_time: null,
-      request_url: parsed.requestUrl ?? null,
-      request_auth: parsed.requestAuth ?? null,
+      request_url: parsed.requestUrl !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestUrl) : null,
+      request_auth:
+        parsed.requestAuth !== undefined ? sqlOceanBaseUtf8Bin(parsed.requestAuth) : null,
       test_mode: parsed.testMode === undefined ? null : parsed.testMode ? 1 : 0,
       pricing:
-        parsed.pricing !== undefined ? JSON.stringify(omitUndefinedDeep(parsed.pricing)) : null,
-      config: JSON.stringify(omitUndefinedRecord(parsed.config)),
-      null_fields: hasNullFields ? JSON.stringify(nullFieldsMap) : null
+        parsed.pricing !== undefined ? sqlOceanBaseJson(omitUndefinedDeep(parsed.pricing)) : null,
+      config: sqlOceanBaseJson(omitUndefinedRecord(parsed.config)),
+      null_fields: hasNullFields ? sqlOceanBaseJson(nullFieldsMap) : null
     },
     nullFieldsMap: hasNullFields ? nullFieldsMap : undefined
   };
@@ -334,12 +306,12 @@ const buildUpsertSystemUpdatePayload = (
   const clearNull: NullTrackableField[] = ['config'];
 
   const update: AIModelUpdateRow = {
-    model: parsed.model,
+    model: sqlOceanBaseUtf8Bin(parsed.model),
     type: parsed.type,
-    provider: parsed.provider,
-    name: parsed.name,
+    provider: sqlOceanBaseUtf8Bin(parsed.provider),
+    name: sqlOceanBaseUtf8Bin(parsed.name),
     scope: ModelScopeEnum.system,
-    config: JSON.stringify(omitUndefinedRecord(parsed.config))
+    config: sqlOceanBaseJson(omitUndefinedRecord(parsed.config))
   };
 
   if (parsed.sortOrder !== undefined) {
@@ -371,11 +343,11 @@ const buildUpsertSystemUpdatePayload = (
     clearNull.push('isUpcomingDeprecation');
   }
   if (parsed.requestUrl !== undefined) {
-    update.request_url = parsed.requestUrl;
+    update.request_url = sqlOceanBaseUtf8Bin(parsed.requestUrl);
     clearNull.push('requestUrl');
   }
   if (parsed.requestAuth !== undefined) {
-    update.request_auth = parsed.requestAuth;
+    update.request_auth = sqlOceanBaseUtf8Bin(parsed.requestAuth);
     clearNull.push('requestAuth');
   }
   if (parsed.testMode !== undefined) {
@@ -383,7 +355,7 @@ const buildUpsertSystemUpdatePayload = (
     clearNull.push('testMode');
   }
   if (parsed.pricing !== undefined) {
-    update.pricing = JSON.stringify(omitUndefinedDeep(parsed.pricing));
+    update.pricing = sqlOceanBaseJson(omitUndefinedDeep(parsed.pricing));
     clearNull.push('pricing');
   }
 
@@ -412,21 +384,16 @@ export class OceanBaseAIModelRepository
     });
   }
 
-  private validUniqueIds(ids: readonly string[]): string[] {
-    const unique = new Set<string>();
-    for (const rawId of ids) {
-      const normalized = this.tryNormalizeId(rawId);
-      if (normalized !== null) {
-        unique.add(normalized);
-      }
-    }
-    return Array.from(unique);
-  }
-
   private mapDomainRow(row: AIModelFullSelectedRow) {
-    const nullFields = parseNullFieldsMap(row.null_fields);
-    const parsedPricing = row.pricing === null ? null : parseJsonColumn(row.pricing);
-    const parsedConfig = row.config === null ? null : parseJsonColumn(row.config);
+    const nullFields = parseNullFieldsMap(
+      decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
+    );
+    const parsedPricing =
+      row.pricing === null
+        ? null
+        : decodeOceanBaseThreeStateJson(row.pricing, row.pricing_json_type);
+    const parsedConfig =
+      row.config === null ? null : decodeOceanBaseThreeStateJson(row.config, row.config_json_type);
 
     return omitUndefinedFields({
       _id: row._id,
@@ -454,7 +421,7 @@ export class OceanBaseAIModelRepository
 
   async listIssueScanModels(modelIds: readonly string[]): Promise<AIModelIssueScanDTO[]> {
     const executor = this.readDb();
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -471,13 +438,16 @@ export class OceanBaseAIModelRepository
           'delete_time',
           'scope',
           'team_id',
-          'null_fields'
+          'null_fields',
+          sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
         ])
         .where('_id', 'in', chunk)
         .execute();
 
       for (const row of rows) {
-        const nullFields = parseNullFieldsMap(row.null_fields);
+        const nullFields = parseNullFieldsMap(
+          decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
+        );
         result.push(
           this.parseRow(
             omitUndefinedFields({
@@ -550,7 +520,7 @@ export class OceanBaseAIModelRepository
       return rows.map(mapDeletedRow);
     }
 
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -589,7 +559,7 @@ export class OceanBaseAIModelRepository
     const parsedScope = AIModelScopeFilterSchema.parse(scope);
 
     const rows = await applyScopeFilter(
-      executor.selectFrom(AIModelTableName).select(AI_MODEL_FULL_SELECT_COLUMNS),
+      executor.selectFrom(AIModelTableName).select(AI_MODEL_FULL_SELECT),
       parsedScope
     )
       .$if(sortBy === 'idDesc', (qb) => qb.orderBy('_id', 'desc'))
@@ -603,14 +573,24 @@ export class OceanBaseAIModelRepository
     const executor = this.readDb({ tx });
     const rows = await executor
       .selectFrom(AIModelTableName)
-      .select(['_id', 'name', 'model', 'type', 'is_active', 'config'])
+      .select([
+        '_id',
+        'name',
+        'model',
+        'type',
+        'is_active',
+        sql<unknown>`JSON_EXTRACT(config, '$.vision')`.as('config_vision'),
+        sql<unknown>`JSON_TYPE(JSON_EXTRACT(config, '$.vision'))`.as('config_vision_json_type')
+      ])
       .where('scope', '=', ModelScopeEnum.system)
       .where('delete_time', 'is', null)
       .execute();
 
     return rows.map((row) => {
-      const rawConfig = parseJsonColumn(row.config);
-      const vision = isPlainRecord(rawConfig) ? rawConfig.vision : undefined;
+      const rawVision = decodeOceanBaseThreeStateJson(
+        row.config_vision,
+        row.config_vision_json_type
+      );
       return this.parseRow(
         {
           _id: row._id,
@@ -618,7 +598,7 @@ export class OceanBaseAIModelRepository
           model: row.model,
           type: row.type,
           isActive: mapTinyIntToBoolean(row.is_active),
-          config: isPlainRecord(rawConfig) ? { vision } : rawConfig
+          ...(rawVision !== undefined ? { config: { vision: rawVision } } : {})
         },
         AIModelDefaultCheckReadSchema
       );
@@ -629,13 +609,23 @@ export class OceanBaseAIModelRepository
     const executor = this.readDb({ tx });
     const rows = await executor
       .selectFrom(AIModelTableName)
-      .select(['_id', 'model', 'type', 'is_active', 'is_upcoming_deprecation', 'null_fields'])
+      .select([
+        '_id',
+        'model',
+        'type',
+        'is_active',
+        'is_upcoming_deprecation',
+        'null_fields',
+        sql<unknown>`JSON_TYPE(null_fields)`.as('null_fields_json_type')
+      ])
       .where('scope', '=', ModelScopeEnum.system)
       .where('delete_time', 'is', null)
       .execute();
 
     return rows.map((row) => {
-      const nullFields = parseNullFieldsMap(row.null_fields);
+      const nullFields = parseNullFieldsMap(
+        decodeOceanBaseThreeStateJson(row.null_fields, row.null_fields_json_type)
+      );
       return this.parseRow(
         omitUndefinedFields({
           _id: row._id,
@@ -689,7 +679,7 @@ export class OceanBaseAIModelRepository
   }): Promise<AIModelSummaryDTO[]> {
     const executor = this.readDb({ tx });
     const parsedScope = AIModelScopeFilterSchema.parse(scope);
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -721,7 +711,7 @@ export class OceanBaseAIModelRepository
   }): Promise<AIModelStatusSummaryDTO[]> {
     const executor = this.readDb({ tx });
     const parsedScope = AIModelScopeFilterSchema.parse(scope);
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -771,12 +761,17 @@ export class OceanBaseAIModelRepository
     }
 
     const result: AIModelSummaryDTO[] = [];
-    for (const chunk of this.chunkBatch(uniqueModels)) {
+    for (const chunk of this.chunkBatch(uniqueModels, 400)) {
       const rows = await applyScopeFilter(
         executor
           .selectFrom(AIModelTableName)
           .select(['_id', 'name', 'model', 'provider'])
-          .where('model', 'in', chunk),
+          .where('model_hash', 'in', chunk.map(hashStr))
+          .where(
+            sql<SqlBool>`CAST(${sql.ref('model')} AS BINARY) IN (${sql.join(
+              chunk.map(sqlOceanBaseBinary)
+            )})`
+          ),
         parsedScope
       ).execute();
       for (const row of rows) {
@@ -792,7 +787,7 @@ export class OceanBaseAIModelRepository
     useReadReplica
   }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelIdentifierDTO[]> {
     const executor = this.readDb({ tx, useReadReplica });
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -815,7 +810,7 @@ export class OceanBaseAIModelRepository
     useReadReplica
   }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelDisplayNameDTO[]> {
     const executor = this.readDb({ tx, useReadReplica });
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -840,7 +835,7 @@ export class OceanBaseAIModelRepository
     tx?: DbSession;
   }): Promise<AIModelDeprecationConfigDTO[]> {
     const executor = this.readDb({ tx });
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return [];
     }
@@ -888,10 +883,7 @@ export class OceanBaseAIModelRepository
     }
 
     const row = await applyScopeFilter(
-      executor
-        .selectFrom(AIModelTableName)
-        .select(AI_MODEL_FULL_SELECT_COLUMNS)
-        .where('_id', '=', id),
+      executor.selectFrom(AIModelTableName).select(AI_MODEL_FULL_SELECT).where('_id', '=', id),
       parsedScope
     )
       .limit(1)
@@ -916,7 +908,16 @@ export class OceanBaseAIModelRepository
     const excludeId = excludeModelId !== undefined ? this.tryNormalizeId(excludeModelId) : null;
 
     const row = await applyScopeFilter(
-      executor.selectFrom(AIModelTableName).select(['_id']).where('model', '=', model),
+      executor
+        .selectFrom(AIModelTableName)
+        .select(['_id'])
+        .where(
+          sqlOceanBaseExactSha256Match({
+            hashColumn: 'model_hash',
+            valueColumn: 'model',
+            value: model
+          })
+        ),
       parsedScope
     )
       .$if(excludeId !== null, (qb) => qb.where('_id', '!=', excludeId ?? ''))
@@ -1069,7 +1070,7 @@ export class OceanBaseAIModelRepository
   }): Promise<{ matchedCount: number; modifiedCount: number }> {
     const executor = this.db(tx);
     const parsedScope = AIModelScopeFilterSchema.parse(scope);
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return { matchedCount: 0, modifiedCount: 0 };
     }
@@ -1122,7 +1123,7 @@ export class OceanBaseAIModelRepository
 
     const clearNullExpr = buildNullFieldsUpdateSql({ clearNull: ['sortOrder'] });
 
-    for (const chunk of this.chunkBatch(parsedItems)) {
+    for (const chunk of this.chunkBatch(parsedItems, 400)) {
       // 同分片内重复 modelId 以最后一次写入为准，等价 Mongo ordered bulkWrite 顺序覆盖语义。
       const latestByModelId = new Map<string, number>();
       for (const item of chunk) {
@@ -1208,26 +1209,27 @@ export class OceanBaseAIModelRepository
           continue;
         }
 
-        // 显式携带 `_id` 时先按 `{ scope: 'system', model, deleteTime: null }` 匹配更新，
-        // 避免误通过 `PRIMARY KEY (_id)` 覆盖非系统或已软删除记录；新建分支保留主键冲突报错。
+        // 显式 `_id` 导入与 Mongo upsert 保持同一原子语义：先以完整业务唯一条件
+        //（作用域 + 未删除 + 模型名）原子更新；未命中时再插入并保留主键冲突。
         const explicitId = this.normalizeId(parsedData._id);
-        const existing = await executor
-          .selectFrom(AIModelTableName)
-          .select(['_id'])
-          .where('scope', '=', ModelScopeEnum.system)
-          .where('delete_time', 'is', null)
-          .where('model', '=', parsedData.model)
-          .limit(1)
-          .executeTakeFirst();
+        const buildActiveSystemUpdate = () =>
+          executor
+            .updateTable(AIModelTableName)
+            .set(buildUpsertSystemUpdatePayload(parsedData))
+            .where('scope', '=', ModelScopeEnum.system)
+            .where('delete_time', 'is', null)
+            .where(
+              sqlOceanBaseExactSha256Match({
+                hashColumn: 'model_hash',
+                valueColumn: 'model',
+                value: parsedData.model
+              })
+            );
 
-        if (existing !== undefined) {
-          await this.withUniqueConflict(() =>
-            executor
-              .updateTable(AIModelTableName)
-              .set(updatePayload)
-              .where('_id', '=', existing._id)
-              .execute()
-          );
+        const updated = await this.withUniqueConflict(() =>
+          buildActiveSystemUpdate().executeTakeFirst()
+        );
+        if (Number(updated?.numUpdatedRows ?? 0n) > 0) {
           continue;
         }
 
@@ -1237,7 +1239,8 @@ export class OceanBaseAIModelRepository
             executor.insertInto(AIModelTableName).values(row).execute()
           );
         } catch (error) {
-          // 并发下其他事务刚插入同名活跃系统模型时，仅在命中系统模型名唯一索引时回退更新目标行，避免掩盖主键冲突。
+          // 并发下其他事务刚插入同名活跃系统模型时，重新执行带完整条件的原子更新；
+          // 主键冲突与其他唯一键冲突均原样上抛，避免掩盖或覆盖无关记录。
           if (
             !this.isUniqueConflictOnKey({
               error,
@@ -1247,24 +1250,12 @@ export class OceanBaseAIModelRepository
           ) {
             throw error;
           }
-          const concurrentExisting = await executor
-            .selectFrom(AIModelTableName)
-            .select(['_id'])
-            .where('scope', '=', ModelScopeEnum.system)
-            .where('delete_time', 'is', null)
-            .where('model', '=', parsedData.model)
-            .limit(1)
-            .executeTakeFirst();
-          if (concurrentExisting === undefined) {
+          const retried = await this.withUniqueConflict(() =>
+            buildActiveSystemUpdate().executeTakeFirst()
+          );
+          if (Number(retried?.numUpdatedRows ?? 0n) === 0) {
             throw error;
           }
-          await this.withUniqueConflict(() =>
-            executor
-              .updateTable(AIModelTableName)
-              .set(updatePayload)
-              .where('_id', '=', concurrentExisting._id)
-              .execute()
-          );
         }
       }
     }
@@ -1278,7 +1269,7 @@ export class OceanBaseAIModelRepository
     tx?: DbSession;
   }): Promise<number> {
     const executor = this.db(tx);
-    const ids = this.validUniqueIds(modelIds);
+    const ids = toUniqueEntityIds(modelIds);
     if (ids.length === 0) {
       return 0;
     }

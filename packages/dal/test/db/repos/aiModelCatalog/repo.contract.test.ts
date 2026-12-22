@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -5,7 +6,7 @@ import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -13,6 +14,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -25,9 +27,13 @@ import {
   aiModelCatalogMongoCollection
 } from '../../../../db/repos/aiModelCatalog/mongo/schema';
 import {
+  AIModelCatalogPendingScanTableName,
   AIModelCatalogTableName,
-  AI_MODEL_CATALOG_OCEANBASE_DDL
+  AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL,
+  type AIModelCatalogDatabase
 } from '../../../../db/repos/aiModelCatalog/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 
 describe('AIModelCatalogRepository purity, schema & OceanBase L0 contracts', () => {
   afterEach(async () => {
@@ -200,8 +206,8 @@ describe('AIModelCatalogRepository purity, schema & OceanBase L0 contracts', () 
 describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
     mongoCollections: [aiModelCatalogMongoCollection],
-    oceanBaseTables: [AIModelCatalogTableName],
-    oceanBaseDdls: [AI_MODEL_CATALOG_OCEANBASE_DDL]
+    oceanBaseTables: [AIModelCatalogTableName, AIModelCatalogPendingScanTableName],
+    oceanBaseDdls: [AI_MODEL_CATALOG_OCEANBASE_DDL, AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -228,27 +234,39 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           { revision: 3, dueAt: 100, changes: [] },
           { revision: 4, dueAt: 200, changes: [] }
         ];
-        await ctx.insertRawRow(
-          ctx.dialect === 'mongo'
-            ? {
-                table: AI_MODEL_CATALOG_COLLECTION_NAME,
-                row: {
-                  _id: new Types.ObjectId(),
-                  ...scope,
-                  pendingIssueScans: pendingScans
-                }
+        const seededCatalogId = createEntityId();
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: AI_MODEL_CATALOG_COLLECTION_NAME,
+            row: {
+              _id: new Types.ObjectId(),
+              ...scope,
+              pendingIssueScans: pendingScans
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: seededCatalogId,
+              ...scope,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 0
+            }
+          });
+          for (const pending of pendingScans) {
+            await ctx.insertRawRow({
+              table: AIModelCatalogPendingScanTableName,
+              row: {
+                catalog_id: seededCatalogId,
+                revision: pending.revision,
+                changes: JSON.stringify(pending.changes),
+                created_at_ms: 'createdAt' in pending ? pending.createdAt : null,
+                due_at_ms: 'dueAt' in pending ? pending.dueAt : null
               }
-            : {
-                table: AIModelCatalogTableName,
-                row: {
-                  _id: createEntityId(),
-                  ...scope,
-                  default_model_ids: JSON.stringify({}),
-                  catalog_revision: 0,
-                  pending_issue_scans: JSON.stringify(pendingScans)
-                }
-              }
-        );
+            });
+          }
+        }
         expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([scope]);
 
         await repo.acknowledgeIssueScans({ scope, revisions: [3] });
@@ -279,6 +297,78 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
         expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([
           teamScope
         ]);
+      });
+
+      it('preserves corrupt pending scan values on append and exposes corruption on read', async () => {
+        const scope = { scope: ModelScopeEnum.system } as const;
+        const corruptBatch = { revision: 5, changes: { corrupt: true } };
+        const seededCatalogId = createEntityId();
+
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: AI_MODEL_CATALOG_COLLECTION_NAME,
+            row: {
+              _id: new Types.ObjectId(),
+              ...scope,
+              defaultModelIds: {},
+              catalogRevision: 5,
+              pendingIssueScans: [corruptBatch]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: seededCatalogId,
+              ...scope,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 5
+            }
+          });
+          await ctx.insertRawRow({
+            table: AIModelCatalogPendingScanTableName,
+            row: {
+              catalog_id: seededCatalogId,
+              revision: 5,
+              changes: JSON.stringify(corruptBatch.changes),
+              created_at_ms: null,
+              due_at_ms: null
+            }
+          });
+        }
+
+        await runInTransaction(
+          (tx) =>
+            repo.appendPendingIssueScan({
+              scope,
+              batch: { revision: 6, changes: [] },
+              tx
+            }),
+          { repos: [AIModelCatalogRepoToken] }
+        );
+
+        await expect(repo.listPendingIssueScans(scope)).rejects.toMatchObject({
+          name: 'ZodError'
+        });
+
+        if (ctx.dialect === 'mongo') {
+          const rawDoc = await getDbRuntime('mongo')
+            .bindMongoModel(aiModelCatalogMongoCollection)
+            .collection.findOne({ scope: ModelScopeEnum.system });
+          expect(rawDoc?.pendingIssueScans?.[0]).toEqual(corruptBatch);
+          expect(rawDoc?.pendingIssueScans?.[1]).toEqual({ revision: 6, changes: [] });
+        } else {
+          const rawRows = await getOceanBaseExecutor<AIModelCatalogDatabase>()
+            .selectFrom(AIModelCatalogPendingScanTableName)
+            .select(['revision', 'changes'])
+            .where('catalog_id', '=', seededCatalogId)
+            .orderBy('revision', 'asc')
+            .execute();
+          expect(rawRows).toEqual([
+            { revision: 5, changes: corruptBatch.changes },
+            { revision: 6, changes: [] }
+          ]);
+        }
       });
 
       it('isolates system and team revisions, initializes defaults, and handles legacy missing fields', async () => {
@@ -512,14 +602,11 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
         const teamId = createEntityId();
         const llmId = createEntityId();
         const hooks: string[] = [];
-        const txOptions =
-          ctx.dialect === 'mongo'
-            ? {
-                repos: [AIModelCatalogRepoToken],
-                readConsistency: 'snapshot' as const,
-                writeDurability: 'majority' as const
-              }
-            : { repos: [AIModelCatalogRepoToken] };
+        const txOptions = {
+          repos: [AIModelCatalogRepoToken],
+          readConsistency: 'snapshot' as const,
+          writeDurability: 'majority' as const
+        };
 
         // 并发首次初始化系统目录修订号（无事务态内置冲突重试收敛）
         await Promise.all([
@@ -573,6 +660,114 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
         expect(await repo.readRevision({ scope: { scope: ModelScopeEnum.system } })).toBe(3);
         expect(await repo.findSystemDefaultModelIds()).toEqual({ llm: llmId });
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('hits expected indexes without TABLE FULL SCAN for catalog reads, pending-scan pages and append lock', async () => {
+          const obDb = getOceanBaseExecutor<AIModelCatalogDatabase>();
+          const totalPendingScopes = 105;
+          const catalogRows = Array.from({ length: 130 }, (_, i) => {
+            const id = (i + 1).toString(16).padStart(24, '0');
+            const isSystem = i === 0;
+            const teamId = isSystem ? null : (i + 1000).toString(16).padStart(24, '0');
+            return {
+              _id: id,
+              scope: isSystem ? ModelScopeEnum.system : ModelScopeEnum.team,
+              team_id: teamId,
+              default_model_ids: JSON.stringify({
+                llm: (i + 1).toString(16).padStart(24, '0')
+              }),
+              catalog_revision: i + 1
+            };
+          });
+          const scanRows: Array<{
+            catalog_id: string;
+            revision: number;
+            changes: string;
+            created_at_ms: number | null;
+            due_at_ms: number | null;
+          }> = [];
+          for (let i = 0; i < totalPendingScopes; i++) {
+            const catalogId = (i + 1).toString(16).padStart(24, '0');
+            scanRows.push({
+              catalog_id: catalogId,
+              revision: 1,
+              changes: JSON.stringify([]),
+              created_at_ms: null,
+              due_at_ms: null
+            });
+            if (i % 2 === 0) {
+              scanRows.push({
+                catalog_id: catalogId,
+                revision: 2,
+                changes: JSON.stringify([]),
+                created_at_ms: 1000,
+                due_at_ms: 2000
+              });
+            }
+          }
+          await obDb.insertInto(AIModelCatalogTableName).values(catalogRows).execute();
+          for (const chunk of [scanRows.slice(0, 100), scanRows.slice(100)]) {
+            if (chunk.length > 0) {
+              await obDb.insertInto(AIModelCatalogPendingScanTableName).values(chunk).execute();
+            }
+          }
+          await sql`ANALYZE TABLE ai_default_models`.execute(obDb);
+          await sql`ANALYZE TABLE ai_default_model_pending_scans`.execute(obDb);
+
+          const systemScope = { scope: ModelScopeEnum.system } as const;
+          const firstTeamScope = {
+            scope: ModelScopeEnum.team,
+            teamId: (1001).toString(16).padStart(24, '0')
+          } as const;
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: AIModelCatalogRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            const scopes = [];
+            for await (const scope of repo.iterateScopesWithPendingIssueScans()) {
+              scopes.push(scope);
+            }
+            expect(scopes).toHaveLength(totalPendingScopes);
+            expect(await repo.readRevision({ scope: systemScope })).toBe(1);
+            expect((await repo.findByScope({ scope: systemScope }))?.catalogRevision).toBe(1);
+            expect(await repo.findSystemDefaultModelIds()).toEqual({
+              llm: (1).toString(16).padStart(24, '0')
+            });
+            expect(await repo.listPendingIssueScans(systemScope)).toEqual([
+              { revision: 1, changes: [] },
+              { revision: 2, createdAt: 1000, dueAt: 2000, changes: [] }
+            ]);
+            expect(await repo.listPendingIssueScans(firstTeamScope)).toEqual([
+              { revision: 1, changes: [] }
+            ]);
+          });
+          const pageQueries = nonTxCaptured.filter((query) => /\bexists\b/i.test(query.sql));
+          expect(pageQueries.length).toBeGreaterThanOrEqual(2);
+          expect(new Set(pageQueries.map((query) => JSON.stringify(query.parameters))).size).toBe(
+            2
+          );
+
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.appendPendingIssueScan({
+              scope: systemScope,
+              batch: { revision: 3, changes: [] },
+              tx
+            });
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          for (const { sql: querySql, plan } of plans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/PRIMARY|fg_ai_model_cat_scope_key/);
+          }
+          const pagePlans = plans.filter(({ sql: querySql }) => /\bexists\b/i.test(querySql));
+          expect(pagePlans).toHaveLength(pageQueries.length);
+          for (const { sql: querySql, plan } of pagePlans) {
+            expect(plan, querySql).toMatch(/ai_default_models/i);
+            expect(plan, querySql).toMatch(/ai_default_model_pending_scans/i);
+          }
+        }, 120_000);
+      }
     });
   }
 });

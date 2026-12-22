@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -17,6 +18,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
@@ -35,8 +37,10 @@ import { MongoAIModelCatalogRepository } from '../../../../db/repos/aiModelCatal
 import { MongoAIModelRepository } from '../../../../db/repos/aiModel/mongo/repo';
 import { aiModelCatalogMongoCollection } from '../../../../db/repos/aiModelCatalog/mongo/schema';
 import {
+  AIModelCatalogPendingScanTableName,
   AIModelCatalogTableName,
-  AI_MODEL_CATALOG_OCEANBASE_DDL
+  AI_MODEL_CATALOG_OCEANBASE_DDL,
+  AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL
 } from '../../../../db/repos/aiModelCatalog/oceanbase/table';
 import {
   AI_MODEL_COLLECTION_NAME,
@@ -44,8 +48,10 @@ import {
 } from '../../../../db/repos/aiModel/mongo/schema';
 import {
   AIModelTableName,
-  AI_MODEL_OCEANBASE_DDL
+  AI_MODEL_OCEANBASE_DDL,
+  type AIModelDatabase
 } from '../../../../db/repos/aiModel/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 
 const buildSystemLlmInput = (
   model: string,
@@ -340,8 +346,16 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
 describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
     mongoCollections: [aiModelMongoCollection, aiModelCatalogMongoCollection],
-    oceanBaseTables: [AIModelTableName, AIModelCatalogTableName],
-    oceanBaseDdls: [AI_MODEL_OCEANBASE_DDL, AI_MODEL_CATALOG_OCEANBASE_DDL]
+    oceanBaseTables: [
+      AIModelTableName,
+      AIModelCatalogTableName,
+      AIModelCatalogPendingScanTableName
+    ],
+    oceanBaseDdls: [
+      AI_MODEL_OCEANBASE_DDL,
+      AI_MODEL_CATALOG_OCEANBASE_DDL,
+      AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL
+    ]
   });
 
   for (const backend of backends) {
@@ -833,6 +847,8 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         const nullConfigId = new Types.ObjectId();
         const missingConfigId = new Types.ObjectId();
         const scalarJsonStringId = new Types.ObjectId();
+        const objectJsonStringId = new Types.ObjectId();
+        const realObjectConfigId = new Types.ObjectId();
         await insertRawModelRow({
           _id: nullConfigId,
           model: 'rerank-null-config',
@@ -863,6 +879,28 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           pricing: '123',
           config: 'true'
         });
+        await insertRawModelRow({
+          _id: objectJsonStringId,
+          model: 'rerank-object-json-string',
+          type: ModelTypeEnum.rerank,
+          provider: 'OpenAI',
+          name: 'Rerank Object JSON String',
+          scope: ModelScopeEnum.system,
+          isActive: true,
+          pricing: '[]',
+          config: '{"vision":true}'
+        });
+        await insertRawModelRow({
+          _id: realObjectConfigId,
+          model: 'rerank-real-object',
+          type: ModelTypeEnum.rerank,
+          provider: 'OpenAI',
+          name: 'Rerank Real Object',
+          scope: ModelScopeEnum.system,
+          isActive: true,
+          pricing: [],
+          config: { vision: true }
+        });
         const rawConfigRows = await repo.listByScope({ scope: { scope: ModelScopeEnum.system } });
         expect(
           rawConfigRows.find((row) => row._id === nullConfigId.toHexString())?.config
@@ -873,6 +911,24 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         const scalarRow = rawConfigRows.find((row) => row._id === scalarJsonStringId.toHexString());
         expect(scalarRow?.pricing).toBe('123');
         expect(scalarRow?.config).toBe('true');
+        const objectStringRow = rawConfigRows.find(
+          (row) => row._id === objectJsonStringId.toHexString()
+        );
+        expect(objectStringRow?.pricing).toBe('[]');
+        expect(objectStringRow?.config).toBe('{"vision":true}');
+        const realObjectRow = rawConfigRows.find(
+          (row) => row._id === realObjectConfigId.toHexString()
+        );
+        expect(realObjectRow?.pricing).toEqual([]);
+        expect(realObjectRow?.config).toEqual({ vision: true });
+
+        const defaultChecks = await repo.listSystemModelsForDefaultCheck();
+        expect(
+          defaultChecks.find((row) => row._id === objectJsonStringId.toHexString())?.config
+        ).toEqual({});
+        expect(
+          defaultChecks.find((row) => row._id === realObjectConfigId.toHexString())?.config
+        ).toEqual({ vision: true });
 
         // 完整读取保留 6 个顶层可选字段的显式 null 与缺省差异；窄读视图各自维持原归约契约
         await ctx.clearAll();
@@ -1093,14 +1149,11 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
         // bulkSyncSystemModels + catalogRepo 跨仓储事务提交与原子回滚
-        const txOptions =
-          ctx.dialect === 'mongo'
-            ? {
-                repos: [AIModelRepoToken, AIModelCatalogRepoToken],
-                readConsistency: 'snapshot' as const,
-                writeDurability: 'majority' as const
-              }
-            : { repos: [AIModelRepoToken, AIModelCatalogRepoToken] };
+        const txOptions = {
+          repos: [AIModelRepoToken, AIModelCatalogRepoToken],
+          readConsistency: 'snapshot' as const,
+          writeDurability: 'majority' as const
+        };
 
         await runInTransaction(async (tx) => {
           await repo.bulkSyncSystemModels({
@@ -1122,6 +1175,11 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             ],
             tx
           });
+          await repo.bulkUpdateSortOrdersInScope({
+            scope: systemScope,
+            items: [{ modelId: first._id, sortOrder: 9 }],
+            tx
+          });
           await catalogRepo.incrementRevision({ scope: systemScope, tx });
         }, txOptions);
 
@@ -1131,6 +1189,11 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         expect(await repo.existsByModelNameInScope({ scope: systemScope, model: 'model-c' })).toBe(
           true
         );
+        expect(
+          (await repo.listSortOrdersInScope({ scope: systemScope })).find(
+            (row) => row._id === first._id
+          )?.sortOrder
+        ).toBe(9);
         expect(await catalogRepo.readRevision({ scope: systemScope })).toBe(1);
 
         // 事务异常中止时模型同步与目录修订号必须一起回滚
@@ -1150,6 +1213,412 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         ).toBe(false);
         expect(await catalogRepo.readRevision({ scope: systemScope })).toBe(1);
       });
+
+      it('round-trips 129/256-character provider/model/name and 80KB text without truncation or hash collision', async () => {
+        const provider = 'p'.repeat(129);
+        const model = 'm'.repeat(256);
+        const name = 'n'.repeat(256);
+        const requestUrl = `https://example.test/${'u'.repeat(80_000)}`;
+        const requestAuth = `auth-${'a'.repeat(80_000)}`;
+
+        const created = await repo.create({
+          data: buildSystemLlmInput(model, {
+            type: ModelTypeEnum.rerank,
+            provider,
+            name,
+            requestUrl,
+            requestAuth,
+            config: { vision: true }
+          })
+        });
+        expect(created).toMatchObject({ model, provider, name, requestUrl, requestAuth });
+        const loaded = await repo.findByIdInScope({
+          modelId: created._id,
+          scope: { scope: ModelScopeEnum.system }
+        });
+        expect(loaded).toMatchObject({
+          model,
+          provider,
+          name,
+          requestUrl,
+          requestAuth,
+          config: { vision: true }
+        });
+
+        await expect(
+          repo.create({ data: buildSystemLlmInput(model, { provider, name }) })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        const trailingSpaceModel = `${model} `;
+        const spaced = await repo.create({
+          data: buildSystemLlmInput(trailingSpaceModel, { provider, name })
+        });
+        expect(spaced.model).toBe(trailingSpaceModel);
+        expect(
+          await repo.existsByModelNameInScope({
+            scope: { scope: ModelScopeEnum.system },
+            model: trailingSpaceModel
+          })
+        ).toBe(true);
+        expect(
+          await repo.existsByModelNameInScope({
+            scope: { scope: ModelScopeEnum.system },
+            model,
+            excludeModelId: created._id
+          })
+        ).toBe(true);
+        expect(
+          await repo.listSummariesByModelNamesInScope({
+            scope: { scope: ModelScopeEnum.system },
+            models: [model, trailingSpaceModel]
+          })
+        ).toHaveLength(2);
+
+        expect(await repo.softDeleteByIds({ modelIds: [created._id] })).toBe(1);
+        const recreated = await repo.create({
+          data: buildSystemLlmInput(model, { provider, name })
+        });
+        expect(recreated._id).not.toBe(created._id);
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('round-trips JSON and backslash-bearing identifiers under NO_BACKSLASH_ESCAPES', async () => {
+          const modelId = 'ns-model-\\a"b%_! ';
+          const provider = 'prov\\ider';
+          const name = 'name\\"quoted';
+          const requestUrl = 'https://example.test/a\\b?x=1';
+          const requestAuth = 'auth\\1"2';
+          const config = { 'k\\"1': 'v\\1', nested: { q: 'x\\y"z' } };
+          const pricing = { unitPrice: 1.5 };
+          const systemScope = { scope: ModelScopeEnum.system } as const;
+          let createdId = '';
+
+          await runInTransaction(
+            async (tx) => {
+              const obDb = getOceanBaseExecutor<AIModelDatabase>({ tx });
+              const modeRow = await sql<{
+                mode: string;
+              }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              const nextMode =
+                originalMode.length > 0
+                  ? `${originalMode},NO_BACKSLASH_ESCAPES`
+                  : 'NO_BACKSLASH_ESCAPES';
+              await sql`SET SESSION sql_mode = ${nextMode}`.execute(obDb);
+              try {
+                const created = await repo.create({
+                  data: buildSystemLlmInput(modelId, {
+                    provider,
+                    name,
+                    requestUrl,
+                    requestAuth,
+                    pricing,
+                    config
+                  }),
+                  tx
+                });
+                createdId = created._id;
+                expect(
+                  await repo.existsByModelNameInScope({ scope: systemScope, model: modelId, tx })
+                ).toBe(true);
+                expect(
+                  await repo.existsByModelNameInScope({
+                    scope: systemScope,
+                    model: 'ns-model-\\a"b%_!',
+                    tx
+                  })
+                ).toBe(false);
+                expect(
+                  await repo.listSummariesByModelNamesInScope({
+                    scope: systemScope,
+                    models: [modelId],
+                    tx
+                  })
+                ).toHaveLength(1);
+                const updated = await repo.updateConfigInScope({
+                  modelId: created._id,
+                  scope: systemScope,
+                  patch: {
+                    set: { name: 'updated\\name', config: { 'u\\"': 'v\\2' }, pricing },
+                    unset: []
+                  },
+                  tx
+                });
+                expect(updated).toEqual({ matchedCount: 1, modifiedCount: 1 });
+                expect(
+                  (await repo.findByIdInScope({ modelId: created._id, scope: systemScope, tx }))
+                    ?.config
+                ).toEqual({ 'u\\"': 'v\\2' });
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+              }
+            },
+            { repos: [AIModelRepoToken] }
+          );
+
+          const loaded = await repo.findByIdInScope({ modelId: createdId, scope: systemScope });
+          expect(loaded).toMatchObject({
+            model: modelId,
+            provider,
+            name: 'updated\\name',
+            requestUrl,
+            requestAuth,
+            pricing,
+            config: { 'u\\"': 'v\\2' }
+          });
+          expect(await repo.existsByModelNameInScope({ scope: systemScope, model: modelId })).toBe(
+            true
+          );
+        });
+
+        it('keeps explicit-ID import atomic under concurrent rename/soft-delete and preserves primary key conflicts', async () => {
+          const systemScope = { scope: ModelScopeEnum.system } as const;
+          const existing = await repo.create({
+            data: buildSystemLlmInput('sync-existing', { name: 'Old' })
+          });
+          const ignoredId = createEntityId();
+          await repo.bulkSyncSystemModels({
+            operations: [
+              {
+                kind: 'upsertNew',
+                data: buildSystemLlmInput('sync-existing', { _id: ignoredId, name: 'Updated' })
+              }
+            ]
+          });
+          expect(
+            (await repo.findByIdInScope({ modelId: existing._id, scope: systemScope }))?.name
+          ).toBe('Updated');
+          expect(await repo.findByIdInScope({ modelId: ignoredId, scope: systemScope })).toBeNull();
+
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const conflictId = createEntityId();
+          await repo.create({
+            data: buildSystemLlmInput('team-conflict-model', {
+              _id: conflictId,
+              scope: ModelScopeEnum.team,
+              teamId,
+              tmbId,
+              name: 'Team Original'
+            })
+          });
+          let conflictError: unknown;
+          try {
+            await repo.bulkSyncSystemModels({
+              operations: [
+                {
+                  kind: 'upsertNew',
+                  data: buildSystemLlmInput('system-new-name', {
+                    _id: conflictId,
+                    name: 'Should Conflict'
+                  })
+                }
+              ]
+            });
+          } catch (error) {
+            conflictError = error;
+          }
+          expect(conflictError).toBeInstanceOf(DbUniqueConflictError);
+          expect(conflictError).toMatchObject({ constraint: 'PRIMARY' });
+          expect(
+            await repo.findByIdInScope({
+              modelId: conflictId,
+              scope: { scope: ModelScopeEnum.team, teamId }
+            })
+          ).toMatchObject({ model: 'team-conflict-model', name: 'Team Original' });
+
+          const runConcurrentRace = async (mode: 'rename' | 'softDelete') => {
+            const raceModel = `race-${mode}`;
+            const raceRow = await repo.create({
+              data: buildSystemLlmInput(raceModel, { name: `Original ${mode}` })
+            });
+            const explicitId = createEntityId();
+            let releaseCommit!: () => void;
+            const commitGate = new Promise<void>((resolve) => {
+              releaseCommit = resolve;
+            });
+            let lockAcquired!: () => void;
+            const lockReady = new Promise<void>((resolve) => {
+              lockAcquired = resolve;
+            });
+
+            const mutatorTx = runInTransaction(
+              async (tx) => {
+                const db = getOceanBaseExecutor<AIModelDatabase>({ tx });
+                await db
+                  .selectFrom(AIModelTableName)
+                  .select(['_id'])
+                  .where('_id', '=', raceRow._id)
+                  .forUpdate()
+                  .execute();
+                lockAcquired();
+                await commitGate;
+                if (mode === 'rename') {
+                  await db
+                    .updateTable(AIModelTableName)
+                    .set({ model: 'renamed-model' })
+                    .where('_id', '=', raceRow._id)
+                    .execute();
+                } else {
+                  await db
+                    .updateTable(AIModelTableName)
+                    .set({
+                      delete_time: new Date(),
+                      is_active: 0,
+                      is_upcoming_deprecation: 0
+                    })
+                    .where('_id', '=', raceRow._id)
+                    .execute();
+                }
+              },
+              { repos: [AIModelRepoToken], timeoutMs: 20_000 }
+            );
+            await lockReady;
+            const syncPromise = repo.bulkSyncSystemModels({
+              operations: [
+                {
+                  kind: 'upsertNew',
+                  data: buildSystemLlmInput(raceModel, {
+                    _id: explicitId,
+                    name: `Imported ${mode}`
+                  })
+                }
+              ]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            releaseCommit();
+            await mutatorTx;
+            await syncPromise;
+
+            expect(
+              await repo.findByIdInScope({ modelId: explicitId, scope: systemScope })
+            ).toMatchObject({ model: raceModel, name: `Imported ${mode}` });
+            if (mode === 'rename') {
+              expect(
+                await repo.findByIdInScope({ modelId: raceRow._id, scope: systemScope })
+              ).toMatchObject({ model: 'renamed-model', name: `Original ${mode}` });
+            } else {
+              expect(
+                await repo.findByIdInScope({ modelId: raceRow._id, scope: systemScope })
+              ).toBeNull();
+              const deleted = await repo.listDeletedSummaries({
+                teamId: createEntityId(),
+                modelIds: [raceRow._id]
+              });
+              expect(deleted).toHaveLength(1);
+              expect(deleted[0]).toMatchObject({
+                _id: raceRow._id,
+                name: `Original ${mode}`
+              });
+            }
+          };
+
+          await runConcurrentRace('rename');
+          await runConcurrentRace('softDelete');
+        }, 60_000);
+
+        it('hits expected indexes without TABLE FULL SCAN across model reads, writes and deletes', async () => {
+          const obDb = getOceanBaseExecutor<AIModelDatabase>();
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const systemScope = { scope: ModelScopeEnum.system } as const;
+          const teamScope = { scope: ModelScopeEnum.team, teamId, tmbId } as const;
+          const createdSystem = await repo.createMany({
+            items: Array.from({ length: 60 }, (_, i) => buildSystemLlmInput(`explain-sys-${i}`))
+          });
+          const createdTeam = await repo.createMany({
+            items: Array.from({ length: 40 }, (_, i) =>
+              buildSystemLlmInput(`explain-team-${i}`, {
+                scope: ModelScopeEnum.team,
+                teamId,
+                tmbId
+              })
+            )
+          });
+          await repo.softDeleteByIds({
+            modelIds: [createdSystem[0]._id, createdSystem[1]._id, createdTeam[0]._id]
+          });
+          await sql`ANALYZE TABLE ai_models`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: AIModelRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(await repo.listByScope({ scope: systemScope, sortBy: 'idDesc' })).toHaveLength(
+              58
+            );
+            expect(await repo.listByScope({ scope: teamScope, sortBy: 'idDesc' })).toHaveLength(39);
+            expect(
+              await repo.existsByModelNameInScope({ scope: systemScope, model: 'explain-sys-10' })
+            ).toBe(true);
+            expect(
+              await repo.listSummariesByModelNamesInScope({
+                scope: systemScope,
+                models: ['explain-sys-10', 'explain-sys-11']
+              })
+            ).toHaveLength(2);
+            expect(await repo.listDeletedSummaries({ teamId })).toHaveLength(3);
+            expect(await repo.listSystemModelsForDefaultCheck()).toHaveLength(58);
+            expect(
+              await repo.findByIdInScope({ modelId: createdSystem[2]._id, scope: systemScope })
+            ).not.toBeNull();
+            expect(await repo.listSortOrdersInScope({ scope: systemScope })).toHaveLength(58);
+            expect(
+              await repo.listIssueScanModels([createdSystem[2]._id, createdSystem[0]._id])
+            ).toHaveLength(2);
+          });
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(
+              await repo.updateConfigInScope({
+                modelId: createdSystem[2]._id,
+                scope: systemScope,
+                patch: { set: { name: 'Explain Updated' }, unset: [] },
+                tx
+              })
+            ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+            await repo.bulkSyncSystemModels({
+              operations: [
+                {
+                  kind: 'upsertNew',
+                  data: buildSystemLlmInput('explain-sys-10', {
+                    _id: createdSystem[3]._id,
+                    name: 'Explain Sync'
+                  })
+                }
+              ],
+              tx
+            });
+            await repo.bulkUpdateSortOrdersInScope({
+              scope: systemScope,
+              items: [{ modelId: createdSystem[2]._id, sortOrder: 99 }],
+              tx
+            });
+            await repo.softDeleteByIds({ modelIds: [createdSystem[4]._id], tx });
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          expect(plans.length).toBeGreaterThan(0);
+          for (const { sql: querySql, plan } of plans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/fg_ai_model_|PRIMARY/);
+            if (/order by\s+`?_id`?\s+desc/i.test(querySql)) {
+              expect(plan, querySql).toMatch(
+                /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id/i
+              );
+            }
+            if (/`?model_hash`?\s*(=|in)/i.test(querySql)) {
+              expect(plan, querySql).toMatch(
+                /fg_ai_model_scope_del_model|fg_ai_model_scope_team_del_model/i
+              );
+            }
+            if (/delete_time`? is not null/i.test(querySql)) {
+              expect(plan, querySql).toMatch(
+                /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id|fg_ai_model_del_time/i
+              );
+            }
+          }
+        }, 120_000);
+      }
     });
   }
 });

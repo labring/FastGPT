@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,13 +12,14 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -33,8 +35,10 @@ import {
 } from '../../../../db/repos/modelStatusProbeRecord/mongo/schema';
 import {
   ModelStatusProbeRecordTableName,
-  MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL
+  MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL,
+  type ModelStatusProbeRecordDatabase
 } from '../../../../db/repos/modelStatusProbeRecord/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 
 describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
