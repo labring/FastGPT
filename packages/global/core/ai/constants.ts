@@ -1,6 +1,7 @@
 import { i18nT } from '../../common/i18n/utils';
 import type { I18nStringType } from '../../common/i18n/type';
-import type { CompletionUsage, ReasoningEffort } from './llm/type';
+import type { CompletionUsage } from 'openai/resources';
+import type { ReasoningEffort } from './llm/type';
 import type { EmbeddingModelDataType, LLMModelDataType, STTModelDataType } from './model/schema';
 
 /** 工具参数可能被输出上限截断时，回填给模型的未执行说明及重试指引。 */

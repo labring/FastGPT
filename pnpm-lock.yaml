@@ -255,9 +255,6 @@ catalogs:
     remark-gfm:
       specifier: ^4.0.1
       version: 4.0.1
-    remend:
-      specifier: ^1.3.0
-      version: 1.3.0
     request-ip:
       specifier: ^3.3.0
       version: 3.3.0
@@ -347,7 +344,7 @@ importers:
     devDependencies:
       '@chakra-ui/cli':
         specifier: ^2.4.1
-        version: 2.5.8(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))
+        version: 2.5.8(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.64.1
@@ -640,7 +637,7 @@ importers:
         version: 5.1.16
       openai:
         specifier: 6.34.0
-        version: 6.34.0(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+        version: 6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       openapi-types:
         specifier: ^12.1.3
         version: 12.1.3
@@ -928,6 +925,12 @@ importers:
       '@types/yauzl':
         specifier: ^2.10.3
         version: 2.10.3
+      openai:
+        specifier: 6.34.0
+        version: 6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   packages/web:
     dependencies:
@@ -1760,9 +1763,6 @@ importers:
       remark-rehype:
         specifier: ^11.1.1
         version: 11.1.1
-      remend:
-        specifier: 'catalog:'
-        version: 1.3.0
       sass:
         specifier: ^1.58.3
         version: 1.85.1
@@ -1842,6 +1842,9 @@ importers:
       jsdom:
         specifier: 'catalog:'
         version: 26.1.0(bufferutil@4.1.0)(canvas@3.2.3)(utf-8-validate@5.0.10)
+      openai:
+        specifier: 6.34.0
+        version: 6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       tailwindcss:
         specifier: ^3
         version: 3.4.18(tsx@4.20.6)(yaml@2.8.4)
@@ -12789,9 +12792,6 @@ packages:
   remark@15.0.1:
     resolution: {integrity: sha512-Eht5w30ruCXgFmxVUSlNWQ9iiimq07URKeFS3hNc8cUWy1llX4KDWfyEDZRycMc+znsN9Ux5/tJ/BFdgdOwA3A==}
 
-  remend@1.3.0:
-    resolution: {integrity: sha512-iIhggPkhW3hFImKtB10w0dz4EZbs28mV/dmbcYVonWEJ6UGHHpP+bFZnTh6GNWJONg5m+U56JrL+8IxZRdgWjw==}
-
   repeat-string@1.6.1:
     resolution: {integrity: sha512-PV0dzCYDNfRi1jCDbJzpW7jNNDRuCOG/jI5ctQcGKt/clZD+YcPS3yIlWuTJMmESC8aevCFmWJy5wjAFgNqN6w==}
     engines: {node: '>=0.10'}
@@ -14598,8 +14598,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -16011,11 +16011,11 @@ snapshots:
 
   '@chakra-ui/anatomy@2.3.6': {}
 
-  '@chakra-ui/cli@2.5.8(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))':
+  '@chakra-ui/cli@2.5.8(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))':
     dependencies:
       bundle-n-require: 1.1.2
       chokidar: 3.6.0
-      cli-welcome: 2.2.3(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))
+      cli-welcome: 2.2.3(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))
       commander: 11.1.0
       ora: 7.0.1
       prettier: 3.8.3
@@ -16598,7 +16598,7 @@ snapshots:
       moment: 2.31.0
       moment-timezone: 0.5.48
       socks-proxy-agent: 6.2.1
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       xml2js: 0.6.2
     transitivePeerDependencies:
       - bufferutil
@@ -17294,7 +17294,7 @@ snapshots:
       '@types/stream-buffers': 3.0.8
       form-data: 4.0.6
       hpagent: 1.2.0
-      isomorphic-ws: 5.0.0(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))
+      isomorphic-ws: 5.0.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))
       js-yaml: 4.3.2
       jsonpath-plus: 10.3.0
       node-fetch: 2.7.0(encoding@0.1.13)
@@ -17303,7 +17303,7 @@ snapshots:
       socks-proxy-agent: 8.0.5
       stream-buffers: 3.0.3
       tar-fs: 3.1.3(bare-buffer@3.7.1)
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -17333,7 +17333,7 @@ snapshots:
       lodash.pickby: 4.6.0
       protobufjs: 7.6.6
       qs: 6.17.0
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -21379,9 +21379,9 @@ snapshots:
 
   claygl@1.3.0: {}
 
-  clear-any-console@1.16.3(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
+  clear-any-console@1.16.3(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
     dependencies:
-      langbase: 1.1.44(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))
+      langbase: 1.1.44(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))
     transitivePeerDependencies:
       - encoding
       - react
@@ -21408,10 +21408,10 @@ snapshots:
       slice-ansi: 8.0.0
       string-width: 8.2.1
 
-  cli-welcome@2.2.3(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
+  cli-welcome@2.2.3(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
     dependencies:
       chalk: 2.4.2
-      clear-any-console: 1.16.3(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))
+      clear-any-console: 1.16.3(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))
     transitivePeerDependencies:
       - encoding
       - react
@@ -24390,9 +24390,9 @@ snapshots:
     dependencies:
       ws: 5.2.7(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
-  isomorphic-ws@5.0.0(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
+  isomorphic-ws@5.0.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
     dependencies:
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   isomorphic.js@0.2.5: {}
 
@@ -24481,7 +24481,7 @@ snapshots:
       whatwg-encoding: 3.1.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 14.2.0
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       xml-name-validator: 5.0.0
     optionalDependencies:
       canvas: 3.2.3
@@ -24629,10 +24629,10 @@ snapshots:
 
   kysely@0.29.9: {}
 
-  langbase@1.1.44(encoding@0.1.13)(react@18.3.1)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
+  langbase@1.1.44(encoding@0.1.13)(react@18.3.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
     dependencies:
       dotenv: 16.5.0
-      openai: 4.104.0(encoding@0.1.13)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@3.25.76)
+      openai: 4.104.0(encoding@0.1.13)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@3.25.76)
       zod: 3.25.76
       zod-validation-error: 3.4.0(zod@3.25.76)
     optionalDependencies:
@@ -26389,7 +26389,7 @@ snapshots:
       regex: 6.1.0
       regex-recursion: 6.0.2
 
-  openai@4.104.0(encoding@0.1.13)(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@3.25.76):
+  openai@4.104.0(encoding@0.1.13)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@3.25.76):
     dependencies:
       '@types/node': 18.19.130
       '@types/node-fetch': 2.6.12
@@ -26399,14 +26399,14 @@ snapshots:
       formdata-node: 4.4.1
       node-fetch: 2.7.0(encoding@0.1.13)
     optionalDependencies:
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       zod: 3.25.76
     transitivePeerDependencies:
       - encoding
 
-  openai@6.34.0(ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7):
+  openai@6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7):
     optionalDependencies:
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       zod: 4.6.7
 
   openapi-fetch@0.14.1:
@@ -27030,7 +27030,7 @@ snapshots:
       debug: 4.4.3
       devtools-protocol: 0.0.1367902
       typed-query-selector: 2.12.3
-      ws: 8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
@@ -27718,8 +27718,6 @@ snapshots:
       unified: 11.0.5
     transitivePeerDependencies:
       - supports-color
-
-  remend@1.3.0: {}
 
   repeat-string@1.6.1: {}
 
@@ -30022,7 +30020,7 @@ snapshots:
       bufferutil: 4.1.0
       utf-8-validate: 5.0.10
 
-  ws@8.21.3(bufferutil@4.1.0)(utf-8-validate@5.0.10):
+  ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10):
     optionalDependencies:
       bufferutil: 4.1.0
       utf-8-validate: 5.0.10

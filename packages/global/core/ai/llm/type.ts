@@ -328,10 +328,6 @@ export const CompletionFinishReasonSchema = z
   .meta({ description: '模型完成原因' });
 export type CompletionFinishReason = z.infer<typeof CompletionFinishReasonSchema>;
 
-// export type { Stream };
-export * from 'openai';
-export * from 'openai/resources';
-
 // openai v6 把 ChatCompletionTool 拆成 function | custom 联合，FastGPT 内部仅产/消费 function
 import type {
   ChatCompletionFunctionTool,

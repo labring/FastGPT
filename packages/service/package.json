@@ -101,6 +101,8 @@
     "@types/proxy-from-env": "^1.0.4",
     "@types/tunnel": "^0.0.4",
     "@types/turndown": "^5.0.4",
-    "@types/yauzl": "^2.10.3"
+    "@types/yauzl": "^2.10.3",
+    "openai": "6.34.0",
+    "ws": "8.23.1"
   }
 }

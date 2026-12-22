@@ -20,8 +20,9 @@ export const simpleText = (text = '') => {
   text = text.trim();
   text = text.replace(/\r\n|\r/g, '\n');
   text = text.replace(/\n{3,}/g, '\n\n');
-  // 只压缩正文字符之间的连续空白，保留行首缩进和 Markdown 硬换行所需的行尾空格。
-  text = text.replace(/(?<=\S)[^\S\r\n]{2,}(?=\S)/g, ' ');
+  // 只压缩正文字符之间的连续空白，保留行首缩进和 Markdown 硬换行所需的行尾空格；
+  // 用捕获左侧字符 + 前瞻右侧字符代替后行断言以兼容 iOS < 16.4。
+  text = text.replace(/(\S)[^\S\r\n]{2,}(?=\S)/g, '$1 ');
   text = text.replace(/[\x00-\x08]/g, ' ');
 
   return text;
@@ -29,11 +30,11 @@ export const simpleText = (text = '') => {
 
 /** 隐藏错误文本中的 URL 地址和 ns- 标识，保留 JSON 字段及转义边界。 */
 export const replaceSensitiveText = (text: string) => {
-  // 1. URL 脱敏保留 JSON 的引号和转义边界，避免吞掉同一行后续的错误字段。
-  text = text.replace(/(?<=https?:\/\/)[^\s"\\]+/g, 'xxx');
-  // 2. nx-xxx 全部替换成xxx。只替换以 ns- 开头的完整片段，
-  // 不能把 tokens-per-minute、dns-server 这类普通单词里的 ns- 也换掉。
-  text = text.replace(/(?<![\w-])ns-[\w-]+/g, 'xxx');
+  // 1. URL 脱敏保留 JSON 的引号和转义边界，避免吞掉同一行后续的错误字段（避免后行断言以兼容 iOS < 16.4）。
+  text = text.replace(/(https?:\/\/)[^\s"\\]+/g, '$1xxx');
+  // 2. ns-xxx 全部替换成 xxx。只替换以 ns- 开头的完整片段，
+  // 不能把 tokens-per-minute、dns-server 这类普通单词里的 ns- 也换掉；捕获前导边界代替负向后行断言以兼容 iOS < 16.4。
+  text = text.replace(/(^|[^\w-])ns-[\w-]+/g, '$1xxx');
 
   return text;
 };
