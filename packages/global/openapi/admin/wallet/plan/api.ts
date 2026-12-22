@@ -27,6 +27,9 @@ export const PlanItemSchema = z.object({
   maxDataset: z.number().nullish().meta({ description: '最大知识库数' }),
   maxDatasetSize: z.number().nullish().meta({ description: '最大知识库容量' }),
   requestsPerMinute: z.number().nullish().meta({ description: '每分钟请求数' }),
+  teamModelRequestsPerMinute: z.number().nullish().meta({
+    description: '团队模型每分钟请求数（0 或未配置表示不支持使用团队模型）'
+  }),
   websiteSyncPerDataset: z.number().nullish().meta({ description: '每知识库站点同步数' }),
   chatHistoryStoreDuration: z.number().nullish().meta({ description: '聊天记录保存天数' }),
   appRegistrationCount: z.number().nullish().meta({ description: '应用注册数' }),
@@ -113,6 +116,9 @@ export const UpdatePlanBodySchema = z.discriminatedUnion('type', [
     maxDataset: optionalEmptyToUndefined(NumSchema).meta({ description: '最大知识库数' }),
     maxDatasetSize: optionalEmptyToUndefined(NumSchema).meta({ description: '最大知识库容量' }),
     requestsPerMinute: optionalEmptyToUndefined(NumSchema).meta({ description: '每分钟请求数' }),
+    teamModelRequestsPerMinute: optionalEmptyToUndefined(IntSchema.min(0)).meta({
+      description: '团队模型每分钟请求数（0 或未配置表示不支持使用团队模型）'
+    }),
     websiteSyncPerDataset: optionalEmptyToUndefined(NumSchema).meta({
       description: '每知识库站点同步数'
     }),

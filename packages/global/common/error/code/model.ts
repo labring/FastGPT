@@ -33,7 +33,8 @@ export enum ModelErrEnum {
   invalidResponse = 'modelInvalidResponse',
   channelCatalogUnsupported = 'modelChannelCatalogUnsupported',
   channelModelMappingConflict = 'channelModelMappingConflict',
-  channelWriteBusy = 'modelChannelWriteBusy'
+  channelWriteBusy = 'modelChannelWriteBusy',
+  teamModelNotSupport = 'teamModelNotSupport'
 }
 
 const modelErrList: Array<{
@@ -196,6 +197,11 @@ const modelErrList: Array<{
     statusText: ModelErrEnum.channelWriteBusy,
     message: i18nT('config_model:channel_write_busy'),
     httpStatus: 409
+  },
+  {
+    statusText: ModelErrEnum.teamModelNotSupport,
+    message: i18nT('common:code_error.model_error.team_model_not_support'),
+    httpStatus: 403
   }
 ];
 

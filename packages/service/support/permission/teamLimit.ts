@@ -8,6 +8,7 @@ import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import type { TeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
 import {
@@ -249,5 +250,18 @@ export const checkTeamSandboxPermission = async (teamId: string) => {
 
   if (standard && !standard?.enableSandbox) {
     return Promise.reject(TeamErrEnum.sandboxNotSupport);
+  }
+};
+
+/**
+ * 校验团队当前套餐是否支持使用团队模型：
+ * 仅在商业套餐体系启用（`subPlans.standard` 存在）时生效；`teamModelRequestsPerMinute` 未配置或为 0 均拒绝。
+ */
+export const checkTeamModelPlanPermission = async (teamId: string) => {
+  if (!getSystemInstanceConfig().commercial.subPlans?.standard) return;
+
+  const { standard } = await getTeamPlanStatus({ teamId });
+  if (!standard?.teamModelRequestsPerMinute || standard.teamModelRequestsPerMinute <= 0) {
+    return Promise.reject(ModelErrEnum.teamModelNotSupport);
   }
 };

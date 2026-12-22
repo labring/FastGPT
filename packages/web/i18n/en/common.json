@@ -1514,5 +1514,8 @@
   "permission.collection_background": " Progress is saved. Work resumes automatically after an interruption.",
   "permission.collection_enabled": "Document permissions enabled",
   "permission.collection_disabled": "Document permissions disabled",
-  "permission.collection_unchanged": "Document permissions did not change. Please try again."
+  "permission.collection_unchanged": "Document permissions did not change. Please try again.",
+  "code_error.model_error.team_model_not_support": "Your current team plan does not support team models",
+  "n_team_model_qpm": "Team Models {{amount}} QPM",
+  "team_model_qpm_desc": "Maximum requests per minute for team-installed models across LLM, embedding, rerank, and audio. Unset or 0 means team models are not supported in this plan."
 }

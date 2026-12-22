@@ -1514,5 +1514,8 @@
   "permission.collection_background": " İlerleme kaydedildi. Kesinti olursa işlem otomatik olarak devam eder.",
   "permission.collection_enabled": "Belge izinleri etkinleştirildi",
   "permission.collection_disabled": "Belge izinleri devre dışı bırakıldı",
-  "permission.collection_unchanged": "Belge izinleri değişmedi. Lütfen tekrar deneyin."
+  "permission.collection_unchanged": "Belge izinleri değişmedi. Lütfen tekrar deneyin.",
+  "code_error.model_error.team_model_not_support": "Mevcut ekip planınız ekip modellerini desteklemiyor",
+  "n_team_model_qpm": "Ekip Modelleri {{amount}} QPM",
+  "team_model_qpm_desc": "Ekip tarafından kurulan modeller için dakikadaki maksimum istek sayısı (LLM, gömme, yeniden sıralama ve ses dahil). Boş veya 0 ise bu planda ekip modelleri desteklenmez."
 }

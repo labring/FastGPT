@@ -75,6 +75,8 @@ const StandardPlanContentList = ({
           ? (plan.wecom?.points ?? 2000)
           : plan.totalPoints * (formatMode === SubModeEnum.month ? 1 : 12)),
       requestsPerMinute: standplan?.requestsPerMinute ?? plan.requestsPerMinute,
+      teamModelRequestsPerMinute:
+        standplan?.teamModelRequestsPerMinute ?? plan.teamModelRequestsPerMinute,
       maxTeamMember: standplan?.maxTeamMember ?? plan.maxTeamMember,
       maxAppAmount: standplan?.maxAppAmount ?? plan.maxAppAmount,
       maxDatasetAmount: standplan?.maxDatasetAmount ?? plan.maxDatasetAmount,
@@ -98,6 +100,7 @@ const StandardPlanContentList = ({
     standplan?.totalPoints,
     standplan?.annualBonusPoints,
     standplan?.requestsPerMinute,
+    standplan?.teamModelRequestsPerMinute,
     standplan?.maxTeamMember,
     standplan?.maxAppAmount,
     standplan?.maxDatasetAmount,
@@ -220,6 +223,17 @@ const StandardPlanContentList = ({
         </Box>
         <QuestionTip ml={1} label={t('common:qpm_desc')} />
       </Flex>
+      {feConfigs.enable_team_model && !!planContent.teamModelRequestsPerMinute && (
+        <Flex alignItems={'center'}>
+          <MyIcon name={'price/right'} w={'16px'} mr={3} color={'primary.600'} />
+          <Box color={'myGray.600'}>
+            {t('common:n_team_model_qpm', {
+              amount: planContent.teamModelRequestsPerMinute
+            })}
+          </Box>
+          <QuestionTip ml={1} label={t('common:team_model_qpm_desc')} />
+        </Flex>
+      )}
       {!!planContent.websiteSyncPerDataset && (
         <Flex alignItems={'center'}>
           <MyIcon name={'price/right'} w={'16px'} mr={3} color={'primary.600'} />

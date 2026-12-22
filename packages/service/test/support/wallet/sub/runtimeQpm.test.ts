@@ -181,4 +181,36 @@ describe('chat maxQpm runtime fallback and actual limiter consumption', () => {
       await redisCacheAdapter.get(asRedisLogicalKey(`rate-limit:team:chat-qpm:team:${teamId}`))
     ).toBeNull();
   });
+
+  it('resolves team model QPM as undefined without plans, 0 when unset/zero, and caches until invalidation', async () => {
+    const snapshot = global.systemInstanceConfig!;
+    const teamId = newTeam();
+
+    snapshot.commercial.subPlans = undefined;
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBeUndefined();
+    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBeNull();
+
+    snapshot.commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 1,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 1,
+          chatHistoryStoreDuration: 1
+        }
+      }
+    };
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
+    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBe(0);
+
+    snapshot.commercial.subPlans.standard!.free!.teamModelRequestsPerMinute = 120;
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(0);
+
+    await teamQPM.clearTeamQPMLimitCache(teamId);
+    expect(await teamQPM.getTeamModelQPMLimit(teamId)).toBe(120);
+    expect(await teamQpmCache.getCachedTeamModelLimit(teamId)).toBe(120);
+  });
 });

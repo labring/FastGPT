@@ -17,6 +17,7 @@ import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/walle
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import MyDivider from '@fastgpt/web/components/common/MyDivider';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 function transformDate(date: string) {
   if (!date) return '';
@@ -56,6 +57,7 @@ export default function PlanEditModal(props: {
   subType: `${SubTypeEnum}`;
 }) {
   const { t } = useSafeTranslation();
+  const enableTeamModel = useSystemStore((state) => state.feConfigs.enable_team_model);
   const { isOpen, onOpen, onClose } = useDisclosure();
   const { data, getData, subType } = props;
   const { toast } = useToast();
@@ -85,6 +87,7 @@ export default function PlanEditModal(props: {
       maxDataset: undefined,
       maxDatasetSize: undefined,
       requestsPerMinute: undefined,
+      teamModelRequestsPerMinute: undefined,
       websiteSyncPerDataset: undefined,
       chatHistoryStoreDuration: undefined,
       appRegistrationCount: undefined,
@@ -125,6 +128,7 @@ export default function PlanEditModal(props: {
         maxDataset: formatOptionalNumber(formData.maxDataset),
         maxDatasetSize: formatOptionalNumber(formData.maxDatasetSize),
         requestsPerMinute: formatOptionalNumber(formData.requestsPerMinute),
+        teamModelRequestsPerMinute: formatOptionalNumber(formData.teamModelRequestsPerMinute),
         websiteSyncPerDataset: formatOptionalNumber(formData.websiteSyncPerDataset),
         chatHistoryStoreDuration: formatOptionalNumber(formData.chatHistoryStoreDuration),
         appRegistrationCount: formatOptionalNumber(formData.appRegistrationCount),
@@ -166,6 +170,7 @@ export default function PlanEditModal(props: {
             maxDataset: data.maxDataset ?? undefined,
             maxDatasetSize: data.maxDatasetSize ?? undefined,
             requestsPerMinute: data.requestsPerMinute ?? undefined,
+            teamModelRequestsPerMinute: data.teamModelRequestsPerMinute ?? undefined,
             websiteSyncPerDataset: data.websiteSyncPerDataset ?? undefined,
             chatHistoryStoreDuration: data.chatHistoryStoreDuration ?? undefined,
             appRegistrationCount: data.appRegistrationCount ?? undefined,
@@ -374,6 +379,21 @@ export default function PlanEditModal(props: {
                 type="number"
               />
             </FormControl>
+            {enableTeamModel && (
+              <FormControl mt={4}>
+                <FormLabel htmlFor="teamModelRequestsPerMinute" fontWeight={'bold'}>
+                  {t('admin:team_model_requests_per_minute')}
+                </FormLabel>
+                <Input
+                  {...register('teamModelRequestsPerMinute')}
+                  id="teamModelRequestsPerMinute"
+                  variant="outline"
+                  placeholder="跟随套餐"
+                  min={0}
+                  type="number"
+                />
+              </FormControl>
+            )}
             <FormControl mt={4}>
               <FormLabel htmlFor="websiteSyncPerDataset" fontWeight={'bold'}>
                 {t('admin:website_sync_count_per_dataset')}

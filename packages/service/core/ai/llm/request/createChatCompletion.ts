@@ -13,6 +13,7 @@ import {
   isFixedUpstreamModelError,
   ModelRequestError
 } from '../../error';
+import { assertTeamModelRuntimeLimit } from '../../model/rateLimit';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -111,6 +112,8 @@ export const createChatCompletion = async ({
     timeout: formatTimeout,
     ...(isTeamModel(modelData) ? { model: modelData } : {})
   });
+
+  await assertTeamModelRuntimeLimit({ model: modelData, userKey });
 
   try {
     if (!modelData) {

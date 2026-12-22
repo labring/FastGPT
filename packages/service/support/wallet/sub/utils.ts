@@ -132,6 +132,8 @@ export const buildStandardPlan = (
   maxAppAmount: standard?.maxApp ?? standardConstants.maxAppAmount,
   maxDatasetAmount: standard?.maxDataset ?? standardConstants.maxDatasetAmount,
   requestsPerMinute: standard?.requestsPerMinute ?? standardConstants.requestsPerMinute,
+  teamModelRequestsPerMinute:
+    standard?.teamModelRequestsPerMinute ?? standardConstants.teamModelRequestsPerMinute,
   chatHistoryStoreDuration:
     standard?.chatHistoryStoreDuration ?? standardConstants.chatHistoryStoreDuration,
   maxDatasetSize: standard?.maxDatasetSize ?? standardConstants.maxDatasetSize,
@@ -218,6 +220,7 @@ export const initTeamFreePlan = async ({
         maxApp: config.maxAppAmount,
         maxDataset: config.maxDatasetAmount,
         requestsPerMinute: config.requestsPerMinute,
+        teamModelRequestsPerMinute: config.teamModelRequestsPerMinute,
         chatHistoryStoreDuration: config.chatHistoryStoreDuration,
         maxDatasetSize: config.maxDatasetSize,
         websiteSyncPerDataset: config.websiteSyncPerDataset,
@@ -580,8 +583,53 @@ export const teamQPM = {
   setCachedTeamQPMLimit: async (teamId: string, limit: number): Promise<void> => {
     await teamQpmCache.setCachedLimit({ teamId, limit });
   },
+  /**
+   * 获取团队模型 QPM 上限：
+   * - 未开启商业套餐（`subPlans.standard` 缺失）：返回 `undefined`（放行且不做套餐级限流）。
+   * - 已开启商业套餐但有效套餐未配置或为 0：返回 `0`（表示当前套餐不支持使用团队模型）。
+   * - 已开启商业套餐且配置正整数：返回每分钟限流上限。
+   */
+  getTeamModelQPMLimit: async (teamId: string): Promise<number | undefined> => {
+    if (!getSystemInstanceConfig().commercial.subPlans?.standard) {
+      return undefined;
+    }
+
+    try {
+      const cached = await teamQpmCache.getCachedTeamModelLimit(teamId);
+      if (cached !== null) {
+        return cached;
+      }
+    } catch (error) {
+      // Redis 读取故障时回源数据库，避免因缓存异常跳过套餐开关校验。
+      logger.warn('Failed to read team model QPM cache, falling back to database', {
+        teamId,
+        error
+      });
+    }
+
+    const { status: teamPlanStatus, cacheable } = await readTeamPlanSnapshot({ teamId });
+    const rawLimit = teamPlanStatus[SubTypeEnum.standard]?.teamModelRequestsPerMinute;
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.floor(rawLimit)
+        : 0;
+
+    if (cacheable) {
+      await teamQpmCache.setCachedTeamModelLimit({ teamId, limit }).catch((error) => {
+        logger.warn('Failed to write team model QPM cache', { teamId, limit, error });
+      });
+    }
+
+    return limit;
+  },
+  setCachedTeamModelQPMLimit: async (teamId: string, limit: number): Promise<void> => {
+    await teamQpmCache.setCachedTeamModelLimit({ teamId, limit });
+  },
   clearTeamQPMLimitCache: async (teamId: string): Promise<void> => {
-    await teamQpmCache.clearCachedLimit(teamId);
+    await Promise.all([
+      teamQpmCache.clearCachedLimit(teamId),
+      teamQpmCache.clearCachedTeamModelLimit(teamId)
+    ]);
   }
 };
 

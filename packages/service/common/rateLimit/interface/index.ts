@@ -15,4 +15,4 @@ export {
 export { assertOutLinkRateLimit } from './outLink';
 export { assertUploadRateLimit } from './upload';
 export { assertMemberRateLimit, MemberRateLimitPolicy } from './member';
-export { consumeTeamChatRateLimit } from './team';
+export { consumeTeamChatRateLimit, consumeTeamModelRateLimit } from './team';

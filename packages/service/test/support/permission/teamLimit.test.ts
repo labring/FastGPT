@@ -10,6 +10,7 @@ import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import type { UserRepository } from '@fastgpt/dal/db/repos/user/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -81,6 +82,7 @@ const [
     checkDatasetIndexLimit,
     checkTeamDatasetLimit,
     checkTeamDatasetSyncPermission,
+    checkTeamModelPlanPermission,
     checkTeamSandboxPermission,
     getAppQuotaResource,
     withTeamResourceQuotaLock
@@ -1128,6 +1130,53 @@ describe('checkTeamSandboxPermission', () => {
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue(mockStandard as any);
 
     await expect(checkTeamSandboxPermission(mockTeamId)).resolves.toBeUndefined();
+  });
+});
+
+describe('checkTeamModelPlanPermission', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getTestInstanceConfig().commercial.subPlans = undefined;
+  });
+
+  it('当实例套餐配置 standard 不存在时直接放行', async () => {
+    const getTeamPlanStatusSpy = vi.spyOn(walletUtils, 'getTeamPlanStatus');
+
+    await expect(checkTeamModelPlanPermission(mockTeamId)).resolves.toBeUndefined();
+    expect(getTeamPlanStatusSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 0])(
+    '当 teamModelRequestsPerMinute 为 %s 时拒绝并抛出 teamModelNotSupport',
+    async (limit) => {
+      (getTestInstanceConfig().commercial as any).subPlans = {
+        standard: {
+          [StandardSubLevelEnum.basic]: {}
+        }
+      };
+      vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue({
+        standard: limit === undefined ? {} : { teamModelRequestsPerMinute: limit }
+      } as any);
+
+      await expect(checkTeamModelPlanPermission(mockTeamId)).rejects.toBe(
+        ModelErrEnum.teamModelNotSupport
+      );
+    }
+  );
+
+  it('当 teamModelRequestsPerMinute 为正整数时正常通过', async () => {
+    (getTestInstanceConfig().commercial as any).subPlans = {
+      standard: {
+        [StandardSubLevelEnum.basic]: {}
+      }
+    };
+    vi.spyOn(walletUtils, 'getTeamPlanStatus').mockResolvedValue({
+      standard: {
+        teamModelRequestsPerMinute: 60
+      }
+    } as any);
+
+    await expect(checkTeamModelPlanPermission(mockTeamId)).resolves.toBeUndefined();
   });
 });
 

@@ -67,6 +67,13 @@ const BillDetailModal = ({ billId, onClose }: BillDetailModalProps) => {
         unit: ''
       });
     }
+    if (config.teamModelRequestsPerMinute !== undefined) {
+      items.push({
+        key: i18nT('account:team_model_requests_per_minute'),
+        value: config.teamModelRequestsPerMinute,
+        unit: ''
+      });
+    }
     if (config.maxDatasetSize !== undefined) {
       items.push({
         key: i18nT('account:max_dataset_size'),

@@ -1,11 +1,21 @@
 import { JSDOM } from 'jsdom';
 import React, { act, forwardRef, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import PlanEditModal from '@/pageComponents/admin/plans/components/PlanEditModal';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
-const mocks = vi.hoisted(() => ({ update: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  update: vi.fn(),
+  toast: vi.fn(),
+  enableTeamModel: false
+}));
+vi.mock('@/web/common/system/useSystemStore', () => ({
+  useSystemStore: (
+    selector?: (state: { feConfigs: { enable_team_model: boolean } }) => unknown
+  ) => {
+    const state = { feConfigs: { enable_team_model: mocks.enableTeamModel } };
+    return selector ? selector(state) : state;
+  }
+}));
 vi.mock('@/web/admin/wallet/plan/api', () => ({ updatePlan: mocks.update }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
@@ -52,15 +62,38 @@ const data = {
 };
 let dom: JSDOM;
 let container: HTMLDivElement;
-let root: Root;
+let root: import('react-dom/client').Root;
+let createRoot: typeof import('react-dom/client').createRoot;
+let PlanEditModal: typeof import('@/pageComponents/admin/plans/components/PlanEditModal').default;
+
+beforeAll(async () => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+  for (const key of [
+    'window',
+    'document',
+    'Element',
+    'Node',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLSelectElement',
+    'FileList',
+    'Blob',
+    'Event',
+    'FocusEvent',
+    'MouseEvent'
+  ] as const) {
+    vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key]);
+  }
+  vi.stubGlobal('navigator', dom.window.navigator);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  ({ createRoot } = await import('react-dom/client'));
+  ({ default: PlanEditModal } =
+    await import('@/pageComponents/admin/plans/components/PlanEditModal'));
+});
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
-  vi.stubGlobal('window', dom.window);
-  vi.stubGlobal('document', dom.window.document);
-  vi.stubGlobal('navigator', dom.window.navigator);
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.update.mockReset().mockResolvedValue(undefined);
+  mocks.enableTeamModel = false;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -68,6 +101,10 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  container.remove();
+});
+
+afterAll(() => {
   dom.window.close();
   vi.unstubAllGlobals();
 });
@@ -188,5 +225,71 @@ describe('PlanEditModal boolean overrides', () => {
     for (const id of ['canHideShareBrandOverride', 'enableSandbox']) {
       expect((container.querySelector(`#${id}`) as HTMLSelectElement).value).toBe('inherit');
     }
+  });
+
+  it('hides teamModelRequestsPerMinute when enable_team_model is off while preserving stored overrides, and edits it when enabled', async () => {
+    mocks.enableTeamModel = false;
+    await act(async () =>
+      root.render(
+        React.createElement(PlanEditModal, {
+          data: { ...data, teamModelRequestsPerMinute: 120 },
+          subType: SubTypeEnum.standard,
+          getData: vi.fn()
+        })
+      )
+    );
+    await act(async () => container.querySelector('button')!.click());
+    expect(container.querySelector('#teamModelRequestsPerMinute')).toBeNull();
+    const hiddenButtons = container.querySelectorAll('button');
+    await act(async () => hiddenButtons[hiddenButtons.length - 1].click());
+    expect(mocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({ teamModelRequestsPerMinute: 120 })
+    );
+
+    mocks.update.mockClear();
+    mocks.enableTeamModel = true;
+    await act(async () =>
+      root.render(
+        React.createElement(PlanEditModal, {
+          data: { ...data, teamModelRequestsPerMinute: 120 },
+          subType: SubTypeEnum.standard,
+          getData: vi.fn()
+        })
+      )
+    );
+    await act(async () => container.querySelector('button')!.click());
+    const input = container.querySelector('#teamModelRequestsPerMinute') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(input?.value).toBe('120');
+
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(
+        el,
+        value
+      );
+      el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      el.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+
+    await act(async () => {
+      setInputValue(input!, '0');
+    });
+    const visibleButtons = container.querySelectorAll('button');
+    await act(async () => visibleButtons[visibleButtons.length - 1].click());
+    expect(mocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({ teamModelRequestsPerMinute: 0 })
+    );
+
+    mocks.update.mockClear();
+    await act(async () => container.querySelector('button')!.click());
+    const clearedInput = container.querySelector('#teamModelRequestsPerMinute') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(clearedInput, '');
+    });
+    const clearButtons = container.querySelectorAll('button');
+    await act(async () => clearButtons[clearButtons.length - 1].click());
+    expect(mocks.update).toHaveBeenCalledWith(
+      expect.objectContaining({ teamModelRequestsPerMinute: undefined })
+    );
   });
 });

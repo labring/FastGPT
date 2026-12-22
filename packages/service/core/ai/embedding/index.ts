@@ -1,3 +1,4 @@
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { type EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { getAIApi, getModelOpenAIOptions } from '../config';
@@ -15,7 +16,8 @@ import {
   inspectEmbeddingFailure,
   normalizeEmbeddingFailure
 } from './error';
-import { isFixedUpstreamModelError, pickModelRetryHeaders } from '../error';
+import { isFixedUpstreamModelError, isModelRequestError, pickModelRetryHeaders } from '../error';
+import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 
 const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
 const MAX_EMBEDDING_RETRY_WAIT_MS = 10_000;
@@ -150,6 +152,7 @@ async function executeGetVectors({
   try {
     // 串行处理批次，保持返回向量与输入顺序一致，各批次共用退避预算。
     processChunks: for (const chunk of chunks) {
+      await assertTeamModelRuntimeLimit({ model });
       const requestInput = chunk.map(getRequestInput);
       const inputTypes = Array.from(new Set(chunk.map((item) => item.type)));
       onRequestStart?.();
@@ -253,6 +256,14 @@ async function executeGetVectors({
       }
     }
   } catch (error) {
+    // 本地团队模型套餐禁用或 QPM 限流已记录业务日志，直接透传避免触发误报 error 告警。
+    if (
+      isModelRequestError(error) &&
+      (error.errorCode === ModelErrEnum.teamModelNotSupport ||
+        error.errorCode === ModelErrEnum.rateLimited)
+    ) {
+      throw error;
+    }
     failure = inspectEmbeddingFailure(error, signal);
   }
 

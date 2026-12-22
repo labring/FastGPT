@@ -18,7 +18,11 @@ async function handler(
     bodySchema: CreateModelsFromTemplatesBodySchema
   }).body;
 
-  const { userId, tmbId, teamId } = await authModelScope({ req, channelType });
+  const { userId, tmbId, teamId } = await authModelScope({
+    req,
+    channelType,
+    requirePlanSupport: true
+  });
 
   const result = await createModelsFromTemplates({
     templates,

@@ -1514,5 +1514,8 @@
   "permission.collection_background": "进度已保存，中断后将自动续跑。",
   "permission.collection_enabled": "已开启文档权限",
   "permission.collection_disabled": "已关闭文档权限",
-  "permission.collection_unchanged": "文档权限未切换，请重试"
+  "permission.collection_unchanged": "文档权限未切换，请重试",
+  "code_error.model_error.team_model_not_support": "当前团队套餐不支持使用团队模型",
+  "n_team_model_qpm": "团队模型 {{amount}} QPM",
+  "team_model_qpm_desc": "团队自建模型每分钟最大调用次数（含对话、向量、重排与语音），未配置或为 0 表示当前套餐不支持使用团队模型"
 }
