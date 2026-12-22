@@ -2,17 +2,21 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbBoundedDeleteBudgetError, DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { createMockOceanBaseKysely, createOceanBaseTestHarness } from '@fastgpt/dal/db/testing';
+import { extractOceanBaseCreateTableNames } from '@fastgpt/dal/testing/schemaGuard';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   AppReadChatLogRoleVal,
   AppRolePerMap
@@ -982,6 +986,330 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     }
   });
 
+  it('commits app permission writes and inherit_permission update in one OceanBase transaction and rolls them back together on failure', async () => {
+    const localTeamId = createEntityId();
+    const parentId = createEntityId();
+    const resourceId = createEntityId();
+    const ownerTmbId = createEntityId();
+    const childTmbId = createEntityId();
+
+    const parentPermRow = {
+      _id: createEntityId(),
+      team_id: localTeamId,
+      resource_type: PerResourceTypeEnum.app,
+      resource_id: Buffer.from(parentId, 'utf8'),
+      resource_id_is_null: 0,
+      resource_name: Buffer.alloc(0),
+      collaborator_type: 'tmb',
+      collaborator_id: ownerTmbId,
+      permission: WriteRoleVal
+    };
+    const childPermRow = {
+      _id: createEntityId(),
+      team_id: localTeamId,
+      resource_type: PerResourceTypeEnum.app,
+      resource_id: Buffer.from(resourceId, 'utf8'),
+      resource_id_is_null: 0,
+      resource_name: Buffer.alloc(0),
+      collaborator_type: 'tmb',
+      collaborator_id: childTmbId,
+      permission: ReadRoleVal
+    };
+
+    // 1. 混合模式路由与单事务原子性校验（无外部 SeekDB 时也稳定验证 AppRepoToken + ResourcePermissionRepoToken 同事务路径）。
+    let failOnAppUpdate = false;
+    const txEvents: Array<{
+      queries: Array<{ sql: string }>;
+      committed: boolean;
+      rolledBack: boolean;
+    }> = [];
+    const mockOb = createMockOceanBaseKysely((query) => {
+      const lowerSql = query.sql.trim().toLowerCase();
+      txEvents.at(-1)?.queries.push({ sql: lowerSql });
+      if (lowerSql.startsWith('select') && lowerSql.includes('`resource_permissions`')) {
+        const stringParams = query.parameters.map((param) =>
+          Buffer.isBuffer(param) ? param.toString('utf8') : String(param)
+        );
+        if (stringParams.includes(parentId)) {
+          return { rows: [parentPermRow] };
+        }
+        if (stringParams.includes(resourceId)) {
+          return { rows: [childPermRow] };
+        }
+        return { rows: [] };
+      }
+      if (lowerSql.startsWith('select') && lowerSql.includes('`apps`')) {
+        return { rows: [] };
+      }
+      if (
+        (lowerSql.startsWith('delete') || lowerSql.startsWith('insert')) &&
+        lowerSql.includes('`resource_permissions`')
+      ) {
+        return { rows: [], numAffectedRows: BigInt(1) };
+      }
+      if (lowerSql.startsWith('update') && lowerSql.includes('`apps`')) {
+        if (failOnAppUpdate) {
+          throw new Error('simulated app inherit_permission update failure');
+        }
+        return { rows: [], numAffectedRows: BigInt(1) };
+      }
+      throw new Error(`Unexpected OceanBase query in app resume inheritance test: ${query.sql}`);
+    });
+    const txRunnerSpy = vi.fn(async ({ execute }) => {
+      const event = { queries: [] as Array<{ sql: string }>, committed: false, rolledBack: false };
+      txEvents.push(event);
+      try {
+        const result = await execute(mockOb.db);
+        event.committed = true;
+        return result;
+      } catch (error) {
+        event.rolledBack = true;
+        throw error;
+      }
+    });
+    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+    const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
+    const txSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+    const service = new ResourcePermissionService();
+
+    await closeDbRuntime();
+    try {
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_resume_app_test',
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: txRunnerSpy,
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      await service.resumeResourcePermissionInheritance({
+        resource: {
+          _id: resourceId,
+          teamId: localTeamId,
+          parentId,
+          type: 'folder'
+        },
+        resourceType: PerResourceTypeEnum.app,
+        resourceTreeAdapter: appResourceTreePermissionAdapter
+      });
+
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(txSpy.mock.calls[0]?.[1]?.repos).toEqual([ResourcePermissionRepoToken, AppRepoToken]);
+      expect(txRunnerSpy).toHaveBeenCalledTimes(1);
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      expect(txEvents).toHaveLength(1);
+      expect(txEvents[0]?.committed).toBe(true);
+      expect(txEvents[0]?.rolledBack).toBe(false);
+      expect(
+        txEvents[0]?.queries.some(
+          (q) =>
+            (q.sql.startsWith('insert') || q.sql.startsWith('delete')) &&
+            q.sql.includes('`resource_permissions`')
+        )
+      ).toBe(true);
+      expect(
+        txEvents[0]?.queries.some(
+          (q) =>
+            q.sql.startsWith('update') &&
+            q.sql.includes('`apps`') &&
+            q.sql.includes('`inherit_permission`')
+        )
+      ).toBe(true);
+
+      failOnAppUpdate = true;
+      await expect(
+        service.resumeResourcePermissionInheritance({
+          resource: {
+            _id: resourceId,
+            teamId: localTeamId,
+            parentId,
+            type: 'folder'
+          },
+          resourceType: PerResourceTypeEnum.app,
+          resourceTreeAdapter: appResourceTreePermissionAdapter
+        })
+      ).rejects.toThrow('simulated app inherit_permission update failure');
+
+      expect(txSpy).toHaveBeenCalledTimes(2);
+      expect(txSpy.mock.calls[1]?.[1]?.repos).toEqual([ResourcePermissionRepoToken, AppRepoToken]);
+      expect(txRunnerSpy).toHaveBeenCalledTimes(2);
+      expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+      expect(txEvents).toHaveLength(2);
+      expect(txEvents[1]?.committed).toBe(false);
+      expect(txEvents[1]?.rolledBack).toBe(true);
+      expect(
+        txEvents[1]?.queries.some(
+          (q) =>
+            (q.sql.startsWith('insert') || q.sql.startsWith('delete')) &&
+            q.sql.includes('`resource_permissions`')
+        )
+      ).toBe(true);
+      expect(
+        txEvents[1]?.queries.some(
+          (q) =>
+            q.sql.startsWith('update') &&
+            q.sql.includes('`apps`') &&
+            q.sql.includes('`inherit_permission`')
+        )
+      ).toBe(true);
+    } finally {
+      mongoStartSessionSpy.mockRestore();
+      txSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    // 2. 真实 SeekDB / OceanBase：验证权限表写入与 apps.inherit_permission 更新同事务提交及故障一并回滚。
+    const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+    if (!obUri) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_OCEANBASE_URI is required when FASTGPT_TEST_REQUIRED_OCEANBASE=1'
+        );
+      }
+      return;
+    }
+
+    const requiredTables = [
+      'apps',
+      'app_ancestors',
+      'app_model_issues',
+      'resource_permissions'
+    ] as const;
+    const requiredTableSet = new Set<string>(requiredTables);
+    const requiredDdls = coreOceanBaseDdls.filter((ddl) =>
+      extractOceanBaseCreateTableNames(ddl).some((name) => requiredTableSet.has(name))
+    );
+    const obHarness = await createOceanBaseTestHarness({
+      uri: obUri,
+      tables: [...requiredTables],
+      ddls: requiredDdls
+    });
+    const realTxSpy = vi.spyOn(dalTransaction, 'runInTransaction');
+
+    try {
+      const dbRow = await obHarness.db
+        .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
+        .executeTakeFirstOrThrow();
+      const parsedUrl = new URL(obUri);
+      parsedUrl.pathname = `/${dbRow.db}`;
+
+      await closeDbRuntime();
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: parsedUrl.toString(),
+        requireLegacyMongo: true
+      });
+
+      const appRepo = injectRepo(AppRepoToken);
+      const rpRepo = injectRepo(ResourcePermissionRepoToken);
+      const parentApp = await appRepo.create({
+        data: {
+          teamId: localTeamId,
+          tmbId: ownerTmbId,
+          name: 'Parent Folder',
+          type: AppTypeEnum.folder,
+          inheritPermission: true
+        }
+      });
+      const childApp = await appRepo.create({
+        data: {
+          teamId: localTeamId,
+          tmbId: childTmbId,
+          parentId: parentApp._id,
+          name: 'Child Folder',
+          type: AppTypeEnum.folder,
+          inheritPermission: false
+        }
+      });
+
+      await runInTransaction(
+        async (tx) => {
+          await rpRepo.replaceResource({
+            teamId: localTeamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: parentApp._id,
+            collaborators: [{ tmbId: ownerTmbId, permission: WriteRoleVal }],
+            tx
+          });
+          await rpRepo.replaceResource({
+            teamId: localTeamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: childApp._id,
+            collaborators: [{ tmbId: childTmbId, permission: ReadRoleVal }],
+            tx
+          });
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      );
+
+      await expect(
+        service.resumeResourcePermissionInheritance({
+          resource: {
+            _id: childApp._id,
+            teamId: localTeamId,
+            parentId: parentApp._id,
+            type: 'folder'
+          },
+          resourceType: PerResourceTypeEnum.app,
+          resourceTreeAdapter: {
+            ...appResourceTreePermissionAdapter,
+            setInheritPermission: async (args) => {
+              await appResourceTreePermissionAdapter.setInheritPermission(args);
+              throw new Error('simulated post-update rollback');
+            }
+          }
+        })
+      ).rejects.toThrow('simulated post-update rollback');
+
+      expect(realTxSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        AppRepoToken
+      ]);
+      expect((await appRepo.findById({ id: childApp._id }))?.inheritPermission).toBe(false);
+      const rolledBackPerms = await rpRepo.findByResource({
+        teamId: localTeamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: childApp._id
+      });
+      expect(rolledBackPerms.map((item) => item.tmbId)).toEqual([childTmbId]);
+
+      await service.resumeResourcePermissionInheritance({
+        resource: {
+          _id: childApp._id,
+          teamId: localTeamId,
+          parentId: parentApp._id,
+          type: 'folder'
+        },
+        resourceType: PerResourceTypeEnum.app,
+        resourceTreeAdapter: appResourceTreePermissionAdapter
+      });
+
+      expect(realTxSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        AppRepoToken
+      ]);
+      expect((await appRepo.findById({ id: childApp._id }))?.inheritPermission).toBe(true);
+      const committedPerms = await rpRepo.findByResource({
+        teamId: localTeamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: childApp._id
+      });
+      expect(committedPerms.map((item) => item.tmbId).sort()).toEqual(
+        [ownerTmbId, childTmbId].sort()
+      );
+    } finally {
+      realTxSpy.mockRestore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+      await obHarness.close();
+    }
+  }, 60_000);
+
   it('rejects resumeResourcePermissionInheritance before touching OceanBase in hybrid mode when adapter repo is Mongo-only', async () => {
     const localTeamId = createEntityId();
     const resourceId = createEntityId();
@@ -1010,7 +1338,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         }
       });
 
-      // agentSkill 已适配 OceanBase（成功路径见 App hybridMode.test.ts），此处仅保留仍依赖 Mongo 的 app 拒绝用例。
+      // app 与 agentSkill 均已适配 OceanBase，此处使用仍为 Mongo-only 的 DatasetRepoToken 验证混合模式前置拒绝。
       await expect(
         service.resumeResourcePermissionInheritance({
           resource: {
@@ -1018,14 +1346,17 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
             teamId: localTeamId,
             type: 'folder'
           },
-          resourceType: PerResourceTypeEnum.app,
-          resourceTreeAdapter: appResourceTreePermissionAdapter
+          resourceType: PerResourceTypeEnum.dataset,
+          resourceTreeAdapter: {
+            ...appResourceTreePermissionAdapter,
+            txRepos: [DatasetRepoToken]
+          }
         })
       ).rejects.toThrow(DbConfigurationError);
 
       expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
         ResourcePermissionRepoToken,
-        AppRepoToken
+        DatasetRepoToken
       ]);
 
       expect(txRunnerSpy).not.toHaveBeenCalled();

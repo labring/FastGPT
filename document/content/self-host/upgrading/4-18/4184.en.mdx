@@ -16,9 +16,17 @@ upgradeTags:
 
 Before upgrading or rolling back, let users finish any sessions waiting for a selection or form submission. During a rolling upgrade, route each session to the same service version that paused it. If you use Pro, upgrade or roll back the matching Pro version at the same time. The scheduler update requires no migration of existing Workflow data.
 
+Workflows with nested parallel branches may take longer when tasks run in batches. Before upgrading, run representative Workflows to check response times and timeout settings.
+
 Before upgrading integrations that manage chat feedback, check the permissions of the personal API key owner. If you use an app-specific API key, verify that it belongs to the target app.
 
-If you deploy from source, build the main application and Workers from the same version and upgrade or roll them back together. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. These token counting and file processing changes require no data migration.
+If your model requests rely on automatic retries, check `RETRY_TIMES` in AI Proxy or your application’s retry settings before upgrading. If you connect directly to a model provider without configuring retries, the OpenAI SDK now returns an error after the first rate limit, server error, or network timeout.
+
+If you use scripts to manage models in bulk, pace requests according to the groups in item 13 under **Improvements**. If you receive HTTP 429, wait one second before retrying. Model calls in regular chats do not count toward these limits.
+
+If you deploy from source, build App and its Workers from the same version. For Pro, also build the matching version of Admin and its Workers. Upgrade or roll back each service together with its Workers. Workers automatically fall back to the JavaScript tokenizer if the Wasm tokenizer is unavailable. Website sync in Pro requires the matching version of the core HTML parser. You can upgrade without migrating data or rebuilding Dataset indexes.
+
+The upgrade leaves existing Dataset content unchanged. When you sync a website again or reimport a file, links with spaces in their URLs and tables with invalid column spans may produce different Markdown.
 
 ### Image updates
 
@@ -35,6 +43,13 @@ If you deploy from source, build the main application and Workers from the same 
 5. **[Datasets & files]** For PDFs smaller than 10 MiB, the first Doc2x status check now runs 1 second after upload instead of 5 seconds. Rate limits and temporary network errors trigger longer waits between retries.
 6. **[Models & billing]** During reranking, FastGPT skips token counting for documents known to fit the token budget and counts tokens in batches for the rest. Workers use the Wasm tokenizer by default. Operators can track queue and execution times by task source.
 7. **[Datasets & files]** FastGPT now checks XLSX files and joins wrapped lines in long PDFs faster. Separate metrics show time spent in the queue, loading files, parsing content, and uploading images for chat attachments and Dataset files.
+8. **[System & operations]** The Dataset search performance dashboard and waterfall chart now show durations of one second or more in seconds, with up to two decimal places. P50 and P95 each include a unit, such as `452 ms / 1.76 s`. The latency card for different Dataset sizes shows the share of requests and HNSW usage on a second line to keep the timings visible.
+9. **[Datasets & files]** FastGPT converts large, simple tables to Markdown faster when syncing websites or importing HTML and DOCX files. If a table has invalid column spans or expands beyond the limit, FastGPT keeps its text and continues converting the rest of the page. In Pro, website sync allows up to 5 minutes per page. On timeout, it cancels the queued or running conversion and discards late results.
+10. **[Workflows & Agents]** Each Workflow request can run up to 10 tasks at a time by default. Nested parallel branches, loops, sub-apps, and Agents share this limit within a request. Raising **Parallel Node Concurrency Limit** above 10 also raises the limit per request. If you set it to 3, each Parallel node can run up to 3 branches at a time while the request limit stays at 10. Agent model and tool timings exclude queue time.
+11. **[Datasets & files]** During continuous indexing, each chunking Worker now restarts after 10,000 tasks instead of 100. This reduces how often Workers reload the tokenizer vocabulary. Chunking rules and concurrency limits stay the same.
+12. **[Datasets & files]** Web content extraction now processes links and media URLs in a single pass. Pro website sync parses each page once and discovers links before cleaning up the content, so it still finds pages linked only through icons.
+13. **[Models & billing]** Model management requests now have separate rate limits for each team member, including system administrators. Import previews, provider log lists, log details, and monitoring queries share a limit of 2 requests per second. Bulk model imports and bulk replacements of team model references share a separate limit of 2 requests per second. Connectivity tests for draft and installed models share a limit of 5 requests per second. The batch test dialog queues tests automatically, including retries for individual models.
+14. **[Datasets & files]** FastGPT now cleans text in chunks and streams reads and writes to the raw text cache. This reduces peak memory use when parsing large TXT and Markdown files. Some files may queue when available memory is low.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
@@ -45,6 +60,15 @@ The table shows median times for improvements 6 and 7 in a local development env
 | Read a 10,000-cell XLSX file                                   |   93 ms |   22 ms |        About 76% |
 | Read a 100-page PDF with Chinese and English text              |  487 ms |  429 ms |        About 12% |
 | Read a 5-page PDF with Chinese and English text                | 22.6 ms | 22.4 ms | Nearly unchanged |
+
+For item 9, converting a 500-row, 6-column HTML table with plain text took 1.3 ms, down from 3.89 s. These are medians from five local runs after warm-up. They cover HTML-to-Markdown conversion only, excluding page downloads, queue time, and database writes.
+
+We tested improvements 11 and 12 in a Node.js 24 container with 2 CPU cores and 1.5 GiB of memory.
+
+- In the **text chunking test**, a single Worker processed 10,001 consecutive tasks with long passages in English and Chinese, tables, and code. Median batch time across three runs fell from 33.67 s to 9.32 s, with identical chunks. In a separate test with little word repetition, peak process memory rose by about 29 MiB and P95 latency per task increased from 1.37 ms to 2.47 ms.
+- For the **web page parsing test**, we replayed six page snapshots five times and took the median of the per-page averages. DOM processing fell from 73.3 ms to 66.1 ms for direct URL fetches and from 56.0 ms to 36.8 ms for Pro website sync. These times exclude downloads, Markdown conversion, and database writes.
+
+We tested improvement 14 in a Node.js 24 container with 4 CPU cores and 8 GiB of memory. We used simulated object storage streams and the actual parsing Worker. Each TXT file was 200 MiB. Across three runs, median peak process memory fell from 2,243 MiB to 1,050 MiB for a single file. With four files submitted together, median peak memory fell from 6,652 MiB to 2,932 MiB and median batch time dropped from 4.38 s to 3.13 s. The parsed text was identical before and after the change.
 
 ## 🔒 Security fixes
 
@@ -65,3 +89,8 @@ The table shows median times for improvements 6 and 7 in a local development env
 9. **[Chat experience]** Fixed an issue where escaped quotation marks in one suggested follow-up question caused the entire list to disappear.
 10. **[Chat experience]** The Dataset citations panel hides **Open the original text** when a citation has no source file or link. Users with the appropriate permissions can still download data or open the Dataset.
 11. **[Datasets & files]** Folder searches now skip previously visited folders and descend at most 32 levels to prevent circular references or deeply nested folders from stalling retrieval.
+12. **[Datasets & files]** On mobile, the file list heading, tag filter, and action buttons on the Dataset details page now appear on separate rows to prevent overlap. The tag filter popover also narrows to fit smaller screens.
+13. **[Workflows & Agents]** Single-select dropdowns now expand to fit option labels and descriptions, reducing unnecessary line breaks. When you zoom or pan the Workflow canvas, the menu adjusts its position to stay within the left and right edges of the screen.
+14. **[Models & billing]** For both system and team models, the OpenAI SDK now defaults to zero retries instead of two. This prevents retries from compounding across the SDK, AI Proxy, and your application. Explicit per-request retry settings still apply.
+15. **[Workflows & Agents]** The Workflow canvas now identifies **Dataset citations** as the missing field on the **Dataset search citation merge** node. If multiple fields in a **Form input** node lack a source for dynamic options, the canvas lists each field by name.
+16. **[Chat experience]** Fixed a blank screen that could appear when opening a shared chat link in Safari on iOS versions earlier than 16.4.

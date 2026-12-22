@@ -20,15 +20,20 @@ import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import * as tmpDataController from '@fastgpt/service/support/tmpData/controller';
 
 const HYBRID_S3_TMP_TABLES = ['s3_ttls', 'tmp_datas', ...HYBRID_AUTH_OCEANBASE_TABLES] as const;
-const hybridS3TmpDdls = selectCoreOceanBaseDdls(HYBRID_S3_TMP_TABLES);
 
 /**
  * 为 App 混合模式（OceanBase + legacy Mongo）S3-TTL 边界测试创建共享运行时夹具。
  *
- * - 设置 `FASTGPT_TEST_OCEANBASE_URI` 时，在 SeekDB 同时建 `s3_ttls` 与 `tmp_datas` 并直连真实表；
+ * - 设置 `FASTGPT_TEST_OCEANBASE_URI` 时，在 SeekDB 同时建 `s3_ttls`、`tmp_datas` 与可选额外表并直连真实表；
  * - 未设置 URI（默认 CI）时，保留真实 `runInTransaction` 跨方言拒绝语义，仅以内存桩隔离 `tmp_datas` 缓存读写路径。
  */
-export const createHybridS3TtlRuntime = () => {
+export const createHybridS3TtlRuntime = ({
+  extraTables = []
+}: {
+  extraTables?: readonly string[];
+} = {}) => {
+  const tables = Array.from(new Set([...HYBRID_S3_TMP_TABLES, ...extraTables]));
+  const ddls = selectCoreOceanBaseDdls(tables);
   let sharedObHarness: OceanBaseTestHarness | undefined;
   let sharedObUrl: string | undefined;
 
@@ -37,8 +42,8 @@ export const createHybridS3TtlRuntime = () => {
     if (!obUri) return;
     sharedObHarness = await createOceanBaseTestHarness({
       uri: obUri,
-      tables: [...HYBRID_S3_TMP_TABLES],
-      ddls: hybridS3TmpDdls
+      tables,
+      ddls
     });
     const row = await sharedObHarness.db
       .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))

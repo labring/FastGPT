@@ -12,14 +12,16 @@ import {
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import type {
-  ChatCompletionAssistantMessageParam,
   ChatCompletionChunk,
   ChatCompletionCreateParams,
   ChatCompletionCreateParamsNonStreaming,
   ChatCompletionCreateParamsStreaming,
+  CompletionUsage
+} from 'openai/resources';
+import type {
+  ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
   ChatCompletionTool,
-  CompletionUsage,
   LLMCompletionUsage
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';

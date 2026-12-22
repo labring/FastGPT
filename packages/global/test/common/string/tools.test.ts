@@ -4,6 +4,7 @@ import {
   formatNumberWithUnit,
   getNanoid,
   hashStr,
+  normalizeSimpleText,
   replaceRegChars,
   replaceSensitiveText,
   simpleText,
@@ -33,6 +34,10 @@ describe('string tools', () => {
     const input = '  你 好 \r\n\r\n\r\nfoo\x00bar  ';
     expect(simpleText(input)).toBe('你 好 \n\nfoo bar');
     expect(simpleText('a   b')).toBe('a b');
+    // 连续多处空白都要压缩（不能因捕获右侧字符而隔处漏压）
+    expect(simpleText('a   b   c\t\td')).toBe('a b c d');
+    expect(normalizeSimpleText(input)).toBe('  你 好 \n\nfoo bar  ');
+    expect(normalizeSimpleText('  a   b  \n')).toBe('  a b  \n');
   });
 
   it('should preserve single separators and collapse repeated blanks between Chinese characters', () => {
@@ -53,7 +58,11 @@ describe('string tools', () => {
 
   it('should replace sensitive text', () => {
     expect(replaceSensitiveText('Visit https://example.com/path?x=1')).toBe('Visit https://xxx');
+    expect(replaceSensitiveText('Visit https://a.test https://b.test')).toBe(
+      'Visit https://xxx https://xxx'
+    );
     expect(replaceSensitiveText('token ns-abc-123 and ns-xyz')).toBe('token xxx and xxx');
+    expect(replaceSensitiveText('ns-first ns-second.ns-third')).toBe('xxx xxx.xxx');
     expect(replaceSensitiveText('svc.ns-abc123.svc.cluster.local:3000')).toBe(
       'svc.xxx.svc.cluster.local:3000'
     );

@@ -313,7 +313,10 @@ export const PersistedAppVersionNodeWriteSchema = z
   });
 export type PersistedAppVersionNodeWriteInput = z.input<typeof PersistedAppVersionNodeWriteSchema>;
 
-/** 创建应用版本记录写契约（强校验写入成员与落库结构，保留可选字段省略语义）。 */
+/**
+ * 创建应用版本记录写契约（强校验写入成员与落库结构，保留可选字段省略语义）。
+ * - 自动保存草稿必须通过 `upsertAutoSave` 写入，普通 `create` 禁止传入 `isAutoSave: true` 以统一双引擎唯一草稿约束。
+ */
 export const CreateAppVersionWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema,
@@ -324,7 +327,7 @@ export const CreateAppVersionWriteSchema = z.object({
   chatConfig: PlainRecordSchema.optional(),
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional(),
   isPublish: z.boolean().optional(),
-  isAutoSave: z.boolean().optional(),
+  isAutoSave: z.literal(false).optional(),
   versionName: z.string().optional(),
   resources: AppResourcesSchema.optional()
 });

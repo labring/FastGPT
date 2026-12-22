@@ -24,6 +24,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -143,7 +144,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     requireAutoRerank: !autoSave && !!isPublish
   });
 
-  // 仅在工作流实际引用技能时才声明 AgentSkillRepoToken（混合模式下引用技能仍 fail-closed，无技能普通应用可正常走 Mongo 事务）。
+  // AppRepoToken / AppVersionRepoToken 已适配 OceanBase，而 DatasetRepoToken（及正式发布所需的 AIModelRepoToken）仍为 Mongo-only；
+  // 混合模式下事务会按已声明仓储在回调前 fail-closed，仅在工作流实际引用技能时额外声明 AgentSkillRepoToken。
   const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
   const saveTxRepos = hasSkillReference
     ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
@@ -332,7 +334,9 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       return version;
     },
     {
-      repos: saveTxRepos,
+      // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，
+      // 必须静态声明 AIModelRepoToken，防止后续 Dataset/AgentSkill 切入 OB 后在事务中途撞方言不匹配（DAL I3）。
+      repos: isPublish ? [...saveTxRepos, AIModelRepoToken] : saveTxRepos,
       timeoutScope: 'commit'
     }
   );

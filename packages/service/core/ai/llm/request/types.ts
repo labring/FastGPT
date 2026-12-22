@@ -1,13 +1,15 @@
+import type { OpenAI } from 'openai';
 import type {
   ChatCompletionCreateParams,
   ChatCompletionCreateParamsNonStreaming,
-  ChatCompletionCreateParamsStreaming,
+  ChatCompletionCreateParamsStreaming
+} from 'openai/resources';
+import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
   ChatCompletionTool,
   CompletionFinishReason,
   LLMCompletionUsage,
-  OpenAI,
   StreamResponseType,
   UnStreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';

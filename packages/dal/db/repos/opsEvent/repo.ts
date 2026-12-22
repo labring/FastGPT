@@ -1,8 +1,10 @@
 import { defineRepoToken } from '../../container';
 import { MongoOpsEventRepository } from './mongo/repo';
+import { OceanBaseOpsEventRepository } from './oceanbase/repo';
 import type { OpsEventRepository } from './repo.type';
 
-/** OpsEvent 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现，路由至 `log` 数据源；纯 OceanBase 无伴生 Mongo 模式 fail-closed）。 */
+/** OpsEvent 仓储 DI Token（支持 MongoDB / OceanBase 双引擎路由至 `log` 数据源）。 */
 export const OpsEventRepoToken = defineRepoToken<OpsEventRepository>('OpsEventRepository', {
-  mongo: (runtime) => new MongoOpsEventRepository(runtime)
+  mongo: (runtime) => new MongoOpsEventRepository(runtime),
+  oceanbase: (runtime) => new OceanBaseOpsEventRepository(runtime)
 });

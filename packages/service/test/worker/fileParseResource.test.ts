@@ -76,7 +76,9 @@ describe('worker/fileParseResource getFileParseMemoryState', () => {
 
 describe('worker/fileParseResource estimateFileParseMemoryBytes', () => {
   it.each([
-    ['txt', 32 * MIB + 1.5 * MIB],
+    ['txt', 32 * MIB + 5 * MIB],
+    ['md', 32 * MIB + 5 * MIB],
+    ['csv', 32 * MIB + 1.5 * MIB],
     ['HTML', 32 * MIB + 2 * MIB],
     ['.doc', 64 * MIB + 5 * MIB],
     ['wps', 64 * MIB + 5 * MIB],

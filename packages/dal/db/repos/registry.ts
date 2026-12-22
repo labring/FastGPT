@@ -11,7 +11,13 @@ import { AGENT_SKILLS_VERSION_OCEANBASE_DDL } from './agentSkillsVersion/oceanba
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
 import { appMongoCollection } from './app/mongo/schema';
+import {
+  APP_ANCESTOR_OCEANBASE_DDL,
+  APP_MODEL_ISSUE_OCEANBASE_DDL,
+  APP_OCEANBASE_DDL
+} from './app/oceanbase/table';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
+import { APP_CHAT_LOG_OCEANBASE_DDL } from './appChatLog/oceanbase/table';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
@@ -24,6 +30,10 @@ import { TTS_BUFFER_OCEANBASE_DDL } from './ttsBuffer/oceanbase/table';
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
+import {
+  APP_VERSION_OCEANBASE_DDL,
+  APP_VERSION_RESOURCE_OCEANBASE_DDL
+} from './appVersion/oceanbase/table';
 import { chatMongoCollection } from './chat/mongo/schema';
 import { chatCheckpointMongoCollection } from './chatCheckpoint/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
@@ -64,6 +74,7 @@ import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { GROUP_MEMBER_OCEANBASE_DDL } from './groupMember/oceanbase/table';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
+import { LLM_REQUEST_RECORD_OCEANBASE_DDL } from './llmRequestRecord/oceanbase/table';
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { MCP_KEY_APP_OCEANBASE_DDL, MCP_KEY_OCEANBASE_DDL } from './mcpKey/oceanbase/table';
 import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
@@ -76,8 +87,14 @@ import { OPEN_API_KEY_TAG_OCEANBASE_DDL, OPEN_API_OCEANBASE_DDL } from './openAp
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { OPEN_API_TAG_OCEANBASE_DDL } from './openApiTag/oceanbase/table';
 import { opsEventMongoCollection } from './opsEvent/mongo/schema';
+import { OPS_EVENT_OCEANBASE_DDL } from './opsEvent/oceanbase/table';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
+import { OPS_PERF_BUCKET_OCEANBASE_DDL } from './opsPerfBucket/oceanbase/table';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
+import {
+  OPS_PERF_EVENT_OCEANBASE_DDL,
+  OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL
+} from './opsPerfEvent/oceanbase/table';
 import { orgMongoCollection } from './org/mongo/schema';
 import { ORG_OCEANBASE_DDL } from './org/oceanbase/table';
 import { orgMemberMongoCollection } from './orgMember/mongo/schema';
@@ -103,6 +120,7 @@ import { systemModerationPluginMongoCollection } from './systemModerationPlugin/
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
+import { TEAM_AUDIT_OCEANBASE_DDL } from './teamAudit/oceanbase/table';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { teamMongoCollection } from './team/mongo/schema';
@@ -114,6 +132,7 @@ import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
+import { TRACK_OCEANBASE_DDL } from './track/oceanbase/table';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
@@ -224,6 +243,14 @@ export const coreOceanBaseDdls: readonly string[] = [
   CHAT_SETTING_QUICK_APP_OCEANBASE_DDL,
   CHAT_FAVOURITE_APP_OCEANBASE_DDL,
   CHAT_FAVOURITE_APP_TAG_OCEANBASE_DDL,
+  TRACK_OCEANBASE_DDL,
+  LLM_REQUEST_RECORD_OCEANBASE_DDL,
+  TEAM_AUDIT_OCEANBASE_DDL,
+  OPS_PERF_BUCKET_OCEANBASE_DDL,
+  OPS_PERF_EVENT_OCEANBASE_DDL,
+  OPS_PERF_EVENT_RESOURCE_OCEANBASE_DDL,
+  APP_CHAT_LOG_OCEANBASE_DDL,
+  OPS_EVENT_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_V2_OCEANBASE_DDL,
   DATASET_COLLECTION_TAG_V2_OPTION_OCEANBASE_DDL,
   DATASET_SYNONYM_OCEANBASE_DDL,
@@ -241,6 +268,11 @@ export const coreOceanBaseDdls: readonly string[] = [
   TEAM_MEMBER_OCEANBASE_DDL,
   USER_OCEANBASE_DDL,
   USER_ACCOUNT_OCEANBASE_DDL,
+  APP_VERSION_OCEANBASE_DDL,
+  APP_VERSION_RESOURCE_OCEANBASE_DDL,
+  APP_OCEANBASE_DDL,
+  APP_ANCESTOR_OCEANBASE_DDL,
+  APP_MODEL_ISSUE_OCEANBASE_DDL,
   AGENT_SKILLS_VERSION_OCEANBASE_DDL,
   AGENT_SKILL_OCEANBASE_DDL,
   AGENT_SKILL_CATEGORY_OCEANBASE_DDL
