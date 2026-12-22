@@ -52,48 +52,6 @@ const SIMPLE_MARKDOWN_ESCAPED_CHAR_CODES = new Set([
 
 const SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE = 64 * 1024;
 
-/** 流式拼接输出分片：大块原样保留，小块合并，避免大量 cons 节点。 */
-const createSimpleMarkdownOutputCollector = () => {
-  const chunks: string[] = [];
-  let pending: string[] = [];
-  let pendingLength = 0;
-
-  const flushPending = () => {
-    if (!pendingLength) return;
-    chunks.push(pending.length === 1 ? pending[0] : pending.join(''));
-    pending = [];
-    pendingLength = 0;
-  };
-
-  return {
-    push(piece: string) {
-      if (!piece) return;
-      if (piece.length >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) {
-        flushPending();
-        chunks.push(piece);
-        return;
-      }
-      pending.push(piece);
-      pendingLength += piece.length;
-      if (pendingLength >= SIMPLE_MARKDOWN_OUTPUT_CHUNK_SIZE) flushPending();
-    },
-    finish() {
-      flushPending();
-      if (chunks.length === 0) return '';
-      if (chunks.length === 1) return chunks[0];
-      return chunks.join('');
-    }
-  };
-};
-
-/**
- * 判断原文中是否存在可能是 Markdown 链接的 `](`。
- * 返回 true 时交给流式链接阶段按正则语义精确匹配，避免重复模拟回溯。
- */
-const hasSimpleMarkdownLinkTextChange = (text: string, start: number, end: number) => {
-  const closeParen = text.indexOf('](', start);
-  return closeParen !== -1 && closeParen + 2 < end;
-};
 
 /** 单次扫描原文，记录需要执行的变换与首尾 trim 边界。 */
 const scanSimpleMarkdownTransforms = (rawText: string): SimpleMarkdownTransformPlan => {
@@ -240,10 +198,9 @@ const scanSimpleMarkdownTransforms = (rawText: string): SimpleMarkdownTransformP
   }
 
   const firstOpenBracket = rawText.indexOf('[', start);
-  plan.cleanLinks =
-    firstOpenBracket !== -1 &&
-    firstOpenBracket < end &&
-    hasSimpleMarkdownLinkTextChange(rawText, start, end);
+  const closeParen =
+    firstOpenBracket !== -1 && firstOpenBracket < end ? rawText.indexOf('](', start) : -1;
+  plan.cleanLinks = closeParen !== -1 && closeParen + 2 < end;
   // 链接文本 trim 可能把行尾反斜杠暴露到 `]` 前。
   if (plan.cleanLinks && rawText.includes('\\')) plan.unescape = true;
   if (plan.unescape && potentialEscapedHeading) plan.trimHeadings = true;
@@ -251,11 +208,15 @@ const scanSimpleMarkdownTransforms = (rawText: string): SimpleMarkdownTransformP
 };
 
 /** 单遍执行 simpleText 的 trim、换行归一/折叠、空白压缩与控制字符替换。 */
-const writeSimpleTextNormalized = (
-  rawText: string,
-  plan: SimpleMarkdownTransformPlan,
-  emit: (piece: string) => void
-) => {
+const writeSimpleTextNormalized = ({
+  rawText,
+  plan,
+  emit
+}: {
+  rawText: string;
+  plan: SimpleMarkdownTransformPlan;
+  emit: (piece: string) => void;
+}) => {
   let i = plan.start;
   let segmentStart = i;
   let prevNonWhitespace = false;
@@ -365,6 +326,22 @@ const createSimpleMarkdownPieceChunker = (emit: (piece: string) => void): Simple
     },
     finish() {
       flush();
+    }
+  };
+};
+
+/** 流式拼接输出分片：大块原样保留，小块合并，避免大量 cons 节点。 */
+const createSimpleMarkdownOutputCollector = () => {
+  const chunks: string[] = [];
+  const chunker = createSimpleMarkdownPieceChunker((piece) => chunks.push(piece));
+
+  return {
+    push: (piece: string) => chunker.write(piece),
+    finish() {
+      chunker.finish();
+      if (chunks.length === 0) return '';
+      if (chunks.length === 1) return chunks[0];
+      return chunks.join('');
     }
   };
 };
@@ -1026,7 +1003,7 @@ export const simpleMarkdownText = (rawText: string) => {
   }
 
   const { stage, collector } = createSimpleMarkdownTransformer(plan);
-  writeSimpleTextNormalized(rawText, plan, stage.write);
+  writeSimpleTextNormalized({ rawText, plan, emit: stage.write });
   stage.finish();
   return collector.finish();
 };

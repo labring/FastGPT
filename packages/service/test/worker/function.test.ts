@@ -475,6 +475,68 @@ describe('worker/function', () => {
       expect(Buffer.from(loaded.buffer).toString()).toBe('0123456789');
     });
 
+    it('无声明格式时按未知与 TXT 较高值预留，预算、硬限制和回收与 .txt 一致', async () => {
+      const fileSizeBytes = 100 * 1024 * 1024;
+      const constrainedMemoryBytes = 760 * 1024 * 1024;
+      const constrainedMemorySpy = vi
+        .spyOn(process, 'constrainedMemory')
+        .mockReturnValue(constrainedMemoryBytes);
+      const availableMemorySpy = vi
+        .spyOn(process, 'availableMemory')
+        .mockReturnValue(constrainedMemoryBytes);
+
+      try {
+        const inspect = async (metadata: { filename: string; contentType?: string }) => {
+          mockRun.mockResolvedValueOnce({ rawText: 'ok' });
+          await readRawContentFromSource({
+            source: {
+              kind: 's3',
+              sizeBytes: fileSizeBytes,
+              metadata,
+              materialize: vi.fn()
+            }
+          });
+
+          const runArg = mockRun.mock.calls[mockRun.mock.calls.length - 1][0];
+          const poolCfg =
+            mockGetWorkerController.mock.calls[mockGetWorkerController.mock.calls.length - 1][0];
+          assert.isDefined(poolCfg.resourcePolicy);
+          assert.isDefined(poolCfg.shouldRecycleWorkerAfterTask);
+          const resourceBytes = poolCfg.resourcePolicy.getTaskResourceBytes(runArg);
+          const snapshot = poolCfg.resourcePolicy.getResourceSnapshot();
+          return {
+            initialResourceBytes: runArg.initialResourceBytes,
+            resourceBytes,
+            exceedsHardLimit: resourceBytes > snapshot.maximumTaskResourceBytes,
+            recyclesWorker: poolCfg.shouldRecycleWorkerAfterTask({
+              taskType: 'txt',
+              resourceBytes
+            })
+          };
+        };
+
+        const expectedResourceBytes = 32 * 1024 * 1024 + fileSizeBytes * 5;
+        const declared = await inspect({ filename: 'notes.txt', contentType: 'text/plain' });
+        const octetStream = await inspect({
+          filename: 'notes',
+          contentType: 'application/octet-stream'
+        });
+        const noExtension = await inspect({ filename: 'notes' });
+
+        expect(declared).toEqual({
+          initialResourceBytes: expectedResourceBytes,
+          resourceBytes: expectedResourceBytes,
+          exceedsHardLimit: true,
+          recyclesWorker: true
+        });
+        expect(octetStream).toEqual(declared);
+        expect(noExtension).toEqual(declared);
+      } finally {
+        constrainedMemorySpy.mockRestore();
+        availableMemorySpy.mockRestore();
+      }
+    });
+
     it('passes backup XLSX cancellation to the worker queue', async () => {
       mockRun.mockResolvedValueOnce({ rawText: '' });
       const signal = new AbortController().signal;

@@ -498,7 +498,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     this.workerEnvVersion = workerEnvVersion;
     for (const item of [...this.workerQueue]) {
       if (item.status === 'idle') {
-        this.deleteWorker(item.id, undefined, 'config_change');
+        this.deleteWorker({ workerId: item.id, reason: 'config_change' });
       }
     }
   }
@@ -835,7 +835,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           error,
           ...this.getPoolSnapshot()
         });
-        this.deleteWorker(workerItem.id, error, 'execution_timeout');
+        this.deleteWorker({ workerId: workerItem.id, error, reason: 'execution_timeout' });
       }, taskTimeoutMs);
 
       try {
@@ -856,7 +856,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           error,
           ...this.getPoolSnapshot()
         });
-        this.deleteWorker(workerItem.id, error, 'dispatch_error');
+        this.deleteWorker({ workerId: workerItem.id, error, reason: 'dispatch_error' });
       }
     }
   }
@@ -985,7 +985,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
           // 同步解析无法响应取消信号，沿用执行超时的线程回收路径。
           const worker = this.workerQueue.find((item) => item.currentTask === task);
-          if (worker) this.deleteWorker(worker.id, reason, 'cancelled');
+          if (worker) this.deleteWorker({ workerId: worker.id, error: reason, reason: 'cancelled' });
         });
       }
       this.dispatchTasks();
@@ -1057,7 +1057,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         error,
         ...this.getPoolSnapshot()
       });
-      this.deleteWorker(workerId, error, outcome);
+      this.deleteWorker({ workerId, error, reason: outcome });
     };
 
     // watch response
@@ -1206,7 +1206,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     if (deleteReason) {
       // 线程回收是异步的，预留保留到 terminate 完成后再释放，避免新任务与旧线程内存重叠。
-      this.deleteWorker(item.id, undefined, deleteReason, task.resourceBytes);
+      this.deleteWorker({
+        workerId: item.id,
+        reason: deleteReason,
+        heldResourceBytes: task.resourceBytes
+      });
     } else {
       item.worker.unref();
       this.scheduleIdleWorkerCleanup(item);
@@ -1224,7 +1228,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         (workerItem) => workerItem.status === 'idle'
       ).length;
       if (idleWorkerCount > this.minIdleWorkers) {
-        this.deleteWorker(item.id, undefined, 'idle_timeout');
+        this.deleteWorker({ workerId: item.id, reason: 'idle_timeout' });
       }
     }, this.idleWorkerTimeoutMs);
     item.idleTimeoutId.unref();
@@ -1323,7 +1327,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           taskType: item.currentTask?.taskType,
           error
         });
-        this.deleteWorker(item.id, error, 'dispatch_error');
+        this.deleteWorker({ workerId: item.id, error, reason: 'dispatch_error' });
       }
     };
 
@@ -1437,18 +1441,23 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       });
   }
 
-  private deleteWorker(
-    workerId: string,
-    error: unknown = new Error('Worker terminated'),
-    reason:
+  private deleteWorker({
+    workerId,
+    error = new Error('Worker terminated'),
+    reason = 'terminated',
+    heldResourceBytes = 0
+  }: {
+    workerId: string;
+    error?: unknown;
+    reason?:
       | WorkerTaskOutcome
       | 'idle_timeout'
       | 'max_tasks'
       | 'resource_recycle'
       | 'config_change'
-      | 'terminated' = 'terminated',
-    heldResourceBytes = 0
-  ) {
+      | 'terminated';
+    heldResourceBytes?: number;
+  }) {
     const item = this.workerQueue.find((item) => item.id === workerId);
     this.workerQueue = this.workerQueue.filter((item) => item.id !== workerId);
     if (!item) {

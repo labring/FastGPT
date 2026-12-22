@@ -157,16 +157,22 @@ export const readRawContentFromSource = ({
   const initialExtension = resolveFileSourceDeclaredExtension(source.metadata);
   const initialResourceBytes = (() => {
     if (source.kind !== 'externalHttp') {
-      return Math.max(
-        estimateFileParseMemoryBytes({
-          extension: initialExtension,
-          fileSizeBytes: source.sizeBytes
-        }),
-        estimateFileMaterializationMemoryBytes({
-          extension: initialExtension,
-          fileSizeBytes: source.sizeBytes
-        })
-      );
+      const estimateForExtension = (extension: string) =>
+        Math.max(
+          estimateFileParseMemoryBytes({
+            extension,
+            fileSizeBytes: source.sizeBytes
+          }),
+          estimateFileMaterializationMemoryBytes({
+            extension,
+            fileSizeBytes: source.sizeBytes
+          })
+        );
+
+      // 无声明格式时内容探测可能按 TXT 解析，初始预留覆盖未知格式与 TXT 两种估算。
+      return initialExtension
+        ? estimateForExtension(initialExtension)
+        : Math.max(estimateForExtension(''), estimateForExtension('txt'));
     }
 
     return initialExtension

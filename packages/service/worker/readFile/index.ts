@@ -1,6 +1,11 @@
 import { parentPort } from 'worker_threads';
 import { readFileRawText } from './extension/rawText';
-import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
+import type {
+  ReadRawTextByBuffer,
+  ReadRawTextProps,
+  ReadFileResponse,
+  UploadFileHandler
+} from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
 import { readDocsFile } from './extension/docx';
@@ -82,14 +87,14 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
     }
   });
 
-const read = async (
+const read = (
   params: ReadRawTextByBuffer,
   options: {
     uploadFile?: UploadFileHandler;
     sparseXlsxRows?: boolean;
     getFormatText?: boolean;
   } = {}
-) => {
+): Promise<ReadFileResponse> => {
   if (options.sparseXlsxRows && params.extension !== 'xlsx') {
     throw new Error('Expected an XLSX workbook for structured import');
   }
@@ -164,7 +169,7 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       const finalExtension = sourceMetadata?.extension ?? extension;
       const finalEncoding = sourceMetadata?.encoding ?? encoding;
       // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-      const readParams: ReadRawTextByBuffer = {
+      let readParams: ReadRawTextByBuffer | undefined = {
         extension: finalExtension,
         encoding: finalEncoding,
         buffer: Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize)
@@ -183,11 +188,14 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       try {
         // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
         processingStartedAt = performance.now();
-        const data = await read(readParams, {
+        const dataPromise = read(readParams, {
           uploadFile: uploadFileHandler.uploadFile,
           sparseXlsxRows,
           getFormatText
         });
+        // read 同步完成任务分派并捕获输入 Buffer，等待解析前释放 Worker 侧局部引用。
+        readParams = undefined;
+        const data = await dataPromise;
 
         parentPort?.postMessage({
           id,

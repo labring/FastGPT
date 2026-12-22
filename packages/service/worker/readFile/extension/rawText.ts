@@ -25,7 +25,7 @@ const rawEncodingList = [
   'hex'
 ];
 
-/** 仅完成字节到字符串的解码，便于调用方在图片处理前释放原始 Buffer。 */
+/** 仅完成字节到字符串的解码。 */
 const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) => {
   const content = (() => {
     try {
@@ -50,14 +50,6 @@ const decodeRawTextBuffer = ({ buffer, encoding }: ReadRawTextByBuffer) => {
     }
   })();
 
-  return content;
-};
-
-/** 解码并消费原始 Buffer，图片/Markdown 解析期间不再持有输入 Buffer。 */
-const consumeRawTextBuffer = (params: ReadRawTextByBuffer) => {
-  const content = decodeRawTextBuffer(params);
-  const releasable: { buffer?: Buffer } = params;
-  releasable.buffer = undefined;
   return content;
 };
 
@@ -92,6 +84,6 @@ export const readFileRawText = (
     uploadFile?: UploadFileHandler;
   } = {}
 ): Promise<ReadFileResponse> => {
-  const content = consumeRawTextBuffer(params);
+  const content = decodeRawTextBuffer(params);
   return parseRawTextContent(content, options);
 };
