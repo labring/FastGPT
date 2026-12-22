@@ -128,7 +128,9 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
                 data_parent_id: '456',
                 data_module_type: FlowNodeTypeEnum.chatNode,
                 data_module_name: '{"k":1}',
-                data_quote_list: encode(quoteList),
+                data_quote_list: encode(
+                  quoteList.map((proj, idx) => ({ ord: idx + 1, proj })).reverse()
+                ),
                 data_tool_id: 'true',
                 data_tool_res_present: 0,
                 data_tool_res: null,
@@ -170,13 +172,15 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
               data_id: '123',
               data_parent_id: '456',
               data_module_type: FlowNodeTypeEnum.chatNode,
-              data_quote_list: encode(authQuoteList),
+              data_quote_list: encode(
+                authQuoteList.map((proj, idx) => ({ ord: idx + 1, proj })).reverse()
+              ),
               ...childColumns
             },
             {
               _id: nonArrayRowId,
               chat_item_data_id: 'ai-1',
-              data_type: 'OBJECT',
+              data_type: Buffer.from('OBJECT', 'utf8'),
               data_id: '124',
               data_parent_id: null,
               data_module_type: FlowNodeTypeEnum.chatNode,
@@ -237,6 +241,27 @@ describe('ChatItemResponseRepository Phase 1A purity, schema & OceanBase guards'
       expect(quoteAuthDecoded[1]?.data).not.toHaveProperty(field);
     }
     expect(quoteAuthDecoded[1]?.data).not.toHaveProperty('quoteList');
+
+    // Non-OBJECT Buffer data_type (e.g. ARRAY / STRING) returns base row without data.
+    const { db: nonObjDb } = createMockOceanBaseKysely(() => ({
+      rows: [
+        {
+          _id: rowId,
+          chat_item_data_id: 'ai-1',
+          data_type: Buffer.from('ARRAY', 'utf8')
+        }
+      ]
+    }));
+    const nonObjRuntime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+      oceanBaseExecutorResolver: () => nonObjDb
+    });
+    const nonObjRepo = new OceanBaseChatItemResponseRepository(nonObjRuntime);
+    for (const mode of ['preview', 'quoteAuth'] as const) {
+      const res = await nonObjRepo.listByChatItemDataIds({ ...baseQuery, mode });
+      expect(res).toEqual([{ _id: rowId, chatItemDataId: 'ai-1' }]);
+    }
   });
 
   it('preserves frozen collection name, main datasource, required sourceType without default, and exact 3 legacy indexes', () => {
@@ -2778,6 +2803,68 @@ describe('ChatItemResponseRepository contract suite', () => {
         expect(byId.get(idNumStr)?.data?.moduleName).toBe('{"k":1}');
         expect(byId.get(idNumStr)?.data?.toolId).toBe('true');
         expect(byId.get(idNumStr)?.data?.quoteList?.[0]).not.toHaveProperty('q');
+      });
+
+      it('preserves multi-element quoteList and toolRes order on both engines without derived-table ORDER BY', async () => {
+        const repo = injectRepo(ChatItemResponseRepoToken);
+        const teamId = createEntityId();
+        const sourceId = createEntityId();
+        const chatId = 'ordered-json-arrayagg-chat';
+        const dataId = 'ai-ordered-1';
+        const orderedQuotes = Array.from({ length: 8 }, (_, idx) => ({
+          id: `q-${idx}`,
+          collectionId: `col-${idx}`,
+          sourceName: `doc-${idx}.md`,
+          chunkIndex: idx,
+          score: [] as Array<{ type: string; value: number; index: number }>,
+          q: `heavy-${idx}`
+        }));
+        const orderedToolRes = Array.from({ length: 8 }, (_, idx) => ({
+          citeLinks: [{ name: `L${idx}`, url: `https://example.com/${idx}` }],
+          result: `secret-${idx}`
+        }));
+
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId,
+              chatId,
+              chatItemDataId: dataId,
+              data: makeNodeResponse({
+                id: 'resp-ordered',
+                quoteList: orderedQuotes,
+                toolRes: orderedToolRes
+              })
+            }
+          ]
+        });
+
+        const [preview] = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId,
+          chatItemDataIds: [dataId],
+          mode: 'preview'
+        });
+        expect(preview?.data?.quoteList?.map((item) => item.id)).toEqual(
+          orderedQuotes.map((item) => item.id)
+        );
+        expect(preview?.data?.toolRes).toEqual(
+          orderedToolRes.map((item) => ({ citeLinks: item.citeLinks }))
+        );
+
+        const [quoteAuth] = await repo.listByChatItemDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId,
+          chatItemDataIds: [dataId],
+          mode: 'quoteAuth'
+        });
+        expect(quoteAuth?.data?.quoteList?.map((item) => item.id)).toEqual(
+          orderedQuotes.map((item) => item.id)
+        );
       });
 
       if (backend.dialect === 'oceanbase') {

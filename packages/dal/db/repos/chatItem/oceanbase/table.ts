@@ -98,6 +98,7 @@ export const CHAT_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chatitems\`
   PRIMARY KEY (\`_id\`),
   KEY \`fg_ci_src_chat_data\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`data_id_hash\`, \`_id\`),
   KEY \`fg_ci_src_chat_del_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`delete_time\`, \`_id\`),
+  KEY \`fg_chatitem_src_app_chat_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`_id\`),
   KEY \`fg_ci_src_chat_obj_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`_id\`),
   KEY \`fg_ci_src_chat_ckpt_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`has_context_checkpoint\`, \`_id\`),
   KEY \`fg_ci_src_chat_plan_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`has_plan\`, \`_id\`),

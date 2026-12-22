@@ -1,4 +1,4 @@
-import type { ColumnType, RawBuilder, Selectable } from 'kysely';
+import type { ColumnType, Generated, RawBuilder, Selectable } from 'kysely';
 
 export const ChatTableName = 'chats';
 
@@ -54,6 +54,7 @@ export type ChatOceanBaseRow = {
   has_unread_good_feedback: number | null;
   has_unread_bad_feedback: number | null;
   error_count: number;
+  has_error: Generated<number>;
   summary_llm_input_tokens: number;
   summary_llm_output_tokens: number;
   cleanup_id: string | null;
@@ -110,6 +111,7 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`has_unread_good_feedback\` TINYINT(1) NULL,
   \`has_unread_bad_feedback\` TINYINT(1) NULL,
   \`error_count\` INT NOT NULL DEFAULT 0,
+  \`has_error\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`error_count\` > 0 THEN 1 ELSE 0 END) STORED NOT NULL,
   \`summary_llm_input_tokens\` DOUBLE NOT NULL DEFAULT 0,
   \`summary_llm_output_tokens\` DOUBLE NOT NULL DEFAULT 0,
   \`cleanup_id\` VARCHAR(24) NULL,
@@ -121,14 +123,14 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   KEY \`fg_chats_src_cleanup\` (\`source_type\`, \`app_id\`, \`cleanup_id\`),
   KEY \`fg_chats_utime_team\` (\`update_time\`, \`team_id\`),
   KEY \`fg_chats_retention_cursor\` (\`team_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_chats_tmb_app_del_top_utime\` (\`tmb_id\`, \`app_id\`, \`delete_time\`, \`top\`, \`update_time\`),
+  KEY \`fg_chats_tmb_app_del_top_utime\` (\`tmb_id\`, \`app_id\`, \`delete_time\`, \`top\`, \`update_time\`, \`_id\`),
   KEY \`fg_chats_pub_outlink_utime\` (\`publish_source_type\`, \`publish_source_id\`, \`out_link_uid\`, \`update_time\`),
   KEY \`fg_chats_app_utime_id\` (\`app_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_chats_app_tmb_utime\` (\`app_id\`, \`tmb_id\`, \`update_time\`),
+  KEY \`fg_chats_app_tmb_utime\` (\`app_id\`, \`tmb_id\`, \`update_time\`, \`_id\`),
   KEY \`fg_chats_app_outlink_tmb\` (\`app_id\`, \`out_link_uid\`, \`tmb_id\`),
-  KEY \`fg_chats_app_good_fb\` (\`app_id\`, \`has_good_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_bad_fb\` (\`app_id\`, \`has_bad_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_unread_good\` (\`app_id\`, \`has_unread_good_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_unread_bad\` (\`app_id\`, \`has_unread_bad_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_err_utime\` (\`app_id\`, \`error_count\`, \`update_time\`)
+  KEY \`fg_chats_app_good_fb\` (\`app_id\`, \`has_good_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_bad_fb\` (\`app_id\`, \`has_bad_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_unread_good\` (\`app_id\`, \`has_unread_good_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_unread_bad\` (\`app_id\`, \`has_unread_bad_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_err_utime\` (\`app_id\`, \`has_error\`, \`update_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

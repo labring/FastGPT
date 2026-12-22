@@ -2,11 +2,7 @@ import { sql, type ExpressionBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
-import {
-  DbTransactionConflictError,
-  DbUniqueConflictError,
-  isDbUniqueConflictError
-} from '../../../errors';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
@@ -264,10 +260,7 @@ export class OceanBaseChatCheckpointRepository
           );
         }
         if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({
-            table: this.tableName,
-            cause: error
-          });
+          throw error;
         }
         throw error;
       }

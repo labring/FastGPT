@@ -23,6 +23,7 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { ChatSourceReadSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
+  OCEANBASE_INT64_MAX,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
   decodeOceanBaseThreeStateJson,
@@ -32,6 +33,7 @@ import {
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtf8Binary,
   sqlCaseInsensitiveContains,
+  sqlOceanBaseBinary,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryIn
@@ -72,7 +74,6 @@ import {
   MAX_APP_LOG_PAGE_LIMIT,
   MAX_CHAT_HISTORY_LIMIT,
   MAX_EXPIRED_CHAT_CLEANUP_LIMIT,
-  resolveChatAppLogSort,
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
@@ -144,9 +145,15 @@ const parseMetadataObject = (raw: unknown): Record<string, unknown> => {
   return isPlainRecord(parsed) ? { ...parsed } : {};
 };
 
+const resolveChatAppLogSort = (sort?: ChatAppLogSort): { updateTime: 1 | -1; _id: 1 | -1 } => {
+  const updateTime: 1 | -1 = sort?.updateTime === 1 ? 1 : -1;
+  const _id: 1 | -1 = sort?._id === 1 || sort?._id === -1 ? sort._id : updateTime;
+  return { updateTime, _id };
+};
+
 const buildNormalizedPublishSourceExpr = () =>
-  sql<string>`CASE WHEN COALESCE(publish_source_type, source) IN (${sql.join(
-    KNOWN_CHAT_SOURCE_VALUES.map((v) => sql`${v}`)
+  sql<string>`CASE WHEN CAST(COALESCE(publish_source_type, source) AS BINARY) IN (${sql.join(
+    KNOWN_CHAT_SOURCE_VALUES.map((v) => sqlOceanBaseBinary(v))
   )}) THEN COALESCE(publish_source_type, source) ELSE ${ChatSourceEnum.unknown} END`;
 
 const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof ChatTableName>>(
@@ -161,8 +168,8 @@ const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof 
   }
   const uniqueSources = Array.from(new Set(sources));
   return query.where(
-    sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
-      uniqueSources.map((s) => sqlOceanBaseUtf8Bin(s))
+    sql<SqlBool>`CAST(${buildNormalizedPublishSourceExpr()} AS BINARY) IN (${sql.join(
+      uniqueSources.map((s) => sqlOceanBaseBinary(s))
     )})`
   ) as T;
 };
@@ -189,6 +196,18 @@ const compareAppLogRows = (
   return compareOceanBaseUtf8(a._id, b._id) * idDir;
 };
 
+const decodeProjectedOriginIp = (row: {
+  metadata_json_type: unknown;
+  metadata_origin_ip_type: unknown;
+  metadata_origin_ip: unknown;
+}): unknown => {
+  const metadataType = parseOceanBaseUtf8Binary(row.metadata_json_type);
+  if (typeof metadataType !== 'string' || metadataType.toUpperCase() !== 'OBJECT') {
+    return undefined;
+  }
+  return decodeOceanBaseThreeStateJson(row.metadata_origin_ip, row.metadata_origin_ip_type);
+};
+
 const APP_LOG_PAGE_SELECT_COLS = [
   '_id',
   'chat_id',
@@ -208,7 +227,9 @@ const APP_LOG_PAGE_SELECT_COLS = [
   'out_link_uid_is_null',
   'tmb_id',
   'app_version_id',
-  'metadata'
+  sql<string | null>`JSON_TYPE(metadata)`.as('metadata_json_type'),
+  sql<string | null>`JSON_TYPE(JSON_EXTRACT(metadata, '$.originIp'))`.as('metadata_origin_ip_type'),
+  sql<unknown>`JSON_EXTRACT(metadata, '$.originIp')`.as('metadata_origin_ip')
 ] as const;
 
 /**
@@ -375,7 +396,11 @@ export class OceanBaseChatRepository
       conds.push(eb('out_link_uid', '=', Buffer.from(scope.outLinkUid, 'utf8')));
     }
     if (scope.publishSourceType !== undefined) {
+      // 同时保留 utf8mb4_bin 字节绑定以命中 fg_chats_pub_outlink_utime 前缀索引，并用 BINARY 消除 PAD SPACE 尾空格折叠。
       conds.push(eb('publish_source_type', '=', sqlOceanBaseUtf8Bin(scope.publishSourceType)));
+      conds.push(
+        sql<SqlBool>`CAST(${sql.ref('publish_source_type')} AS BINARY) = ${sqlOceanBaseBinary(scope.publishSourceType)}`
+      );
     }
     if (scope.publishSourceId !== undefined) {
       conds.push(eb('publish_source_id', '=', scope.publishSourceId));
@@ -386,8 +411,8 @@ export class OceanBaseChatRepository
     if (scope.sources !== undefined) {
       const uniqueSources = Array.from(new Set(scope.sources));
       conds.push(
-        sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
-          uniqueSources.map((s) => sqlOceanBaseUtf8Bin(s))
+        sql<SqlBool>`CAST(${buildNormalizedPublishSourceExpr()} AS BINARY) IN (${sql.join(
+          uniqueSources.map((s) => sqlOceanBaseBinary(s))
         )})`
       );
     }
@@ -482,7 +507,7 @@ export class OceanBaseChatRepository
       .where('update_time', '<=', parsedFilter.dateEnd);
 
     if (parsedFilter.errorFilter === 'has_error') {
-      q = q.where('error_count', '>', 0);
+      q = q.where('has_error', '=', 1);
     }
 
     const sourceFiltered = applyPublishSourceFilter(q, filter.sources);
@@ -507,7 +532,7 @@ export class OceanBaseChatRepository
         .where((eb: ExpressionBuilder<ChatDatabase, typeof ChatTableName>) =>
           userSlice.outLinkNullOnly
             ? eb('out_link_uid', 'is', null)
-            : eb.or([eb('out_link_uid', 'is', null), sql<SqlBool>`OCTET_LENGTH(out_link_uid) = 0`])
+            : eb.or([eb('out_link_uid', 'is', null), eb('out_link_uid', '=', Buffer.alloc(0))])
         );
     } else if (userSlice.kind === 'outLinkUids') {
       q = q.where(sqlOceanBaseVarbinaryIn('out_link_uid', userSlice.uids));
@@ -518,7 +543,7 @@ export class OceanBaseChatRepository
           branches.push(
             eb.and([
               eb('tmb_id', 'in', [...userSlice.tmbIds]),
-              eb.or([eb('out_link_uid', 'is', null), sql<SqlBool>`OCTET_LENGTH(out_link_uid) = 0`])
+              eb.or([eb('out_link_uid', 'is', null), eb('out_link_uid', '=', Buffer.alloc(0))])
             ])
           );
         }
@@ -1053,16 +1078,30 @@ export class OceanBaseChatRepository
       return eb.and(conds);
     };
 
-    const rows = await executor
-      .selectFrom(ChatTableName)
-      .where(whereHistory)
-      .select(['chat_id', 'app_id', 'title', 'custom_title', 'top', 'update_time', 'has_been_read'])
-      .orderBy('top', 'desc')
-      .orderBy('update_time', 'desc')
-      .orderBy('_id', 'desc')
-      .limit(safeLimit)
-      .offset(safeOffset)
-      .execute();
+    const safeOffsetBig = BigInt(safeOffset);
+    const exceedsInt64 =
+      safeOffsetBig >= OCEANBASE_INT64_MAX ||
+      safeOffsetBig + BigInt(safeLimit) > OCEANBASE_INT64_MAX;
+    const rows = exceedsInt64
+      ? []
+      : await executor
+          .selectFrom(ChatTableName)
+          .where(whereHistory)
+          .select([
+            'chat_id',
+            'app_id',
+            'title',
+            'custom_title',
+            'top',
+            'update_time',
+            'has_been_read'
+          ])
+          .orderBy('top', 'desc')
+          .orderBy('update_time', 'desc')
+          .orderBy('_id', 'desc')
+          .limit(safeLimit)
+          .offset(safeOffset)
+          .execute();
 
     const countRow = await executor
       .selectFrom(ChatTableName)
@@ -1922,6 +1961,13 @@ export class OceanBaseChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
+    const safeSkipBig = BigInt(safeSkip);
+    if (
+      safeSkipBig >= OCEANBASE_INT64_MAX ||
+      safeSkipBig + BigInt(safeLimit) > OCEANBASE_INT64_MAX
+    ) {
+      return [];
+    }
     const resolvedSort = resolveChatAppLogSort(sort);
     const updateDir = resolvedSort.updateTime === 1 ? 'asc' : 'desc';
     const idDir = resolvedSort._id === 1 ? 'asc' : 'desc';
@@ -1945,7 +1991,9 @@ export class OceanBaseChatRepository
       out_link_uid_is_null: number;
       tmb_id: string;
       app_version_id: string | null;
-      metadata: unknown;
+      metadata_json_type: string | null;
+      metadata_origin_ip_type: string | null;
+      metadata_origin_ip: unknown;
     }> = [];
 
     if (slices.length === 1) {
@@ -1965,47 +2013,66 @@ export class OceanBaseChatRepository
         .offset(safeSkip)
         .execute();
     } else {
-      const keepCount = safeSkip + safeLimit;
+      const keepCountBig = safeSkipBig + BigInt(safeLimit);
+      if (keepCountBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+        return [];
+      }
+      const keepCount = Number(keepCountBig);
+      // 多分片仅拉取精简排序键 (_id, update_time) 做有界归并，最后按胜出的 <= safeLimit 个 _id 回表投影 metadata.originIp。
+      const mergedKeys: Array<{ _id: string; update_time: Date | null }> = [];
       for (const slice of slices) {
         const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter, slice);
         if (filtered === null) {
           return [];
         }
-        const sliceRows = await filtered
-          .select(APP_LOG_PAGE_SELECT_COLS)
+        const sliceKeys = await filtered
+          .select(['_id', 'update_time'])
           .orderBy('update_time', updateDir)
           .orderBy('_id', idDir)
           .limit(keepCount)
           .execute();
-        rows.push(...sliceRows);
-        rows.sort((a, b) => compareAppLogRows(a, b, resolvedSort));
-        if (rows.length > keepCount) {
-          rows.length = keepCount;
+        mergedKeys.push(...sliceKeys);
+        mergedKeys.sort((a, b) => compareAppLogRows(a, b, resolvedSort));
+        if (mergedKeys.length > keepCount) {
+          mergedKeys.length = keepCount;
         }
       }
-      rows = rows.slice(safeSkip, keepCount);
+      const pageIds = mergedKeys.slice(safeSkip, keepCount).map((row) => row._id);
+      if (pageIds.length > 0) {
+        const hydratedById = new Map<string, (typeof rows)[number]>();
+        for (const idChunk of this.chunkBatch(pageIds, CHAT_CHUNK_SIZE)) {
+          const hydratedChunk = await executor
+            .selectFrom(ChatTableName)
+            .select(APP_LOG_PAGE_SELECT_COLS)
+            .where('_id', 'in', idChunk)
+            .execute();
+          for (const row of hydratedChunk) {
+            hydratedById.set(row._id, row);
+          }
+        }
+        rows = pageIds
+          .map((id) => hydratedById.get(id))
+          .filter((row): row is (typeof rows)[number] => row !== undefined);
+      }
     }
 
     return this.parseList(
-      rows.map((row) => {
-        const meta = parseOceanBaseJsonColumn(row.metadata);
-        return {
-          _id: row._id,
-          chatId: parseOceanBaseUtf8Binary(row.chat_id),
-          title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
-          customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
-          source: row.source,
-          sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
-          publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
-          updateTime: row.update_time,
-          createTime: row.create_time,
-          errorCount: parseOceanBaseIntegerColumn(row.error_count),
-          outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
-          tmbId: row.tmb_id,
-          appVersionId: row.app_version_id,
-          originIp: isPlainRecord(meta) ? meta.originIp : undefined
-        };
-      }),
+      rows.map((row) => ({
+        _id: row._id,
+        chatId: parseOceanBaseUtf8Binary(row.chat_id),
+        title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
+        customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
+        source: row.source,
+        sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
+        publishSource: buildPublishSourceDto(row.publish_source_type, row.publish_source_id),
+        updateTime: row.update_time,
+        createTime: row.create_time,
+        errorCount: parseOceanBaseIntegerColumn(row.error_count),
+        outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
+        tmbId: row.tmb_id,
+        appVersionId: row.app_version_id,
+        originIp: decodeProjectedOriginIp(row)
+      })),
       ChatAppLogRowReadSchema
     );
   }
@@ -2093,7 +2160,11 @@ export class OceanBaseChatRepository
       'out_link_uid',
       'out_link_uid_is_null',
       'tmb_id',
-      'metadata',
+      sql<string | null>`JSON_TYPE(metadata)`.as('metadata_json_type'),
+      sql<string | null>`JSON_TYPE(JSON_EXTRACT(metadata, '$.originIp'))`.as(
+        'metadata_origin_ip_type'
+      ),
+      sql<unknown>`JSON_EXTRACT(metadata, '$.originIp')`.as('metadata_origin_ip'),
       ...(needVariables
         ? ([
             'variables',
@@ -2113,28 +2184,49 @@ export class OceanBaseChatRepository
     ) => this.applyAppLogFilter(base, filter, slice);
     const parseList = (rows: readonly unknown[]) =>
       this.parseList(rows, ChatAppLogExportRowReadSchema);
-    const toExportRow = (row: Record<string, unknown>) => ({
-      _id: row._id,
-      chatId: parseOceanBaseUtf8Binary(row.chat_id),
-      title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
-      customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
-      source: row.source,
-      sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
-      publishSource: buildPublishSourceDto(
-        row.publish_source_type as string | null,
-        row.publish_source_id as string | null
-      ),
-      updateTime: row.update_time,
-      createTime: row.create_time,
-      errorCount: parseOceanBaseIntegerColumn(row.error_count),
-      outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
-      tmbId: row.tmb_id,
-      ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
-      ...(needVariables
-        ? { variables: decodeOceanBaseThreeStateJson(row.variables, row.variables_json_type) }
-        : {}),
-      metadata: parseOceanBaseJsonColumn(row.metadata) ?? undefined
-    });
+    const toExportMetadata = (row: Record<string, unknown>) => {
+      const metadataType = parseOceanBaseUtf8Binary(row.metadata_json_type);
+      if (typeof metadataType !== 'string') {
+        return undefined;
+      }
+      const normalizedType = metadataType.toUpperCase();
+      if (normalizedType === 'NULL') {
+        return null;
+      }
+      if (normalizedType !== 'OBJECT') {
+        return undefined;
+      }
+      const originIp = decodeOceanBaseThreeStateJson(
+        row.metadata_origin_ip,
+        row.metadata_origin_ip_type
+      );
+      return originIp !== undefined ? { originIp } : {};
+    };
+    const toExportRow = (row: Record<string, unknown>) => {
+      const metadata = toExportMetadata(row);
+      return {
+        _id: row._id,
+        chatId: parseOceanBaseUtf8Binary(row.chat_id),
+        title: decodeOceanBaseThreeStateString(row.title, row.title_is_null),
+        customTitle: decodeOceanBaseThreeStateString(row.custom_title, row.custom_title_is_null),
+        source: row.source,
+        sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
+        publishSource: buildPublishSourceDto(
+          row.publish_source_type as string | null,
+          row.publish_source_id as string | null
+        ),
+        updateTime: row.update_time,
+        createTime: row.create_time,
+        errorCount: parseOceanBaseIntegerColumn(row.error_count),
+        outLinkUid: decodeOceanBaseThreeStateString(row.out_link_uid, row.out_link_uid_is_null),
+        tmbId: row.tmb_id,
+        ...(needVersionName ? { appVersionId: row.app_version_id } : {}),
+        ...(needVariables
+          ? { variables: decodeOceanBaseThreeStateJson(row.variables, row.variables_json_type) }
+          : {}),
+        ...(metadata !== undefined ? { metadata } : {})
+      };
+    };
 
     return {
       async *[Symbol.asyncIterator]() {
@@ -2150,15 +2242,17 @@ export class OceanBaseChatRepository
               if (filtered === null) break;
               const rows = (await filtered
                 .$if(cursor !== undefined, (qb) =>
-                  qb.where((eb) =>
-                    eb.or([
-                      eb('update_time', '<', cursor!.updateTime),
-                      eb.and([
-                        eb('update_time', '=', cursor!.updateTime),
-                        eb('_id', '<', cursor!._id)
+                  qb
+                    .where('update_time', '<=', cursor!.updateTime)
+                    .where((eb) =>
+                      eb.or([
+                        eb('update_time', '<', cursor!.updateTime),
+                        eb.and([
+                          eb('update_time', '=', cursor!.updateTime),
+                          eb('_id', '<', cursor!._id)
+                        ])
                       ])
-                    ])
-                  )
+                    )
                 )
                 .select(selectCols)
                 .orderBy('update_time', 'desc')
@@ -2217,15 +2311,17 @@ export class OceanBaseChatRepository
             }
             const rows = (await filtered
               .$if(cursor !== undefined, (qb) =>
-                qb.where((eb) =>
-                  eb.or([
-                    eb('update_time', '<', cursor!.updateTime),
-                    eb.and([
-                      eb('update_time', '=', cursor!.updateTime),
-                      eb('_id', '<', cursor!._id)
+                qb
+                  .where('update_time', '<=', cursor!.updateTime)
+                  .where((eb) =>
+                    eb.or([
+                      eb('update_time', '<', cursor!.updateTime),
+                      eb.and([
+                        eb('update_time', '=', cursor!.updateTime),
+                        eb('_id', '<', cursor!._id)
+                      ])
                     ])
-                  ])
-                )
+                  )
               )
               .select(selectCols)
               .orderBy('update_time', 'desc')
@@ -2603,14 +2699,21 @@ export class OceanBaseChatRepository
     if (after !== undefined) {
       const afterId = this.tryNormalizeId(after._id);
       if (afterId === null) {
-        return [];
+        throw new RangeError(`Invalid keyset cursor id: ${after._id}`);
       }
-      query = query.where((eb) =>
-        eb.or([
-          eb('update_time', '<', after.updateTime),
-          eb.and([eb('update_time', '=', after.updateTime), eb('_id', '<', afterId)])
-        ])
-      );
+      const parsedAfterUpdateTime = PersistedDateSchema.safeParse(after.updateTime);
+      if (!parsedAfterUpdateTime.success) {
+        throw new RangeError('Invalid keyset cursor sortValue for field "updateTime"');
+      }
+      const afterUpdateTime = parsedAfterUpdateTime.data;
+      query = query
+        .where('update_time', '<=', afterUpdateTime)
+        .where((eb) =>
+          eb.or([
+            eb('update_time', '<', afterUpdateTime),
+            eb.and([eb('update_time', '=', afterUpdateTime), eb('_id', '<', afterId)])
+          ])
+        );
     }
 
     const rows = await query

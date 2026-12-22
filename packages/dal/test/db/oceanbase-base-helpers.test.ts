@@ -11,6 +11,7 @@ import {
   DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
+  DbTransactionConflictError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
@@ -2610,16 +2611,16 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       parameters: []
     });
     expect(sqlOceanBaseVarbinaryIn('code', ['']).compile(db)).toMatchObject({
-      sql: 'OCTET_LENGTH(`code`) = 0',
-      parameters: []
+      sql: '`code` = ?',
+      parameters: [Buffer.alloc(0)]
     });
     expect(sqlOceanBaseVarbinaryIn('code', ['a\\b ']).compile(db)).toMatchObject({
       sql: '`code` = ?',
       parameters: [Buffer.from('a\\b ', 'utf8')]
     });
     expect(sqlOceanBaseVarbinaryIn('code', ['', 'a', 'b\\c ']).compile(db)).toMatchObject({
-      sql: '(OCTET_LENGTH(`code`) = 0 OR `code` IN (?, ?))',
-      parameters: [Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
+      sql: '(`code` = ? OR `code` IN (?, ?))',
+      parameters: [Buffer.alloc(0), Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
     });
     expect(() => sqlOceanBaseVarbinaryIn('bad col', ['a'])).toThrow(RangeError);
   });
@@ -2693,6 +2694,19 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(await emptyRepo.deletePage({ limit: 2, status: 'pending' })).toBe(0);
     expect(emptyQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
     expect(emptyQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(1);
+
+    // Bounded retry cap prevents infinite loop under REPEATABLE READ when DELETE keeps returning 0.
+    const { repo: stuckRepo, queries: stuckQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'stuck-1' }] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    await expect(stuckRepo.deletePage({ limit: 2, status: 'pending' })).rejects.toThrow(
+      DbTransactionConflictError
+    );
+    expect(stuckQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(10);
+    expect(stuckQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(10);
 
     // Custom orderByColumns validates fail-closed after session check and compiles ASC order ending in _id.
     const foreignMongoTx = createManagedDbSession({

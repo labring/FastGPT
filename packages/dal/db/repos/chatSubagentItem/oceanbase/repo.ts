@@ -9,6 +9,7 @@ import {
   parseOceanBaseJsonColumn,
   parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
@@ -92,7 +93,7 @@ export class OceanBaseChatSubagentItemRepository
           root_source_type: parsed.rootSourceType,
           root_source_id: this.normalizeId(parsed.rootSourceId),
           root_chat_id: Buffer.from(parsed.rootChatId, 'utf8'),
-          root_chat_item_data_id: Buffer.from(parsed.rootChatItemDataId, 'utf8'),
+          root_chat_item_data_id: sqlOceanBaseUtf8Bin(parsed.rootChatItemDataId),
           run_seq: parsed.runSeq,
           parent_run_seq: parsed.parentRunSeq ?? null,
           status: parsed.status,

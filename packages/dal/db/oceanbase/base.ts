@@ -19,6 +19,7 @@ import {
   DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
+  DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
@@ -39,6 +40,8 @@ export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
 export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
 export const DEFAULT_OCEANBASE_DELETE_BATCH_SIZE = 2_000;
 export const DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE = 400;
+const MAX_DELETE_PAGE_ZERO_ROW_RETRIES = 10;
+export const OCEANBASE_INT64_MAX = 9223372036854775807n;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -84,7 +87,7 @@ export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
 
 /**
  * 构造 `VARBINARY` 列的精确 `IN` 谓词，兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
- * 将 `''` 拆为 `OCTET_LENGTH(col) = 0`，非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
+ * 将 `''` 拆为可命中索引的 `col = X''`（`Buffer.alloc(0)`），非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
  */
 export const sqlOceanBaseVarbinaryIn = (
   column: string,
@@ -105,7 +108,7 @@ export const sqlOceanBaseVarbinaryIn = (
   }
   const branches: RawBuilder<SqlBool>[] = [];
   if (hasEmpty) {
-    branches.push(sql<SqlBool>`OCTET_LENGTH(${safeCol}) = 0`);
+    branches.push(sql<SqlBool>`${safeCol} = ${Buffer.alloc(0)}`);
   }
   if (nonEmptyBuffers.length === 1) {
     branches.push(sql<SqlBool>`${safeCol} = ${nonEmptyBuffers[0]!}`);
@@ -1651,7 +1654,7 @@ export abstract class OceanBaseRepositoryBase<
     const scopeExpr = applyScope(expressionBuilder<TDatabase, TTableName>());
     const orderBySql = sql.join(validatedOrderByCols.map((col) => sql`${sql.ref(col)} ASC`));
 
-    while (true) {
+    for (let attempt = 0; attempt < MAX_DELETE_PAGE_ZERO_ROW_RETRIES; attempt += 1) {
       const selectRes = await sql<{ _id: string }>`
         SELECT ${sql.ref('_id')} AS _id
         FROM ${tableRef}
@@ -1679,6 +1682,10 @@ export abstract class OceanBaseRepositoryBase<
         return deleted;
       }
     }
+    throw new DbTransactionConflictError(
+      undefined,
+      `deleteManyPage exhausted ${MAX_DELETE_PAGE_ZERO_ROW_RETRIES} zero-row retries on table "${this.tableName}"`
+    );
   }
 
   /**

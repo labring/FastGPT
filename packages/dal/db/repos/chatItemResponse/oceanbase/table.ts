@@ -42,6 +42,5 @@ export const CHAT_ITEM_RESPONSE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`ch
   \`data\` JSON NOT NULL,
   \`time\` DATETIME(3) NOT NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_cir_src_chat_data_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`chat_item_data_id_hash\`, \`_id\`),
-  KEY \`fg_cir_team_time\` (\`team_id\`, \`time\`)
+  KEY \`fg_cir_src_chat_data_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`chat_item_data_id_hash\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;

@@ -77,14 +77,28 @@ const projectPreviewToolResNested = (value: unknown): unknown => {
   return undefined;
 };
 
+const parseOrderedJsonArrayAgg = (raw: unknown): unknown[] | undefined => {
+  const parsed = parseOceanBaseJsonColumn(raw);
+  if (!Array.isArray(parsed)) {
+    return undefined;
+  }
+  const items: Array<{ ord: number; proj: unknown }> = [];
+  for (const entry of parsed) {
+    if (isPlainRecord(entry) && typeof entry.ord === 'number' && Number.isFinite(entry.ord)) {
+      items.push({ ord: entry.ord, proj: entry.proj });
+    }
+  }
+  items.sort((a, b) => a.ord - b.ord);
+  return items.map((item) => item.proj);
+};
+
 const PREVIEW_QUOTE_LIST_SQL = sql<unknown>`CASE
   WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.quoteList')) = 'ARRAY' THEN
     COALESCE((
-      SELECT JSON_ARRAYAGG(sub.proj)
-      FROM (
-        SELECT
-          jt.ord,
-          JSON_OBJECT(
+      SELECT JSON_ARRAYAGG(
+        JSON_OBJECT(
+          'ord', jt.ord,
+          'proj', JSON_OBJECT(
             'id', jt.id,
             'collectionId', jt.collection_id,
             'datasetId', jt.dataset_id,
@@ -92,24 +106,24 @@ const PREVIEW_QUOTE_LIST_SQL = sql<unknown>`CASE
             'sourceName', jt.source_name,
             'chunkIndex', jt.chunk_index,
             'score', jt.score
-          ) AS proj
-        FROM JSON_TABLE(
-          JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
-          '$[*]' COLUMNS (
-            ord FOR ORDINALITY,
-            el JSON PATH '$',
-            id JSON PATH '$.id',
-            collection_id JSON PATH '$.collectionId',
-            dataset_id JSON PATH '$.datasetId',
-            source_id JSON PATH '$.sourceId',
-            source_name JSON PATH '$.sourceName',
-            chunk_index JSON PATH '$.chunkIndex',
-            score JSON PATH '$.score'
           )
-        ) jt
-        WHERE JSON_TYPE(jt.el) = 'OBJECT'
-        ORDER BY jt.ord
-      ) sub
+        )
+      )
+      FROM JSON_TABLE(
+        JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
+        '$[*]' COLUMNS (
+          ord FOR ORDINALITY,
+          el JSON PATH '$',
+          id JSON PATH '$.id',
+          collection_id JSON PATH '$.collectionId',
+          dataset_id JSON PATH '$.datasetId',
+          source_id JSON PATH '$.sourceId',
+          source_name JSON PATH '$.sourceName',
+          chunk_index JSON PATH '$.chunkIndex',
+          score JSON PATH '$.score'
+        )
+      ) jt
+      WHERE JSON_TYPE(jt.el) = 'OBJECT'
     ), JSON_ARRAY())
   ELSE NULL
 END`.as('data_quote_list');
@@ -128,11 +142,10 @@ const PREVIEW_TOOL_RES_SQL = sql<unknown>`CASE
     END
   WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.toolRes')) = 'ARRAY' THEN
     COALESCE((
-      SELECT JSON_ARRAYAGG(sub.proj)
-      FROM (
-        SELECT
-          jt.ord,
-          CASE
+      SELECT JSON_ARRAYAGG(
+        JSON_OBJECT(
+          'ord', jt.ord,
+          'proj', CASE
             WHEN JSON_TYPE(jt.el) = 'OBJECT' THEN
               CASE
                 WHEN JSON_CONTAINS_PATH(jt.el, 'one', '$.citeLinks') = 1
@@ -140,17 +153,17 @@ const PREVIEW_TOOL_RES_SQL = sql<unknown>`CASE
                 ELSE JSON_OBJECT()
               END
             ELSE jt.el
-          END AS proj
-        FROM JSON_TABLE(
-          JSON_EXTRACT(chat_item_responses.data, '$.toolRes'),
-          '$[*]' COLUMNS (
-            ord FOR ORDINALITY,
-            el JSON PATH '$'
-          )
-        ) jt
-        WHERE JSON_TYPE(jt.el) IN ('OBJECT', 'ARRAY')
-        ORDER BY jt.ord
-      ) sub
+          END
+        )
+      )
+      FROM JSON_TABLE(
+        JSON_EXTRACT(chat_item_responses.data, '$.toolRes'),
+        '$[*]' COLUMNS (
+          ord FOR ORDINALITY,
+          el JSON PATH '$'
+        )
+      ) jt
+      WHERE JSON_TYPE(jt.el) IN ('OBJECT', 'ARRAY')
     ), JSON_ARRAY())
   ELSE NULL
 END`.as('data_tool_res');
@@ -158,26 +171,25 @@ END`.as('data_tool_res');
 const QUOTE_AUTH_QUOTE_LIST_SQL = sql<unknown>`CASE
   WHEN JSON_TYPE(JSON_EXTRACT(chat_item_responses.data, '$.quoteList')) = 'ARRAY' THEN
     COALESCE((
-      SELECT JSON_ARRAYAGG(sub.proj)
-      FROM (
-        SELECT
-          jt.ord,
-          JSON_OBJECT(
+      SELECT JSON_ARRAYAGG(
+        JSON_OBJECT(
+          'ord', jt.ord,
+          'proj', JSON_OBJECT(
             'id', jt.id,
             'collectionId', jt.collection_id
-          ) AS proj
-        FROM JSON_TABLE(
-          JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
-          '$[*]' COLUMNS (
-            ord FOR ORDINALITY,
-            el JSON PATH '$',
-            id JSON PATH '$.id',
-            collection_id JSON PATH '$.collectionId'
           )
-        ) jt
-        WHERE JSON_TYPE(jt.el) = 'OBJECT'
-        ORDER BY jt.ord
-      ) sub
+        )
+      )
+      FROM JSON_TABLE(
+        JSON_EXTRACT(chat_item_responses.data, '$.quoteList'),
+        '$[*]' COLUMNS (
+          ord FOR ORDINALITY,
+          el JSON PATH '$',
+          id JSON PATH '$.id',
+          collection_id JSON PATH '$.collectionId'
+        )
+      ) jt
+      WHERE JSON_TYPE(jt.el) = 'OBJECT'
     ), JSON_ARRAY())
   ELSE NULL
 END`.as('data_quote_list');
@@ -229,8 +241,12 @@ const parseResponseRow = (
     chatItemDataId: row.chat_item_data_id
   };
 
+  const decodedDataType = parseOceanBaseUtf8Binary(row.data_type);
+  const isObjectData =
+    typeof decodedDataType === 'string' && decodedDataType.toUpperCase() === 'OBJECT';
+
   if (mode === 'preview') {
-    if (row.data_type !== 'OBJECT') {
+    if (!isObjectData) {
       return base;
     }
     const data: Record<string, unknown> = {};
@@ -239,15 +255,17 @@ const parseResponseRow = (
     assignIfPresent(data, 'parentId', row.data_parent_id);
     assignIfPresent(data, 'moduleType', row.data_module_type);
     assignIfPresent(data, 'moduleName', row.data_module_name);
-    const quoteList = parseOceanBaseJsonColumn(row.data_quote_list);
-    if (Array.isArray(quoteList)) {
+    const quoteList = parseOrderedJsonArrayAgg(row.data_quote_list);
+    if (quoteList !== undefined) {
       data.quoteList = quoteList;
     }
     assignIfPresent(data, 'toolId', row.data_tool_id);
     if (Number(row.data_tool_res_present) === 1) {
-      const projectedToolRes = projectPreviewToolResNested(
-        parseOceanBaseJsonColumn(row.data_tool_res)
-      );
+      const rawToolRes = parseOceanBaseJsonColumn(row.data_tool_res);
+      const unwrappedToolRes = Array.isArray(rawToolRes)
+        ? parseOrderedJsonArrayAgg(rawToolRes)
+        : rawToolRes;
+      const projectedToolRes = projectPreviewToolResNested(unwrappedToolRes);
       if (projectedToolRes !== undefined) {
         data.toolRes = projectedToolRes;
       }
@@ -259,15 +277,15 @@ const parseResponseRow = (
   }
 
   if (mode === 'quoteAuth') {
-    if (row.data_type !== 'OBJECT') {
+    if (!isObjectData) {
       return base;
     }
     const data: Record<string, unknown> = {};
     assignIfPresent(data, 'id', row.data_id);
     assignIfPresent(data, 'parentId', row.data_parent_id);
     assignIfPresent(data, 'moduleType', row.data_module_type);
-    const quoteList = parseOceanBaseJsonColumn(row.data_quote_list);
-    if (Array.isArray(quoteList)) {
+    const quoteList = parseOrderedJsonArrayAgg(row.data_quote_list);
+    if (quoteList !== undefined) {
       data.quoteList = quoteList;
     }
     for (const field of childrenResponseFields) {

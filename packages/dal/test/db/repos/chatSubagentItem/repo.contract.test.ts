@@ -515,6 +515,65 @@ describe('ChatSubagentItemRepository contract', () => {
         expect(
           await repo.findRunsBySubSession({ ...scope, rootSourceId: createEntityId() })
         ).toEqual([]);
+
+        // WriteSchema caps at 1024 chars (4096B UTF-8 max); physical MEDIUMTEXT also accepts legacy > 4096B rows without ER_DATA_TOO_LONG.
+        const maxWriteDataId = '😀'.repeat(1024);
+        expect(Buffer.byteLength(maxWriteDataId, 'utf8')).toBe(4096);
+        await repo.insertRun({
+          run: makeRun({
+            ...scope,
+            rootChatItemDataId: maxWriteDataId,
+            runSeq: 3,
+            status: 'completed',
+            createdAt: explicitCreatedAt
+          })
+        });
+        const [maxWriteRun] = await repo.findRunsBySubSession({ ...scope, runSeq: 3 });
+        expect(maxWriteRun?.rootChatItemDataId).toBe(maxWriteDataId);
+
+        const over4kDataId = `${'中'.repeat(1600)}\\tail `;
+        expect(Buffer.byteLength(over4kDataId, 'utf8')).toBeGreaterThan(4096);
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatSubagentItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(scope.teamId),
+              subSessionId: new Types.ObjectId(scope.subSessionId),
+              targetAppId: new Types.ObjectId(scope.targetAppId),
+              rootSourceType: scope.rootSourceType,
+              rootSourceId: new Types.ObjectId(scope.rootSourceId),
+              rootChatId: scope.rootChatId,
+              rootChatItemDataId: over4kDataId,
+              runSeq: 4,
+              status: 'completed',
+              createdAt: explicitCreatedAt,
+              input: [],
+              steps: []
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatSubagentItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: scope.teamId,
+              sub_session_id: scope.subSessionId,
+              target_app_id: scope.targetAppId,
+              root_source_type: scope.rootSourceType,
+              root_source_id: scope.rootSourceId,
+              root_chat_id: scope.rootChatId,
+              root_chat_item_data_id: over4kDataId,
+              run_seq: 4,
+              status: 'completed',
+              created_at: explicitCreatedAt,
+              input: '[]',
+              steps: '[]'
+            }
+          });
+        }
+        const [over4kRun] = await repo.findRunsBySubSession({ ...scope, runSeq: 4 });
+        expect(over4kRun?.rootChatItemDataId).toBe(over4kDataId);
       });
 
       it('rolls back transactions and handles corrupted docs (fail-fast single, warn-and-skip list)', async () => {
@@ -679,7 +738,7 @@ describe('ChatSubagentItemRepository contract', () => {
           root_source_type: run.rootSourceType,
           root_source_id: run.rootSourceId,
           root_chat_id: Buffer.from(run.rootChatId, 'utf8'),
-          root_chat_item_data_id: Buffer.from(run.rootChatItemDataId, 'utf8'),
+          root_chat_item_data_id: run.rootChatItemDataId,
           run_seq: run.runSeq,
           parent_run_seq: run.parentRunSeq ?? null,
           status: run.status,
@@ -868,7 +927,7 @@ describe('ChatSubagentItemRepository contract', () => {
             root_source_type: ChatSourceTypeEnum.app,
             root_source_id: rootSourceId,
             root_chat_id: Buffer.from(rootChatId, 'utf8'),
-            root_chat_item_data_id: Buffer.from(`data-${idx}`, 'utf8'),
+            root_chat_item_data_id: `data-${idx}`,
             run_seq: 1,
             parent_run_seq: null,
             status: 'completed',

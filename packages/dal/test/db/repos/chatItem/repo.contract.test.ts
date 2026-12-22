@@ -5,7 +5,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
@@ -3191,7 +3191,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
               if (/delete_time.*is\s+null/i.test(whereClause)) {
                 return /fg_ci_src_chat_del_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_data/i;
               }
-              return /fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
+              return /fg_chatitem_src_app_chat_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
             })();
             expect(plan, qSql).toMatch(expectedIndex);
           }
@@ -3203,7 +3203,7 @@ describe('ChatItemRepository behavioral contract suite', () => {
             expect(plan, qSql).toMatch(/fg_ci_src_chat_data/i);
           }
         }
-      });
+      }, 90_000);
 
       it('returns remaining rows for offset > 0 when limit is omitted', async () => {
         const repo = injectRepo(ChatItemRepoToken);
@@ -3258,6 +3258,105 @@ describe('ChatItemRepository behavioral contract suite', () => {
           limit: 0
         });
         expect(zeroLimit.map((item) => item.dataId)).toEqual(['m-2']);
+      });
+
+      it('guards INT64 LIMIT/OFFSET overflow and uses fg_chatitem_src_app_chat_id for includeDeleted desc', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'int64-and-idx-chat'
+        };
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'i-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'i-2', obj: ChatRoleEnum.AI },
+            { teamId, tmbId, ...scope, dataId: 'i-3', obj: ChatRoleEnum.Human }
+          ]
+        });
+
+        expect(
+          await repo.listByChat({
+            ...scope,
+            fields: ['dataId'],
+            sortDirection: 'asc',
+            offset: 1,
+            limit: Number.MAX_SAFE_INTEGER
+          })
+        ).toHaveLength(2);
+        expect(
+          await repo.listByChat({
+            ...scope,
+            fields: ['dataId'],
+            sortDirection: 'asc',
+            offset: 1e20,
+            limit: 10
+          })
+        ).toEqual([]);
+        expect(
+          await repo.areCollectionsCitedInLatestAiItems({
+            ...scope,
+            collectionIds: ['col-none'],
+            limit: Number.MAX_SAFE_INTEGER
+          })
+        ).toBe(false);
+
+        if (backend.dialect === 'oceanbase') {
+          expect(
+            await repo.areCollectionsCitedInLatestAiItems({
+              ...scope,
+              collectionIds: ['col-none'],
+              limit: 1e20
+            })
+          ).toBe(false);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatItemDatabase>;
+          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            source_type: ChatSourceTypeEnum.app,
+            app_id: createEntityId(),
+            chat_id: Buffer.from(`noise-inc-del-${idx}`, 'utf8'),
+            data_id: `nd-${idx}`,
+            obj: ChatRoleEnum.Human,
+            value: sqlOceanBaseJson([{ text: { content: 'n' } }]),
+            delete_time: idx % 2 === 0 ? new Date() : null,
+            user_good_feedback_is_null: 0,
+            user_bad_feedback_is_null: 0,
+            has_context_checkpoint: 0,
+            has_plan: 0,
+            has_workflow_builder_version: 0
+          }));
+          await obDb.insertInto(ChatItemTableName).values(noiseRows).execute();
+          await sql`ANALYZE TABLE chatitems`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemRepoToken
+          });
+          const captured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.listByChat({
+                ...scope,
+                includeDeleted: true,
+                fields: ['dataId'],
+                sortDirection: 'desc',
+                limit: 2
+              })
+            ).toHaveLength(2);
+          });
+          const plans = await capture.explainQueries(captured);
+          expect(plans).toHaveLength(1);
+          expect(plans[0]!.plan, plans[0]!.sql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(plans[0]!.plan, plans[0]!.sql).toMatch(/fg_chatitem_src_app_chat_id/i);
+          expect(plans[0]!.plan, plans[0]!.sql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+        }
       });
 
       it('supports 1024-char dataId with __cancelled_ archive rename and retry without 1406', async () => {

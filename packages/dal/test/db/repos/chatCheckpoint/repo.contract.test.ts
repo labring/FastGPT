@@ -2,7 +2,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { Types } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { sql } from 'kysely';
-import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { OceanBaseChatCheckpointRepository } from '../../../../db/repos/chatCheckpoint/oceanbase/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import {
   CHAT_CHECKPOINT_OCEANBASE_DDL,
@@ -14,11 +19,12 @@ import {
   chatCheckpointMongoCollection
 } from '../../../../db/repos/chatCheckpoint/mongo/schema';
 import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
-import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -926,6 +932,53 @@ describe('ChatCheckpointRepository contract', () => {
           expect(await countBySource(sameTenantOtherSourceId)).toBe(totalSameTenantOther);
           expect(await countBySource(otherTeamSourceId)).toBe(totalOtherTenant);
         }, 120_000);
+
+        it('preserves DbUniqueConflictError.constraint on non-target unique conflicts in upsertByChat', async () => {
+          const { db: conflictDb } = createMockOceanBaseKysely((compiled) => {
+            if (/^\s*select\b/i.test(compiled.sql)) {
+              return { rows: [] };
+            }
+            const err = Object.assign(new Error("Duplicate entry 'x' for key 'PRIMARY'"), {
+              errno: 1062,
+              code: 'ER_DUP_ENTRY',
+              sqlMessage: "Duplicate entry 'x' for key 'chat_checkpoints.PRIMARY'"
+            });
+            throw err;
+          });
+          const mockRuntime = new DbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+            oceanBaseExecutorResolver: () => conflictDb
+          });
+          const mockRepo = new OceanBaseChatCheckpointRepository(mockRuntime);
+          const managed = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: conflictDb
+          });
+          try {
+            const thrown = await mockRepo
+              .upsertByChat({
+                data: {
+                  teamId: createEntityId(),
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: createEntityId(),
+                  chatId: 'constraint-chat',
+                  aiChatItemDataId: 'ai-1',
+                  scopes: sampleScopes(),
+                  pendingInterrupts: [sampleInterrupt({ interruptId: 'int-1' })]
+                },
+                now: T1,
+                tx: managed.session
+              })
+              .catch((err: unknown) => err);
+            expect(thrown).toBeInstanceOf(DbUniqueConflictError);
+            expect((thrown as DbUniqueConflictError).table).toBe(ChatCheckpointTableName);
+            expect((thrown as DbUniqueConflictError).constraint).toBe('PRIMARY');
+          } finally {
+            await managed.dispose('aborted');
+          }
+        });
       }
     });
   }

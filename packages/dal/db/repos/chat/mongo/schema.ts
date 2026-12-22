@@ -213,11 +213,6 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
     {
       key: { tmbId: 1, appId: 1, deleteTime: 1, top: -1, updateTime: -1 }
     },
-    // 历史分页追加 _id DESC 决胜副键，保留存量索引并新增覆盖索引避免内存 SORT。
-    {
-      key: { tmbId: 1, appId: 1, deleteTime: 1, top: -1, updateTime: -1, _id: -1 },
-      options: { name: 'fg_chats_history_page' }
-    },
     // Clear history(share), Init 4121
     {
       key: { appId: 1, outLinkUid: 1, tmbId: 1 },

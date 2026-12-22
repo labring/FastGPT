@@ -25,6 +25,7 @@ import {
 import type { InteractiveCardStatus } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
+  OCEANBASE_INT64_MAX,
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
   decodeOceanBaseThreeStateJson,
@@ -1404,10 +1405,16 @@ export class OceanBaseChatItemRepository
         : undefined;
     const targetLimit =
       limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
-    const INT64_MAX = 9223372036854775807n;
-    if (safeOffset !== undefined && BigInt(safeOffset) >= INT64_MAX) {
+    const safeOffsetBig = safeOffset !== undefined ? BigInt(safeOffset) : 0n;
+    if (safeOffset !== undefined && safeOffsetBig >= OCEANBASE_INT64_MAX) {
       return [];
     }
+    const targetLimitBig = targetLimit !== undefined ? BigInt(targetLimit) : undefined;
+    const remainingBig = OCEANBASE_INT64_MAX - safeOffsetBig;
+    const toSqlLimit = (val: bigint): number | RawBuilder<number> =>
+      val <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? Number(val)
+        : sql<number>`${sql.raw(val.toString())}`;
 
     const mappedRows = await this.selectProjectedRows(executor, fieldSpec, (qb) => {
       let q = qb
@@ -1423,18 +1430,17 @@ export class OceanBaseChatItemRepository
       if (range?.lt !== undefined) q = q.where('_id', '<', range.lt);
       if (range?.lte !== undefined) q = q.where('_id', '<=', range.lte);
       q = q.orderBy('_id', sortDirection === 'asc' ? 'asc' : 'desc');
-      if (targetLimit !== undefined) {
-        q = q.limit(targetLimit);
+      if (targetLimitBig !== undefined) {
+        // SeekDB 按有符号 INT64 运算 LIMIT + OFFSET，防止 targetLimit 或 offset + targetLimit 溢出。
+        const effectiveLimitBig = targetLimitBig > remainingBig ? remainingBig : targetLimitBig;
+        q = q.limit(toSqlLimit(effectiveLimitBig));
       } else if (safeOffset !== undefined) {
-        // SeekDB 按有符号 64 位整数计算 LIMIT + OFFSET；安全整数偏移配 MAX_SAFE_INTEGER 留足加法余量，超大偏移按 INT64_MAX 扣减。
-        if (safeOffset <= Number.MAX_SAFE_INTEGER) {
-          q = q.limit(Number.MAX_SAFE_INTEGER);
-        } else {
-          const remaining = INT64_MAX - BigInt(safeOffset);
-          q = q.limit(sql<number>`${sql.raw(remaining.toString())}`);
-        }
+        // 安全整数偏移配 MAX_SAFE_INTEGER 留足加法余量，超大偏移按 OCEANBASE_INT64_MAX 扣减。
+        q = q.limit(
+          safeOffset <= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : toSqlLimit(remainingBig)
+        );
       }
-      if (safeOffset !== undefined) q = q.offset(safeOffset);
+      if (safeOffset !== undefined) q = q.offset(toSqlLimit(safeOffsetBig));
       return q;
     });
 
@@ -2256,7 +2262,13 @@ export class OceanBaseChatItemRepository
     if (scope.teamId !== undefined) query = query.where('team_id', '=', scope.teamId);
     query = query.orderBy('_id', 'desc');
     if (limit !== undefined && Number.isFinite(limit) && limit > 0) {
-      query = query.limit(Math.trunc(limit));
+      const limitBig = BigInt(Math.trunc(limit));
+      const clampedLimit = limitBig > OCEANBASE_INT64_MAX ? OCEANBASE_INT64_MAX : limitBig;
+      query = query.limit(
+        clampedLimit <= BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number(clampedLimit)
+          : sql<number>`${sql.raw(clampedLimit.toString())}`
+      );
     }
 
     const rows = await query.execute();
@@ -2551,6 +2563,8 @@ export class OceanBaseChatItemRepository
       return false;
     }
 
+    const limitBig = BigInt(limit);
+    const clampedLimit = limitBig > OCEANBASE_INT64_MAX ? OCEANBASE_INT64_MAX : limitBig;
     const rows = await executor
       .selectFrom(ChatItemTableName)
       .select('cite_collection_ids')
@@ -2559,7 +2573,11 @@ export class OceanBaseChatItemRepository
       .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
       .where('obj', '=', ChatRoleEnum.AI)
       .orderBy('_id', 'desc')
-      .limit(limit)
+      .limit(
+        clampedLimit <= BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number(clampedLimit)
+          : sql<number>`${sql.raw(clampedLimit.toString())}`
+      )
       .execute();
 
     const citedSet = new Set<string>();

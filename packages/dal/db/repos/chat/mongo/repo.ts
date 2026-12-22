@@ -52,7 +52,6 @@ import {
   MAX_APP_LOG_PAGE_LIMIT,
   MAX_CHAT_HISTORY_LIMIT,
   MAX_EXPIRED_CHAT_CLEANUP_LIMIT,
-  resolveChatAppLogSort,
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
@@ -803,7 +802,7 @@ export class MongoChatRepository
       runFirst: () =>
         this.model
           .find(filter, CHAT_HISTORY_LIST_PROJECTION, readOpts)
-          .sort({ top: -1, updateTime: -1, _id: -1 })
+          .sort({ top: -1, updateTime: -1 })
           .skip(safeOffset)
           .limit(safeLimit)
           .lean(),
@@ -1478,7 +1477,19 @@ export class MongoChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
-    const resolvedSort = resolveChatAppLogSort(sort);
+    const hasLegacyFilteredIndex =
+      Boolean(filter.tmbIds?.length) ||
+      filter.feedbackType === 'good' ||
+      filter.feedbackType === 'bad' ||
+      filter.errorFilter === 'has_error';
+    const updateDir: 1 | -1 = sort.updateTime === 1 ? 1 : -1;
+    // 既有 7 个过滤/局部索引均以 updateTime 结尾而不含 _id；仅在无过滤条件命中 { appId, updateTime, _id }、显式传 sort._id 或带游标时附加 _id，避免阻塞内存 SORT 回归。
+    const shouldAppendId =
+      sort._id !== undefined || filter.cursor !== undefined || !hasLegacyFilteredIndex;
+    const resolvedSort: Record<string, 1 | -1> = {
+      updateTime: updateDir,
+      ...(shouldAppendId ? { _id: sort._id === 1 || sort._id === -1 ? sort._id : updateDir } : {})
+    };
 
     const docs = await this.model
       .find(
@@ -1555,6 +1566,15 @@ export class MongoChatRepository
       maxLimit: 5000
     });
 
+    const hasLegacyFilteredIndex =
+      Boolean(filter.tmbIds?.length) ||
+      filter.feedbackType === 'good' ||
+      filter.feedbackType === 'bad' ||
+      filter.errorFilter === 'has_error';
+    const exportSort: Record<string, 1 | -1> =
+      filter.cursor !== undefined || !hasLegacyFilteredIndex
+        ? { updateTime: -1, _id: -1 }
+        : { updateTime: -1 };
     const cursor = this.model
       .find(
         mongoFilter,
@@ -1565,7 +1585,7 @@ export class MongoChatRepository
         },
         withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
-      .sort(resolveChatAppLogSort())
+      .sort(exportSort)
       .limit(safeLimit)
       .lean()
       .cursor({ batchSize: safeBatchSize });

@@ -859,6 +859,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`has_unread_good_feedback\` TINYINT(1) NULL,
   \`has_unread_bad_feedback\` TINYINT(1) NULL,
   \`error_count\` INT NOT NULL DEFAULT 0,
+  \`has_error\` TINYINT(1) GENERATED ALWAYS AS (CASE WHEN \`error_count\` > 0 THEN 1 ELSE 0 END) STORED NOT NULL,
   \`summary_llm_input_tokens\` DOUBLE NOT NULL DEFAULT 0,
   \`summary_llm_output_tokens\` DOUBLE NOT NULL DEFAULT 0,
   \`cleanup_id\` VARCHAR(24) NULL,
@@ -870,16 +871,16 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_chats_src_cleanup\` (\`source_type\`, \`app_id\`, \`cleanup_id\`),
   KEY \`fg_chats_utime_team\` (\`update_time\`, \`team_id\`),
   KEY \`fg_chats_retention_cursor\` (\`team_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_chats_tmb_app_del_top_utime\` (\`tmb_id\`, \`app_id\`, \`delete_time\`, \`top\`, \`update_time\`),
+  KEY \`fg_chats_tmb_app_del_top_utime\` (\`tmb_id\`, \`app_id\`, \`delete_time\`, \`top\`, \`update_time\`, \`_id\`),
   KEY \`fg_chats_pub_outlink_utime\` (\`publish_source_type\`, \`publish_source_id\`, \`out_link_uid\`, \`update_time\`),
   KEY \`fg_chats_app_utime_id\` (\`app_id\`, \`update_time\`, \`_id\`),
-  KEY \`fg_chats_app_tmb_utime\` (\`app_id\`, \`tmb_id\`, \`update_time\`),
+  KEY \`fg_chats_app_tmb_utime\` (\`app_id\`, \`tmb_id\`, \`update_time\`, \`_id\`),
   KEY \`fg_chats_app_outlink_tmb\` (\`app_id\`, \`out_link_uid\`, \`tmb_id\`),
-  KEY \`fg_chats_app_good_fb\` (\`app_id\`, \`has_good_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_bad_fb\` (\`app_id\`, \`has_bad_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_unread_good\` (\`app_id\`, \`has_unread_good_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_unread_bad\` (\`app_id\`, \`has_unread_bad_feedback\`, \`update_time\`),
-  KEY \`fg_chats_app_err_utime\` (\`app_id\`, \`error_count\`, \`update_time\`)
+  KEY \`fg_chats_app_good_fb\` (\`app_id\`, \`has_good_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_bad_fb\` (\`app_id\`, \`has_bad_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_unread_good\` (\`app_id\`, \`has_unread_good_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_unread_bad\` (\`app_id\`, \`has_unread_bad_feedback\`, \`update_time\`, \`_id\`),
+  KEY \`fg_chats_app_err_utime\` (\`app_id\`, \`has_error\`, \`update_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`chat_checkpoints\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -930,6 +931,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   KEY \`fg_ci_src_chat_data\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`data_id_hash\`, \`_id\`),
   KEY \`fg_ci_src_chat_del_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`delete_time\`, \`_id\`),
+  KEY \`fg_chatitem_src_app_chat_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`_id\`),
   KEY \`fg_ci_src_chat_obj_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`_id\`),
   KEY \`fg_ci_src_chat_ckpt_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`has_context_checkpoint\`, \`_id\`),
   KEY \`fg_ci_src_chat_plan_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`obj\`, \`has_plan\`, \`_id\`),
@@ -947,8 +949,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`data\` JSON NOT NULL,
   \`time\` DATETIME(3) NOT NULL,
   PRIMARY KEY (\`_id\`),
-  KEY \`fg_cir_src_chat_data_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`chat_item_data_id_hash\`, \`_id\`),
-  KEY \`fg_cir_team_time\` (\`team_id\`, \`time\`)
+  KEY \`fg_cir_src_chat_data_id\` (\`source_type\`, \`app_id\`, \`chat_id\`, \`chat_item_data_id_hash\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`chat_subagent_items\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -958,7 +959,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`root_source_type\` VARCHAR(32) NOT NULL,
   \`root_source_id\` VARCHAR(24) NOT NULL,
   \`root_chat_id\` VARBINARY(4096) NOT NULL,
-  \`root_chat_item_data_id\` VARBINARY(4096) NOT NULL,
+  \`root_chat_item_data_id\` MEDIUMTEXT NOT NULL,
   \`run_seq\` INT NOT NULL,
   \`parent_run_seq\` INT NULL,
   \`status\` VARCHAR(32) NULL,

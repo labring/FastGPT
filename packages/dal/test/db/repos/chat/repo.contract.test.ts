@@ -213,8 +213,7 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         .filter(
           (index) =>
             index.options?.name !== 'fg_chats_retention_cursor' &&
-            index.options?.name !== 'fg_chats_pending_cleanup' &&
-            index.options?.name !== 'fg_chats_history_page'
+            index.options?.name !== 'fg_chats_pending_cleanup'
         )
         .map(({ key, options }) => ({
           key,
@@ -351,16 +350,9 @@ describe('ChatRepository Phase 1A purity, schema & OceanBase guards', () => {
         collection: chatMongoCollection,
         legacyIndexes: LEGACY_CHAT_INDEXES
       });
-      expect(report.created).toHaveLength(3);
-      expect(liveIndexes).toHaveLength(20);
-      expect(liveIndexes.find((index) => index.name === 'fg_chats_history_page')?.key).toEqual({
-        tmbId: 1,
-        appId: 1,
-        deleteTime: 1,
-        top: -1,
-        updateTime: -1,
-        _id: -1
-      });
+      expect(report.created).toHaveLength(2);
+      expect(liveIndexes).toHaveLength(19);
+      expect(liveIndexes.find((index) => index.name === 'fg_chats_history_page')).toBeUndefined();
       expect(liveIndexes.find((index) => index.name === 'fg_chats_pending_cleanup')).toMatchObject({
         key: { cleanupId: 1 },
         partialFilterExpression: { cleanupId: { $exists: true } }
@@ -1718,14 +1710,96 @@ describe('ChatRepository live contract', () => {
             findSpy.mockRestore();
           }
 
+          await repo.syncFeedbackFlags({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'log-chat-0',
+            flags: {
+              hasGoodFeedback: true,
+              hasBadFeedback: true,
+              hasUnreadGoodFeedback: true,
+              hasUnreadBadFeedback: true
+            }
+          });
           const logPlan = await captureAndExplainMongoQuery({
             model,
             method: 'find',
-            run: () => repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 3 })
+            run: () => repo.listAppLogsPage({ filter, sort: { updateTime: -1 }, limit: 3 })
           });
           expect(logPlan.explain.hasCollscan).toBe(false);
           expect(logPlan.explain.hasSort).toBe(false);
           expect(logPlan.explain.usesIndex('appId_1_updateTime_-1__id_-1')).toBe(true);
+
+          const filteredMongoCases: Array<{
+            label: string;
+            extra: Partial<ChatAppLogFilter>;
+            indexName: string;
+          }> = [
+            {
+              label: 'tmbIds',
+              extra: { tmbIds: [tmbId] },
+              indexName: 'appId_1_tmbId_1_updateTime_-1'
+            },
+            {
+              label: 'good',
+              extra: { feedbackType: 'good' },
+              indexName: 'appId_1_hasGoodFeedback_1_updateTime_-1'
+            },
+            {
+              label: 'bad',
+              extra: { feedbackType: 'bad' },
+              indexName: 'appId_1_hasBadFeedback_1_updateTime_-1'
+            },
+            {
+              label: 'unreadGood',
+              extra: { feedbackType: 'good', unreadOnly: true },
+              indexName: 'appId_1_hasUnreadGoodFeedback_1_updateTime_-1'
+            },
+            {
+              label: 'unreadBad',
+              extra: { feedbackType: 'bad', unreadOnly: true },
+              indexName: 'appId_1_hasUnreadBadFeedback_1_updateTime_-1'
+            },
+            {
+              label: 'hasError',
+              extra: { errorFilter: 'has_error' },
+              indexName: 'appId_1_updateTime_-1__id_-1'
+            }
+          ];
+          for (const testCase of filteredMongoCases) {
+            const filteredPlan = await captureAndExplainMongoQuery({
+              model,
+              method: 'find',
+              run: () =>
+                repo.listAppLogsPage({
+                  filter: { ...filter, ...testCase.extra },
+                  sort: { updateTime: -1 },
+                  limit: 3
+                })
+            });
+            expect(filteredPlan.explain.hasCollscan, testCase.label).toBe(false);
+            expect(filteredPlan.explain.hasSort, testCase.label).toBe(false);
+            expect(filteredPlan.explain.usesIndex(testCase.indexName), testCase.label).toBe(true);
+          }
+
+          const exportFilteredPlan = await captureAndExplainMongoQuery({
+            model,
+            method: 'find',
+            run: async () => {
+              const stream = repo.openAppLogExportStream({
+                filter: { ...filter, feedbackType: 'good' },
+                needVersionName: false,
+                needVariables: false,
+                batchSize: 2
+              });
+              await Array.fromAsync(stream);
+            }
+          });
+          expect(exportFilteredPlan.explain.hasCollscan).toBe(false);
+          expect(exportFilteredPlan.explain.hasSort).toBe(false);
+          expect(
+            exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
+          ).toBe(true);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -1738,7 +1812,9 @@ describe('ChatRepository live contract', () => {
           });
           expect(historyPlan.explain.hasCollscan).toBe(false);
           expect(historyPlan.explain.hasSort).toBe(false);
-          expect(historyPlan.explain.usesIndex('fg_chats_history_page')).toBe(true);
+          expect(
+            historyPlan.explain.usesIndex('tmbId_1_appId_1_deleteTime_1_top_-1_updateTime_-1')
+          ).toBe(true);
 
           const pointLookupPlan = await captureAndExplainMongoQuery({
             model,
@@ -1764,8 +1840,20 @@ describe('ChatRepository live contract', () => {
         } else {
           await runCommonChecks();
 
+          await repo.syncFeedbackFlags({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'log-chat-0',
+            flags: {
+              hasGoodFeedback: true,
+              hasBadFeedback: true,
+              hasUnreadGoodFeedback: true,
+              hasUnreadBadFeedback: true
+            }
+          });
           const obDb = getObDb();
-          const baseNoiseRows = Array.from({ length: 80 }, (_, i) => ({
+          // Keep target tenant clearly in the minority (< 20%) so CBO index plans reflect production selectivity.
+          const baseNoiseRows = Array.from({ length: 480 }, (_, i) => ({
             _id: createEntityId(),
             team_id: createEntityId(),
             tmb_id: createEntityId(),
@@ -1782,7 +1870,9 @@ describe('ChatRepository live contract', () => {
             create_time: null,
             update_time: new Date(now.getTime() - i * 1000),
             delete_time: null,
-            error_count: 0,
+            error_count: i % 5 === 0 ? 1 : 0,
+            has_good_feedback: i % 7 === 0 ? 1 : null,
+            has_bad_feedback: i % 11 === 0 ? 1 : null,
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0
           }));
@@ -1810,10 +1900,13 @@ describe('ChatRepository live contract', () => {
             summary_llm_input_tokens: 0,
             summary_llm_output_tokens: 0
           }));
-          await obDb
-            .insertInto(ChatTableName)
-            .values([...baseNoiseRows, ...pendingCleanupRows])
-            .execute();
+          for (let i = 0; i < baseNoiseRows.length; i += 200) {
+            await obDb
+              .insertInto(ChatTableName)
+              .values(baseNoiseRows.slice(i, i + 200))
+              .execute();
+          }
+          await obDb.insertInto(ChatTableName).values(pendingCleanupRows).execute();
           await insertChatRow({
             teamId,
             tmbId,
@@ -1861,6 +1954,27 @@ describe('ChatRepository live contract', () => {
                 limit: 2
               })
             ).toHaveLength(2);
+            expect(
+              await repo.listAppLogsPage({
+                filter: { ...filter, errorFilter: 'has_error' },
+                sort: { updateTime: -1 },
+                limit: 2
+              })
+            ).toHaveLength(2);
+            expect(
+              await repo.listAppLogsPage({
+                filter: { ...filter, feedbackType: 'good' },
+                sort: { updateTime: -1 },
+                limit: 2
+              })
+            ).toHaveLength(1);
+            expect(
+              await repo.listAppLogsPage({
+                filter: { ...filter, feedbackType: 'bad', unreadOnly: true },
+                sort: { updateTime: -1 },
+                limit: 2
+              })
+            ).toHaveLength(1);
             // 6 log-chat-* + 101 pendingCleanupRows + 2 expired-page-* share appId inside the time window.
             expect(await repo.countAppLogs({ filter })).toBe(109);
             const exported = await Array.fromAsync(
@@ -2171,17 +2285,38 @@ describe('ChatRepository live contract', () => {
           const tablePlans = plans.filter(
             ({ sql: qSql }) => !/^\s*select\s+utc_timestamp\(/i.test(qSql)
           );
-          expect(tablePlans.length).toBeGreaterThanOrEqual(40);
+          expect(tablePlans.length).toBeGreaterThanOrEqual(43);
+
+          // Verify export stream page 2+ and listExpiredForCleanup page 2+ push down top-level update_time <= ?.
+          const exportCursorQueries = tablePlans.filter(
+            ({ sql: qSql }) =>
+              /^\s*select\b/i.test(qSql) &&
+              /`update_time`\s*<=\s*\?\s+and\s+\(`update_time`\s*<\s*\?/i.test(qSql)
+          );
+          expect(exportCursorQueries.length).toBeGreaterThanOrEqual(1);
+          const expiredCursorQueries = tablePlans.filter(({ sql: qSql }) =>
+            /`team_id`\s*=\s*\?\s+and\s+`update_time`\s*<\s*\?[\s\S]*`update_time`\s*<=\s*\?/i.test(
+              qSql
+            )
+          );
+          expect(expiredCursorQueries.length).toBeGreaterThanOrEqual(1);
+
           for (const { sql: qSql, plan } of tablePlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
             const whereIdx = qSql.search(/\bwhere\b/i);
             const whereClause = whereIdx >= 0 ? qSql.slice(whereIdx) : '';
+            const isDelete = /^\s*delete\s+from\s+`?chats`?/i.test(qSql);
+            if (isDelete) {
+              expect(plan, qSql).toMatch(/TABLE GET\|chats\b/i);
+              expect(plan, qSql).toMatch(/range_key\(\[chats\._id\]\)/i);
+              continue;
+            }
             const expectedIndex = (() => {
               if (/^\s*select\s+`cleanup_id`/i.test(qSql)) return /fg_chats_pending_cleanup/i;
               if (/`cleanup_id`\s*=\s*\?/i.test(whereClause)) return /fg_chats_src_cleanup/i;
               if (/^\s*select\s+distinct\s+`team_id`/i.test(qSql)) return /fg_chats_utime_team/i;
               if (/`_id`\s*=\s*\?/i.test(whereClause)) {
-                return /PRIMARY|range_key\(\[chats\._id\]\)/i;
+                return /range_key\(\[chats\._id\]\)/i;
               }
               if (/`team_id`\s*=\s*\?\s+and\s+`update_time`\s*<\s*\?/i.test(whereClause)) {
                 return /fg_chats_retention_cursor/i;
@@ -2194,6 +2329,15 @@ describe('ChatRepository live contract', () => {
                   ? /fg_chats_src_app_chat_u/i
                   : /fg_chats_tmb_app_del_top_utime/i;
               }
+              if (/`has_error`\s*=\s*\?/i.test(whereClause)) {
+                return /fg_chats_app_err_utime/i;
+              }
+              if (/`has_good_feedback`\s*=\s*\?/i.test(whereClause)) {
+                return /fg_chats_app_good_fb/i;
+              }
+              if (/`has_unread_bad_feedback`\s*=\s*\?/i.test(whereClause)) {
+                return /fg_chats_app_unread_bad/i;
+              }
               if (
                 /`app_id`\s*=\s*\?/i.test(whereClause) &&
                 /`tmb_id`\s+(?:=\s*\?|in\s*\()/i.test(whereClause) &&
@@ -2205,9 +2349,6 @@ describe('ChatRepository live contract', () => {
                 return /^\s*select\s+count\(\*\)/i.test(qSql)
                   ? /fg_chats_app_utime_id|fg_chats_src_app_chat_u/i
                   : /fg_chats_app_utime_id/i;
-              }
-              if (/^\s*delete\s+from\s+`?chats`?/i.test(qSql)) {
-                return /PRIMARY|range_key\(\[chats\._id\]\)|fg_chats_src_app_chat_u/i;
               }
               if (
                 /`app_id`\s*=\s*\?/i.test(whereClause) &&
@@ -2398,7 +2539,18 @@ describe('ChatRepository live contract', () => {
           limit: 2
         });
         expect(tiePage.total).toBe(2);
-        expect(tiePage.list.map((item) => item.chatId)).toEqual(['hist-tie-high', 'hist-tie-low']);
+        if (backend.dialect === 'oceanbase') {
+          expect(tiePage.list.map((item) => item.chatId)).toEqual([
+            'hist-tie-high',
+            'hist-tie-low'
+          ]);
+        } else {
+          // Mongo preserves legacy { top: -1, updateTime: -1 } index order without adding a shadow _id index.
+          expect(tiePage.list.map((item) => item.chatId).sort()).toEqual([
+            'hist-tie-high',
+            'hist-tie-low'
+          ]);
+        }
 
         // Must-Fix 7c: compareAndSetPublishSource maps target collision to DbUniqueConflictError on both engines.
         const guard = await repo.findPublishSourceGuardBySourceChatId({
@@ -3421,19 +3573,19 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         const tmbDescPages = [
           ...(await chatRepo.listAppLogsPage({
             filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1 },
+            sort: { updateTime: -1, _id: -1 },
             skip: 0,
             limit: 2
           })),
           ...(await chatRepo.listAppLogsPage({
             filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1 },
+            sort: { updateTime: -1, _id: -1 },
             skip: 2,
             limit: 2
           })),
           ...(await chatRepo.listAppLogsPage({
             filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1 },
+            sort: { updateTime: -1, _id: -1 },
             skip: 4,
             limit: 2
           }))
@@ -3448,7 +3600,7 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
         ]);
         const exportedOrder = await Array.fromAsync(
           chatRepo.openAppLogExportStream({
-            filter: { ...sortFilter, tmbIds: [tmbId] },
+            filter: sortFilter,
             needVersionName: false,
             needVariables: false,
             batchSize: 2
@@ -3783,12 +3935,180 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           });
           const cidPlans = await capture.explainQueries(cidCaptured);
           expect(cidPlans.length).toBeGreaterThanOrEqual(4);
-          for (const { sql: qSql, plan } of cidPlans) {
+          const cidSelectPlans = cidPlans.filter(({ sql: qSql }) => /^\s*select\b/i.test(qSql));
+          const cidDeletePlans = cidPlans.filter(({ sql: qSql }) => /^\s*delete\b/i.test(qSql));
+          expect(cidSelectPlans.length).toBeGreaterThanOrEqual(2);
+          expect(cidDeletePlans.length).toBeGreaterThanOrEqual(2);
+          for (const { sql: qSql, plan } of cidSelectPlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
-            expect(plan, qSql).toMatch(/fg_chats_src_app_chat_u|PRIMARY|range_key/i);
+            expect(plan, qSql).toMatch(/fg_chats_src_app_chat_u/i);
+          }
+          for (const { sql: qSql, plan } of cidDeletePlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/TABLE GET\|chats\b/i);
+            expect(plan, qSql).toMatch(/range_key\(\[chats\._id\]\)/i);
           }
         }, 120_000);
       }
+
+      it('validates listExpiredForCleanup cursors, projects only metadata.originIp, enforces PAD SPACE on sources/publishSourceType, and hydrates multi-shard log pages minimally', async () => {
+        const chatRepo = injectRepo(ChatRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const now = new Date('2026-10-15T12:00:00.000Z');
+
+        // 1. listExpiredForCleanup cursor validation matches applyKeysetCursor (throws RangeError / ZodError).
+        await expect(
+          chatRepo.listExpiredForCleanup({
+            teamId,
+            before: now,
+            after: { _id: 'not-a-valid-id', updateTime: now }
+          })
+        ).rejects.toThrow(RangeError);
+        await expect(
+          chatRepo.listExpiredForCleanup({
+            teamId,
+            before: now,
+            after: { _id: createEntityId(), updateTime: new Date('invalid') }
+          })
+        ).rejects.toThrow(RangeError);
+
+        // 2. metadata.originIp projection parity + strips huge extra metadata keys.
+        const seedMeta = async (
+          chatId: string,
+          updateOffsetMs: number,
+          metadata: Record<string, unknown> | null
+        ) => {
+          const updateTime = new Date(now.getTime() + updateOffsetMs);
+          await chatRepo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId,
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.online },
+              source: ChatSourceEnum.online,
+              now: updateTime
+            }
+          });
+          if (metadata !== null) {
+            await chatRepo.finalizeRound({
+              data: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId,
+                teamId,
+                tmbId,
+                variables: {},
+                metadata,
+                updateTime,
+                llmInputTokensDelta: 0,
+                llmOutputTokensDelta: 0,
+                errorCountDelta: 0
+              }
+            });
+          }
+        };
+        await seedMeta('meta-str', 1, { originIp: '123', extra: 'secret-large' });
+        await seedMeta('meta-num', 2, { originIp: 123, extra: 'secret-large' });
+        await seedMeta('meta-null-ip', 3, { originIp: null, extra: 'secret-large' });
+        await seedMeta('meta-empty', 4, { extra: 'secret-large' });
+        await seedMeta('meta-none', 5, null);
+
+        const filter: ChatAppLogFilter = {
+          appId,
+          dateStart: new Date(now.getTime() - HOUR_MS),
+          dateEnd: new Date(now.getTime() + HOUR_MS)
+        };
+        const pageRows = await chatRepo.listAppLogsPage({ filter, limit: 10 });
+        const pageByChat = new Map(pageRows.map((row) => [row.chatId, row]));
+        expect(pageByChat.get('meta-str')?.originIp).toBe('123');
+        expect(pageByChat.get('meta-num')?.originIp).toBe(123);
+        expect(pageByChat.get('meta-null-ip')?.originIp).toBeNull();
+        expect(Object.hasOwn(pageByChat.get('meta-empty')!, 'originIp')).toBe(false);
+        expect(Object.hasOwn(pageByChat.get('meta-none')!, 'originIp')).toBe(false);
+
+        const exportedRows = await Array.fromAsync(
+          chatRepo.openAppLogExportStream({
+            filter,
+            needVersionName: false,
+            needVariables: false,
+            batchSize: 10
+          })
+        );
+        const expByChat = new Map(exportedRows.map((row) => [row.chatId, row]));
+        expect(expByChat.get('meta-str')?.metadata).toEqual({ originIp: '123' });
+        expect(expByChat.get('meta-num')?.metadata).toEqual({ originIp: 123 });
+        expect(expByChat.get('meta-null-ip')?.metadata).toEqual({ originIp: null });
+        expect(expByChat.get('meta-empty')?.metadata).toEqual({});
+        expect(Object.hasOwn(expByChat.get('meta-str')!.metadata!, 'extra')).toBe(false);
+
+        // 3. PAD SPACE exact matching on sources / publishSourceType.
+        const paddedSource = `${ChatSourceEnum.online} ` as ChatSourceEnum;
+        expect(
+          await chatRepo.listAppLogsPage({ filter: { ...filter, sources: [paddedSource] } })
+        ).toEqual([]);
+        expect(
+          await chatRepo.listHistoryPage({
+            scope: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              teamId,
+              tmbId,
+              publishSourceType: paddedSource
+            }
+          })
+        ).toEqual({ list: [], total: 0 });
+        expect(
+          await chatRepo.listHistoryPage({
+            scope: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              teamId,
+              tmbId,
+              sources: [paddedSource]
+            }
+          })
+        ).toEqual({ list: [], total: 0 });
+
+        // 4. Multi-shard listAppLogsPage (>500 tmbIds) fetches minimal keys per shard and hydrates only winning IDs.
+        const multiTmbIds = [tmbId, ...Array.from({ length: 500 }, () => createEntityId())];
+        if (backend.dialect === 'oceanbase') {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatDatabase>;
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatRepoToken
+          });
+          const captured = await capture.captureNonTx(async () => {
+            const multiRows = await chatRepo.listAppLogsPage({
+              filter: { ...filter, tmbIds: multiTmbIds },
+              skip: 1,
+              limit: 2
+            });
+            expect(multiRows.map((row) => row.chatId)).toEqual(['meta-empty', 'meta-null-ip']);
+            expect(multiRows[1]?.originIp).toBeNull();
+          });
+          expect(captured).toHaveLength(3);
+          expect(captured[0]!.sql).toMatch(/^\s*select\s+`_id`,\s*`update_time`/i);
+          expect(captured[1]!.sql).toMatch(/^\s*select\s+`_id`,\s*`update_time`/i);
+          expect(captured[2]!.sql).not.toMatch(/,\s*`metadata`\s*(?:,|\bfrom\b)/i);
+          expect(captured[2]!.sql).toMatch(/JSON_EXTRACT\(metadata,\s*'\$\.originIp'\)/i);
+          expect(captured[2]!.parameters).toHaveLength(2);
+        } else {
+          const multiRows = await chatRepo.listAppLogsPage({
+            filter: { ...filter, tmbIds: multiTmbIds },
+            sort: { updateTime: -1, _id: -1 },
+            skip: 1,
+            limit: 2
+          });
+          expect(multiRows.map((row) => row.chatId)).toEqual(['meta-empty', 'meta-null-ip']);
+        }
+      });
     });
   }
 });
