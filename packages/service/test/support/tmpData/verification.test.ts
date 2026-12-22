@@ -994,7 +994,9 @@ describe('tmp data verification wrapper', () => {
         txSpy.calls.some(
           (call) =>
             call.callbackRan &&
-            call.repos.some((repo) => repo === AppRepoToken || repo === DatasetRepoToken)
+            call.repos.some(
+              (repo) => repo === DatasetCollectionRepoToken || repo === DatasetRepoToken
+            )
         )
       ).toBe(false);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();

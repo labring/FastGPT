@@ -1,6 +1,16 @@
 import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import { addModelTestModel, getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi
+} from 'vitest';
 import handler from '@/pages/api/core/dataset/createWithFiles';
 import { createHybridS3TtlRuntime } from '#fastgpt/app/test/utils/hybridS3TtlRuntime';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -17,6 +27,7 @@ import * as collectionController from '@fastgpt/service/core/dataset/collection/
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import type {
   CreateDatasetWithFilesBody,
   CreateDatasetWithFilesResponse
@@ -24,6 +35,7 @@ import type {
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
+import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { getFakeUsers } from '@test/datas/users';
 import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
@@ -378,6 +390,18 @@ const hybridRuntime = createHybridS3TtlRuntime();
 describe('createWithFiles S3-TTL hybrid mode boundary', () => {
   beforeAll(() => hybridRuntime.setup(), 60_000);
 
+  beforeEach(() => {
+    // 套餐读取与 S3-TTL 事务边界无关；隔离套餐仓储 OB 读取，避免无表/无实库时提前打断目标事务断言。
+    vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
+      [SubTypeEnum.standard]: undefined
+    });
+    vi.spyOn(walletSubUtils, 'getTeamPlanStatus').mockResolvedValue({
+      totalPoints: null,
+      usedPoints: null,
+      datasetMaxSize: null
+    });
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await hybridRuntime.resetAfterEach();
@@ -401,6 +425,7 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
 
     await hybridRuntime.withHybridOceanBaseMongoRuntime(
       async () => {
+        const callStart = txCalls.length;
         const res = await Call<
           CreateDatasetWithFilesBody,
           Record<string, never>,
@@ -414,7 +439,9 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
         });
 
         expect(res.code).toBe(500);
-        const createDatasetTx = txCalls.find((call) => call.repos.includes(DatasetRepoToken));
+        const createDatasetTx = txCalls
+          .slice(callStart)
+          .find((call) => call.repos.includes(DatasetRepoToken));
         expect(createDatasetTx).toBeDefined();
         expect(createDatasetTx!.callbackRan).toBe(false);
         expect(createDatasetTx!.error).toBeInstanceOf(DbConfigurationError);
@@ -468,6 +495,7 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
               }));
 
         try {
+          const failStart = txCalls.length;
           const failed = await Call<
             CreateDatasetWithFilesBody,
             Record<string, never>,
@@ -481,7 +509,7 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
           });
 
           expect(failed.code).toBe(500);
-          const s3Tx = txCalls.find((call) => call.repos.includes(S3TtlRepoToken));
+          const s3Tx = txCalls.slice(failStart).find((call) => call.repos.includes(S3TtlRepoToken));
           expect(s3Tx).toBeDefined();
           expect(s3Tx!.callbackRan).toBe(false);
           expect(s3Tx!.error).toBeInstanceOf(DbConfigurationError);

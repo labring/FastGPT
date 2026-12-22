@@ -126,7 +126,6 @@ import { resourcePermissionMongoCollection } from './resourcePermission/mongo/sc
 import { RESOURCE_PERMISSION_OCEANBASE_DDL } from './resourcePermission/oceanbase/table';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { S3_DOWNLOAD_ALIAS_OCEANBASE_DDL } from './s3DownloadAlias/oceanbase/table';
-import { usageTaskMongoCollection } from './usageTask/mongo/schema';
 import { vectorTaskMongoCollection } from './vectorTask/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { S3_TTL_OCEANBASE_DDL } from './s3Ttl/oceanbase/table';
@@ -149,6 +148,7 @@ import { SYSTEM_PLUGIN_TOOL_TAG_OCEANBASE_DDL } from './systemPluginToolTag/ocea
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { TEAM_AUDIT_OCEANBASE_DDL } from './teamAudit/oceanbase/table';
 import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
+import { TEAM_DISCOUNT_COUPON_OCEANBASE_DDL } from './teamDiscountCoupon/oceanbase/table';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL } from './teamInstalledPlugin/oceanbase/table';
 import { teamMongoCollection } from './team/mongo/schema';
@@ -156,14 +156,20 @@ import { TEAM_OCEANBASE_DDL } from './team/oceanbase/table';
 import { teamMemberMongoCollection } from './teamMember/mongo/schema';
 import { TEAM_MEMBER_OCEANBASE_DDL } from './teamMember/oceanbase/table';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
+import { TEAM_SUB_COUPON_OCEANBASE_DDL } from './teamSubCoupon/oceanbase/table';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
+import { TEAM_SUBSCRIPTION_OCEANBASE_DDL } from './teamSubscription/oceanbase/table';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
 import { TRACK_OCEANBASE_DDL } from './track/oceanbase/table';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 import { usageMongoCollection } from './usage/mongo/schema';
+import { USAGE_OCEANBASE_DDL } from './usage/oceanbase/table';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
+import { USAGE_ITEM_OCEANBASE_DDL } from './usageItem/oceanbase/table';
+import { usageTaskMongoCollection } from './usageTask/mongo/schema';
+import { USAGE_TASK_OCEANBASE_DDL } from './usageTask/oceanbase/table';
 import { userMongoCollection } from './user/mongo/schema';
 import { USER_OCEANBASE_DDL } from './user/oceanbase/table';
 import { userAccountMongoCollection } from './userAccount/mongo/schema';
@@ -327,5 +333,11 @@ export const coreOceanBaseDdls: readonly string[] = [
   MODEL_STATUS_PROBE_RECORD_OCEANBASE_DDL,
   AI_MODEL_CATALOG_OCEANBASE_DDL,
   AI_MODEL_CATALOG_PENDING_SCAN_OCEANBASE_DDL,
-  AI_MODEL_OCEANBASE_DDL
+  AI_MODEL_OCEANBASE_DDL,
+  TEAM_DISCOUNT_COUPON_OCEANBASE_DDL,
+  TEAM_SUB_COUPON_OCEANBASE_DDL,
+  TEAM_SUBSCRIPTION_OCEANBASE_DDL,
+  USAGE_OCEANBASE_DDL,
+  USAGE_ITEM_OCEANBASE_DDL,
+  USAGE_TASK_OCEANBASE_DDL
 ];

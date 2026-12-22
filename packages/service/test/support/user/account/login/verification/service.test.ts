@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -342,7 +343,7 @@ describe('login verification service', () => {
 
     await withHybridOceanBaseMongoRuntime(
       async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
-        // TmpData 已适配 OceanBase；此处模拟无执行器的混合运行时测试事务预检，仅桩化事务外 getLoginChallenge 读取。
+        // TmpData 与 COMPLETE_PASSWORD_LOGIN_TX_REPOS 均已支持 OceanBase；混入 Mongo-only 仓储验证混合模式在回调前拒绝，仅桩化事务外 getLoginChallenge 读取。
         const getSpy = vi.spyOn(verification, 'get').mockResolvedValueOnce({
           userId: '507f1f77bcf86cd799439011',
           username: 'hybrid-verify@example.com',
@@ -356,7 +357,7 @@ describe('login verification service', () => {
             {
               challenge: challenge.challenge,
               code: '123456',
-              repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+              repos: [...COMPLETE_PASSWORD_LOGIN_TX_REPOS, DatasetRepoToken]
             },
             handler
           );
