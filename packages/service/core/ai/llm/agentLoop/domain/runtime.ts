@@ -1,7 +1,5 @@
-import type {
-  ChatCompletionCreateParams,
-  ChatCompletionMessageToolCall
-} from '@fastgpt/global/core/ai/llm/type';
+import type { ChatCompletionCreateParams } from 'openai/resources';
+import type { ChatCompletionMessageToolCall } from '@fastgpt/global/core/ai/llm/type';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { FileClassificationContext } from '../../../../../common/file/classification';

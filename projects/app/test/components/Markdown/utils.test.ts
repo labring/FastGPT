@@ -242,7 +242,11 @@ describe('Markdown utils', () => {
       ['- ~~删除', '- ~~删除~~'],
       ['- ~~删除~', '- ~~删除~~'],
       ['- `代码', '- `代码`'],
-      ['- $$x^2', '- $$x^2$$']
+      ['- $$x^2', '- $$x^2$$'],
+      ['$$\nx^2', '$$\nx^2\n$$'],
+      ['$$\nx^2\n', '$$\nx^2\n$$'],
+      ['$$\nx^2\n$', '$$\nx^2\n$$'],
+      ['`$$x^2`', '`$$x^2`']
     ])('should complete streaming inline syntax %s', (source, expected) => {
       expect(prepareStreamingMarkdown(source)).toBe(expected);
     });
