@@ -24,9 +24,10 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
 2. **反过度抽象，对齐已合入标杆**
    - 严禁在单个 PR 内自研通用「Mongo Filter → SQL 翻译器」、动态字段映射 DSL、装饰器或额外的中间抽象基类。
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
-3. **单 PR 改动面严格收敛**
+3. **单 PR 改动面严格收敛与 MongoDB 零改动红线**
    - OceanBase 适配 PR 的改动面限定为：目标域 `oceanbase/{table.ts,repo.ts}`、`repo.ts` 双引擎挂载、`registry.ts` 与版本化 `migrations/registry.ts` 登记、目标域 `repo.contract.test.ts` 启用 SeekDB 后端、从 `PENDING_OCEANBASE_REPOS` 移除该域，以及同事务全量适配后的 `{ dialect: 'mongo' }` 方言收尾。
-   - 严禁在 OB 适配 PR 中顺带改造无关业务逻辑、放宽或收紧未涉及的 `repo.type.ts` 契约或顺手重构 `mongo/` 既有实现；发现存量 Mongo 业务缺陷应记录并另开独立修复 PR。
+   - **非必要严禁修改任何 MongoDB 内容（硬红线）**：OceanBase DAL 改造属于存储引擎适配，**禁止**为规避 OceanBase 事务/批量/索引限制反过来改动 MongoDB——包括禁止新建 MongoDB 集合（`mongoCollectionNames.ts` / 新 `mongo/schema.ts`）、禁止修改既有 `**/mongo/schema.ts` 的字段结构或索引声明、禁止无充分依据改动既有 `**/mongo/repo.ts` 行为。遇到 OceanBase 侧约束须在 OceanBase 仓储、DDL/索引或上层编排层解决；确属存量 Mongo 缺陷、独立业务需求或双引擎契约必须对齐且无法单侧消解时，须拆分独立非 OB PR 或先获维护者明确批准，严禁在 OB PR 中静默夹带。
+   - 严禁在 OB 适配 PR 中顺带改造无关业务逻辑或放宽/收紧未涉及的 `repo.type.ts` 契约。
 4. **方法与契约 1:1 对称，零预测性方法**
    - `oceanbase/repo.ts` 实现 `repo.type.ts` 声明的全部公开方法，入参默认值、返回 DTO 字段集合、`null`/`undefined` 形态、非法 ID 早退、排序/分页边界与唯一冲突类型必须与同域 `mongo/repo.ts` 100% 一致；严禁为 SQL 方便新增无生产调用方的预测性方法。
 5. **多轮修复防发散与减法重构铁律（严禁叠补丁）**
@@ -198,5 +199,6 @@ MySQL / OceanBase 的 `utf8mb4_bin` 按 `PAD SPACE` 规则忽略尾部空格（`
      - 测试中统一通过 `explainQueries(..., { allowedUnfilteredFullScans: { exactCount: [...], reversePagination: [...] } })`、`assertOceanBasePlanNoFullTableScan(..., { allowedUnfilteredFullScans: ... })` 或 `assertOceanBaseExplainEntries({ ..., allowedUnfilteredFullScans })` 显式启用，仅声明目标表（可选 `indexNames` 收紧到具体 `fg_*`，省略时接受该表任意 `fg_*` 二级索引）；任何带 `WHERE` 的过滤查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的扫描仍一律拒绝 `TABLE FULL SCAN`。
 3. **混合模式测试夹具解耦**：使用 `createHybridOceanBaseMongoTestHarness`（不注入 `oceanBaseExecutorResolver`）测试 API/Service 预检或降级时，须 mock 与被测链路无关的上游鉴权/读服务（如 `authApp`、`assertAuthModels`），防止并行 PR 将权限域（如 `groupMember`/`orgMember`）适配 OB 后导致测试在到达目标断言前报未注册执行器失败。
 4. **对抗自检与静态门禁**：
+   - **MongoDB 零改动复核**：提交前检查 `git diff --name-status upstream/main..HEAD`，确认未新建或修改任何 `**/mongo/schema.ts`（字段/索引）、`mongoCollectionNames.ts` 及无必要修改的 `**/mongo/repo.ts`；若确有必需的最小只读/契约对齐改动，须在 PR 正文写明必要性、影响面与未改动 Mongo 表结构/索引的核验依据。
    - 提交前按 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检命中的全部对抗场景（`NO_BACKSLASH_ESCAPES` 全链路写/JSON/读、`PAD SPACE` 尾部空格、参数预算、极值日期/非 BMP/64KB 容量、TTL 碰撞与写后回查、父子快照与全量 `EXPLAIN`）。
    - 门禁必跑：`pnpm --filter @fastgpt/dal typecheck`（涉 App/Pro 加跑对应 `typecheck`）、`pnpm typecheck:test --diff upstream/main`、变更文件 `eslint --max-warnings=0`、`packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`（涉 Pro 加跑 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1` 下的 Pro 守卫）。
