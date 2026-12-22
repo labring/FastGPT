@@ -7,6 +7,7 @@ import {
   normalizeEntityId,
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   type AppListSortEnum,
@@ -18,7 +19,6 @@ import type { AppModelIssue } from '@fastgpt/global/core/ai/model/issue';
 import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
-  hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
@@ -3108,11 +3108,7 @@ export class OceanBaseAppRepository
               .selectFrom(AppModelIssueTableName)
               .select(sql<number>`1`.as('matched'))
               .whereRef(`${AppModelIssueTableName}.app_id`, '=', `${AppTableName}._id`)
-              .where(
-                `${AppModelIssueTableName}.model_id_hash`,
-                'in',
-                modelChunk.map(hashOceanBaseUtf8Sha256)
-              )
+              .where(`${AppModelIssueTableName}.model_id_hash`, 'in', modelChunk.map(hashStr))
               .where(
                 sql<boolean>`CAST(${sql.ref(`${AppModelIssueTableName}.model_id`)} AS BINARY) IN (${sql.join(
                   modelChunk.map(sqlOceanBaseBinary)

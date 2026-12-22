@@ -6,12 +6,12 @@ import {
   toUniqueEntityIds,
   toUniqueNormalizedIds
 } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { AppResourcesSchema, type AppResource } from '@fastgpt/global/core/app/type';
 import {
   chunkOceanBaseByParamBudget,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
-  hashOceanBaseUtf8Sha256,
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
@@ -412,7 +412,7 @@ export class OceanBaseAppVersionRepository
             )
             .where(`${AppVersionResourceTableName}.resource_type`, '=', 'model');
           if (lowerModelIdChunk !== undefined) {
-            const hashes = lowerModelIdChunk.map(hashOceanBaseUtf8Sha256);
+            const hashes = lowerModelIdChunk.map(hashStr);
             existsQuery = existsQuery
               .where(`${AppVersionResourceTableName}.resource_id_lower_hash`, 'in', hashes)
               .where(
@@ -1302,7 +1302,7 @@ export class OceanBaseAppVersionRepository
                             inner(
                               `${AppVersionResourceTableName}.resource_id_lower_hash`,
                               'in',
-                              segment.ids.map(hashOceanBaseUtf8Sha256)
+                              segment.ids.map(hashStr)
                             ),
                             sql<boolean>`CAST(LOWER(${sql.ref(`${AppVersionResourceTableName}.resource_id`)}) AS BINARY) IN (${sql.join(
                               segment.ids.map(sqlOceanBaseBinary)
@@ -1317,7 +1317,7 @@ export class OceanBaseAppVersionRepository
                             inner(
                               `${AppVersionResourceTableName}.resource_id_hash`,
                               'in',
-                              segment.ids.map(hashOceanBaseUtf8Sha256)
+                              segment.ids.map(hashStr)
                             ),
                             sql<boolean>`CAST(${sql.ref(`${AppVersionResourceTableName}.resource_id`)} AS BINARY) IN (${sql.join(
                               segment.ids.map(sqlOceanBaseBinary)

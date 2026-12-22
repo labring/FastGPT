@@ -17,7 +17,6 @@ import {
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
-  hashOceanBaseUtf8Sha256,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
@@ -1769,14 +1768,14 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       const likeMatchedDefault = await repo.findByCodePrefix('a!100%_\\b');
       expect(likeMatchedDefault.map((row) => row._id)).toEqual([singleBackslashHitId]);
 
-      // hashOceanBaseUtf8Sha256 与 SeekDB SHA2(col, 256) 在 ASCII / 中文 / 非 BMP 字符上逐字节一致
+      // hashStr 与 SeekDB SHA2(col, 256) 在 ASCII / 中文 / 非 BMP 字符上逐字节一致
       for (const sample of ['a!100%_\\b1', '模型-中文', 'z-😀', 'z-\uFFFF']) {
         const dbHashRow = (
           await sql<{
             digest: string;
           }>`SELECT SHA2(${sqlOceanBaseUtf8Bin(sample)}, 256) AS digest`.execute(harness.db)
         ).rows[0];
-        expect(dbHashRow?.digest).toBe(hashOceanBaseUtf8Sha256(sample));
+        expect(dbHashRow?.digest).toBe(hashStr(sample));
       }
 
       // 在同一事务连接切换为 NO_BACKSLASH_ESCAPES 后，sqlLikeWithEscape 与 sqlOceanBaseUtf8Bin 仍无损匹配单反斜杠记录

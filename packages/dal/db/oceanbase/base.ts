@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   sql,
   type ExpressionBuilder,
@@ -375,12 +374,6 @@ const isSameClaimCursor = <TKey>(prev: TKey | undefined, next: TKey): boolean =>
  * 不使用反斜杠作为转义符，避免 `NO_BACKSLASH_ESCAPES` 会话与 `mysql2` 文本协议组合触发 `errno 1210`。
  */
 export const escapeOceanBaseLikePattern = (value: string): string => value.replace(/[!%_]/g, '!$&');
-
-/**
- * 计算字符串在 UTF-8 编码下的小写十六进制 SHA-256 摘要，与 OceanBase `SHA2(col, 256)` 生成列对齐。
- */
-export const hashOceanBaseUtf8Sha256 = (value: string): string =>
-  createHash('sha256').update(value, 'utf8').digest('hex');
 
 /**
  * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 区分大小写 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
