@@ -13,12 +13,12 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TimerLockRepoToken } from '@fastgpt/dal/db/repos/timerLock/repo';
 import { DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/timerLock/repo.type';

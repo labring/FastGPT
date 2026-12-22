@@ -25,11 +25,11 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';

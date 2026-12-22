@@ -11,10 +11,10 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';

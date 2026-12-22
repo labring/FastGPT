@@ -380,21 +380,23 @@ describe('OB-1 mixed-mode transaction routing & cache invalidation regressions',
       })
     ).rejects.toBeInstanceOf(DbConfigurationError);
 
-    await expect(
-      runInTransaction(callback, {
-        repos: [
-          AgentSkillRepoToken,
-          AgentSkillsVersionRepoToken,
-          ResourcePermissionRepoToken,
-          S3TtlRepoToken,
-          ImageRepoToken
-        ]
-      })
-    ).rejects.toBeInstanceOf(DbConfigurationError);
-
     expect(callback).not.toHaveBeenCalled();
     expect(obTxOptions).toHaveLength(0);
     expect(obQueries).toHaveLength(0);
+    expect(mongoTxEvents).toHaveLength(0);
+
+    // #9151 完成 AgentSkill 与 AgentSkillsVersion 适配后，该组合全量支持 OceanBase，直接路由至 OceanBase 事务。
+    await runInTransaction(callback, {
+      repos: [
+        AgentSkillRepoToken,
+        AgentSkillsVersionRepoToken,
+        ResourcePermissionRepoToken,
+        S3TtlRepoToken,
+        ImageRepoToken
+      ]
+    });
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(obTxOptions).toHaveLength(1);
     expect(mongoTxEvents).toHaveLength(0);
   });
 });
