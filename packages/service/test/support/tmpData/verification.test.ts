@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
-import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
@@ -652,6 +650,7 @@ describe('tmp data verification wrapper', () => {
   });
 
   it('routes OB-capable material consumption (pure, +User, +UserAccount) to OceanBase and fails closed before callback when mixing Mongo-only repos in hybrid mode', async () => {
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const pureKey = 'hybrid-pure-material';
     const userKey = 'hybrid-user-material';
     const accountKey = 'hybrid-account-material';
@@ -747,7 +746,7 @@ describe('tmp data verification wrapper', () => {
         const singleAttempt = verification.consumeInTransaction(
           { scene: 'login', type: 'code', key: singleMixKey, match: { code: '111111' } },
           singleHandler,
-          { repos: [DatasetCollectionRepoToken] }
+          { repos: [mongoOnlyTestRepoToken] }
         );
         await expect(singleAttempt).rejects.toThrow(DbConfigurationError);
         await expect(singleAttempt).rejects.toThrow(
@@ -759,7 +758,7 @@ describe('tmp data verification wrapper', () => {
         const manyAttempt = verification.consumeManyInTransaction(
           [{ scene: 'login', type: 'code', key: manyMixKey, match: { code: '222222' } }],
           manyHandler,
-          { repos: [DatasetRepoToken] }
+          { repos: [mongoOnlyTestRepoToken] }
         );
         await expect(manyAttempt).rejects.toThrow(DbConfigurationError);
         await expect(manyAttempt).rejects.toThrow(
@@ -768,9 +767,7 @@ describe('tmp data verification wrapper', () => {
         expect(manyHandler).not.toHaveBeenCalled();
 
         expect(
-          hasCallbackExecuted((call) =>
-            call.repos.some((r) => r === DatasetCollectionRepoToken || r === DatasetRepoToken)
-          )
+          hasCallbackExecuted((call) => call.repos.some((r) => r === mongoOnlyTestRepoToken))
         ).toBe(false);
         expect(oceanBaseTxSpy).toHaveBeenCalledTimes(3);
         expect(mongoStartSessionSpy).not.toHaveBeenCalled();
@@ -978,25 +975,21 @@ describe('tmp data verification wrapper', () => {
         verification.consumeInTransaction(
           { scene: 'login', type: 'code', key: singleMixKey, match: { code: '333333' } },
           mixHandler,
-          { repos: [DatasetCollectionRepoToken] }
+          { repos: [mongoOnlyTestRepoToken] }
         )
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         verification.consumeManyInTransaction(
           [{ scene: 'login', type: 'code', key: manyMixKey, match: { code: '444444' } }],
           mixHandler,
-          { repos: [DatasetRepoToken] }
+          { repos: [mongoOnlyTestRepoToken] }
         )
       ).rejects.toThrow(DbConfigurationError);
 
       expect(mixHandler).not.toHaveBeenCalled();
       expect(
         txSpy.calls.some(
-          (call) =>
-            call.callbackRan &&
-            call.repos.some(
-              (repo) => repo === DatasetCollectionRepoToken || repo === DatasetRepoToken
-            )
+          (call) => call.callbackRan && call.repos.some((repo) => repo === mongoOnlyTestRepoToken)
         )
       ).toBe(false);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();

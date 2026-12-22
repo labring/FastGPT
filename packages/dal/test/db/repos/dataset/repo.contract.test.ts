@@ -2265,8 +2265,8 @@ describe.each(obBackends)(
           delete_time: new Date('2020-01-02T00:00:00.000Z')
         }
       });
-      // 过期重建任务样本用于验证 fg_ds_rebuild_task_upd 索引扫描。
-      const staleRebuildId = createEntityId();
+      // 过期重建任务同毫秒跨页扫描样本（50 + 1）及新鲜/软删对照，验证 fg_ds_rebuild_task_upd 两页游标 OR 扫描。
+      const staleRebuildAt = new Date('2020-01-02T00:00:00.123Z');
       const staleRebuildPayload = {
         kind: 'embedding' as const,
         runId: 'rebuild-run-1',
@@ -2276,19 +2276,54 @@ describe.each(obBackends)(
         tmbId,
         disableImageIndex: false
       };
+      const staleRebuildIds = Array.from({ length: 51 }, () => createEntityId()).sort();
+      for (const rebuildId of staleRebuildIds) {
+        await ctx.insertRawRow({
+          table: DatasetTableName,
+          row: {
+            _id: rebuildId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            type: DatasetTypeEnum.dataset,
+            name: 'Stale Rebuild Task DS',
+            rebuild_task_json: JSON.stringify(staleRebuildPayload),
+            rebuild_task_run_id: Buffer.from(staleRebuildPayload.runId, 'utf8'),
+            rebuild_task_step: staleRebuildPayload.step,
+            rebuild_task_updated_at: staleRebuildAt,
+            delete_time: null
+          }
+        });
+      }
+      const freshRebuildId = createEntityId();
       await ctx.insertRawRow({
         table: DatasetTableName,
         row: {
-          _id: staleRebuildId,
+          _id: freshRebuildId,
           team_id: teamId,
           tmb_id: tmbId,
           type: DatasetTypeEnum.dataset,
-          name: 'Stale Rebuild Task DS',
+          name: 'Fresh Rebuild Task DS',
           rebuild_task_json: JSON.stringify(staleRebuildPayload),
-          rebuild_task_run_id: Buffer.from('rebuild-run-1', 'utf8'),
-          rebuild_task_step: 1,
-          rebuild_task_updated_at: new Date('2020-01-01T00:00:00.000Z'),
+          rebuild_task_run_id: Buffer.from(staleRebuildPayload.runId, 'utf8'),
+          rebuild_task_step: staleRebuildPayload.step,
+          rebuild_task_updated_at: new Date(),
           delete_time: null
+        }
+      });
+      const deletedRebuildId = createEntityId();
+      await ctx.insertRawRow({
+        table: DatasetTableName,
+        row: {
+          _id: deletedRebuildId,
+          team_id: teamId,
+          tmb_id: tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'Deleted Rebuild Task DS',
+          rebuild_task_json: JSON.stringify(staleRebuildPayload),
+          rebuild_task_run_id: Buffer.from(staleRebuildPayload.runId, 'utf8'),
+          rebuild_task_step: staleRebuildPayload.step,
+          rebuild_task_updated_at: staleRebuildAt,
+          delete_time: new Date('2020-01-03T00:00:00.000Z')
         }
       });
 
@@ -2554,6 +2589,7 @@ describe.each(obBackends)(
       await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetAncestorTableName}\``).execute(executor);
 
+      const dsPkPattern = /TABLE GET\s*\|\s*datasets\s*\|/;
       const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
         executor,
         repoToken: DatasetRepoToken
@@ -2653,12 +2689,30 @@ describe.each(obBackends)(
           }
         },
         {
-          name: 'iterateRebuildTasks',
+          name: 'iterateRebuildTasks(multi-page same-ms)',
+          minQueries: 2,
           expectedIndex: /fg_ds_rebuild_task_upd/,
           run: async () => {
             const result = await Array.fromAsync(repo.iterateRebuildTasks(600000));
-            expect(result.map((row) => row._id)).toEqual([staleRebuildId]);
-            expect(result[0]?.rebuildTask).toMatchObject(staleRebuildPayload);
+            expect(result.map((row) => row._id)).toEqual(staleRebuildIds);
+            expect(result.map((row) => row._id)).not.toContain(freshRebuildId);
+            expect(result.map((row) => row._id)).not.toContain(deletedRebuildId);
+            expect(result.length).toBe(51);
+            expect(result[0]?.rebuildTask).toMatchObject({
+              ...staleRebuildPayload,
+              updatedAt: staleRebuildAt
+            });
+          }
+        },
+        {
+          name: 'findRebuildTask',
+          expectedIndex: dsPkPattern,
+          run: async () => {
+            const result = await repo.findRebuildTask({
+              teamId,
+              datasetId: staleRebuildIds[0]!
+            });
+            expect(result).toEqual({ ...staleRebuildPayload, updatedAt: staleRebuildAt });
           }
         },
         {
@@ -2714,7 +2768,6 @@ describe.each(obBackends)(
           ancestorIds: [rootFolder._id]
         }
       });
-      const dsPkPattern = /TABLE GET\s*\|\s*datasets\s*\|/;
       const dsPkOrAncestorPattern =
         /TABLE GET\s*\|\s*datasets\s*\||TABLE (?:GET|RANGE SCAN)\s*\|\s*dataset_ancestors\s*\||fg_ds_anc_team_anc/;
       const writeTargets: Array<{
@@ -2805,6 +2858,33 @@ describe.each(obBackends)(
                 enable: true,
                 progress: { ...staleTaskPayload.progress, step: 3 }
               },
+              tx
+            }),
+          assertResult: (result) => expect(result).toBe(true)
+        },
+        {
+          name: 'advanceRebuildTask',
+          expectedIndex: dsPkPattern,
+          requiredSqlOps: [/^\s*update\b/i],
+          run: (tx) =>
+            repo.advanceRebuildTask({
+              teamId,
+              datasetId: staleRebuildIds[0]!,
+              expected: staleRebuildPayload,
+              next: { ...staleRebuildPayload, step: 2 },
+              tx
+            }),
+          assertResult: (result) => expect(result).toBe(true)
+        },
+        {
+          name: 'lockForIndexWrite',
+          expectedIndex: dsPkPattern,
+          requiredSqlOps: [/^\s*update\b/i],
+          run: (tx) =>
+            repo.lockForIndexWrite({
+              teamId,
+              datasetId: permTrueId,
+              vectorModelId: '507f1f77bcf86cd799439021',
               tx
             }),
           assertResult: (result) => expect(result).toBe(true)

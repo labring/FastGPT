@@ -14,10 +14,9 @@ import {
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { AuthUserTypeEnum, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
@@ -479,6 +478,7 @@ describe('createTeamDefaultGroup', () => {
   });
 
   it('routes all-OB combinations to OceanBase, executes createTeamDefaultGroup atomically without external tx, and rejects genuinely mixed repos fail-closed in hybrid mode', async () => {
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const teamId = String(new Types.ObjectId());
     await closeDbRuntime();
 
@@ -519,15 +519,15 @@ describe('createTeamDefaultGroup', () => {
       expect(obTxSpy).toHaveBeenCalledTimes(4);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
 
-      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 DatasetRepository：在写前即拒绝
+      // 2. 混用 OB-capable MemberGroup 与专用 Mongo-only 测试仓储：在写前即拒绝
       const mixedAttempt = runInTransaction(async () => undefined, {
-        repos: [MemberGroupRepoToken, DatasetRepoToken]
+        repos: [MemberGroupRepoToken, mongoOnlyTestRepoToken]
       });
       await expect(mixedAttempt).rejects.toThrow(DbConfigurationError);
       await expect(mixedAttempt).rejects.toThrow(
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
-      await expect(mixedAttempt).rejects.toThrow(/DatasetRepository/);
+      await expect(mixedAttempt).rejects.toThrow(/TestMongoOnlyRepo/);
       expect(obTxSpy).toHaveBeenCalledTimes(4);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     } finally {

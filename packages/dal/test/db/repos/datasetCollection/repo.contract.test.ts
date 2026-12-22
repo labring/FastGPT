@@ -3530,6 +3530,20 @@ describe.each(obBackends)(
               tx
             }),
           assertResult: (result) => expect(result).toBeUndefined()
+        },
+        {
+          name: 'prepareRebuildCollections',
+          expectedIndex: dcPkPattern,
+          requiredSqlOps: [/^\s*update\b/i],
+          run: (tx) =>
+            repo.prepareRebuildCollections({
+              teamId: batchTeamId,
+              datasetId: batchDatasetId,
+              ids: [expTrainDoc._id],
+              disableImageIndex: true,
+              tx
+            }),
+          assertResult: (result) => expect(result).toBeUndefined()
         }
       ];
       for (const target of writeTargets) {

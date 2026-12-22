@@ -31,7 +31,6 @@ import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillF
 import { APP_COLLECTION_NAME, findAppById, insertAppDoc } from '@test/utils/appFixture';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -796,7 +795,7 @@ describe('transferTeamMemberResources', () => {
     expect(result.transferredResources).toEqual([{ kind: 'agent', name: 'Active App' }]);
   });
 
-  it('rejects transferTeamMemberResources before callback in OceanBase+fallbackMongo hybrid mode and completes normally after restoring Mongo mode', async () => {
+  it('routes transferTeamMemberResources to OceanBase in hybrid mode (zero Mongo writes) and completes normally after restoring Mongo mode', async () => {
     const {
       owner,
       members: [leaving, target]
@@ -858,19 +857,12 @@ describe('transferTeamMemberResources', () => {
         fromTmbId: leaving.tmbId,
         toTmbId: target.tmbId
       });
-      await expect(transferAttempt).rejects.toThrow(DbConfigurationError);
-      await expect(transferAttempt).rejects.toThrow(
-        /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
-      );
-      await expect(transferAttempt).rejects.toThrow(/DatasetRepository/);
-      await expect(transferAttempt).rejects.not.toThrow(/AppRepository/);
-      await expect(transferAttempt).rejects.not.toThrow(/TeamMemberRepository/);
-      await expect(transferAttempt).rejects.not.toThrow(/ResourcePermissionRepository/);
-      await expect(transferAttempt).rejects.not.toThrow(/TmpDataRepository/);
-
-      expect(obTxSpy).not.toHaveBeenCalled();
+      await expect(transferAttempt).rejects.toBe(TeamErrEnum.userNotActive);
+      expect(obTxSpy).toHaveBeenCalledTimes(1);
+      expect(
+        mockOb.queries.some((query) => query.sql.toLowerCase().includes('`team_members`'))
+      ).toBe(true);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-      expect(mockOb.queries).toHaveLength(0);
       expect(await ownerOf(app._id)).toBe(leaving.tmbId);
     } finally {
       mongoStartSessionSpy.mockRestore();

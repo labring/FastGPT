@@ -1,8 +1,7 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbBoundedDeleteBudgetError, DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
@@ -1311,6 +1310,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
   }, 60_000);
 
   it('rejects resumeResourcePermissionInheritance before touching OceanBase in hybrid mode when adapter repo is Mongo-only', async () => {
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const localTeamId = createEntityId();
     const resourceId = createEntityId();
     const replaceResource = vi.fn().mockResolvedValue(undefined);
@@ -1338,7 +1338,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         }
       });
 
-      // app 与 agentSkill 均已适配 OceanBase，此处使用仍为 Mongo-only 的 DatasetRepoToken 验证混合模式前置拒绝。
+      // app 与 dataset 域均已适配 OceanBase，此处使用专用 Mongo-only 测试仓储验证混合模式前置拒绝。
       await expect(
         service.resumeResourcePermissionInheritance({
           resource: {
@@ -1349,14 +1349,14 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
           resourceType: PerResourceTypeEnum.dataset,
           resourceTreeAdapter: {
             ...appResourceTreePermissionAdapter,
-            txRepos: [DatasetRepoToken]
+            txRepos: [mongoOnlyTestRepoToken]
           }
         })
       ).rejects.toThrow(DbConfigurationError);
 
       expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
         ResourcePermissionRepoToken,
-        DatasetRepoToken
+        mongoOnlyTestRepoToken
       ]);
 
       expect(txRunnerSpy).not.toHaveBeenCalled();
