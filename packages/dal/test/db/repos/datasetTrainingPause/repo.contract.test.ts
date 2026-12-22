@@ -24,7 +24,9 @@ import {
   type DatasetTrainingPauseDatabase
 } from '../../../../db/repos/datasetTrainingPause/oceanbase/table';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
@@ -229,6 +231,74 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
       pausedAt,
       version: 2
     });
+  });
+
+  it('serializes concurrent lockTrainingGate initialization into one row with gateVersion 2', async () => {
+    const teamId = createEntityId();
+
+    const results = await Promise.all([
+      repo.lockTrainingGate({ teamId }),
+      repo.lockTrainingGate({ teamId })
+    ]);
+    expect(results).toEqual([true, true]);
+    expect(await repo.findTeamTrainingPauseState({ teamId })).toMatchObject({
+      version: 0,
+      gateVersion: 2
+    });
+    expect((await repo.findTeamTrainingPauseState({ teamId }))?.status).toBeUndefined();
+    expect(await repo.findTeamTrainingPause({ teamId })).toBeUndefined();
+  });
+
+  it('rejects wrong-dialect and wrong-datasource tx on first line for every tx method including invalid-ID early returns', async () => {
+    const teamId = createEntityId();
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const wrongDialectSession = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const wrongDatasourceSession = createManagedDbSession({
+      dialect: ctx.dialect,
+      datasource: 'log',
+      nativeTx: {}
+    });
+    const invocations = (value: string, tx: DbSession): Array<() => Promise<unknown>> => [
+      () => repo.findTeamTrainingPause({ teamId: value, tx }),
+      () => repo.findTeamTrainingPauseState({ teamId: value, tx }),
+      () => repo.setTeamTrainingPause({ teamId: value, status: 'paused_unpaid', pausedAt, tx }),
+      () =>
+        repo.clearTrainingPause({
+          teamId: value,
+          status: 'paused_unpaid',
+          pausedAt,
+          version: 1,
+          tx
+        }),
+      () =>
+        repo.touchTeamTrainingPause({
+          teamId: value,
+          status: 'paused_unpaid',
+          pausedAt,
+          version: 1,
+          tx
+        }),
+      () => repo.touchTeamTrainingPauseVersion({ teamId: value, version: 1, tx }),
+      () => repo.lockTrainingGate({ teamId: value, tx }),
+      () => repo.deleteByTeam({ teamId: value, tx })
+    ];
+
+    try {
+      for (const tx of [wrongDialectSession.session, wrongDatasourceSession.session]) {
+        for (const value of [teamId, 'invalid']) {
+          for (const invoke of invocations(value, tx)) {
+            await expect(invoke()).rejects.toThrow(DbConfigurationError);
+          }
+        }
+      }
+    } finally {
+      wrongDialectSession.dispose('aborted');
+      wrongDatasourceSession.dispose('aborted');
+    }
   });
 
   it('deletes gate-only, cleared and active team rows idempotently with tenant isolation', async () => {

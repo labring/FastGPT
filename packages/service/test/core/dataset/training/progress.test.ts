@@ -659,6 +659,60 @@ describe('team-level dataset training progress locks', () => {
     }
   });
 
+  it('aborts legacy paused collections when a new pause version appears during quota check', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const newerPausedAt = new Date('2026-12-22T01:00:00.000Z');
+    const pausedDoc = await createCollection({
+      name: 'legacy-resume-aborted-by-new-pause',
+      training: {
+        status: 'paused_unpaid',
+        pausedAt,
+        usageId,
+        revision: 1,
+        parse: { status: 'active' }
+      }
+    });
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    // 旧数据仅集合带暂停状态，无团队暂停决定行；恢复入口需先物化 version=0 门禁行再核额。
+    expect(await pauseRepo.findTeamTrainingPauseState({ teamId: String(teamA) })).toBeUndefined();
+    teamLimitMocks.checkTeamAIPoints.mockImplementation(async () => {
+      expect(
+        await pauseRepo.setTeamTrainingPause({
+          teamId: String(teamA),
+          status: 'paused_unpaid',
+          pausedAt: newerPausedAt
+        })
+      ).toEqual({ status: 'paused_unpaid', pausedAt: newerPausedAt, version: 1 });
+    });
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedDoc._id }))?.training
+      ).toMatchObject({
+        status: 'paused_unpaid',
+        pausedAt,
+        revision: 1,
+        parse: { status: 'active' }
+      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(teamA) })).toEqual({
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt,
+        version: 1
+      });
+      expect(await pauseRepo.findTeamTrainingPauseState({ teamId: String(teamA) })).toMatchObject({
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt,
+        version: 1
+      });
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  });
+
   it('clears a persisted team pause decision on resume only after the quota check passes', async () => {
     const usageId = String(new Types.ObjectId());
     const pausedAt = new Date('2026-12-22T00:00:00.000Z');
