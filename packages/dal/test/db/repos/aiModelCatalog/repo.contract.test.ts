@@ -4,7 +4,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -375,6 +379,54 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
           ]);
         }
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('maps duplicate pending scan revision conflicts to the child table primary key', async () => {
+          const scope = { scope: ModelScopeEnum.system } as const;
+          const seededCatalogId = createEntityId();
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: seededCatalogId,
+              ...scope,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 1
+            }
+          });
+          await ctx.insertRawRow({
+            table: AIModelCatalogPendingScanTableName,
+            row: {
+              catalog_id: seededCatalogId,
+              revision: 1,
+              changes: JSON.stringify([]),
+              created_at_ms: null,
+              due_at_ms: null
+            }
+          });
+
+          let thrown: unknown;
+          try {
+            await runInTransaction(
+              (tx) =>
+                repo.appendPendingIssueScan({
+                  scope,
+                  batch: { revision: 1, dueAt: 999, changes: [] },
+                  tx
+                }),
+              { repos: [AIModelCatalogRepoToken] }
+            );
+          } catch (error) {
+            thrown = error;
+          }
+
+          expect(thrown).toBeInstanceOf(DbUniqueConflictError);
+          expect(thrown).toMatchObject({
+            table: AIModelCatalogPendingScanTableName,
+            constraint: 'PRIMARY'
+          });
+          expect(await repo.listPendingIssueScans(scope)).toEqual([{ revision: 1, changes: [] }]);
+        });
+      }
 
       it('isolates system and team revisions, initializes defaults, and handles legacy missing fields', async () => {
         const teamA = createEntityId();

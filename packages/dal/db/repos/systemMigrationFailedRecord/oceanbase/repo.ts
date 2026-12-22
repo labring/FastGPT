@@ -5,7 +5,8 @@ import { DbConfigurationError } from '../../../errors';
 import {
   decodeOceanBaseThreeStateJson,
   OceanBaseRepositoryBase,
-  sqlOceanBaseBinary,
+  sqlBinaryIn,
+  sqlIndexedBinaryEq,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
@@ -27,9 +28,6 @@ import {
 
 const FAILED_RECORD_INSERT_CHUNK_SIZE = 500;
 const FAILED_RECORD_COUNT_CHUNK_SIZE = 400;
-
-const exactTextMatch = (column: 'migration_id' | 'stage_key', value: string) =>
-  sql<SqlBool>`${sql.ref(column)} = ${sqlOceanBaseUtf8Bin(value)} AND CAST(${sql.ref(column)} AS BINARY) = ${sqlOceanBaseBinary(value)}`;
 
 type SystemMigrationFailedRecordSelectedRow = SystemMigrationFailedRecordOceanBaseRow & {
   data_json_type: unknown;
@@ -88,10 +86,10 @@ export class OceanBaseSystemMigrationFailedRecordRepository
         sql<unknown>`JSON_TYPE(data)`.as('data_json_type'),
         sql<unknown>`JSON_TYPE(reason)`.as('reason_json_type')
       ])
-      .where(exactTextMatch('migration_id', migrationId));
+      .where(sqlIndexedBinaryEq('migration_id', migrationId));
 
     if (stageKey !== undefined && stageKey.length > 0) {
-      query = query.where(exactTextMatch('stage_key', stageKey));
+      query = query.where(sqlIndexedBinaryEq('stage_key', stageKey));
     }
 
     const rows = await query.orderBy('_id', 'asc').execute();
@@ -120,11 +118,7 @@ export class OceanBaseSystemMigrationFailedRecordRepository
         .where(
           sql<SqlBool>`${sql.ref('migration_id')} IN (${sql.join(chunk.map(sqlOceanBaseUtf8Bin))})`
         )
-        .where(
-          sql<SqlBool>`CAST(${sql.ref('migration_id')} AS BINARY) IN (${sql.join(
-            chunk.map(sqlOceanBaseBinary)
-          )})`
-        )
+        .where(sqlBinaryIn('migration_id', chunk))
         .groupBy(['migration_id', 'stage_key'])
         .execute();
 
@@ -164,7 +158,7 @@ export class OceanBaseSystemMigrationFailedRecordRepository
 
     await executor
       .deleteFrom(SystemMigrationFailedRecordTableName)
-      .where(exactTextMatch('migration_id', migrationId))
+      .where(sqlIndexedBinaryEq('migration_id', migrationId))
       .executeTakeFirst();
 
     if (failedRecords.length === 0) {
@@ -199,7 +193,7 @@ export class OceanBaseSystemMigrationFailedRecordRepository
     const executor = this.db(tx);
     const res = await executor
       .deleteFrom(SystemMigrationFailedRecordTableName)
-      .where(exactTextMatch('migration_id', migrationId))
+      .where(sqlIndexedBinaryEq('migration_id', migrationId))
       .executeTakeFirst();
 
     return Number(res?.numDeletedRows ?? 0n);

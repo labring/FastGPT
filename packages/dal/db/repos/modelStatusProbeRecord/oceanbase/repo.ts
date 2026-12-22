@@ -4,7 +4,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import {
   compareOceanBaseUtf8,
   OceanBaseRepositoryBase,
-  sqlOceanBaseBinary,
+  sqlBinaryIn,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseUtf8Bin,
   utcTimestampOffsetExpr
@@ -166,11 +166,7 @@ export class OceanBaseModelStatusProbeRecordRepository
         .selectFrom(ModelStatusProbeRecordTableName)
         .select(MODEL_STATUS_PROBE_RECORD_COLUMNS)
         .where('model_id_hash', 'in', chunk.map(hashStr))
-        .where(
-          sql<SqlBool>`CAST(${sql.ref('model_id')} AS BINARY) IN (${sql.join(
-            chunk.map(sqlOceanBaseBinary)
-          )})`
-        )
+        .where(sqlBinaryIn('model_id', chunk))
         .where('request_ended_at', '>=', validSince)
         .where(buildInlineTtlFilter)
         .orderBy('request_ended_at', 'asc')
@@ -263,11 +259,7 @@ export class OceanBaseModelStatusProbeRecordRepository
       const res = await executor
         .deleteFrom(ModelStatusProbeRecordTableName)
         .where('model_id_hash', 'in', chunk.map(hashStr))
-        .where(
-          sql<SqlBool>`CAST(${sql.ref('model_id')} AS BINARY) IN (${sql.join(
-            chunk.map(sqlOceanBaseBinary)
-          )})`
-        )
+        .where(sqlBinaryIn('model_id', chunk))
         .executeTakeFirst();
       totalDeleted += Number(res?.numDeletedRows ?? 0n);
     }

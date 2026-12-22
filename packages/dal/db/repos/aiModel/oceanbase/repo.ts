@@ -3,7 +3,6 @@ import {
   type InsertObject,
   type RawBuilder,
   type SelectQueryBuilder,
-  type SqlBool,
   type UpdateObject
 } from 'kysely';
 import z from 'zod';
@@ -18,7 +17,8 @@ import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   decodeOceanBaseThreeStateJson,
   OceanBaseRepositoryBase,
-  sqlOceanBaseBinary,
+  parseOceanBaseTinyIntBoolean,
+  sqlBinaryIn,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin
@@ -136,12 +136,6 @@ const resolveNullableField = <T>(
     return value;
   }
   return hasExplicitNullFlag(nullFields, field) ? null : undefined;
-};
-
-const mapTinyIntToBoolean = (value: unknown): unknown => {
-  if (value === 1) return true;
-  if (value === 0) return false;
-  return value;
 };
 
 const buildNullFieldsUpdateSql = ({
@@ -405,15 +399,23 @@ export class OceanBaseAIModelRepository
       sortOrder: resolveNullableField(row.sort_order, nullFields, 'sortOrder'),
       tmbId: resolveNullableField(row.tmb_id, nullFields, 'tmbId'),
       teamId: resolveNullableField(row.team_id, nullFields, 'teamId'),
-      isActive: resolveNullableField(mapTinyIntToBoolean(row.is_active), nullFields, 'isActive'),
+      isActive: resolveNullableField(
+        parseOceanBaseTinyIntBoolean(row.is_active),
+        nullFields,
+        'isActive'
+      ),
       isUpcomingDeprecation: resolveNullableField(
-        mapTinyIntToBoolean(row.is_upcoming_deprecation),
+        parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
         nullFields,
         'isUpcomingDeprecation'
       ),
       requestUrl: resolveNullableField(row.request_url, nullFields, 'requestUrl'),
       requestAuth: resolveNullableField(row.request_auth, nullFields, 'requestAuth'),
-      testMode: resolveNullableField(mapTinyIntToBoolean(row.test_mode), nullFields, 'testMode'),
+      testMode: resolveNullableField(
+        parseOceanBaseTinyIntBoolean(row.test_mode),
+        nullFields,
+        'testMode'
+      ),
       pricing: resolveNullableField(parsedPricing, nullFields, 'pricing'),
       config: resolveNullableField(parsedConfig, nullFields, 'config')
     });
@@ -455,12 +457,12 @@ export class OceanBaseAIModelRepository
               type: row.type,
               teamId: resolveNullableField(row.team_id, nullFields, 'teamId'),
               isActive: resolveNullableField(
-                mapTinyIntToBoolean(row.is_active),
+                parseOceanBaseTinyIntBoolean(row.is_active),
                 nullFields,
                 'isActive'
               ),
               isUpcomingDeprecation: resolveNullableField(
-                mapTinyIntToBoolean(row.is_upcoming_deprecation),
+                parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
                 nullFields,
                 'isUpcomingDeprecation'
               ),
@@ -597,7 +599,7 @@ export class OceanBaseAIModelRepository
           name: row.name,
           model: row.model,
           type: row.type,
-          isActive: mapTinyIntToBoolean(row.is_active),
+          isActive: parseOceanBaseTinyIntBoolean(row.is_active),
           ...(rawVision !== undefined ? { config: { vision: rawVision } } : {})
         },
         AIModelDefaultCheckReadSchema
@@ -632,12 +634,12 @@ export class OceanBaseAIModelRepository
           model: row.model,
           type: row.type,
           isActive: resolveNullableField(
-            mapTinyIntToBoolean(row.is_active),
+            parseOceanBaseTinyIntBoolean(row.is_active),
             nullFields,
             'isActive'
           ),
           isUpcomingDeprecation: resolveNullableField(
-            mapTinyIntToBoolean(row.is_upcoming_deprecation),
+            parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation),
             nullFields,
             'isUpcomingDeprecation'
           )
@@ -733,8 +735,8 @@ export class OceanBaseAIModelRepository
               name: row.name,
               model: row.model,
               provider: row.provider,
-              isActive: mapTinyIntToBoolean(row.is_active),
-              isUpcomingDeprecation: mapTinyIntToBoolean(row.is_upcoming_deprecation)
+              isActive: parseOceanBaseTinyIntBoolean(row.is_active),
+              isUpcomingDeprecation: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation)
             },
             AIModelStatusSummaryReadSchema
           )
@@ -767,11 +769,7 @@ export class OceanBaseAIModelRepository
           .selectFrom(AIModelTableName)
           .select(['_id', 'name', 'model', 'provider'])
           .where('model_hash', 'in', chunk.map(hashStr))
-          .where(
-            sql<SqlBool>`CAST(${sql.ref('model')} AS BINARY) IN (${sql.join(
-              chunk.map(sqlOceanBaseBinary)
-            )})`
-          ),
+          .where(sqlBinaryIn('model', chunk)),
         parsedScope
       ).execute();
       for (const row of rows) {
@@ -856,7 +854,7 @@ export class OceanBaseAIModelRepository
               _id: row._id,
               name: row.name,
               scope: row.scope,
-              isUpcomingDeprecation: mapTinyIntToBoolean(row.is_upcoming_deprecation)
+              isUpcomingDeprecation: parseOceanBaseTinyIntBoolean(row.is_upcoming_deprecation)
             },
             AIModelDeprecationConfigReadSchema
           )
