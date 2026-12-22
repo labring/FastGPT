@@ -5,7 +5,7 @@ import { OceanBaseRepositoryBase, parseOceanBaseIntegerColumn } from '../../../o
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import {
-  DatasetTrainingPauseRowReadSchema,
+  DatasetTrainingPauseSchema,
   DatasetTrainingPauseStateSchema,
   DatasetTrainingPauseTeamRowSchema,
   DatasetTrainingPauseVersionSchema,
@@ -39,14 +39,14 @@ export class OceanBaseDatasetTrainingPauseRepository
   extends OceanBaseRepositoryBase<
     DatasetTrainingPauseDatabase,
     typeof DatasetTrainingPauseTableName,
-    typeof DatasetTrainingPauseRowReadSchema
+    typeof DatasetTrainingPauseSchema
   >
   implements DatasetTrainingPauseRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       tableName: DatasetTrainingPauseTableName,
-      readSchema: DatasetTrainingPauseRowReadSchema,
+      readSchema: DatasetTrainingPauseSchema,
       runtime
     });
   }
@@ -58,15 +58,15 @@ export class OceanBaseDatasetTrainingPauseRepository
         pausedAt: row.paused_at,
         version: parseOceanBaseIntegerColumn(row.version)
       },
-      DatasetTrainingPauseRowReadSchema
+      DatasetTrainingPauseSchema
     );
   }
 
   private mapState(row: DatasetTrainingPauseSelectedRow): DatasetTrainingPauseState {
     return this.parseRow(
       {
-        ...(row.status !== null ? { status: row.status } : {}),
-        ...(row.paused_at !== null ? { pausedAt: row.paused_at } : {}),
+        status: row.status,
+        pausedAt: row.paused_at,
         version: parseOceanBaseIntegerColumn(row.version),
         gateVersion: parseOceanBaseIntegerColumn(row.gate_version)
       },

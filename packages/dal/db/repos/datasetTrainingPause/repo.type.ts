@@ -5,7 +5,7 @@ import {
   DatasetCollectionTrainingPausedStatusSchema,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
-import { PersistedDateSchema } from '../../parse';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 团队训练暂停决定版本号（每次登记/替换单调递增）。 */
@@ -19,18 +19,7 @@ export const DatasetTrainingPauseSchema = z.object({
 });
 export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
 
-/** 团队暂停决定文档读取模型。 */
-export const DatasetTrainingPauseRowReadSchema = DatasetTrainingPauseSchema;
-
 /** 团队暂停决定完整状态（含清除后保留的版本与门禁版本，供恢复版本绑定与团队清理）。 */
-export type DatasetTrainingPauseState = {
-  status?: DatasetCollectionTrainingPausedStatus;
-  pausedAt?: Date;
-  version: number;
-  gateVersion: number;
-};
-
-/** 团队暂停决定完整状态读模型：剔除未设置的可选键，保持双引擎 DTO 键形态一致。 */
 export const DatasetTrainingPauseStateSchema = z
   .object({
     status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
@@ -38,14 +27,12 @@ export const DatasetTrainingPauseStateSchema = z
     version: DatasetTrainingPauseVersionSchema,
     gateVersion: DatasetTrainingPauseVersionSchema
   })
-  .transform(
-    ({ status, pausedAt, version, gateVersion }): DatasetTrainingPauseState => ({
-      ...(status !== undefined ? { status } : {}),
-      ...(pausedAt !== undefined ? { pausedAt } : {}),
-      version,
-      gateVersion
-    })
-  );
+  .transform(({ version, gateVersion, ...optional }) => ({
+    version,
+    gateVersion,
+    ...omitUndefinedFields(optional)
+  }));
+export type DatasetTrainingPauseState = z.infer<typeof DatasetTrainingPauseStateSchema>;
 
 /** 团队暂停恢复扫描窄读模型。 */
 export const DatasetTrainingPauseTeamRowSchema = z.object({

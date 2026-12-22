@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
@@ -60,7 +60,6 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
   });
 
   const insertRawPauseRow = async ({
-    id,
     teamId,
     status,
     pausedAt,
@@ -68,7 +67,6 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
     gateVersion,
     omitOptionalFields = false
   }: {
-    id?: string;
     teamId: string;
     status: 'paused_unpaid' | 'paused_capacity' | null | undefined;
     pausedAt: Date | null | undefined;
@@ -76,8 +74,8 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
     gateVersion: number;
     omitOptionalFields?: boolean;
   }) => {
-    const validTeamId = /^[0-9a-fA-F]{24}$/.test(teamId);
-    const rowId = id ?? (validTeamId ? teamId : createEntityId());
+    const validTeamId = isValidEntityId(teamId);
+    const rowId = validTeamId ? teamId : createEntityId();
     if (ctx.dialect === 'mongo') {
       const row: Record<string, unknown> = {
         // 团队暂停记录按团队 ID 作为主键；异常团队 ID 行仅用于验证恢复扫描跳过异常记录。
@@ -458,7 +456,7 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
       });
       const rows: DatasetTrainingPauseDatabase[typeof DatasetTrainingPauseTableName][] =
         allTeamIds.map((teamId) => ({
-          _id: /^[0-9a-fA-F]{24}$/.test(teamId) ? teamId : createEntityId(),
+          _id: isValidEntityId(teamId) ? teamId : createEntityId(),
           team_id: teamId,
           status: 'paused_unpaid',
           paused_at: pausedAt,

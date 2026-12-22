@@ -5,7 +5,7 @@ import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DatasetTrainingPauseRepository } from '../repo.type';
 import {
-  DatasetTrainingPauseRowReadSchema,
+  DatasetTrainingPauseSchema,
   DatasetTrainingPauseStateSchema,
   DatasetTrainingPauseTeamRowSchema,
   DatasetTrainingPauseVersionSchema,
@@ -25,16 +25,13 @@ const TRAINING_PAUSE_TEAM_PROJECTION = { teamId: 1 } as const;
 
 /** `dataset_training_pauses` 的 MongoDB 领域仓储实现（双引擎领域仓储 Mongo 侧）。 */
 export class MongoDatasetTrainingPauseRepository
-  extends MongoRepositoryBase<
-    DatasetTrainingPauseMongoDoc,
-    typeof DatasetTrainingPauseRowReadSchema
-  >
+  extends MongoRepositoryBase<DatasetTrainingPauseMongoDoc, typeof DatasetTrainingPauseSchema>
   implements DatasetTrainingPauseRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       collection: datasetTrainingPauseMongoCollection,
-      readSchema: DatasetTrainingPauseRowReadSchema,
+      readSchema: DatasetTrainingPauseSchema,
       runtime
     });
   }
@@ -75,7 +72,7 @@ export class MongoDatasetTrainingPauseRepository
             }
           )
           .lean();
-        return this.parseRow(row, DatasetTrainingPauseRowReadSchema);
+        return this.parseRow(row, DatasetTrainingPauseSchema);
       } catch (error) {
         if (isDbUniqueConflictError(error)) {
           if (inActiveTx) {
@@ -169,7 +166,7 @@ export class MongoDatasetTrainingPauseRepository
         readOpts
       )
       .lean();
-    return row ? this.parseRow(row, DatasetTrainingPauseRowReadSchema) : undefined;
+    return row ? this.parseRow(row, DatasetTrainingPauseSchema) : undefined;
   }
 
   async findTeamTrainingPauseState({
