@@ -7,7 +7,6 @@ import resumeInheritHandler from '@/pages/api/core/ai/skill/resumeInheritPermiss
 import updateHandler from '@/pages/api/core/ai/skill/update';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -23,8 +22,10 @@ import * as avatarSource from '@fastgpt/service/common/s3/sources/avatar';
 import * as skillStorage from '@fastgpt/service/core/ai/skill/package/storage';
 import { getFakeUsers } from '@test/datas/users';
 import { insertAppDoc } from '@test/utils/appFixture';
+import { countAppVersionDocs } from '@test/utils/appVersionFixture';
 import {
-  createHybridAuthReadOnlyMockExecutor,
+  createHybridAuthMockExecutor,
+  ensureHybridAuthDefaultGroup,
   type HybridAuthOwnerIdentity
 } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
@@ -47,7 +48,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     tmbId,
     name = 'Hybrid Skill',
     type = AgentSkillTypeEnum.skill,
-    parentId = null
+    parentId = null,
+    app
   }: {
     /** OB-15 后鉴权查询会访问 OceanBase 身份/团队表；传入后复用共享只读鉴权夹具。 */
     owner: HybridAuthOwnerIdentity;
@@ -60,69 +62,121 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     name?: string;
     type?: AgentSkillTypeEnum;
     parentId?: string | null;
+    /** OB-17 后 authApp 会读取 OceanBase `apps` 表；传入后在 mock 执行器内返回该应用行以抵达事务边界。 */
+    app?: {
+      _id: string;
+      teamId: string;
+      tmbId: string;
+      name?: string;
+      type?: AppTypeEnum;
+    };
   }) => {
-    const authMock = createHybridAuthReadOnlyMockExecutor(undefined, { owner });
-    const { db, queries } = createMockOceanBaseKysely(async (q) => {
-      if (q.sql.includes('from `agent_skills_versions`')) {
-        if (!versionId || !skillId || !tmbId) {
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
+    const defaultGroup = await ensureHybridAuthDefaultGroup(String(owner.teamId));
+    const now = new Date('2026-06-01T00:00:00Z');
+    const { db, queries } = createHybridAuthMockExecutor({
+      owner,
+      defaultGroup,
+      mockObHandler: (q) => {
+        const lowerSql = q.sql.trim().toLowerCase();
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `apps`')) {
+          if (!app) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: app._id,
+                parent_id: null,
+                ancestor_ids: null,
+                team_id: app.teamId,
+                tmb_id: app.tmbId,
+                name: app.name ?? 'Hybrid App',
+                type: app.type ?? AppTypeEnum.workflow,
+                version: 'v2',
+                avatar: '/icon/logo.svg',
+                intro: '',
+                intro_is_null: 0,
+                template_id: null,
+                update_time: now,
+                update_time_is_null: 0,
+                create_time: now,
+                modules_json: [],
+                edges_json: [],
+                chat_config_json: {},
+                resource_refs_json: null,
+                plugin_data_json: null,
+                scheduled_trigger_config_json: null,
+                scheduled_trigger_next_time: null,
+                published_version_id: null,
+                inherit_permission: 1,
+                favourite: 0,
+                quick: 0,
+                is_pinned: 0,
+                pinned_at: null,
+                default_permission: null,
+                inited: 1,
+                delete_time: null
+              }
+            ]
+          };
+        }
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `app_versions`')) {
           return { rows: [] };
         }
-        return {
-          rows: [
-            {
-              _id: versionId,
-              skill_id: skillId,
-              tmb_id: tmbId,
-              version_name: 'v1',
-              storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
-              runtime_skills_json: '[]',
-              import_source_json: null,
-              created_at: new Date('2026-06-01T00:00:00Z')
-            }
-          ]
-        };
-      }
-      if (q.sql.includes('from `agent_skills`')) {
-        if (!skillId || !teamId || !tmbId) {
+        if (q.sql.includes('from `agent_skills_versions`')) {
+          if (!versionId || !skillId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: versionId,
+                skill_id: skillId,
+                tmb_id: tmbId,
+                version_name: 'v1',
+                storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
+                runtime_skills_json: '[]',
+                import_source_json: null,
+                created_at: new Date('2026-06-01T00:00:00Z')
+              }
+            ]
+          };
+        }
+        if (q.sql.includes('from `agent_skills`')) {
+          if (!skillId || !teamId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: skillId,
+                parent_id: parentId,
+                type,
+                inherit_permission: inheritPermission ? 1 : 0,
+                source: AgentSkillSourceEnum.personal,
+                name,
+                description: '',
+                avatar,
+                team_id: teamId,
+                tmb_id: tmbId,
+                create_time: new Date('2026-06-01T00:00:00Z'),
+                update_time: new Date('2026-06-01T00:00:00Z'),
+                delete_time: null,
+                current_version_id: versionId ?? null,
+                current_runtime_skills_json: '[]',
+                creation_status: 'ready',
+                creation_error: null
+              }
+            ]
+          };
+        }
+        if (q.sql.includes('from `agent_skill_categories`')) {
           return { rows: [] };
         }
-        return {
-          rows: [
-            {
-              _id: skillId,
-              parent_id: parentId,
-              type,
-              inherit_permission: inheritPermission ? 1 : 0,
-              source: AgentSkillSourceEnum.personal,
-              name,
-              description: '',
-              avatar,
-              team_id: teamId,
-              tmb_id: tmbId,
-              create_time: new Date('2026-06-01T00:00:00Z'),
-              update_time: new Date('2026-06-01T00:00:00Z'),
-              delete_time: null,
-              current_version_id: versionId ?? null,
-              current_runtime_skills_json: '[]',
-              creation_status: 'ready',
-              creation_error: null
-            }
-          ]
-        };
+        return { rows: [], numAffectedRows: 1n };
       }
-      if (q.sql.includes('from `agent_skill_categories`')) {
-        return { rows: [] };
-      }
-      const lowerSql = q.sql.trim().toLowerCase();
-      if (
-        lowerSql.startsWith('select') &&
-        (lowerSql.includes('from `team_members`') ||
-          lowerSql.includes('from `teams`') ||
-          lowerSql.includes('from `users`'))
-      ) {
-        return authMock.db.executeQuery(q);
-      }
-      return { rows: [], numAffectedRows: 1n };
     });
 
     const obTxSpy = vi.fn(async ({ execute }) => execute(db));
@@ -147,7 +201,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     return { queries, obTxSpy };
   };
 
-  it('saves and publishes a workflow without skill references on fallbackMongo in hybrid mode', async () => {
+  it('fails closed before callback when saving or publishing a workflow without skills in hybrid mode, while keeping pure Mongo green', async () => {
     const { owner } = await getFakeUsers(0);
     const app = await insertAppDoc({
       name: 'No Skill Hybrid App',
@@ -155,12 +209,17 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
+    const appId = String(app._id);
+    const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
 
-    const { obTxSpy } = await enableHybridRuntime({ owner });
+    const { obTxSpy, queries } = await enableHybridRuntime({
+      owner,
+      app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
+    });
 
     const saveRes = await Call(publishHandler, {
       auth: owner,
-      query: { appId: String(app._id) },
+      query: { appId },
       body: {
         nodes: [],
         edges: [],
@@ -168,20 +227,55 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         isPublish: false
       }
     });
-    expect(saveRes.code, JSON.stringify(saveRes)).toBe(200);
+    expect(saveRes.code).not.toBe(200);
+    expect(String(saveRes.error)).toMatch(
+      /Cannot mix oceanbase-capable and mongo-only repositories/
+    );
     expect(obTxSpy).not.toHaveBeenCalled();
 
     const publishRes = await Call(publishHandler, {
       auth: owner,
-      query: { appId: String(app._id) },
+      query: { appId },
       body: {
         ...answerGraph(),
         isPublish: true,
         versionName: 'v1'
       }
     });
-    expect(publishRes.code, JSON.stringify(publishRes)).toBe(200);
+    expect(publishRes.code).not.toBe(200);
+    expect(String(publishRes.error)).toMatch(
+      /Cannot mix oceanbase-capable and mongo-only repositories/
+    );
     expect(obTxSpy).not.toHaveBeenCalled();
+    expect(queries.every((q) => q.sql.trim().toLowerCase().startsWith('select'))).toBe(true);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
+
+    // 恢复纯 Mongo 运行时后，无技能应用的保存与正式发布均保持正常成功。
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
+
+    const mongoSaveRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        nodes: [],
+        edges: [],
+        autoSave: true,
+        isPublish: false
+      }
+    });
+    expect(mongoSaveRes.code, JSON.stringify(mongoSaveRes)).toBe(200);
+
+    const mongoPublishRes = await Call(publishHandler, {
+      auth: owner,
+      query: { appId },
+      body: {
+        ...answerGraph(),
+        isPublish: true,
+        versionName: 'v1'
+      }
+    });
+    expect(mongoPublishRes.code, JSON.stringify(mongoPublishRes)).toBe(200);
   });
 
   it('fails closed before callback when publishing a workflow referencing skills in hybrid mode', async () => {
@@ -192,12 +286,17 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
+    const appId = String(app._id);
+    const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
     const skillId = createEntityId();
-    const { obTxSpy } = await enableHybridRuntime({ owner });
+    const { obTxSpy, queries } = await enableHybridRuntime({
+      owner,
+      app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
+    });
 
     const res = await Call(publishHandler, {
       auth: owner,
-      query: { appId: String(app._id) },
+      query: { appId },
       body: {
         nodes: [
           {
@@ -224,6 +323,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(res.code).not.toBe(200);
     expect(String(res.error)).toMatch(/Cannot mix oceanbase-capable and mongo-only repositories/);
     expect(obTxSpy).not.toHaveBeenCalled();
+    expect(queries.every((q) => q.sql.trim().toLowerCase().startsWith('select'))).toBe(true);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
   });
 
   it('creates a skill and a skill folder directly on OceanBase without commit-only timeoutScope in hybrid mode', async () => {

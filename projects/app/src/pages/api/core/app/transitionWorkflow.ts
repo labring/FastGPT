@@ -4,6 +4,8 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { onCreateApp, onUpdateAppWorkflow } from './create';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -76,7 +78,7 @@ async function handler(
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [AppRepoToken, AppVersionRepoToken] }
   );
 
   return TransitionWorkflowResponseSchema.parse(undefined);

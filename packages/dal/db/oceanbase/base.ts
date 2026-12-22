@@ -378,9 +378,7 @@ export const escapeOceanBaseLikePattern = (value: string): string => value.repla
 /**
  * 构造显式带非反斜杠 `ESCAPE '!'` 的 OceanBase 区分大小写 `LIKE` 条件表达式（支持列名字符串或自定义 Kysely `RawBuilder` 左侧表达式）。
  *
- * 将模式串按 UTF-8 字节以 `Buffer` 绑定并经 `CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin` 还原：
- * - `mysql2` 文本协议将 `Buffer` 序列化为十六进制字面量 `X'...'`，零反斜杠字符，避免开启 `NO_BACKSLASH_ESCAPES` 时单反斜杠被翻倍为 `\\` 误匹配另一条记录；
- * - SeekDB 优化器可将常量 `CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin` 折叠为前缀索引 `TABLE RANGE SCAN`。
+ * 复用 `sqlOceanBaseUtf8Bin` 通过 `Buffer` 十六进制字面量无损传输反斜杠；
  * 调用方需先使用 `escapeOceanBaseLikePattern` 转义字面量片段后再拼接通配符（如 `${escapeOceanBaseLikePattern(prefix)}%`）。
  */
 export const sqlLikeWithEscape = (
@@ -389,8 +387,7 @@ export const sqlLikeWithEscape = (
 ): RawBuilder<SqlBool> => {
   const lhs =
     typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, 'LIKE column')) : column;
-  const patternBytes = Buffer.from(pattern, 'utf8');
-  return sql<SqlBool>`${lhs} LIKE CONVERT(${patternBytes} USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'`;
+  return sql<SqlBool>`${lhs} LIKE ${sqlOceanBaseUtf8Bin(pattern)} ESCAPE '!'`;
 };
 
 /**

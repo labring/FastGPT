@@ -26,7 +26,7 @@ import {
   prepareS3AvatarCopy
 } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
@@ -37,6 +37,7 @@ import {
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
+import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
@@ -320,6 +321,33 @@ export const onCreateApp = async ({
   // 商业模板未配置头像时直接沿用请求入参 avatar，不额外复制。
   const shouldCopyAvatar = Boolean(sourceAvatar && (copyAvatar || templateAvatar));
 
+  // 在 prepareS3AvatarCopy（物理复制 S3 + 写 s3_ttls）之前推导事务仓储集合并预检方言，
+  // 防止混合模式拒绝事务前已泄漏 S3 副本与 TTL 记录。
+  const isManagedS3Avatar = Boolean(S3AvatarSource.extractManagedKey(sourceAvatar));
+  const maybeCopyLegacyAvatar = (() => {
+    if (!shouldCopyAvatar || !sourceAvatar || isManagedS3Avatar) return false;
+    const segments = sourceAvatar.split('/');
+    const filename = segments[segments.length - 1];
+    const imageId = filename?.split('.')[0];
+    return Boolean(imageId && isValidEntityId(imageId));
+  })();
+  const modelLookup = preparedVersion
+    ? createReferenceModelLookup(preparedVersion.modelHandle.getAllModels())
+    : undefined;
+  const needsMissingModelLookup =
+    preparedVersion !== undefined &&
+    modelLookup !== undefined &&
+    getAppResourceModelIds(preparedVersion.resources).some((id) => !modelLookup.byId.has(id));
+  const repos: DialectAwareRepoToken[] = [
+    AppRepoToken,
+    ResourcePermissionRepoToken,
+    ...(preparedVersion ? [AppVersionRepoToken] : []),
+    ...(needsMissingModelLookup ? [AIModelRepoToken] : []),
+    ...(maybeCopyLegacyAvatar ? [ImageRepoToken] : []),
+    ...(isManagedS3Avatar ? [S3TtlRepoToken] : [])
+  ];
+  resolveTransactionDialect(repos);
+
   // S3 头像在配额锁与事务外带 24h TTL 拷贝（失败/回滚由 TTL 回收，不拉长锁与事务）；
   // 旧版 Mongo 图片记录无 TTL，延后到落库事务内拷贝以随应用记录原子提交或回滚。
   const preparedAvatar =
@@ -339,22 +367,6 @@ export const onCreateApp = async ({
         teamId,
         appCheckType
       });
-
-      const isManagedS3Avatar = Boolean(S3AvatarSource.extractManagedKey(preparedAvatar));
-      const maybeCopyLegacyAvatar = (() => {
-        if (!shouldCopyAvatar || !preparedAvatar || isManagedS3Avatar) return false;
-        const segments = preparedAvatar.split('/');
-        const filename = segments[segments.length - 1];
-        const imageId = filename?.split('.')[0];
-        return Boolean(imageId && isValidEntityId(imageId));
-      })();
-      const repos: DialectAwareRepoToken[] = [
-        AppRepoToken,
-        ResourcePermissionRepoToken,
-        ...(preparedVersion ? [AppVersionRepoToken, AIModelRepoToken] : []),
-        ...(maybeCopyLegacyAvatar ? [ImageRepoToken] : []),
-        ...(isManagedS3Avatar ? [S3TtlRepoToken] : [])
-      ];
 
       return runInTransaction(
         async (tx) => {
@@ -400,11 +412,11 @@ export const onCreateApp = async ({
 
           const appId = String(createdApp._id);
 
-          if (preparedVersion) {
+          if (preparedVersion && modelLookup) {
             const modelIssues = await computeCurrentAppModelIssues({
               teamId,
               resources: preparedVersion.resources,
-              lookup: createReferenceModelLookup(preparedVersion.modelHandle.getAllModels()),
+              lookup: modelLookup,
               tx
             });
             const version = await injectRepo(AppVersionRepoToken).create({
@@ -442,7 +454,7 @@ export const onCreateApp = async ({
 
           return { app: createdApp, resolvedAvatar: finalAvatar };
         },
-        { repos, timeoutScope: 'commit' }
+        { repos }
       );
     }
   );

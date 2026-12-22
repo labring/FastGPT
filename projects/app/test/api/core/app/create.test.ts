@@ -21,10 +21,18 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import * as deletedModelService from '@fastgpt/service/core/ai/model/deleted';
 import {
   countAppDocs,
   findAppById,
@@ -880,6 +888,111 @@ describe('commercial template app creation avatar lifecycle', () => {
       lockSpy.mockRestore();
       vi.mocked(baseAvatarSource.copyAvatar).mockRestore();
       vi.mocked(baseAvatarSource.refreshAvatar).mockRestore();
+    }
+  });
+
+  it('rejects hybrid transaction dialect mismatch before copying S3 avatar and omits AIModelRepoToken when no model IDs are missing', async () => {
+    const { owner } = await getFakeUsers(1);
+    const missingModelId = String(new Types.ObjectId());
+    const sourceAvatar = `/api/system/img/avatar/${owner.teamId}/hybrid-src.png`;
+    const baseAvatarSource = getS3AvatarSource();
+    const copyAvatarSpy = vi.spyOn(baseAvatarSource, 'copyAvatar');
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
+    const deletedSpy = vi.spyOn(deletedModelService, 'findDeletedModelSummaries');
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation(origRunInTransaction);
+
+    try {
+      // 1. 空白应用与 httpToolSet 无缺失模型引用：不把 AIModelRepoToken 纳入 repos，也不触发已删模型点查。
+      await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'Blank App Without Model Lookup',
+        type: AppTypeEnum.simple,
+        nodes: []
+      });
+      await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'HttpToolSet Without Model Lookup',
+        type: AppTypeEnum.httpToolSet,
+        nodes: []
+      });
+      expect(deletedSpy).not.toHaveBeenCalled();
+      const appCreateCalls = txSpy.mock.calls.filter((call) =>
+        call[1]?.repos?.includes(AppVersionRepoToken)
+      );
+      expect(appCreateCalls).toHaveLength(2);
+      for (const call of appCreateCalls) {
+        expect(call[1]?.repos).not.toContain(AIModelRepoToken);
+      }
+
+      // 2. 混合模式下携带缺失模型引用（需 AIModelRepoToken）与 S3 copyAvatar：必须在 copyAvatar 前 fail-closed。
+      const { db } = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: 0n }));
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      const formatSpy = vi
+        .spyOn(appController, 'beforeUpdateAppFormat')
+        .mockResolvedValue(undefined);
+      const authParentSpy = vi
+        .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+        .mockImplementation(async (_opts, fn) =>
+          fn({ signal: new AbortController().signal, assertValid: () => undefined })
+        );
+      const mockModelCatalog = await import('@fastgpt/service/core/ai/model/catalog/service');
+      const mockModelAuth = await import('@fastgpt/service/support/permission/model/auth');
+      const modelHandleSpy = vi
+        .spyOn(mockModelCatalog, 'getTeamModelHandle')
+        .mockResolvedValue(getCachedSystemModelHandle()!);
+      const authorizedModelIdsSpy = vi
+        .spyOn(mockModelAuth, 'getAuthorizedModelIds')
+        .mockResolvedValue(new Set());
+      const mockResourcePerm = await import('@fastgpt/service/support/permission/app/resource');
+      const filterSpy = vi
+        .spyOn(mockResourcePerm, 'filterAuthorizedAppResources')
+        .mockResolvedValue([{ type: 'model', id: missingModelId }]);
+
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => db,
+        transactionRunner: async ({ execute }) => execute(db),
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      try {
+        await expect(
+          createapi.onCreateApp({
+            teamId: owner.teamId,
+            tmbId: owner.tmbId,
+            name: 'Should Reject Before S3 Copy',
+            type: AppTypeEnum.workflow,
+            avatar: sourceAvatar,
+            copyAvatar: true,
+            nodes: [startNode]
+          })
+        ).rejects.toThrow(DbConfigurationError);
+
+        expect(copyAvatarSpy).not.toHaveBeenCalled();
+      } finally {
+        filterSpy.mockRestore();
+        authorizedModelIdsSpy.mockRestore();
+        modelHandleSpy.mockRestore();
+        formatSpy.mockRestore();
+        authParentSpy.mockRestore();
+        await closeDbRuntime();
+        configureDalRuntime({ dialect: 'mongo' });
+      }
+    } finally {
+      txSpy.mockRestore();
+      deletedSpy.mockRestore();
+      copyAvatarSpy.mockRestore();
     }
   });
 });

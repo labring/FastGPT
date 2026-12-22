@@ -90,7 +90,14 @@ export const UpdateChatSettingWriteSchema = z.object({
 export type UpdateChatSettingWriteInput = z.input<typeof UpdateChatSettingWriteSchema>;
 
 export type ChatSettingRepository = {
-  findByTeam: (params: { teamId: string } & DbReadOptions) => Promise<ChatSettingDTO | null>;
+  /**
+   * 按团队查询聊天首页配置。
+   * `forUpdate` 仅在 OceanBase 事务内生效（默认 `false`），仅读-改-写路径显式传 `true` 加排他行锁，
+   * 避免只读事务查询串行化同团队并发访问。
+   */
+  findByTeam: (
+    params: { teamId: string; forUpdate?: boolean } & DbReadOptions
+  ) => Promise<ChatSettingDTO | null>;
   findSelectedToolsByTeamAndApp: (
     params: { teamId: string; appId: string } & DbReadOptions
   ) => Promise<ChatSettingSelectedToolsDTO | null>;

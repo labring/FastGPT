@@ -11,6 +11,11 @@ import { AGENT_SKILLS_VERSION_OCEANBASE_DDL } from './agentSkillsVersion/oceanba
 import { aiModelMongoCollection } from './aiModel/mongo/schema';
 import { aiModelCatalogMongoCollection } from './aiModelCatalog/mongo/schema';
 import { appMongoCollection } from './app/mongo/schema';
+import {
+  APP_ANCESTOR_OCEANBASE_DDL,
+  APP_MODEL_ISSUE_OCEANBASE_DDL,
+  APP_OCEANBASE_DDL
+} from './app/oceanbase/table';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { APP_CHAT_LOG_OCEANBASE_DDL } from './appChatLog/oceanbase/table';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
@@ -20,6 +25,10 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { appVersionMongoCollection } from './appVersion/mongo/schema';
+import {
+  APP_VERSION_OCEANBASE_DDL,
+  APP_VERSION_RESOURCE_OCEANBASE_DDL
+} from './appVersion/oceanbase/table';
 import { chatMongoCollection } from './chat/mongo/schema';
 import { chatCheckpointMongoCollection } from './chatCheckpoint/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
@@ -249,6 +258,11 @@ export const coreOceanBaseDdls: readonly string[] = [
   TEAM_MEMBER_OCEANBASE_DDL,
   USER_OCEANBASE_DDL,
   USER_ACCOUNT_OCEANBASE_DDL,
+  APP_VERSION_OCEANBASE_DDL,
+  APP_VERSION_RESOURCE_OCEANBASE_DDL,
+  APP_OCEANBASE_DDL,
+  APP_ANCESTOR_OCEANBASE_DDL,
+  APP_MODEL_ISSUE_OCEANBASE_DDL,
   AGENT_SKILLS_VERSION_OCEANBASE_DDL,
   AGENT_SKILL_OCEANBASE_DDL,
   AGENT_SKILL_CATEGORY_OCEANBASE_DDL

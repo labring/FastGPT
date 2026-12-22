@@ -120,12 +120,12 @@ export const clampQueryLimit = (
   return Math.min(normalized, maxLimit);
 };
 
-/** 统一分页偏移量钳制：非法值或负数归零并向下取整。 */
+/** 统一分页偏移量钳制：非法值或负数归零，向下取整并限制不超过安全整数上界以防 SQL INT64 溢出。 */
 export const clampQueryOffset = (offset: number | undefined): number => {
   if (offset === undefined || !Number.isFinite(offset) || offset <= 0) {
     return 0;
   }
-  return Math.trunc(offset);
+  return Math.min(Math.trunc(offset), Number.MAX_SAFE_INTEGER);
 };
 
 /**

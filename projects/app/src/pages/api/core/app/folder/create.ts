@@ -113,10 +113,7 @@ async function handler(req: ApiRequestProps<CreateAppFolderBodyType>): Promise<v
           lease.assertValid();
           return app;
         },
-        {
-          repos: [AppRepoToken, ResourcePermissionRepoToken],
-          timeoutScope: 'commit'
-        }
+        { repos: [AppRepoToken, ResourcePermissionRepoToken] }
       );
     }
   );

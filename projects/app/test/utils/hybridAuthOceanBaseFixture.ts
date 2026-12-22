@@ -85,23 +85,25 @@ export const selectCoreOceanBaseDdls = (tables: readonly string[]): string[] => 
   return ddls;
 };
 
-/**
- * 构造混库测试事务外鉴权预读专用的只读 OceanBase mock 执行器：
- * 严格仅放行鉴权表（`resource_permissions`、`account_cancellation`、`team_group_members`、`team_member_groups`、`team_org_members`）
- * 以及传入 `owner` 时的 `users`、`teams`、`team_members` 只读 SELECT；任何写入或意外表查询均立即抛错。
- */
-export const createHybridAuthReadOnlyMockExecutor = (
-  defaultGroup?: HybridAuthDefaultGroupSeed,
-  options?: {
-    seededPermissionRows?: SeededPermissionRow[];
-    owner?: HybridAuthOwnerIdentity;
-    ownerOptions?: HybridAuthOwnerSeedOptions;
-  }
-) => {
-  const { seededPermissionRows = [], owner, ownerOptions } = options ?? {};
-  return createMockOceanBaseKysely((query) => {
+export const createHybridAuthMockExecutor = ({
+  defaultGroup,
+  seededPermissionRows = [],
+  owner,
+  ownerOptions,
+  mockObHandler
+}: {
+  defaultGroup?: HybridAuthDefaultGroupSeed;
+  seededPermissionRows?: SeededPermissionRow[];
+  owner?: HybridAuthOwnerIdentity;
+  ownerOptions?: HybridAuthOwnerSeedOptions;
+  mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
+}) =>
+  createMockOceanBaseKysely((query) => {
     const normalizedSql = query.sql.trim().toLowerCase();
     if (!normalizedSql.startsWith('select')) {
+      if (mockObHandler) {
+        return mockObHandler(query);
+      }
       throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
     }
     if (normalizedSql.includes('`resource_permissions`')) {
@@ -184,9 +186,11 @@ export const createHybridAuthReadOnlyMockExecutor = (
         ]
       };
     }
+    if (mockObHandler) {
+      return mockObHandler(query);
+    }
     throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
   });
-};
 
 /** 确保当前运行库中的团队默认成员组存在，供混库鉴权夹具复用。 */
 export const ensureHybridAuthDefaultGroup = (teamId: string) =>
@@ -297,6 +301,7 @@ export const withHybridOceanBaseMongoRuntime = async (
     ownerOptions?: HybridAuthOwnerSeedOptions;
     defaultGroup?: HybridAuthDefaultGroupSeed;
     transactionRunner?: DbTransactionRunner;
+    mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
   }
 ): Promise<void> => {
   const resolvedAuthTeamId = options?.authTeamId ?? options?.owner?.teamId;
@@ -320,10 +325,12 @@ export const withHybridOceanBaseMongoRuntime = async (
         await ensureHybridAuthDefaultGroup(resolvedAuthTeamId);
       }
     } else {
-      const readOnlyMockOb = createHybridAuthReadOnlyMockExecutor(mockDefaultGroup, {
-        seededPermissionRows: options?.seededPermissionRows,
+      const readOnlyMockOb = createHybridAuthMockExecutor({
+        defaultGroup: mockDefaultGroup,
+        seededPermissionRows: options?.seededPermissionRows ?? [],
         owner: options?.owner,
-        ownerOptions: options?.ownerOptions
+        ownerOptions: options?.ownerOptions,
+        mockObHandler: options?.mockObHandler
       });
       const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
       configureDbRuntime({
@@ -332,7 +339,8 @@ export const withHybridOceanBaseMongoRuntime = async (
         oceanBaseExecutorResolver: () => readOnlyMockOb.db,
         transactionRunner:
           options?.transactionRunner ??
-          (async ({ execute }) => execute({ engine: 'oceanbase-hybrid' })),
+          (async ({ execute }) =>
+            execute(options?.mockObHandler ? readOnlyMockOb.db : { engine: 'oceanbase-hybrid' })),
         fallbackMongo: {
           mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
           mongoModelBinder: mongoDeps.mongoModelBinder,

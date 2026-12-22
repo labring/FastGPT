@@ -182,6 +182,8 @@ describe('@fastgpt/dal/db row parsers', () => {
     expect(clampQueryOffset(-5)).toBe(0);
     expect(clampQueryOffset(Number.NaN)).toBe(0);
     expect(clampQueryOffset(14.7)).toBe(14);
+    expect(clampQueryOffset(1e20)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(clampQueryOffset(Number.MAX_SAFE_INTEGER + 100)).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it('omits undefined keys in omitUndefinedFields while preserving explicit null and falsy values', () => {

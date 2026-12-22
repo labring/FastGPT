@@ -224,10 +224,7 @@ export const moveApp = async ({
       });
       await rewriteDescendantPaths();
     },
-    {
-      repos: [AppRepoToken, ResourcePermissionRepoToken],
-      timeoutScope: 'commit'
-    }
+    { repos: [AppRepoToken, ResourcePermissionRepoToken] }
   );
 
   updateParentFoldersUpdateTime({ parentId: app.parentId });
