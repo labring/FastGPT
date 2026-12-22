@@ -1,3 +1,4 @@
+import { format as formatMysqlSql } from 'mysql2';
 import { sql } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
@@ -5,7 +6,14 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbBoundedDeleteBudgetError,
+  DbConfigurationError,
+  DbError,
+  DbTransactionConflictError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
@@ -15,29 +23,43 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  decodeOceanBaseThreeStateJson,
+  decodeOceanBaseThreeStateString,
+  DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
+  getOceanBaseExecutor,
   isOceanBaseUniqueConflictOnKey,
   MAX_OCEANBASE_BIND_PARAMS,
+  MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
   OCEANBASE_LIKE_ESCAPE_CHAR,
+  mergeSortedPartitionWindow,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtcDate,
+  parseOceanBaseUtf8Binary,
   queryOceanBaseServerTime,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlBitmaskOr,
+  sqlBinaryEq,
+  sqlBinaryIn,
+  sqlBinaryLikeWithEscape,
   sqlCaseInsensitiveContains,
+  sqlIndexedBinaryEq,
   sqlLikeWithEscape,
   sqlOceanBaseBinary,
   sqlOceanBaseExactSha256Match,
   sqlOceanBaseJson,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseJsonLiteral,
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn,
+  utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -324,6 +346,30 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
   checkIsInActiveTransaction(tx?: DbSession): boolean {
     return this.isInActiveTransaction(tx);
   }
+
+  deleteBounded(params: {
+    batchSize?: number;
+    maxRows?: number;
+    executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
+  }): Promise<number> {
+    return this.deleteInBoundedBatches(params);
+  }
+
+  deletePage(params: {
+    limit: number;
+    status: string;
+    orderByColumns?: readonly (keyof HelperRow & string)[];
+    idChunkSize?: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    return this.deleteManyPage({
+      limit: params.limit,
+      orderByColumns: params.orderByColumns,
+      idChunkSize: params.idChunkSize,
+      applyScope: (eb) => eb('status', '=', params.status),
+      tx: params.tx
+    });
+  }
 }
 
 describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
@@ -434,6 +480,81 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
+
+    // sqlOceanBaseJsonLiteral 接收已序列化 JSON 文本，避免对 OB-15 等调用方双重编码
+    const preEncodedCompiled = sqlOceanBaseJsonLiteral('{"k":"a\\\\b"}').compile(codecMock.db);
+    expect(preEncodedCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(preEncodedCompiled.parameters).toEqual([Buffer.from('{"k":"a\\\\b"}', 'utf8')]);
+
+    // sqlOceanBaseJson 统一绑定 UTF-8 Buffer 并显式 CAST AS JSON，不可序列化顶层值 fail-closed 抛 TypeError
+    const jsonNullCompiled = sqlOceanBaseJson(null).compile(codecMock.db);
+    expect(jsonNullCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonNullCompiled.parameters).toEqual([Buffer.from('null', 'utf8')]);
+    const jsonStringCompiled = sqlOceanBaseJson('a\\b"c').compile(codecMock.db);
+    expect(jsonStringCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonStringCompiled.parameters).toEqual([Buffer.from(JSON.stringify('a\\b"c'), 'utf8')]);
+    const jsonObjCompiled = sqlOceanBaseJson({ path: 'x\\y', q: '"' }).compile(codecMock.db);
+    expect(jsonObjCompiled.parameters).toEqual([
+      Buffer.from(JSON.stringify({ path: 'x\\y', q: '"' }), 'utf8')
+    ]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(() => undefined)).toThrow(TypeError);
+    expect(() => sqlOceanBaseJson(Symbol('skip'))).toThrow(TypeError);
+
+    // utcTimestampOffsetExpr 校验正有限数及 MAX_UTC_TIMESTAMP_OFFSET_MS 安全上限，并拆分 DAY/SECOND/MICROSECOND 避免 SeekDB INT32 秒溢出
+    const addSecCompiled = utcTimestampOffsetExpr(5_000, 'add').compile(codecMock.db);
+    expect(addSecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(addSecCompiled.parameters).toEqual([5]);
+    const addMicrosCompiled = utcTimestampOffsetExpr(500, 'add').compile(codecMock.db);
+    expect(addMicrosCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? MICROSECOND)');
+    expect(addMicrosCompiled.parameters).toEqual([500_000]);
+    const addBothCompiled = utcTimestampOffsetExpr(1_250, 'add').compile(codecMock.db);
+    expect(addBothCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addBothCompiled.parameters).toEqual([1, 250_000]);
+    const subBothCompiled = utcTimestampOffsetExpr(1_250, 'sub').compile(codecMock.db);
+    expect(subBothCompiled.sql).toBe(
+      'DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(subBothCompiled.parameters).toEqual([1, 250_000]);
+    const addDaySecMicroCompiled = utcTimestampOffsetExpr(86_401_250, 'add').compile(codecMock.db);
+    expect(addDaySecMicroCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addDaySecMicroCompiled.parameters).toEqual([1, 1, 250_000]);
+    const carrySecCompiled = utcTimestampOffsetExpr(1_999.9996, 'add').compile(codecMock.db);
+    expect(carrySecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(carrySecCompiled.parameters).toEqual([2]);
+    const carryDayCompiled = utcTimestampOffsetExpr(86_399_999.9996, 'add').compile(codecMock.db);
+    expect(carryDayCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(carryDayCompiled.parameters).toEqual([1]);
+    const subMicroOnlyCompiled = utcTimestampOffsetExpr(0.0001, 'sub').compile(codecMock.db);
+    expect(subMicroOnlyCompiled.sql).toBe('UTC_TIMESTAMP(3)');
+    expect(subMicroOnlyCompiled.parameters).toEqual([]);
+    const maxAddCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'add').compile(
+      codecMock.db
+    );
+    expect(maxAddCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxAddCompiled.parameters).toEqual([36_500]);
+    const maxSubCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'sub').compile(
+      codecMock.db
+    );
+    expect(maxSubCompiled.sql).toBe('DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxSubCompiled.parameters).toEqual([36_500]);
+    for (const invalidOffset of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      MAX_UTC_TIMESTAMP_OFFSET_MS + 1,
+      1e15,
+      Number.MAX_SAFE_INTEGER
+    ]) {
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'add')).toThrow(RangeError);
+      expect(() => utcTimestampOffsetExpr(invalidOffset, 'sub')).toThrow(RangeError);
+    }
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');
@@ -818,6 +939,35 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(parseOceanBaseJsonColumn({ a: 1 })).toEqual({ a: 1 });
     expect(parseOceanBaseJsonColumn('not-json')).toBe('not-json');
     expect(parseOceanBaseJsonColumn(null)).toBeNull();
+    expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
+
+    const { db: likeDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const likeQuery = likeDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(
+        sqlLikeWithEscape(
+          sql`LOWER(${sql.ref('code')})`,
+          `%${escapeOceanBaseLikePattern('a!b%c_d\\e😀')}%`
+        )
+      )
+      .compile();
+    expect(likeQuery.sql).toContain(
+      "LOWER(`code`) LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
+    );
+    expect(likeQuery.parameters).toHaveLength(1);
+    const patternParam = likeQuery.parameters[0];
+    expect(Buffer.isBuffer(patternParam)).toBe(true);
+    if (!Buffer.isBuffer(patternParam)) {
+      throw new Error('Expected Buffer parameter from sqlLikeWithEscape');
+    }
+    expect(patternParam.toString('utf8')).toBe('%a!!b!%c!_d\\e😀%');
+    // mysql2 文本协议将 Buffer 格式化为 X'...' 十六进制字面量，避免 NO_BACKSLASH_ESCAPES 下反斜杠翻倍。
+    const formatted = formatMysqlSql(likeQuery.sql, [patternParam]);
+    expect(formatted).toContain(
+      `CONVERT(X'${Buffer.from('%a!!b!%c!_d\\e😀%', 'utf8').toString('hex')}' USING utf8mb4)`
+    );
+    expect(formatted).not.toContain('\\\\');
 
     txManaged.dispose('committed');
   });
@@ -874,6 +1024,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(OCEANBASE_LIKE_ESCAPE_CHAR).toBe('!');
     expect(escapeOceanBaseLikePattern('a!b%c_d\\e')).toBe('a!!b!%c!_d\\e');
     expect(() => sqlLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
+    expect(() => sqlBinaryLikeWithEscape('bad col', 'a%')).toThrow(RangeError);
 
     const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const likeSql = mockDb
@@ -885,6 +1036,15 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       "`code` LIKE CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin ESCAPE '!'"
     );
     expect(likeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
+
+    const binaryLikeSql = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryLikeWithEscape('code', `${escapeOceanBaseLikePattern('100%_!\\')}%`))
+      .compile();
+    expect(binaryLikeSql.sql).toContain("`code` LIKE ? ESCAPE '!'");
+    expect(binaryLikeSql.sql).not.toContain('CONVERT(');
+    expect(binaryLikeSql.parameters).toEqual([Buffer.from('100!%!_!!\\%', 'utf8')]);
 
     const rawLikeSql = mockDb
       .selectFrom('ob_helper_items')
@@ -1478,6 +1638,160 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
 
     expect(formatSpy).toHaveBeenCalled();
   });
+
+  it('merges mutually-exclusive partition streams across overlapping ranges, tie-breaks, multi-batch refills, and deep offsets', async () => {
+    type WindowItem = { ts: number; id: string; partition: string };
+    const partitions: Record<string, WindowItem[]> = {
+      A: [
+        { ts: 100, id: '670000000000000000000003', partition: 'A' },
+        { ts: 100, id: '670000000000000000000001', partition: 'A' },
+        { ts: 85, id: '670000000000000000000009', partition: 'A' },
+        { ts: 50, id: '670000000000000000000005', partition: 'A' },
+        { ts: 20, id: '670000000000000000000002', partition: 'A' }
+      ],
+      B: [
+        { ts: 100, id: '670000000000000000000002', partition: 'B' },
+        { ts: 90, id: '670000000000000000000006', partition: 'B' },
+        { ts: 60, id: '670000000000000000000008', partition: 'B' }
+      ],
+      C: [
+        { ts: 100, id: '670000000000000000000004', partition: 'C' },
+        { ts: 80, id: '670000000000000000000007', partition: 'C' },
+        { ts: 40, id: '670000000000000000000001', partition: 'C' }
+      ]
+    };
+
+    const compare = (a: WindowItem, b: WindowItem) =>
+      b.ts - a.ts || compareOceanBaseUtf8(b.id, a.id);
+
+    const expectedAll = [...partitions.A, ...partitions.B, ...partitions.C].sort(compare);
+    const fetchCalls: Array<{
+      partition: string;
+      lastId: string | undefined;
+      fetchedCount: number;
+      limit: number;
+    }> = [];
+
+    const runWindow = (offset: number, limit: number, batchSize = 2) =>
+      mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: ['A', 'B', 'C'],
+        offset,
+        limit,
+        batchSize,
+        compare,
+        fetchBatch: async ({ partition, lastItem, fetchedCount, limit: batchLimit }) => {
+          fetchCalls.push({
+            partition,
+            lastId: lastItem?.id,
+            fetchedCount,
+            limit: batchLimit
+          });
+          const source = partitions[partition]!;
+          return source.slice(fetchedCount, fetchedCount + batchLimit);
+        }
+      });
+
+    // 跨分片交错区间与同时间戳决胜分页（batchSize=2 触发多次 refill）
+    const p1 = await runWindow(0, 4);
+    const p2 = await runWindow(4, 4);
+    const p3 = await runWindow(8, 4);
+    expect([...p1, ...p2, ...p3]).toEqual(expectedAll);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.fetchedCount === 2)).toBe(true);
+    expect(fetchCalls.some((call) => call.partition === 'A' && call.lastId !== undefined)).toBe(
+      true
+    );
+
+    // 越界与空边界短路
+    expect(await runWindow(100, 5)).toEqual([]);
+    expect(await runWindow(0, 0)).toEqual([]);
+    expect(
+      await mergeSortedPartitionWindow<string, WindowItem>({
+        partitions: [],
+        offset: 0,
+        limit: 5,
+        batchSize: 2,
+        compare,
+        fetchBatch: async () => []
+      })
+    ).toEqual([]);
+
+    // 深分页（offset=1000）：不维护全程 Set 且只按 batchSize 增量拉取所需前缀
+    type DeepItem = { score: number; id: string };
+    const deepPartitionEven: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1200 - i * 2,
+      id: `even-${String(i).padStart(4, '0')}`
+    }));
+    const deepPartitionOdd: DeepItem[] = Array.from({ length: 600 }, (_, i) => ({
+      score: 1199 - i * 2,
+      id: `odd-${String(i).padStart(4, '0')}`
+    }));
+    const deepSources = { even: deepPartitionEven, odd: deepPartitionOdd };
+    const deepFetchedCounts: Record<'even' | 'odd', number> = { even: 0, odd: 0 };
+
+    const deepPage = await mergeSortedPartitionWindow<'even' | 'odd', DeepItem>({
+      partitions: ['even', 'odd'],
+      offset: 1000,
+      limit: 20,
+      batchSize: 50,
+      compare: (a, b) => b.score - a.score || compareOceanBaseUtf8(b.id, a.id),
+      fetchBatch: async ({ partition, fetchedCount, limit: batchLimit }) => {
+        const rows = deepSources[partition].slice(fetchedCount, fetchedCount + batchLimit);
+        deepFetchedCounts[partition] = fetchedCount + rows.length;
+        return rows;
+      }
+    });
+
+    expect(deepPage).toHaveLength(20);
+    expect(deepPage[0]?.score).toBe(200);
+    expect(deepPage[19]?.score).toBe(181);
+    expect(deepFetchedCounts.even).toBe(550);
+    expect(deepFetchedCounts.odd).toBe(550);
+
+    // 非正或非有限/非安全整数 batchSize 必须 fail-closed 抛 RangeError（含空分片与 zero limit）
+    for (const badBatchSize of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      0,
+      -5,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1
+    ]) {
+      await expect(
+        mergeSortedPartitionWindow<string, WindowItem>({
+          partitions: [],
+          offset: 0,
+          limit: 0,
+          batchSize: badBatchSize,
+          compare,
+          fetchBatch: async () => []
+        })
+      ).rejects.toThrow(RangeError);
+    }
+  });
+
+  it('compiles NO-PAD binary predicates with UTF-8 Buffer parameters and fails closed on invalid inputs', () => {
+    const { db: mockDb } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const eqQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryEq('code', 'u1 \\'))
+      .compile();
+    expect(eqQuery.sql).toContain('CAST(`code` AS BINARY) = ?');
+    expect(eqQuery.parameters).toEqual([Buffer.from('u1 \\', 'utf8')]);
+
+    const inQuery = mockDb
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlBinaryIn('code', ['u1', 'u1 ']))
+      .compile();
+    expect(inQuery.sql).toContain('CAST(`code` AS BINARY) IN (?, ?)');
+    expect(inQuery.parameters).toEqual([Buffer.from('u1', 'utf8'), Buffer.from('u1 ', 'utf8')]);
+
+    expect(() => sqlBinaryIn('code', [])).toThrow(RangeError);
+    expect(() => sqlBinaryEq('bad col; DROP TABLE x', 'u1')).toThrow(RangeError);
+    expect(() => sqlBinaryIn('bad col; DROP TABLE x', ['u1'])).toThrow(RangeError);
+  });
 });
 
 const LIVE_OB_URI = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -1768,7 +2082,17 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       const likeMatchedDefault = await repo.findByCodePrefix('a!100%_\\b');
       expect(likeMatchedDefault.map((row) => row._id)).toEqual([singleBackslashHitId]);
 
-      // 在同一事务连接切换为 NO_BACKSLASH_ESCAPES 后，仍精确命中同一条单反斜杠记录而非双反斜杠记录
+      // hashStr 与 SeekDB SHA2(col, 256) 在 ASCII / 中文 / 非 BMP 字符上逐字节一致
+      for (const sample of ['a!100%_\\b1', '模型-中文', 'z-😀', 'z-\uFFFF']) {
+        const dbHashRow = (
+          await sql<{
+            digest: string;
+          }>`SELECT SHA2(${sqlOceanBaseUtf8Bin(sample)}, 256) AS digest`.execute(harness.db)
+        ).rows[0];
+        expect(dbHashRow?.digest).toBe(hashStr(sample));
+      }
+
+      // 在同一事务连接切换为 NO_BACKSLASH_ESCAPES 后，sqlLikeWithEscape 与 sqlOceanBaseUtf8Bin 仍无损匹配单反斜杠记录
       const likeMatchedInStrictMode = await runInTransaction(
         async (tx) => {
           let originalMode = '';
@@ -1782,6 +2106,14 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
             );
           });
           try {
+            await repo.runInDomainTx(tx, async (exec) => {
+              const exactRows = await exec
+                .selectFrom('ob_helper_items')
+                .select('_id')
+                .where(sql<boolean>`${sql.ref('code')} = ${sqlOceanBaseUtf8Bin('a!100%_\\b1')}`)
+                .execute();
+              expect(exactRows.map((row) => row._id)).toEqual([singleBackslashHitId]);
+            });
             return await repo.findByCodePrefix('a!100%_\\b', tx);
           } finally {
             await repo.runInDomainTx(tx, async (exec) => {
@@ -1858,6 +2190,97 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         )
       ).rows.map((row) => row._id);
       expect(padSpaceOrderedIds).toEqual([id10, id20, id30]);
+
+      // 验证 sqlBinaryEq / sqlBinaryIn 在默认与 NO_BACKSLASH_ESCAPES 下精确区分尾空格与反斜杠
+      const spaceIdEmpty = createEntityId();
+      const spaceIdBlank = createEntityId();
+      const spaceIdTab = createEntityId();
+      const slashId = createEntityId();
+      await sql`DELETE FROM \`ob_space_sort_probe\``.execute(harness.db);
+      for (const item of [
+        { _id: id10, code: 'u1' },
+        { _id: id20, code: 'u1 ' },
+        { _id: spaceIdEmpty, code: '' },
+        { _id: spaceIdBlank, code: ' ' },
+        { _id: spaceIdTab, code: '\t' },
+        { _id: slashId, code: 'a\\b' }
+      ]) {
+        await sql`INSERT INTO \`ob_space_sort_probe\` (\`_id\`, \`code\`) VALUES (${item._id}, ${item.code})`.execute(
+          harness.db
+        );
+      }
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'u1 ')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id20]);
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([slashId]);
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor({ datasource: 'main', tx });
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
+          try {
+            expect(
+              (
+                await sql<{
+                  _id: string;
+                }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlIndexedBinaryEq('code', 'a\\b')}`.execute(
+                  txDb
+                )
+              ).rows.map((row) => row._id)
+            ).toEqual([slashId]);
+          } finally {
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE ${sqlBinaryIn('code', ['u1', ' ', '\t', 'a\\b'])} ORDER BY \`_id\` ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([id10, spaceIdBlank, spaceIdTab, slashId].sort());
+      expect(
+        (
+          await sql<{
+            _id: string;
+          }>`SELECT \`_id\` FROM \`ob_space_sort_probe\` WHERE OCTET_LENGTH(\`code\`) > 0 ORDER BY CAST(\`code\` AS BINARY) ASC`.execute(
+            harness.db
+          )
+        ).rows.map((row) => row._id)
+      ).toEqual([spaceIdTab, spaceIdBlank, slashId, id10, id20]);
+
       await sql`DROP TABLE IF EXISTS \`ob_space_sort_probe\``.execute(harness.db);
 
       // 校验 @fastgpt/global hashStr 与 OceanBase SQL SHA2(col, 256) 生成列摘要语义一致（含中文与尾空格）
@@ -1963,5 +2386,371 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
         value
       })
     ).toThrow(RangeError);
+  });
+
+  it('bounds deletes in deleteInBoundedBatches for both non-tx and external tx callers with fail-closed batchSize', async () => {
+    const mock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    const repo = new TestHelperOceanBaseRepository();
+
+    expect(DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE).toBe(500);
+    for (const invalidSize of [0, -5, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(
+        repo.deleteBounded({
+          batchSize: invalidSize,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const nonTxLimits: number[] = [];
+    const sequence = [500n, 500n, 50n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          nonTxLimits.push(limit);
+          return { numDeletedRows: sequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1050);
+    expect(nonTxLimits).toEqual([500, 500, 500]);
+
+    const txLimits: number[] = [];
+    const txSequence = [500n, 500n, 200n];
+    expect(
+      await repo.deleteBounded({
+        executeBatch: async (limit) => {
+          txLimits.push(limit);
+          return { numDeletedRows: txSequence.shift() ?? 0n };
+        }
+      })
+    ).toBe(1200);
+    expect(txLimits).toEqual([500, 500, 500]);
+
+    let calls = 0;
+    await expect(
+      repo.deleteBounded({
+        batchSize: 500,
+        executeBatch: async () => {
+          calls += 1;
+          if (calls === 2) {
+            throw new Error('mid-batch failure');
+          }
+          return { numDeletedRows: 500n };
+        }
+      })
+    ).rejects.toThrow('mid-batch failure');
+    expect(calls).toBe(2);
+
+    for (const invalidMaxRows of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        repo.deleteBounded({
+          maxRows: invalidMaxRows,
+          executeBatch: async () => ({ numDeletedRows: 0n })
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
+    const exactLimits: number[] = [];
+    const exactSeq = [500n, 500n, 0n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exactLimits.push(limit);
+          return { numDeletedRows: exactSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(1_000);
+    expect(exactLimits).toEqual([500, 500, 1]);
+
+    const partialLimits: number[] = [];
+    const partialSeq = [500n, 250n];
+    expect(
+      await repo.deleteBounded({
+        maxRows: 750,
+        executeBatch: async (limit) => {
+          partialLimits.push(limit);
+          return { numDeletedRows: partialSeq.shift() ?? 0n };
+        }
+      })
+    ).toBe(750);
+    expect(partialLimits).toEqual([500, 251]);
+
+    const exceededLimits: number[] = [];
+    const exceededSeq = [500n, 500n, 1n];
+    await expect(
+      repo.deleteBounded({
+        maxRows: 1_000,
+        executeBatch: async (limit) => {
+          exceededLimits.push(limit);
+          return { numDeletedRows: exceededSeq.shift() ?? 0n };
+        }
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DbBoundedDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.maxRows === 1_000
+    );
+    expect(exceededLimits).toEqual([500, 500, 1]);
+
+    expect(
+      await repo.deleteBounded({
+        maxRows: Number.MAX_SAFE_INTEGER,
+        executeBatch: async (limit) => {
+          expect(limit).toBe(500);
+          return { numDeletedRows: 12n };
+        }
+      })
+    ).toBe(12);
+  });
+
+  it('compiles sqlIndexedBinaryEq with Buffer parameters, rejects invalid identifiers, and avoids backslashes', () => {
+    expect(() => sqlIndexedBinaryEq('bad col', 'v1')).toThrow(RangeError);
+    expect(() => sqlIndexedBinaryEq('', 'v1')).toThrow(RangeError);
+
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const compiled = db
+      .selectFrom('ob_helper_items')
+      .select('_id')
+      .where(sqlIndexedBinaryEq('code', 'chat\\a '))
+      .compile();
+
+    expect(compiled.sql).toContain(
+      '(`code` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin AND CAST(`code` AS BINARY) = ?)'
+    );
+    expect(compiled.parameters).toHaveLength(2);
+    const expectedBytes = Buffer.from('chat\\a ', 'utf8');
+    expect(compiled.parameters).toEqual([expectedBytes, expectedBytes]);
+    const [leftParam, rightParam] = compiled.parameters;
+    if (!Buffer.isBuffer(leftParam) || !Buffer.isBuffer(rightParam)) {
+      throw new Error('Expected Buffer parameters from sqlIndexedBinaryEq');
+    }
+
+    const formatted = formatMysqlSql(compiled.sql, [leftParam, rightParam]);
+    const hex = expectedBytes.toString('hex');
+    expect(formatted).toContain(`CONVERT(X'${hex}' USING utf8mb4) COLLATE utf8mb4_bin`);
+    expect(formatted).toContain(`CAST(\`code\` AS BINARY) = X'${hex}'`);
+    expect(formatted).not.toContain('\\\\');
+  });
+
+  it('compiles sqlOceanBaseJsonLiteral with UTF-8 Buffer parameter to avoid backslash escaping', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const payload = JSON.stringify({ quote: 'a"b', slash: 'c\\d', emoji: '😀' });
+    const compiled = db
+      .updateTable('ob_helper_items')
+      .set({ name: sqlOceanBaseJsonLiteral(payload) })
+      .where('_id', '=', 'id1')
+      .compile();
+
+    expect(compiled.sql).toContain('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    const expectedBytes = Buffer.from(payload, 'utf8');
+    const jsonParam = compiled.parameters[0];
+    expect(Buffer.isBuffer(jsonParam)).toBe(true);
+    if (!Buffer.isBuffer(jsonParam)) {
+      throw new Error('Expected Buffer parameter from sqlOceanBaseJsonLiteral');
+    }
+    expect(jsonParam).toEqual(expectedBytes);
+    const formatted = formatMysqlSql(compiled.sql, [jsonParam]);
+    expect(formatted).toContain(
+      `CAST(CONVERT(X'${expectedBytes.toString('hex')}' USING utf8mb4) AS JSON)`
+    );
+    expect(formatted).not.toContain('\\\\');
+  });
+
+  it('binds JSON payloads via UTF-8 buffers, decodes VARBINARY buffers, and preserves three-state nullable strings', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const jsonCompiled = sqlOceanBaseJson({ a: 'b\\c"d' }).compile(db);
+    expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonCompiled.parameters).toEqual([Buffer.from(JSON.stringify({ a: 'b\\c"d' }), 'utf8')]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+
+    expect(parseOceanBaseUtf8Binary(undefined)).toBeUndefined();
+    expect(parseOceanBaseUtf8Binary(null)).toBeNull();
+    expect(parseOceanBaseUtf8Binary(Buffer.from('a\\b ', 'utf8'))).toBe('a\\b ');
+    expect(parseOceanBaseUtf8Binary('plain')).toBe('plain');
+
+    expect(decodeOceanBaseThreeStateString(null, 0)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateString(null, 1)).toBeNull();
+    expect(decodeOceanBaseThreeStateString(Buffer.from('', 'utf8'), 0)).toBe('');
+    expect(decodeOceanBaseThreeStateString(Buffer.from('x ', 'utf8'), 0)).toBe('x ');
+
+    expect(decodeOceanBaseThreeStateJson(null, null)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(undefined, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, 'NULL')).toBeNull();
+    expect(decodeOceanBaseThreeStateJson(null, 'null')).toBeNull();
+    expect(
+      decodeOceanBaseThreeStateJson(Buffer.from('NULL', 'utf8'), Buffer.from('NULL', 'utf8'))
+    ).toBe(null);
+    expect(decodeOceanBaseThreeStateJson(null, 'OBJECT')).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson('{}', 'OBJECT')).toEqual({});
+    expect(decodeOceanBaseThreeStateJson({ a: 1 }, 'OBJECT')).toEqual({ a: 1 });
+    expect(decodeOceanBaseThreeStateJson(0, 'INTEGER')).toBe(0);
+    expect(decodeOceanBaseThreeStateJson(false, 'BOOLEAN')).toBe(false);
+    expect(decodeOceanBaseThreeStateJson('', 'STRING')).toBe('');
+    expect(decodeOceanBaseThreeStateJson('null', 'STRING')).toBe('null');
+    expect(decodeOceanBaseThreeStateJson('false', 'STRING')).toBe('false');
+    expect(decodeOceanBaseThreeStateJson('123', 'STRING')).toBe('123');
+    expect(decodeOceanBaseThreeStateJson('{}', 'STRING')).toBe('{}');
+    expect(decodeOceanBaseThreeStateJson('[]', 'STRING')).toBe('[]');
+    expect(decodeOceanBaseThreeStateJson('{"a":1}', 'STRING')).toBe('{"a":1}');
+    expect(decodeOceanBaseThreeStateJson('"abc"', 'STRING')).toBe('"abc"');
+    expect(decodeOceanBaseThreeStateJson('plain', 'STRING')).toBe('plain');
+
+    expect(sqlOceanBaseVarbinaryIn('code', []).compile(db)).toMatchObject({
+      sql: '1 = 0',
+      parameters: []
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['']).compile(db)).toMatchObject({
+      sql: '`code` = ?',
+      parameters: [Buffer.alloc(0)]
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['a\\b ']).compile(db)).toMatchObject({
+      sql: '`code` = ?',
+      parameters: [Buffer.from('a\\b ', 'utf8')]
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['', 'a', 'b\\c ']).compile(db)).toMatchObject({
+      sql: '(`code` = ? OR `code` IN (?, ?))',
+      parameters: [Buffer.alloc(0), Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
+    });
+    expect(() => sqlOceanBaseVarbinaryIn('bad col', ['a'])).toThrow(RangeError);
+  });
+
+  it('validates deleteManyPage limits, chunks deletes with shared scope, and re-selects after zero-row concurrent rebind', async () => {
+    const makeRepo = (handler: Parameters<typeof createMockOceanBaseKysely>[0]) => {
+      const mock = createMockOceanBaseKysely(handler);
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+        oceanBaseExecutorResolver: () => mock.db
+      });
+      return { repo: new TestHelperOceanBaseRepository(runtime), queries: mock.queries };
+    };
+
+    const { repo: guardRepo } = makeRepo(() => ({ rows: [] }));
+    for (const badLimit of [0, -1, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(guardRepo.deletePage({ limit: badLimit, status: 'pending' })).rejects.toThrow(
+        RangeError
+      );
+    }
+
+    // Chunked delete keeps applyScope in both SELECT and every DELETE chunk.
+    const ids = ['id-1', 'id-2', 'id-3', 'id-4', 'id-5'];
+    const { repo: chunkRepo, queries: chunkQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: ids.map((_id) => ({ _id })) };
+      }
+      return { rows: [], numAffectedRows: BigInt(compiled.parameters.length - 1) };
+    });
+    expect(await chunkRepo.deletePage({ limit: 5, status: 'pending', idChunkSize: 2 })).toBe(5);
+    expect(chunkQueries).toHaveLength(4);
+    expect(chunkQueries[0]!.sql).toMatch(/select\s+`_id`\s+AS\s+_id/i);
+    expect(chunkQueries[0]!.sql).toContain('`status` = ?');
+    expect(chunkQueries[0]!.parameters).toEqual(['pending', 5]);
+    for (const [idx, expectedIds] of [
+      [1, ['id-1', 'id-2']],
+      [2, ['id-3', 'id-4']],
+      [3, ['id-5']]
+    ] as const) {
+      expect(chunkQueries[idx]!.sql).toMatch(/delete\s+from\s+`ob_helper_items`/i);
+      expect(chunkQueries[idx]!.sql).toContain('`status` = ?');
+      expect(chunkQueries[idx]!.parameters).toEqual(['pending', ...expectedIds]);
+    }
+
+    // Re-select loop retries when concurrent rebind causes DELETE to affect 0 rows.
+    let selectRound = 0;
+    const { repo: retryRepo, queries: retryQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        selectRound += 1;
+        return {
+          rows:
+            selectRound === 1 ? [{ _id: 'rebound-1' }, { _id: 'rebound-2' }] : [{ _id: 'next-1' }]
+        };
+      }
+      return { rows: [], numAffectedRows: selectRound === 1 ? 0n : 1n };
+    });
+    expect(await retryRepo.deletePage({ limit: 2, status: 'pending' })).toBe(1);
+    expect(retryQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(retryQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(2);
+
+    // Returns 0 when follow-up re-select finds no remaining rows in scope.
+    let emptyRound = 0;
+    const { repo: emptyRepo, queries: emptyQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        emptyRound += 1;
+        return { rows: emptyRound === 1 ? [{ _id: 'rebound-only' }] : [] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    expect(await emptyRepo.deletePage({ limit: 2, status: 'pending' })).toBe(0);
+    expect(emptyQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(emptyQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(1);
+
+    // Bounded retry cap prevents infinite loop under REPEATABLE READ when DELETE keeps returning 0.
+    const { repo: stuckRepo, queries: stuckQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'stuck-1' }] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    await expect(stuckRepo.deletePage({ limit: 2, status: 'pending' })).rejects.toThrow(
+      DbTransactionConflictError
+    );
+    expect(stuckQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(10);
+    expect(stuckQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(10);
+
+    // Custom orderByColumns validates fail-closed after session check and compiles ASC order ending in _id.
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        guardRepo.deletePage({
+          limit: 2,
+          status: 'pending',
+          orderByColumns: ['status'],
+          tx: foreignMongoTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignMongoTx.dispose('aborted');
+    }
+    const callRawDeletePage = (orderByColumns: readonly string[]) => {
+      const deleteFn = Reflect.get(guardRepo, 'deleteManyPage') as (params: {
+        limit: number;
+        applyScope: (eb: any) => any;
+        orderByColumns?: readonly string[];
+      }) => Promise<number>;
+      return deleteFn.call(guardRepo, {
+        limit: 2,
+        applyScope: (eb: any) => eb('status', '=', 'pending'),
+        orderByColumns
+      });
+    };
+    for (const badOrder of [[], ['status'], ['ob_helper_items._id'], ['bad col', '_id']] as const) {
+      await expect(callRawDeletePage(badOrder)).rejects.toThrow(RangeError);
+    }
+    const { repo: orderedRepo, queries: orderedQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'ord-1' }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    expect(
+      await orderedRepo.deletePage({
+        limit: 2,
+        status: 'pending',
+        orderByColumns: ['status', '_id']
+      })
+    ).toBe(1);
+    expect(orderedQueries[0]!.sql).toMatch(/ORDER BY\s+`status`\s+ASC,\s*`_id`\s+ASC/i);
   });
 });

@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import {
   afterAll,
@@ -28,19 +29,27 @@ import {
   type TeamAuditScopeRead
 } from '@fastgpt/global/support/user/audit/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  getOceanBaseExecutor
+} from '@fastgpt/dal/db/oceanbase/base';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
-  getCurrentMongoServerTime,
+  createOceanBaseExplainCapture,
+  createOceanBaseTestHarness,
   getMongoServerTime,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -54,6 +63,12 @@ import {
   type TeamAuditArchiveDTO,
   type TeamAuditDTO
 } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
+import {
+  TEAM_AUDIT_OCEANBASE_DDL,
+  TeamAuditTableName,
+  type TeamAuditsDatabase
+} from '../../../../db/repos/teamAudit/oceanbase/table';
+import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
 import {
   TeamAuditCollectionName,
   teamAuditMongoCollection,
@@ -117,7 +132,17 @@ const buildLegacyTeamAuditSchema = () => {
   return schema;
 };
 
-describe('TeamAuditRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+const assertTeamScopedDeletePlan = (plan: string, sqlText: string): void => {
+  expect(plan, `full scan in team delete: ${sqlText}`).not.toMatch(/TABLE FULL SCAN/i);
+  expect(plan, `expected team-prefixed index in team delete: ${sqlText}`).toMatch(
+    /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
+  );
+  expect(plan, `expected exact team_id range predicate in team delete: ${sqlText}`).toMatch(
+    /range_cond\(\[operationlogs\.team_id = /
+  );
+};
+
+describe('TeamAuditRepository Phase 1B dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -141,60 +166,174 @@ describe('TeamAuditRepository Phase 1A dialect, schema purity & contract backend
     ]);
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
+    const { db, queries } = createMockOceanBaseKysely(async () => ({
+      rows: [],
+      numAffectedRows: BigInt(1)
+    }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(TeamAuditRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
-    const now = new Date();
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
-          repo.create({
-            data: { teamId, tmbId, event: AuditEventEnum.LOGIN }
-          }),
-        () => repo.insertMany({ items: [] }),
-        () =>
-          repo.insertMany({
-            items: [{ teamId, tmbId, event: AuditEventEnum.LOGIN }]
-          }),
-        () => repo.deleteByTeam({ teamId }),
-        () => repo.findAdminPage({}),
-        () => repo.findTeamPage({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.findTeamLogIds({ teamId, dateStart: now, dateEnd: now }),
-        () => repo.findTeamLogsByIds({ teamId, ids: [createEntityId()] }),
-        () => repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: now }),
-        () => repo.existsByTeamBefore({ teamId, cutoffDate: now }),
-        () => repo.findTeamArchivePage({ teamId, cutoffDate: now }),
-        () => repo.deleteByTeamAndIds({ teamId, ids: [createEntityId()] })
-      ],
-      expectedMessagePattern: /TeamAuditRepository/
+    const created = await repo.create({
+      data: { teamId, tmbId, event: AuditEventEnum.LOGIN }
     });
+    expect(created.teamId).toBe(teamId);
+    expect(queries.some((query) => query.sql.includes('`operationlogs`'))).toBe(true);
+
+    const requestedAt = new Date('2026-01-02T03:04:05.123Z');
+    const scheduledCancelAt = new Date('2026-01-17T03:04:05.456Z');
+    const cancellationFromCreate = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+        metadata: {
+          userId: createEntityId(),
+          operatorUserId: createEntityId(),
+          operatorType: 'self',
+          requestSource: 'self',
+          verificationMethod: 'email',
+          affectedTeamIds: [teamId],
+          requestedAt,
+          scheduledCancelAt,
+          rawIsoString: '2026-01-02T03:04:05.123Z'
+        }
+      }
+    });
+    expect(cancellationFromCreate.metadata.requestedAt).toBeInstanceOf(Date);
+    expect((cancellationFromCreate.metadata.requestedAt as Date).getTime()).toBe(
+      requestedAt.getTime()
+    );
+    expect(cancellationFromCreate.metadata.scheduledCancelAt).toBeInstanceOf(Date);
+    expect((cancellationFromCreate.metadata.scheduledCancelAt as Date).getTime()).toBe(
+      scheduledCancelAt.getTime()
+    );
+    expect(cancellationFromCreate.metadata.rawIsoString).toBe('2026-01-02T03:04:05.123Z');
+
+    const foreignMongoSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: { engine: 'mongo-mock' }
+    }).session;
+    await expect(repo.insertMany({ items: [], tx: foreignMongoSession })).rejects.toThrow(
+      /dialect mismatch/i
+    );
+    await expect(
+      repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: new Date(), tx: foreignMongoSession })
+    ).rejects.toThrow(/dialect mismatch/i);
   });
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+  it('registers both mongo and oceanbase backends when OceanBase DDL config is supplied', () => {
     const backends = createContractBackends({
       mongoCollections: [teamAuditMongoCollection],
+      oceanBaseTables: [TeamAuditTableName],
+      oceanBaseDdls: [TEAM_AUDIT_OCEANBASE_DDL],
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('keeps compiled SQL bind parameters <= DEFAULT_OCEANBASE_MAX_BIND_PARAMS across offset=500 cursor continuation', async () => {
+    let callCount = 0;
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('COUNT(*)')) {
+        return { rows: [{ total: '1200' }] };
+      }
+      if (compiled.sql.includes('select `_id`, `timestamp` from `operationlogs`')) {
+        callCount += 1;
+        // 首次分片返回 500 条（等于 batchSize），触发后续携带 3 个游标参数 + LIMIT 的续页 SQL。
+        if (callCount === 1) {
+          const baseMs = Date.parse('2026-10-01T12:00:00.000Z');
+          return {
+            rows: Array.from({ length: 500 }, (_, idx) => ({
+              _id: `6724b000000000000000${String(1000 - idx).padStart(4, '0')}`,
+              timestamp: new Date(baseMs - idx * 1_000)
+            }))
+          };
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(TeamAuditRepoToken);
+    const invokeTeamPage = (params: Record<string, unknown>): Promise<unknown> => {
+      const fn: unknown = Reflect.get(repo, 'findTeamPage');
+      if (typeof fn !== 'function') {
+        throw new TypeError('Expected repository method findTeamPage');
+      }
+      return Reflect.apply(fn, repo, [params]);
+    };
+
+    const tmbIds = Array.from({ length: 520 }, () => createEntityId());
+    const events = [
+      AuditEventEnum.LOGIN,
+      ...Array.from({ length: 1099 }, (_, idx) => `CUSTOM_EVT_${idx}`)
+    ];
+    await invokeTeamPage({
+      teamId: createEntityId(),
+      dateStart: new Date('2026-10-01T00:00:00.000Z'),
+      dateEnd: new Date('2026-10-02T00:00:00.000Z'),
+      tmbIds,
+      events,
+      offset: 500,
+      limit: 20
+    });
+
+    const continuationQueries = queries.filter(
+      (query) =>
+        query.sql.includes('`timestamp` < ?') &&
+        query.sql.includes('`_id` < ?') &&
+        query.sql.includes('limit ?')
+    );
+    expect(continuationQueries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query.parameters.length).toBeLessThanOrEqual(DEFAULT_OCEANBASE_MAX_BIND_PARAMS);
+    }
   });
 });
 
-describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () => {
+describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', () => {
   const backends = createContractBackends({
-    mongoCollections: [teamAuditMongoCollection]
+    mongoCollections: [teamAuditMongoCollection],
+    oceanBaseTables: [TeamAuditTableName],
+    oceanBaseDdls: [TEAM_AUDIT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(TeamAuditRepoToken);
+
+      const getObLogDb = () =>
+        getOceanBaseExecutor<TeamAuditsDatabase>({
+          runtime: getDbRuntime('oceanbase'),
+          datasource: 'log'
+        });
+
+      const getDbServerNow = () =>
+        getSharedDbServerNow({
+          dialect: backend.dialect,
+          mongoCollection: teamAuditMongoCollection,
+          getObDb: getObLogDb
+        });
 
       beforeAll(async () => {
         ctx = await backend.setup();
@@ -258,16 +397,25 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         expect(created).not.toHaveProperty('scope');
 
-        // 验证底层持久化使用真实 BSON ObjectId，确保与存量查询/测试断言零漂移
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const rawDoc = await model.collection.findOne({
-          _id: new Types.ObjectId(fixedId)
-        });
-        expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
-        expect(rawDoc?.resources?.[0]?.datasetId).toBeInstanceOf(Types.ObjectId);
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const rawDoc = await model.collection.findOne({
+            _id: new Types.ObjectId(fixedId)
+          });
+          expect(rawDoc?.teamId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.tmbId).toBeInstanceOf(Types.ObjectId);
+          expect(rawDoc?.resources?.[0]?.datasetId).toBeInstanceOf(Types.ObjectId);
+        } else {
+          const rawRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .selectAll()
+            .where('_id', '=', fixedId)
+            .executeTakeFirst();
+          expect(rawRow?.team_id).toBe(teamId);
+          expect(rawRow?.tmb_id).toBe(tmbId);
+        }
 
         // 主键重复统一映射为 DbUniqueConflictError
         await expect(
@@ -344,6 +492,9 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
       });
 
       it('matches legacy Mongoose minimize semantics for omitted, explicit empty, and non-empty metadata on single and batch writes', async () => {
+        if (backend.dialect !== 'mongo') {
+          return;
+        }
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const ts = new Date('2026-05-01T12:00:00.000Z');
@@ -494,13 +645,10 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         }
       });
 
-      it('chunks insertMany across 500-item batches with ordered: true and validates all items before writing', async () => {
+      it('chunks insertMany across 500-item batches and validates all items before writing', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const baseTime = new Date('2026-05-02T00:00:00.000Z');
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
 
         await expect(repo.insertMany({ items: [] })).resolves.toBeUndefined();
 
@@ -512,18 +660,31 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           metadata: { seq: index }
         }));
 
-        const insertSpy = vi.spyOn(model, 'insertMany');
-        try {
-          await repo.insertMany({ items });
-          expect(insertSpy).toHaveBeenCalledTimes(2);
-          const calls: ReadonlyArray<readonly unknown[]> = insertSpy.mock.calls;
-          expect(calls[0]?.[1]).toMatchObject({ ordered: true });
-          expect(calls[1]?.[1]).toMatchObject({ ordered: true });
-        } finally {
-          insertSpy.mockRestore();
-        }
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const insertSpy = vi.spyOn(model, 'insertMany');
+          try {
+            await repo.insertMany({ items });
+            expect(insertSpy).toHaveBeenCalledTimes(2);
+            const calls: ReadonlyArray<readonly unknown[]> = insertSpy.mock.calls;
+            expect(calls[0]?.[1]).toMatchObject({ ordered: true });
+            expect(calls[1]?.[1]).toMatchObject({ ordered: true });
+          } finally {
+            insertSpy.mockRestore();
+          }
 
-        expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(505);
+          expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(505);
+        } else {
+          await repo.insertMany({ items });
+          const countRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .executeTakeFirst();
+          expect(Number(countRow?.cnt ?? 0)).toBe(505);
+        }
 
         // 批内包含非法条目时在落库前整体失败，零部分写入
         const otherTeamId = createEntityId();
@@ -535,7 +696,13 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             ]
           })
         ).rejects.toThrow();
-        expect(await model.countDocuments({ teamId: new Types.ObjectId(otherTeamId) })).toBe(0);
+        expect(
+          await repo.countTeamLogs({
+            teamId: otherTeamId,
+            dateStart: new Date('2020-01-01T00:00:00.000Z'),
+            dateEnd: new Date('2030-01-01T00:00:00.000Z')
+          })
+        ).toBe(0);
       });
 
       it('filters admin audit logs by tmbIds/events, supports empty inputs, and excludes team/system events', async () => {
@@ -583,14 +750,25 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(rootTeamId),
-            scope: 'system',
-            timestamp: t0,
-            event: AdminAuditEventEnum.ADMIN_LOGIN,
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(rootTeamId),
+                  scope: 'system',
+                  timestamp: t0,
+                  event: AdminAuditEventEnum.ADMIN_LOGIN,
+                  metadata: {}
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: rootTeamId,
+                  tmb_id: null,
+                  scope: 'system',
+                  timestamp: t0,
+                  event: AdminAuditEventEnum.ADMIN_LOGIN,
+                  metadata: JSON.stringify({})
+                }
         });
 
         const allAdmin = await repo.findAdminPage({ useReadReplica: true });
@@ -635,21 +813,23 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
 
         // 模拟已发布 V4.18.0 团队审计读过滤（$nin 不包含新事件 ADMIN_EXPORT_AUDIT_LOGS）
-        const v4180AdminEvents = Object.values(AdminAuditEventEnum).filter(
-          (event) => event !== AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS
-        );
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const legacyTeamDocs = await model
-          .find({
-            teamId: new Types.ObjectId(customerTeamId),
-            timestamp: { $gte: dateStart, $lte: dateEnd },
-            event: { $nin: v4180AdminEvents },
-            tmbId: { $exists: true, $ne: null }
-          })
-          .lean();
-        expect(legacyTeamDocs).toEqual([]);
+        if (backend.dialect === 'mongo') {
+          const v4180AdminEvents = Object.values(AdminAuditEventEnum).filter(
+            (event) => event !== AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS
+          );
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const legacyTeamDocs = await model
+            .find({
+              teamId: new Types.ObjectId(customerTeamId),
+              timestamp: { $gte: dateStart, $lte: dateEnd },
+              event: { $nin: v4180AdminEvents },
+              tmbId: { $exists: true, $ne: null }
+            })
+            .lean();
+          expect(legacyTeamDocs).toEqual([]);
+        }
 
         // 当前版本团队查询同样不可见
         const teamPage = await repo.findTeamPage({ teamId: customerTeamId, dateStart, dateEnd });
@@ -802,6 +982,391 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         ).rejects.toThrow(RangeError);
       });
 
+      it('bounds >CHUNK_SIZE (2500) tmbIds across admin and team counts, ID snapshots, and tie-break pagination', async () => {
+        const teamId = createEntityId();
+        const tmbIds = Array.from({ length: 2500 }, () => createEntityId());
+        const mChunk0 = tmbIds[0]!;
+        const mChunk1 = tmbIds[500]!;
+        const mChunk2 = tmbIds[1001]!;
+        const mChunk4a = tmbIds[2498]!;
+        const mChunk4b = tmbIds[2499]!;
+        const mExcluded = createEntityId();
+
+        const dateStart = new Date('2026-05-10T00:00:00.000Z');
+        const dateEnd = new Date('2026-05-10T23:59:59.999Z');
+        const tOlder = new Date('2026-05-10T09:00:00.000Z');
+        const tTie = new Date('2026-05-10T12:00:00.000Z');
+        const tNewer = new Date('2026-05-10T15:00:00.000Z');
+
+        const idPrefix = new Types.ObjectId().toHexString().slice(0, 8);
+        const tieLowId = `${idPrefix}0000000000000001`;
+        const tieMidId = `${idPrefix}0000000000000002`;
+        const tieHighId = `${idPrefix}0000000000000003`;
+
+        const teamOldest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk1,
+            timestamp: tOlder,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieLow = await repo.create({
+          data: {
+            _id: tieLowId,
+            teamId,
+            tmbId: mChunk0,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieMid = await repo.create({
+          data: {
+            _id: tieMidId,
+            teamId,
+            tmbId: mChunk2,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamTieHigh = await repo.create({
+          data: {
+            _id: tieHighId,
+            teamId,
+            tmbId: mChunk4a,
+            timestamp: tTie,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const teamNewest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk4b,
+            timestamp: tNewer,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        await repo.create({
+          data: {
+            teamId,
+            tmbId: mExcluded,
+            timestamp: tNewer,
+            event: AuditEventEnum.LOGIN
+          }
+        });
+
+        const expectedTeamIds = [
+          teamNewest._id,
+          teamTieHigh._id,
+          teamTieMid._id,
+          teamTieLow._id,
+          teamOldest._id
+        ];
+        expect(await repo.countTeamLogs({ teamId, dateStart, dateEnd, tmbIds })).toBe(5);
+        expect(await repo.findTeamLogIds({ teamId, dateStart, dateEnd, tmbIds })).toEqual(
+          expectedTeamIds
+        );
+
+        const teamPage1 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 0,
+          limit: 2
+        });
+        const teamPage2 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 2,
+          limit: 2
+        });
+        const teamPage3 = await repo.findTeamPage({
+          teamId,
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 4,
+          limit: 2
+        });
+        expect(teamPage1.total).toBe(5);
+        expect([...teamPage1.list, ...teamPage2.list, ...teamPage3.list].map((r) => r._id)).toEqual(
+          expectedTeamIds
+        );
+
+        const adminTieLowId = `${idPrefix}0000000000000011`;
+        const adminTieHighId = `${idPrefix}0000000000000012`;
+        const adminOldest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk2,
+            timestamp: tOlder,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminTieLow = await repo.create({
+          data: {
+            _id: adminTieLowId,
+            teamId,
+            tmbId: mChunk0,
+            timestamp: tTie,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminTieHigh = await repo.create({
+          data: {
+            _id: adminTieHighId,
+            teamId,
+            tmbId: mChunk4a,
+            timestamp: tTie,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const adminNewest = await repo.create({
+          data: {
+            teamId,
+            tmbId: mChunk4b,
+            timestamp: tNewer,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        await repo.create({
+          data: {
+            teamId,
+            tmbId: mExcluded,
+            timestamp: tNewer,
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+
+        const expectedAdminIdsByTs = [
+          adminNewest._id,
+          adminTieHigh._id,
+          adminTieLow._id,
+          adminOldest._id
+        ];
+        expect(await repo.countAdminLogs({ dateStart, dateEnd, tmbIds })).toBe(4);
+        expect(await repo.findAdminLogIds({ dateStart, dateEnd, tmbIds })).toEqual(
+          expectedAdminIdsByTs
+        );
+
+        const adminPage1 = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 0,
+          limit: 2
+        });
+        const adminPage2 = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds,
+          offset: 2,
+          limit: 2
+        });
+        expect(adminPage1.total).toBe(4);
+        expect([...adminPage1.list, ...adminPage2.list].map((r) => r._id)).toEqual(
+          expectedAdminIdsByTs
+        );
+
+        // 未传时间过滤时管理员分页按 _id DESC 归并排序
+        const expectedAdminIdsById = [...expectedAdminIdsByTs].sort((a, b) =>
+          a > b ? -1 : a < b ? 1 : 0
+        );
+        const adminNoDate1 = await repo.findAdminPage({ tmbIds, offset: 0, limit: 2 });
+        const adminNoDate2 = await repo.findAdminPage({ tmbIds, offset: 2, limit: 2 });
+        expect(adminNoDate1.total).toBe(4);
+        expect([...adminNoDate1.list, ...adminNoDate2.list].map((r) => r._id)).toEqual(
+          expectedAdminIdsById
+        );
+      });
+
+      it('budgets combined tmbIds and large events arrays within parameter limits without cross-chunk double counting', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const dateStart = new Date('2026-10-01T00:00:00.000Z');
+        const dateEnd = new Date('2026-10-02T00:00:00.000Z');
+        const loginLog = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-01T08:00:00.000Z'),
+            event: AuditEventEnum.LOGIN
+          }
+        });
+        const systemLog = await repo.create({
+          data: {
+            teamId,
+            scope: 'system',
+            timestamp: new Date('2026-10-01T09:00:00.000Z'),
+            event: AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER
+          }
+        });
+
+        // 构造 >1,500 组合参数（520 tmbIds + 1,100 events，含历史/自定义事件字符串），并在跨分片位置放置 'LOGIN' 与 'LOGIN '。
+        // TeamAuditFilterParams.events 在编译期收窄为已知枚举联合；此处通过 Reflect.apply 模拟跨版本/运行时传入超预算事件列表。
+        const invokeTeamQuery = <T>(
+          method: 'countTeamLogs' | 'findTeamLogIds' | 'findTeamPage',
+          params: Record<string, unknown>
+        ): Promise<T> => {
+          const fn: unknown = Reflect.get(repo, method);
+          if (typeof fn !== 'function') {
+            throw new TypeError(`Expected repository method ${method}`);
+          }
+          return Reflect.apply(fn, repo, [params]);
+        };
+        const tmbIds = [tmbId, ...Array.from({ length: 519 }, () => createEntityId())];
+        const events = [
+          AuditEventEnum.LOGIN,
+          ...Array.from({ length: 1098 }, (_, idx) => `CUSTOM_EVT_${idx}`),
+          `${AuditEventEnum.LOGIN} `
+        ];
+        expect(
+          await invokeTeamQuery<number>('countTeamLogs', {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events
+          })
+        ).toBe(1);
+        expect(
+          await invokeTeamQuery<string[]>('findTeamLogIds', {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events
+          })
+        ).toEqual([loginLog._id]);
+        const teamPage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            tmbIds,
+            events,
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(teamPage.total).toBe(1);
+        expect(teamPage.list.map((row) => row._id)).toEqual([loginLog._id]);
+
+        // 无 tmbIds 时同时包含成员日志与 system 日志，且总参数仍受预算控制。
+        const wideEvents = [
+          AuditEventEnum.LOGIN,
+          AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER,
+          ...Array.from({ length: 1600 }, (_, idx) => `WIDE_EVT_${idx}`),
+          `${AuditEventEnum.LOGIN} `
+        ];
+        expect(
+          await invokeTeamQuery<number>('countTeamLogs', {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: wideEvents
+          })
+        ).toBe(2);
+        const widePage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: wideEvents,
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(widePage.total).toBe(2);
+        expect(widePage.list.map((row) => row._id)).toEqual([systemLog._id, loginLog._id]);
+      });
+
+      it('rejects single-chunk trailing-space event variants including ADMIN_LOGIN and LOGIN', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const dateStart = new Date('2026-10-03T00:00:00.000Z');
+        const dateEnd = new Date('2026-10-04T00:00:00.000Z');
+        await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-03T08:00:00.000Z'),
+            event: AdminAuditEventEnum.ADMIN_LOGIN
+          }
+        });
+        const loginLog = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date('2026-10-03T09:00:00.000Z'),
+            event: AuditEventEnum.LOGIN
+          }
+        });
+
+        const invokeTeamQuery = <T>(
+          method: 'countTeamLogs' | 'findTeamLogIds' | 'findTeamPage',
+          params: Record<string, unknown>
+        ): Promise<T> => {
+          const fn: unknown = Reflect.get(repo, method);
+          if (typeof fn !== 'function') {
+            throw new TypeError(`Expected repository method ${method}`);
+          }
+          return Reflect.apply(fn, repo, [params]);
+        };
+
+        // 单分片传入 'ADMIN_LOGIN ' 或 'LOGIN ' 不得借 PAD SPACE 泄露管理员日志或误命中 'LOGIN'。
+        for (const paddedEvent of [
+          `${AdminAuditEventEnum.ADMIN_LOGIN} `,
+          `${AuditEventEnum.LOGIN} `
+        ]) {
+          expect(
+            await invokeTeamQuery<number>('countTeamLogs', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent]
+            })
+          ).toBe(0);
+          expect(
+            await invokeTeamQuery<string[]>('findTeamLogIds', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent]
+            })
+          ).toEqual([]);
+          expect(
+            await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>('findTeamPage', {
+              teamId,
+              dateStart,
+              dateEnd,
+              events: [paddedEvent],
+              offset: 0,
+              limit: 10
+            })
+          ).toEqual({ total: 0, list: [] });
+        }
+
+        const mixedPage = await invokeTeamQuery<{ total: number; list: Array<{ _id: string }> }>(
+          'findTeamPage',
+          {
+            teamId,
+            dateStart,
+            dateEnd,
+            events: [AuditEventEnum.LOGIN, `${AdminAuditEventEnum.ADMIN_LOGIN} `],
+            offset: 0,
+            limit: 10
+          }
+        );
+        expect(mixedPage.total).toBe(1);
+        expect(mixedPage.list.map((row) => row._id)).toEqual([loginLog._id]);
+      });
+
       it('normalizes legacy resources, null metadata, unrecognized events, and skips corrupted rows in lists', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -815,58 +1380,112 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: legacyId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: t0,
-            event: AuditEventEnum.CREATE_APP,
-            resources: [
-              { appId: new Types.ObjectId(appId), appType: AppTypeEnum.workflowTool },
-              { datasetId: new Types.ObjectId(datasetId) },
-              { skillId: new Types.ObjectId(skillId) },
-              {
-                collectionId: new Types.ObjectId(collectionId),
-                datasetId: new Types.ObjectId(datasetId),
-                collectionType: DatasetCollectionTypeEnum.file
-              }
-            ],
-            metadata: null
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: legacyId,
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: t0,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: [
+                    { appId: new Types.ObjectId(appId), appType: AppTypeEnum.workflowTool },
+                    { datasetId: new Types.ObjectId(datasetId) },
+                    { skillId: new Types.ObjectId(skillId) },
+                    {
+                      collectionId: new Types.ObjectId(collectionId),
+                      datasetId: new Types.ObjectId(datasetId),
+                      collectionType: DatasetCollectionTypeEnum.file
+                    }
+                  ],
+                  metadata: null
+                }
+              : {
+                  _id: legacyId.toHexString(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  timestamp: t0,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: JSON.stringify([
+                    { appId, appType: AppTypeEnum.workflowTool },
+                    { datasetId },
+                    { skillId },
+                    {
+                      collectionId,
+                      datasetId,
+                      collectionType: DatasetCollectionTypeEnum.file
+                    }
+                  ]),
+                  metadata: null
+                }
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: unknownEventId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            scope: 'future_automation_scope',
-            timestamp: new Date(t0.getTime() + 1000),
-            event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
-            resources: [
-              { type: 'futureWidget', id: appId, name: 'Widget A' },
-              {
-                type: AuditResourceTypeEnum.collection,
-                id: collectionId,
-                datasetId: new Types.ObjectId(datasetId),
-                name: 'future-col.pdf',
-                collectionType: 'future_collection_type'
-              }
-            ],
-            metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: unknownEventId,
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  scope: 'future_automation_scope',
+                  timestamp: new Date(t0.getTime() + 1000),
+                  event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
+                  resources: [
+                    { type: 'futureWidget', id: appId, name: 'Widget A' },
+                    {
+                      type: AuditResourceTypeEnum.collection,
+                      id: collectionId,
+                      datasetId: new Types.ObjectId(datasetId),
+                      name: 'future-col.pdf',
+                      collectionType: 'future_collection_type'
+                    }
+                  ],
+                  metadata: { resourceType: 'futureMetaResource', note: 'keep-me' }
+                }
+              : {
+                  _id: unknownEventId.toHexString(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  scope: 'future_automation_scope',
+                  timestamp: new Date(t0.getTime() + 1000),
+                  event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
+                  resources: JSON.stringify([
+                    { type: 'futureWidget', id: appId, name: 'Widget A' },
+                    {
+                      type: AuditResourceTypeEnum.collection,
+                      id: collectionId,
+                      datasetId,
+                      name: 'future-col.pdf',
+                      collectionType: 'future_collection_type'
+                    }
+                  ]),
+                  metadata: JSON.stringify({
+                    resourceType: 'futureMetaResource',
+                    note: 'keep-me'
+                  })
+                }
         });
-        // 缺少合法 Date 时间戳的脏行应在列表读取时被 Warn & Skip 隔离，不影响正常记录
+        // 缺少合法格式/字段的脏行应在列表读取时被 Warn & Skip 隔离，不影响正常记录
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: 'invalid-date-string',
-            event: AuditEventEnum.LOGIN,
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: 'invalid-date-string',
+                  event: AuditEventEnum.LOGIN,
+                  metadata: {}
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  timestamp: t0,
+                  event: '',
+                  metadata: JSON.stringify({})
+                }
         });
 
         const page = await repo.findTeamPage({
@@ -961,27 +1580,29 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
 
         // 写入后返读若触发 schema 校验失败必须 Fail-Fast 抛 DbRecordCorruptedError
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const createSpy = vi.spyOn(model, 'create').mockResolvedValueOnce([
-          {
-            toObject: () => ({
-              _id: new Types.ObjectId(),
-              teamId: new Types.ObjectId(teamId),
-              tmbId: new Types.ObjectId(tmbId),
-              timestamp: 'corrupted-date',
-              event: AuditEventEnum.LOGIN,
-              metadata: {}
-            })
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const createSpy = vi.spyOn(model, 'create').mockResolvedValueOnce([
+            {
+              toObject: () => ({
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                timestamp: 'corrupted-date',
+                event: AuditEventEnum.LOGIN,
+                metadata: {}
+              })
+            }
+          ] as Awaited<ReturnType<typeof model.create>>);
+          try {
+            await expect(
+              repo.create({ data: { teamId, tmbId, event: AuditEventEnum.LOGIN } })
+            ).rejects.toThrow(DbRecordCorruptedError);
+          } finally {
+            createSpy.mockRestore();
           }
-        ] as Awaited<ReturnType<typeof model.create>>);
-        try {
-          await expect(
-            repo.create({ data: { teamId, tmbId, event: AuditEventEnum.LOGIN } })
-          ).rejects.toThrow(DbRecordCorruptedError);
-        } finally {
-          createSpy.mockRestore();
         }
       });
 
@@ -1006,32 +1627,59 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts0,
-            event: 'LEGACY_EVENT',
-            resources: [
-              {
-                appId: new Types.ObjectId(legacyAppId),
-                appType: AppTypeEnum.workflowTool
-              }
-            ],
-            metadata: { legacyNote: 'raw' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts0,
+                  event: 'LEGACY_EVENT',
+                  resources: [
+                    {
+                      appId: new Types.ObjectId(legacyAppId),
+                      appType: AppTypeEnum.workflowTool
+                    }
+                  ],
+                  metadata: { legacyNote: 'raw' }
+                }
+              : {
+                  _id: legacyId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts0,
+                  event: 'LEGACY_EVENT',
+                  resources: JSON.stringify([
+                    {
+                      appId: legacyAppId,
+                      appType: AppTypeEnum.workflowTool
+                    }
+                  ]),
+                  metadata: JSON.stringify({ legacyNote: 'raw' })
+                }
         });
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullResourcesId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts3,
-            event: AuditEventEnum.LOGIN,
-            resources: null,
-            metadata: { kind: 'explicit-null' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(nullResourcesId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts3,
+                  event: AuditEventEnum.LOGIN,
+                  resources: null,
+                  metadata: { kind: 'explicit-null' }
+                }
+              : {
+                  _id: nullResourcesId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts3,
+                  event: AuditEventEnum.LOGIN,
+                  resources: sql`CAST('null' AS JSON)`,
+                  metadata: JSON.stringify({ kind: 'explicit-null' })
+                }
         });
         // 插入 3 条过期记录（含同毫秒 id1/id2 与页尾脏时间戳 id3），加 1 条跨边界 teamB 恰好等于 cutoff
         await repo.insertMany({
@@ -1046,14 +1694,24 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         const corruptedTailId = `${prefix}0000000000000009`;
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedTailId),
-            teamId: new Types.ObjectId(teamA),
-            tmbId: new Types.ObjectId(tmbId),
-            timestamp: ts1,
-            event: '',
-            metadata: {}
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(corruptedTailId),
+                  teamId: new Types.ObjectId(teamA),
+                  tmbId: new Types.ObjectId(tmbId),
+                  timestamp: ts1,
+                  event: '',
+                  metadata: {}
+                }
+              : {
+                  _id: corruptedTailId,
+                  team_id: teamA,
+                  tmb_id: tmbId,
+                  timestamp: ts1,
+                  event: '',
+                  metadata: JSON.stringify({})
+                }
         });
 
         const distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({ cutoffDate: cutoff });
@@ -1109,6 +1767,61 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(Object.hasOwn(archivedItems[4], 'resources')).toBe(true);
         expect(archivedItems[4]?.resources).toBeNull();
 
+        // 传入原始大写 collection datasetId / parentId 时，写入后冷归档与列表读出口均统一归一化为 24-hex 小写
+        const mixedCaseArchiveTeam = createEntityId();
+        const rawUpperDatasetId = createEntityId().toUpperCase();
+        const rawUpperParentId = createEntityId().toUpperCase();
+        const rawUpperColId = createEntityId().toUpperCase();
+        await repo.create({
+          data: {
+            teamId: mixedCaseArchiveTeam,
+            tmbId,
+            timestamp: ts1,
+            event: AuditEventEnum.CREATE_COLLECTION,
+            resources: [
+              {
+                type: AuditResourceTypeEnum.collection,
+                id: rawUpperColId,
+                name: 'UpperCaseCol',
+                datasetId: rawUpperDatasetId,
+                parentId: rawUpperParentId
+              }
+            ]
+          }
+        });
+        await repo.insertMany({
+          items: [
+            {
+              teamId: mixedCaseArchiveTeam,
+              tmbId,
+              timestamp: ts2,
+              event: AuditEventEnum.DELETE_COLLECTION,
+              resources: [
+                {
+                  type: AuditResourceTypeEnum.collectionFolder,
+                  id: rawUpperColId,
+                  name: 'UpperCaseFolder',
+                  datasetId: rawUpperDatasetId,
+                  parentId: rawUpperParentId
+                }
+              ]
+            }
+          ]
+        });
+        const normalizedArchivePage = await repo.findTeamArchivePage({
+          teamId: mixedCaseArchiveTeam,
+          cutoffDate: cutoff,
+          limit: 10
+        });
+        expect(normalizedArchivePage.items).toHaveLength(2);
+        for (const item of normalizedArchivePage.items) {
+          expect(item.resources?.[0]).toMatchObject({
+            datasetId: rawUpperDatasetId.toLowerCase(),
+            parentId: rawUpperParentId.toLowerCase()
+          });
+        }
+        expect(await repo.deleteByTeam({ teamId: mixedCaseArchiveTeam })).toBe(2);
+
         // 列表展示读路径对显式 resources: null 仍保持省略语义
         const listPageForNull = await repo.findTeamPage({
           teamId: teamA,
@@ -1137,6 +1850,143 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(await repo.deleteByTeam({ teamId: teamB })).toBe(1);
       });
 
+      it('batches non-tx deleteByTeam across 500-row limits, preserves other tenants, and rolls back external tx', async () => {
+        const teamId = createEntityId();
+        const otherTeamId = createEntityId();
+        const tmbId = createEntityId();
+        const baseTime = new Date('2026-06-02T00:00:00.000Z');
+        const targetCount = 505;
+
+        const targetItems = Array.from({ length: targetCount }, (_, idx) => ({
+          teamId,
+          tmbId,
+          timestamp: new Date(baseTime.getTime() + idx * 10),
+          event: AuditEventEnum.CREATE_APP,
+          resources: [],
+          metadata: {}
+        }));
+        await repo.insertMany({ items: targetItems });
+        await repo.create({
+          data: {
+            teamId: otherTeamId,
+            tmbId,
+            timestamp: baseTime,
+            event: AuditEventEnum.CREATE_APP,
+            resources: [],
+            metadata: {}
+          }
+        });
+
+        const txDialect = backend.dialect === 'oceanbase' ? 'oceanbase' : 'mongo';
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              expect(await repo.deleteByTeam({ teamId, tx })).toBe(targetCount);
+              throw new Error('force rollback');
+            },
+            { dialect: txDialect, datasource: 'log' }
+          )
+        ).rejects.toThrow('force rollback');
+
+        expect(
+          await repo.countTeamLogs({
+            teamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(targetCount);
+
+        if (backend.dialect === 'oceanbase') {
+          const obLogDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log'
+          });
+          // 注入多租户噪声行并收集统计信息，避免小表或空表影响 DELETE LIMIT 500 的执行计划判断。
+          const noiseRows = Array.from({ length: 600 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            scope: null,
+            timestamp: new Date(baseTime.getTime() + idx * 10),
+            event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
+            resources: null,
+            metadata: '{}'
+          }));
+          for (let i = 0; i < noiseRows.length; i += 500) {
+            await obLogDb
+              .insertInto(TeamAuditTableName)
+              .values(noiseRows.slice(i, i + 500))
+              .execute();
+          }
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+
+          const explainCapture = createOceanBaseExplainCapture<TeamAuditsDatabase>({
+            executor: obLogDb,
+            repoToken: TeamAuditRepoToken,
+            datasource: 'log'
+          });
+          let deletedCount = 0;
+          const capturedQueries = await explainCapture.captureNonTx(async () => {
+            deletedCount = await repo.deleteByTeam({ teamId });
+          });
+          expect(deletedCount).toBe(targetCount);
+          expect(capturedQueries).toHaveLength(2);
+          for (const q of capturedQueries) {
+            const hasBoundLimit500 =
+              /\blimit\s+\?/i.test(q.sql) && Number(q.parameters.at(-1)) === 500;
+            const hasLiteralLimit500 = /\blimit\s+500\b/i.test(q.sql);
+            expect(
+              hasBoundLimit500 || hasLiteralLimit500,
+              `expected explicit LIMIT 500 in SQL: ${q.sql} params=${JSON.stringify(q.parameters)}`
+            ).toBe(true);
+          }
+
+          // 重灌 505 条目标行后按真实剩余行数逐批 EXPLAIN（505 行首页批 + 执行首批后剩余 5 行尾批），
+          // 防止在目标行已被删空后再执行 EXPLAIN 导致索引断言失真。
+          await repo.insertMany({ items: targetItems });
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+          const batch1Plans = await explainCapture.explainQueries([capturedQueries[0]!]);
+          expect(batch1Plans).toHaveLength(1);
+          assertTeamScopedDeletePlan(batch1Plans[0]!.plan, batch1Plans[0]!.sql);
+
+          await obLogDb.executeQuery(capturedQueries[0]!);
+          const remainingAfterBatch1 = await obLogDb
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .where('team_id', '=', teamId)
+            .executeTakeFirst();
+          expect(Number(remainingAfterBatch1?.cnt ?? 0)).toBe(5);
+          await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+          const batch2Plans = await explainCapture.explainQueries([capturedQueries[1]!]);
+          expect(batch2Plans).toHaveLength(1);
+          assertTeamScopedDeletePlan(batch2Plans[0]!.plan, batch2Plans[0]!.sql);
+
+          await obLogDb.executeQuery(capturedQueries[1]!);
+          const totalAfterCleanup = await obLogDb
+            .selectFrom(TeamAuditTableName)
+            .select(sql<string>`COUNT(*)`.as('cnt'))
+            .executeTakeFirst();
+          expect(Number(totalAfterCleanup?.cnt ?? 0)).toBe(noiseRows.length + 1);
+        } else {
+          expect(await repo.deleteByTeam({ teamId })).toBe(targetCount);
+        }
+
+        expect(
+          await repo.countTeamLogs({
+            teamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(0);
+        expect(
+          await repo.countTeamLogs({
+            teamId: otherTeamId,
+            dateStart: new Date(baseTime.getTime() - 1_000),
+            dateEnd: new Date(baseTime.getTime() + 60_000)
+          })
+        ).toBe(1);
+      });
+
       it('skips unknown cross-version scope during cold archive while normalizing it to unknown on team list reads', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -1151,15 +2001,26 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
-          row: {
-            _id: new Types.ObjectId(futureScopeId),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            scope: 'future_scope',
-            timestamp: ts1,
-            event: AuditEventEnum.CREATE_APP,
-            metadata: { note: 'keep-original-scope-in-mongo' }
-          }
+          row:
+            backend.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(futureScopeId),
+                  teamId: new Types.ObjectId(teamId),
+                  tmbId: new Types.ObjectId(tmbId),
+                  scope: 'future_scope',
+                  timestamp: ts1,
+                  event: AuditEventEnum.CREATE_APP,
+                  metadata: { note: 'keep-original-scope-in-mongo' }
+                }
+              : {
+                  _id: futureScopeId,
+                  team_id: teamId,
+                  tmb_id: tmbId,
+                  scope: 'future_scope',
+                  timestamp: ts1,
+                  event: AuditEventEnum.CREATE_APP,
+                  metadata: JSON.stringify({ note: 'keep-original-scope-in-mongo' })
+                }
         });
         await repo.insertMany({
           items: [
@@ -1228,30 +2089,57 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         });
         expect(deleted).toBe(2);
 
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const remainingRaw = await model.collection.findOne({
-          _id: new Types.ObjectId(futureScopeId)
-        });
-        expect(remainingRaw).not.toBeNull();
-        expect(remainingRaw?.scope).toBe('future_scope');
-        expect(remainingRaw?.metadata).toEqual({ note: 'keep-original-scope-in-mongo' });
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const remainingRaw = await model.collection.findOne({
+            _id: new Types.ObjectId(futureScopeId)
+          });
+          expect(remainingRaw).not.toBeNull();
+          expect(remainingRaw?.scope).toBe('future_scope');
+          expect(remainingRaw?.metadata).toEqual({ note: 'keep-original-scope-in-mongo' });
+        } else {
+          const remainingRow = await getObLogDb()
+            .selectFrom(TeamAuditTableName)
+            .select(['scope', 'metadata'])
+            .where('_id', '=', futureScopeId)
+            .executeTakeFirst();
+          expect(remainingRow).toBeDefined();
+          expect(remainingRow?.scope).toBe('future_scope');
+        }
       });
 
-      it('passes native log ClientSession in transactions, rolls back on failure, and rejects mismatched main DbSession', async () => {
+      it('passes log transactions, rolls back on failure, and rejects mismatched main/foreign DbSession', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
-        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
-          teamAuditMongoCollection
-        );
-        const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
+        const now = await getDbServerNow();
 
-        // 1. 验证 nativeTx.session 真实透传到 Mongoose 写调用且提交成功
-        const createSpy = vi.spyOn(model, 'create');
-        try {
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const createSpy = vi.spyOn(model, 'create');
+          try {
+            await runInTransaction(
+              async (tx) => {
+                await repo.create({
+                  data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
+                  tx
+                });
+              },
+              { repos: [TeamAuditRepoToken], datasource: 'log' }
+            );
+            expect(createSpy.mock.calls[0]?.[1]).toMatchObject({
+              session: expect.objectContaining({ inTransaction: expect.any(Function) })
+            });
+          } finally {
+            createSpy.mockRestore();
+          }
+        } else {
           await runInTransaction(
             async (tx) => {
+              expect(tx.dialect).toBe('oceanbase');
               await repo.create({
                 data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
                 tx
@@ -1259,11 +2147,6 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             },
             { repos: [TeamAuditRepoToken], datasource: 'log' }
           );
-          expect(createSpy.mock.calls[0]?.[1]).toMatchObject({
-            session: expect.objectContaining({ inTransaction: expect.any(Function) })
-          });
-        } finally {
-          createSpy.mockRestore();
         }
         expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
 
@@ -1282,36 +2165,65 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         ).rejects.toThrow('simulated audit tx rollback');
         expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
 
-        // 3. 普通非事务 ClientSession
-        const nonTxSession = await model.db.startSession();
-        try {
-          const { session: managedLogNonTx } = createManagedDbSession({
-            dialect: 'mongo',
-            datasource: 'log',
-            nativeTx: nonTxSession
-          });
-          await repo.insertMany({
-            items: [{ teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP }],
-            tx: managedLogNonTx
-          });
-          expect(
-            await repo.countTeamLogs({
-              teamId,
-              dateStart: now,
-              dateEnd: now,
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+            teamAuditMongoCollection
+          );
+          const nonTxSession = await model.db.startSession();
+          try {
+            const { session: managedLogNonTx } = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'log',
+              nativeTx: nonTxSession
+            });
+            await repo.insertMany({
+              items: [{ teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP }],
               tx: managedLogNonTx
-            })
-          ).toBe(2);
-        } finally {
-          await nonTxSession.endSession();
+            });
+            expect(
+              await repo.countTeamLogs({
+                teamId,
+                dateStart: now,
+                dateEnd: now,
+                tx: managedLogNonTx
+              })
+            ).toBe(2);
+          } finally {
+            await nonTxSession.endSession();
+          }
         }
 
-        // 4. 传入 main 数据源 DbSession 必须严格拒绝（含空入参短路路径）
+        const foreignDialectTx = createManagedDbSession({
+          dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'log',
+          nativeTx: { engine: 'foreign-mock' }
+        }).session;
+        await expect(
+          repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignDialectTx })
+        ).rejects.toThrow(/dialect mismatch/i);
+        await expect(
+          repo.insertMany({
+            items: [
+              { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+            ],
+            tx: foreignDialectTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+
+        // 4. 传入 main 数据源 DbSession 必须严格拒绝（含空入参短路路径与非法入参路径）
         await runInTransaction(
           async (mainTx) => {
             await expect(repo.insertMany({ items: [], tx: mainTx })).rejects.toThrow(
               /datasource mismatch/i
             );
+            await expect(
+              repo.insertMany({
+                items: [
+                  { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+                ],
+                tx: mainTx
+              })
+            ).rejects.toThrow(DbConfigurationError);
             await expect(
               repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: mainTx })
             ).rejects.toThrow(/datasource mismatch/i);
@@ -1321,6 +2233,323 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           },
           { datasource: 'main' }
         );
+      });
+
+      it('preserves Date instances with ms precision in cancellation & admin-delete metadata while leaving plain ISO strings untouched across all read/write exits', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const targetUserId = createEntityId();
+        const operatorUserId = createEntityId();
+
+        const requestedAt = new Date('2026-01-02T03:04:05.123Z');
+        const scheduledCancelAt = new Date('2026-01-17T03:04:05.456Z');
+        const finalizedAt = new Date('2026-01-17T03:05:06.789Z');
+        const plainIsoValue = '2026-01-02T03:04:05.123Z';
+
+        const tsSubmit = new Date('2026-01-02T03:04:05.123Z');
+        const tsCancel = new Date('2026-01-03T03:04:05.123Z');
+        const tsFinalize = new Date('2026-01-17T03:05:06.789Z');
+        const tsAdminDelete = new Date('2026-01-18T04:05:06.123Z');
+        const tsNonDateEvent = new Date('2026-01-19T04:05:06.123Z');
+        const dateStart = new Date('2026-01-01T00:00:00.000Z');
+        const dateEnd = new Date('2026-01-20T00:00:00.000Z');
+        const archiveCutoff = new Date('2026-02-01T00:00:00.000Z');
+
+        const assertMetadataShape = (
+          metadata: Record<string, unknown>,
+          expectedDates: ReadonlyArray<[string, Date]>
+        ) => {
+          for (const [key, expectedDate] of expectedDates) {
+            const actual = metadata[key];
+            expect(actual, `${key} should be Date`).toBeInstanceOf(Date);
+            expect((actual as Date).getTime(), `${key} ms mismatch`).toBe(expectedDate.getTime());
+          }
+          expect(typeof metadata.rawIsoString).toBe('string');
+          expect(metadata.rawIsoString).toBe(plainIsoValue);
+        };
+
+        // 1. 单条写入 create() 覆盖 ACCOUNT_CANCELLATION_SUBMIT 与 ADMIN_DELETE_USER
+        const createdSubmit = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: tsSubmit,
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              operatorUserId,
+              operatorType: 'self',
+              requestSource: 'self',
+              verificationMethod: 'email',
+              affectedTeamIds: [teamId],
+              requestedAt,
+              scheduledCancelAt,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        assertMetadataShape(createdSubmit.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        const createdAdminDelete = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: tsAdminDelete,
+            event: AdminAuditEventEnum.ADMIN_DELETE_USER,
+            metadata: {
+              userId: targetUserId,
+              userName: 'cancel-user',
+              operatorUserId,
+              operatorType: 'admin',
+              requestSource: 'admin',
+              requestedAt,
+              scheduledCancelAt,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        assertMetadataShape(createdAdminDelete.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        // 2. 批量写入 insertMany() 覆盖 ACCOUNT_CANCELLATION_CANCEL、ACCOUNT_CANCELLATION_FINALIZE 与普通事件同名键对照
+        const cancelId = createEntityId();
+        const finalizeId = createEntityId();
+        const loginControlId = createEntityId();
+        await repo.insertMany({
+          items: [
+            {
+              _id: cancelId,
+              teamId,
+              tmbId,
+              timestamp: tsCancel,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_CANCEL,
+              metadata: {
+                userId: targetUserId,
+                operatorUserId,
+                operatorType: 'self',
+                requestSource: 'self',
+                requestedAt,
+                scheduledCancelAt,
+                rawIsoString: plainIsoValue
+              }
+            },
+            {
+              _id: finalizeId,
+              teamId,
+              tmbId,
+              timestamp: tsFinalize,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_FINALIZE,
+              metadata: {
+                userId: targetUserId,
+                operatorUserId,
+                operatorType: 'system',
+                requestSource: 'self',
+                requestedAt,
+                scheduledCancelAt,
+                finalizedAt,
+                rawIsoString: plainIsoValue
+              }
+            },
+            {
+              _id: loginControlId,
+              teamId,
+              tmbId,
+              timestamp: tsNonDateEvent,
+              event: AuditEventEnum.LOGIN,
+              metadata: {
+                requestedAt: plainIsoValue,
+                rawIsoString: plainIsoValue
+              }
+            }
+          ]
+        });
+
+        // 3. findTeamPage()
+        const teamPage = await repo.findTeamPage({ teamId, dateStart, dateEnd, limit: 20 });
+        expect(teamPage.total).toBe(4);
+        const submitFromPage = teamPage.list.find((item) => item._id === createdSubmit._id)!;
+        const cancelFromPage = teamPage.list.find((item) => item._id === cancelId)!;
+        const finalizeFromPage = teamPage.list.find((item) => item._id === finalizeId)!;
+        const loginFromPage = teamPage.list.find((item) => item._id === loginControlId)!;
+
+        assertMetadataShape(submitFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(cancelFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(finalizeFromPage.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        expect(typeof loginFromPage.metadata.requestedAt).toBe('string');
+        expect(loginFromPage.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 4. findTeamLogsByIds()
+        const teamByIds = await repo.findTeamLogsByIds({
+          teamId,
+          ids: [createdSubmit._id, cancelId, finalizeId, loginControlId]
+        });
+        expect(teamByIds).toHaveLength(4);
+        assertMetadataShape(teamByIds[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        // 0000..0099 年份严格公历校验：闰年 0000-02-29（旧 Date.UTC 会误映射为非闰年 1900）与 0050-06-15 正常还原 Date；
+        // 平年 0050-02-29 挂在受控 Date 字段上仍保持原始字符串，不被误解析进位为 0050-03-01。
+        const yearZeroLeap = new Date('0000-02-29T00:00:00.000Z');
+        const year50Date = new Date('0050-06-15T12:00:00.000Z');
+        const invalidYear50Leap = '0050-02-29T00:00:00.000Z';
+        const earlyYearRecord = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date(tsSubmit.getTime() + 1_000),
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              requestSource: 'self',
+              requestedAt: yearZeroLeap,
+              scheduledCancelAt: year50Date,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        const invalidLeapRecord = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date(tsSubmit.getTime() + 1_500),
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              requestSource: 'self',
+              requestedAt: invalidYear50Leap
+            }
+          }
+        });
+        const earlyYearRead = await repo.findTeamLogsByIds({
+          teamId,
+          ids: [earlyYearRecord._id, invalidLeapRecord._id]
+        });
+        expect(earlyYearRead).toHaveLength(2);
+        assertMetadataShape(earlyYearRead[0]!.metadata, [
+          ['requestedAt', yearZeroLeap],
+          ['scheduledCancelAt', year50Date]
+        ]);
+        expect(earlyYearRead[1]!.metadata.requestedAt).toBe(invalidYear50Leap);
+        assertMetadataShape(teamByIds[1]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(teamByIds[2]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        expect(typeof teamByIds[3]!.metadata.requestedAt).toBe('string');
+        expect(teamByIds[3]!.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 5. findAdminPage() 与 findAdminLogsByIds()
+        const adminPage = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds: [tmbId],
+          events: [AdminAuditEventEnum.ADMIN_DELETE_USER]
+        });
+        expect(adminPage.total).toBe(1);
+        assertMetadataShape(adminPage.list[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        const adminByIds = await repo.findAdminLogsByIds({ ids: [createdAdminDelete._id] });
+        expect(adminByIds).toHaveLength(1);
+        assertMetadataShape(adminByIds[0]!.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+
+        // 6. findTeamArchivePage()
+        const archivePage = await repo.findTeamArchivePage({
+          teamId,
+          cutoffDate: archiveCutoff,
+          limit: 20
+        });
+        expect(archivePage.items).toHaveLength(7);
+        const archivedEarlyYear = archivePage.items.find(
+          (item) => item._id === earlyYearRecord._id
+        )!;
+        const archivedInvalidLeap = archivePage.items.find(
+          (item) => item._id === invalidLeapRecord._id
+        )!;
+        assertMetadataShape(archivedEarlyYear.metadata, [
+          ['requestedAt', yearZeroLeap],
+          ['scheduledCancelAt', year50Date]
+        ]);
+        expect(archivedInvalidLeap.metadata.requestedAt).toBe(invalidYear50Leap);
+        const archivedSubmit = archivePage.items.find((item) => item._id === createdSubmit._id)!;
+        const archivedCancel = archivePage.items.find((item) => item._id === cancelId)!;
+        const archivedFinalize = archivePage.items.find((item) => item._id === finalizeId)!;
+        const archivedAdminDelete = archivePage.items.find(
+          (item) => item._id === createdAdminDelete._id
+        )!;
+        const archivedLogin = archivePage.items.find((item) => item._id === loginControlId)!;
+
+        assertMetadataShape(archivedSubmit.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(archivedCancel.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        assertMetadataShape(archivedFinalize.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt],
+          ['finalizedAt', finalizedAt]
+        ]);
+        assertMetadataShape(archivedAdminDelete.metadata, [
+          ['requestedAt', requestedAt],
+          ['scheduledCancelAt', scheduledCancelAt]
+        ]);
+        expect(typeof archivedLogin.metadata.requestedAt).toBe('string');
+        expect(archivedLogin.metadata.requestedAt).toBe(plainIsoValue);
+
+        // 7. OceanBase 边界保护：非严格 ISO 日期文本或越界日历（如 2026-02-30）保持原字符串不强转
+        if (backend.dialect === 'oceanbase') {
+          const invalidIsoId = createEntityId();
+          await ctx.insertRawRow({
+            table: TeamAuditCollectionName,
+            row: {
+              _id: invalidIsoId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              timestamp: tsNonDateEvent,
+              event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+              metadata: JSON.stringify({
+                requestedAt: '2026-02-30T03:04:05.123Z',
+                scheduledCancelAt: 'not-an-iso-date',
+                rawIsoString: plainIsoValue
+              })
+            }
+          });
+          const [edgeItem] = await repo.findTeamLogsByIds({ teamId, ids: [invalidIsoId] });
+          expect(edgeItem?.metadata).toEqual({
+            requestedAt: '2026-02-30T03:04:05.123Z',
+            scheduledCancelAt: 'not-an-iso-date',
+            rawIsoString: plainIsoValue
+          });
+        }
       });
     });
   }
@@ -1480,51 +2709,683 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
     }
   });
 
-  it.each(['shared', 'separate'] as const)(
-    'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { repos: [TeamAuditRepoToken] } tx, and rejects OceanBase DbSession',
-    async (logMode) => {
-      await runPhase1AHybridVerification({
-        collections: logMode === 'shared' ? [teamAuditMongoCollection] : [],
-        logCollections: logMode === 'separate' ? [teamAuditMongoCollection] : [],
-        logMode,
-        datasource: 'log',
-        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-          const repo = injectRepo(TeamAuditRepoToken);
-          const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
-          const teamId = createEntityId();
-          const tmbId = createEntityId();
-
-          await runInTransaction(
-            async (mongoLogTx) =>
-              repo.create({
-                data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
-                tx: mongoLogTx
-              }),
-            { dialect: 'mongo', datasource: 'log' }
-          );
-          expect(getOceanBaseTxCalls()).toBe(0);
-          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
-
-          await expect(
-            runInTransaction(
-              async (mongoLogTx) => {
-                await repo.create({
-                  data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
-                  tx: mongoLogTx
-                });
-                throw new Error('simulated hybrid audit tx failure');
-              },
-              { dialect: 'mongo', datasource: 'log' }
-            )
-          ).rejects.toThrow('simulated hybrid audit tx failure');
-          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
-
-          await assertRejectsOceanBaseTx((obTx) => repo.insertMany({ items: [], tx: obTx }));
-          await assertRejectsOceanBaseTx((obTx) =>
-            repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: obTx })
-          );
-        }
-      });
+  it('routes reads, writes, and transactions exclusively to logDb under OceanBase logMode=separate and rejects foreign sessions', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for separate logMode test'
+        );
+      }
+      return;
     }
-  );
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [TeamAuditTableName],
+      ddls: [],
+      logMode: 'separate'
+    });
+
+    try {
+      await sql.raw(TEAM_AUDIT_OCEANBASE_DDL).execute(harness.logDb);
+
+      const mainTablesRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\`
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ${TeamAuditTableName}
+      `.execute(harness.db);
+      expect(Number(mainTablesRes.rows[0]?.cnt ?? 0)).toBe(0);
+
+      const repo = injectRepo(TeamAuditRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const now = new Date();
+
+      await repo.create({
+        data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+      });
+      const logCountRes = await sql<{ cnt: string }>`
+        SELECT COUNT(*) AS \`cnt\` FROM \`operationlogs\` WHERE \`team_id\` = ${teamId}
+      `.execute(harness.logDb);
+      expect(Number(logCountRes.rows[0]?.cnt ?? 0)).toBe(1);
+
+      await runInTransaction(
+        async (logTx) => {
+          expect(logTx.datasource).toBe('log');
+          await repo.create({
+            data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
+            tx: logTx
+          });
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(2);
+
+      await expect(
+        runInTransaction(
+          async (logTx) => {
+            await repo.create({
+              data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.DELETE_APP },
+              tx: logTx
+            });
+            throw new Error('simulated ob separate audit rollback');
+          },
+          { dialect: 'oceanbase', datasource: 'log' }
+        )
+      ).rejects.toThrow('simulated ob separate audit rollback');
+      expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(2);
+
+      await runInTransaction(
+        async (mainTx) => {
+          expect(mainTx.datasource).toBe('main');
+          await expect(repo.insertMany({ items: [], tx: mainTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+          await expect(
+            repo.insertMany({
+              items: [
+                { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+              ],
+              tx: mainTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: mainTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+        },
+        { dialect: 'oceanbase', datasource: 'main' }
+      );
+
+      const foreignMongoSession = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: { engine: 'mongo-mock' }
+      }).session;
+      await expect(
+        repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: foreignMongoSession })
+      ).rejects.toThrow(/dialect mismatch/i);
+      await expect(
+        repo.insertMany({
+          items: [
+            { teamId: 'invalid-team-id', tmbId, timestamp: now, event: AuditEventEnum.LOGIN }
+          ],
+          tx: foreignMongoSession
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
+
+  it('uses expected SeekDB indexes in EXPLAIN for core team, admin, and archive audit queries', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI;
+    if (uri === undefined || uri.trim().length === 0) {
+      if (process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1') {
+        throw new Error(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI for teamAudit EXPLAIN test'
+        );
+      }
+      return;
+    }
+
+    const harness = await createOceanBaseTestHarness({
+      uri,
+      tables: [TeamAuditTableName],
+      ddls: [TEAM_AUDIT_OCEANBASE_DDL]
+    });
+
+    try {
+      const obLogDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+        runtime: getDbRuntime('oceanbase'),
+        datasource: 'log'
+      });
+      const repo = injectRepo(TeamAuditRepoToken);
+      const targetTeamId = createEntityId();
+      const targetTmbId = createEntityId();
+      const baseTime = new Date('2026-10-10T12:00:00.000Z');
+      const dateStart = new Date('2026-10-10T11:00:00.000Z');
+      const dateEnd = new Date('2026-10-10T13:00:00.000Z');
+      const earlyArchiveTime = new Date('2026-10-10T09:00:00.000Z');
+      const earlyArchiveCutoff = new Date('2026-10-10T10:00:00.000Z');
+      const earlyArchiveTeamId = createEntityId();
+      const targetArchiveId1 = createEntityId();
+      const targetArchiveId2 = createEntityId();
+      const [sortedArchiveId1, sortedArchiveId2] = [targetArchiveId1, targetArchiveId2].sort();
+
+      await obLogDb
+        .insertInto(TeamAuditTableName)
+        .values([
+          {
+            _id: createEntityId(),
+            team_id: earlyArchiveTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: earlyArchiveTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          {
+            _id: sortedArchiveId1!,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          {
+            _id: sortedArchiveId2!,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: '{}'
+          },
+          {
+            _id: createEntityId(),
+            team_id: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+            tmb_id: targetTmbId,
+            scope: null,
+            timestamp: baseTime,
+            event: AdminAuditEventEnum.ADMIN_LOGIN,
+            resources: null,
+            metadata: '{}'
+          }
+        ])
+        .execute();
+
+      // 在查询窗口 [dateStart, dateEnd] 内写入足量他团队同类 CREATE_APP/DELETE_APP/LOGIN 噪声行，
+      // 确保 targetTeamId 与 bulkTeamId（505 行）在窗口内具备真实团队选择性，避免 SeekDB 1.0.1.0 误选低选择性的 evt/ts 索引。
+      const inWindowEvents = [
+        AuditEventEnum.CREATE_APP,
+        AuditEventEnum.DELETE_APP,
+        AuditEventEnum.LOGIN
+      ] as const;
+      const inWindowNoiseRows = Array.from({ length: 3_600 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateStart.getTime() + (idx + 1) * 1_800),
+        event: inWindowEvents[idx % inWindowEvents.length]!,
+        resources: null,
+        metadata: '{}'
+      }));
+      for (let i = 0; i < inWindowNoiseRows.length; i += 500) {
+        await obLogDb
+          .insertInto(TeamAuditTableName)
+          .values(inWindowNoiseRows.slice(i, i + 500))
+          .execute();
+      }
+
+      // 另在归档截止 dateEnd 之后保留他团队近期噪声行，体现归档截止 timestamp < dateEnd 的时间选择性。
+      const postWindowNoiseRows = Array.from({ length: 1_800 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: createEntityId(),
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateEnd.getTime() + (idx + 1) * 1_000),
+        event: idx % 2 === 0 ? AuditEventEnum.CREATE_APP : AuditEventEnum.DELETE_APP,
+        resources: null,
+        metadata: '{}'
+      }));
+      for (let i = 0; i < postWindowNoiseRows.length; i += 500) {
+        await obLogDb
+          .insertInto(TeamAuditTableName)
+          .values(postWindowNoiseRows.slice(i, i + 500))
+          .execute();
+      }
+
+      // 写入独立租户 bulkTeamId 的 505 条命中行，既保持 targetTeamId/bulkTeamId 选择性又触发 mergeChunkedAuditKeys 的 batchSize=500 翻批 keyset OR 分支。
+      const bulkTeamId = createEntityId();
+      const multiChunkRows = Array.from({ length: 505 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: bulkTeamId,
+        tmb_id: targetTmbId,
+        scope: null,
+        timestamp: new Date(baseTime.getTime() - (idx + 1) * 10),
+        event: AuditEventEnum.CREATE_APP,
+        resources: null,
+        metadata: '{}'
+      }));
+      await obLogDb.insertInto(TeamAuditTableName).values(multiChunkRows).execute();
+
+      // 另在查询窗口外写入历史管理员登录噪声行，验证带时间窗的管理端查询严格命中 fg_op_log_evt_ts_id（而非 fg_op_log_evt_id 或 fg_op_log_ts_team）。
+      const historicalAdminNoiseRows = Array.from({ length: 200 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateStart.getTime() - (idx + 1) * 60_000),
+        event: AdminAuditEventEnum.ADMIN_LOGIN,
+        resources: null,
+        metadata: '{}'
+      }));
+      await obLogDb.insertInto(TeamAuditTableName).values(historicalAdminNoiseRows).execute();
+
+      await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
+
+      const archivePage1 = await repo.findTeamArchivePage({
+        teamId: targetTeamId,
+        cutoffDate: dateEnd,
+        limit: 1
+      });
+      expect(archivePage1.nextCursor).toBeDefined();
+
+      const multiChunkTmbIds = [
+        targetTmbId,
+        ...Array.from({ length: 500 }, () => createEntityId())
+      ];
+
+      const explainCases: Array<{
+        name: string;
+        run: () => Promise<unknown>;
+        expectedPageIndex: RegExp;
+        expectedCursorOrIndex?: RegExp;
+        expectedCountIndex?: RegExp;
+        expectIdLookup?: boolean;
+        assertWideTmbChunkCoveringIndex?: boolean;
+      }> = [
+        {
+          name: 'findTeamPage',
+          run: () =>
+            repo.findTeamPage({
+              teamId: targetTeamId,
+              dateStart,
+              dateEnd,
+              offset: 0,
+              limit: 10
+            }),
+          expectedPageIndex: /fg_op_log_team_ts_id/,
+          expectedCountIndex: /fg_op_log_team_ts_id/
+        },
+        {
+          name: 'findTeamPage (filtered)',
+          run: () =>
+            repo.findTeamPage({
+              teamId: targetTeamId,
+              dateStart,
+              dateEnd,
+              tmbIds: [targetTmbId],
+              events: [AuditEventEnum.LOGIN],
+              offset: 0,
+              limit: 10
+            }),
+          expectedPageIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCountIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/
+        },
+        {
+          name: 'findTeamPage (multi-chunk keyset OR)',
+          run: () =>
+            repo.findTeamPage({
+              teamId: bulkTeamId,
+              dateStart,
+              dateEnd,
+              tmbIds: multiChunkTmbIds,
+              offset: 500,
+              limit: 5
+            }),
+          expectedPageIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCursorOrIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectedCountIndex: /fg_op_log_team_ts_id|fg_op_log_team_tmb_evt/,
+          expectIdLookup: true,
+          assertWideTmbChunkCoveringIndex: true
+        },
+        {
+          name: 'findAdminPage',
+          run: () =>
+            repo.findAdminPage({
+              dateStart,
+              dateEnd,
+              events: [AdminAuditEventEnum.ADMIN_LOGIN],
+              offset: 0,
+              limit: 10
+            }),
+          expectedPageIndex: /fg_op_log_evt_ts_id/,
+          expectedCountIndex: /fg_op_log_evt_ts_id/
+        },
+        {
+          name: 'findTeamArchivePage',
+          run: () =>
+            repo.findTeamArchivePage({
+              teamId: targetTeamId,
+              cutoffDate: dateEnd,
+              limit: 10
+            }),
+          expectedPageIndex: /fg_op_log_team_ts_id/
+        },
+        {
+          name: 'findTeamArchivePage (page 2 cursor OR)',
+          run: () =>
+            repo.findTeamArchivePage({
+              teamId: targetTeamId,
+              cutoffDate: dateEnd,
+              cursor: archivePage1.nextCursor,
+              limit: 1
+            }),
+          expectedPageIndex: /fg_op_log_team_ts_id/,
+          expectedCursorOrIndex: /fg_op_log_team_ts_id/
+        }
+      ];
+
+      const explainCapture = createOceanBaseExplainCapture<TeamAuditsDatabase>({
+        executor: obLogDb,
+        repoToken: TeamAuditRepoToken,
+        datasource: 'log'
+      });
+      for (const {
+        name,
+        run,
+        expectedPageIndex,
+        expectedCursorOrIndex,
+        expectedCountIndex,
+        expectIdLookup,
+        assertWideTmbChunkCoveringIndex
+      } of explainCases) {
+        const capturedQueries = await explainCapture.captureNonTx(run);
+        const nonInsertQueries = capturedQueries.filter(
+          (query) => !/^\s*insert\b/i.test(query.sql)
+        );
+        const queryPlans = await explainCapture.explainQueries(capturedQueries);
+        expect(queryPlans.length, `no query captured for ${name}`).toBeGreaterThan(0);
+        expect(queryPlans).toHaveLength(nonInsertQueries.length);
+        for (const entry of queryPlans) {
+          expect(entry.plan, `full scan in ${name}: ${entry.sql}`).not.toMatch(/TABLE FULL SCAN/i);
+        }
+        const orderedLimitPlans = queryPlans.filter((item) => {
+          const lowerSql = item.sql.toLowerCase();
+          return lowerSql.includes('order by') && lowerSql.includes('limit');
+        });
+        if (expectedCursorOrIndex !== undefined) {
+          const cursorOrPlans = orderedLimitPlans.filter((item) =>
+            item.sql.toLowerCase().includes(' or ')
+          );
+          expect(cursorOrPlans.length, `missing cursor OR query for ${name}`).toBeGreaterThan(0);
+          for (const cursorPlan of cursorOrPlans) {
+            expect(
+              cursorPlan.plan,
+              `cursor OR plan mismatch for ${name}: ${cursorPlan.sql}`
+            ).toMatch(expectedCursorOrIndex);
+          }
+          const firstPagePlans = orderedLimitPlans.filter(
+            (item) => !item.sql.toLowerCase().includes(' or ')
+          );
+          for (const firstPagePlan of firstPagePlans) {
+            expect(
+              firstPagePlan.plan,
+              `first-page plan mismatch for ${name}: ${firstPagePlan.sql}`
+            ).toMatch(expectedPageIndex);
+          }
+        } else {
+          expect(orderedLimitPlans.length, `missing page query for ${name}`).toBeGreaterThan(0);
+          for (const pagePlan of orderedLimitPlans) {
+            expect(pagePlan.plan, `page plan mismatch for ${name}: ${pagePlan.sql}`).toMatch(
+              expectedPageIndex
+            );
+          }
+        }
+        if (expectedCountIndex !== undefined) {
+          const countPlans = queryPlans.filter((item) =>
+            item.sql.toLowerCase().includes('count(*)')
+          );
+          expect(countPlans.length, `missing COUNT(*) query for ${name}`).toBeGreaterThan(0);
+          for (const countPlan of countPlans) {
+            expect(countPlan.plan, `COUNT(*) plan mismatch for ${name}: ${countPlan.sql}`).toMatch(
+              expectedCountIndex
+            );
+          }
+        }
+        if (assertWideTmbChunkCoveringIndex) {
+          // 500 个成员 ID 分片的 COUNT、首批取键与 OR 续页须严格命中覆盖索引 fg_op_log_team_ts_id，
+          // 避免回表与首批 TOP-N SORT（1 个 ID 的尾片允许走 fg_op_log_team_tmb_evt）。
+          const wideEntries = queryPlans.filter(
+            (_, idx) => (nonInsertQueries[idx]?.parameters.length ?? 0) >= 500
+          );
+          const wideCountPlans = wideEntries.filter((item) =>
+            item.sql.toLowerCase().includes('count(*)')
+          );
+          expect(wideCountPlans).toHaveLength(1);
+          expect(wideCountPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(wideCountPlans[0]!.plan).toMatch(/is_index_back=false/i);
+          expect(wideCountPlans[0]!.plan).not.toMatch(/is_index_back=true|TOP-N SORT/i);
+
+          const wideOrderedPlans = wideEntries.filter((item) => {
+            const lowerSql = item.sql.toLowerCase();
+            return lowerSql.includes('order by') && lowerSql.includes('limit');
+          });
+          const wideFirstPagePlans = wideOrderedPlans.filter(
+            (item) => !item.sql.toLowerCase().includes(' or ')
+          );
+          expect(wideFirstPagePlans).toHaveLength(1);
+          expect(wideFirstPagePlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+          expect(wideFirstPagePlans[0]!.plan).toMatch(/is_index_back=false/i);
+          expect(wideFirstPagePlans[0]!.plan).not.toMatch(/is_index_back=true|TOP-N SORT/i);
+
+          const wideCursorOrPlans = wideOrderedPlans.filter((item) =>
+            item.sql.toLowerCase().includes(' or ')
+          );
+          expect(wideCursorOrPlans.length).toBeGreaterThan(0);
+          for (const cursorPlan of wideCursorOrPlans) {
+            expect(cursorPlan.plan).toContain('fg_op_log_team_ts_id');
+            expect(cursorPlan.plan).toMatch(/is_index_back=false/i);
+            expect(cursorPlan.plan).not.toMatch(/is_index_back=true/i);
+          }
+        }
+        if (expectIdLookup) {
+          const idPlans = queryPlans.filter((item) =>
+            item.sql.toLowerCase().includes('`_id` in (')
+          );
+          expect(idPlans.length, `missing _id IN readback query for ${name}`).toBeGreaterThan(0);
+          for (const idPlan of idPlans) {
+            expect(idPlan.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+          }
+        }
+      }
+
+      // 覆盖导出 ID 快照、批量回读、归档枚举、存在性探测与按团队/ID 删除的核心读改删计划。
+      let teamIdsExport: string[] = [];
+      const teamIdsQueries = await explainCapture.captureNonTx(async () => {
+        teamIdsExport = await repo.findTeamLogIds({
+          teamId: targetTeamId,
+          dateStart,
+          dateEnd,
+          limit: 10
+        });
+      });
+      expect(teamIdsExport.length).toBeGreaterThanOrEqual(2);
+      const teamIdsPlans = await explainCapture.explainQueries(teamIdsQueries);
+      expect(teamIdsPlans).toHaveLength(1);
+      expect(teamIdsPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+      expect(teamIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let teamBatchRows: Awaited<ReturnType<typeof repo.findTeamLogsByIds>> = [];
+      const teamBatchQueries = await explainCapture.captureNonTx(async () => {
+        teamBatchRows = await repo.findTeamLogsByIds({
+          teamId: targetTeamId,
+          ids: teamIdsExport
+        });
+      });
+      expect(teamBatchRows.length).toBeGreaterThanOrEqual(2);
+      const teamBatchPlans = await explainCapture.explainQueries(teamBatchQueries);
+      expect(teamBatchPlans).toHaveLength(1);
+      expect(teamBatchPlans[0]!.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+      expect(teamBatchPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let adminIdsExport: string[] = [];
+      const adminIdsQueries = await explainCapture.captureNonTx(async () => {
+        adminIdsExport = await repo.findAdminLogIds({
+          dateStart,
+          dateEnd,
+          events: [AdminAuditEventEnum.ADMIN_LOGIN],
+          limit: 10
+        });
+      });
+      expect(adminIdsExport.length).toBeGreaterThanOrEqual(1);
+      const adminIdsPlans = await explainCapture.explainQueries(adminIdsQueries);
+      expect(adminIdsPlans).toHaveLength(1);
+      expect(adminIdsPlans[0]!.plan).toContain('fg_op_log_evt_ts_id');
+      expect(adminIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      // 单分区超大 offset 溢出保护：findTeamPage / findAdminPage 返回准确总数与空页且不触发 SeekDB INT64 报错。
+      const overflowTeamPage = await repo.findTeamPage({
+        teamId: targetTeamId,
+        dateStart,
+        dateEnd,
+        offset: Number.MAX_SAFE_INTEGER,
+        limit: 10
+      });
+      expect(overflowTeamPage.total).toBeGreaterThanOrEqual(2);
+      expect(overflowTeamPage.list).toEqual([]);
+      const overflowAdminPage = await repo.findAdminPage({
+        dateStart,
+        dateEnd,
+        events: [AdminAuditEventEnum.ADMIN_LOGIN],
+        offset: Number.MAX_SAFE_INTEGER,
+        limit: 10
+      });
+      expect(overflowAdminPage.total).toBeGreaterThanOrEqual(1);
+      expect(overflowAdminPage.list).toEqual([]);
+
+      let adminBatchRows: Awaited<ReturnType<typeof repo.findAdminLogsByIds>> = [];
+      const adminBatchQueries = await explainCapture.captureNonTx(async () => {
+        adminBatchRows = await repo.findAdminLogsByIds({ ids: adminIdsExport });
+      });
+      expect(adminBatchRows.length).toBeGreaterThanOrEqual(1);
+      const adminBatchPlans = await explainCapture.explainQueries(adminBatchQueries);
+      expect(adminBatchPlans).toHaveLength(1);
+      expect(adminBatchPlans[0]!.plan).toMatch(/range_key\(\[operationlogs\._id\]\)|TABLE GET/i);
+      expect(adminBatchPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let distinctTeams: string[] = [];
+      const distinctTeamsQueries = await explainCapture.captureNonTx(async () => {
+        distinctTeams = await repo.findDistinctTeamIdsAtOrBefore({
+          cutoffDate: earlyArchiveCutoff
+        });
+      });
+      expect(distinctTeams).toContain(earlyArchiveTeamId);
+      expect(distinctTeams).not.toContain(targetTeamId);
+      expect(distinctTeams).not.toContain(bulkTeamId);
+      const distinctTeamsPlans = await explainCapture.explainQueries(distinctTeamsQueries);
+      expect(distinctTeamsPlans).toHaveLength(1);
+      expect(distinctTeamsPlans[0]!.plan).toContain('fg_op_log_ts_team');
+      expect(distinctTeamsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let hasArchiveBefore = false;
+      const existsQueries = await explainCapture.captureNonTx(async () => {
+        hasArchiveBefore = await repo.existsByTeamBefore({
+          teamId: targetTeamId,
+          cutoffDate: dateEnd
+        });
+      });
+      expect(hasArchiveBefore).toBe(true);
+      const existsPlans = await explainCapture.explainQueries(existsQueries);
+      expect(existsPlans).toHaveLength(1);
+      expect(existsPlans[0]!.plan).toContain('fg_op_log_team_ts_id');
+      expect(existsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let deletedByIds = 0;
+      const deleteByIdsQueries = await explainCapture.captureRolledBackTx(async (tx) => {
+        deletedByIds = await repo.deleteByTeamAndIds({
+          teamId: targetTeamId,
+          ids: [sortedArchiveId1!, sortedArchiveId2!],
+          tx
+        });
+      });
+      expect(deletedByIds).toBe(2);
+      const deleteByIdsPlans = await explainCapture.explainQueries(deleteByIdsQueries);
+      expect(deleteByIdsPlans).toHaveLength(1);
+      expect(deleteByIdsPlans[0]!.plan).toMatch(
+        /range_key\(\[operationlogs\._id\]\)|TABLE GET|fg_op_log_team_ts_id/i
+      );
+      expect(deleteByIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      let deletedTeamCount = 0;
+      const deleteTeamQueries = await explainCapture.captureRolledBackTx(async (tx) => {
+        deletedTeamCount = await repo.deleteByTeam({
+          teamId: targetTeamId,
+          tx
+        });
+      });
+      expect(deletedTeamCount).toBe(2);
+      const deleteTeamPlans = await explainCapture.explainQueries(deleteTeamQueries);
+      expect(deleteTeamPlans).toHaveLength(1);
+      assertTeamScopedDeletePlan(deleteTeamPlans[0]!.plan, deleteTeamPlans[0]!.sql);
+
+      // NO_BACKSLASH_ESCAPES 会话内新写 create / insertMany 含 " 与 \ 的资源快照与 metadata，验证零 ERROR 3140 与无损回读。
+      const modeTeamId = createEntityId();
+      const modeTmbId = createEntityId();
+      const modeAppId = createEntityId();
+      const modeMeta = { note: 'audit "quote" \\ path\\segment' };
+      const modeResources = [buildAppAuditResource({ id: modeAppId, name: 'app "a" \\ b' })];
+      let createdModeId = '';
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor<TeamAuditsDatabase>({
+            runtime: getDbRuntime('oceanbase'),
+            datasource: 'log',
+            tx
+          });
+          const prevModeRes = await sql<{ mode: string }>`
+            SELECT @@SESSION.sql_mode AS \`mode\`
+          `.execute(txDb);
+          const prevMode = prevModeRes.rows[0]?.mode ?? '';
+          await sql`
+            SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+          `.execute(txDb);
+          try {
+            const created = await repo.create({
+              data: {
+                teamId: modeTeamId,
+                tmbId: modeTmbId,
+                timestamp: baseTime,
+                event: AuditEventEnum.CREATE_APP,
+                resources: modeResources,
+                metadata: modeMeta
+              },
+              tx
+            });
+            createdModeId = created._id;
+            await repo.insertMany({
+              items: [
+                {
+                  teamId: modeTeamId,
+                  tmbId: modeTmbId,
+                  timestamp: baseTime,
+                  event: AuditEventEnum.CREATE_APP,
+                  resources: modeResources,
+                  metadata: { ...modeMeta, batch: true }
+                }
+              ],
+              tx
+            });
+          } finally {
+            await sql`SET SESSION sql_mode = ${prevMode}`.execute(txDb);
+          }
+        },
+        { dialect: 'oceanbase', datasource: 'log' }
+      );
+      const modePage = await repo.findTeamPage({
+        teamId: modeTeamId,
+        dateStart,
+        dateEnd,
+        offset: 0,
+        limit: 10
+      });
+      expect(modePage.total).toBe(2);
+      const createdBack = modePage.list.find((item) => item._id === createdModeId);
+      const batchBack = modePage.list.find((item) => item._id !== createdModeId);
+      expect(createdBack?.metadata).toEqual(modeMeta);
+      expect(createdBack?.resources).toEqual(modeResources);
+      expect(batchBack?.metadata).toEqual({ ...modeMeta, batch: true });
+      expect(batchBack?.resources).toEqual(modeResources);
+    } finally {
+      await harness.close();
+    }
+  }, 90_000);
 });

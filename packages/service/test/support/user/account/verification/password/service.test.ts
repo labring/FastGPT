@@ -1,6 +1,8 @@
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
@@ -266,6 +268,28 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
       { repos: [UserRepoToken] }
     );
     expect(handler).toHaveBeenCalledTimes(1);
+
+    consumeInTransaction.mockClear();
+    await service.withVerifiedCredentials(
+      {
+        username: 'test@example.com',
+        password: 'hashed-password',
+        code: 'ABC123',
+        purpose: 'login'
+      },
+      handler,
+      { repos: [TeamRepoToken, UserRepoToken] }
+    );
+    expect(consumeInTransaction).toHaveBeenCalledWith(
+      {
+        scene: 'login',
+        type: 'password',
+        key: 'test@example.com',
+        match: { preLoginCode: 'ABC123' }
+      },
+      expect.any(Function),
+      { repos: [UserRepoToken, TeamRepoToken] }
+    );
   });
 
   it('merges and deduplicates extra repos with UserRepoToken when forwarding options', async () => {
@@ -310,7 +334,8 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
             purpose: 'login'
           },
           handler,
-          { repos: [UserAccountRepoToken] }
+          // UserRepoToken / UserAccountRepoToken / TmpDataRepoToken 均已支持 OceanBase；混入 Mongo 专属仓储验证混合模式回调前拒绝。
+          { repos: [DatasetRepoToken] }
         );
         await expect(attempt).rejects.toThrow(DbConfigurationError);
         await expect(attempt).rejects.toThrow(

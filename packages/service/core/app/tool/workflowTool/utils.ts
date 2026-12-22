@@ -1,3 +1,5 @@
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { anyValueDecrypt, encryptSecretValue } from '../../../../common/secret/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import {
@@ -10,6 +12,10 @@ import type { RuntimeUserPromptType, UserChatItemType } from '@fastgpt/global/co
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
+
+/** 系统工具在关联、查看详情和执行时共用同一条发布提示。 */
+export const createUnpublishedWorkflowToolError = () =>
+  new UserConfigError(i18nT('app:custom_plugin_associated_plugin_unpublished'));
 
 /** 将工具参数写入入口节点，只有历史表单值需要兼容 JSON 文本和加密值。 */
 export const updateWorkflowToolInputByVariables = ({

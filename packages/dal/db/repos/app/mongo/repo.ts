@@ -1577,7 +1577,8 @@ export class MongoAppRepository
     const docs = await this.model
       .find(filter, BASIC_INFO_PROJECTION, {
         ...readOpts,
-        sort: { updateTime: -1 },
+        // 与 OceanBase `ORDER BY update_time DESC, _id DESC` 对齐同毫秒稳定排序，避免截断边界选错工具。
+        sort: { updateTime: -1, _id: -1 },
         limit: safeLimit
       })
       .lean();
@@ -1658,7 +1659,9 @@ export class MongoAppRepository
       ? PINNED_LIST_ITEM_PROJECTION
       : BASE_LIST_ITEM_PROJECTION;
     const boundedLimit =
-      limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+      limit !== undefined && Number.isFinite(limit) && limit > 0
+        ? Math.min(Math.trunc(limit), Number.MAX_SAFE_INTEGER)
+        : undefined;
 
     if (!pinnedFirst) {
       const sortSpec: Record<string, 1 | -1> = {
@@ -1717,7 +1720,11 @@ export class MongoAppRepository
     }
 
     const safeOffset = clampQueryOffset(offset);
-    const safeLimit = Math.trunc(limit);
+    const safeLimit = Math.min(Math.trunc(limit), Number.MAX_SAFE_INTEGER);
+    const effectiveLimit =
+      safeOffset >= Number.MAX_SAFE_INTEGER
+        ? 0
+        : Math.min(safeLimit, Number.MAX_SAFE_INTEGER - safeOffset);
     const projection = includePinnedFields
       ? PINNED_LIST_ITEM_PROJECTION
       : BASE_LIST_ITEM_PROJECTION;
@@ -1727,6 +1734,10 @@ export class MongoAppRepository
         ...APP_LIST_SORT_MONGO_MAP[sort ?? AppListSortEnum.updateTimeDesc],
         _id: -1
       };
+      if (effectiveLimit === 0) {
+        const total = await this.model.countDocuments(mongoFilter, readOpts);
+        return { list: [], total };
+      }
       const [docs, total] = await this.runMongoReadPair({
         readOpts,
         runFirst: () =>
@@ -1735,7 +1746,7 @@ export class MongoAppRepository
               ...readOpts,
               sort: sortSpec,
               skip: safeOffset,
-              limit: safeLimit
+              limit: effectiveLimit
             })
             .lean(),
         runSecond: () => this.model.countDocuments(mongoFilter, readOpts)
@@ -1746,6 +1757,10 @@ export class MongoAppRepository
       };
     }
 
+    if (effectiveLimit === 0) {
+      const total = await this.model.countDocuments(mongoFilter, readOpts);
+      return { list: [], total };
+    }
     const [page] = await this.model.aggregate(
       [
         { $match: mongoFilter },
@@ -1755,7 +1770,7 @@ export class MongoAppRepository
               projection,
               sort,
               offset: safeOffset,
-              limit: safeLimit
+              limit: effectiveLimit
             }),
             count: [{ $count: 'total' }]
           }
@@ -1976,6 +1991,9 @@ export class MongoAppRepository
     const teamOid = teamId === undefined ? undefined : this.tryOid(teamId);
     const after = this.parseOptionalOid(afterAppId);
     if (teamOid === null || !after.valid) return [];
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.abs(Math.trunc(limit)), Number.MAX_SAFE_INTEGER)
+      : 0;
     const docs = await this.model
       .find(
         {
@@ -1998,7 +2016,7 @@ export class MongoAppRepository
         readOpts
       )
       .sort({ _id: 1 })
-      .limit(limit)
+      .limit(safeLimit)
       .lean();
     return docs.map((doc) => AppModelIssueScanReadSchema.parse(doc));
   }

@@ -1,7 +1,8 @@
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbBoundedDeleteBudgetError, DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import {
   resolveResourceTypeScopeFilter,
   resourceTypeScopeMatches,
@@ -9,7 +10,6 @@ import {
   type ResourcePermissionRepository,
   type ResourcePermissionRowMutationWriteInput
 } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
-import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import {
   resolveTransactionDialect,
   runInTransaction,
@@ -40,7 +40,12 @@ import {
   sumPer
 } from '@fastgpt/global/support/permission/utils';
 import type { SyncChildrenPermissionResourceType } from './inheritPermission';
-import { clearMemberModelsCache } from './model/cache';
+import {
+  clearMemberModelsCache,
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError,
+  runWithMemberModelsCacheBudgetRecovery
+} from './model/cache';
 import {
   calculateInheritedResourceCollaborators,
   createInheritedResourceCollaboratorCalculator,
@@ -111,13 +116,15 @@ export type WritableResourceTreePermissionSource = {
 };
 
 const RESOURCE_PERMISSION_BASE_REPOS = [ResourcePermissionRepoToken] as const;
+// 同方言下涉及模型权限的写入会由 clearMemberModelsCache 在同一事务内注入并写入 TmpDataRepoToken；
+// TmpDataRepoToken 已适配双引擎，仅在触及模型缓存的路径中显式声明以对齐 DAL §4.2 且不影响非模型路径。
 const RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS = [
   ResourcePermissionRepoToken,
   TmpDataRepoToken
 ] as const;
 
 const resolvePermissionTxRepos = (
-  includeModelCacheInvalidation: boolean
+  includeModelCacheInvalidation = false
 ): readonly DialectAwareRepoToken[] =>
   includeModelCacheInvalidation
     ? RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS
@@ -175,12 +182,14 @@ const runWithValidatedPermissionTx = <T>({
   if (tx !== undefined) {
     return fn(tx);
   }
-  return runInTransaction(fn, {
-    repos: mergePermissionTxRepos(
-      resolvePermissionTxRepos(includeModelCacheInvalidation),
-      extraRepos
-    )
-  });
+  const runTx = () =>
+    runInTransaction(fn, {
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(includeModelCacheInvalidation),
+        extraRepos
+      )
+    });
+  return includeModelCacheInvalidation ? runWithMemberModelsCacheBudgetRecovery(runTx) : runTx();
 };
 
 /** 若外层已传入有效 `tx` 则校验后直接复用，否则按涉及仓储自动推导方言开启事务。 */
@@ -291,13 +300,22 @@ const affectsModelResourcePermission = (params: {
 export type InvalidateMemberModelsCacheFn = (params: {
   teamId: string;
   tx?: DbSession;
+  maxRows?: number;
 }) => Promise<unknown>;
 
 const defaultInvalidateMemberModelsCache: InvalidateMemberModelsCacheFn = async ({
   teamId,
-  tx
+  tx,
+  maxRows
 }) => {
-  await clearMemberModelsCache({ teamId, tx });
+  if (tx !== undefined) {
+    return clearMemberModelsCache({
+      teamId,
+      tx,
+      ...(maxRows !== undefined ? { maxRows } : {})
+    });
+  }
+  return clearMemberModelsCache({ teamId });
 };
 
 export type ResourcePermissionServiceDeps = {
@@ -673,11 +691,52 @@ export class ResourcePermissionService {
               tx: activeTx
             });
           } else if (affectedModelTeamIds && affectedModelTeamIds.length > 0) {
-            for (const affectedTeamId of affectedModelTeamIds) {
-              await this.invalidateMemberModelsCache({
-                teamId: affectedTeamId,
-                tx: activeTx
+            // 跨多团队删除共享同一笔事务的累计缓存删除预算，任一轮超限或耗尽后仍有待清理团队时携带全量受影响团队 ID 回滚。
+            let remainingBudget = MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS;
+            const buildExceededError = (cause?: DbBoundedDeleteBudgetError) =>
+              new MemberModelsCacheDeleteBudgetError({
+                teamIds: affectedModelTeamIds,
+                cause:
+                  cause ??
+                  new DbBoundedDeleteBudgetError({
+                    table: 'tmp_datas',
+                    maxRows: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+                    message: `Cumulative member models cache delete exceeded transaction budget (${MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS}); aborting transaction so no partial writes commit.`
+                  })
               });
+
+            for (const affectedTeamId of affectedModelTeamIds) {
+              if (remainingBudget <= 0) {
+                throw buildExceededError();
+              }
+              try {
+                const result = await this.invalidateMemberModelsCache({
+                  teamId: affectedTeamId,
+                  tx: activeTx,
+                  maxRows: remainingBudget
+                });
+                const deletedCacheCount =
+                  typeof result === 'object' &&
+                  result !== null &&
+                  'deletedCount' in result &&
+                  typeof result.deletedCount === 'number'
+                    ? result.deletedCount
+                    : 0;
+                remainingBudget -= deletedCacheCount;
+                if (remainingBudget < 0) {
+                  throw buildExceededError();
+                }
+              } catch (error) {
+                if (error instanceof MemberModelsCacheDeleteBudgetError) {
+                  throw buildExceededError(
+                    error.cause instanceof DbBoundedDeleteBudgetError ? error.cause : error
+                  );
+                }
+                if (error instanceof DbBoundedDeleteBudgetError) {
+                  throw buildExceededError(error);
+                }
+                throw error;
+              }
             }
           }
         }

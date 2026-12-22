@@ -1,21 +1,22 @@
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
 import {
   DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
@@ -25,52 +26,180 @@ import {
   TTSBufferCollectionName,
   ttsBufferMongoCollection
 } from '../../../../db/repos/ttsBuffer/mongo/schema';
+import {
+  TTS_BUFFER_OCEANBASE_DDL,
+  TTSBufferTableName,
+  type TTSBufferDatabase
+} from '../../../../db/repos/ttsBuffer/oceanbase/table';
 
-describe('TTSBufferRepository Phase 1A dialect & contract backend guards', () => {
+describe('TTSBufferRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+  it('declares native OceanBase utf8mb4_bin DDL with SHA-256 generated columns and fg_ indexes', () => {
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `buffer_tts`');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer_id` MEDIUMBLOB NOT NULL');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
+      '`buffer_id_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`buffer_id`, 256)) STORED NOT NULL'
+    );
+    expect(TTS_BUFFER_OCEANBASE_DDL).not.toContain('VARBINARY(');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`text` MEDIUMTEXT NOT NULL');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
+      '`text_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`text`, 256)) STORED NOT NULL'
+    );
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('`buffer` LONGBLOB NOT NULL');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain(
+      'KEY `fg_buffer_tts_key_create_time` (`buffer_id_hash`, `text_hash`, `create_time`, `_id`)'
+    );
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('KEY `fg_buffer_tts_create_time` (`create_time`)');
+    expect(TTS_BUFFER_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+  });
+
+  it('compiles Kysely SQL queries, maps null createTime, rejects corrupted rows & duplicate _id', async () => {
+    const id = createEntityId();
+    const duplicateId = createEntityId();
+    const badBinaryId = createEntityId();
+    const audioBuf = Buffer.from([0x49, 0x44, 0x33, 0x01]);
+    const readQueries: string[] = [];
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into') && q.parameters[0] === duplicateId) {
+        throw Object.assign(new Error("Duplicate entry 'dup' for key 'PRIMARY'"), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062
+        });
+      }
+      if (q.sql.includes('where `_id` = ?')) {
+        if (q.parameters[0] === badBinaryId) {
+          return {
+            rows: [
+              {
+                _id: badBinaryId,
+                buffer_id: Buffer.from('tts-1', 'utf8'),
+                text: 'hello',
+                buffer: 'not-a-buffer',
+                create_time: null
+              }
+            ]
+          };
+        }
+        return {
+          rows: [
+            {
+              _id: id,
+              buffer_id: Buffer.from('tts-1', 'utf8'),
+              text: 'hello',
+              buffer: audioBuf,
+              create_time: null
+            }
+          ]
+        };
+      }
+      if (q.sql.includes('`text_hash` = ?')) {
+        return {
+          rows: [
+            {
+              _id: id,
+              buffer: audioBuf,
+              create_time: new Date('2026-06-01T00:00:00.000Z')
+            }
+          ]
+        };
+      }
+      if (q.sql.startsWith('delete from')) {
+        return { rows: [], numAffectedRows: 3n };
+      }
+      return { rows: [] };
+    });
+
+    const { db: readReplicaDb } = createMockOceanBaseKysely((q) => {
+      readQueries.push(q.sql);
+      return {
+        rows: [
+          {
+            _id: id,
+            buffer: audioBuf,
+            create_time: null
+          }
+        ]
+      };
+    });
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ useReadReplica }) => (useReadReplica ? readReplicaDb : db)
     });
 
     const repo = injectRepo(TTSBufferRepoToken);
 
-    expect(() => repo.findById({ id: createEntityId() })).toThrow(DbConfigurationError);
-    expect(() =>
-      repo.findAudioByKey({ bufferId: 'tts-1-alloy', text: '{"text":"hello"}' })
-    ).toThrow(/TTSBufferRepository/);
-    expect(() =>
-      repo.create({
-        data: {
-          bufferId: 'tts-1-alloy',
-          text: '{"text":"hello"}',
-          buffer: Buffer.from('audio')
-        }
-      })
-    ).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [ttsBufferMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+    const created = await repo.create({
+      data: {
+        _id: id.toUpperCase(),
+        bufferId: 'tts-1',
+        text: 'hello',
+        buffer: audioBuf
       }
     });
+    expect(created._id).toBe(id);
+    expect(queries[0].sql).toContain('insert into `buffer_tts`');
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    const loaded = await repo.findById({ id: id.toUpperCase() });
+    expect(loaded).toEqual({
+      _id: id,
+      bufferId: 'tts-1',
+      text: 'hello',
+      buffer: audioBuf,
+      createTime: undefined
+    });
+    expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
+    await expect(repo.findById({ id: badBinaryId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+    const cutoff = new Date('2026-05-01T00:00:00.000Z');
+    const audio = await repo.findAudioByKey({
+      bufferId: 'tts-1',
+      text: 'hello',
+      minCreateTime: cutoff,
+      useReadReplica: true
+    });
+    expect(audio?.buffer.equals(audioBuf)).toBe(true);
+    expect(readQueries).toHaveLength(1);
+    expect(readQueries[0]).toContain('`buffer_id_hash` = ?');
+    expect(readQueries[0]).toContain('`buffer_id` = ?');
+    expect(readQueries[0]).toContain('`text_hash` = ?');
+    expect(readQueries[0]).toContain('CAST(`text` AS BINARY) = CAST(? AS BINARY)');
+    expect(readQueries[0]).toContain('`create_time` > ?');
+    expect(readQueries[0]).toContain('order by `create_time` desc, `_id` desc limit ?');
+
+    expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 10 })).toBe(3);
+    expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
+
+    let duplicateErr: unknown;
+    try {
+      await repo.create({
+        data: {
+          _id: duplicateId,
+          bufferId: 'tts-1',
+          text: 'dup',
+          buffer: audioBuf
+        }
+      });
+    } catch (error) {
+      duplicateErr = error;
+    }
+    expect(duplicateErr).toBeInstanceOf(DbUniqueConflictError);
+    if (duplicateErr instanceof DbUniqueConflictError) {
+      expect(duplicateErr.table).toBe(TTSBufferTableName);
+    }
   });
 });
 
-describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('TTSBufferRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [ttsBufferMongoCollection]
+    mongoCollections: [ttsBufferMongoCollection],
+    oceanBaseTables: [TTSBufferTableName],
+    oceanBaseDdls: [TTS_BUFFER_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -89,6 +218,184 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.findAudioByKey({ bufferId: 'b', text: 't', tx }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.create({
+                data: { bufferId: 'b', text: 't', buffer: Buffer.from('a') },
+                tx
+              }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(
+              repo.deleteExpiredBefore({ before: new Date(), limit: 0, tx }),
+              label
+            ).rejects.toThrow(pattern);
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses indexed EXPLAIN plans for OceanBase ttsBuffer lookup and cleanup queries', async () => {
+          const obDb = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main' });
+          const now = new Date();
+          const noiseRows = Array.from({ length: 600 }, (_, i) => ({
+            _id: createEntityId(),
+            buffer_id: Buffer.from(`voice-${i % 10}`, 'utf8'),
+            text: `sample text ${i}`,
+            buffer: Buffer.from(`audio-${i}`),
+            create_time: new Date(now.getTime() - (600 - i) * 1000)
+          }));
+          const targetId = createEntityId();
+          noiseRows.push({
+            _id: targetId,
+            buffer_id: Buffer.from('target-voice', 'utf8'),
+            text: 'target phrase',
+            buffer: Buffer.from('target-audio'),
+            create_time: now
+          });
+          await obDb.insertInto(TTSBufferTableName).values(noiseRows).execute();
+          await sql.raw(`ANALYZE TABLE \`${TTSBufferTableName}\``).execute(obDb);
+
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<TTSBufferDatabase>({
+              executor: obDb,
+              repoToken: TTSBufferRepoToken
+            });
+
+          const findByIdPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect((await repo.findById({ id: targetId }))?._id).toBe(targetId);
+            })
+          );
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*buffer_tts/);
+          expect(findByIdPlans[0]?.plan).toContain('range_key([buffer_tts._id])');
+          expect(findByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const audioPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(
+                await repo.findAudioByKey({
+                  bufferId: 'target-voice',
+                  text: 'target phrase',
+                  minCreateTime: new Date(now.getTime() - 60_000)
+                })
+              ).not.toBeNull();
+            })
+          );
+          expect(audioPlans).toHaveLength(1);
+          expect(audioPlans[0]?.plan).toContain('fg_buffer_tts_key_create_time');
+          expect(audioPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const txCleanupPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(
+                await repo.deleteExpiredBefore({
+                  before: new Date(now.getTime() - 60_000),
+                  limit: 10,
+                  tx
+                })
+              ).toBe(10);
+            })
+          );
+          expect(txCleanupPlans).toHaveLength(1);
+          expect(txCleanupPlans[0]?.plan).toContain('fg_buffer_tts_create_time');
+          expect(txCleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const cleanupPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(
+                await repo.deleteExpiredBefore({
+                  before: new Date(now.getTime() - 60_000),
+                  limit: 10
+                })
+              ).toBe(10);
+            })
+          );
+          expect(cleanupPlans).toHaveLength(1);
+          expect(cleanupPlans[0]?.plan).toContain('fg_buffer_tts_create_time');
+          expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+        });
+
+        it('round-trips backslash bufferId/text and exact SHA-256 text_hash under NO_BACKSLASH_ESCAPES', async () => {
+          const specialBufferId = "tts\\voice'1";
+          const specialText = '{"text":"a\\b\\\\c\\"d"}';
+          const expectedHash = createHash('sha256').update(specialText, 'utf8').digest('hex');
+          const audio = Buffer.from([0x49, 0x44, 0x33, 0x5c]);
+          await runInTransaction(async (tx) => {
+            const db = getOceanBaseExecutor<TTSBufferDatabase>({ datasource: 'main', tx });
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            const noBackslashMode = originalSqlMode
+              ? originalSqlMode.includes('NO_BACKSLASH_ESCAPES')
+                ? originalSqlMode
+                : `${originalSqlMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            try {
+              await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
+              const created = await repo.create({
+                data: {
+                  bufferId: specialBufferId,
+                  text: specialText,
+                  buffer: audio
+                },
+                tx
+              });
+              expect(created.bufferId).toBe(specialBufferId);
+              expect(created.text).toBe(specialText);
+
+              const rawHashRow = await db
+                .selectFrom(TTSBufferTableName)
+                .select(['text_hash', 'text'])
+                .where('_id', '=', created._id)
+                .executeTakeFirstOrThrow();
+              expect(rawHashRow.text).toBe(specialText);
+              expect(rawHashRow.text_hash).toBe(expectedHash);
+
+              const byId = await repo.findById({ id: created._id, tx });
+              expect(byId?.bufferId).toBe(specialBufferId);
+              expect(byId?.text).toBe(specialText);
+
+              const hit = await repo.findAudioByKey({
+                bufferId: specialBufferId,
+                text: specialText,
+                tx
+              });
+              expect(hit?._id).toBe(created._id);
+              expect(hit?.buffer.equals(audio)).toBe(true);
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
+          });
+        });
+      }
 
       it('normalizes IDs, binary subarrays (no slab leak), BSON Binary reads, and legacy null createTime', async () => {
         const id = createEntityId();
@@ -141,16 +448,29 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
 
         // 历史缺失或 null createTime 在 findById 中安全归一为 undefined
         const legacyId = createEntityId();
-        await ctx.insertRawRow({
-          table: TTSBufferCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            bufferId: 'tts-1-legacy',
-            text: '{"text":"old"}',
-            buffer: Buffer.from('legacy-audio'),
-            createTime: null
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TTSBufferCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyId),
+                  bufferId: 'tts-1-legacy',
+                  text: '{"text":"old"}',
+                  buffer: Buffer.from('legacy-audio'),
+                  createTime: null
+                }
+              }
+            : {
+                table: TTSBufferTableName,
+                row: {
+                  _id: legacyId,
+                  buffer_id: 'tts-1-legacy',
+                  text: '{"text":"old"}',
+                  buffer: Buffer.from('legacy-audio'),
+                  create_time: null
+                }
+              }
+        );
 
         const legacyRow = await repo.findById({ id: legacyId });
         expect(legacyRow).toEqual({
@@ -214,16 +534,29 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
 
         // 无 createTime 的历史文档在启用内联 TTL 过滤时视为过期不命中
         const nullTimeId = createEntityId();
-        await ctx.insertRawRow({
-          table: TTSBufferCollectionName,
-          row: {
-            _id: new Types.ObjectId(nullTimeId),
-            bufferId: 'tts-ttl-voice',
-            text: '{"text":"null-time"}',
-            buffer: Buffer.from('null-time-audio'),
-            createTime: null
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TTSBufferCollectionName,
+                row: {
+                  _id: new Types.ObjectId(nullTimeId),
+                  bufferId: 'tts-ttl-voice',
+                  text: '{"text":"null-time"}',
+                  buffer: Buffer.from('null-time-audio'),
+                  createTime: null
+                }
+              }
+            : {
+                table: TTSBufferTableName,
+                row: {
+                  _id: nullTimeId,
+                  buffer_id: 'tts-ttl-voice',
+                  text: '{"text":"null-time"}',
+                  buffer: Buffer.from('null-time-audio'),
+                  create_time: null
+                }
+              }
+        );
 
         expect(
           await repo.findAudioByKey({
@@ -315,41 +648,56 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect((await repo.findById({ id: valid._id }))?._id).toBe(valid._id);
 
-        // 1. 损坏二进制字段：单行读 Fail-Fast 抛 DbRecordCorruptedError
-        const badBinaryId = createEntityId();
-        await ctx.insertRawRow({
-          table: TTSBufferCollectionName,
-          row: {
-            _id: new Types.ObjectId(badBinaryId),
-            bufferId: 'tts-corrupt-voice',
-            text: '{"text":"bad-binary"}',
-            buffer: 'not-a-binary-payload',
-            createTime: new Date()
-          }
-        });
+        // 1. Mongo 损坏二进制字段：单行读 Fail-Fast 抛 DbRecordCorruptedError（SQL LONGBLOB 原生约束字节序列，非二进制情况已在 L0 覆盖）
+        if (ctx.dialect === 'mongo') {
+          const badBinaryId = createEntityId();
+          await ctx.insertRawRow({
+            table: TTSBufferCollectionName,
+            row: {
+              _id: new Types.ObjectId(badBinaryId),
+              bufferId: 'tts-corrupt-voice',
+              text: '{"text":"bad-binary"}',
+              buffer: 'not-a-binary-payload',
+              createTime: new Date()
+            }
+          });
 
-        await expect(repo.findById({ id: badBinaryId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
-        await expect(
-          repo.findAudioByKey({
-            bufferId: 'tts-corrupt-voice',
-            text: '{"text":"bad-binary"}'
-          })
-        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          await expect(repo.findById({ id: badBinaryId })).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+          await expect(
+            repo.findAudioByKey({
+              bufferId: 'tts-corrupt-voice',
+              text: '{"text":"bad-binary"}'
+            })
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        }
 
-        // 2. 损坏文本字段：单行读同样 Fail-Fast 抛 DbRecordCorruptedError
+        // 2. 损坏文本/空键字段：单行读同样 Fail-Fast 抛 DbRecordCorruptedError
         const badMetaId = createEntityId();
-        await ctx.insertRawRow({
-          table: TTSBufferCollectionName,
-          row: {
-            _id: new Types.ObjectId(badMetaId),
-            bufferId: 'tts-corrupt-voice',
-            text: '',
-            buffer: Buffer.from('ignored-audio'),
-            createTime: new Date()
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: TTSBufferCollectionName,
+                row: {
+                  _id: new Types.ObjectId(badMetaId),
+                  bufferId: 'tts-corrupt-voice',
+                  text: '',
+                  buffer: Buffer.from('ignored-audio'),
+                  createTime: new Date()
+                }
+              }
+            : {
+                table: TTSBufferTableName,
+                row: {
+                  _id: badMetaId,
+                  buffer_id: 'tts-corrupt-voice',
+                  text: '',
+                  buffer: Buffer.from('ignored-audio'),
+                  create_time: new Date()
+                }
+              }
+        );
 
         await expect(repo.findById({ id: badMetaId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
@@ -403,6 +751,48 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
             text: '{"text":"rolled-back"}'
           })
         ).toBeNull();
+      });
+
+      it('round-trips unbounded bufferId (2049B and >4KB) identically across both engines', async () => {
+        const samples = [`a${'😀'.repeat(512)}`, `voice\\id'"${'k'.repeat(4_097)} `];
+        const audio = Buffer.from([0x49, 0x44, 0x33, 0x42]);
+        const oldCreateTime = new Date(Date.now() - 60_000);
+        for (const bufferId of samples) {
+          const created = await repo.create({
+            data: {
+              bufferId,
+              text: '{"text":"long-key"}',
+              buffer: audio,
+              createTime: oldCreateTime
+            }
+          });
+          expect(created.bufferId).toBe(bufferId);
+          expect((await repo.findById({ id: created._id }))?.bufferId).toBe(bufferId);
+          expect((await repo.findAudioByKey({ bufferId, text: '{"text":"long-key"}' }))?._id).toBe(
+            created._id
+          );
+
+          const spacedVariant = bufferId.endsWith(' ') ? bufferId.trimEnd() : `${bufferId} `;
+          expect(
+            await repo.findAudioByKey({ bufferId: spacedVariant, text: '{"text":"long-key"}' })
+          ).toBeNull();
+          expect(
+            await repo.deleteExpiredBefore({ before: new Date(oldCreateTime.getTime() + 1_000) })
+          ).toBe(1);
+          expect(await repo.findById({ id: created._id })).toBeNull();
+        }
+      });
+
+      it('enforces NO-PAD trailing-space distinction for bufferId and text lookups', async () => {
+        const audio = Buffer.from([0x49, 0x44, 0x33, 0x09]);
+        const created = await repo.create({
+          data: { bufferId: 'tts-space', text: 'hello', buffer: audio }
+        });
+        expect(await repo.findAudioByKey({ bufferId: 'tts-space ', text: 'hello' })).toBeNull();
+        expect(await repo.findAudioByKey({ bufferId: 'tts-space', text: 'hello ' })).toBeNull();
+        expect((await repo.findAudioByKey({ bufferId: 'tts-space', text: 'hello' }))?._id).toBe(
+          created._id
+        );
       });
     });
   }

@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
@@ -20,7 +21,12 @@ import {
   authModels,
   getAuthorizedModelIds
 } from '@fastgpt/service/support/permission/model/auth';
-import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
+import {
+  clearMemberModelsCache,
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError,
+  runWithMemberModelsCacheBudgetRecovery
+} from '@fastgpt/service/support/permission/model/cache';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { clearAIModelCollections } from '@test/utils/aiModelFixture';
 import {
@@ -779,5 +785,80 @@ describe('getAuthorizedModelIds', () => {
     expect(await authModels({ actor, modelIds: [created.modelId.toUpperCase()], handle })).toEqual(
       []
     );
+  });
+
+  it('rolls back ACL revoke and cached entries when in-tx cache invalidation exceeds budget, then revokes cleanly after out-of-tx cleanup', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    await grant(created.modelId, tmbId);
+
+    // 预热目标成员缓存，并灌入超过单事务预算的同队缓存记录
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+    const expireAt = new Date(Date.now() + 60_000);
+    await getTmpDataCollection().insertMany(
+      Array.from({ length: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS }, (_, i) => ({
+        dataId: `my_models--${teamId}--overflow-${i}`,
+        data: { teamId, tmbId: `overflow-${i}`, modelIds: [created.modelId] },
+        expireAt
+      }))
+    );
+
+    // 超限后权限撤回与缓存删除共同回滚，旧权限仍命中
+    await expect(
+      runInTransaction(async (tx) => {
+        await resourcePermissionService.deleteCollaboratorPermissions({
+          teamId,
+          collaborator: { tmbId },
+          resourceType: PerResourceTypeEnum.model,
+          resourceIds: [created.modelId],
+          tx
+        });
+        await clearMemberModelsCache({ teamId, tx });
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DbError &&
+        error instanceof MemberModelsCacheDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.teamIds.length === 1 &&
+        error.teamIds[0] === normalizeEntityId(teamId)
+    );
+    expect(await getTmpDataCollection().countDocuments({ dataId: /^my_models--/ })).toBe(
+      MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS + 1
+    );
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+
+    // 事务外分批清理后再重试撤回，旧权限不再命中
+    expect((await clearMemberModelsCache({ teamId })).deletedCount).toBe(
+      MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS + 1
+    );
+    await runInTransaction(async (tx) => {
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        resourceIds: [created.modelId],
+        tx
+      });
+      await clearMemberModelsCache({ teamId, tx });
+    });
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+  });
+
+  it('never replays DbTransactionOutcomeUnknownError or non-budget DbError in runWithMemberModelsCacheBudgetRecovery', async () => {
+    const unknownError = new DbTransactionOutcomeUnknownError(new Error('commit socket lost'));
+    const unknownFn = vi.fn().mockRejectedValue(unknownError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(unknownFn)).rejects.toBe(unknownError);
+    expect(unknownFn).toHaveBeenCalledTimes(1);
+
+    const genericDbError = new DbError({
+      code: 'DB_OPERATION_FAILED',
+      message: 'other operation failure'
+    });
+    const genericFn = vi.fn().mockRejectedValue(genericDbError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(genericFn)).rejects.toBe(genericDbError);
+    expect(genericFn).toHaveBeenCalledTimes(1);
   });
 });

@@ -18,7 +18,10 @@ export const computeCurrentAppModelIssues = async ({
 }) => {
   const modelIds = getAppResourceModelIds(resources);
   const missingIds = modelIds.filter((id) => !lookup.byId.has(id));
-  const deleted = await findDeletedModelSummaries({ modelIds: missingIds, teamId, tx });
+  const deleted =
+    missingIds.length > 0
+      ? await findDeletedModelSummaries({ modelIds: missingIds, teamId, tx })
+      : [];
   return computeAppModelIssues({
     modelIds,
     lookup,

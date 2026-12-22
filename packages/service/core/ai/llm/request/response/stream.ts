@@ -1,8 +1,7 @@
+import type { ChatCompletionCreateParams, CompletionUsage } from 'openai/resources';
 import type {
-  ChatCompletionCreateParams,
   ChatCompletionMessageToolCall,
   CompletionFinishReason,
-  CompletionUsage,
   StreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';

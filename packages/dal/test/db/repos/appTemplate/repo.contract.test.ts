@@ -1,4 +1,4 @@
-import { Schema, Types, type Model, type PipelineStage } from 'mongoose';
+import { Schema, Types, type Model } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UserTagsSchema } from '@fastgpt/global/support/user/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -172,9 +172,9 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
         client: harness.client,
         collection: appTemplateMongoCollection,
         legacyIndexes: [{ key: { templateId: 1 } }],
-        expectedCreatedIndexNames: ['fg_app_templates_tags']
+        expectedCreatedIndexNames: []
       });
-      expect(syncReport.created.map((item) => item.indexName)).toEqual(['fg_app_templates_tags']);
+      expect(syncReport.created).toEqual([]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'templateId_1'
       ]);
@@ -188,9 +188,6 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       expect(inspect.extraManagedIndexes).toEqual([]);
       expect(liveIndexes.find((idx) => idx.name === 'templateId_1')?.key).toEqual({
         templateId: 1
-      });
-      expect(liveIndexes.find((idx) => idx.name === 'fg_app_templates_tags')?.key).toEqual({
-        tags: 1
       });
 
       // 3. 验证历史脏容忍与缺省语义读出
@@ -540,22 +537,10 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       expect(deleteExplain.usesIndex('templateId_1')).toBe(true);
       expect(await repo.deleteByTemplateId({ templateId: 'commercial-sample-5' })).toBeNull();
 
-      const aggregateSpy = vi.spyOn(model, 'aggregate');
-      let countPipeline: PipelineStage[] | undefined;
-      try {
-        expect(await repo.countByTag({ tag: 'explain-tag' })).toEqual({
-          templateCount: 5,
-          tagCount: 10
-        });
-        countPipeline = aggregateSpy.mock.calls[0]?.[0];
-      } finally {
-        aggregateSpy.mockRestore();
-      }
-      expect(countPipeline).toBeDefined();
-      const countRawExplain = await model.aggregate(countPipeline!).explain('executionStats');
-      const countExplain = inspectMongoExplainResult(countRawExplain);
-      expect(countExplain.hasCollscan).toBe(false);
-      expect(countExplain.usesIndex('fg_app_templates_tags')).toBe(true);
+      expect(await repo.countByTag({ tag: 'explain-tag' })).toEqual({
+        templateCount: 5,
+        tagCount: 10
+      });
 
       // 10. 验证事务内 nativeTx (.session) 透传与回滚语义
       const findTxSpy = vi.spyOn(model, 'find');

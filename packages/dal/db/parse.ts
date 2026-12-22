@@ -9,6 +9,44 @@ import { DbRecordCorruptedError } from './errors';
 import type { DbLogger } from './types';
 
 /**
+ * 基于数据库服务端当前时钟的最大安全 TTL / 毫秒偏移（100 年 = `3_153_600_000_000` ms）。
+ * 保证 `DATE_ADD` / `DATE_SUB(UTC_TIMESTAMP(3), ...)` 始终落在 OceanBase `DATETIME(3)` 合法范围
+ * （`1000-01-01 00:00:00.000` .. `9999-12-31 23:59:59.999`），并让 MongoDB 与 OceanBase 接受同一 TTL 边界。
+ */
+export const MAX_UTC_TIMESTAMP_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * 方言无关的 TTL / 毫秒偏移量范围校验（fail-closed 抛 `RangeError`）：
+ * - 默认要求正有限数且 `<= MAX_UTC_TIMESTAMP_OFFSET_MS`；
+ * - `integer: true` 时额外要求 `Number.isInteger(ttlMs)`。
+ * 在 MongoDB 与 OceanBase 读写/清理前统一调用，防止双引擎接受范围或异常类型分叉。
+ */
+export const assertValidTtlMs = (
+  ttlMs: number,
+  {
+    integer = false,
+    label = 'ttlMs'
+  }: {
+    integer?: boolean;
+    label?: string;
+  } = {}
+): number => {
+  if (
+    typeof ttlMs !== 'number' ||
+    !Number.isFinite(ttlMs) ||
+    ttlMs <= 0 ||
+    ttlMs > MAX_UTC_TIMESTAMP_OFFSET_MS ||
+    (integer && !Number.isInteger(ttlMs))
+  ) {
+    const kind = integer ? 'positive integer' : 'positive finite number';
+    throw new RangeError(
+      `${label} must be a ${kind} <= ${MAX_UTC_TIMESTAMP_OFFSET_MS}, got ${ttlMs}`
+    );
+  }
+  return ttlMs;
+};
+
+/**
  * 数据库持久化日期严格校验 Schema：仅接受有效 JS `Date` 实例（MongoDB BSON Date / OceanBase DATETIME），
  * 显式拒绝字符串日期、`null`、`undefined`、`number`、`boolean` 与 `Invalid Date`（`NaN`），
  * 避免 `z.coerce.date()` 将 `null`/`0`/`false` 静默转为 1970-01-01 或掩盖破坏 Mongo TTL 索引的字符串脏行。
@@ -120,13 +158,24 @@ export const clampQueryLimit = (
   return Math.min(normalized, maxLimit);
 };
 
-/** 统一分页偏移量钳制：非法值或负数归零并向下取整。 */
+/** 统一分页偏移量钳制：非法值或负数归零，向下取整并限制不超过安全整数上界以防 SQL INT64 溢出。 */
 export const clampQueryOffset = (offset: number | undefined): number => {
   if (offset === undefined || !Number.isFinite(offset) || offset <= 0) {
     return 0;
   }
-  return Math.trunc(offset);
+  return Math.min(Math.trunc(offset), Number.MAX_SAFE_INTEGER);
 };
+
+/**
+ * 判断非负分页偏移量与 `offset + limit` 是否超出安全整数范围（含计算乘积溢出为 `Infinity`）。
+ * 命中时调用方应仅执行计数查询并短路返回空页，避免触发数据库 INT64 `OFFSET` 溢出报错。
+ */
+export const isQueryOffsetOutOfRange = (offset: number, limit: number): boolean =>
+  !Number.isSafeInteger(offset) ||
+  !Number.isSafeInteger(limit) ||
+  offset < 0 ||
+  limit < 0 ||
+  offset > Number.MAX_SAFE_INTEGER - limit;
 
 /** 过滤空字符串并保序去重（供跨引擎字符串键 `IN` / `$in` 查询统一复用）。 */
 export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {

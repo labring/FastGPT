@@ -1,25 +1,32 @@
-import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
+import { mongo, Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { sql, type Kysely } from 'kysely';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import {
+  CHAT_ITEM_OCEANBASE_DDL,
+  ChatItemTableName,
+  type ChatItemDatabase
+} from '../../../../db/repos/chatItem/oceanbase/table';
 import {
   CHAT_ITEM_CHUNK_SIZE,
   ChatItemAppLogExportStatsRowSchema,
@@ -445,245 +452,6 @@ describe('ChatItemRepository Phase 1A purity, schema & OceanBase guards', () => 
     ).toEqual({
       userGoodFeedback: null,
       userBadFeedback: ''
-    });
-  });
-
-  it('fails closed in pure OceanBase mode across all repository methods including early-return inputs', async () => {
-    const repo = injectRepo(ChatItemRepoToken);
-    const scope = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'invalid-id'
-    };
-    const chatScope = { ...scope, chatId: '' };
-
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.createMany({ items: [] }),
-        () => repo.softDeleteByDataIds({ ...chatScope, dataIds: [] }),
-        () => repo.deleteBySource({ ...scope, chatIds: [] }),
-        () => repo.reassignChatId({ ...scope, fromChatId: '', toChatId: '' }),
-        () => repo.findExistingDataId({ ...chatScope, dataIds: [] }),
-        () => repo.findActiveRefByDataId({ ...chatScope, dataId: '', obj: ChatRoleEnum.AI }),
-        () => repo.findTimeByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findAiInlineResponseByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findAiUserFeedbackByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findLogPushItemById({ id: 'invalid-id' }),
-        () => repo.findActiveAiForInteractiveUpdate({ ...chatScope, dataId: '' }),
-        () => repo.findLatestActiveInteractiveTail({ ...chatScope }),
-        () =>
-          repo.findActiveValueByScope({
-            ...chatScope,
-            teamId: 'invalid-id',
-            tmbId: 'invalid-id',
-            dataId: '',
-            obj: ChatRoleEnum.AI
-          }),
-        () => repo.countByChat({ ...chatScope }),
-        () => repo.findByDataId({ ...chatScope, dataId: '' }),
-        () => repo.findLatestContextCheckpoint({ ...chatScope }),
-        () => repo.findLatestPlan({ ...chatScope, fields: ['dataId'] }),
-        () => repo.listByChat({ ...chatScope, fields: ['dataId'], sortDirection: 'asc' }),
-        () =>
-          repo.findPairedIdByDataIdAndRole({
-            ...chatScope,
-            dataId: '',
-            obj: ChatRoleEnum.AI,
-            direction: 'after',
-            anchorId: 'invalid-id'
-          }),
-        () =>
-          repo.existsInIdDirection({
-            ...chatScope,
-            direction: 'before',
-            anchorId: 'invalid-id'
-          }),
-        () => repo.listByDataIds({ ...chatScope, dataIds: [], fields: ['dataId'] }),
-        () =>
-          repo.listWorkflowBuilderTaskReferenceItems({
-            ...chatScope,
-            teamId: 'invalid-id',
-            tmbId: 'invalid-id',
-            referenceDataIds: [],
-            toolFunctionNames: [],
-            taskId: '',
-            fields: ['dataId']
-          }),
-        () =>
-          repo.finalizePreparedItem({
-            ...chatScope,
-            dataId: '',
-            obj: ChatRoleEnum.AI,
-            data: {}
-          }),
-        () => repo.setAiErrorMsg({ ...chatScope, dataId: '', errorMsg: 'err' }),
-        () =>
-          repo.updateInteractiveAiItem({
-            id: 'invalid-id',
-            expectedVersion: 0,
-            data: { value: [], durationSeconds: 1 }
-          }),
-        () => repo.patchValueInteractiveEntries({ id: 'invalid-id', updates: [] }),
-        () =>
-          repo.updateInteractiveCardStatus({
-            ...chatScope,
-            aiChatItemDataId: '',
-            interruptIds: [],
-            fromStatus: 'pending',
-            toStatus: 'submitted'
-          }),
-        () =>
-          repo.updateAdminFeedback({
-            ...chatScope,
-            dataId: '',
-            adminFeedback: { datasetId: 'd', collectionId: 'c', feedbackDataId: 'f', q: 'q' }
-          }),
-        () => repo.updateUserFeedback({ ...chatScope, dataId: '' }),
-        () => repo.updateFeedbackReadStatus({ ...chatScope, dataId: '', isRead: true }),
-        () => repo.removeCustomFeedbackAtIndex({ ...chatScope, dataId: '', index: 0 }),
-        () =>
-          repo.listActiveWorkflowBuilderVersionItems({
-            ...chatScope,
-            tmbId: 'invalid-id'
-          }),
-        () =>
-          repo.prependWorkflowBuilderVersionIfAbsent({
-            ...chatScope,
-            tmbId: 'invalid-id',
-            dataId: '',
-            version: makeWorkflowBuilderVersion(1)
-          }),
-        () =>
-          repo.commitWorkflowBuilderVersionApplied({
-            id: 'invalid-id',
-            checksum: 'chk-1',
-            appliedVersion: {
-              ...makeWorkflowBuilderVersion(1),
-              appliedAt: '2026-12-01T00:01:00.000Z'
-            }
-          }),
-        () => repo.listFeedbackDataIds({ ...chatScope, feedbackType: 'good' }),
-        () => repo.aggregateFeedbackStats({ ...chatScope }),
-        () => repo.areCollectionsCitedInLatestAiItems({ ...chatScope, collectionIds: [] }),
-        () => repo.aggregateAppLogPageStats({ ...scope, chatIds: [] }),
-        () =>
-          repo.aggregateAppLogExportStats({
-            ...scope,
-            chatIds: [],
-            needResponseTime: false,
-            needPoints: false,
-            needFeedback: false,
-            needCustomFeedback: false,
-            needAnnotated: false
-          })
-      ],
-      expectedMessagePattern: /ChatItemRepository/
-    });
-  });
-
-  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const sourceId = createEntityId();
-
-    await runPhase1AHybridVerification({
-      collections: [chatItemMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(ChatItemRepoToken);
-
-        await runInTransaction(
-          async (tx) => {
-            const created = await repo.createMany({
-              items: [
-                {
-                  teamId,
-                  tmbId,
-                  sourceType: ChatSourceTypeEnum.app,
-                  sourceId,
-                  chatId: 'hybrid-chat',
-                  dataId: 'round-1',
-                  obj: ChatRoleEnum.Human,
-                  value: [{ text: { content: 'hello' } }]
-                },
-                {
-                  teamId,
-                  tmbId,
-                  sourceType: ChatSourceTypeEnum.app,
-                  sourceId,
-                  chatId: 'hybrid-chat',
-                  dataId: 'round-1',
-                  obj: ChatRoleEnum.AI,
-                  value: [{ text: { content: 'world' } }]
-                }
-              ],
-              tx
-            });
-            expect(created).toHaveLength(2);
-
-            const inTxCount = await repo.countByChat({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatId: 'hybrid-chat',
-              tx
-            });
-            expect(inTxCount).toBe(2);
-
-            // 事务内传 useReadReplica: true 时仍应安全走事务内读路径而不报 readConcern 冲突
-            const pageStatsInTx = await repo.aggregateAppLogPageStats({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatIds: ['hybrid-chat'],
-              useReadReplica: true,
-              tx
-            });
-            expect(pageStatsInTx.get('hybrid-chat')?.messageCount).toBe(2);
-          },
-          { repos: [ChatItemRepoToken] }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.createMany({
-            items: [
-              {
-                teamId,
-                tmbId,
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId,
-                chatId: 'hybrid-chat',
-                dataId: 'round-2',
-                obj: ChatRoleEnum.Human
-              }
-            ],
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.listByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'hybrid-chat',
-            fields: ['dataId'],
-            sortDirection: 'asc',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.aggregateFeedbackStats({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: 'hybrid-chat',
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatIds: ['hybrid-chat'],
-            tx: obTx
-          })
-        );
-      }
     });
   });
 });
@@ -1257,7 +1025,9 @@ describe('ChatItemRepository legacy upgrade, physical BSON & index explain parit
 
 describe('ChatItemRepository behavioral contract suite', () => {
   const contractBackends = createContractBackends({
-    mongoCollections: [chatItemMongoCollection]
+    mongoCollections: [chatItemMongoCollection],
+    oceanBaseTables: [ChatItemTableName],
+    oceanBaseDdls: [CHAT_ITEM_OCEANBASE_DDL]
   });
 
   for (const backend of contractBackends) {
@@ -1274,6 +1044,77 @@ describe('ChatItemRepository behavioral contract suite', () => {
 
       afterAll(async () => {
         await backend.teardown();
+      });
+
+      it('rejects foreign-dialect transactions even on early-return inputs', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: 'invalid-id' };
+        const chatScope = { ...scope, chatId: '' };
+        const foreignDialect = backend.dialect === 'oceanbase' ? 'mongo' : 'oceanbase';
+        const foreignManaged = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: {}
+        });
+        try {
+          await expect(repo.createMany({ items: [], tx: foreignManaged.session })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.softDeleteByDataIds({ ...chatScope, dataIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.deleteBySource({ ...scope, chatIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.listByChat({
+              ...chatScope,
+              fields: ['dataId'],
+              sortDirection: 'asc',
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.aggregateFeedbackStats({ ...chatScope, tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.aggregateAppLogPageStats({ ...scope, chatIds: [], tx: foreignManaged.session })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.setAiErrorMsg({
+              ...chatScope,
+              dataId: 'd-err',
+              errorMsg: JSON.parse('123'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateAdminFeedback({
+              ...chatScope,
+              dataId: 'd-err',
+              adminFeedback: JSON.parse('{}'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateUserFeedback({
+              ...chatScope,
+              dataId: 'd-err',
+              userGoodFeedback: JSON.parse('123'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.updateFeedbackReadStatus({
+              ...chatScope,
+              dataId: 'd-err',
+              isRead: JSON.parse('"yes"'),
+              tx: foreignManaged.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          await foreignManaged.dispose('aborted');
+        }
       });
       it('handles CRUD, chunked writes/deletes/reads (> CHUNK_SIZE), soft delete, and reassignChatId', async () => {
         const repo = injectRepo(ChatItemRepoToken);
@@ -1473,20 +1314,37 @@ describe('ChatItemRepository behavioral contract suite', () => {
 
         // 注入一条未知 obj 的脏行后，listByChat 必须 Warn & Skip 仅隔离该脏行；
         // 在带 limit（如 pageSize + 1 探针）的分页读取中，必须沿原始尾文档 _id 补齐剩余有效记录。
-        const badRowId = new Types.ObjectId();
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            _id: badRowId,
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            appId: new Types.ObjectId(appId),
-            chatId: chatScope.chatId,
-            dataId: 'bad-role-row',
-            obj: 'FutureUnknownRole',
-            value: [{ text: { content: 'bad' } }]
-          }
-        });
+        const badRowId = createEntityId();
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(badRowId),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              appId: new Types.ObjectId(appId),
+              chatId: chatScope.chatId,
+              dataId: 'bad-role-row',
+              obj: 'FutureUnknownRole',
+              value: [{ text: { content: 'bad' } }]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: badRowId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: chatScope.chatId,
+              data_id: 'bad-role-row',
+              obj: 'FutureUnknownRole',
+              value: JSON.stringify([{ text: { content: 'bad' } }])
+            }
+          });
+        }
         const filteredRows = await repo.listByChat({
           ...chatScope,
           fields: ['dataId', 'obj', 'value'],
@@ -1580,9 +1438,20 @@ describe('ChatItemRepository behavioral contract suite', () => {
           })
         ).toBe(true);
 
-        await getDbRuntime()
-          .bindMongoModel<ChatItemMongoDoc, Model<ChatItemMongoDoc>>(chatItemMongoCollection)
-          .deleteMany({ _id: { $in: [badRowId, new Types.ObjectId(tailHuman._id)] } });
+        if (backend.dialect === 'mongo') {
+          await getDbRuntime()
+            .bindMongoModel<ChatItemMongoDoc, Model<ChatItemMongoDoc>>(chatItemMongoCollection)
+            .deleteMany({ _id: { $in: [badRowId, new Types.ObjectId(tailHuman._id)] } });
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          await obDb
+            .deleteFrom(ChatItemTableName)
+            .where('_id', 'in', [String(badRowId), tailHuman._id])
+            .execute();
+        }
 
         // 配对锚点与方向存在性
         expect(
@@ -1658,8 +1527,8 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
 
         // patchValueInteractiveEntries 写路径严格校验卡片 status，拒绝未知状态静默降级落盘
-        await expect(
-          repo.patchValueInteractiveEntries({
+        const invalidInteractiveErr = await repo
+          .patchValueInteractiveEntries({
             id: a2._id,
             updates: [
               {
@@ -1673,7 +1542,16 @@ describe('ChatItemRepository behavioral contract suite', () => {
               }
             ]
           })
-        ).rejects.toThrow();
+          .catch((error: unknown) => error);
+        expect(invalidInteractiveErr).toBeInstanceOf(ZodError);
+        expect((invalidInteractiveErr as ZodError).issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'invalid_value',
+              path: ['interactive', 'status']
+            })
+          ])
+        );
 
         // patchValueInteractiveEntries 按下标移除 interactive 同时保留兄弟 text 字段
         expect(
@@ -1688,6 +1566,19 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(afterPatch?.value).toEqual([{ text: { content: 'wait' } }]);
         expect(afterPatch?.version).toBe(0);
+
+        // interactive: null 对越界下标必须是 no-op（不得填充 null 或追加 {}）
+        expect(
+          await repo.patchValueInteractiveEntries({
+            id: a2._id,
+            updates: [{ index: 5, interactive: null }]
+          })
+        ).toBe(true);
+        const afterOobPatch = await repo.findActiveAiForInteractiveUpdate({
+          ...chatScope,
+          dataId: 'r2'
+        });
+        expect(afterOobPatch?.value).toEqual([{ text: { content: 'wait' } }]);
 
         // updateInteractiveAiItem 仅写入传入字段，并严格校验乐观并发版本
         expect(
@@ -1932,22 +1823,90 @@ describe('ChatItemRepository behavioral contract suite', () => {
         expect(exportEntry?.markItems).toHaveLength(1);
         expect(a2._id).toBeTruthy();
 
-        // 8. 历史聚合口径 1:1 对齐：正常内联积分累加，字符串脏值沿基线 $add 抛错（不静默归零）
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-points-ok',
-            dataId: 'pts-1',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [{ totalPoints: 2.5 }, { totalPoints: null }],
-            deleteTime: null
-          }
+        // 7b. 空字符串反馈 1:1 对齐：MongoDB `$cond`/`$filter` 仅视 false/null/0/undefined 为 falsy，'' 为 truthy
+        const emptyFbScope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'chat-empty-fb'
+        };
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              ...emptyFbScope,
+              dataId: 'ef-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              userGoodFeedback: '',
+              userBadFeedback: ''
+            }
+          ]
         });
+        expect(await repo.aggregateFeedbackStats(emptyFbScope)).toEqual({
+          goodFeedbackCount: 1,
+          badFeedbackCount: 1,
+          unreadGoodFeedbackCount: 1,
+          unreadBadFeedbackCount: 1
+        });
+        const emptyFbPageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-empty-fb']
+        });
+        expect(emptyFbPageStats.get('chat-empty-fb')).toMatchObject({
+          goodFeedback: 1,
+          badFeedback: 1
+        });
+        const emptyFbExportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: ['chat-empty-fb'],
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: true,
+          needCustomFeedback: false,
+          needAnnotated: false
+        });
+        const emptyFbExport = emptyFbExportStats.get('chat-empty-fb');
+        expect(emptyFbExport?.userGoodFeedbackItems).toHaveLength(1);
+        expect(emptyFbExport?.userBadFeedbackItems).toHaveLength(1);
+
+        // 8. 历史聚合口径 1:1 对齐：正常内联积分累加，字符串脏值沿基线 $add 抛错（不静默归零）
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-ok',
+              dataId: 'pts-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: [{ totalPoints: 2.5 }, { totalPoints: null }],
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-ok',
+              data_id: 'pts-1',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify([{ totalPoints: 2.5 }, { totalPoints: null }]),
+              delete_time: null
+            }
+          });
+        }
         const okPointsStats = await repo.aggregateAppLogPageStats({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: appId,
@@ -1955,29 +1914,69 @@ describe('ChatItemRepository behavioral contract suite', () => {
         });
         expect(okPointsStats.get('chat-points-ok')?.totalPointsFromChatItem).toBe(2.5);
 
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: 'chat-points-bad',
-            dataId: 'pts-bad',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [{ totalPoints: 'not-a-number' }],
-            deleteTime: null
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-bad',
+              dataId: 'pts-bad',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: [{ totalPoints: 'not-a-number' }],
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-bad',
+              data_id: 'pts-bad',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify([{ totalPoints: 'not-a-number' }]),
+              delete_time: null
+            }
+          });
+        }
+        const expectLegacyPointsRejected = async (
+          promise: Promise<unknown>,
+          expected: { mongoCode: number; mongoMessage: RegExp; oceanBaseMessage: RegExp }
+        ) => {
+          const error = await promise.catch((err: unknown) => err);
+          if (backend.dialect === 'mongo') {
+            expect(error).toBeInstanceOf(mongo.MongoServerError);
+            expect((error as mongo.MongoServerError).code).toBe(expected.mongoCode);
+            expect((error as mongo.MongoServerError).message).toMatch(expected.mongoMessage);
+          } else {
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as TypeError).message).toMatch(expected.oceanBaseMessage);
           }
-        });
-        await expect(
+        };
+        const badTotalPointsExpected = {
+          mongoCode: 14,
+          mongoMessage: /\$add only supports numeric or date types, not string/,
+          oceanBaseMessage:
+            /Invalid legacy inline responseData\.totalPoints: expected number, got string/
+        };
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogPageStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
             chatIds: ['chat-points-bad']
-          })
-        ).rejects.toThrow();
-        await expect(
+          }),
+          badTotalPointsExpected
+        );
+        await expectLegacyPointsRejected(
           repo.aggregateAppLogExportStats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: appId,
@@ -1987,8 +1986,71 @@ describe('ChatItemRepository behavioral contract suite', () => {
             needFeedback: false,
             needCustomFeedback: false,
             needAnnotated: false
-          })
-        ).rejects.toThrow();
+          }),
+          badTotalPointsExpected
+        );
+
+        // Must-Fix 2: 非数组历史内联 responseData（例如字符串 '[]'）在两类积分聚合中均与 Mongo `$reduce` 一致拒绝。
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: 'chat-points-bad-str',
+              dataId: 'pts-bad-str',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: '[]',
+              deleteTime: null
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'chat-points-bad-str',
+              data_id: 'pts-bad-str',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify('[]'),
+              delete_time: null
+            }
+          });
+        }
+        const badResponseDataTypeExpected = {
+          mongoCode: 40080,
+          mongoMessage: /\$reduce requires that 'input' be an array/,
+          oceanBaseMessage: /Invalid legacy inline responseData: expected array, got string/
+        };
+        await expectLegacyPointsRejected(
+          repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad-str']
+          }),
+          badResponseDataTypeExpected
+        );
+        await expectLegacyPointsRejected(
+          repo.aggregateAppLogExportStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['chat-points-bad-str'],
+            needResponseTime: false,
+            needPoints: true,
+            needFeedback: false,
+            needCustomFeedback: false,
+            needAnnotated: false
+          }),
+          badResponseDataTypeExpected
+        );
       });
 
       it('enforces atomic Workflow Builder version CAS and task reference queries', async () => {
@@ -2124,44 +2186,64 @@ describe('ChatItemRepository behavioral contract suite', () => {
           chatId: 'chat-inline-quote'
         };
 
-        await ctx.insertRawRow({
-          table: ChatItemCollectionName,
-          row: {
-            _id: new Types.ObjectId(createEntityId()),
-            teamId: new Types.ObjectId(teamId),
-            tmbId: new Types.ObjectId(tmbId),
-            sourceType: ChatSourceTypeEnum.app,
-            appId: new Types.ObjectId(appId),
-            chatId: chatScope.chatId,
-            dataId: 'ai-inline-1',
-            obj: ChatRoleEnum.AI,
-            value: [],
-            responseData: [
-              null,
-              'corrupt-entry',
+        const inlineResponseData = [
+          null,
+          'corrupt-entry',
+          {
+            id: 'chat-1',
+            moduleType: 'chatNode',
+            historyPreview: [{ obj: 'Human', value: 'very heavy history' }]
+          },
+          {
+            id: 'search-1',
+            moduleType: 'datasetSearchNode',
+            toolRes: { raw: 'heavy tool output' },
+            quoteList: [{ id: 'q1', collectionId: 'col1', q: 'heavy quote text' }],
+            retrievalResults: [{ id: 'r1', collectionId: 'col1', q: 'heavy retrieval' }],
+            pluginDetail: [
               {
-                id: 'chat-1',
-                moduleType: 'chatNode',
-                historyPreview: [{ obj: 'Human', value: 'very heavy history' }]
-              },
-              {
-                id: 'search-1',
+                id: 'nested-1',
                 moduleType: 'datasetSearchNode',
-                toolRes: { raw: 'heavy tool output' },
-                quoteList: [{ id: 'q1', collectionId: 'col1', q: 'heavy quote text' }],
-                retrievalResults: [{ id: 'r1', collectionId: 'col1', q: 'heavy retrieval' }],
-                pluginDetail: [
-                  {
-                    id: 'nested-1',
-                    moduleType: 'datasetSearchNode',
-                    quoteList: [{ id: 'q2', collectionId: 'col1' }]
-                  }
-                ]
+                quoteList: [{ id: 'q2', collectionId: 'col1' }]
               }
-            ],
-            time: new Date()
+            ]
           }
-        });
+        ];
+        if (backend.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: ChatItemCollectionName,
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              sourceType: ChatSourceTypeEnum.app,
+              appId: new Types.ObjectId(appId),
+              chatId: chatScope.chatId,
+              dataId: 'ai-inline-1',
+              obj: ChatRoleEnum.AI,
+              value: [],
+              responseData: inlineResponseData,
+              time: new Date()
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: createEntityId(),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: chatScope.chatId,
+              data_id: 'ai-inline-1',
+              obj: ChatRoleEnum.AI,
+              value: '[]',
+              response_data: JSON.stringify(inlineResponseData),
+              time: new Date()
+            }
+          });
+        }
 
         const fullDoc = await repo.findAiInlineResponseByDataId({
           ...chatScope,
@@ -2192,6 +2274,113 @@ describe('ChatItemRepository behavioral contract suite', () => {
             }
           ]
         });
+
+        const shapeCases = [
+          {
+            dataId: 'ai-inline-missing',
+            hasResponseData: false,
+            expectedFullHasKey: false,
+            expectedQuoteAuthHasKey: false
+          },
+          {
+            dataId: 'ai-inline-null',
+            hasResponseData: true,
+            rawResponseData: null as unknown,
+            expectedFullHasKey: true,
+            expectedFullValue: null as unknown,
+            expectedQuoteAuthHasKey: false
+          },
+          {
+            dataId: 'ai-inline-empty-arr',
+            hasResponseData: true,
+            rawResponseData: [] as unknown,
+            expectedFullHasKey: true,
+            expectedFullValue: [] as unknown,
+            expectedQuoteAuthHasKey: true,
+            expectedQuoteAuthValue: [] as unknown
+          },
+          {
+            dataId: 'ai-inline-json-str-arr',
+            hasResponseData: true,
+            rawResponseData: '[]' as unknown,
+            expectedFullHasKey: false,
+            expectedQuoteAuthHasKey: false
+          }
+        ];
+
+        const obDb =
+          backend.dialect === 'oceanbase'
+            ? (getDbRuntime().getOceanBaseExecutorResolver()({
+                datasource: 'main',
+                useReadReplica: false
+              }) as import('kysely').Kysely<ChatItemDatabase>)
+            : undefined;
+        for (const item of shapeCases) {
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                chatId: chatScope.chatId,
+                dataId: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: [],
+                ...(item.hasResponseData ? { responseData: item.rawResponseData } : {}),
+                time: new Date()
+              }
+            });
+          } else {
+            await obDb!
+              .insertInto(ChatItemTableName)
+              .values({
+                _id: createEntityId(),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: appId,
+                chat_id: Buffer.from(chatScope.chatId, 'utf8'),
+                data_id: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: sqlOceanBaseJson([]),
+                response_data: item.hasResponseData ? sqlOceanBaseJson(item.rawResponseData) : null,
+                user_good_feedback_is_null: 0,
+                user_bad_feedback_is_null: 0,
+                has_context_checkpoint: 0,
+                has_plan: 0,
+                has_workflow_builder_version: 0,
+                time: new Date()
+              })
+              .execute();
+          }
+
+          const fullShapeDoc = await repo.findAiInlineResponseByDataId({
+            ...chatScope,
+            dataId: item.dataId,
+            mode: 'full'
+          });
+          expect(fullShapeDoc).not.toBeNull();
+          expect(Object.hasOwn(fullShapeDoc!, 'responseData')).toBe(item.expectedFullHasKey);
+          if (item.expectedFullHasKey) {
+            expect(fullShapeDoc!.responseData).toEqual(item.expectedFullValue);
+          }
+
+          const quoteAuthShapeDoc = await repo.findAiInlineResponseByDataId({
+            ...chatScope,
+            dataId: item.dataId,
+            mode: 'quoteAuth'
+          });
+          expect(quoteAuthShapeDoc).not.toBeNull();
+          expect(Object.hasOwn(quoteAuthShapeDoc!, 'responseData')).toBe(
+            item.expectedQuoteAuthHasKey
+          );
+          if (item.expectedQuoteAuthHasKey) {
+            expect(quoteAuthShapeDoc!.responseData).toEqual(item.expectedQuoteAuthValue);
+          }
+        }
       });
 
       it('supports active transaction commit and rollback', async () => {
@@ -2258,7 +2447,1606 @@ describe('ChatItemRepository behavioral contract suite', () => {
             chatId: 'tx-commit'
           })
         ).toBe(1);
+
+        if (backend.dialect === 'oceanbase') {
+          // Case C3: 80KB UTF-8 text in MEDIUMTEXT columns (errorMsg / feedbacks)
+          const bigText = '中'.repeat(28_000);
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'c3-big',
+                dataId: 'big-1',
+                obj: ChatRoleEnum.AI,
+                errorMsg: bigText,
+                userGoodFeedback: bigText,
+                userBadFeedback: bigText
+              }
+            ]
+          });
+          const bigRow = await repo.findByDataId({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'c3-big',
+            dataId: 'big-1',
+            fields: ['errorMsg', 'userGoodFeedback', 'userBadFeedback']
+          });
+          expect(bigRow?.errorMsg).toBe(bigText);
+          expect(bigRow?.userGoodFeedback).toBe(bigText);
+
+          // PAD SPACE: aggregateAppLogPageStats must keep 'pad-chat' and 'pad-chat ' distinct under GROUP BY.
+          const padItemA = createEntityId();
+          const padItemB = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemA,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat',
+              data_id: 'pad-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'a' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 2 }])
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: padItemB,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'pad-chat ',
+              data_id: 'pad-d2',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify([{ text: { content: 'b' } }]),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0,
+              response_data: JSON.stringify([{ totalPoints: 9 }])
+            }
+          });
+          const padPageStats = await repo.aggregateAppLogPageStats({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatIds: ['pad-chat', 'pad-chat ']
+          });
+          expect(padPageStats.get('pad-chat')?.totalPointsFromChatItem).toBe(2);
+          expect(padPageStats.get('pad-chat ')?.totalPointsFromChatItem).toBe(9);
+
+          // patchValueInteractiveEntries with interactive: null on non-object element must remain no-op.
+          const nonObjId = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatItemTableName,
+            row: {
+              _id: nonObjId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: appId,
+              chat_id: 'non-obj-chat',
+              data_id: 'non-obj-d1',
+              obj: ChatRoleEnum.AI,
+              value: JSON.stringify(['not-an-object']),
+              hide_in_ui: 0,
+              cite_collection_ids: JSON.stringify([]),
+              custom_feedbacks: JSON.stringify([]),
+              has_context_checkpoint: 0,
+              has_plan: 0,
+              has_workflow_builder_version: 0,
+              user_good_feedback_is_null: 0,
+              user_bad_feedback_is_null: 0
+            }
+          });
+          expect(
+            await repo.patchValueInteractiveEntries({
+              id: nonObjId,
+              updates: [{ index: 0, interactive: null }]
+            })
+          ).toBe(true);
+          expect(
+            (
+              await repo.findByDataId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'non-obj-chat',
+                dataId: 'non-obj-d1',
+                fields: ['value']
+              })
+            )?.value
+          ).toEqual(['not-an-object']);
+
+          // Case E/F: SeekDB EXPLAIN with noise rows & ANALYZE TABLE
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          // Case A1: write/update JSON + backslash + trailing-space chatId/dataId/text under NO_BACKSLASH_ESCAPES, read back across modes.
+          const strictChatId = 'ci\\chat_%_! ';
+          const strictDataId = 'ci\\data_%_! ';
+          const strictScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: strictChatId
+          };
+          const strictCreated = await obDb.connection().execute(async (conn) => {
+            const origRow = await sql<{ mode: string }>`SELECT @@SESSION.sql_mode AS mode`.execute(
+              conn
+            );
+            const origMode = String(origRow.rows[0]?.mode ?? '');
+            const managed = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: conn
+            });
+            try {
+              await sql`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`.execute(
+                conn
+              );
+              const refs = await repo.createMany({
+                items: [
+                  {
+                    teamId,
+                    tmbId,
+                    ...strictScope,
+                    dataId: strictDataId,
+                    obj: ChatRoleEnum.AI,
+                    value: [{ text: { content: 'a\\"b\\c' } }],
+                    memories: { k: 'v\\"x\\y' },
+                    errorMsg: 'err\\_%_! ',
+                    userGoodFeedback: 'good\\_%_! ',
+                    customFeedbacks: ['fb\\"1\\2'],
+                    adminFeedback: {
+                      feedbackDataId: createEntityId(),
+                      datasetId: appId,
+                      collectionId: appId,
+                      q: 'q\\"1\\2',
+                      a: 'a\\3'
+                    }
+                  }
+                ],
+                tx: managed.session
+              });
+              expect(
+                await repo.finalizePreparedItem({
+                  ...strictScope,
+                  dataId: strictDataId,
+                  obj: ChatRoleEnum.AI,
+                  data: {
+                    value: [
+                      {
+                        text: { content: 'fin\\"b\\c' },
+                        interactive: {
+                          type: 'userSelect',
+                          interruptId: 'int\\1',
+                          status: 'pending',
+                          params: { description: 'd\\1', userSelectOptions: [] }
+                        }
+                      }
+                    ],
+                    errorMsg: 'fin-err\\_%_! '
+                  },
+                  tx: managed.session
+                })
+              ).toBe(refs[0]!._id);
+              expect(
+                await repo.updateInteractiveAiItem({
+                  id: refs[0]!._id,
+                  expectedVersion: 0,
+                  data: {
+                    value: [
+                      {
+                        text: { content: 'int\\"b\\c' },
+                        interactive: {
+                          type: 'userSelect',
+                          interruptId: 'int\\1',
+                          status: 'pending',
+                          params: { description: 'd\\2', userSelectOptions: [] }
+                        }
+                      }
+                    ],
+                    durationSeconds: 1.5
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await repo.updateInteractiveCardStatus({
+                  ...strictScope,
+                  aiChatItemDataId: strictDataId,
+                  interruptIds: ['int\\1'],
+                  fromStatus: 'pending',
+                  toStatus: 'submitted',
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await repo.updateAdminFeedback({
+                  ...strictScope,
+                  dataId: strictDataId,
+                  adminFeedback: {
+                    feedbackDataId: createEntityId(),
+                    datasetId: appId,
+                    collectionId: appId,
+                    q: 'aq\\"1\\2',
+                    a: 'aa\\3'
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await repo.updateUserFeedback({
+                  ...strictScope,
+                  dataId: strictDataId,
+                  userGoodFeedback: 'ug\\_%_! ',
+                  userBadFeedback: null,
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await repo.setAiErrorMsg({
+                  ...strictScope,
+                  dataId: strictDataId,
+                  errorMsg: 'se\\_%_! ',
+                  tx: managed.session
+                })
+              ).toBe(true);
+              const strictWbv = {
+                ...makeWorkflowBuilderVersion(1),
+                name: 'v1\\"\\2'
+              };
+              expect(
+                await repo.prependWorkflowBuilderVersionIfAbsent({
+                  ...strictScope,
+                  tmbId,
+                  dataId: strictDataId,
+                  version: strictWbv,
+                  tx: managed.session
+                })
+              ).toBe(true);
+              expect(
+                await repo.commitWorkflowBuilderVersionApplied({
+                  id: refs[0]!._id,
+                  checksum: strictWbv.checksum,
+                  appliedVersion: {
+                    ...strictWbv,
+                    appliedAt: '2026-12-01T01:00:00.000Z'
+                  },
+                  tx: managed.session
+                })
+              ).toBe(true);
+              return refs[0]!;
+            } finally {
+              await managed.dispose('committed');
+              await sql`SET SESSION sql_mode = ${origMode}`.execute(conn);
+            }
+          });
+          const readStrict = await repo.findByDataId({
+            ...strictScope,
+            dataId: strictDataId,
+            fields: [
+              'dataId',
+              'value',
+              'memories',
+              'errorMsg',
+              'userGoodFeedback',
+              'userBadFeedback',
+              'customFeedbacks',
+              'adminFeedback'
+            ]
+          });
+          expect(readStrict?._id).toBe(strictCreated._id);
+          expect(readStrict?.dataId).toBe(strictDataId);
+          expect(readStrict?.errorMsg).toBe('se\\_%_! ');
+          expect(readStrict?.userGoodFeedback).toBe('ug\\_%_! ');
+          expect(readStrict?.userBadFeedback).toBeNull();
+          expect(readStrict?.memories).toEqual({ k: 'v\\"x\\y' });
+          expect(readStrict?.customFeedbacks).toEqual(['fb\\"1\\2']);
+          expect(readStrict?.adminFeedback).toMatchObject({ q: 'aq\\"1\\2', a: 'aa\\3' });
+          expect(
+            await repo.findByDataId({
+              ...strictScope,
+              dataId: strictDataId.trimEnd(),
+              fields: ['dataId']
+            })
+          ).toBeNull();
+
+          await repo.createMany({
+            items: [
+              ...Array.from({ length: 80 }, (_, i) => ({
+                teamId: createEntityId(),
+                tmbId: createEntityId(),
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: createEntityId(),
+                chatId: `noise-${i}`,
+                dataId: `d-${i}`,
+                obj: ChatRoleEnum.AI
+              })),
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci-del',
+                dataId: 'ci-del-1',
+                obj: ChatRoleEnum.AI
+              },
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci-multi',
+                dataId: 'ci-m1',
+                obj: ChatRoleEnum.Human
+              },
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci-multi',
+                dataId: 'ci-m2',
+                obj: ChatRoleEnum.AI
+              }
+            ]
+          });
+          // 按严格递增 _id 顺序插入 ci-e0 < ci-e1 < ci-e2，确保 existsInIdDirection / findPairedIdByDataIdAndRole / interactive 真实命中。
+          const [ciE0] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: 'q0' } }]
+              }
+            ]
+          });
+          const [ciE1] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI,
+                value: [
+                  {
+                    text: { content: 'ok' },
+                    contextCheckpoint: 'ckpt-1',
+                    plan: { steps: [] },
+                    workflowBuilderVersion: makeWorkflowBuilderVersion(2)
+                  }
+                ],
+                citeCollectionIds: ['col-1'],
+                userGoodFeedback: 'nice',
+                customFeedbacks: ['cf-1']
+              }
+            ]
+          });
+          const [ciE2] = await repo.createMany({
+            items: [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatId: 'explain-ci',
+                dataId: 'ci-e2',
+                obj: ChatRoleEnum.AI,
+                value: [
+                  {
+                    text: { content: 'wait' },
+                    interactive: {
+                      type: 'userSelect',
+                      params: {
+                        description: 'Pick',
+                        userSelectOptions: [{ key: 'a', value: 'A' }]
+                      },
+                      interruptId: 'int-explain',
+                      status: 'pending'
+                    }
+                  }
+                ]
+              }
+            ]
+          });
+          const explainWbVersion = makeWorkflowBuilderVersion(3);
+          await obDb
+            .updateTable(ChatItemTableName)
+            .set({ response_data: sqlOceanBaseJson([{ totalPoints: 2.5 }]) })
+            .where('_id', '=', ciE1!._id)
+            .execute();
+          await sql`ANALYZE TABLE chatitems`.execute(obDb);
+          const scope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'explain-ci'
+          };
+          const multiScope = {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId: 'explain-ci-multi'
+          };
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.findByDataId({ ...scope, dataId: 'ci-e1', fields: ['dataId'] })
+            ).not.toBeNull();
+            expect(
+              await repo.findActiveRefByDataId({
+                ...scope,
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI
+              })
+            ).toMatchObject({ _id: ciE1!._id, dataId: 'ci-e1' });
+            expect(await repo.findTimeByDataId({ ...scope, dataId: 'ci-e1' })).not.toBeNull();
+            expect(
+              await repo.findAiInlineResponseByDataId({ ...scope, dataId: 'ci-e1' })
+            ).not.toBeNull();
+            expect(
+              await repo.findAiUserFeedbackByDataId({ ...scope, dataId: 'ci-e1' })
+            ).not.toBeNull();
+            expect(await repo.findLogPushItemById({ id: ciE1!._id })).toMatchObject({
+              _id: ciE1!._id,
+              dataId: 'ci-e1'
+            });
+            expect(
+              await repo.findActiveAiForInteractiveUpdate({ ...scope, dataId: 'ci-e2' })
+            ).toMatchObject({ _id: ciE2!._id });
+            expect(await repo.findLatestActiveInteractiveTail(scope)).toMatchObject({
+              _id: ciE2!._id
+            });
+            expect(
+              await repo.findActiveValueByScope({
+                ...scope,
+                teamId,
+                tmbId,
+                dataId: 'ci-e1',
+                obj: ChatRoleEnum.AI
+              })
+            ).not.toBeNull();
+            expect(await repo.countByChat(scope)).toBe(3);
+            expect(
+              await repo.findPairedIdByDataIdAndRole({
+                ...scope,
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                direction: 'before',
+                anchorId: ciE1!._id
+              })
+            ).toBe(ciE0!._id);
+            expect(
+              await repo.existsInIdDirection({
+                ...scope,
+                direction: 'before',
+                anchorId: ciE1!._id
+              })
+            ).toBe(true);
+            expect(
+              await repo.existsInIdDirection({
+                ...scope,
+                obj: ChatRoleEnum.AI,
+                direction: 'after',
+                anchorId: ciE1!._id
+              })
+            ).toBe(true);
+            expect(
+              await repo.findExistingDataId({
+                ...scope,
+                dataIds: ['ci-e1'],
+                obj: ChatRoleEnum.AI
+              })
+            ).toBe('ci-e1');
+            expect(
+              await repo.listByChat({
+                ...scope,
+                fields: ['dataId'],
+                sortDirection: 'desc',
+                limit: 20
+              })
+            ).toHaveLength(3);
+            expect(
+              await repo.findLatestContextCheckpoint({ ...scope, fields: ['dataId'] })
+            ).not.toBeNull();
+            expect(await repo.findLatestPlan({ ...scope, fields: ['dataId'] })).not.toBeNull();
+            expect(
+              await repo.listActiveWorkflowBuilderVersionItems({ ...scope, tmbId })
+            ).toHaveLength(1);
+            expect((await repo.aggregateFeedbackStats(scope)).goodFeedbackCount).toBe(1);
+            expect(
+              (
+                await repo.aggregateAppLogPageStats({
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatIds: ['explain-ci']
+                })
+              ).get('explain-ci')
+            ).toMatchObject({ messageCount: 3, totalPointsFromChatItem: 2.5 });
+            expect(
+              (
+                await repo.aggregateAppLogExportStats({
+                  sourceType: ChatSourceTypeEnum.app,
+                  sourceId: appId,
+                  chatIds: ['explain-ci'],
+                  needResponseTime: true,
+                  needPoints: true,
+                  needFeedback: true,
+                  needCustomFeedback: true,
+                  needAnnotated: true
+                })
+              ).get('explain-ci')
+            ).toMatchObject({ messageCount: 3, totalPointsFromChatItem: 2.5 });
+            expect(
+              await repo.listWorkflowBuilderTaskReferenceItems({
+                ...scope,
+                teamId,
+                tmbId,
+                referenceDataIds: ['ci-e1'],
+                toolFunctionNames: [],
+                taskId: '',
+                fields: ['dataId']
+              })
+            ).toHaveLength(1);
+            expect(
+              await repo.areCollectionsCitedInLatestAiItems({
+                ...scope,
+                collectionIds: ['col-1']
+              })
+            ).toBe(true);
+            expect(
+              await repo.listFeedbackDataIds({
+                ...scope,
+                feedbackType: 'good'
+              })
+            ).toMatchObject({ total: 1 });
+            expect(
+              await repo.listByDataIds({
+                ...multiScope,
+                dataIds: ['ci-m1', 'ci-m2'],
+                fields: ['dataId']
+              })
+            ).toHaveLength(2);
+          });
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(
+              await repo.updateUserFeedback({
+                ...scope,
+                dataId: 'ci-e1',
+                userGoodFeedback: 'updated',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateAdminFeedback({
+                ...scope,
+                dataId: 'ci-e1',
+                adminFeedback: {
+                  q: 'q-ex',
+                  a: 'a-ex',
+                  feedbackDataId: 'fb-ex',
+                  datasetId: createEntityId(),
+                  collectionId: createEntityId()
+                },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateFeedbackReadStatus({
+                ...scope,
+                dataId: 'ci-e1',
+                isRead: true,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.removeCustomFeedbackAtIndex({
+                ...scope,
+                dataId: 'ci-e1',
+                index: 0,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.setAiErrorMsg({
+                ...scope,
+                dataId: 'ci-e1',
+                errorMsg: 'explain error',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateInteractiveCardStatus({
+                ...scope,
+                aiChatItemDataId: 'ci-e2',
+                interruptIds: ['int-explain'],
+                fromStatus: 'pending',
+                toStatus: 'submitted',
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.patchValueInteractiveEntries({
+                id: ciE2!._id,
+                updates: [{ index: 0, interactive: null }],
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.updateInteractiveAiItem({
+                id: ciE2!._id,
+                expectedVersion: 0,
+                data: { value: [{ text: { content: 'wait-updated' } }], durationSeconds: 1 },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.finalizePreparedItem({
+                ...scope,
+                dataId: 'ci-e0',
+                obj: ChatRoleEnum.Human,
+                data: { value: [{ text: { content: 'q0-final' } }] },
+                tx
+              })
+            ).toBe(ciE0!._id);
+            expect(
+              await repo.prependWorkflowBuilderVersionIfAbsent({
+                ...scope,
+                tmbId,
+                dataId: 'ci-e2',
+                version: explainWbVersion,
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.commitWorkflowBuilderVersionApplied({
+                id: ciE2!._id,
+                checksum: explainWbVersion.checksum,
+                appliedVersion: { ...explainWbVersion, appliedAt: '2026-12-01T00:05:00.000Z' },
+                tx
+              })
+            ).toBe(true);
+            expect(
+              await repo.softDeleteByDataIds({
+                ...multiScope,
+                dataIds: ['ci-m1', 'ci-m2'],
+                tx
+              })
+            ).toBe(2);
+            expect(
+              await repo.reassignChatId({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                fromChatId: 'explain-ci',
+                toChatId: 'explain-ci-rebound',
+                tx
+              })
+            ).toBe(3);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                chatIds: ['explain-ci-del'],
+                limit: 1,
+                tx
+              })
+            ).toBe(1);
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          expect(plans.length).toBeGreaterThanOrEqual(45);
+          for (const { sql: qSql, plan } of plans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            const whereIdx = qSql.search(/\bwhere\b/i);
+            const whereClause = whereIdx >= 0 ? qSql.slice(whereIdx) : '';
+            const expectedIndex = (() => {
+              if (
+                /^\s*(?:select\b[\s\S]*\bfrom|update)\s+`?chatitems`?\b.*\bwhere\s+`_id`\s*=/i.test(
+                  qSql
+                )
+              ) {
+                return /PRIMARY|range_key\(\[chatitems\._id\]\)/i;
+              }
+              if (/has_context_checkpoint/i.test(whereClause)) return /fg_ci_src_chat_ckpt_id/i;
+              if (/has_plan/i.test(whereClause)) return /fg_ci_src_chat_plan_id/i;
+              if (/has_workflow_builder_version/i.test(whereClause)) {
+                return /fg_ci_src_chat_wbv_id|fg_ci_src_chat_del_id/i;
+              }
+              if (/data_id_hash/i.test(whereClause)) {
+                return /delete_time.*is\s+null/i.test(whereClause)
+                  ? /fg_ci_src_chat_data|fg_ci_src_chat_del_id/i
+                  : /fg_ci_src_chat_data/i;
+              }
+              if (/^\s*delete\s+from\s+`?chatitems`?/i.test(qSql)) {
+                return /PRIMARY|range_key\(\[chatitems\._id\]\)|fg_ci_src_chat_data|fg_ci_src_chat_del_id/i;
+              }
+              if (/delete_time.*is\s+null/i.test(whereClause)) {
+                return /fg_ci_src_chat_del_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_data/i;
+              }
+              return /fg_chatitem_src_app_chat_id|fg_ci_src_chat_obj_id|fg_ci_src_chat_del_id|fg_ci_src_chat_data/i;
+            })();
+            expect(plan, qSql).toMatch(expectedIndex);
+          }
+          const legacyPointsPlans = plans.filter(({ sql: qSql }) =>
+            /^\s*select\b[\s\S]*`?response_data`?\s+is\s+not\s+null\b/i.test(qSql)
+          );
+          expect(legacyPointsPlans.length).toBeGreaterThanOrEqual(1);
+          for (const { sql: qSql, plan } of legacyPointsPlans) {
+            expect(plan, qSql).toMatch(/fg_ci_src_chat_data/i);
+          }
+        }
+      }, 90_000);
+
+      it('returns remaining rows for offset > 0 when limit is omitted', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'offset-omitted-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'm-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'm-2', obj: ChatRoleEnum.AI }
+          ]
+        });
+
+        const omittedLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1
+        });
+        expect(omittedLimit.map((item) => item.dataId)).toEqual(['m-2']);
       });
+
+      it('returns remaining rows for offset > 0 when limit is 0', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'offset-zero-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'm-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'm-2', obj: ChatRoleEnum.AI }
+          ]
+        });
+
+        const zeroLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1,
+          limit: 0
+        });
+        expect(zeroLimit.map((item) => item.dataId)).toEqual(['m-2']);
+
+        const fractionalZeroLimitWithOffset = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1,
+          limit: 0.5
+        });
+        expect(fractionalZeroLimitWithOffset.map((item) => item.dataId)).toEqual(['m-2']);
+
+        const fractionalZeroOffsetAndLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 0.5,
+          limit: 0.5
+        });
+        expect(fractionalZeroOffsetAndLimit.map((item) => item.dataId)).toEqual(['m-1', 'm-2']);
+
+        const overflowOffsetFractionalLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1e20,
+          limit: 0.5
+        });
+        expect(overflowOffsetFractionalLimit).toEqual([]);
+      });
+
+      it('treats 0 < limit < 1 as unlimited in listActiveWorkflowBuilderVersionItems', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'wf-builder-fractional-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              ...scope,
+              dataId: 'prev-a',
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content: 'a' } }]
+            },
+            {
+              teamId,
+              tmbId,
+              ...scope,
+              dataId: 'prev-b',
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content: 'b' } }]
+            }
+          ]
+        });
+        expect(
+          await repo.prependWorkflowBuilderVersionIfAbsent({
+            ...scope,
+            tmbId,
+            dataId: 'prev-a',
+            version: makeWorkflowBuilderVersion(1)
+          })
+        ).toBe(true);
+        expect(
+          await repo.prependWorkflowBuilderVersionIfAbsent({
+            ...scope,
+            tmbId,
+            dataId: 'prev-b',
+            version: makeWorkflowBuilderVersion(2)
+          })
+        ).toBe(true);
+
+        const fractionalZero = await repo.listActiveWorkflowBuilderVersionItems({
+          ...scope,
+          teamId,
+          tmbId,
+          limit: 0.5
+        });
+        expect(fractionalZero.map((item) => item.dataId)).toEqual(['prev-b', 'prev-a']);
+
+        const fractionalOne = await repo.listActiveWorkflowBuilderVersionItems({
+          ...scope,
+          teamId,
+          tmbId,
+          limit: 1.9
+        });
+        expect(fractionalOne.map((item) => item.dataId)).toEqual(['prev-b']);
+      });
+
+      it('guards INT64 LIMIT/OFFSET overflow and uses fg_chatitem_src_app_chat_id for includeDeleted desc', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'int64-and-idx-chat'
+        };
+        await repo.createMany({
+          items: [
+            { teamId, tmbId, ...scope, dataId: 'i-1', obj: ChatRoleEnum.Human },
+            { teamId, tmbId, ...scope, dataId: 'i-2', obj: ChatRoleEnum.AI },
+            { teamId, tmbId, ...scope, dataId: 'i-3', obj: ChatRoleEnum.Human }
+          ]
+        });
+
+        expect(
+          await repo.listByChat({
+            ...scope,
+            fields: ['dataId'],
+            sortDirection: 'asc',
+            offset: 1,
+            limit: Number.MAX_SAFE_INTEGER
+          })
+        ).toHaveLength(2);
+        expect(
+          await repo.listByChat({
+            ...scope,
+            fields: ['dataId'],
+            sortDirection: 'asc',
+            offset: 1e20,
+            limit: 10
+          })
+        ).toEqual([]);
+        expect(
+          await repo.areCollectionsCitedInLatestAiItems({
+            ...scope,
+            collectionIds: ['col-none'],
+            limit: Number.MAX_SAFE_INTEGER
+          })
+        ).toBe(false);
+
+        if (backend.dialect === 'oceanbase') {
+          expect(
+            await repo.areCollectionsCitedInLatestAiItems({
+              ...scope,
+              collectionIds: ['col-none'],
+              limit: 1e20
+            })
+          ).toBe(false);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as Kysely<ChatItemDatabase>;
+          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+            _id: createEntityId(),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            source_type: ChatSourceTypeEnum.app,
+            app_id: createEntityId(),
+            chat_id: Buffer.from(`noise-inc-del-${idx}`, 'utf8'),
+            data_id: `nd-${idx}`,
+            obj: ChatRoleEnum.Human,
+            value: sqlOceanBaseJson([{ text: { content: 'n' } }]),
+            delete_time: idx % 2 === 0 ? new Date() : null,
+            user_good_feedback_is_null: 0,
+            user_bad_feedback_is_null: 0,
+            has_context_checkpoint: 0,
+            has_plan: 0,
+            has_workflow_builder_version: 0
+          }));
+          await obDb.insertInto(ChatItemTableName).values(noiseRows).execute();
+          await sql`ANALYZE TABLE chatitems`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemRepoToken
+          });
+          const captured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.listByChat({
+                ...scope,
+                includeDeleted: true,
+                fields: ['dataId'],
+                sortDirection: 'desc',
+                limit: 2
+              })
+            ).toHaveLength(2);
+          });
+          const plans = await capture.explainQueries(captured);
+          expect(plans).toHaveLength(1);
+          expect(plans[0]!.plan, plans[0]!.sql).not.toMatch(/TABLE FULL SCAN/i);
+          expect(plans[0]!.plan, plans[0]!.sql).toMatch(/fg_chatitem_src_app_chat_id/i);
+          expect(plans[0]!.plan, plans[0]!.sql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+        }
+      });
+
+      it('supports 1024-char dataId with __cancelled_ archive rename and retry without 1406', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'long-data-id-retry-chat'
+        };
+
+        const origDataId = 'r'.repeat(1024);
+        const archivedDataId = `__cancelled_${origDataId}_abcd1234`;
+        await repo.createMany({
+          items: [{ teamId, tmbId, ...scope, dataId: origDataId, obj: ChatRoleEnum.AI }]
+        });
+        await repo.finalizePreparedItem({
+          ...scope,
+          dataId: origDataId,
+          obj: ChatRoleEnum.AI,
+          data: { dataId: archivedDataId }
+        });
+        expect(await repo.softDeleteByDataIds({ ...scope, dataIds: [archivedDataId] })).toBe(1);
+        expect(
+          await repo.findExistingDataId({ ...scope, dataIds: [origDataId], obj: ChatRoleEnum.AI })
+        ).toBeNull();
+        expect(
+          await repo.findExistingDataId({
+            ...scope,
+            dataIds: [archivedDataId],
+            obj: ChatRoleEnum.AI
+          })
+        ).toBe(archivedDataId);
+        await repo.createMany({
+          items: [{ teamId, tmbId, ...scope, dataId: origDataId, obj: ChatRoleEnum.AI }]
+        });
+        expect(
+          (await repo.findByDataId({ ...scope, dataId: origDataId, fields: ['dataId'] }))?.dataId
+        ).toBe(origDataId);
+      });
+
+      it('preserves 4-state adminFeedback own-key parity across findByDataId, listByChat, listByDataIds, and task refs', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const chatId = 'admin-fb-4state-chat';
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId
+        };
+        const taskId = 'task-4state-1';
+        const validFeedback = {
+          datasetId: 'ds-4state',
+          collectionId: 'col-4state',
+          feedbackDataId: 'fb-4state',
+          q: 'question',
+          a: 'answer'
+        };
+        const cases: ReadonlyArray<{
+          key: string;
+          dataId: string;
+          value: readonly Record<string, unknown>[];
+          adminFeedback?: unknown;
+          expectInMarkItems: boolean;
+        }> = [
+          {
+            key: 'missing',
+            dataId: 'fb-missing',
+            value: [{ text: { content: 'missing' } }],
+            expectInMarkItems: false
+          },
+          {
+            key: 'null',
+            dataId: 'fb-null',
+            value: [{ text: { content: 'null' } }],
+            adminFeedback: null,
+            expectInMarkItems: false
+          },
+          {
+            key: 'bool-false',
+            dataId: 'fb-bool-false',
+            value: [{ text: { content: 'bool-false' } }],
+            adminFeedback: false,
+            expectInMarkItems: false
+          },
+          {
+            key: 'num-zero',
+            dataId: 'fb-num-zero',
+            value: [{ text: { content: 'num-zero' } }],
+            adminFeedback: 0,
+            expectInMarkItems: false
+          },
+          {
+            key: 'str-null',
+            dataId: 'fb-str-null',
+            value: [{ text: { content: 'str-null' } }],
+            adminFeedback: 'null',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-false',
+            dataId: 'fb-str-false',
+            value: [{ text: { content: 'str-false' } }],
+            adminFeedback: 'false',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-123',
+            dataId: 'fb-str-123',
+            value: [{ text: { content: 'str-123' } }],
+            adminFeedback: '123',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty-obj',
+            dataId: 'fb-str-empty-obj',
+            value: [{ text: { content: 'str-empty-obj' } }],
+            adminFeedback: '{}',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty-arr',
+            dataId: 'fb-str-empty-arr',
+            value: [{ text: { content: 'str-empty-arr' } }],
+            adminFeedback: '[]',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-obj',
+            dataId: 'fb-str-obj',
+            value: [{ text: { content: 'str-obj' } }],
+            adminFeedback: '{"a":1}',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-quoted',
+            dataId: 'fb-str-quoted',
+            value: [{ text: { content: 'str-quoted' } }],
+            adminFeedback: '"abc"',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-empty',
+            dataId: 'fb-str-empty',
+            value: [{ text: { content: 'str-empty' } }],
+            adminFeedback: '',
+            expectInMarkItems: true
+          },
+          {
+            key: 'str-plain',
+            dataId: 'fb-str-plain',
+            value: [{ text: { content: 'str-plain' } }],
+            adminFeedback: 'plain feedback',
+            expectInMarkItems: true
+          },
+          {
+            key: 'empty',
+            dataId: 'fb-empty',
+            value: [{ text: { content: 'empty' } }],
+            adminFeedback: {},
+            expectInMarkItems: true
+          },
+          {
+            key: 'valid',
+            dataId: 'fb-valid',
+            value: [
+              {
+                tools: [
+                  {
+                    functionName: 'workflow_cli_commit',
+                    response: JSON.stringify({ taskId })
+                  }
+                ]
+              }
+            ],
+            adminFeedback: validFeedback,
+            expectInMarkItems: true
+          }
+        ];
+
+        const insertedIdToDataId = new Map<string, string>();
+        if (backend.dialect === 'mongo') {
+          for (const item of cases) {
+            const id = createEntityId();
+            insertedIdToDataId.set(id, item.dataId);
+            await ctx.insertRawRow({
+              table: ChatItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(id),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                chatId,
+                dataId: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: item.value,
+                deleteTime: null,
+                ...('adminFeedback' in item ? { adminFeedback: item.adminFeedback } : {})
+              }
+            });
+          }
+        } else {
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          for (const item of cases) {
+            const id = createEntityId();
+            insertedIdToDataId.set(id, item.dataId);
+            await obDb
+              .insertInto(ChatItemTableName)
+              .values({
+                _id: id,
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: appId,
+                chat_id: Buffer.from(chatId, 'utf8'),
+                data_id: item.dataId,
+                obj: ChatRoleEnum.AI,
+                value: sqlOceanBaseJson(item.value),
+                admin_feedback:
+                  'adminFeedback' in item ? sqlOceanBaseJson(item.adminFeedback) : null,
+                user_good_feedback_is_null: 0,
+                user_bad_feedback_is_null: 0,
+                has_context_checkpoint: 0,
+                has_plan: 0,
+                has_workflow_builder_version: 0,
+                delete_time: null
+              })
+              .execute();
+          }
+          const nullProbe = await sql<{ is_sql_null: number; json_type: string | null }>`
+            SELECT (admin_feedback IS NULL) AS is_sql_null, JSON_TYPE(admin_feedback) AS json_type
+            FROM chatitems
+            WHERE app_id = ${appId} AND data_id = 'fb-null'
+          `.execute(obDb);
+          expect(Number(nullProbe.rows[0]?.is_sql_null)).toBe(0);
+          expect(nullProbe.rows[0]?.json_type).toBe('NULL');
+        }
+
+        const assertFourState = (rows: readonly Record<string, unknown>[], requested: boolean) => {
+          const byDataId = new Map(rows.map((row) => [String(row.dataId), row]));
+          expect(byDataId.size).toBe(cases.length);
+          for (const item of cases) {
+            const row = byDataId.get(item.dataId)!;
+            if (!requested) {
+              expect(Object.prototype.hasOwnProperty.call(row, 'adminFeedback')).toBe(false);
+            } else if (!('adminFeedback' in item)) {
+              expect(Object.prototype.hasOwnProperty.call(row, 'adminFeedback')).toBe(false);
+            } else {
+              expect(Object.prototype.hasOwnProperty.call(row, 'adminFeedback')).toBe(true);
+              expect(row.adminFeedback).toStrictEqual(item.adminFeedback);
+            }
+          }
+        };
+
+        // 1. findByDataId
+        const foundWithField = await Promise.all(
+          cases.map((item) =>
+            repo.findByDataId({
+              ...scope,
+              dataId: item.dataId,
+              fields: ['dataId', 'adminFeedback']
+            })
+          )
+        );
+        assertFourState(
+          foundWithField.filter((row) => row !== null),
+          true
+        );
+        const foundWithoutField = await Promise.all(
+          cases.map((item) =>
+            repo.findByDataId({ ...scope, dataId: item.dataId, fields: ['dataId', 'obj'] })
+          )
+        );
+        assertFourState(
+          foundWithoutField.filter((row) => row !== null),
+          false
+        );
+
+        // 2. listByChat
+        assertFourState(
+          await repo.listByChat({
+            ...scope,
+            fields: ['dataId', 'adminFeedback'],
+            sortDirection: 'asc'
+          }),
+          true
+        );
+        assertFourState(
+          await repo.listByChat({ ...scope, fields: ['dataId', 'obj'], sortDirection: 'asc' }),
+          false
+        );
+
+        // 3. listByDataIds
+        const allDataIds = cases.map((item) => item.dataId);
+        assertFourState(
+          await repo.listByDataIds({
+            ...scope,
+            dataIds: allDataIds,
+            fields: ['dataId', 'adminFeedback']
+          }),
+          true
+        );
+        assertFourState(
+          await repo.listByDataIds({ ...scope, dataIds: allDataIds, fields: ['dataId', 'obj'] }),
+          false
+        );
+
+        // 4. listWorkflowBuilderTaskReferenceItems (referenceDataIds + toolFunctionNames/taskId hits)
+        const referenceDataIds = cases
+          .filter((item) => item.dataId !== 'fb-valid')
+          .map((item) => item.dataId);
+        assertFourState(
+          await repo.listWorkflowBuilderTaskReferenceItems({
+            ...scope,
+            teamId,
+            tmbId,
+            referenceDataIds,
+            toolFunctionNames: ['workflow_cli_commit'],
+            taskId,
+            fields: ['dataId', 'adminFeedback']
+          }),
+          true
+        );
+        assertFourState(
+          await repo.listWorkflowBuilderTaskReferenceItems({
+            ...scope,
+            teamId,
+            tmbId,
+            referenceDataIds,
+            toolFunctionNames: ['workflow_cli_commit'],
+            taskId,
+            fields: ['dataId', 'obj']
+          }),
+          false
+        );
+
+        // 5. aggregateAppLogExportStats markItems preserves raw JSON types without double parsing
+        const exportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: [chatId],
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: false,
+          needCustomFeedback: false,
+          needAnnotated: true
+        });
+        const actualMarkItems = new Map(
+          (exportStats.get(chatId)?.markItems ?? []).map((entry) => [
+            insertedIdToDataId.get(entry._id) ?? entry._id,
+            entry.adminFeedback
+          ])
+        );
+        const expectedMarkItems = new Map(
+          cases
+            .filter((item) => item.expectInMarkItems)
+            .map((item) => [item.dataId, item.adminFeedback])
+        );
+        expect(actualMarkItems).toStrictEqual(expectedMarkItems);
+        expect(actualMarkItems.size).toBe(11);
+
+        // Must-Fix 1: 同一 15 样本会话的列表 adminMark 与导出 markItems 计数必须 1:1 一致（均为 11）。
+        const pageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: [chatId]
+        });
+        expect(pageStats.get(chatId)?.adminMark).toBe(11);
+
+        // 单独核验原生 JSON false / 0 / 0.0 在列表和导出两端均为 0。
+        const falsyCases: ReadonlyArray<{ suffix: string; value: unknown }> = [
+          { suffix: 'bool-false', value: false },
+          { suffix: 'int-zero', value: 0 },
+          { suffix: 'double-zero', value: 0.0 }
+        ];
+        const falsyChatIds: string[] = [];
+        for (const fc of falsyCases) {
+          const fcChatId = `${chatId}-${fc.suffix}`;
+          falsyChatIds.push(fcChatId);
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(appId),
+                chatId: fcChatId,
+                dataId: `fb-solo-${fc.suffix}`,
+                obj: ChatRoleEnum.AI,
+                value: [],
+                deleteTime: null,
+                adminFeedback: fc.value
+              }
+            });
+          } else {
+            const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+              datasource: 'main',
+              useReadReplica: false
+            }) as import('kysely').Kysely<ChatItemDatabase>;
+            await obDb
+              .insertInto(ChatItemTableName)
+              .values({
+                _id: createEntityId(),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: appId,
+                chat_id: Buffer.from(fcChatId, 'utf8'),
+                data_id: `fb-solo-${fc.suffix}`,
+                obj: ChatRoleEnum.AI,
+                value: sqlOceanBaseJson([]),
+                admin_feedback:
+                  fc.suffix === 'double-zero'
+                    ? sql<string>`CAST('0.0' AS JSON)`
+                    : sqlOceanBaseJson(fc.value),
+                user_good_feedback_is_null: 0,
+                user_bad_feedback_is_null: 0,
+                has_context_checkpoint: 0,
+                has_plan: 0,
+                has_workflow_builder_version: 0,
+                delete_time: null
+              })
+              .execute();
+          }
+        }
+        const falsyPageStats = await repo.aggregateAppLogPageStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: falsyChatIds
+        });
+        const falsyExportStats = await repo.aggregateAppLogExportStats({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatIds: falsyChatIds,
+          needResponseTime: false,
+          needPoints: false,
+          needFeedback: false,
+          needCustomFeedback: false,
+          needAnnotated: true
+        });
+        for (const fcChatId of falsyChatIds) {
+          expect(falsyPageStats.get(fcChatId)?.adminMark, fcChatId).toBe(0);
+          expect(falsyExportStats.get(fcChatId)?.markItems ?? [], fcChatId).toHaveLength(0);
+        }
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_ci_src_chat_del_id without sort or full scan on interleaved whole-source paged deletes', async () => {
+          const repo = injectRepo(ChatItemRepoToken);
+          const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
+            datasource: 'main',
+            useReadReplica: false
+          }) as import('kysely').Kysely<ChatItemDatabase>;
+          const targetTeamId = createEntityId();
+          const tmbId = createEntityId();
+          const targetAppId = createEntityId();
+          const sameTenantOtherAppId = createEntityId();
+          const otherTeamId = createEntityId();
+          const otherTeamAppId = createEntityId();
+
+          const makeRow = (teamId: string, appId: string, chatId: string, idx: number) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source_type: ChatSourceTypeEnum.app,
+            app_id: appId,
+            chat_id: Buffer.from(chatId, 'utf8'),
+            data_id: `del-d-${idx}`,
+            obj: ChatRoleEnum.AI,
+            value: sqlOceanBaseJson([]),
+            user_good_feedback_is_null: 0,
+            user_bad_feedback_is_null: 0,
+            has_context_checkpoint: 0,
+            has_plan: 0,
+            has_workflow_builder_version: 0,
+            delete_time: null
+          });
+
+          const rows: Array<ReturnType<typeof makeRow>> = [];
+          const totalTarget = 4001;
+          const totalSameTenantOther = 600;
+          const totalOtherTenant = 4005;
+          for (let i = 0; i < Math.max(totalTarget, totalOtherTenant); i++) {
+            if (i < totalTarget) {
+              rows.push(makeRow(targetTeamId, targetAppId, `target-chat-${i % 13}`, i));
+            }
+            if (i < totalSameTenantOther) {
+              rows.push(makeRow(targetTeamId, sameTenantOtherAppId, `other-src-${i % 7}`, i));
+            }
+            if (i < totalOtherTenant) {
+              rows.push(makeRow(otherTeamId, otherTeamAppId, `other-tenant-${i % 11}`, i));
+            }
+          }
+          for (let i = 0; i < rows.length; i += 400) {
+            await obDb
+              .insertInto(ChatItemTableName)
+              .values(rows.slice(i, i + 400))
+              .execute();
+          }
+          await sql`ANALYZE TABLE chatitems`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: ChatItemRepoToken
+          });
+          const page1 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const page2 = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: targetAppId,
+                limit: 2000
+              })
+            ).toBe(2000);
+          });
+          const selectPlans = await capture.explainQueries(
+            [...page1, ...page2].filter((q) => /^\s*select\b/i.test(q.sql))
+          );
+          expect(selectPlans).toHaveLength(2);
+          for (const { sql: qSql, plan } of selectPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_ci_src_chat_del_id/i);
+            expect(plan, qSql).not.toMatch(/TOP-N SORT|\bSORT\b/i);
+          }
+
+          const remainingTarget = await obDb
+            .selectFrom(ChatItemTableName)
+            .select((eb) => eb.fn.countAll<string>().as('cnt'))
+            .where('app_id', '=', targetAppId)
+            .executeTakeFirstOrThrow();
+          const remainingSameOther = await obDb
+            .selectFrom(ChatItemTableName)
+            .select((eb) => eb.fn.countAll<string>().as('cnt'))
+            .where('app_id', '=', sameTenantOtherAppId)
+            .executeTakeFirstOrThrow();
+          const remainingOtherTenant = await obDb
+            .selectFrom(ChatItemTableName)
+            .select((eb) => eb.fn.countAll<string>().as('cnt'))
+            .where('app_id', '=', otherTeamAppId)
+            .executeTakeFirstOrThrow();
+          expect(Number(remainingTarget.cnt)).toBe(1);
+          expect(Number(remainingSameOther.cnt)).toBe(totalSameTenantOther);
+          expect(Number(remainingOtherTenant.cnt)).toBe(totalOtherTenant);
+
+          // Single & multi chatIds deleteBySource EXPLAIN must not regress.
+          const chatIdAppId = createEntityId();
+          await obDb
+            .insertInto(ChatItemTableName)
+            .values([
+              makeRow(targetTeamId, chatIdAppId, 'cid-1', 1),
+              makeRow(targetTeamId, chatIdAppId, 'cid-2', 2),
+              makeRow(targetTeamId, chatIdAppId, 'cid-3', 3)
+            ])
+            .execute();
+          const cidCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-1'],
+                limit: 10
+              })
+            ).toBe(1);
+            expect(
+              await repo.deleteBySource({
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: chatIdAppId,
+                chatIds: ['cid-2', 'cid-3'],
+                limit: 10
+              })
+            ).toBe(2);
+          });
+          const cidPlans = await capture.explainQueries(cidCaptured);
+          expect(cidPlans.length).toBeGreaterThanOrEqual(4);
+          for (const { sql: qSql, plan } of cidPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_ci_src_chat_del_id|PRIMARY|range_key/i);
+          }
+        }, 120_000);
+      }
     });
   }
 });

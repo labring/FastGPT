@@ -1,11 +1,12 @@
 import { defineRepoToken } from '../../container';
 import { MongoTmpDataRepository } from './mongo/repo';
+import { OceanBaseTmpDataRepository } from './oceanbase/repo';
 import type { TmpDataRepository } from './repo.type';
 
 /**
- * TmpData 仓储 DI Token
- * （Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。
+ * TmpData 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎运行）。
  */
 export const TmpDataRepoToken = defineRepoToken<TmpDataRepository>('TmpDataRepository', {
-  mongo: (runtime) => new MongoTmpDataRepository(runtime)
+  mongo: (runtime) => new MongoTmpDataRepository(runtime),
+  oceanbase: (runtime) => new OceanBaseTmpDataRepository(runtime)
 });

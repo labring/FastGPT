@@ -110,7 +110,8 @@ maxWorkers = max(1, availableParallelism())
 
 | 格式 | 估算规则 |
 | --- | --- |
-| `.txt/.md/.csv` | `32 MiB + size * 1.5` |
+| `.csv` | `32 MiB + size * 1.5` |
+| `.txt/.md` | `32 MiB + size * 5` |
 | `.html` | `32 MiB + size * 2` |
 | `.doc/.wps/.docm/.rtf/.odt` | `64 MiB + size * 5` |
 | `.docx/.ppt/.pps/.pot/.pptx/.pptm/.ppsx/.ppsm/.odp/.epub` | `64 MiB + size * 4` |

@@ -1,24 +1,25 @@
+import { sql } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   assertLegacyMongoIndexUpgradeInPlace,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -32,6 +33,11 @@ import {
   countLimitMongoCollection,
   type CountLimitMongoDoc
 } from '../../../../db/repos/countLimit/mongo/schema';
+import {
+  COUNT_LIMIT_OCEANBASE_DDL,
+  CountLimitTableName,
+  type CountLimitDatabase
+} from '../../../../db/repos/countLimit/oceanbase/table';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -42,57 +48,270 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  */
 const createLogicalBaseTime = () => new Date(Date.now() + 60 * 60 * 1000);
 
-describe('CountLimitRepository Phase 1A dialect & contract backend guards', () => {
+const getBackendServerNow = async (ctx: ContractBackendContext): Promise<Date> => {
+  if (ctx.dialect === 'mongo') {
+    return getCurrentMongoServerTime(countLimitMongoCollection);
+  }
+  const db = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+  const res = await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(db);
+  return res.rows[0].now;
+};
+
+const setBackendCreateTime = async ({
+  ctx,
+  id,
+  createTime
+}: {
+  ctx: ContractBackendContext;
+  id: string;
+  createTime: Date;
+}): Promise<void> => {
+  if (ctx.dialect === 'mongo') {
+    const boundModel = getDbRuntime().bindMongoModel<CountLimitMongoDoc, Model<CountLimitMongoDoc>>(
+      countLimitMongoCollection
+    );
+    await boundModel.updateOne({ _id: new Types.ObjectId(id) }, { $set: { createTime } });
+    return;
+  }
+  const db = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+  await db
+    .updateTable(CountLimitTableName)
+    .set({ create_time: createTime })
+    .where('_id', '=', id)
+    .execute();
+};
+
+const findRawBackendRow = async ({
+  ctx,
+  id
+}: {
+  ctx: ContractBackendContext;
+  id: string;
+}): Promise<{ count: unknown; createTime: unknown } | null> => {
+  if (ctx.dialect === 'mongo') {
+    const boundModel = getDbRuntime().bindMongoModel<CountLimitMongoDoc, Model<CountLimitMongoDoc>>(
+      countLimitMongoCollection
+    );
+    const doc = await boundModel.collection.findOne({ _id: new Types.ObjectId(id) });
+    if (doc === null) {
+      return null;
+    }
+    return { count: doc.count, createTime: doc.createTime };
+  }
+  const db = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+  const rows = await sql<{ count: number | null; create_time: Date | null }>`
+    SELECT \`count\`, \`create_time\` FROM \`system_count_limits\` WHERE \`_id\` = ${id}
+  `.execute(db);
+  const row = rows.rows[0];
+  if (row === undefined) {
+    return null;
+  }
+  return { count: row.count, createTime: row.create_time };
+};
+
+describe('CountLimitRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with DOUBLE count, MEDIUMBLOB keys, SHA-256 hashes & fg_ indexes', () => {
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `system_count_limits`');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`count` DOUBLE NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`create_time` DATETIME(3) NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`type` MEDIUMBLOB NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      '`type_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`type`, 256)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('`key` MEDIUMBLOB NOT NULL');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      '`key_hash` CHAR(64) GENERATED ALWAYS AS (SHA2(`key`, 256)) STORED NOT NULL'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('VARBINARY(');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`type_len`');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).not.toContain('`key_len`');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_count_limits_type_key` (`type_hash`, `key_hash`)'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('KEY `fg_count_limits_key` (`key_hash`, `_id`)');
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain(
+      'KEY `fg_count_limits_create_time` (`create_time`)'
+    );
+    expect(COUNT_LIMIT_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+  });
+
+  it('compiles FOR UPDATE CAS, UTC_TIMESTAMP(3) window checks, and corruption Fail-Fast', async () => {
+    const id = createEntityId();
+    const dupId = createEntityId();
+    const badRowId = createEntityId();
+    const serverNow = new Date('2026-06-01T12:00:00.000Z');
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.includes('for update')) {
+        if (q.parameters[0] === hashStr('notice:expired')) {
+          return {
+            rows: [
+              {
+                _id: id,
+                type: Buffer.from('notice:expired', 'utf8'),
+                key: Buffer.from('k1', 'utf8'),
+                count: 3,
+                create_time: new Date('2026-06-01T11:58:00.000Z'),
+                __db_now: serverNow
+              }
+            ]
+          };
+        }
+        return { rows: [] };
+      }
+      if (q.sql.startsWith('insert into `system_count_limits`')) {
+        if (q.parameters[0] === dupId) {
+          throw Object.assign(new Error("Duplicate entry 'dup' for key 'PRIMARY'"), {
+            code: 'ER_DUP_ENTRY',
+            errno: 1062
+          });
+        }
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.includes('where `_id` = ?') && !q.sql.includes('for update')) {
+        if (q.parameters[0] === badRowId) {
+          return {
+            rows: [
+              {
+                _id: badRowId,
+                type: Buffer.from('notice:bad', 'utf8'),
+                key: Buffer.from('k-bad', 'utf8'),
+                count: Number.NaN,
+                create_time: serverNow
+              }
+            ]
+          };
+        }
+        return {
+          rows: [
+            {
+              _id: id,
+              type: Buffer.from('notice:new', 'utf8'),
+              key: Buffer.from('k1', 'utf8'),
+              count: 1,
+              create_time: serverNow
+            }
+          ]
+        };
+      }
+      if (q.sql.startsWith('delete from `system_count_limits`')) {
+        return { rows: [], numAffectedRows: 2n };
+      }
+      return { rows: [] };
+    });
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db,
+      transactionRunner: async ({ execute }) => execute(db)
     });
 
     const repo = injectRepo(CountLimitRepoToken);
-    const expiredBefore = new Date(createLogicalBaseTime().getTime() - COUNT_LIMIT_TTL_MS);
 
-    expect(() => repo.findById({ id: createEntityId() })).toThrow(DbConfigurationError);
-    expect(() => repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: 'team-1' })).toThrow(
-      /CountLimitRepository/
-    );
-    expect(() => repo.findByKey({ key: 'team-1' })).toThrow(DbConfigurationError);
-    expect(() =>
-      repo.tryIncrement({
-        data: {
-          type: 'notice:30PercentPoints',
-          key: 'team-1',
-          delta: 1,
-          maxCount: 3,
-          ttlMs: COUNT_LIMIT_TTL_MS
-        }
-      })
-    ).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByKey({ key: 'team-1' })).toThrow(DbConfigurationError);
-    expect(() => repo.deleteExpiredBefore({ before: expiredBefore })).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [countLimitMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+    const created = await repo.tryIncrement({
+      data: {
+        _id: id.toUpperCase(),
+        type: 'notice:new',
+        key: 'k1',
+        delta: 1,
+        maxCount: 3,
+        ttlMs: 60_000
       }
     });
+    expect(created?._id).toBe(id);
+    expect(
+      queries.some((q) => q.sql.includes('for update') && !q.sql.includes('skip locked'))
+    ).toBe(true);
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    const reset = await repo.tryIncrement({
+      data: {
+        type: 'notice:expired',
+        key: 'k1',
+        delta: 2,
+        maxCount: 3,
+        ttlMs: 60_000
+      }
+    });
+    expect(reset).toEqual({
+      _id: id,
+      type: 'notice:expired',
+      key: 'k1',
+      count: 2,
+      createTime: serverNow
+    });
+
+    await expect(repo.findById({ id: badRowId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+    let dupErr: unknown;
+    try {
+      await repo.tryIncrement({
+        data: {
+          _id: dupId,
+          type: 'notice:dup',
+          key: 'k-dup',
+          delta: 1,
+          maxCount: 3,
+          ttlMs: 60_000
+        }
+      });
+    } catch (error) {
+      dupErr = error;
+    }
+    expect(dupErr).toBeInstanceOf(DbUniqueConflictError);
+    if (dupErr instanceof DbUniqueConflictError) {
+      expect(dupErr.table).toBe(CountLimitTableName);
+    }
+
+    expect(await repo.findByTypeAndKey({ type: 'notice:raw', key: 'k1' })).toBeNull();
+    const rawLookupQuery = queries.find(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`type_hash` = ?') &&
+        q.sql.includes('`key_hash` = ?') &&
+        q.sql.includes('`type` = ?') &&
+        q.sql.includes('`key` = ?') &&
+        !q.sql.includes('for update')
+    );
+    expect(rawLookupQuery).toBeDefined();
+    expect(rawLookupQuery?.sql).not.toContain('UTC_TIMESTAMP(3)');
+    expect(rawLookupQuery?.parameters).toEqual([
+      hashStr('notice:raw'),
+      hashStr('k1'),
+      Buffer.from('notice:raw', 'utf8'),
+      Buffer.from('k1', 'utf8')
+    ]);
+
+    expect(
+      await repo.findByTypeAndKey({ type: 'notice:ttl', key: 'k1', ttlMs: 30_000 })
+    ).toBeNull();
+    const ttlLookupQuery = queries.filter(
+      (q) =>
+        q.sql.startsWith('select ') &&
+        q.sql.includes('`type_hash` = ?') &&
+        !q.sql.includes('for update')
+    )[1];
+    expect(ttlLookupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(ttlLookupQuery?.sql).toContain('DATE_SUB');
+
+    expect(await repo.deleteExpiredBefore({ ttlMs: 30_000, limit: 10 })).toBe(2);
+    const cleanupQuery = queries.find((q) =>
+      q.sql.includes('order by `create_time` asc, `_id` asc limit ?')
+    );
+    expect(cleanupQuery?.sql).toContain('UTC_TIMESTAMP(3)');
+    expect(cleanupQuery?.sql).not.toContain('NOW(3)');
   });
 });
 
-describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('CountLimitRepository dual-engine live contract (MongoDB + optional OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [countLimitMongoCollection]
+    mongoCollections: [countLimitMongoCollection],
+    oceanBaseTables: [CountLimitTableName],
+    oceanBaseDdls: [COUNT_LIMIT_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -112,8 +331,355 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         await backend.teardown();
       });
 
+      it('rejects foreign-dialect and wrong-datasource DbSession on line 1 before early returns', async () => {
+        const foreignDialect = ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo';
+        const foreignTx = createManagedDbSession({
+          dialect: foreignDialect,
+          datasource: 'main',
+          nativeTx: { engine: `${foreignDialect}-mock` }
+        });
+        const wrongDsTx = createManagedDbSession({
+          dialect: ctx.dialect,
+          datasource: 'log',
+          nativeTx: { engine: 'wrong-ds' }
+        });
+        try {
+          for (const [label, tx, pattern] of [
+            ['foreign', foreignTx.session, /dialect mismatch/i],
+            ['wrong-ds', wrongDsTx.session, /datasource mismatch/i]
+          ] as const) {
+            await expect(repo.findById({ id: 'invalid-id', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.findByTypeAndKey({ type: '', key: '', tx }), label).rejects.toThrow(
+              pattern
+            );
+            await expect(repo.findByKey({ key: '', tx }), label).rejects.toThrow(pattern);
+            await expect(
+              repo.tryIncrement({
+                data: { type: 't', key: 'k', delta: 1, maxCount: 0, ttlMs: 60_000 },
+                tx
+              }),
+              label
+            ).rejects.toThrow(pattern);
+            await expect(repo.deleteByKey({ key: '', tx }), label).rejects.toThrow(pattern);
+            await expect(repo.deleteExpiredBefore({ limit: 0, tx }), label).rejects.toThrow(
+              pattern
+            );
+          }
+        } finally {
+          foreignTx.dispose('aborted');
+          wrongDsTx.dispose('aborted');
+        }
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('bounds non-tx deleteByKey to 500 rows per statement while keeping sibling keys intact', async () => {
+          const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const targetKey = 'bounded-count-key-a';
+          const siblingKey = 'bounded-count-key-b';
+          const rows = [
+            ...Array.from({ length: 550 }, (_, i) => ({
+              _id: createEntityId(),
+              type: Buffer.from(`type-${i}`, 'utf8'),
+              key: Buffer.from(targetKey, 'utf8'),
+              count: 1,
+              create_time: now
+            })),
+            ...Array.from({ length: 3 }, (_, i) => ({
+              _id: createEntityId(),
+              type: Buffer.from(`type-${i}`, 'utf8'),
+              key: Buffer.from(siblingKey, 'utf8'),
+              count: 1,
+              create_time: now
+            }))
+          ];
+          for (let offset = 0; offset < rows.length; offset += 250) {
+            await obDb
+              .insertInto(CountLimitTableName)
+              .values(rows.slice(offset, offset + 250))
+              .execute();
+          }
+
+          const captured = await createOceanBaseExplainCapture<CountLimitDatabase>({
+            executor: obDb,
+            repoToken: CountLimitRepoToken
+          }).captureNonTx(async () => {
+            expect(await repo.deleteByKey({ key: targetKey })).toBe(550);
+          });
+          const deleteQueries = captured.filter((q) =>
+            q.sql.startsWith(`delete from \`${CountLimitTableName}\``)
+          );
+          expect(deleteQueries).toHaveLength(2);
+          for (const q of deleteQueries) {
+            expect(q.sql).toMatch(/limit \?$/i);
+            expect(q.parameters.at(-1)).toBe(500);
+          }
+          expect(await repo.findByKey({ key: siblingKey })).toHaveLength(3);
+          expect(await repo.findByKey({ key: targetKey })).toHaveLength(0);
+        }, 60_000);
+
+        it('uses indexed EXPLAIN plans for OceanBase countLimit queries and cleanup', async () => {
+          const obDb = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main' });
+          const now = await getBackendServerNow(ctx);
+          const rows = Array.from({ length: 120 }, (_, i) => ({
+            _id: createEntityId(),
+            type: Buffer.from(`type-${i % 5}`, 'utf8'),
+            key: Buffer.from(`key-${i}`, 'utf8'),
+            count: i + 1,
+            create_time: new Date(now.getTime() - (120 - i) * 100)
+          }));
+          for (let i = 0; i < 480; i++) {
+            rows.push({
+              _id: createEntityId(),
+              type: Buffer.from(`noise-type-${i % 5}`, 'utf8'),
+              key: Buffer.from(`noise-key-${i}`, 'utf8'),
+              count: 1,
+              create_time: new Date(now.getTime() - (i % 5_900))
+            });
+          }
+          const targetId = createEntityId();
+          rows.push({
+            _id: targetId,
+            type: Buffer.from('target-type', 'utf8'),
+            key: Buffer.from('target-key', 'utf8'),
+            count: 2,
+            create_time: now
+          });
+          await obDb.insertInto(CountLimitTableName).values(rows).execute();
+          await sql.raw(`ANALYZE TABLE \`${CountLimitTableName}\``).execute(obDb);
+
+          const { captureNonTx, captureRolledBackTx, explainQueries } =
+            createOceanBaseExplainCapture<CountLimitDatabase>({
+              executor: obDb,
+              repoToken: CountLimitRepoToken
+            });
+
+          const findByIdPlans = await explainQueries(
+            await captureNonTx(() => repo.findById({ id: targetId }))
+          );
+          expect(findByIdPlans).toHaveLength(1);
+          expect(findByIdPlans[0]?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(findByIdPlans[0]?.plan).toContain('range_key([system_count_limits._id])');
+          expect(findByIdPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const byTypeKeyPlans = await explainQueries(
+            await captureNonTx(() =>
+              repo.findByTypeAndKey({
+                type: 'target-type',
+                key: 'target-key',
+                ttlMs: 60_000
+              })
+            )
+          );
+          expect(byTypeKeyPlans).toHaveLength(1);
+          expect(byTypeKeyPlans[0]?.plan).toContain('fg_count_limits_type_key');
+          expect(byTypeKeyPlans[0]?.plan).toContain('system_count_limits.type_hash');
+          expect(byTypeKeyPlans[0]?.plan).toContain('system_count_limits.key_hash');
+          expect(byTypeKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const byKeyPlans = await explainQueries(
+            await captureNonTx(() => repo.findByKey({ key: 'target-key', ttlMs: 60_000 }))
+          );
+          expect(byKeyPlans).toHaveLength(1);
+          expect(byKeyPlans[0]?.plan).toContain('fg_count_limits_key');
+          expect(byKeyPlans[0]?.plan).toContain('system_count_limits.key_hash');
+          expect(byKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const incExistingPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              const res = await repo.tryIncrement({
+                data: {
+                  type: 'target-type',
+                  key: 'target-key',
+                  delta: 1,
+                  maxCount: 10,
+                  ttlMs: 60_000
+                },
+                tx
+              });
+              expect(res?.count).toBe(3);
+            })
+          );
+          const incExistingSelect = incExistingPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          const incExistingUpdate = incExistingPlans.find((p) =>
+            p.sql.toLowerCase().startsWith('update ')
+          );
+          expect(incExistingSelect?.plan).toContain('fg_count_limits_type_key');
+          expect(incExistingSelect?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(incExistingUpdate?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(incExistingUpdate?.plan).toContain('range_key([system_count_limits._id])');
+          expect(incExistingUpdate?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const incInsertPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              const res = await repo.tryIncrement({
+                data: {
+                  type: 'target-type',
+                  key: 'target-insert-key',
+                  delta: 1,
+                  maxCount: 10,
+                  ttlMs: 60_000
+                },
+                tx
+              });
+              expect(res?.count).toBe(1);
+            })
+          );
+          const incInsertSelects = incInsertPlans.filter((p) =>
+            p.sql.toLowerCase().startsWith('select ')
+          );
+          expect(incInsertSelects.length).toBeGreaterThanOrEqual(2);
+          expect(incInsertSelects[0]?.plan).toContain('fg_count_limits_type_key');
+          expect(incInsertSelects[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(incInsertSelects[1]?.plan).toMatch(/TABLE GET\s*\|\s*system_count_limits/);
+          expect(incInsertSelects[1]?.plan).toContain('range_key([system_count_limits._id])');
+          expect(incInsertSelects[1]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const txDelByKeyPlans = await explainQueries(
+            await captureRolledBackTx(async (tx) => {
+              expect(await repo.deleteByKey({ key: 'target-key', tx })).toBe(1);
+            })
+          );
+          expect(txDelByKeyPlans).toHaveLength(1);
+          expect(txDelByKeyPlans[0]?.plan).toContain('fg_count_limits_key');
+          expect(txDelByKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const delByKeyPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(await repo.deleteByKey({ key: 'target-key' })).toBe(1);
+            })
+          );
+          expect(delByKeyPlans).toHaveLength(1);
+          expect(delByKeyPlans[0]?.plan).toContain('fg_count_limits_key');
+          expect(delByKeyPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+          const cleanupPlans = await explainQueries(
+            await captureNonTx(async () => {
+              expect(
+                await repo.deleteExpiredBefore({
+                  before: new Date(now.getTime() - 6_000),
+                  limit: 10
+                })
+              ).toBe(10);
+            })
+          );
+          expect(cleanupPlans).toHaveLength(1);
+          expect(cleanupPlans[0]?.plan).toContain('fg_count_limits_create_time');
+          expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
+        });
+
+        it('round-trips backslash, quote, emoji (2048B), >4KB, and trailing-space keys under NO_BACKSLASH_ESCAPES', async () => {
+          const cases = [
+            { type: "notice\\type'1", key: "team\\key'1" },
+            { type: 'emoji', key: '😀'.repeat(512) },
+            { type: '😀'.repeat(512), key: `large\\key'"${'k'.repeat(4_500)} ` }
+          ];
+          await runInTransaction(async (tx) => {
+            const db = getOceanBaseExecutor<CountLimitDatabase>({ datasource: 'main', tx });
+            const modeResult = await sql<{
+              sqlMode: string;
+            }>`SELECT @@SESSION.sql_mode AS sqlMode`.execute(db);
+            const originalSqlMode = modeResult.rows[0]?.sqlMode ?? '';
+            const noBackslashMode = originalSqlMode
+              ? originalSqlMode.includes('NO_BACKSLASH_ESCAPES')
+                ? originalSqlMode
+                : `${originalSqlMode},NO_BACKSLASH_ESCAPES`
+              : 'NO_BACKSLASH_ESCAPES';
+            try {
+              await sql`SET SESSION sql_mode = ${noBackslashMode}`.execute(db);
+              for (const { type: specialType, key: specialKey } of cases) {
+                const created = await repo.tryIncrement({
+                  data: {
+                    type: specialType,
+                    key: specialKey,
+                    delta: 1,
+                    maxCount: 3,
+                    ttlMs: 60_000
+                  },
+                  tx
+                });
+                expect(created?.type).toBe(specialType);
+                expect(created?.key).toBe(specialKey);
+                expect(created?.count).toBe(1);
+
+                const incremented = await repo.tryIncrement({
+                  data: {
+                    type: specialType,
+                    key: specialKey,
+                    delta: 1,
+                    maxCount: 3,
+                    ttlMs: 60_000
+                  },
+                  tx
+                });
+                expect(incremented?._id).toBe(created?._id);
+                expect(incremented?.count).toBe(2);
+
+                const found = await repo.findByTypeAndKey({
+                  type: specialType,
+                  key: specialKey,
+                  ttlMs: 60_000,
+                  tx
+                });
+                expect(found?.type).toBe(specialType);
+                expect(found?.key).toBe(specialKey);
+                expect(found?.count).toBe(2);
+
+                expect(await repo.findByKey({ key: specialKey, ttlMs: 60_000, tx })).toHaveLength(
+                  1
+                );
+                const variantKey = specialKey.endsWith(' ')
+                  ? specialKey.trimEnd()
+                  : `${specialKey} `;
+                expect(await repo.deleteByKey({ key: variantKey, tx })).toBe(0);
+                expect(await repo.deleteByKey({ key: specialKey, tx })).toBe(1);
+                expect(await repo.findByKey({ key: specialKey, tx })).toEqual([]);
+              }
+            } finally {
+              await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(db);
+            }
+          });
+        });
+      }
+
+      it('round-trips unbounded emoji (2048B), >4KB, backslash, and trailing-space keys identically across engines', async () => {
+        const samples = [
+          { type: 'emoji', key: '😀'.repeat(512) },
+          { type: 'emoji-type-' + '😀'.repeat(512), key: `long\\key'"${'k'.repeat(4_500)} ` }
+        ];
+        for (const { type, key } of samples) {
+          const created = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(created).not.toBeNull();
+          expect(created?.type).toBe(type);
+          expect(created?.key).toBe(key);
+          expect(created?.count).toBe(1);
+
+          const incremented = await repo.tryIncrement({
+            data: { type, key, delta: 2, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(incremented?._id).toBe(created?._id);
+          expect(incremented?.count).toBe(3);
+
+          expect(await repo.findById({ id: created!._id })).toEqual(incremented);
+          expect(await repo.findByTypeAndKey({ type, key, ttlMs: 60_000 })).toEqual(incremented);
+          expect(await repo.findByKey({ key, ttlMs: 60_000 })).toEqual([incremented]);
+
+          const spacedVariant = key.endsWith(' ') ? key.trimEnd() : `${key} `;
+          expect(await repo.findByTypeAndKey({ type, key: spacedVariant })).toBeNull();
+          expect(await repo.deleteByKey({ key: spacedVariant })).toBe(0);
+
+          expect(await repo.deleteByKey({ key })).toBe(1);
+          expect(await repo.findById({ id: created!._id })).toBeNull();
+          expect(await repo.findByKey({ key })).toEqual([]);
+        }
+      });
+
       it('handles CRUD lookups, ID normalization, server-clock ttlMs filtering, legacy whitespace key read/delete, and strict write validation', async () => {
-        const serverBefore = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverBefore = await getBackendServerNow(ctx);
         const idA = createEntityId();
         const idB = createEntityId();
 
@@ -127,7 +693,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
-        const serverAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverAfter = await getBackendServerNow(ctx);
         expect(createdA).not.toBeNull();
         expect(createdA?._id).toBe(idA);
         expect(createdA?.type).toBe('notice:30PercentPoints');
@@ -178,14 +744,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ]);
 
         const staleCreateTime = new Date(serverAfter.getTime() - 120_000);
-        const boundModel = getDbRuntime().bindMongoModel<
-          CountLimitMongoDoc,
-          Model<CountLimitMongoDoc>
-        >(countLimitMongoCollection);
-        await boundModel.updateOne(
-          { _id: new Types.ObjectId(idA) },
-          { $set: { createTime: staleCreateTime } }
-        );
+        await setBackendCreateTime({ ctx, id: idA, createTime: staleCreateTime });
         expect(
           await repo.findByTypeAndKey({
             type: 'notice:30PercentPoints',
@@ -201,16 +760,29 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
 
         // 兼容历史旧版写入的纯空白 key（如 '   '）：按 _id / type+key / key 均可正常读出并显式清理，不报 DB_RECORD_CORRUPTED
         const legacyBlankKeyId = createEntityId();
-        await ctx.insertRawRow({
-          table: CountLimitCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyBlankKeyId),
-            type: 'notice:30PercentPoints',
-            key: '   ',
-            count: 2,
-            createTime: serverAfter
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: CountLimitCollectionName,
+                row: {
+                  _id: new Types.ObjectId(legacyBlankKeyId),
+                  type: 'notice:30PercentPoints',
+                  key: '   ',
+                  count: 2,
+                  createTime: serverAfter
+                }
+              }
+            : {
+                table: CountLimitTableName,
+                row: {
+                  _id: legacyBlankKeyId,
+                  type: 'notice:30PercentPoints',
+                  key: '   ',
+                  count: 2,
+                  create_time: serverAfter
+                }
+              }
+        );
         const expectedLegacyBlankRow = {
           _id: legacyBlankKeyId,
           type: 'notice:30PercentPoints',
@@ -310,8 +882,70 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         );
       });
 
+      it('enforces shared MAX_UTC_TIMESTAMP_OFFSET_MS TTL boundary identically across MongoDB and OceanBase', async () => {
+        const type = 'ttl-boundary-type';
+        const key = 'ttl-boundary-key';
+        try {
+          const first = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          });
+          expect(first?.count).toBe(1);
+          const second = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          });
+          expect(second?.count).toBe(2);
+
+          expect(
+            await repo.findByTypeAndKey({ type, key, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS })
+          ).toMatchObject({ type, key, count: 2 });
+          expect(await repo.findByKey({ key, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS })).toMatchObject([
+            { type, key, count: 2 }
+          ]);
+          expect(
+            await repo.deleteExpiredBefore({ ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS, limit: 10 })
+          ).toBe(0);
+
+          for (const invalidTtlMs of [MAX_UTC_TIMESTAMP_OFFSET_MS + 1, 1e15]) {
+            await expect(
+              repo.tryIncrement({
+                data: { type, key, delta: 1, maxCount: 5, ttlMs: invalidTtlMs }
+              })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.tryIncrement({
+                data: { type, key, delta: 1, maxCount: 0, ttlMs: invalidTtlMs }
+              })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.findByTypeAndKey({ type, key, ttlMs: invalidTtlMs })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.findByTypeAndKey({ type: '', key: '', ttlMs: invalidTtlMs })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(repo.findByKey({ key, ttlMs: invalidTtlMs })).rejects.toBeInstanceOf(
+              RangeError
+            );
+            await expect(repo.findByKey({ key: '', ttlMs: invalidTtlMs })).rejects.toBeInstanceOf(
+              RangeError
+            );
+            await expect(
+              repo.deleteExpiredBefore({ ttlMs: invalidTtlMs, limit: 10 })
+            ).rejects.toBeInstanceOf(RangeError);
+          }
+
+          // 确认拒绝越界 TTL 后数据库内计数未被递增也未被删除
+          expect(await repo.findByTypeAndKey({ type, key })).toMatchObject({
+            type,
+            key,
+            count: 2
+          });
+        } finally {
+          await repo.deleteByKey({ key });
+        }
+      });
+
       it('fails fast on corrupted single rows and warns & skips corrupted rows in findByKey', async () => {
-        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const shortTtlMs = 60_000;
 
         const valid = await repo.tryIncrement({
@@ -325,21 +959,42 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(valid).not.toBeNull();
 
-        const corruptedRows: Array<{ type: string; key: string; raw: Record<string, unknown> }> = [
+        const corruptedRows: Array<{
+          type: string;
+          key: string;
+          mongoRaw: Record<string, unknown>;
+          oceanBaseRaw?: Record<string, unknown>;
+        }> = [
           {
             type: 'notice:nullDate',
             key: 'team-corrupt-list',
-            raw: { type: 'notice:nullDate', key: 'team-corrupt-list', count: 1, createTime: null }
+            mongoRaw: {
+              type: 'notice:nullDate',
+              key: 'team-corrupt-list',
+              count: 1,
+              createTime: null
+            },
+            oceanBaseRaw: {
+              type: 'notice:nullDate',
+              key: 'team-corrupt-list',
+              count: 1,
+              create_time: null
+            }
           },
           {
             type: 'notice:emptyDate',
             key: 'team-corrupt-single',
-            raw: { type: 'notice:emptyDate', key: 'team-corrupt-single', count: 1, createTime: '' }
+            mongoRaw: {
+              type: 'notice:emptyDate',
+              key: 'team-corrupt-single',
+              count: 1,
+              createTime: ''
+            }
           },
           {
             type: 'notice:badDate',
             key: 'team-corrupt-single',
-            raw: {
+            mongoRaw: {
               type: 'notice:badDate',
               key: 'team-corrupt-single',
               count: 1,
@@ -349,7 +1004,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           {
             type: 'notice:stringIsoDate',
             key: 'team-corrupt-list',
-            raw: {
+            mongoRaw: {
               type: 'notice:stringIsoDate',
               key: 'team-corrupt-list',
               count: 1,
@@ -359,30 +1014,49 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           {
             type: 'notice:badCount',
             key: 'team-corrupt-single',
-            raw: {
+            mongoRaw: {
               type: 'notice:badCount',
               key: 'team-corrupt-single',
               count: 'bad',
               createTime: serverNow
+            },
+            oceanBaseRaw: {
+              type: 'notice:badCount',
+              key: 'team-corrupt-single',
+              count: null,
+              create_time: serverNow
             }
           },
           {
             type: '',
             key: 'team-corrupt-empty-type',
-            raw: {
+            mongoRaw: {
               type: '',
               key: 'team-corrupt-empty-type',
               count: 1,
               createTime: serverNow
+            },
+            oceanBaseRaw: {
+              type: '',
+              key: 'team-corrupt-empty-type',
+              count: 1,
+              create_time: serverNow
             }
           }
         ];
 
         const badNullDateId = createEntityId();
-        await ctx.insertRawRow({
-          table: CountLimitCollectionName,
-          row: { _id: new Types.ObjectId(badNullDateId), ...corruptedRows[0].raw }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: CountLimitCollectionName,
+                row: { _id: new Types.ObjectId(badNullDateId), ...corruptedRows[0].mongoRaw }
+              }
+            : {
+                table: CountLimitTableName,
+                row: { _id: badNullDateId, ...corruptedRows[0].oceanBaseRaw }
+              }
+        );
 
         // findByKey Warn & Skip：保留有效记录，跳过坏行
         const listResult = await repo.findByKey({ key: 'team-corrupt-list' });
@@ -408,11 +1082,21 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         for (const item of corruptedRows.slice(1)) {
+          if (ctx.dialect === 'oceanbase' && item.oceanBaseRaw === undefined) {
+            continue;
+          }
           const badId = createEntityId();
-          await ctx.insertRawRow({
-            table: CountLimitCollectionName,
-            row: { _id: new Types.ObjectId(badId), ...item.raw }
-          });
+          await ctx.insertRawRow(
+            ctx.dialect === 'mongo'
+              ? {
+                  table: CountLimitCollectionName,
+                  row: { _id: new Types.ObjectId(badId), ...item.mongoRaw }
+                }
+              : {
+                  table: CountLimitTableName,
+                  row: { _id: badId, ...item.oceanBaseRaw }
+                }
+          );
 
           await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
           if (item.type.length > 0) {
@@ -462,19 +1146,33 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toEqual([valid]);
 
-        // 已过期（超过 shortTtlMs 但仍在 30d Mongo TTL 内）且 count 损坏的记录不得被重置覆写
+        // 已过期（超过 shortTtlMs 但仍在 TTL 内）且 count 损坏的记录不得被重置覆写
         const expiredCorruptTime = new Date(serverNow.getTime() - shortTtlMs - 10_000);
         const expiredBadCountId = createEntityId();
-        await ctx.insertRawRow({
-          table: CountLimitCollectionName,
-          row: {
-            _id: new Types.ObjectId(expiredBadCountId),
-            type: 'notice:expiredBadCount',
-            key: 'team-corrupt-expired',
-            count: 'bad',
-            createTime: expiredCorruptTime
-          }
-        });
+        const expectedBadCountValue = ctx.dialect === 'mongo' ? 'bad' : null;
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: CountLimitCollectionName,
+                row: {
+                  _id: new Types.ObjectId(expiredBadCountId),
+                  type: 'notice:expiredBadCount',
+                  key: 'team-corrupt-expired',
+                  count: expectedBadCountValue,
+                  createTime: expiredCorruptTime
+                }
+              }
+            : {
+                table: CountLimitTableName,
+                row: {
+                  _id: expiredBadCountId,
+                  type: 'notice:expiredBadCount',
+                  key: 'team-corrupt-expired',
+                  count: expectedBadCountValue,
+                  create_time: expiredCorruptTime
+                }
+              }
+        );
 
         await expect(
           repo.tryIncrement({
@@ -502,102 +1200,88 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           )
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        const boundModel = getDbRuntime().bindMongoModel<
-          CountLimitMongoDoc,
-          Model<CountLimitMongoDoc>
-        >(countLimitMongoCollection);
-        const preservedBadRow = await boundModel
-          .findOne({ _id: new Types.ObjectId(expiredBadCountId) })
-          .lean();
-        expect(preservedBadRow?.count).toBe('bad');
+        const preservedBadRow = await findRawBackendRow({ ctx, id: expiredBadCountId });
+        expect(preservedBadRow?.count).toBe(expectedBadCountValue);
         expect(preservedBadRow?.createTime).toEqual(expiredCorruptTime);
 
-        // 数组形态与非有限数值损坏记录（过期/活跃）在非事务与事务 tryIncrement 下均不得被原子重置或递增，原值与原时间必须保持不变
-        const corruptWriteProtectionCases: Array<{
-          label: string;
-          type: string;
-          key: string;
-          count: unknown;
-          createTime: unknown;
-        }> = [
-          {
-            label: 'expired array count [1]',
-            type: 'notice:expiredArrayCount',
-            key: 'team-corrupt-array-1',
-            count: [1],
-            createTime: expiredCorruptTime
-          },
-          {
-            label: 'expired array createTime [expiredDate]',
-            type: 'notice:expiredArrayDate',
-            key: 'team-corrupt-array-2',
-            count: 1,
-            createTime: [expiredCorruptTime]
-          },
-          {
-            label: 'active array createTime [serverNow]',
-            type: 'notice:activeArrayDate',
-            key: 'team-corrupt-array-3',
-            count: 1,
-            createTime: [serverNow]
-          },
-          {
-            label: 'active array count [1]',
-            type: 'notice:activeArrayCount',
-            key: 'team-corrupt-array-4',
-            count: [1],
-            createTime: serverNow
-          },
-          {
-            label: 'expired NaN count',
-            type: 'notice:expiredNanCount',
-            key: 'team-corrupt-nan',
-            count: Number.NaN,
-            createTime: expiredCorruptTime
-          },
-          {
-            label: 'active Infinity count',
-            type: 'notice:activeInfCount',
-            key: 'team-corrupt-inf',
-            count: Number.POSITIVE_INFINITY,
-            createTime: serverNow
-          }
-        ];
-
-        for (const testCase of corruptWriteProtectionCases) {
-          const rowId = createEntityId();
-          await ctx.insertRawRow({
-            table: CountLimitCollectionName,
-            row: {
-              _id: new Types.ObjectId(rowId),
-              type: testCase.type,
-              key: testCase.key,
-              count: testCase.count,
-              createTime: testCase.createTime
+        if (ctx.dialect === 'mongo') {
+          // Mongo 数组形态与非有限数值损坏记录（过期/活跃）在非事务与事务 tryIncrement 下均不得被原子重置或递增
+          const boundModel = getDbRuntime().bindMongoModel<
+            CountLimitMongoDoc,
+            Model<CountLimitMongoDoc>
+          >(countLimitMongoCollection);
+          const corruptWriteProtectionCases: Array<{
+            label: string;
+            type: string;
+            key: string;
+            count: unknown;
+            createTime: unknown;
+          }> = [
+            {
+              label: 'expired array count [1]',
+              type: 'notice:expiredArrayCount',
+              key: 'team-corrupt-array-1',
+              count: [1],
+              createTime: expiredCorruptTime
+            },
+            {
+              label: 'expired array createTime [expiredDate]',
+              type: 'notice:expiredArrayDate',
+              key: 'team-corrupt-array-2',
+              count: 1,
+              createTime: [expiredCorruptTime]
+            },
+            {
+              label: 'active array createTime [serverNow]',
+              type: 'notice:activeArrayDate',
+              key: 'team-corrupt-array-3',
+              count: 1,
+              createTime: [serverNow]
+            },
+            {
+              label: 'active array count [1]',
+              type: 'notice:activeArrayCount',
+              key: 'team-corrupt-array-4',
+              count: [1],
+              createTime: serverNow
+            },
+            {
+              label: 'expired NaN count',
+              type: 'notice:expiredNanCount',
+              key: 'team-corrupt-nan',
+              count: Number.NaN,
+              createTime: expiredCorruptTime
+            },
+            {
+              label: 'active Infinity count',
+              type: 'notice:activeInfCount',
+              key: 'team-corrupt-inf',
+              count: Number.POSITIVE_INFINITY,
+              createTime: serverNow
             }
-          });
+          ];
 
-          await expect(repo.findById({ id: rowId }), testCase.label).rejects.toBeInstanceOf(
-            DbRecordCorruptedError
-          );
-          await expect(
-            repo.findByTypeAndKey({ type: testCase.type, key: testCase.key }),
-            testCase.label
-          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-          await expect(
-            repo.tryIncrement({
-              data: {
+          for (const testCase of corruptWriteProtectionCases) {
+            const rowId = createEntityId();
+            await ctx.insertRawRow({
+              table: CountLimitCollectionName,
+              row: {
+                _id: new Types.ObjectId(rowId),
                 type: testCase.type,
                 key: testCase.key,
-                delta: 1,
-                maxCount: 3,
-                ttlMs: shortTtlMs
+                count: testCase.count,
+                createTime: testCase.createTime
               }
-            }),
-            `${testCase.label} (non-tx)`
-          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-          await expect(
-            runInTransaction((tx) =>
+            });
+
+            await expect(repo.findById({ id: rowId }), testCase.label).rejects.toBeInstanceOf(
+              DbRecordCorruptedError
+            );
+            await expect(
+              repo.findByTypeAndKey({ type: testCase.type, key: testCase.key }),
+              testCase.label
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+            await expect(
               repo.tryIncrement({
                 data: {
                   type: testCase.type,
@@ -605,23 +1289,37 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                   delta: 1,
                   maxCount: 3,
                   ttlMs: shortTtlMs
-                },
-                tx
-              })
-            ),
-            `${testCase.label} (tx)`
-          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+                }
+              }),
+              `${testCase.label} (non-tx)`
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+            await expect(
+              runInTransaction((tx) =>
+                repo.tryIncrement({
+                  data: {
+                    type: testCase.type,
+                    key: testCase.key,
+                    delta: 1,
+                    maxCount: 3,
+                    ttlMs: shortTtlMs
+                  },
+                  tx
+                })
+              ),
+              `${testCase.label} (tx)`
+            ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-          const rawPreserved = await boundModel.collection.findOne({
-            _id: new Types.ObjectId(rowId)
-          });
-          expect(rawPreserved, testCase.label).not.toBeNull();
-          if (typeof testCase.count === 'number' && Number.isNaN(testCase.count)) {
-            expect(Number.isNaN(rawPreserved?.count), testCase.label).toBe(true);
-          } else {
-            expect(rawPreserved?.count, testCase.label).toEqual(testCase.count);
+            const rawPreserved = await boundModel.collection.findOne({
+              _id: new Types.ObjectId(rowId)
+            });
+            expect(rawPreserved, testCase.label).not.toBeNull();
+            if (typeof testCase.count === 'number' && Number.isNaN(testCase.count)) {
+              expect(Number.isNaN(rawPreserved?.count), testCase.label).toBe(true);
+            } else {
+              expect(rawPreserved?.count, testCase.label).toEqual(testCase.count);
+            }
+            expect(rawPreserved?.createTime, testCase.label).toEqual(testCase.createTime);
           }
-          expect(rawPreserved?.createTime, testCase.label).toEqual(testCase.createTime);
         }
       });
 
@@ -686,17 +1384,14 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(third?.count).toBe(3);
 
-        // 模拟距 MongoDB 服务端窗口到期仍剩 10 分钟（createTime = serverNow - (ttlMs - 10min)）：
-        // 即使不同应用实例宿主机时钟快 20 分钟，服务端 $$NOW 判定仍未过期，必须统一拒绝。
-        const boundModel = getDbRuntime().bindMongoModel<
-          CountLimitMongoDoc,
-          Model<CountLimitMongoDoc>
-        >(countLimitMongoCollection);
-        const serverNowBefore = await getCurrentMongoServerTime(countLimitMongoCollection);
-        await boundModel.updateOne(
-          { _id: new Types.ObjectId(originalId) },
-          { $set: { createTime: new Date(serverNowBefore.getTime() - windowTtlMs + 10 * 60_000) } }
-        );
+        // 模拟距数据库服务端窗口到期仍剩 10 分钟（createTime = serverNow - (ttlMs - 10min)）：
+        // 即使不同应用实例宿主机时钟快 20 分钟，服务端时钟判定仍未过期，必须统一拒绝。
+        const serverNowBefore = await getBackendServerNow(ctx);
+        await setBackendCreateTime({
+          ctx,
+          id: originalId,
+          createTime: new Date(serverNowBefore.getTime() - windowTtlMs + 10 * 60_000)
+        });
         expect(
           await repo.tryIncrement({
             data: {
@@ -709,12 +1404,13 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toBeNull();
 
-        // 超过 MongoDB 服务端窗口（createTime = serverNow - ttlMs - 1_000）：原地重置为 delta=2、刷新 createTime 为 $$NOW 且保留原 _id
-        const serverNowReset = await getCurrentMongoServerTime(countLimitMongoCollection);
-        await boundModel.updateOne(
-          { _id: new Types.ObjectId(originalId) },
-          { $set: { createTime: new Date(serverNowReset.getTime() - windowTtlMs - 1_000) } }
-        );
+        // 超过数据库服务端窗口（createTime = serverNow - ttlMs - 1_000）：原地重置为 delta=2、刷新 createTime 并保留原 _id
+        const serverNowReset = await getBackendServerNow(ctx);
+        await setBackendCreateTime({
+          ctx,
+          id: originalId,
+          createTime: new Date(serverNowReset.getTime() - windowTtlMs - 1_000)
+        });
         const resetResult = await repo.tryIncrement({
           data: {
             _id: createEntityId(),
@@ -725,7 +1421,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: windowTtlMs
           }
         });
-        const serverNowAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverNowAfter = await getBackendServerNow(ctx);
         expect(resetResult?._id).toBe(originalId);
         expect(resetResult?.count).toBe(2);
         expect(resetResult!.createTime.getTime()).toBeGreaterThanOrEqual(
@@ -764,18 +1460,31 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(3);
 
         // 2. 已过期且原 count >= maxCount 的槽位 6 路并发竞争：恰好 3 路成功且全员保留原 _id
-        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const staleId = createEntityId();
-        await ctx.insertRawRow({
-          table: CountLimitCollectionName,
-          row: {
-            _id: new Types.ObjectId(staleId),
-            type: 'notice:30PercentPoints',
-            key: 'team-race-expired',
-            count: 3,
-            createTime: new Date(serverNow.getTime() - shortTtlMs - 5_000)
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: CountLimitCollectionName,
+                row: {
+                  _id: new Types.ObjectId(staleId),
+                  type: 'notice:30PercentPoints',
+                  key: 'team-race-expired',
+                  count: 3,
+                  createTime: new Date(serverNow.getTime() - shortTtlMs - 5_000)
+                }
+              }
+            : {
+                table: CountLimitTableName,
+                row: {
+                  _id: staleId,
+                  type: 'notice:30PercentPoints',
+                  key: 'team-race-expired',
+                  count: 3,
+                  create_time: new Date(serverNow.getTime() - shortTtlMs - 5_000)
+                }
+              }
+        );
 
         const expiredSlotResults = await Promise.all(
           Array.from({ length: 6 }, () =>
@@ -791,7 +1500,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             })
           )
         );
-        const serverAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverAfter = await getBackendServerNow(ctx);
         const expiredWinners = expiredSlotResults.filter((item) => item !== null);
         expect(expiredWinners).toHaveLength(3);
         expect(expiredSlotResults.filter((item) => item === null)).toHaveLength(3);
@@ -924,19 +1633,32 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(followUpEvents).toEqual(['followup:1']);
 
         // 3. 事务异常回滚：同时回滚新建记录、活跃递增与过期重置，且不触发 afterCommit
-        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
+        const serverNow = await getBackendServerNow(ctx);
         const staleTargetId = createEntityId();
         const staleStart = new Date(serverNow.getTime() - shortTtlMs - 5_000);
-        await ctx.insertRawRow({
-          table: CountLimitCollectionName,
-          row: {
-            _id: new Types.ObjectId(staleTargetId),
-            type: 'notice:LackOfPoints',
-            key: 'team-tx-rollback',
-            count: 2,
-            createTime: staleStart
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: CountLimitCollectionName,
+                row: {
+                  _id: new Types.ObjectId(staleTargetId),
+                  type: 'notice:LackOfPoints',
+                  key: 'team-tx-rollback',
+                  count: 2,
+                  createTime: staleStart
+                }
+              }
+            : {
+                table: CountLimitTableName,
+                row: {
+                  _id: staleTargetId,
+                  type: 'notice:LackOfPoints',
+                  key: 'team-tx-rollback',
+                  count: 2,
+                  create_time: staleStart
+                }
+              }
+        );
         const staleTarget = await repo.findById({ id: staleTargetId });
         const abortedHook = vi.fn();
 
@@ -1003,12 +1725,8 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(raceResults.filter((item) => item === null)).toHaveLength(1);
         expect(raceWinners.map((item) => item.count).sort((a, b) => a - b)).toEqual([1, 2]);
 
-        // 5. 事务跨过期边界回归：单条原子 findOneAndUpdate 用同一 $$NOW 决定重置或递增，
+        // 5. 事务跨过期边界回归：在同一数据库服务端时钟下决定重置或递增，
         //    count=1 < maxCount=3 的记录无论在窗口内还是刚跨过到期截止，事务内都绝不能误判超限返回 null。
-        const boundModel = getDbRuntime().bindMongoModel<
-          CountLimitMongoDoc,
-          Model<CountLimitMongoDoc>
-        >(countLimitMongoCollection);
         const boundaryKey = 'team-tx-expiry-boundary';
         const boundaryTtlMs = 200;
         const seeded = await repo.tryIncrement({
@@ -1022,9 +1740,16 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(seeded?.count).toBe(1);
 
-        // 等待数据库服务端时钟跨过 200ms 过期截止，验证事务内通过单次 findOneAndUpdate 原子重置为 delta=1（保留 _id）
+        // 等待数据库服务端时钟跨过 200ms 过期截止，验证事务内重置为 delta=1（保留 _id）
         await new Promise((resolve) => setTimeout(resolve, boundaryTtlMs + 50));
-        const findOneAndUpdateSpy = vi.spyOn(boundModel, 'findOneAndUpdate');
+        const mongoModel =
+          ctx.dialect === 'mongo'
+            ? getDbRuntime().bindMongoModel<CountLimitMongoDoc, Model<CountLimitMongoDoc>>(
+                countLimitMongoCollection
+              )
+            : undefined;
+        const findOneAndUpdateSpy =
+          mongoModel !== undefined ? vi.spyOn(mongoModel, 'findOneAndUpdate') : undefined;
         try {
           const txBoundaryReset = await runInTransaction((tx) =>
             repo.tryIncrement({
@@ -1038,7 +1763,9 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               tx
             })
           );
-          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          if (findOneAndUpdateSpy !== undefined) {
+            expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          }
           expect(txBoundaryReset).not.toBeNull();
           expect(txBoundaryReset?._id).toBe(seeded?._id);
           expect(txBoundaryReset?.count).toBe(1);
@@ -1046,8 +1773,8 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             seeded!.createTime.getTime()
           );
 
-          // 活跃期内事务递增同样在单次 findOneAndUpdate 内完成并保留重置后的 createTime
-          findOneAndUpdateSpy.mockClear();
+          // 活跃期内事务递增保留重置后的 createTime
+          findOneAndUpdateSpy?.mockClear();
           const txActiveIncrement = await runInTransaction((tx) =>
             repo.tryIncrement({
               data: {
@@ -1060,7 +1787,9 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               tx
             })
           );
-          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          if (findOneAndUpdateSpy !== undefined) {
+            expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          }
           expect(txActiveIncrement).toEqual({
             _id: seeded?._id,
             type: 'notice:30PercentPoints',
@@ -1069,11 +1798,14 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             createTime: txBoundaryReset!.createTime
           });
         } finally {
-          findOneAndUpdateSpy.mockRestore();
+          findOneAndUpdateSpy?.mockRestore();
         }
       });
 
       it('retries ordinary non-transactional ClientSessions accurately under mid-flight first-write race', async () => {
+        if (ctx.dialect !== 'mongo') {
+          return;
+        }
         const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
         const shortTtlMs = 60_000;
 
@@ -1162,6 +1894,58 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         } finally {
           await Promise.all(concurrentSessions.map((session) => session.endSession()));
         }
+      });
+
+      it('enforces NO-PAD trailing-space distinction for type and key coexistence, tryIncrement, deletes, and findByKey ordering', async () => {
+        const created = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(created?.count).toBe(1);
+        expect(await repo.findByTypeAndKey({ type: 'login ', key: 'user-space' })).toBeNull();
+        expect(await repo.findByTypeAndKey({ type: 'login', key: 'user-space ' })).toBeNull();
+        expect(await repo.findByKey({ key: 'user-space ' })).toEqual([]);
+        expect(await repo.deleteByKey({ key: 'user-space ' })).toBe(0);
+
+        // type 与 key 任一分量尾空格不同均须独立建行并各自递增，不触发唯一键碰撞或互相污染
+        const spacedType = await repo.tryIncrement({
+          data: { type: 'login ', key: 'user-space', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        const spacedKey = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space ', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        const bothSpaced = await repo.tryIncrement({
+          data: { type: 'login ', key: 'user-space ', delta: 1, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(spacedType?._id).not.toBe(created?._id);
+        expect(spacedKey?._id).not.toBe(created?._id);
+        expect(bothSpaced?._id).not.toBe(spacedType?._id);
+        expect(bothSpaced?._id).not.toBe(spacedKey?._id);
+
+        const spacedKeyAgain = await repo.tryIncrement({
+          data: { type: 'login', key: 'user-space ', delta: 2, maxCount: 5, ttlMs: 60_000 }
+        });
+        expect(spacedKeyAgain?._id).toBe(spacedKey?._id);
+        expect(spacedKeyAgain?.count).toBe(3);
+        expect((await repo.findByTypeAndKey({ type: 'login', key: 'user-space' }))?.count).toBe(1);
+        expect((await repo.findByTypeAndKey({ type: 'login ', key: 'user-space' }))?.count).toBe(1);
+        expect((await repo.findByTypeAndKey({ type: 'login ', key: 'user-space ' }))?.count).toBe(
+          1
+        );
+
+        // findByKey 同前缀含尾空格与控制字符时，双引擎均按 UTF-8 字节序升序排列
+        const sortKey = 'sort-prefix-key';
+        for (const type of ['a!', 'a  ', 'a\t', 'a ', 'a\x01', 'a']) {
+          const row = await repo.tryIncrement({
+            data: { type, key: sortKey, delta: 1, maxCount: 5, ttlMs: 60_000 }
+          });
+          expect(row).not.toBeNull();
+        }
+        const sortedRows = await repo.findByKey({ key: sortKey });
+        expect(sortedRows.map((row) => row.type)).toEqual(['a', 'a\x01', 'a\t', 'a ', 'a  ', 'a!']);
+
+        expect(await repo.deleteByKey({ key: 'user-space ' })).toBe(2);
+        expect(await repo.deleteByKey({ key: 'user-space' })).toBe(2);
+        expect(await repo.deleteByKey({ key: sortKey })).toBe(6);
       });
     });
   }
@@ -1400,51 +2184,5 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes CountLimitRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    await runPhase1AHybridVerification({
-      collections: [countLimitMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(CountLimitRepoToken);
-
-        const incremented = await runInTransaction(
-          (tx) =>
-            repo.tryIncrement({
-              data: {
-                type: 'notice:30PercentPoints',
-                key: 'hybrid-mongo-tx-key',
-                delta: 1,
-                maxCount: 3,
-                ttlMs: COUNT_LIMIT_TTL_MS
-              },
-              tx
-            }),
-          { dialect: 'mongo' }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(incremented?.key).toBe('hybrid-mongo-tx-key');
-        expect(
-          await repo.findByTypeAndKey({
-            type: 'notice:30PercentPoints',
-            key: 'hybrid-mongo-tx-key'
-          })
-        ).toEqual(incremented);
-
-        // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
-        await assertRejectsOceanBaseTx((tx) =>
-          repo.tryIncrement({
-            data: {
-              type: 'notice:30PercentPoints',
-              key: 'hybrid-ob-tx-mismatch',
-              delta: 1,
-              maxCount: 3,
-              ttlMs: COUNT_LIMIT_TTL_MS
-            },
-            tx
-          })
-        );
-      }
-    });
   });
 });

@@ -235,8 +235,7 @@ export class PuzzleCaptchaService {
     return tx
       ? issueProof(tx)
       : runInTransaction(issueProof, {
-          repos: [TmpDataRepoToken],
-          timeoutScope: 'commit'
+          repos: [TmpDataRepoToken]
         });
   }
 }

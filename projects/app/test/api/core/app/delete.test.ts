@@ -78,7 +78,7 @@ import {
 } from '@fastgpt/service/core/app/syncDeleteLimit';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import type { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import {
   restoreMongoRuntime,
   withHybridOceanBaseMongoRuntime,
@@ -614,12 +614,61 @@ describe('App Delete API Integration', () => {
       collaborator_id: tmbId,
       permission: OwnerRoleVal
     };
-    const mockOb = createMockOceanBaseKysely((query) =>
-      query.sql.toLowerCase().startsWith('select')
-        ? { rows: [] }
-        : { rows: [], numAffectedRows: BigInt(1) }
-    );
-    const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const mockAppRow = {
+      _id: appId,
+      parent_id: null,
+      ancestor_ids: null,
+      team_id: teamId,
+      tmb_id: tmbId,
+      name: testApp.name,
+      type: testApp.type,
+      version: 'v2',
+      avatar: testApp.avatar,
+      intro: null,
+      intro_is_null: 0,
+      template_id: null,
+      update_time: testApp.updateTime ?? null,
+      update_time_is_null: 0,
+      create_time: testApp.createTime ?? new Date(),
+      modules_json: [],
+      edges_json: [],
+      chat_config_json: {},
+      resource_refs_json: null,
+      plugin_data_json: null,
+      scheduled_trigger_config_json: null,
+      scheduled_trigger_next_time: null,
+      published_version_id: null,
+      model_issues_json: null,
+      inherit_permission: 1,
+      favourite: 0,
+      quick: 0,
+      is_pinned: 0,
+      pinned_at: null,
+      default_permission: null,
+      inited: 1,
+      delete_time: null
+    };
+    // 复用共享混库夹具处理 5 张鉴权表；mockObHandler 仅放行已迁入 OceanBase 的 apps 主键与直接子节点 SELECT，拒绝任何其他读写。
+    const mockObHandler: Parameters<typeof createMockOceanBaseKysely>[0] = (query) => {
+      const lowerSql = query.sql.trim().toLowerCase();
+      if (!lowerSql.startsWith('select')) {
+        throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
+      }
+      if (lowerSql.includes('`apps`')) {
+        const whereClause = lowerSql.split(' where ')[1] ?? '';
+        // AppRepoToken 已迁入 OceanBase；authApp 与 findAppAndAllChildren 在进入事务前先读取 apps。
+        if (whereClause.includes('`parent_id`')) {
+          return { rows: [] };
+        }
+        if (whereClause.includes('`_id`')) {
+          return { rows: [mockAppRow] };
+        }
+      }
+      throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
+    };
+    const obTxSpy = vi.fn(async () => {
+      throw new Error('Unexpected OceanBase transaction during hybrid reject test');
+    });
     const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
 
     try {
@@ -636,7 +685,6 @@ describe('App Delete API Integration', () => {
 
           expect(obTxSpy).not.toHaveBeenCalled();
           expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-          expect(mockOb.queries).toHaveLength(0);
           expect(mockQueue.add).not.toHaveBeenCalled();
 
           // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
@@ -648,11 +696,12 @@ describe('App Delete API Integration', () => {
           ).toContain(appId);
         },
         {
-          seededPermissionRows: [appPermissionRow],
           defaultGroup,
+          seededPermissionRows: [appPermissionRow],
           owner: { userId: rootUser.userId, teamId, tmbId },
           ownerOptions: { memberName: 'Root', teamName: 'Root Team', username: 'root' },
-          transactionRunner: obTxSpy
+          transactionRunner: obTxSpy,
+          mockObHandler
         }
       );
 

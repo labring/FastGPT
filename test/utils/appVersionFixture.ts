@@ -29,9 +29,13 @@ export type AppVersionStoredDoc = {
   resourceRefs?: unknown;
 } & Record<string, unknown>;
 
-export type CreateAppVersionTestInput = Omit<CreateAppVersionWriteInput, 'appId' | 'tmbId'> & {
+export type CreateAppVersionTestInput = Omit<
+  CreateAppVersionWriteInput,
+  'appId' | 'tmbId' | 'isAutoSave'
+> & {
   appId: string | Types.ObjectId;
   tmbId: string | Types.ObjectId;
+  isAutoSave?: boolean;
 };
 
 const OID_FILTER_KEYS = new Set(['_id', 'appId']);
@@ -92,15 +96,42 @@ export const getAppVersionCollection = () => {
   return db.collection<Record<string, unknown>>(APP_VERSION_COLLECTION_NAME);
 };
 
-/** 通过 `AppVersionRepoToken` 创建标准应用版本测试数据。 */
-export const createAppVersionDoc = (input: CreateAppVersionTestInput): Promise<AppVersionDTO> =>
-  injectRepo(AppVersionRepoToken).create({
+/** 通过 `AppVersionRepoToken` 创建标准应用版本测试数据（`isAutoSave: true` 自动走 `upsertAutoSave`）。 */
+export const createAppVersionDoc = async (
+  input: CreateAppVersionTestInput
+): Promise<AppVersionDTO> => {
+  const repo = injectRepo(AppVersionRepoToken);
+  const appId = String(input.appId);
+  const tmbId = String(input.tmbId);
+  if (input.isAutoSave === true) {
+    const draft = await repo.upsertAutoSave({
+      data: {
+        appId,
+        tmbId,
+        time: input.time,
+        nodes: input.nodes ?? [],
+        edges: input.edges ?? [],
+        chatConfig: input.chatConfig,
+        referenceSnapshots: input.referenceSnapshots,
+        versionName: input.versionName,
+        resources: input.resources ?? []
+      }
+    });
+    const full = await repo.findByIdAndAppId({ id: draft._id, appId });
+    if (!full) {
+      throw new Error(`Failed to load auto-save draft ${draft._id}`);
+    }
+    return full;
+  }
+  return repo.create({
     data: {
       ...input,
-      appId: String(input.appId),
-      tmbId: String(input.tmbId)
+      appId,
+      tmbId,
+      isAutoSave: input.isAutoSave
     }
   });
+};
 
 /** 按条件查询单条原始 `app_versions` 文档（自动归一化 `_id` / `appId` 条件）。 */
 export const findOneAppVersionDoc = (

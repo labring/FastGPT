@@ -8,7 +8,8 @@ import {
   assertOceanBaseExplainEntries,
   assertOceanBasePlanNoFullTableScan,
   createMockOceanBaseKysely,
-  createOceanBaseExplainCapture
+  createOceanBaseExplainCapture,
+  explainCapturedOceanBaseQueries
 } from '@fastgpt/dal/testing';
 
 type DemoDatabase = {
@@ -575,5 +576,788 @@ describe('assertOceanBaseExplainEntries', () => {
         ]
       })
     ).rejects.toThrow(/undeclared/);
+  });
+});
+
+describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeDbRuntime();
+  });
+
+  const teamSubscriptionCountPlan = [
+    '|ID|OPERATOR        |NAME                                       |EST.ROWS|EST.TIME(us)|',
+    '|0 |SCALAR GROUP BY |                                           |1       |40          |',
+    '|1 |└─TABLE FULL SCAN|team_subscriptions(fg_tsub_team_std_level) |600     |35          |',
+    '1 - output([T_FUN_COUNT(*)]), is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])'
+  ].join('\n');
+
+  const teamSubscriptionReversePlan = [
+    '|ID|OPERATOR       |NAME                                        |EST.ROWS|EST.TIME(us)|',
+    '|0 |TABLE FULL SCAN|team_subscriptions(fg_tsub_start_id,Reverse)|10      |55          |',
+    '0 - output([team_subscriptions._id]), limit(10), is_index_back=true'
+  ].join('\n');
+
+  it('allows only unfiltered exact COUNT(*) covering index pushdown when explicitly declared', () => {
+    const sql = 'select count(*) as `count` from `team_subscriptions`';
+    const entry = { sql, plan: teamSubscriptionCountPlan };
+
+    expect(() => assertOceanBasePlanNoFullTableScan(entry)).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, { allowedUnfilteredFullScans: {} })
+    ).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] }
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'team_subscriptions' }],
+          reversePagination: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_start_id'] }]
+        }
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: 'SELECT COUNT(*) AS count FROM team_subscriptions;',
+          plan: teamSubscriptionCountPlan
+        },
+        {
+          allowedUnfilteredFullScans: {
+            exactCount: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_team_std_level'] }]
+          }
+        }
+      )
+    ).not.toThrow();
+
+    // 带 WHERE / 非 COUNT(*) / 同名表的其他 SQL 形态一律拒绝
+    for (const invalidSql of [
+      'select count(*) as `count` from `team_subscriptions` where `team_id` = ?',
+      'select count(*) as `count` from `team_subscriptions` group by `team_id`',
+      'select count(1) as `count` from `team_subscriptions`',
+      'select count(distinct `_id`) as `count` from `team_subscriptions`'
+    ]) {
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(
+          { sql: invalidSql, plan: teamSubscriptionCountPlan },
+          {
+            allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] }
+          }
+        )
+      ).toThrow(/unfiltered COUNT\(\*\) exception/);
+    }
+
+    // 缺少索引下推聚合、回表、SORT、PRIMARY/裸表/未登记索引与多全扫算子均拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace(', pushdown_aggregation([T_FUN_COUNT(*)])', '')
+        },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/requires pushdown_aggregation/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace('is_index_back=false', 'is_index_back=true')
+        },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/requires is_index_back=false/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace('|0 |SCALAR GROUP BY |', '|0 |SORT            |')
+        },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/SORT/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace(
+            'team_subscriptions(fg_tsub_team_std_level)',
+            'team_subscriptions(PRIMARY)'
+          )
+        },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace(
+            'team_subscriptions(fg_tsub_team_std_level)',
+            'team_subscriptions'
+          )
+        },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: teamSubscriptionCountPlan.replace('fg_tsub_team_std_level', 'fg_tsub_other_index')
+        },
+        {
+          allowedUnfilteredFullScans: {
+            exactCount: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_team_std_level'] }]
+          }
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+
+    const duplicateFullScanPlan = [
+      '|ID|OPERATOR       |NAME                                       |EST.ROWS|EST.TIME(us)|',
+      '|1 |TABLE FULL SCAN|team_subscriptions(fg_tsub_team_std_level)|600     |35          |',
+      '|2 |TABLE FULL SCAN|team_subscriptions(fg_tsub_team_std_level)|600     |35          |',
+      '1 - output([T_FUN_COUNT(*)]), is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])',
+      '2 - output([T_FUN_COUNT(*)]), is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])'
+    ].join('\n');
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: duplicateFullScanPlan },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] } }
+      )
+    ).toThrow(/only one TABLE FULL SCAN operator/);
+
+    // 配置本身 fail-closed：即使计划无全扫，空表名、空索引列表、空索引名与非 fg_* 索引也拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: 'SELECT 1 FROM demo_items', plan: '|0 |TABLE RANGE SCAN | demo_items(PRIMARY) |' },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: '   ' }] } }
+      )
+    ).toThrow(/requires non-empty table name/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'team_subscriptions', indexNames: [] }]
+        }
+      })
+    ).toThrow(/at least one fg_\* index/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'team_subscriptions', indexNames: ['  '] }]
+        }
+      })
+    ).toThrow(/empty index name/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'team_subscriptions', indexNames: ['PRIMARY'] }]
+        }
+      })
+    ).toThrow(/only allows managed fg_\* secondary indexes/);
+  });
+
+  it('allows only unfiltered reverse pagination with Reverse index scan, limit(N), and no SORT', () => {
+    const sql =
+      'select `_id`, `start_time` from `team_subscriptions` order by `start_time` desc, `_id` desc limit ? offset ?';
+    const entry = { sql, plan: teamSubscriptionReversePlan };
+
+    expect(() => assertOceanBasePlanNoFullTableScan(entry)).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          reversePagination: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_start_id'] }]
+        }
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: { reversePagination: [{ table: 'team_subscriptions' }] }
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'team_subscriptions' }],
+          reversePagination: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_start_id'] }]
+        }
+      })
+    ).not.toThrow();
+    // 同一张表仅声明 exactCount 时，逆序分页 SQL 不得被 COUNT(*) 例外误放行
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: { exactCount: [{ table: 'team_subscriptions' }] }
+      })
+    ).toThrow(/unfiltered COUNT\(\*\) exception/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: 'select `team_subscriptions`.`_id` from `team_subscriptions` order by `team_subscriptions`.`start_time` desc, `team_subscriptions`.`_id` desc limit 10 offset 10',
+          plan: teamSubscriptionReversePlan
+        },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_start_id'] }]
+          }
+        }
+      )
+    ).not.toThrow();
+
+    const teamsPlan = [
+      '|ID|OPERATOR       |NAME                            |EST.ROWS|EST.TIME(us)|',
+      '|0 |TABLE FULL SCAN|teams(fg_teams_create_id,Reverse)|20      |30          |',
+      '0 - output([teams._id]), is_index_back=true, limit(20)'
+    ].join('\n');
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: 'SELECT * FROM teams ORDER BY create_time DESC, _id DESC LIMIT 20',
+          plan: teamsPlan
+        },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'teams', indexNames: ['fg_teams_create_id'] }]
+          }
+        }
+      )
+    ).not.toThrow();
+
+    // 带 WHERE（含伪谓词）、缺 _id 稳定副键、非全 DESC、缺 LIMIT 或投影含子查询一律拒绝
+    for (const invalidSql of [
+      'select `_id` from `team_subscriptions` where `team_id` = ? order by `start_time` desc, `_id` desc limit ? offset ?',
+      'select `_id` from `team_subscriptions` where `start_time` is null or `start_time` is not null order by `start_time` desc, `_id` desc limit ? offset ?',
+      'select `_id` from `team_subscriptions` order by `start_time` desc limit ? offset ?',
+      'select `_id` from `team_subscriptions` order by `start_time` asc, `_id` asc limit ? offset ?',
+      'select `_id` from `team_subscriptions` order by `start_time` desc, `_id` asc limit ? offset ?',
+      'select `_id` from `team_subscriptions` order by `start_time` desc, `_id` desc',
+      'select (select 1) as `x` from `team_subscriptions` order by `start_time` desc, `_id` desc limit ? offset ?'
+    ]) {
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(
+          { sql: invalidSql, plan: teamSubscriptionReversePlan },
+          {
+            allowedUnfilteredFullScans: { reversePagination: [{ table: 'team_subscriptions' }] }
+          }
+        )
+      ).toThrow(/unfiltered reverse pagination exception/);
+    }
+
+    // 非 Reverse 索引扫、缺 limit(N)、SORT、PRIMARY/未登记索引、表不匹配与多算子均拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: teamSubscriptionReversePlan.replace(',Reverse', '') },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions' }]
+          }
+        }
+      )
+    ).toThrow(/unfiltered reverse pagination exception/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: teamSubscriptionReversePlan.replace(', limit(10)', '') },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions' }]
+          }
+        }
+      )
+    ).toThrow(/requires limit\(N\)/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql,
+          plan: [
+            '|ID|OPERATOR       |NAME                                        |EST.ROWS|EST.TIME(us)|',
+            '|0 |SORT           |                                            |10      |80          |',
+            '|1 |TABLE FULL SCAN|team_subscriptions(fg_tsub_start_id,Reverse)|10      |55          |',
+            '1 - output([team_subscriptions._id]), limit(10), is_index_back=true'
+          ].join('\n')
+        },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions' }]
+          }
+        }
+      )
+    ).toThrow(/SORT/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: teamSubscriptionReversePlan.replace('fg_tsub_start_id', 'PRIMARY') },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions' }]
+          }
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: teamSubscriptionReversePlan.replace('fg_tsub_start_id', 'fg_tsub_other') },
+        {
+          allowedUnfilteredFullScans: {
+            reversePagination: [{ table: 'team_subscriptions', indexNames: ['fg_tsub_start_id'] }]
+          }
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedUnfilteredFullScans: {
+          reversePagination: [{ table: 'teams', indexNames: ['fg_tsub_start_id'] }]
+        }
+      })
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+
+    const duplicateReversePlan = [
+      '|ID|OPERATOR       |NAME                                        |EST.ROWS|EST.TIME(us)|',
+      '|0 |TABLE FULL SCAN|team_subscriptions(fg_tsub_start_id,Reverse)|10      |55          |',
+      '|1 |TABLE FULL SCAN|team_subscriptions(fg_tsub_start_id,Reverse)|10      |55          |',
+      '0 - output([team_subscriptions._id]), limit(10), is_index_back=true',
+      '1 - output([team_subscriptions._id]), limit(10), is_index_back=true'
+    ].join('\n');
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: duplicateReversePlan },
+        {
+          allowedUnfilteredFullScans: { reversePagination: [{ table: 'team_subscriptions' }] }
+        }
+      )
+    ).toThrow(/only one TABLE FULL SCAN operator/);
+  });
+
+  it('rejects double-space/tab TABLE FULL SCAN consistently across plan and rule assertions', async () => {
+    const demoCountPlan = [
+      '|ID|OPERATOR        |NAME                      |EST.ROWS|EST.TIME(us)|',
+      '|0 |SCALAR GROUP BY |                          |1       |40          |',
+      '|1 |└─TABLE  FULL SCAN|demo_items(fg_demo_count) |120     |35          |',
+      '1 - output([T_FUN_COUNT(*)]), is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])'
+    ].join('\n');
+    const demoBarePlan = '|0 |TABLE\tFULL\tSCAN | demo_items |10|20|';
+    const countSql = 'select count(*) as `count` from `demo_items`';
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return { rows: [{ 'Query Plan': demoCountPlan }] };
+      }
+      return { rows: [{ count: '1' }] };
+    });
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(() =>
+      db
+        .selectFrom('demo_items')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .execute()
+    );
+
+    // 前置校验：多空格/制表符算子同样被识别，不传配置、传空对象或仅声明无关表均拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan({ sql: countSql, plan: demoCountPlan })
+    ).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: countSql, plan: demoCountPlan },
+        { allowedUnfilteredFullScans: {} }
+      )
+    ).toThrow(/TABLE FULL SCAN/i);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: countSql, plan: demoCountPlan },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'other_table' }] } }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: countSql, plan: demoCountPlan },
+        { allowedUnfilteredFullScans: { exactCount: [{ table: 'demo_items' }] } }
+      )
+    ).not.toThrow();
+
+    // 规则断言：自定义 explainQueries 回放双空格计划与带 WHERE 的制表符裸表计划均不得被空配置/无关表配置放行
+    const rejectedConfigs = [
+      {
+        expected: /avoid TABLE FULL SCAN/,
+        allowedUnfilteredFullScans: undefined
+      },
+      { expected: /avoid TABLE FULL SCAN/, allowedUnfilteredFullScans: {} },
+      {
+        expected: /disallowed TABLE FULL SCAN/,
+        allowedUnfilteredFullScans: { exactCount: [{ table: 'other_table' }] }
+      }
+    ];
+    for (const { expected, allowedUnfilteredFullScans } of rejectedConfigs) {
+      await expect(
+        assertOceanBaseExplainEntries({
+          captured,
+          explainQueries: async () => [{ sql: countSql, plan: demoCountPlan }],
+          label: 'double-space full scan',
+          allowedUnfilteredFullScans,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+              label: 'double-space full scan'
+            }
+          ]
+        })
+      ).rejects.toThrow(expected);
+
+      await expect(
+        assertOceanBaseExplainEntries({
+          captured,
+          explainQueries: async () => [
+            { sql: 'select * from `demo_items` where `name` = ?', plan: demoBarePlan }
+          ],
+          label: 'tab bare full scan',
+          allowedUnfilteredFullScans,
+          rules: [
+            {
+              sqlPrefix: 'select',
+              scans: [{ table: 'demo_items', index: 'PRIMARY' }],
+              label: 'tab bare full scan'
+            }
+          ]
+        })
+      ).rejects.toThrow(expected);
+    }
+    await expect(explainQueries(captured, { allowedUnfilteredFullScans: {} })).rejects.toThrow(
+      /TABLE FULL SCAN/i
+    );
+    await expect(
+      explainQueries(captured, {
+        allowedUnfilteredFullScans: { exactCount: [{ table: 'other_table' }] }
+      })
+    ).rejects.toThrow(/disallowed TABLE FULL SCAN/);
+
+    // 正确声明目标表时，多空格计划同样仅把校验通过的全扫算子纳入规则匹配
+    await assertOceanBaseExplainEntries({
+      captured,
+      explainQueries: async () => [{ sql: countSql, plan: demoCountPlan }],
+      label: 'double-space count allowed',
+      allowedUnfilteredFullScans: { exactCount: [{ table: 'demo_items' }] },
+      rules: [
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /count\(\*\)/i,
+          scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+          label: 'double-space count allowed'
+        }
+      ]
+    });
+  });
+
+  it('ignores TABLE FULL SCAN text in Outputs & filters for default and empty exception configs', async () => {
+    const planWithOutputsMention = [
+      '|ID|OPERATOR        |NAME                        |EST.ROWS|EST.TIME(us)|',
+      '|0 |TABLE RANGE SCAN|demo_items(fg_demo_name_id) |1       |20          |',
+      'Outputs & filters:',
+      '  comment mentions TABLE FULL SCAN and TABLE GET | fake_table |'
+    ].join('\n');
+    const sql = 'select `_id` from `demo_items` where `name` = ?';
+
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan({ sql, plan: planWithOutputsMention })
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql, plan: planWithOutputsMention },
+        { allowedUnfilteredFullScans: {} }
+      )
+    ).not.toThrow();
+
+    // 计划树段内无法归属到标准算子行的全扫标记仍必须 fail-closed 拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan({
+        sql,
+        plan: '|ID|OPERATOR|\nTABLE FULL SCAN | demo_items |'
+      })
+    ).toThrow(/unparseable TABLE FULL SCAN/i);
+
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return { rows: [{ 'Query Plan': planWithOutputsMention }] };
+      }
+      return { rows: [] };
+    });
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(() =>
+      db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute()
+    );
+
+    for (const allowedUnfilteredFullScans of [
+      undefined,
+      {},
+      { exactCount: [{ table: 'other_table' }] }
+    ]) {
+      const plans = await explainQueries(captured, { allowedUnfilteredFullScans });
+      expect(plans).toHaveLength(1);
+      await assertOceanBaseExplainEntries({
+        captured,
+        explainQueries,
+        label: 'outputs mention ignored',
+        allowedUnfilteredFullScans,
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'demo_items', index: 'fg_demo_name_id' }],
+            label: 'outputs mention ignored'
+          }
+        ]
+      });
+    }
+  });
+
+  it('rejects JSON-serialized plan entries returned by explainCapturedOceanBaseQueries when they contain full scans', async () => {
+    const bareFullScanRows = [
+      { 'Query Plan': '|ID|OPERATOR        |NAME      |EST.ROWS|EST.TIME(us)|' },
+      { 'Query Plan': '|0 |TABLE FULL SCAN|demo_items|200     |50          |' },
+      { 'Query Plan': 'Outputs & filters:' },
+      {
+        'Query Plan':
+          '  0 - output([demo_items._id]), filter([demo_items.name = ?]), is_index_back=false'
+      }
+    ];
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return { rows: bareFullScanRows };
+      }
+      return { rows: [] };
+    });
+    const entries = await explainCapturedOceanBaseQueries({
+      db,
+      run: async () => {
+        await db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute();
+        await db.selectFrom('demo_items').select('_id').where('name', 'like', 'a%').execute();
+      }
+    });
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect(entry.plan.startsWith('[')).toBe(true);
+      expect(() => assertOceanBasePlanNoFullTableScan(entry)).toThrow(/TABLE FULL SCAN/i);
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(entry, { allowedUnfilteredFullScans: {} })
+      ).toThrow(/TABLE FULL SCAN/i);
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(entry, {
+          allowedUnfilteredFullScans: { exactCount: [{ table: 'demo_items' }] }
+        })
+      ).toThrow(/TABLE FULL SCAN/i);
+    }
+
+    // JSON 计划详情段噪声（Outputs & filters 之后）同样不误报
+    const rangeRows = [
+      { 'Query Plan': '|ID|OPERATOR        |NAME                        |EST.ROWS|EST.TIME(us)|' },
+      { 'Query Plan': '|0 |TABLE RANGE SCAN|demo_items(fg_demo_name_id) |1       |20          |' },
+      { 'Query Plan': 'Outputs & filters:' },
+      { 'Query Plan': '  comment mentions TABLE FULL SCAN and TABLE GET | fake_table |' }
+    ];
+    const { db: rangeDb } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return { rows: rangeRows };
+      }
+      return { rows: [] };
+    });
+    const [rangeEntry] = await explainCapturedOceanBaseQueries({
+      db: rangeDb,
+      run: () =>
+        rangeDb.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute()
+    });
+    expect(rangeEntry).toBeDefined();
+    expect(() => assertOceanBasePlanNoFullTableScan(rangeEntry!)).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(rangeEntry!, { allowedUnfilteredFullScans: {} })
+    ).not.toThrow();
+  });
+
+  it('plumbs allowedUnfilteredFullScans through explainQueries and assertOceanBaseExplainEntries', async () => {
+    const demoCountPlan = [
+      '|ID|OPERATOR        |NAME                      |EST.ROWS|EST.TIME(us)|',
+      '|0 |SCALAR GROUP BY |                          |1       |40          |',
+      '|1 |└─TABLE FULL SCAN|demo_items(fg_demo_count) |120     |35          |',
+      '1 - output([T_FUN_COUNT(*)]), is_index_back=false, pushdown_aggregation([T_FUN_COUNT(*)])'
+    ].join('\n');
+    const demoReversePlan = [
+      '|ID|OPERATOR       |NAME                                 |EST.ROWS|EST.TIME(us)|',
+      '|0 |TABLE FULL SCAN|demo_items(fg_demo_name_id,Reverse)  |10      |55          |',
+      '0 - output([demo_items._id]), limit(10), is_index_back=true'
+    ].join('\n');
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return {
+          rows: [
+            {
+              'Query Plan': query.sql.includes('count(*)') ? demoCountPlan : demoReversePlan
+            }
+          ]
+        };
+      }
+      return { rows: [{ count: '1' }] };
+    });
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+
+    const countCaptured = await captureNonTx(() =>
+      db
+        .selectFrom('demo_items')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .execute()
+    );
+    expect(countCaptured.map((query) => query.sql)).toEqual([
+      'select count(*) as `count` from `demo_items`'
+    ]);
+    await expect(explainQueries(countCaptured)).rejects.toThrow(/TABLE FULL SCAN/i);
+    const countPlans = await explainQueries(countCaptured, {
+      allowedUnfilteredFullScans: {
+        exactCount: [{ table: 'demo_items', indexNames: ['fg_demo_count'] }]
+      }
+    });
+    expect(countPlans).toHaveLength(1);
+    expect(countPlans[0]?.plan).toContain('fg_demo_count');
+
+    const reverseCaptured = await captureNonTx(() =>
+      db
+        .selectFrom('demo_items')
+        .select(['_id', 'name'])
+        .orderBy('name', 'desc')
+        .orderBy('_id', 'desc')
+        .limit(10)
+        .offset(0)
+        .execute()
+    );
+    await expect(explainQueries(reverseCaptured)).rejects.toThrow(/TABLE FULL SCAN/i);
+    const reversePlans = await explainQueries(reverseCaptured, {
+      allowedUnfilteredFullScans: {
+        reversePagination: [{ table: 'demo_items', indexNames: ['fg_demo_name_id'] }]
+      }
+    });
+    expect(reversePlans).toHaveLength(1);
+    expect(reversePlans[0]?.plan).toContain('fg_demo_name_id,Reverse');
+
+    await assertOceanBaseExplainEntries({
+      captured: countCaptured,
+      explainQueries,
+      label: 'unfiltered count exception',
+      allowedUnfilteredFullScans: {
+        exactCount: [{ table: 'demo_items', indexNames: ['fg_demo_count'] }]
+      },
+      rules: [
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /count\(\*\)/i,
+          scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+          label: 'unfiltered count exception'
+        }
+      ]
+    });
+    await assertOceanBaseExplainEntries({
+      captured: reverseCaptured,
+      explainQueries,
+      label: 'unfiltered reverse pagination exception',
+      allowedUnfilteredFullScans: {
+        reversePagination: [{ table: 'demo_items', indexNames: ['fg_demo_name_id'] }]
+      },
+      rules: [
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /order by/i,
+          scans: [{ table: 'demo_items', index: 'fg_demo_name_id' }],
+          label: 'unfiltered reverse pagination exception'
+        }
+      ]
+    });
+
+    // 同一表格同时声明 exactCount（不带 indexNames）与 reversePagination 时必须同时支持计数与逆序分页
+    const combinedCaptured = await captureNonTx(async () => {
+      await db
+        .selectFrom('demo_items')
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .execute();
+      await db
+        .selectFrom('demo_items')
+        .select(['_id', 'name'])
+        .orderBy('name', 'desc')
+        .orderBy('_id', 'desc')
+        .limit(10)
+        .offset(0)
+        .execute();
+    });
+    const combinedOptions = {
+      exactCount: [{ table: 'demo_items' }],
+      reversePagination: [{ table: 'demo_items', indexNames: ['fg_demo_name_id'] }]
+    };
+    const combinedPlans = await explainQueries(combinedCaptured, {
+      allowedUnfilteredFullScans: combinedOptions
+    });
+    expect(combinedPlans).toHaveLength(2);
+    await assertOceanBaseExplainEntries({
+      captured: combinedCaptured,
+      explainQueries,
+      label: 'combined unfiltered exceptions',
+      allowedUnfilteredFullScans: combinedOptions,
+      rules: [
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /count\(\*\)/i,
+          scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+          label: 'combined unfiltered count'
+        },
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /order by/i,
+          scans: [{ table: 'demo_items', index: 'fg_demo_name_id' }],
+          label: 'combined unfiltered reverse pagination'
+        }
+      ]
+    });
+
+    // 自定义 explainQueries 不能绕过窄例外详情校验；未声明例外时仍必须拒绝
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured: countCaptured,
+        explainQueries: async () => [
+          {
+            sql: 'select count(*) as `count` from `demo_items`',
+            plan: demoCountPlan.replace(', pushdown_aggregation([T_FUN_COUNT(*)])', '')
+          }
+        ],
+        label: 'custom explain bypass rejected',
+        allowedUnfilteredFullScans: {
+          exactCount: [{ table: 'demo_items', indexNames: ['fg_demo_count'] }]
+        },
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+            label: 'custom explain bypass rejected'
+          }
+        ]
+      })
+    ).rejects.toThrow(/requires pushdown_aggregation/);
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured: countCaptured,
+        explainQueries: async () => [
+          { sql: 'select count(*) as `count` from `demo_items`', plan: demoCountPlan }
+        ],
+        label: 'no exception declared',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'demo_items', index: 'fg_demo_count' }],
+            label: 'no exception declared'
+          }
+        ]
+      })
+    ).rejects.toThrow(/avoid TABLE FULL SCAN/);
   });
 });

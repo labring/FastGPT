@@ -30,7 +30,7 @@ export const TryIncrementCountLimitWriteSchema = z.object({
   key: NonBlankStringSchema,
   delta: z.number().finite().positive(),
   maxCount: z.number().finite(),
-  /** 计数窗口有效时长（正整数毫秒），当 `createTime <= dbNow - ttlMs` 时由数据库服务端时钟原地重置窗口。 */
+  /** 计数窗口有效时长（正整数毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`），当 `createTime <= dbNow - ttlMs` 时由数据库服务端时钟原地重置窗口。 */
   ttlMs: z.number().int().positive()
 });
 export type TryIncrementCountLimitWriteInput = z.input<typeof TryIncrementCountLimitWriteSchema>;
@@ -40,13 +40,13 @@ export type CountLimitRepository = {
   findByTypeAndKey: (params: {
     type: string;
     key: string;
-    /** 若提供，按数据库服务端时钟仅返回 `createTime > dbNow - ttlMs` 的未过期记录。 */
+    /** 若提供，按数据库服务端时钟仅返回 `createTime > dbNow - ttlMs` 的未过期记录（正整数毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
     ttlMs?: number;
     tx?: DbSession;
   }) => Promise<CountLimitDomainDTO | null>;
   findByKey: (params: {
     key: string;
-    /** 若提供，按数据库服务端时钟仅返回 `createTime > dbNow - ttlMs` 的未过期记录。 */
+    /** 若提供，按数据库服务端时钟仅返回 `createTime > dbNow - ttlMs` 的未过期记录（正整数毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
     ttlMs?: number;
     tx?: DbSession;
   }) => Promise<CountLimitDomainDTO[]>;

@@ -303,7 +303,8 @@ export const updatePassword = async ({
       }
       return passwordUpdateTime;
     },
-    { repos: [TmpDataRepoToken, UserRepoToken], timeoutScope: 'commit' }
+    // TmpData 与 User 均已支持 OceanBase，移除 Phase 1A commit-only timeoutScope 防止 OB 事务报错。
+    { repos: [TmpDataRepoToken, UserRepoToken] }
   );
 
 /**

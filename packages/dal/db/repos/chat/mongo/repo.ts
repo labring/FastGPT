@@ -23,7 +23,7 @@ import {
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
@@ -122,7 +122,7 @@ const CHAT_PUBLISH_SOURCE_GUARD_PROJECTION: ProjectionType<ChatMongoDoc> = {
 };
 
 const CHAT_HISTORY_LIST_PROJECTION: ProjectionType<ChatMongoDoc> = {
-  _id: 0,
+  _id: 1,
   chatId: 1,
   appId: 1,
   title: 1,
@@ -130,6 +130,181 @@ const CHAT_HISTORY_LIST_PROJECTION: ProjectionType<ChatMongoDoc> = {
   top: 1,
   updateTime: 1,
   hasBeenRead: 1
+};
+
+const toCanonicalMongoId = (value: unknown): string => {
+  if (typeof value === 'string') return value.toLowerCase();
+  if (
+    value !== null &&
+    value !== undefined &&
+    typeof (value as { toHexString?: unknown }).toHexString === 'function'
+  ) {
+    return (value as { toHexString: () => string }).toHexString().toLowerCase();
+  }
+  return String(value).toLowerCase();
+};
+
+const compareMongoTieId = (a: unknown, b: unknown, dir: 1 | -1): number => {
+  const idA = toCanonicalMongoId(a);
+  const idB = toCanonicalMongoId(b);
+  if (idA === idB) return 0;
+  return (idA < idB ? -1 : 1) * dir;
+};
+
+type HistoryGroupKey = {
+  top: 'true' | 'false' | 'null';
+  timeMs: number | null;
+};
+
+const HISTORY_TOP_RANK: Record<HistoryGroupKey['top'], number> = {
+  true: 2,
+  false: 1,
+  null: 0
+};
+
+const getHistoryGroupKey = (doc: { top?: unknown; updateTime?: unknown }): HistoryGroupKey => ({
+  top: doc.top === true ? 'true' : doc.top === false ? 'false' : 'null',
+  timeMs: doc.updateTime instanceof Date ? doc.updateTime.getTime() : null
+});
+
+const compareHistoryGroupKeys = (a: HistoryGroupKey, b: HistoryGroupKey): number => {
+  if (a.top !== b.top) {
+    return HISTORY_TOP_RANK[a.top] > HISTORY_TOP_RANK[b.top] ? -1 : 1;
+  }
+  if (a.timeMs === b.timeMs) return 0;
+  if (a.timeMs === null) return 1;
+  if (b.timeMs === null) return -1;
+  return a.timeMs > b.timeMs ? -1 : 1;
+};
+
+const buildHistoryGroupEqCondition = (key: HistoryGroupKey): FilterQuery<ChatMongoDoc> => ({
+  top: key.top === 'true' ? true : key.top === 'false' ? false : null,
+  updateTime: key.timeMs !== null ? new Date(key.timeMs) : null
+});
+
+const buildHistoryGroupBeforeCondition = (key: HistoryGroupKey): FilterQuery<ChatMongoDoc> => {
+  const timeAfter: FilterQuery<ChatMongoDoc> =
+    key.timeMs !== null
+      ? { updateTime: { $gt: new Date(key.timeMs) } }
+      : { updateTime: { $ne: null } };
+  if (key.top === 'true') {
+    return { top: true, ...timeAfter };
+  }
+  if (key.top === 'false') {
+    return { $or: [{ top: true }, { top: false, ...timeAfter }] };
+  }
+  return { $or: [{ top: { $in: [true, false] } }, { top: null, ...timeAfter }] };
+};
+
+/**
+ * 复用仅以排序主键结尾的既有 Mongo 索引（避免阻塞 SORT），同时保证同键分组按 `_id` 确定性决胜。
+ * 窗口前后各多取 1 条邻接行：未劈裂同键组时 1 次查询内存重排；劈裂时仅对首/尾边界单组按 `_id` 精确重查。
+ */
+const findTieGroupOrderedPage = async <TDoc extends { _id: unknown }, TKey>({
+  baseFilter,
+  indexSort,
+  idDir,
+  skip,
+  limit,
+  getKey,
+  compareKeys,
+  buildEqCondition,
+  buildBeforeCondition,
+  fetchDocs,
+  countDocs
+}: {
+  baseFilter: FilterQuery<ChatMongoDoc>;
+  indexSort: Record<string, 1 | -1>;
+  idDir: 1 | -1;
+  skip: number;
+  limit: number;
+  getKey: (doc: TDoc) => TKey;
+  compareKeys: (a: TKey, b: TKey) => number;
+  buildEqCondition: (key: TKey) => FilterQuery<ChatMongoDoc>;
+  buildBeforeCondition: (key: TKey) => FilterQuery<ChatMongoDoc>;
+  fetchDocs: (params: {
+    filter: FilterQuery<ChatMongoDoc>;
+    sort: Record<string, 1 | -1>;
+    skip: number;
+    limit: number;
+  }) => Promise<TDoc[]>;
+  countDocs: (filter: FilterQuery<ChatMongoDoc>) => Promise<number>;
+}): Promise<TDoc[]> => {
+  if (limit <= 0) return [];
+  const hasPrev = skip > 0;
+  const fetchSkip = hasPrev ? skip - 1 : 0;
+  const fetchLimit = limit + (hasPrev ? 2 : 1);
+  const rawDocs = await fetchDocs({
+    filter: baseFilter,
+    sort: indexSort,
+    skip: fetchSkip,
+    limit: fetchLimit
+  });
+  const prevNeighbor = hasPrev ? rawDocs[0] : undefined;
+  const windowStart = hasPrev ? 1 : 0;
+  const windowDocs = rawDocs.slice(windowStart, windowStart + limit);
+  const nextNeighbor = rawDocs[windowStart + limit];
+  if (windowDocs.length === 0) return [];
+
+  const firstKey = getKey(windowDocs[0]!);
+  const lastKey = getKey(windowDocs[windowDocs.length - 1]!);
+  const leftSplit = prevNeighbor !== undefined && compareKeys(getKey(prevNeighbor), firstKey) === 0;
+  const rightSplit = nextNeighbor !== undefined && compareKeys(getKey(nextNeighbor), lastKey) === 0;
+
+  if (!leftSplit && !rightSplit) {
+    return [...windowDocs].sort((a, b) => {
+      const keyCmp = compareKeys(getKey(a), getKey(b));
+      return keyCmp !== 0 ? keyCmp : compareMongoTieId(a._id, b._id, idDir);
+    });
+  }
+
+  let offsetInFirstGroup = 0;
+  if (leftSplit) {
+    const beforeFirstCount = await countDocs({
+      $and: [baseFilter, buildBeforeCondition(firstKey)]
+    });
+    offsetInFirstGroup = Math.max(0, skip - beforeFirstCount);
+  }
+
+  if (compareKeys(firstKey, lastKey) === 0) {
+    return fetchDocs({
+      filter: { $and: [baseFilter, buildEqCondition(firstKey)] },
+      sort: { _id: idDir },
+      skip: offsetInFirstGroup,
+      limit: windowDocs.length
+    });
+  }
+
+  const firstGroupDocs = windowDocs.filter((doc) => compareKeys(getKey(doc), firstKey) === 0);
+  const lastGroupDocs = windowDocs.filter((doc) => compareKeys(getKey(doc), lastKey) === 0);
+  const middleDocs = windowDocs
+    .filter(
+      (doc) => compareKeys(getKey(doc), firstKey) !== 0 && compareKeys(getKey(doc), lastKey) !== 0
+    )
+    .sort((a, b) => {
+      const keyCmp = compareKeys(getKey(a), getKey(b));
+      return keyCmp !== 0 ? keyCmp : compareMongoTieId(a._id, b._id, idDir);
+    });
+
+  const firstSlice = leftSplit
+    ? await fetchDocs({
+        filter: { $and: [baseFilter, buildEqCondition(firstKey)] },
+        sort: { _id: idDir },
+        skip: offsetInFirstGroup,
+        limit: firstGroupDocs.length
+      })
+    : firstGroupDocs.sort((a, b) => compareMongoTieId(a._id, b._id, idDir));
+
+  const lastSlice = rightSplit
+    ? await fetchDocs({
+        filter: { $and: [baseFilter, buildEqCondition(lastKey)] },
+        sort: { _id: idDir },
+        skip: 0,
+        limit: lastGroupDocs.length
+      })
+    : lastGroupDocs.sort((a, b) => compareMongoTieId(a._id, b._id, idDir));
+
+  return [...firstSlice, ...middleDocs, ...lastSlice];
 };
 
 const CHAT_APP_LOG_BASE_PROJECTION = {
@@ -784,9 +959,15 @@ export class MongoChatRepository
         ...(endCreateTime !== undefined ? { $lte: endCreateTime } : {})
       };
     }
-    if (startUpdateTime !== undefined || endUpdateTime !== undefined) {
+    const effectiveStartUpdateTime =
+      scope.minUpdateTime !== undefined && startUpdateTime !== undefined
+        ? scope.minUpdateTime > startUpdateTime
+          ? scope.minUpdateTime
+          : startUpdateTime
+        : (startUpdateTime ?? scope.minUpdateTime);
+    if (effectiveStartUpdateTime !== undefined || endUpdateTime !== undefined) {
       filter.updateTime = {
-        ...(startUpdateTime !== undefined ? { $gte: startUpdateTime } : {}),
+        ...(effectiveStartUpdateTime !== undefined ? { $gte: effectiveStartUpdateTime } : {}),
         ...(endUpdateTime !== undefined ? { $lte: endUpdateTime } : {})
       };
     }
@@ -794,12 +975,38 @@ export class MongoChatRepository
     const [docs, total] = await this.runReadPair({
       tx,
       runFirst: () =>
-        this.model
-          .find(filter, CHAT_HISTORY_LIST_PROJECTION, readOpts)
-          .sort({ top: -1, updateTime: -1 })
-          .skip(safeOffset)
-          .limit(safeLimit)
-          .lean(),
+        findTieGroupOrderedPage<
+          Pick<
+            ChatMongoDoc,
+            | '_id'
+            | 'chatId'
+            | 'appId'
+            | 'title'
+            | 'customTitle'
+            | 'top'
+            | 'updateTime'
+            | 'hasBeenRead'
+          >,
+          HistoryGroupKey
+        >({
+          baseFilter: filter,
+          indexSort: { top: -1, updateTime: -1 },
+          idDir: -1,
+          skip: safeOffset,
+          limit: safeLimit,
+          getKey: getHistoryGroupKey,
+          compareKeys: compareHistoryGroupKeys,
+          buildEqCondition: buildHistoryGroupEqCondition,
+          buildBeforeCondition: buildHistoryGroupBeforeCondition,
+          fetchDocs: ({ filter: pageFilter, sort, skip, limit: pageLimit }) =>
+            this.model
+              .find(pageFilter, CHAT_HISTORY_LIST_PROJECTION, readOpts)
+              .sort(sort)
+              .skip(skip)
+              .limit(pageLimit)
+              .lean(),
+          countDocs: (countFilter) => this.model.countDocuments(countFilter, readOpts)
+        }),
       runSecond: () => this.model.countDocuments(filter, readOpts)
     });
 
@@ -1040,13 +1247,15 @@ export class MongoChatRepository
       ...(parsed.outLinkUid === undefined ? { outLinkUid: '' } : {})
     };
 
-    const res = await this.model.updateOne(
-      filter,
-      {
-        $set: setFields,
-        ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
-      },
-      { ...txOpts, ignoreUndefined: true }
+    const res = await this.withUniqueConflict(() =>
+      this.model.updateOne(
+        filter,
+        {
+          $set: setFields,
+          ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+        },
+        { ...txOpts, ignoreUndefined: true }
+      )
     );
     return (res.matchedCount ?? 0) > 0;
   }
@@ -1085,7 +1294,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1125,7 +1335,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1158,7 +1369,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId
+        chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: {
@@ -1232,6 +1444,27 @@ export class MongoChatRepository
       txOpts
     );
     return (res.matchedCount ?? 0) > 0 && (res.modifiedCount ?? 0) > 0;
+  }
+
+  async lockForFeedbackUpdate({
+    sourceType,
+    sourceId,
+    chatId,
+    tx
+  }: ChatRecordScope & { tx: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return false;
+    }
+    // 借内部 __v 递增触发真实文档写锁与 WiredTiger WriteConflict（timestamps: false 保持 updateTime 不变），
+    // 使 runInTransaction 自动重试并串行化同会话并发反馈，与 OceanBase SELECT ... FOR UPDATE 对齐。
+    const res = await this.model.updateOne(
+      { ...sourceFilter, chatId },
+      { $inc: { __v: 1 } },
+      { ...txOpts, strict: false }
+    );
+    return (res.matchedCount ?? 0) > 0;
   }
 
   async syncFeedbackFlags({
@@ -1445,24 +1678,70 @@ export class MongoChatRepository
       defaultLimit: DEFAULT_APP_LOG_PAGE_LIMIT,
       maxLimit: MAX_APP_LOG_PAGE_LIMIT
     });
-    const resolvedSort: Record<string, 1 | -1> = {
-      updateTime: sort.updateTime ?? -1,
-      ...(sort._id !== undefined ? { _id: sort._id } : {})
+    const hasLegacyFilteredIndex =
+      Boolean(filter.tmbIds?.length) ||
+      filter.feedbackType === 'good' ||
+      filter.feedbackType === 'bad' ||
+      filter.errorFilter === 'has_error';
+    const updateDir: 1 | -1 = sort.updateTime === 1 ? 1 : -1;
+    const idDir: 1 | -1 = sort._id === 1 || sort._id === -1 ? sort._id : updateDir;
+    const projection = {
+      ...CHAT_APP_LOG_BASE_PROJECTION,
+      appVersionId: 1
     };
 
-    const docs = await this.model
-      .find(
-        mongoFilter,
-        {
-          ...CHAT_APP_LOG_BASE_PROJECTION,
-          appVersionId: 1
-        },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
-      )
-      .sort(resolvedSort)
-      .skip(safeSkip)
-      .limit(safeLimit)
-      .lean();
+    // 既有过滤/局部索引均以 updateTime 结尾而不含 _id，且混合方向无法直接复用 (updateTime, _id) 索引；
+    // 通过单键索引扫描 + 同毫秒邻接边界决胜，既避免阻塞 SORT，又与 OceanBase (_id 副键) 严格一致。
+    let docs: Array<
+      Pick<
+        ChatMongoDoc,
+        | '_id'
+        | 'chatId'
+        | 'title'
+        | 'customTitle'
+        | 'source'
+        | 'sourceName'
+        | 'publishSource'
+        | 'updateTime'
+        | 'createTime'
+        | 'errorCount'
+        | 'outLinkUid'
+        | 'tmbId'
+        | 'metadata'
+        | 'appVersionId'
+      >
+    >;
+    if (hasLegacyFilteredIndex || idDir !== updateDir) {
+      docs = await findTieGroupOrderedPage({
+        baseFilter: mongoFilter,
+        indexSort: { updateTime: updateDir },
+        idDir,
+        skip: safeSkip,
+        limit: safeLimit,
+        getKey: (doc) => (doc.updateTime instanceof Date ? doc.updateTime.getTime() : 0),
+        compareKeys: (a, b) => (a === b ? 0 : (a < b ? -1 : 1) * updateDir),
+        buildEqCondition: (timeMs) => ({ updateTime: new Date(timeMs) }),
+        buildBeforeCondition: (timeMs) => ({
+          updateTime: updateDir === -1 ? { $gt: new Date(timeMs) } : { $lt: new Date(timeMs) }
+        }),
+        fetchDocs: ({ filter: pageFilter, sort: pageSort, skip: pageSkip, limit: pageLimit }) =>
+          this.model
+            .find(pageFilter, projection, withLocalReplicaReadOpts(readOpts, useReadReplica))
+            .sort(pageSort)
+            .skip(pageSkip)
+            .limit(pageLimit)
+            .lean(),
+        countDocs: (countFilter) =>
+          this.model.countDocuments(countFilter, withLocalReplicaReadOpts(readOpts, useReadReplica))
+      });
+    } else {
+      docs = await this.model
+        .find(mongoFilter, projection, withLocalReplicaReadOpts(readOpts, useReadReplica))
+        .sort({ updateTime: updateDir, _id: idDir })
+        .skip(safeSkip)
+        .limit(safeLimit)
+        .lean();
+    }
 
     return this.parseList(
       docs.map((doc) => ({
@@ -1506,8 +1785,9 @@ export class MongoChatRepository
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const mongoFilter = this.buildAppLogMongoFilter(filter);
-    if (mongoFilter === null) {
+    const appOid = this.tryOid(filter.appId);
+    const mongoFilter = appOid !== null ? this.buildAppLogMongoFilter(filter) : null;
+    if (mongoFilter === null || appOid === null) {
       return {
         async *[Symbol.asyncIterator]() {
           return;
@@ -1525,39 +1805,186 @@ export class MongoChatRepository
       maxLimit: 5000
     });
 
-    const cursor = this.model
-      .find(
-        mongoFilter,
-        {
-          ...CHAT_APP_LOG_BASE_PROJECTION,
-          ...(needVariables ? { variables: 1 } : {}),
-          ...(needVersionName ? { appVersionId: 1 } : {})
-        },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
-      )
-      .sort({ updateTime: -1 })
-      .limit(safeLimit)
-      .lean()
-      .cursor({ batchSize: safeBatchSize });
-
-    let closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
-      await cursor.close();
+    const hasLegacyFilteredIndex =
+      Boolean(filter.tmbIds?.length) ||
+      filter.feedbackType === 'good' ||
+      filter.feedbackType === 'bad' ||
+      filter.errorFilter === 'has_error';
+    const fullProjection: ProjectionType<ChatMongoDoc> = {
+      ...CHAT_APP_LOG_BASE_PROJECTION,
+      ...(needVariables ? { variables: 1 } : {}),
+      ...(needVersionName ? { appVersionId: 1 } : {})
     };
-
+    const localReadOpts = withLocalReplicaReadOpts(readOpts, useReadReplica);
     const parseList = (rows: readonly unknown[]) =>
       this.parseList(rows, ChatAppLogExportRowReadSchema);
 
+    const model = this.model;
+    if (!hasLegacyFilteredIndex) {
+      let cursor: { close: () => Promise<void> } | undefined;
+      let closed = false;
+      const close = async () => {
+        if (closed) return;
+        closed = true;
+        await cursor?.close();
+      };
+
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (closed) return;
+          const activeCursor = model
+            .find(mongoFilter, fullProjection, localReadOpts)
+            .sort({ updateTime: -1, _id: -1 })
+            .limit(safeLimit)
+            .lean()
+            .cursor({ batchSize: safeBatchSize });
+          cursor = activeCursor;
+          let emitted = 0;
+          try {
+            for await (const rawDoc of activeCursor) {
+              if (closed || emitted >= safeLimit) break;
+              const parsed = parseList([rawDoc]);
+              if (parsed[0] !== undefined) {
+                emitted += 1;
+                yield parsed[0];
+              }
+            }
+          } finally {
+            await close();
+          }
+        },
+        close
+      };
+    }
+
+    let closed = false;
+    const close = async () => {
+      closed = true;
+    };
+    const getDocTimeMs = (doc: { updateTime?: unknown }): number | undefined =>
+      doc.updateTime instanceof Date ? doc.updateTime.getTime() : undefined;
+    const compareExportKeyDesc = (
+      a: { _id: unknown; updateTime?: unknown },
+      b: { _id: unknown; updateTime?: unknown }
+    ): number => {
+      const timeA = getDocTimeMs(a);
+      const timeB = getDocTimeMs(b);
+      if (timeA !== timeB) {
+        if (timeA === undefined) return 1;
+        if (timeB === undefined) return -1;
+        return timeA > timeB ? -1 : 1;
+      }
+      return compareMongoTieId(a._id, b._id, -1);
+    };
+    type ExportKeyEntry = { _id: unknown; expectedTimeMs: number | undefined };
+    const hydrateByKeys = async (entries: readonly ExportKeyEntry[]) => {
+      if (closed || entries.length === 0) return [];
+      // 取键与回表之间可能发生续聊或撤赞：回表必须与原筛选条件求交并核对排序键，避免过期 ID 带回筛选外或错序版本。
+      const hydrated = await model
+        .find(
+          { $and: [mongoFilter, { _id: { $in: entries.map((entry) => entry._id) } }] },
+          fullProjection,
+          localReadOpts
+        )
+        .lean();
+      const byId = new Map<string, (typeof hydrated)[number]>();
+      for (const doc of hydrated) {
+        byId.set(toCanonicalMongoId(doc._id), doc);
+      }
+      return entries.flatMap((entry) => {
+        const doc = byId.get(toCanonicalMongoId(entry._id));
+        if (doc === undefined || getDocTimeMs(doc) !== entry.expectedTimeMs) {
+          return [];
+        }
+        return [doc];
+      });
+    };
+
+    // 过滤索引均以 updateTime 结尾而不含 _id：按批大小与剩余条数取有限键窗口以保留提前停止能力，
+    // 仅对跨界同毫秒组按精确 updateTime + _id 游标补取所需键并按需回表，避免缓存整组大字段或无界扫描。
     return {
       async *[Symbol.asyncIterator]() {
-        try {
-          for await (const rawDoc of cursor) {
-            const parsed = parseList([rawDoc]);
+        let emitted = 0;
+        let completedUpperTimeMs: number | undefined;
+        const yieldRows = async function* (entries: readonly ExportKeyEntry[]) {
+          if (closed || emitted >= safeLimit || entries.length === 0) return;
+          const hydratedRows = await hydrateByKeys(entries);
+          for (const row of hydratedRows) {
+            if (closed || emitted >= safeLimit) return;
+            const parsed = parseList([row]);
             if (parsed[0] !== undefined) {
+              emitted += 1;
               yield parsed[0];
             }
+          }
+        };
+
+        try {
+          while (!closed && emitted < safeLimit) {
+            const pageLimit = Math.min(safeBatchSize, safeLimit - emitted);
+            const windowFilter: FilterQuery<ChatMongoDoc> =
+              completedUpperTimeMs !== undefined
+                ? { $and: [mongoFilter, { updateTime: { $lt: new Date(completedUpperTimeMs) } }] }
+                : mongoFilter;
+            const rawWindow = await model
+              .find(windowFilter, { _id: 1, updateTime: 1 }, localReadOpts)
+              .sort({ updateTime: -1 })
+              .limit(pageLimit + 1)
+              .lean();
+            if (closed || rawWindow.length === 0) break;
+
+            const windowDocs = rawWindow.slice(0, pageLimit);
+            const nextNeighbor = rawWindow[pageLimit];
+            const lastTimeMs = getDocTimeMs(windowDocs[windowDocs.length - 1]!);
+            const nextTimeMs = nextNeighbor !== undefined ? getDocTimeMs(nextNeighbor) : undefined;
+            const isRightSplit = nextNeighbor !== undefined && nextTimeMs === lastTimeMs;
+
+            if (!isRightSplit) {
+              const orderedKeys = [...windowDocs].sort(compareExportKeyDesc);
+              yield* yieldRows(
+                orderedKeys.map((doc) => ({ _id: doc._id, expectedTimeMs: getDocTimeMs(doc) }))
+              );
+              if (nextNeighbor === undefined || lastTimeMs === undefined) break;
+              completedUpperTimeMs = lastTimeMs;
+              continue;
+            }
+
+            const prefixKeys = windowDocs
+              .filter((doc) => getDocTimeMs(doc) !== lastTimeMs)
+              .sort(compareExportKeyDesc);
+            yield* yieldRows(
+              prefixKeys.map((doc) => ({ _id: doc._id, expectedTimeMs: getDocTimeMs(doc) }))
+            );
+            if (closed || emitted >= safeLimit) break;
+
+            let groupLastId: unknown;
+            let hasGroupCursor = false;
+            while (!closed && emitted < safeLimit) {
+              const groupPageLimit = Math.min(safeBatchSize, safeLimit - emitted);
+              const groupFilter: FilterQuery<ChatMongoDoc> = {
+                $and: [
+                  mongoFilter,
+                  { updateTime: lastTimeMs !== undefined ? new Date(lastTimeMs) : null },
+                  ...(hasGroupCursor ? [{ _id: { $lt: groupLastId } }] : [])
+                ]
+              };
+              const groupKeyDocs = await model
+                .find(groupFilter, { _id: 1 }, localReadOpts)
+                .sort({ _id: -1 })
+                .limit(groupPageLimit)
+                .lean();
+              if (closed || groupKeyDocs.length === 0) break;
+
+              groupLastId = groupKeyDocs[groupKeyDocs.length - 1]!._id;
+              hasGroupCursor = true;
+              yield* yieldRows(
+                groupKeyDocs.map((doc) => ({ _id: doc._id, expectedTimeMs: lastTimeMs }))
+              );
+              if (groupKeyDocs.length < groupPageLimit) break;
+            }
+
+            if (lastTimeMs === undefined) break;
+            completedUpperTimeMs = lastTimeMs;
           }
         } finally {
           await close();

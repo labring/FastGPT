@@ -58,8 +58,8 @@ export class DbUniqueConflictError extends DbError {
 
 /**
  * 标记可重试的并发事务冲突异常（仅限服务端已确定回滚的场景：Mongo 112 WriteConflict /
- * TransientTransactionError，OceanBase 死锁/锁超时 1213/1205 与瞬态回滚错误码
- * 6002/6004/6210/6223，以及业务显式抛出的乐观并发冲突）。
+ * TransientTransactionError，OceanBase 死锁/锁超时 1213/1205、瞬态回滚错误码
+ * 6002/6004/6210/6223、REPEATABLE READ 快照序列化冲突 6235，以及业务显式抛出的乐观并发冲突）。
  */
 export class DbTransactionConflictError extends DbError {
   constructor(cause?: unknown, message = 'Database transaction write conflict') {
@@ -99,6 +99,32 @@ export class DbTransactionTimeoutError extends DbError {
 export class DbTransactionOutcomeUnknownError extends DbError {
   constructor(cause?: unknown, message = 'Database transaction outcome is unknown') {
     super({ message, code: 'DB_TRANSACTION_OUTCOME_UNKNOWN', cause });
+  }
+}
+
+/**
+ * 标记有界删除触及 `maxRows` 预算上限、需中止当前事务并确认零部分提交的异常。
+ * 保持 `code: 'DB_OPERATION_FAILED'` 兼容既有调用方，同时允许上层精确区分
+ * “提交前确认回滚的删除预算超限”与 `DbTransactionOutcomeUnknownError` 或其他操作失败。
+ */
+export class DbBoundedDeleteBudgetError extends DbError {
+  readonly table: string;
+  readonly maxRows: number;
+
+  constructor({
+    table,
+    maxRows,
+    message = `Bounded delete on "${table}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`,
+    cause
+  }: {
+    table: string;
+    maxRows: number;
+    message?: string;
+    cause?: unknown;
+  }) {
+    super({ message, code: 'DB_OPERATION_FAILED', cause });
+    this.table = table;
+    this.maxRows = maxRows;
   }
 }
 
@@ -453,7 +479,9 @@ export const isDbTransientConflictError = (error: unknown): boolean => {
         code === 6210 ||
         code === '6210' ||
         code === 6223 ||
-        code === '6223'
+        code === '6223' ||
+        code === 6235 ||
+        code === '6235'
     )
   ) {
     return true;

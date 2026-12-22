@@ -235,6 +235,37 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     );
   });
 
+  it('独占 ArrayBuffer 转交给真实 worker 后主线程 Buffer 已释放', async () => {
+    const text = 'exclusive buffer transfer ' + 'x'.repeat(64 * 1024);
+    const buffer = Buffer.from(new ArrayBuffer(Buffer.byteLength(text)));
+    buffer.write(text, 'utf8');
+    const result = await readRawContentFromSource({
+      source: {
+        kind: 's3',
+        sizeBytes: buffer.length,
+        metadata: {
+          filename: 'exclusive.txt',
+          extension: 'txt',
+          encoding: 'utf-8',
+          contentType: 'text/plain'
+        },
+        materialize: async () => ({
+          buffer,
+          metadata: {
+            filename: 'exclusive.txt',
+            extension: 'txt',
+            encoding: 'utf-8',
+            contentType: 'text/plain'
+          }
+        })
+      } as any
+    });
+
+    expect(result.rawText).toBe(text);
+    expect(buffer.byteLength).toBe(0);
+    expect(buffer.buffer.byteLength).toBe(0);
+  });
+
   it('流式物化不可信 External HTTP FileSource，更新读取进度并传播最终元数据', async () => {
     const text = 'external http source';
     const progress: number[] = [];

@@ -16,11 +16,11 @@ import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { isValidToolArguments } from '@fastgpt/service/core/ai/llm/request/response/normalize';
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { CompletionUsage } from 'openai/resources';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
-  CompletionFinishReason,
-  CompletionUsage
+  CompletionFinishReason
 } from '@fastgpt/global/core/ai/llm/type';
 import type { LLMRequestRecordSchemaType } from '@fastgpt/global/openapi/core/ai/api';
 
@@ -1556,6 +1556,7 @@ describe('createLLMResponse HTTP/SSE contract', () => {
             collector.emitEvent({
               type: 'llm_request_end',
               ...event,
+              finishReason: event.finishReason,
               toolCalls: event.toolCalls
             }),
           onToolRunEnd: (event) =>

@@ -17,6 +17,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
@@ -498,7 +499,7 @@ describe('createTeamDefaultGroup', () => {
       expect(getDbRuntime().dialect).toBe('oceanbase');
       expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-      // 1. 全适配组合（MemberGroup+GroupMember / Org+OrgMember / MemberGroup+ResourcePermission）在混合模式下自动路由 OceanBase
+      // 1. 全适配组合（MemberGroup+GroupMember / Org+OrgMember / MemberGroup+ResourcePermission / MemberGroup+TmpData）在混合模式下自动路由 OceanBase
       const groupDialect = await runInTransaction(async (tx) => tx.dialect, {
         repos: [MemberGroupRepoToken, GroupMemberRepoToken]
       });
@@ -508,22 +509,26 @@ describe('createTeamDefaultGroup', () => {
       const defaultGroupDialect = await runInTransaction(async (tx) => tx.dialect, {
         repos: [MemberGroupRepoToken, ResourcePermissionRepoToken]
       });
+      const memberGroupTmpDataDialect = await runInTransaction(async (tx) => tx.dialect, {
+        repos: [MemberGroupRepoToken, TmpDataRepoToken]
+      });
       expect(groupDialect).toBe('oceanbase');
       expect(orgDialect).toBe('oceanbase');
       expect(defaultGroupDialect).toBe('oceanbase');
-      expect(obTxSpy).toHaveBeenCalledTimes(3);
+      expect(memberGroupTmpDataDialect).toBe('oceanbase');
+      expect(obTxSpy).toHaveBeenCalledTimes(4);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
 
-      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 TmpDataRepository：在写前即拒绝
+      // 2. 混用 OB-capable MemberGroup 与真正 Mongo-only 的 DatasetRepository：在写前即拒绝
       const mixedAttempt = runInTransaction(async () => undefined, {
-        repos: [MemberGroupRepoToken, TmpDataRepoToken]
+        repos: [MemberGroupRepoToken, DatasetRepoToken]
       });
       await expect(mixedAttempt).rejects.toThrow(DbConfigurationError);
       await expect(mixedAttempt).rejects.toThrow(
         /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
       );
-      await expect(mixedAttempt).rejects.toThrow(/TmpDataRepository/);
-      expect(obTxSpy).toHaveBeenCalledTimes(3);
+      await expect(mixedAttempt).rejects.toThrow(/DatasetRepository/);
+      expect(obTxSpy).toHaveBeenCalledTimes(4);
       expect(mongoStartSessionSpy).not.toHaveBeenCalled();
     } finally {
       mongoStartSessionSpy.mockRestore();
