@@ -575,7 +575,8 @@ async function clearExistingCollectionDataForPromotion(
             DatasetQaTrainingRepoToken,
             DatasetDataRepoToken,
             VectorTaskRepoToken
-          ]
+          ],
+          { allowPausedByCommittedParse: true }
         );
 
         if (!step) return 'stopped';
@@ -673,7 +674,8 @@ async function executeCommittedParseLanding(
         });
         return true;
       },
-      [DatasetCollectionRepoToken]
+      [DatasetCollectionRepoToken],
+      { allowPausedByCommittedParse: true }
     );
     return false;
   }
@@ -852,7 +854,8 @@ async function promoteStagedParseChunks(
             }
             return true;
           },
-          promoteRepos
+          promoteRepos,
+          { allowPausedByCommittedParse: true }
         );
 
         if (!committed) return false;
@@ -1850,7 +1853,7 @@ async function pauseOnQuotaError({
 }
 
 async function canStartWork(
-  { ownership, teamId, scope, collection }: DocumentTrainingContext,
+  { ownership, teamId, scope }: DocumentTrainingContext,
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
@@ -1860,7 +1863,13 @@ async function canStartWork(
     datasetId: String(scope.datasetId)
   });
   if (!datasetGate?.active) return false;
-  if (datasetGate.trainingPause && !collection.training?.parse?.parseRunId) return false;
+  if (datasetGate.trainingPause) {
+    const parseState = await injectRepo(DatasetCollectionRepoToken).findActiveTrainingParseState({
+      collectionId: String(ownership.collectionId),
+      runId: ownership.runId
+    });
+    if (!parseState?.parseRunId) return false;
+  }
   try {
     if (checkDatasetCapacity) {
       await checkDatasetIndexLimit({ teamId, insertLen: 1 });
@@ -1887,7 +1896,8 @@ function writeWhileOwned<T>(
   scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,
   ownership: DatasetTrainingRun,
   write: (tx: DbSession) => Promise<T>,
-  repos: readonly DialectAwareRepoToken[]
+  repos: readonly DialectAwareRepoToken[],
+  { allowPausedByCommittedParse = false }: { allowPausedByCommittedParse?: boolean } = {}
 ) {
   class TrainingCommitGuardError extends Error {
     constructor() {
@@ -1902,6 +1912,9 @@ function writeWhileOwned<T>(
       const result = await write(tx);
       // 业务写入完成后再在提交前锁知识库文档复验删除/暂停决定：与暂停决定事务保持 collection -> dataset
       // 同序加锁；同时避免在可能等待外部或 hook 的写入阶段长时间占用知识库写锁，阻塞并发取消/权限操作。
+      // 与训练准入（dataset -> collection）存在交叉加锁顺序，冲突由 Mongo WriteConflict / OB 1213 事务重试收敛。
+      // 仅已提交暂存批次的转正路径由调用方声明 allowPausedByCommittedParse，按写前状态固定豁免；
+      // 初始暂存提交（commitTrainingParseStaging）不得携带该标志，避免新暂存批次在暂停期间提交。
       const datasetRepo = injectRepo(DatasetRepoToken);
       const lockDatasetForCommit = (allowPaused = false) =>
         datasetRepo.lockForTrainingCommit({
@@ -1910,19 +1923,10 @@ function writeWhileOwned<T>(
           allowPaused,
           tx
         });
-      let locked = await lockDatasetForCommit();
-      if (!locked) {
-        // 已提交暂存批次的转正（含 parseRunId）沿用既有语义不随团队配额暂停中止，但仍受删除决定拦截。
-        const parseState = await injectRepo(
-          DatasetCollectionRepoToken
-        ).findActiveTrainingParseState({
-          collectionId: String(ownership.collectionId),
-          runId: ownership.runId,
-          tx
-        });
-        if (!parseState?.parseRunId) throw new TrainingCommitGuardError();
-        locked = await lockDatasetForCommit(true);
-        if (!locked) throw new TrainingCommitGuardError();
+      if (!(await lockDatasetForCommit())) {
+        if (!allowPausedByCommittedParse) throw new TrainingCommitGuardError();
+        // allowPaused 仍要求 deleteTime: null，删除决定下转正批次也必须中止。
+        if (!(await lockDatasetForCommit(true))) throw new TrainingCommitGuardError();
       }
       return result;
     },

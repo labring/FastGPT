@@ -1105,6 +1105,148 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     }
   }, 25_000);
 
+  it('finishes promoting a committed batch while a persisted trainingPause decision remains active', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext();
+      const { collectionId } = await createCollection('persisted-pause-promote.csv');
+
+      const parseRunId = 'persisted-pause-promote-run';
+      await stagingRepo.createMany({
+        items: buildStructuredChunks(600).map((chunk, seq) => ({
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          parseRunId,
+          seq,
+          q: chunk.q,
+          a: chunk.a,
+          chunkIndex: seq,
+          indexStatus: DatasetDataIndexStageEnum.index as const,
+          createdAt: new Date()
+        }))
+      });
+      await colRepo.claimTrainingRun({ collectionId, runId: 'seed-run' });
+      await colRepo.commitTrainingParseStaging({
+        collectionId,
+        runId: 'seed-run',
+        parseRunId,
+        stagedCount: 600
+      });
+
+      // 直接持久化团队暂停决定且不调用 drain 清除，确保整个搬运与末页 completeTrainingParse 提交期间暂停决定持续生效。
+      const pausedAt = new Date();
+      await datasetRepo.setTeamTrainingPause({
+        teamId: String(root.teamId),
+        status: 'paused_capacity',
+        pausedAt
+      });
+
+      mockGetVectors.mockClear();
+      await enqueueDatasetTrainingBatch({
+        teamId: String(root.teamId),
+        collectionIds: [collectionId]
+      });
+      await initDatasetTrainingWorker();
+
+      await vi.waitFor(
+        async () => {
+          const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+          expect(col?.training?.parse).toBeUndefined();
+        },
+        { timeout: 20_000 }
+      );
+
+      expect(await countDatasetDataDocs({ collectionId })).toBe(600);
+      expect(
+        (
+          await stagingRepo.listBatchForPromotion({
+            teamId: String(root.teamId),
+            datasetId,
+            collectionId,
+            parseRunId,
+            limit: 10
+          })
+        ).items
+      ).toHaveLength(0);
+      // 已提交暂存转正不受暂停阻断，但暂停决定本身保持未清除，后续索引阶段仍被暂停守卫拦截。
+      expect(await datasetRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual({
+        status: 'paused_capacity',
+        pausedAt
+      });
+      expect(mockGetVectors).not.toHaveBeenCalled();
+    } finally {
+      await redis.close();
+    }
+  }, 25_000);
+
+  it('rejects a new staging commit when a team pause decision is persisted before commit and cleans uncommitted staging', async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
+    const colRepo = injectRepo(DatasetCollectionRepoToken);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const pausedAt = new Date();
+    let pauseInjected = false;
+    let commitCalls = 0;
+
+    repoHooks.onStagingCreateMany = async (orig, params) => {
+      const inserted = await orig(params);
+      if (!pauseInjected) {
+        pauseInjected = true;
+        await datasetRepo.setTeamTrainingPause({
+          teamId: String(params.items[0].teamId),
+          status: 'paused_unpaid',
+          pausedAt
+        });
+      }
+      return inserted;
+    };
+    repoHooks.onCommitTrainingParseStaging = async (orig, params) => {
+      commitCalls += 1;
+      return orig(params);
+    };
+    vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
+      title: 'paused-new-staging.csv',
+      rawText: '',
+      importedTable: { chunks: buildStructuredChunks(20), rawTextLength: 400 }
+    });
+
+    try {
+      const { root, datasetId, createCollection } = await createStagingTestContext();
+      const { collectionId } = await createCollection('paused-new-staging.csv');
+
+      await initDatasetTrainingWorker();
+
+      await vi.waitFor(
+        async () => {
+          expect(pauseInjected).toBe(true);
+          expect(commitCalls).toBe(1);
+          expect(
+            await stagingRepo.deleteBatchByScope({
+              scope: { teamId: String(root.teamId), datasetId, collectionId }
+            })
+          ).toBe(0);
+        },
+        { timeout: 15_000 }
+      );
+
+      const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+      expect(col?.training?.parse).toEqual({ status: 'active' });
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+      expect(await datasetRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual({
+        status: 'paused_unpaid',
+        pausedAt
+      });
+    } finally {
+      await redis.close();
+    }
+  }, 25_000);
+
   it('refuses to complete parse when committed parseRunId has missing leading or trailing staged chunks (sequence gap / count mismatch)', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
