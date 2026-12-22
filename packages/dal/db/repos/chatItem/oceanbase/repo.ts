@@ -1399,12 +1399,14 @@ export class OceanBaseChatItemRepository
       return [];
     }
 
+    const truncatedOffset =
+      offset !== undefined && Number.isFinite(offset) ? Math.trunc(offset) : undefined;
     const safeOffset =
-      offset !== undefined && Number.isFinite(offset) && offset > 0
-        ? Math.trunc(offset)
-        : undefined;
+      truncatedOffset !== undefined && truncatedOffset > 0 ? truncatedOffset : undefined;
+    const truncatedLimit =
+      limit !== undefined && Number.isFinite(limit) ? Math.trunc(limit) : undefined;
     const targetLimit =
-      limit !== undefined && Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined;
+      truncatedLimit !== undefined && truncatedLimit > 0 ? truncatedLimit : undefined;
     const safeOffsetBig = safeOffset !== undefined ? BigInt(safeOffset) : 0n;
     if (safeOffset !== undefined && safeOffsetBig >= OCEANBASE_INT64_MAX) {
       return [];
@@ -2261,8 +2263,10 @@ export class OceanBaseChatItemRepository
       .where('delete_time', 'is', null);
     if (scope.teamId !== undefined) query = query.where('team_id', '=', scope.teamId);
     query = query.orderBy('_id', 'desc');
-    if (limit !== undefined && Number.isFinite(limit) && limit > 0) {
-      const limitBig = BigInt(Math.trunc(limit));
+    const truncatedLimit =
+      limit !== undefined && Number.isFinite(limit) ? Math.trunc(limit) : undefined;
+    if (truncatedLimit !== undefined && truncatedLimit > 0) {
+      const limitBig = BigInt(truncatedLimit);
       const clampedLimit = limitBig > OCEANBASE_INT64_MAX ? OCEANBASE_INT64_MAX : limitBig;
       query = query.limit(
         clampedLimit <= BigInt(Number.MAX_SAFE_INTEGER)

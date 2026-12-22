@@ -1,4 +1,11 @@
-import { Mongoose, Schema, Types, type Model } from 'mongoose';
+import {
+  Mongoose,
+  Schema,
+  Types,
+  type FilterQuery,
+  type Model,
+  type ProjectionType
+} from 'mongoose';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
@@ -27,6 +34,7 @@ import {
   createMongoTestHarness,
   createOceanBaseExplainCapture,
   getCurrentMongoServerTime,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
@@ -4746,6 +4754,465 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(multiRows.map((row) => row.chatId)).toEqual(['meta-empty', 'meta-null-ip']);
         }
       }, 120_000);
+
+      it('streams filtered app log exports across tie-group boundaries with bounded queries and exact parity', async () => {
+        const chatRepo = injectRepo(ChatRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const exportAppId = createEntityId();
+        const baseTime = new Date('2026-12-10T10:00:00.000Z');
+        const idPrefix = createEntityId().slice(0, 16);
+        const makeId = (n: number) => `${idPrefix}${n.toString(16).padStart(8, '0')}`;
+
+        const insertExportRow = async (opts: {
+          id: string;
+          chatId: string;
+          updateTime: Date;
+          variables: Record<string, unknown>;
+        }) => {
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatCollectionName,
+              row: {
+                _id: new Types.ObjectId(opts.id),
+                chatId: opts.chatId,
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                sourceType: ChatSourceTypeEnum.app,
+                appId: new Types.ObjectId(exportAppId),
+                source: ChatSourceEnum.online,
+                title: '',
+                variables: opts.variables,
+                errorCount: 0,
+                createTime: opts.updateTime,
+                updateTime: opts.updateTime
+              }
+            });
+          } else {
+            await ctx.insertRawRow({
+              table: ChatTableName,
+              row: {
+                _id: opts.id,
+                chat_id: Buffer.from(opts.chatId, 'utf8'),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: exportAppId,
+                source: ChatSourceEnum.online,
+                title: '',
+                title_is_null: 0,
+                variables: sqlOceanBaseJson(opts.variables),
+                error_count: 0,
+                summary_llm_input_tokens: 0,
+                summary_llm_output_tokens: 0,
+                create_time: opts.updateTime,
+                update_time: opts.updateTime
+              }
+            });
+          }
+        };
+
+        await insertExportRow({
+          id: makeId(90),
+          chatId: 'exp-newer',
+          updateTime: new Date(baseTime.getTime() + 1000),
+          variables: { tag: 'newer' }
+        });
+        for (const n of [4, 1, 6, 2, 5, 3]) {
+          await insertExportRow({
+            id: makeId(n),
+            chatId: `exp-tie-${n}`,
+            updateTime: baseTime,
+            variables: { tag: `tie-${n}` }
+          });
+        }
+        await insertExportRow({
+          id: makeId(80),
+          chatId: 'exp-older-1',
+          updateTime: new Date(baseTime.getTime() - 1000),
+          variables: { tag: 'older-1' }
+        });
+        await insertExportRow({
+          id: makeId(70),
+          chatId: 'exp-older-2',
+          updateTime: new Date(baseTime.getTime() - 2000),
+          variables: { tag: 'older-2' }
+        });
+
+        const filter: ChatAppLogFilter = {
+          appId: exportAppId,
+          dateStart: new Date(baseTime.getTime() - HOUR_MS),
+          dateEnd: new Date(baseTime.getTime() + HOUR_MS),
+          tmbIds: [tmbId]
+        };
+
+        const runExport = (opts: {
+          limit: number;
+          batchSize: number;
+          cursor?: ChatAppLogFilter['cursor'];
+        }) =>
+          Array.fromAsync(
+            chatRepo.openAppLogExportStream({
+              filter: opts.cursor ? { ...filter, cursor: opts.cursor } : filter,
+              needVersionName: false,
+              needVariables: true,
+              limit: opts.limit,
+              batchSize: opts.batchSize
+            })
+          );
+
+        expect((await runExport({ limit: 1, batchSize: 2 })).map((r) => r.chatId)).toEqual([
+          'exp-newer'
+        ]);
+        const top3 = await runExport({ limit: 3, batchSize: 2 });
+        expect(top3.map((r) => r.chatId)).toEqual(['exp-newer', 'exp-tie-6', 'exp-tie-5']);
+        expect(top3.map((r) => r.variables)).toEqual([
+          { tag: 'newer' },
+          { tag: 'tie-6' },
+          { tag: 'tie-5' }
+        ]);
+        expect((await runExport({ limit: 5, batchSize: 2 })).map((r) => r.chatId)).toEqual([
+          'exp-newer',
+          'exp-tie-6',
+          'exp-tie-5',
+          'exp-tie-4',
+          'exp-tie-3'
+        ]);
+        const fullRows = await runExport({ limit: 20, batchSize: 2 });
+        expect(fullRows.map((r) => r.chatId)).toEqual([
+          'exp-newer',
+          'exp-tie-6',
+          'exp-tie-5',
+          'exp-tie-4',
+          'exp-tie-3',
+          'exp-tie-2',
+          'exp-tie-1',
+          'exp-older-1',
+          'exp-older-2'
+        ]);
+        const afterTie5 = await runExport({
+          limit: 3,
+          batchSize: 2,
+          cursor: { id: top3[2]!._id, timestamp: baseTime.getTime() }
+        });
+        expect(afterTie5.map((r) => r.chatId)).toEqual(['exp-tie-4', 'exp-tie-3', 'exp-tie-2']);
+
+        const earlyStream = chatRepo.openAppLogExportStream({
+          filter,
+          needVersionName: false,
+          needVariables: true,
+          limit: 5,
+          batchSize: 2
+        });
+        const earlyIds: string[] = [];
+        for await (const row of earlyStream) {
+          earlyIds.push(row.chatId);
+          await earlyStream.close();
+        }
+        expect(earlyIds).toEqual(['exp-newer']);
+
+        if (backend.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+            chatMongoCollection
+          );
+          const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
+          const findCalls: unknown[][] = [];
+          const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
+            findCalls.push(args);
+            return origFind(...args) as ReturnType<typeof model.find>;
+          });
+          try {
+            const spyRows = await runExport({ limit: 3, batchSize: 2 });
+            expect(spyRows.map((r) => r.chatId)).toEqual(['exp-newer', 'exp-tie-6', 'exp-tie-5']);
+            // Window (keys only), prefix hydrate (1 row), tie-group keys ({ _id: 1 }), tie-group hydrate (2 rows).
+            expect(findCalls).toHaveLength(4);
+            expect(findCalls[0]?.[1]).toEqual({ _id: 1, updateTime: 1 });
+            expect(findCalls[2]?.[1]).toEqual({ _id: 1 });
+            expect(findCalls[1]?.[1]).toMatchObject({ variables: 1 });
+            expect(findCalls[3]?.[1]).toMatchObject({ variables: 1 });
+          } finally {
+            findSpy.mockRestore();
+          }
+        }
+      });
+
+      if (backend.dialect === 'mongo') {
+        it('handles a 100,001-row same-ms filtered export with small limit and keeps error-filter early stop', async () => {
+          const chatRepo = injectRepo(ChatRepoToken);
+          const model = getDbRuntime().bindMongoModel<ChatMongoDoc, Model<ChatMongoDoc>>(
+            chatMongoCollection
+          );
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const hugeAppId = createEntityId();
+          const errAppId = createEntityId();
+          const hugeTime = new Date('2026-12-11T12:00:00.000Z');
+          const prefix = createEntityId().slice(0, 16);
+          const makeSeqId = (n: number) => `${prefix}${n.toString(16).padStart(8, '0')}`;
+          const teamOid = new Types.ObjectId(teamId);
+          const tmbOid = new Types.ObjectId(tmbId);
+          const hugeAppOid = new Types.ObjectId(hugeAppId);
+          const errAppOid = new Types.ObjectId(errAppId);
+
+          try {
+            const totalSameMs = 100_001;
+            const insertChunkSize = 10_000;
+            for (let start = 0; start < totalSameMs; start += insertChunkSize) {
+              const end = Math.min(totalSameMs, start + insertChunkSize);
+              const batch = Array.from({ length: end - start }, (_, offset) => {
+                const idx = start + offset;
+                return {
+                  _id: new Types.ObjectId(makeSeqId(idx)),
+                  chatId: `huge-${idx}`,
+                  teamId: teamOid,
+                  tmbId: tmbOid,
+                  sourceType: ChatSourceTypeEnum.app,
+                  appId: hugeAppOid,
+                  source: ChatSourceEnum.online,
+                  title: '',
+                  variables: { pad: 'v' },
+                  errorCount: 0,
+                  createTime: hugeTime,
+                  updateTime: hugeTime
+                };
+              });
+              await model.collection.insertMany(batch, { ordered: false });
+            }
+            await model.collection.insertMany(
+              [
+                {
+                  _id: new Types.ObjectId(makeSeqId(totalSameMs + 1)),
+                  chatId: 'huge-older-1',
+                  teamId: teamOid,
+                  tmbId: tmbOid,
+                  sourceType: ChatSourceTypeEnum.app,
+                  appId: hugeAppOid,
+                  source: ChatSourceEnum.online,
+                  title: '',
+                  variables: { pad: 'old-1' },
+                  errorCount: 0,
+                  createTime: new Date(hugeTime.getTime() - 1000),
+                  updateTime: new Date(hugeTime.getTime() - 1000)
+                },
+                {
+                  _id: new Types.ObjectId(makeSeqId(totalSameMs + 2)),
+                  chatId: 'huge-older-2',
+                  teamId: teamOid,
+                  tmbId: tmbOid,
+                  sourceType: ChatSourceTypeEnum.app,
+                  appId: hugeAppOid,
+                  source: ChatSourceEnum.online,
+                  title: '',
+                  variables: { pad: 'old-2' },
+                  errorCount: 0,
+                  createTime: new Date(hugeTime.getTime() - 2000),
+                  updateTime: new Date(hugeTime.getTime() - 2000)
+                }
+              ],
+              { ordered: false }
+            );
+
+            const hugeFilter: ChatAppLogFilter = {
+              appId: hugeAppId,
+              dateStart: new Date(hugeTime.getTime() - HOUR_MS),
+              dateEnd: new Date(hugeTime.getTime() + HOUR_MS),
+              tmbIds: [tmbId]
+            };
+
+            const origFind1 = model.find.bind(model) as (...args: unknown[]) => unknown;
+            const findCalls: unknown[][] = [];
+            const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
+              findCalls.push(args);
+              return origFind1(...args) as ReturnType<typeof model.find>;
+            });
+            try {
+              const limit1 = await Array.fromAsync(
+                chatRepo.openAppLogExportStream({
+                  filter: hugeFilter,
+                  needVersionName: false,
+                  needVariables: true,
+                  limit: 1,
+                  batchSize: 1000
+                })
+              );
+              expect(limit1.map((r) => r.chatId)).toEqual(['huge-100000']);
+              expect(limit1[0]?.variables).toEqual({ pad: 'v' });
+              expect(findCalls).toHaveLength(3);
+              expect(findCalls[0]?.[1]).toEqual({ _id: 1, updateTime: 1 });
+              expect(findCalls[1]?.[1]).toEqual({ _id: 1 });
+              const hydrateFilter1 = findCalls[2]?.[0] as {
+                _id?: { $in?: unknown[] };
+              };
+              expect(hydrateFilter1._id?.$in).toHaveLength(1);
+            } finally {
+              findSpy.mockRestore();
+            }
+
+            const limit3 = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: hugeFilter,
+                needVersionName: false,
+                needVariables: true,
+                limit: 3,
+                batchSize: 1000
+              })
+            );
+            expect(limit3.map((r) => r.chatId)).toEqual([
+              'huge-100000',
+              'huge-99999',
+              'huge-99998'
+            ]);
+
+            await model.collection.insertOne({
+              _id: new Types.ObjectId(makeSeqId(totalSameMs + 3)),
+              chatId: 'huge-newer',
+              teamId: teamOid,
+              tmbId: tmbOid,
+              sourceType: ChatSourceTypeEnum.app,
+              appId: hugeAppOid,
+              source: ChatSourceEnum.online,
+              title: '',
+              variables: { pad: 'newer' },
+              errorCount: 0,
+              createTime: new Date(hugeTime.getTime() + 1000),
+              updateTime: new Date(hugeTime.getTime() + 1000)
+            });
+
+            const withNewer = await Array.fromAsync(
+              chatRepo.openAppLogExportStream({
+                filter: hugeFilter,
+                needVersionName: false,
+                needVariables: true,
+                limit: 3,
+                batchSize: 1000
+              })
+            );
+            expect(withNewer.map((r) => r.chatId)).toEqual([
+              'huge-newer',
+              'huge-100000',
+              'huge-99999'
+            ]);
+
+            // Early close after yielding the prefix row must not query the 100,001-row tie group.
+            const closeSpy = vi.spyOn(model, 'find');
+            try {
+              const stream = chatRepo.openAppLogExportStream({
+                filter: hugeFilter,
+                needVersionName: false,
+                needVariables: true,
+                limit: 3,
+                batchSize: 1000
+              });
+              const got: string[] = [];
+              for await (const row of stream) {
+                got.push(row.chatId);
+                await stream.close();
+              }
+              expect(got).toEqual(['huge-newer']);
+              expect(closeSpy.mock.calls).toHaveLength(2);
+            } finally {
+              closeSpy.mockRestore();
+            }
+
+            // Dispersed error-filter early-stop plan regression (10,000 normal + 1,000 error, limit=7).
+            const totalErrDataset = 11_000;
+            const errStartMs = hugeTime.getTime() - 20_000_000;
+            for (let start = 0; start < totalErrDataset; start += 5_500) {
+              const end = Math.min(totalErrDataset, start + 5_500);
+              const batch = Array.from({ length: end - start }, (_, offset) => {
+                const idx = start + offset;
+                const ts = new Date(errStartMs + idx * 1000);
+                return {
+                  _id: new Types.ObjectId(),
+                  chatId: `err-ds-${idx}`,
+                  teamId: teamOid,
+                  tmbId: tmbOid,
+                  sourceType: ChatSourceTypeEnum.app,
+                  appId: errAppOid,
+                  source: ChatSourceEnum.online,
+                  title: '',
+                  errorCount: idx % 11 === 10 ? 1 : 0,
+                  createTime: ts,
+                  updateTime: ts
+                };
+              });
+              await model.collection.insertMany(batch, { ordered: false });
+            }
+
+            const errFilter: ChatAppLogFilter = {
+              appId: errAppId,
+              dateStart: new Date(errStartMs - 1000),
+              dateEnd: new Date(errStartMs + totalErrDataset * 1000 + 1000),
+              errorFilter: 'has_error'
+            };
+            let capturedFilter: FilterQuery<ChatMongoDoc> | undefined;
+            let capturedProjection: ProjectionType<ChatMongoDoc> | undefined;
+            let capturedSort: Record<string, 1 | -1> | undefined;
+            let capturedLimit: number | undefined;
+            const origFind = model.find.bind(model) as (...args: unknown[]) => unknown;
+            const errSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
+              const isFirst = capturedFilter === undefined;
+              if (isFirst) {
+                capturedFilter = args[0] as FilterQuery<ChatMongoDoc>;
+                capturedProjection = args[1] as ProjectionType<ChatMongoDoc>;
+              }
+              const q = origFind(...args) as {
+                sort: (s: Record<string, 1 | -1>) => unknown;
+                limit: (n: number) => unknown;
+              };
+              if (isFirst) {
+                const origSort = q.sort.bind(q);
+                q.sort = (s) => {
+                  capturedSort = s;
+                  return origSort(s);
+                };
+                const origLimit = q.limit.bind(q);
+                q.limit = (n) => {
+                  capturedLimit = n;
+                  return origLimit(n);
+                };
+              }
+              return q as ReturnType<typeof model.find>;
+            });
+            let exportedErrIds: string[] = [];
+            try {
+              const rows = await Array.fromAsync(
+                chatRepo.openAppLogExportStream({
+                  filter: errFilter,
+                  needVersionName: false,
+                  needVariables: false,
+                  limit: 7,
+                  batchSize: 1000
+                })
+              );
+              exportedErrIds = rows.map((r) => r.chatId);
+            } finally {
+              errSpy.mockRestore();
+            }
+            expect(exportedErrIds).toEqual([
+              'err-ds-10999',
+              'err-ds-10988',
+              'err-ds-10977',
+              'err-ds-10966',
+              'err-ds-10955',
+              'err-ds-10944',
+              'err-ds-10933'
+            ]);
+            expect(capturedLimit).toBe(8);
+            const rawErrExplain = await model
+              .find(capturedFilter!, capturedProjection!)
+              .sort(capturedSort!)
+              .limit(capturedLimit!)
+              .explain('executionStats');
+            const errPlan = inspectMongoExplainResult(rawErrExplain);
+            expect(errPlan.hasCollscan).toBe(false);
+            expect(errPlan.hasSort).toBe(false);
+            expect(errPlan.explain.executionStats.totalDocsExamined).toBeLessThan(200);
+          } finally {
+            await model.collection.deleteMany({ appId: { $in: [hugeAppOid, errAppOid] } });
+          }
+        }, 120_000);
+      }
     });
   }
 });

@@ -3258,6 +3258,98 @@ describe('ChatItemRepository behavioral contract suite', () => {
           limit: 0
         });
         expect(zeroLimit.map((item) => item.dataId)).toEqual(['m-2']);
+
+        const fractionalZeroLimitWithOffset = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1,
+          limit: 0.5
+        });
+        expect(fractionalZeroLimitWithOffset.map((item) => item.dataId)).toEqual(['m-2']);
+
+        const fractionalZeroOffsetAndLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 0.5,
+          limit: 0.5
+        });
+        expect(fractionalZeroOffsetAndLimit.map((item) => item.dataId)).toEqual(['m-1', 'm-2']);
+
+        const overflowOffsetFractionalLimit = await repo.listByChat({
+          ...scope,
+          fields: ['dataId'],
+          sortDirection: 'asc',
+          offset: 1e20,
+          limit: 0.5
+        });
+        expect(overflowOffsetFractionalLimit).toEqual([]);
+      });
+
+      it('treats 0 < limit < 1 as unlimited in listActiveWorkflowBuilderVersionItems', async () => {
+        const repo = injectRepo(ChatItemRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const scope = {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: 'wf-builder-fractional-limit-chat'
+        };
+
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              ...scope,
+              dataId: 'prev-a',
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content: 'a' } }]
+            },
+            {
+              teamId,
+              tmbId,
+              ...scope,
+              dataId: 'prev-b',
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content: 'b' } }]
+            }
+          ]
+        });
+        expect(
+          await repo.prependWorkflowBuilderVersionIfAbsent({
+            ...scope,
+            tmbId,
+            dataId: 'prev-a',
+            version: makeWorkflowBuilderVersion(1)
+          })
+        ).toBe(true);
+        expect(
+          await repo.prependWorkflowBuilderVersionIfAbsent({
+            ...scope,
+            tmbId,
+            dataId: 'prev-b',
+            version: makeWorkflowBuilderVersion(2)
+          })
+        ).toBe(true);
+
+        const fractionalZero = await repo.listActiveWorkflowBuilderVersionItems({
+          ...scope,
+          teamId,
+          tmbId,
+          limit: 0.5
+        });
+        expect(fractionalZero.map((item) => item.dataId)).toEqual(['prev-b', 'prev-a']);
+
+        const fractionalOne = await repo.listActiveWorkflowBuilderVersionItems({
+          ...scope,
+          teamId,
+          tmbId,
+          limit: 1.9
+        });
+        expect(fractionalOne.map((item) => item.dataId)).toEqual(['prev-b']);
       });
 
       it('guards INT64 LIMIT/OFFSET overflow and uses fg_chatitem_src_app_chat_id for includeDeleted desc', async () => {
