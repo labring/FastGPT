@@ -38,7 +38,8 @@ import {
   TeamDatasetCreatePermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { findPendingS3TTLKeys, registerS3TTL } from '@fastgpt/service/common/s3/utils';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
 import * as resourcePerm from '@fastgpt/service/support/permission/app/resource';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
@@ -373,45 +374,88 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
 
         // 受管 S3 头像空白应用创建声明 [AppRepoToken, ResourcePermissionRepoToken, AppVersionRepoToken, S3TtlRepoToken]，
         // 四个仓储均已支持 OceanBase，应在混合模式下直接走 OB 事务成功提交并带 S3TtlRepoToken 参与刷新。
-        const s3OkCallIndex = txCalls.length;
-        const s3TtlCountBefore = mockObS3TtlQueries.length;
-        const appInsertCountBefore = mockObAppInserts.length;
-        const versionInsertCountBefore = mockObVersionInserts.length;
-        const s3CreateOk = await Call(appCreateHandler, {
-          auth: owner,
-          body: {
-            name: 'hybrid-s3-app',
-            type: AppTypeEnum.simple,
-            avatar: managedAvatarUrl,
-            nodes: []
-          }
+        // 仅在本子用例内挂载 S3AvatarSource 原型上的真实 TTL 方法，避免全局 mock 的 no-op refreshAvatar 跳过 s3_ttls 写入。
+        const baseAvatarSource = getS3AvatarSource();
+        const avatarSourceMock = vi.mocked(getS3AvatarSource);
+        const origAvatarSourceImpl = avatarSourceMock.getMockImplementation();
+        const wrappedAvatarSource: S3AvatarSource = Object.assign(Object.create(baseAvatarSource), {
+          removeAvatarTTL: S3AvatarSource.prototype.removeAvatarTTL,
+          scheduleAvatarDeletion: S3AvatarSource.prototype.scheduleAvatarDeletion,
+          deleteAvatar: S3AvatarSource.prototype.deleteAvatar,
+          refreshAvatar: S3AvatarSource.prototype.refreshAvatar
         });
-        expect(s3CreateOk.code, JSON.stringify(s3CreateOk)).toBe(200);
-        const s3CreateAppId = String(s3CreateOk.data);
-        const s3CreateTx = txCalls
-          .slice(s3OkCallIndex)
-          .find((c) => c.repos.includes(S3TtlRepoToken));
-        expect(s3CreateTx).toBeDefined();
-        expect(s3CreateTx!.callbackRan).toBe(true);
-        expect(s3CreateTx!.repos).toEqual([
-          AppRepoToken,
-          ResourcePermissionRepoToken,
-          AppVersionRepoToken,
-          S3TtlRepoToken
-        ]);
-        expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
-        if (sharedObUrl) {
-          const createdS3App = await injectRepo(AppRepoToken).findById({ id: s3CreateAppId });
-          expect(createdS3App?.name).toBe('hybrid-s3-app');
-          expect(createdS3App?.avatar).toBe(managedAvatarUrl);
-          const createdS3Version = await injectRepo(AppVersionRepoToken).findLatestByAppId({
-            appId: s3CreateAppId
+        const refreshAvatarSpy = vi.spyOn(wrappedAvatarSource, 'refreshAvatar');
+        avatarSourceMock.mockImplementation(() => wrappedAvatarSource);
+        try {
+          if (sharedObUrl) {
+            await registerS3TTL({
+              key: managedAvatarKey,
+              bucketName: 'public',
+              expiredTime: new Date(Date.now() + 60_000)
+            });
+            expect(
+              await findPendingS3TTLKeys({ keys: [managedAvatarKey], bucketName: 'public' })
+            ).toEqual([managedAvatarKey]);
+          }
+          const s3OkCallIndex = txCalls.length;
+          const s3TtlCountBefore = mockObS3TtlQueries.length;
+          const appInsertCountBefore = mockObAppInserts.length;
+          const versionInsertCountBefore = mockObVersionInserts.length;
+          const s3CreateOk = await Call(appCreateHandler, {
+            auth: owner,
+            body: {
+              name: 'hybrid-s3-app',
+              type: AppTypeEnum.simple,
+              avatar: managedAvatarUrl,
+              nodes: []
+            }
           });
-          expect(createdS3Version?.appId).toBe(s3CreateAppId);
-        } else {
-          expect(mockObAppInserts).toHaveLength(appInsertCountBefore + 1);
-          expect(mockObVersionInserts).toHaveLength(versionInsertCountBefore + 1);
-          expect(mockObS3TtlQueries.length).toBeGreaterThan(s3TtlCountBefore);
+          expect(s3CreateOk.code, JSON.stringify(s3CreateOk)).toBe(200);
+          const s3CreateAppId = String(s3CreateOk.data);
+          const s3CreateTx = txCalls
+            .slice(s3OkCallIndex)
+            .find((c) => c.repos.includes(S3TtlRepoToken));
+          expect(s3CreateTx).toBeDefined();
+          expect(s3CreateTx!.callbackRan).toBe(true);
+          expect(s3CreateTx!.repos).toEqual([
+            AppRepoToken,
+            ResourcePermissionRepoToken,
+            AppVersionRepoToken,
+            S3TtlRepoToken
+          ]);
+          expect(refreshAvatarSpy).toHaveBeenCalledWith(
+            managedAvatarUrl,
+            undefined,
+            expect.anything()
+          );
+          expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
+          if (sharedObUrl) {
+            const createdS3App = await injectRepo(AppRepoToken).findById({ id: s3CreateAppId });
+            expect(createdS3App?.name).toBe('hybrid-s3-app');
+            expect(createdS3App?.avatar).toBe(managedAvatarUrl);
+            const createdS3Version = await injectRepo(AppVersionRepoToken).findLatestByAppId({
+              appId: s3CreateAppId
+            });
+            expect(createdS3Version?.appId).toBe(s3CreateAppId);
+            expect(
+              await findPendingS3TTLKeys({ keys: [managedAvatarKey], bucketName: 'public' })
+            ).toEqual([]);
+          } else {
+            expect(mockObAppInserts).toHaveLength(appInsertCountBefore + 1);
+            expect(mockObVersionInserts).toHaveLength(versionInsertCountBefore + 1);
+            const s3TtlQueriesForCreate = mockObS3TtlQueries.slice(s3TtlCountBefore);
+            expect(s3TtlQueriesForCreate.length).toBeGreaterThan(0);
+            expect(
+              s3TtlQueriesForCreate.some((q) =>
+                q.sql.trim().toLowerCase().startsWith('delete from `s3_ttls`')
+              )
+            ).toBe(true);
+          }
+        } finally {
+          refreshAvatarSpy.mockRestore();
+          if (origAvatarSourceImpl) {
+            avatarSourceMock.mockImplementation(origAvatarSourceImpl);
+          }
         }
 
         // 存在未命中目录的模型引用时需声明 Mongo-only 的 AIModelRepoToken，必须在 S3 头像复制与事务回调前 fail-closed。

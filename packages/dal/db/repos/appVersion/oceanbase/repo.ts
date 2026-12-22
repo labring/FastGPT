@@ -1483,11 +1483,25 @@ export class OceanBaseAppVersionRepository
       return 0;
     }
 
+    const notExistsAliveParentVersion = (
+      eb: ExpressionBuilder<AppVersionDatabase, typeof AppVersionResourceTableName>
+    ) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom(`${AppVersionTableName} as v`)
+            .select(sql.lit(1).as('one'))
+            .whereRef('v._id', '=', `${AppVersionResourceTableName}.version_id`)
+            .where('v.app_id', '=', normalizedAppId)
+        )
+      );
+
     // 调用方显式传入事务时保留单事务原子性，供编排层统一提交或回滚。
     if (tx !== undefined) {
       return writeTx.run(async (exec) => {
         // 先删主表再删子表：既与所有更新路径保持父表优先锁序防 AB-BA 死锁、避免拉全量版本 ID 进内存，
-        // 又保证主表缺失时仍清理同应用孤儿资源索引并返回主表实际删除行数。
+        // 又通过 NOT EXISTS 存活父版本守卫避免 READ-COMMITTED 下并发新提交版本的资源索引被误删，
+        // 同时保证主表缺失时仍清理同应用孤儿资源索引并返回主表实际删除行数。
         const res = await exec
           .deleteFrom(AppVersionTableName)
           .where('app_id', '=', normalizedAppId)
@@ -1496,6 +1510,7 @@ export class OceanBaseAppVersionRepository
         await exec
           .deleteFrom(AppVersionResourceTableName)
           .where('app_id', '=', normalizedAppId)
+          .where(notExistsAliveParentVersion)
           .execute();
         return deletedCount;
       });
@@ -1651,18 +1666,7 @@ export class OceanBaseAppVersionRepository
           .deleteFrom(AppVersionResourceTableName)
           .where('app_id', '=', normalizedAppId)
           .where((eb) =>
-            eb.and([
-              buildResourceKeyFilter(eb, orphanRows),
-              eb.not(
-                eb.exists(
-                  eb
-                    .selectFrom(`${AppVersionTableName} as v`)
-                    .select(sql.lit(1).as('one'))
-                    .whereRef('v._id', '=', `${AppVersionResourceTableName}.version_id`)
-                    .where('v.app_id', '=', normalizedAppId)
-                )
-              )
-            ])
+            eb.and([buildResourceKeyFilter(eb, orphanRows), notExistsAliveParentVersion(eb)])
           )
           .executeTakeFirst();
         return Number(res.numDeletedRows ?? 0n);

@@ -7,7 +7,6 @@ import resumeInheritHandler from '@/pages/api/core/ai/skill/resumeInheritPermiss
 import updateHandler from '@/pages/api/core/ai/skill/update';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -75,119 +74,109 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     await closeDbRuntime();
     configureDalRuntime({ dialect: 'mongo' });
     const defaultGroup = await ensureHybridAuthDefaultGroup(String(owner.teamId));
-    const authMock = createHybridAuthMockExecutor({ owner, defaultGroup });
     const now = new Date('2026-06-01T00:00:00Z');
-    const { db, queries } = createMockOceanBaseKysely(async (q) => {
-      const lowerSql = q.sql.trim().toLowerCase();
-      if (lowerSql.startsWith('select') && lowerSql.includes('from `apps`')) {
-        if (!app) {
+    const { db, queries } = createHybridAuthMockExecutor({
+      owner,
+      defaultGroup,
+      mockObHandler: (q) => {
+        const lowerSql = q.sql.trim().toLowerCase();
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `apps`')) {
+          if (!app) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: app._id,
+                parent_id: null,
+                ancestor_ids: null,
+                team_id: app.teamId,
+                tmb_id: app.tmbId,
+                name: app.name ?? 'Hybrid App',
+                type: app.type ?? AppTypeEnum.workflow,
+                version: 'v2',
+                avatar: '/icon/logo.svg',
+                intro: '',
+                intro_is_null: 0,
+                template_id: null,
+                update_time: now,
+                update_time_is_null: 0,
+                create_time: now,
+                modules_json: [],
+                edges_json: [],
+                chat_config_json: {},
+                resource_refs_json: null,
+                plugin_data_json: null,
+                scheduled_trigger_config_json: null,
+                scheduled_trigger_next_time: null,
+                published_version_id: null,
+                inherit_permission: 1,
+                favourite: 0,
+                quick: 0,
+                is_pinned: 0,
+                pinned_at: null,
+                default_permission: null,
+                inited: 1,
+                delete_time: null
+              }
+            ]
+          };
+        }
+        if (lowerSql.startsWith('select') && lowerSql.includes('from `app_versions`')) {
           return { rows: [] };
         }
-        return {
-          rows: [
-            {
-              _id: app._id,
-              parent_id: null,
-              ancestor_ids: null,
-              team_id: app.teamId,
-              tmb_id: app.tmbId,
-              name: app.name ?? 'Hybrid App',
-              type: app.type ?? AppTypeEnum.workflow,
-              version: 'v2',
-              avatar: '/icon/logo.svg',
-              intro: '',
-              intro_is_null: 0,
-              template_id: null,
-              update_time: now,
-              update_time_is_null: 0,
-              create_time: now,
-              modules_json: [],
-              edges_json: [],
-              chat_config_json: {},
-              resource_refs_json: null,
-              plugin_data_json: null,
-              scheduled_trigger_config_json: null,
-              scheduled_trigger_next_time: null,
-              published_version_id: null,
-              inherit_permission: 1,
-              favourite: 0,
-              quick: 0,
-              is_pinned: 0,
-              pinned_at: null,
-              default_permission: null,
-              inited: 1,
-              delete_time: null
-            }
-          ]
-        };
-      }
-      if (lowerSql.startsWith('select') && lowerSql.includes('from `app_versions`')) {
-        return { rows: [] };
-      }
-      if (q.sql.includes('from `agent_skills_versions`')) {
-        if (!versionId || !skillId || !tmbId) {
+        if (q.sql.includes('from `agent_skills_versions`')) {
+          if (!versionId || !skillId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: versionId,
+                skill_id: skillId,
+                tmb_id: tmbId,
+                version_name: 'v1',
+                storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
+                runtime_skills_json: '[]',
+                import_source_json: null,
+                created_at: new Date('2026-06-01T00:00:00Z')
+              }
+            ]
+          };
+        }
+        if (q.sql.includes('from `agent_skills`')) {
+          if (!skillId || !teamId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: skillId,
+                parent_id: parentId,
+                type,
+                inherit_permission: inheritPermission ? 1 : 0,
+                source: AgentSkillSourceEnum.personal,
+                name,
+                description: '',
+                avatar,
+                team_id: teamId,
+                tmb_id: tmbId,
+                create_time: new Date('2026-06-01T00:00:00Z'),
+                update_time: new Date('2026-06-01T00:00:00Z'),
+                delete_time: null,
+                current_version_id: versionId ?? null,
+                current_runtime_skills_json: '[]',
+                creation_status: 'ready',
+                creation_error: null
+              }
+            ]
+          };
+        }
+        if (q.sql.includes('from `agent_skill_categories`')) {
           return { rows: [] };
         }
-        return {
-          rows: [
-            {
-              _id: versionId,
-              skill_id: skillId,
-              tmb_id: tmbId,
-              version_name: 'v1',
-              storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
-              runtime_skills_json: '[]',
-              import_source_json: null,
-              created_at: new Date('2026-06-01T00:00:00Z')
-            }
-          ]
-        };
+        return { rows: [], numAffectedRows: 1n };
       }
-      if (q.sql.includes('from `agent_skills`')) {
-        if (!skillId || !teamId || !tmbId) {
-          return { rows: [] };
-        }
-        return {
-          rows: [
-            {
-              _id: skillId,
-              parent_id: parentId,
-              type,
-              inherit_permission: inheritPermission ? 1 : 0,
-              source: AgentSkillSourceEnum.personal,
-              name,
-              description: '',
-              avatar,
-              team_id: teamId,
-              tmb_id: tmbId,
-              create_time: new Date('2026-06-01T00:00:00Z'),
-              update_time: new Date('2026-06-01T00:00:00Z'),
-              delete_time: null,
-              current_version_id: versionId ?? null,
-              current_runtime_skills_json: '[]',
-              creation_status: 'ready',
-              creation_error: null
-            }
-          ]
-        };
-      }
-      if (q.sql.includes('from `agent_skill_categories`')) {
-        return { rows: [] };
-      }
-      if (
-        lowerSql.startsWith('select') &&
-        (lowerSql.includes('`resource_permissions`') ||
-          lowerSql.includes('`account_cancellation`') ||
-          lowerSql.includes('`team_group_members`') ||
-          lowerSql.includes('`team_member_groups`') ||
-          lowerSql.includes('`team_org_members`') ||
-          lowerSql.includes('from `team_members`') ||
-          lowerSql.includes('from `teams`') ||
-          lowerSql.includes('from `users`'))
-      ) {
-        return authMock.db.executeQuery(q);
-      }
-      return { rows: [], numAffectedRows: 1n };
     });
 
     const obTxSpy = vi.fn(async ({ execute }) => execute(db));

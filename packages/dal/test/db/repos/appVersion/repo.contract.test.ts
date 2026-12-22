@@ -2995,6 +2995,7 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       failOnTxIndex?: number;
       onAfterVersionSelect?: (selectIndex: number, rows: readonly unknown[]) => Promise<void>;
       onAfterOrphanSelect?: (selectIndex: number, rows: readonly unknown[]) => Promise<void>;
+      onAfterVersionDelete?: () => Promise<void>;
       zeroDeleteOn?: 'versions' | 'resources' | 'orphans';
     };
 
@@ -3080,6 +3081,9 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
                 const affected = Number(res.numAffectedRows ?? 0n);
                 if (isVersionDelete) {
                   current.deletedVersions += affected;
+                  if (target.options?.onAfterVersionDelete) {
+                    await target.options.onAfterVersionDelete();
+                  }
                 } else if (isResourceDelete) {
                   current.deletedResources += affected;
                 }
@@ -3630,6 +3634,161 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
         })
       ).rejects.toThrow(/made no progress deleting orphan resources/);
       expect(await countRows(AppVersionResourceTableName, stalledOrphanAppId)).toBe(3);
+
+      // 12. 显式 tx + READ-COMMITTED 并发交错（初始 1 条旧版本）：Tx A 删除父表后暂停，Tx B 提交新版本与资源索引；
+      // Tx A 恢复后必须受 NOT EXISTS 守卫约束，仅删除旧版本资源并完整保留 Tx B 的版本与资源倒排索引。
+      const concurrentTxApp1 = createEntityId();
+      await insertVersionRows(concurrentTxApp1, tmbId, 1, 1);
+      let resumeTxA1!: () => void;
+      const txAResumeGate1 = new Promise<void>((resolve) => {
+        resumeTxA1 = resolve;
+      });
+      let notifyTxAPaused1!: () => void;
+      const txAPaused1 = new Promise<void>((resolve) => {
+        notifyTxAPaused1 = resolve;
+      });
+      const txAPromise1 = instrumentBackgroundDelete(
+        () =>
+          runInTransaction((tx) => repo.deleteByAppId({ appId: concurrentTxApp1, tx }), {
+            repos: [AppVersionRepoToken]
+          }),
+        {
+          onAfterVersionDelete: async () => {
+            notifyTxAPaused1();
+            await txAResumeGate1;
+          }
+        }
+      );
+      await txAPaused1;
+      let newVersion1!: Awaited<ReturnType<typeof repo.create>>;
+      try {
+        await instrumentBackgroundDelete(async () => {
+          newVersion1 = await repo.create({
+            data: {
+              appId: concurrentTxApp1,
+              tmbId,
+              versionName: 'concurrent-tx-b-1',
+              resources: [{ type: 'model', id: 'concurrent-model-1' }]
+            }
+          });
+          return 0;
+        });
+      } finally {
+        resumeTxA1();
+      }
+      const txARun1 = await txAPromise1;
+      expect(txARun1.deleted).toBe(1);
+      expect(txARun1.txStats[0]?.deletedVersions).toBe(1);
+      expect(txARun1.txStats[0]?.deletedResources).toBe(1);
+      expect(await countRows(AppVersionTableName, concurrentTxApp1)).toBe(1);
+      expect(await countRows(AppVersionResourceTableName, concurrentTxApp1)).toBe(1);
+      expect(await repo.findModelResourcesByIds({ ids: [newVersion1._id] })).toEqual([
+        {
+          _id: newVersion1._id,
+          resources: [{ type: 'model', id: 'concurrent-model-1' }]
+        }
+      ]);
+      expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      const txAPlans1 = await assertNoFullScanAndCollectPlans(
+        txARun1.txStats.flatMap((tx) => tx.queries)
+      );
+      const txAResDeletes1 = txAPlans1.filter((entry) =>
+        /^\s*delete\s+from\s+`?app_version_resources`?/i.test(entry.sql)
+      );
+      expect(txAResDeletes1).toHaveLength(1);
+      expect(txAResDeletes1[0]!.sql).toMatch(/\bnot\s+exists\b/i);
+      expect(txAResDeletes1[0]!.plan, txAResDeletes1[0]!.sql).toContain('fg_avr_app_ver');
+      expect(txAResDeletes1[0]!.plan, txAResDeletes1[0]!.sql).toMatch(
+        /fg_av_app_time_id|TABLE GET\s*\|\s*v\b|PRIMARY/i
+      );
+
+      // 13. 显式 tx + READ-COMMITTED 并发交错（初始 0 条旧版本 + 1 条既有孤儿资源）：
+      // Tx A 删除 0 行父表后暂停，Tx B 提交新版本与资源索引；Tx A 恢复后必须清掉孤儿资源且保留 Tx B 的版本与资源索引。
+      const concurrentTxApp0 = createEntityId();
+      const preExistingOrphanVersionId = createEntityId();
+      await obDb
+        .insertInto(AppVersionResourceTableName)
+        .values({
+          version_id: preExistingOrphanVersionId,
+          app_id: concurrentTxApp0,
+          seq: 0,
+          resource_type: 'model',
+          resource_id: 'pre-existing-orphan-0'
+        })
+        .execute();
+      let resumeTxA0!: () => void;
+      const txAResumeGate0 = new Promise<void>((resolve) => {
+        resumeTxA0 = resolve;
+      });
+      let notifyTxAPaused0!: () => void;
+      const txAPaused0 = new Promise<void>((resolve) => {
+        notifyTxAPaused0 = resolve;
+      });
+      const txAPromise0 = instrumentBackgroundDelete(
+        () =>
+          runInTransaction((tx) => repo.deleteByAppId({ appId: concurrentTxApp0, tx }), {
+            repos: [AppVersionRepoToken]
+          }),
+        {
+          onAfterVersionDelete: async () => {
+            notifyTxAPaused0();
+            await txAResumeGate0;
+          }
+        }
+      );
+      await txAPaused0;
+      let newVersion0!: Awaited<ReturnType<typeof repo.create>>;
+      try {
+        await instrumentBackgroundDelete(async () => {
+          newVersion0 = await repo.create({
+            data: {
+              appId: concurrentTxApp0,
+              tmbId,
+              versionName: 'concurrent-tx-b-0',
+              resources: [{ type: 'model', id: 'concurrent-model-0' }]
+            }
+          });
+          return 0;
+        });
+      } finally {
+        resumeTxA0();
+      }
+      const txARun0 = await txAPromise0;
+      expect(txARun0.deleted).toBe(0);
+      expect(txARun0.txStats[0]?.deletedVersions).toBe(0);
+      expect(txARun0.txStats[0]?.deletedResources).toBe(1);
+      expect(await countRows(AppVersionTableName, concurrentTxApp0)).toBe(1);
+      expect(await countRows(AppVersionResourceTableName, concurrentTxApp0)).toBe(1);
+      expect(
+        await obDb
+          .selectFrom(AppVersionResourceTableName)
+          .select('version_id')
+          .where('app_id', '=', concurrentTxApp0)
+          .execute()
+      ).toEqual([{ version_id: newVersion0._id }]);
+      expect(await repo.findModelResourcesByIds({ ids: [newVersion0._id] })).toEqual([
+        {
+          _id: newVersion0._id,
+          resources: [{ type: 'model', id: 'concurrent-model-0' }]
+        }
+      ]);
+      expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      const txAPlans0 = await assertNoFullScanAndCollectPlans(
+        txARun0.txStats.flatMap((tx) => tx.queries)
+      );
+      const txAResDeletes0 = txAPlans0.filter((entry) =>
+        /^\s*delete\s+from\s+`?app_version_resources`?/i.test(entry.sql)
+      );
+      expect(txAResDeletes0).toHaveLength(1);
+      expect(txAResDeletes0[0]!.sql).toMatch(/\bnot\s+exists\b/i);
+      expect(txAResDeletes0[0]!.plan, txAResDeletes0[0]!.sql).toContain('fg_avr_app_ver');
+      expect(txAResDeletes0[0]!.plan, txAResDeletes0[0]!.sql).toMatch(
+        /fg_av_app_time_id|TABLE GET\s*\|\s*v\b|PRIMARY/i
+      );
     } finally {
       txRunnerSpy.mockRestore();
       nonTxExecSpy.mockRestore();
