@@ -57,7 +57,7 @@
     "jsonwebtoken": "catalog:",
     "jszip": "^3.10.1",
     "lodash-es": "catalog:",
-    "mammoth": "^1.11.0",
+    "mammoth": "^1.12.3",
     "mime": "catalog:",
     "mime-types": "catalog:",
     "minio": "catalog:",
