@@ -71,10 +71,16 @@ export type DialectAwareRepoToken = {
   readonly supportsDialect: (dialect: DbDialect) => boolean;
 };
 
-/** 事务读一致性级别：`'snapshot'` 在支持的引擎上启用一致性快照隔离。 */
+/**
+ * 事务读一致性级别：`'snapshot'` 在支持的引擎上启用一致性快照隔离
+ * （MongoDB `readConcern: snapshot`；OceanBase 事务级 `REPEATABLE READ` + 主库强一致）。
+ */
 export type DbTransactionReadConsistency = 'default' | 'snapshot';
 
-/** 事务写持久性级别：`'majority'` 要求多数节点确认提交，防止故障切主回滚已确认写入。 */
+/**
+ * 事务写持久性级别：`'majority'` 要求多数节点确认提交，防止故障切主回滚已确认写入
+ * （MongoDB `writeConcern: w majority`；OceanBase 主写库强一致事务 + 原生 Paxos 多数派提交）。
+ */
 export type DbTransactionWriteDurability = 'default' | 'majority';
 
 /**

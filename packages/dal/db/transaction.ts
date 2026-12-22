@@ -249,9 +249,15 @@ export type RunInTransactionOptions = {
    * Phase 1A 仅 MongoDB 支持 `'commit'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`。
    */
   timeoutScope?: DbTransactionTimeoutScope;
-  /** 可选事务读一致性级别（Phase 1A 仅 MongoDB 支持 `'snapshot'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  /**
+   * 可选事务读一致性级别：`'snapshot'` 由双引擎等价支持
+   * （MongoDB `readConcern: snapshot`；OceanBase 事务级 `REPEATABLE READ` 一致快照 + 主库强一致）。
+   */
   readConsistency?: DbTransactionReadConsistency;
-  /** 可选事务写持久性级别（Phase 1A 仅 MongoDB 支持 `'majority'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  /**
+   * 可选事务写持久性级别：`'majority'` 由双引擎等价支持
+   * （MongoDB `writeConcern: w majority`；OceanBase 主写库强一致事务 + 原生 Paxos 多数派提交）。
+   */
   writeDurability?: DbTransactionWriteDurability;
   /** 可选显式数据库运行时（供持有独立 `DbRuntime` 的后台任务复用同一实例执行事务；传入时基于该运行时校验 `dialect` 与 `repos`，不读取全局配置）。 */
   runtime?: DbRuntime;
@@ -317,16 +323,11 @@ export const resolveValidatedTransactionRuntime = (
 
     return resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
   })();
-  if (
-    runtime.dialect === 'oceanbase' &&
-    (timeoutScope === 'commit' ||
-      (readConsistency !== undefined && readConsistency !== 'default') ||
-      (writeDurability !== undefined && writeDurability !== 'default'))
-  ) {
+  // OceanBase 已等价支持 `readConsistency: 'snapshot'` 与 `writeDurability: 'majority'`；
+  // 仅提交阶段限时（`timeoutScope: 'commit'`）仍未实现，保持 fail-closed。
+  if (runtime.dialect === 'oceanbase' && timeoutScope === 'commit') {
     throw new DbConfigurationError(
-      timeoutScope === 'commit'
-        ? 'OceanBase transactions do not support commit-only timeoutScope in Phase 1A'
-        : `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
+      'OceanBase transactions do not support commit-only timeoutScope in Phase 1A'
     );
   }
 

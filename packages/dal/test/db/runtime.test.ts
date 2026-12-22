@@ -220,6 +220,8 @@ describe('@fastgpt/dal/db runtime & errors', () => {
     expect(isDbTransientConflictError({ code: '6004' })).toBe(true);
     expect(isDbTransientConflictError({ errno: 6210 })).toBe(true);
     expect(isDbTransientConflictError({ errno: 6223 })).toBe(true);
+    expect(isDbTransientConflictError({ errno: 6235 })).toBe(true);
+    expect(isDbTransientConflictError({ code: '6235' })).toBe(true);
     expect(isDbTransientConflictError({ errorLabels: ['TransientTransactionError'] })).toBe(true);
 
     // 事务提交结果未知（OB 4012/6225、Mongo UnknownTransactionCommitResult）严禁判定为可重试
@@ -230,6 +232,7 @@ describe('@fastgpt/dal/db runtime & errors', () => {
     );
 
     expect(isDbTransactionOutcomeUnknownError({ errno: 4012 })).toBe(true);
+    expect(isDbTransactionOutcomeUnknownError({ errno: 6235 })).toBe(false);
     expect(isDbTransactionOutcomeUnknownError({ code: '6225' })).toBe(true);
     expect(isDbTransactionOutcomeUnknownError({ message: 'Transaction result is unknown' })).toBe(
       true

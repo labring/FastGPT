@@ -264,6 +264,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       { label: 'OceanBase 6004', error: { code: '6004' } },
       { label: 'OceanBase 6210', error: { errno: 6210 } },
       { label: 'OceanBase 6223', error: { errno: 6223 } },
+      { label: 'OceanBase 6235 serialization failure', error: { errno: 6235 } },
       { label: 'OceanBase 1213 deadlock', error: { errno: 1213, code: 'ER_LOCK_DEADLOCK' } },
       { label: 'OceanBase 1205 lock timeout', error: { errno: 1205 } }
     ];
@@ -413,20 +414,54 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     expect(isDbTransientConflictError(preCommitTimeoutWith6002Cause)).toBe(false);
     expect(isDbTransactionOutcomeUnknownError(preCommitTimeoutWith4012Cause)).toBe(false);
 
-    // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性/仅提交限时选项必须 fail-closed，避免被静默忽略；
+    // OceanBase 已等价支持 snapshot/majority 事务选项并透传至事务执行器；commit-only timeoutScope 仍 fail-closed；
     // 通过 repos 自动路由到 fallbackMongo 的 Mongo-only 仓储仍可正常使用
     obRunner.mockClear();
     mongoRunner.mockClear();
     await expect(
-      runInTransaction(async () => 'ob-snapshot', { readConsistency: 'snapshot' })
-    ).rejects.toThrow(DbConfigurationError);
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({ readConsistency: 'snapshot' })
+    );
+
     await expect(
-      runInTransaction(async () => 'ob-majority', { writeDurability: 'majority' })
-    ).rejects.toThrow(DbConfigurationError);
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        writeDurability: 'majority'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({ writeDurability: 'majority' })
+    );
+
     await expect(
-      runInTransaction(async () => 'ob-commit-scope', { timeoutScope: 'commit' })
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        timeoutScope: 'transaction',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        timeoutScope: 'transaction',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    );
+
+    const obCallsBeforeCommitScope = obRunner.mock.calls.length;
+    await expect(
+      runInTransaction(async () => 'ob-commit-scope', {
+        repos: [dualRepoToken],
+        timeoutScope: 'commit'
+      })
     ).rejects.toThrow(DbConfigurationError);
-    expect(obRunner).not.toHaveBeenCalled();
+    expect(obRunner).toHaveBeenCalledTimes(obCallsBeforeCommitScope);
 
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
@@ -436,7 +471,6 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         writeDurability: 'default'
       })
     ).resolves.toBe('oceanbase');
-    expect(obRunner).toHaveBeenCalledTimes(1);
 
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
@@ -474,21 +508,28 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     expect(() =>
       resolveValidatedTransactionRuntime({ dialect: 'oceanbase', repos: [mongoRepoToken] })
     ).toThrow(/Explicit transaction dialect "oceanbase" conflicts with derived dialect "mongo"/);
-    expect(() =>
-      resolveValidatedTransactionRuntime({ repos: [dualRepoToken], timeoutScope: 'commit' })
-    ).toThrow(/commit-only timeoutScope/);
+    expect(
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      }).dialect
+    ).toBe('oceanbase');
     expect(() =>
       resolveValidatedTransactionRuntime({
         repos: [dualRepoToken],
         readConsistency: 'snapshot'
       })
-    ).toThrow(/non-default consistency options/);
+    ).not.toThrow();
     expect(() =>
       resolveValidatedTransactionRuntime({
         repos: [dualRepoToken],
         writeDurability: 'majority'
       })
-    ).toThrow(/non-default consistency options/);
+    ).not.toThrow();
+    expect(() =>
+      resolveValidatedTransactionRuntime({ repos: [dualRepoToken], timeoutScope: 'commit' })
+    ).toThrow(/commit-only timeoutScope/);
     expect(obRunner).not.toHaveBeenCalled();
     expect(mongoRunner).not.toHaveBeenCalled();
   });
