@@ -312,7 +312,7 @@ describe('AgentPromptRefRegistry invariants', () => {
         nested
     );
     expect(stripAgentPromptRefs(nested)).toBe(nested);
-    expect(matchAgentPromptRefs('{{{@builtin:a@}} {{@builtin:b@}}')).toEqual([
+    expect([...matchAgentPromptRefs('{{{@builtin:a@}} {{@builtin:b@}}')]).toEqual([
       { raw: '{{@builtin:b@}}', key: 'builtin:b', index: 17 }
     ]);
     expect(replaceAgentPromptRefs('{{{@builtin:a@}} {{@builtin:b@}}', (_, key) => key)).toBe(

@@ -102,7 +102,7 @@ function SkillLabelPlugin({
   }, [editor]);
 
   const getSkillMatch = useCallback((text: string) => {
-    const match = matchAgentPromptRefs(text)[0];
+    const match = matchAgentPromptRefs(text).next().value;
     if (!match) return null;
     return { start: match.index, end: match.index + match.raw.length };
   }, []);

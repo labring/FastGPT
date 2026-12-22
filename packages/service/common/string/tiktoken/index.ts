@@ -1,6 +1,6 @@
+import type { ChatCompletionCreateParams } from 'openai/resources';
 import {
   type ChatCompletionContentPart,
-  type ChatCompletionCreateParams,
   type ChatCompletionMessageParam,
   type ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';

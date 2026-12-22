@@ -945,6 +945,12 @@ importers:
       '@types/yauzl':
         specifier: ^2.10.3
         version: 2.10.3
+      openai:
+        specifier: 6.34.0
+        version: 6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   packages/web:
     dependencies:
@@ -1862,6 +1868,9 @@ importers:
       jsdom:
         specifier: 'catalog:'
         version: 26.1.0(bufferutil@4.1.0)(canvas@3.2.3)(utf-8-validate@5.0.10)
+      openai:
+        specifier: 6.34.0
+        version: 6.34.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@5.0.10))(zod@4.6.7)
       tailwindcss:
         specifier: ^3
         version: 3.4.18(tsx@4.20.6)(yaml@2.8.4)

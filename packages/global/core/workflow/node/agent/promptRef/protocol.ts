@@ -26,21 +26,20 @@ export const hasV2RefNamespacePrefix = (rawKey: string): boolean => {
 const AGENT_PROMPT_REF_CANDIDATE_REGEXP = /\{\{@([^@{}\r\n]+)@\}\}/g;
 
 /**
- * 逐条扫描标准 `{{@key@}}` 引用（跳过前导 `{` 以保留 JSON 三花括号闭合边界）。
- * 不使用字面量后行断言，避免低版本 Safari（iOS < 16.4）解析期报 SyntaxError。
+ * 惰性扫描标准 `{{@key@}}` 引用（跳过前导 `{` 以保留 JSON 三花括号闭合边界）。
+ * 不使用字面量后行断言，避免低版本 Safari（iOS < 16.4）解析期报 SyntaxError；
+ * 按需产出匹配项，供只取首项或早退的调用方提前终止扫描。
  */
-export const matchAgentPromptRefs = (
+export function* matchAgentPromptRefs(
   text: string
-): Array<{ raw: string; key: string; index: number }> => {
-  if (!text) return [];
-  const matches: Array<{ raw: string; key: string; index: number }> = [];
+): Generator<{ raw: string; key: string; index: number }, void, void> {
+  if (!text) return;
   for (const match of text.matchAll(AGENT_PROMPT_REF_CANDIDATE_REGEXP)) {
     const index = match.index ?? 0;
     if (index > 0 && text[index - 1] === '{') continue;
-    matches.push({ raw: match[0], key: match[1], index });
+    yield { raw: match[0], key: match[1], index };
   }
-  return matches;
-};
+}
 
 /** 按与 matchAgentPromptRefs 相同的边界规则替换标准引用占位符。 */
 export const replaceAgentPromptRefs = (
