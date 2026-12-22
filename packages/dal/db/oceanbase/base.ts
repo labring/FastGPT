@@ -717,6 +717,42 @@ export const sqlCaseInsensitiveContains = (
 };
 
 /**
+ * 构造无尾空格补齐（NO-PAD）的精确字节序等值谓词，对齐 MongoDB 字符串等值语义。
+ * OceanBase / MySQL `utf8mb4_bin` 为 `PAD SPACE` 语义（`'u1' = 'u1 '`、`' ' = ''`）；
+ * 绑定值以 UTF-8 `Buffer` 传入（`mysql2` 输出十六进制字面量 `X'...'`，规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍），
+ * 左侧列经 `CAST(col AS BINARY)` 按原始字节精确比较。
+ */
+export const sqlBinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'BINARY equality column'));
+  return sql<SqlBool>`CAST(${colRef} AS BINARY) = ${Buffer.from(value, 'utf8')}`;
+};
+
+/**
+ * 构造可命中 B-Tree/前缀索引且无尾空格补齐（NO-PAD）的精确字节序等值谓词，对齐 MongoDB 字符串等值语义。
+ * - 左侧 `col = CONVERT(X'...' USING utf8mb4) COLLATE utf8mb4_bin` 以 UTF-8 `Buffer` 绑定（`mysql2` 输出十六进制字面量，
+ *   规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍导致恒不匹配），且可被优化器常量折叠以命中索引/前缀索引；
+ * - 右侧 `CAST(col AS BINARY) = X'...'` 按原始字节精确比较，排除 `utf8mb4_bin` `PAD SPACE` 尾随空格误命中。
+ */
+export const sqlIndexedBinaryEq = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'indexed BINARY equality column'));
+  return sql<SqlBool>`(${colRef} = ${sqlOceanBaseUtf8Bin(value)} AND CAST(${colRef} AS BINARY) = ${Buffer.from(value, 'utf8')})`;
+};
+
+/**
+ * 构造无尾空格补齐（NO-PAD）的精确字节序 `IN` 谓词，对齐 MongoDB `$in` 语义。
+ * 绑定值以 UTF-8 `Buffer` 传入（单值仅占 1 个参数，规避 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍），
+ * 避免跨分片 `IN` 在 `PAD SPACE` 下重复命中 `'u1'` 与 `'u1 '`；调用方须保证 `values` 非空。
+ */
+export const sqlBinaryIn = (column: string, values: readonly string[]): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'BINARY IN column'));
+  if (values.length === 0) {
+    throw new RangeError('sqlBinaryIn values must be non-empty');
+  }
+  const valueParams = sql.join(values.map((value) => sql`${Buffer.from(value, 'utf8')}`));
+  return sql<SqlBool>`CAST(${colRef} AS BINARY) IN (${valueParams})`;
+};
+
+/**
  * 按无尾空格补齐（NO-PAD）的原始 UTF-8 字节序比较两个字符串（避免 JS UTF-16 `<`/`>` 在非 BMP 字符如 `U+1F600` 与 `\uFFFF` 上反序）。
  *
  * 适用范围边界：
@@ -913,6 +949,119 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
     return true;
   }
   return raw;
+};
+
+/**
+ * 跨多个严格互斥的有序分片流执行受界 K 路归并分页：
+ * - 调用方必须保证各 `partitions` 产出的数据集两两互斥（无重复项）且单分片内部按与 `compare` 一致的顺序单调产出；
+ * - 每轮按全局比较器选出队首最小项（`compare(a, b) < 0` 排在前面），仅在当前流缓冲耗尽时串行拉取下一批（兼容活跃 `DbSession` 事务）；
+ * - 不在内存中记录已跳过前缀（无全程去重集合），内存占用严格有界于 $O(\text{partitions} \times \text{batchSize} + \text{limit})$，不受 `offset` 大小影响。
+ */
+export const mergeSortedPartitionWindow = async <TPartition, TItem>({
+  partitions,
+  offset,
+  limit,
+  batchSize,
+  compare,
+  fetchBatch
+}: {
+  partitions: readonly TPartition[];
+  offset: number;
+  limit: number;
+  batchSize: number;
+  compare: (a: TItem, b: TItem) => number;
+  fetchBatch: (params: {
+    partition: TPartition;
+    lastItem: TItem | undefined;
+    fetchedCount: number;
+    limit: number;
+  }) => Promise<readonly TItem[]>;
+}): Promise<TItem[]> => {
+  const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0;
+  const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
+  if (!Number.isSafeInteger(batchSize) || batchSize <= 0) {
+    throw new RangeError(
+      `mergeSortedPartitionWindow batchSize must be a positive safe integer, got ${batchSize}`
+    );
+  }
+  if (partitions.length === 0 || safeLimit <= 0) {
+    return [];
+  }
+
+  const safeBatchSize = batchSize;
+
+  type StreamState = {
+    partition: TPartition;
+    buffer: readonly TItem[];
+    cursor: number;
+    lastItem: TItem | undefined;
+    fetchedCount: number;
+    exhausted: boolean;
+  };
+
+  const streams: StreamState[] = partitions.map((partition) => ({
+    partition,
+    buffer: [],
+    cursor: 0,
+    lastItem: undefined,
+    fetchedCount: 0,
+    exhausted: false
+  }));
+
+  const refillIfNeeded = async (stream: StreamState): Promise<void> => {
+    if (stream.exhausted || stream.cursor < stream.buffer.length) {
+      return;
+    }
+    const nextRows = await fetchBatch({
+      partition: stream.partition,
+      lastItem: stream.lastItem,
+      fetchedCount: stream.fetchedCount,
+      limit: safeBatchSize
+    });
+    stream.buffer = nextRows;
+    stream.cursor = 0;
+    stream.fetchedCount += nextRows.length;
+    if (nextRows.length > 0) {
+      stream.lastItem = nextRows[nextRows.length - 1];
+    }
+    if (nextRows.length < safeBatchSize) {
+      stream.exhausted = true;
+    }
+  };
+
+  const targetCount = safeOffset + safeLimit;
+  const collected: TItem[] = [];
+  let emittedCount = 0;
+
+  while (emittedCount < targetCount) {
+    let bestStream: StreamState | undefined;
+    let bestItem: TItem | undefined;
+
+    for (const stream of streams) {
+      await refillIfNeeded(stream);
+      if (stream.cursor >= stream.buffer.length) {
+        continue;
+      }
+      const candidate = stream.buffer[stream.cursor]!;
+      if (bestItem === undefined || compare(candidate, bestItem) < 0) {
+        bestItem = candidate;
+        bestStream = stream;
+      }
+    }
+
+    if (bestStream === undefined || bestItem === undefined) {
+      break;
+    }
+
+    bestStream.cursor += 1;
+
+    if (emittedCount >= safeOffset) {
+      collected.push(bestItem);
+    }
+    emittedCount += 1;
+  }
+
+  return collected;
 };
 
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */

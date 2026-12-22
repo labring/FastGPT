@@ -51,14 +51,14 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       }
     });
 
-    const expectedMainMigrationIds = coreOceanBaseDdlMigrations
-      .filter((migration) => migration.datasource === 'main')
-      .map((migration) => migration.id);
-    expect(expectedMainMigrationIds).toEqual(
+    const expectedAppliedIds = coreOceanBaseDdlMigrations.map((migration) => migration.id);
+    expect(expectedAppliedIds).toEqual(
       expect.arrayContaining([
         '20261208_0001_app_registrations',
         '20261215_0200_s3_moderation',
         '20261215_0600_openapi_mcp_chat_pref',
+        '20261215_0701_tracks_main',
+        '20261215_0702_telemetry_log',
         '20261215_0800_dataset_tags_synonyms',
         '20261215_1100_eval_sandbox',
         '20261215_1300_cancel_group_org',
@@ -73,7 +73,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: expectedMainMigrationIds,
+          applied: expectedAppliedIds,
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -88,6 +88,8 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`s3_ttls`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`system_moderation_records`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`openapi_tags`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`tracks`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`app_chat_logs`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tags_v2`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_collection_tag_v2_options`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`dataset_synonyms`'))).toBe(true);
