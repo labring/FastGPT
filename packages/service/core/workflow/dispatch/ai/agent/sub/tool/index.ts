@@ -203,6 +203,7 @@ export const dispatchTool = async ({
         inputList,
         resolveReference
       });
+      variableState.secretRegistry?.registerToolSecrets(inputConfigParams, inputList);
 
       const { parentId: pluginId, toolName: childId } = parseToolsetToolId(
         toolConfig.systemTool.toolId
@@ -355,13 +356,12 @@ export const dispatchTool = async ({
 
       await assertMCPUrlNotInternal(url);
 
-      const mcpClient = new MCPClient({
-        url,
-        headers: getSecretValue({
-          storeSecret: headerSecret ?? undefined,
-          resolveReference
-        })
+      const headers = getSecretValue({
+        storeSecret: headerSecret ?? undefined,
+        resolveReference
       });
+      variableState.secretRegistry?.registerHeaders(headers);
+      const mcpClient = new MCPClient({ url, headers });
 
       const mcpRace = await raceWithAbortSignal(
         mcpClient.toolCall({
@@ -429,6 +429,8 @@ export const dispatchTool = async ({
           method: httpTool.method,
           params,
           headerSecret: httpTool.headerSecret || headerSecret,
+          registerSecretHeaders: (headers) =>
+            variableState.secretRegistry?.registerHeaders(headers),
           customHeaders: customHeaders
             ? typeof customHeaders === 'string'
               ? JSON.parse(customHeaders)

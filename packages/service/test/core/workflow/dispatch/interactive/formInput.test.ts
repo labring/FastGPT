@@ -1,3 +1,5 @@
+import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
+import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NodeInputKeyEnum,
@@ -84,7 +86,14 @@ describe('dispatchFormInput', () => {
             valueType: WorkflowIOValueTypeEnum.string,
             required: false,
             defaultValue: 'Alice'
-          }
+          },
+          ...['code', 'long', 'numeric'].map((key) => ({
+            key,
+            label: key,
+            type: FlowNodeInputTypeEnum.password,
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: false
+          }))
         ]
       })
     );
@@ -103,15 +112,34 @@ describe('dispatchFormInput', () => {
     expect(interactive.params.inputForm[0]).not.toHaveProperty('value');
     expect(interactive.params.inputForm[0]).not.toHaveProperty('valueType');
 
+    const secretRegistry = new RuntimeSecretRegistry();
     const resumed = await dispatchFormInput({
       ...props,
+      variableContext: { ...createTestVariableContext(), secretRegistry },
       node: { nodeId: 'form', isEntry: true },
       checkpointContext: createFormInputResumeContext('form', interactive.params),
-      query: [{ text: { content: JSON.stringify({ name: 'Bob' }) } }]
+      query: [
+        {
+          text: {
+            content: JSON.stringify({
+              name: '09',
+              code: { secret: encryptSecret('09') },
+              long: { secret: encryptSecret('🔒abc🐱') },
+              numeric: 12345
+            })
+          }
+        }
+      ]
     } as any);
-    expect(resumed.data).toEqual({
-      name: 'Bob',
-      [NodeOutputKeyEnum.formInputResult]: { name: 'Bob' }
+    expect(secretRegistry.sanitizeText('🔒abc🐱 09')).toBe('🔒***🐱 09');
+    const values = { name: '09', code: '09', long: '🔒abc🐱', numeric: 12345 };
+    expect(resumed.data).toEqual({ ...values, [NodeOutputKeyEnum.formInputResult]: values });
+    expect(resumed[DispatchNodeResponseKeyEnum.toolResponse]).toEqual(values);
+    expect(resumed[DispatchNodeResponseKeyEnum.nodeResponse]?.formInputResult).toEqual({
+      name: '09',
+      code: '***',
+      long: '🔒***🐱',
+      numeric: '***'
     });
     expect(params.userInputForms[0]).toEqual({
       ...interactive.params.inputForm[0],
@@ -498,7 +526,7 @@ describe('dispatchFormInput', () => {
             blockErrorMessage: `blocked: ${targetField}`
           };
         }
-        return { isPass: true, action: 'pass' as any, text };
+        return { isPass: true, action: 'pass' as any, text: text ?? '' };
       });
 
     // Case 1: toxic description in formItem

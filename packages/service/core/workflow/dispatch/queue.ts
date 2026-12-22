@@ -690,13 +690,15 @@ export class WorkflowQueue {
             const incomingEdges = this.data.runtimeEdges.filter(
               (edge) => edge.target === toolSetId
             );
+            const { variableContext } = getWorkflowContext();
             const nodes = await getInlineMcpToolSetRuntimeNodes({
               toolSetNode,
+              secretRegistry: variableContext.secretRegistry,
               resolveReference: (reference) =>
                 getReferenceVariableValue({
                   value: reference,
                   nodesMap: visibleMap,
-                  variables: getWorkflowContext().variableContext.toRuntimeRecord()
+                  variables: variableContext.toRuntimeRecord()
                 })
             });
 

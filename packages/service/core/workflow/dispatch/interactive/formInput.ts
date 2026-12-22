@@ -1,3 +1,4 @@
+import { maskSecretValue } from '../context/logSanitizer';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -211,7 +212,7 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
     }
   })();
 
-  const { fileContext } = getWorkflowContext();
+  const { fileContext, variableContext } = getWorkflowContext();
   const userMaxFileAmount = fileContext.limits.maxFileAmount;
   const inputConfigMap = new Map(userInputForms.map((form) => [form.key, form]));
   const userInputEntries = await Promise.all(
@@ -219,7 +220,9 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       const inputConfig = inputConfigMap.get(key);
 
       if (inputConfig?.type === FlowNodeInputTypeEnum.password) {
-        return [key, anyValueDecrypt(value)] as const;
+        const password = anyValueDecrypt(value);
+        variableContext.secretRegistry?.register(password);
+        return [key, password] as const;
       }
       if (inputConfig?.type === FlowNodeInputTypeEnum.fileSelect) {
         return [
@@ -247,7 +250,14 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
     },
     [DispatchNodeResponseKeyEnum.toolResponse]: userInputVal,
     [DispatchNodeResponseKeyEnum.nodeResponse]: {
-      formInputResult: userInputVal
+      formInputResult: Object.fromEntries(
+        userInputEntries.map(([key, value]) => [
+          key,
+          inputConfigMap.get(key)?.type === FlowNodeInputTypeEnum.password
+            ? maskSecretValue(value)
+            : value
+        ])
+      )
     }
   };
 };

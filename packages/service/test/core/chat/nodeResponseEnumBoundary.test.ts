@@ -4,6 +4,7 @@ import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemRespons
 import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { getHistoryPreview } from '@fastgpt/global/core/chat/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   ChatHistoryItemResSchema,
@@ -17,9 +18,16 @@ import {
   getChatItemResponseData,
   getChatItemResponseRows
 } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
+import { createWorkflowEntryNodeResponseSink } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
+import {
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   clearChatItemResponseCollection,
+  findChatItemResponseDocs,
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
 
@@ -66,6 +74,60 @@ describe('nodeResponseStorage enum boundaries', () => {
   beforeEach(async () => {
     resetDalRepoOverrides(chatItemResponseRepoOverrides);
     await clearChatItemResponseCollection(dbBase);
+  });
+
+  it.each([
+    ['value', 'v***e'],
+    ['Human', 'H***n']
+  ])('密码与预览结构 %s 同名时，推流、写库和回看均保留问答详情', async (secret, masked) => {
+    const secretRegistry = new RuntimeSecretRegistry();
+    secretRegistry.register(secret);
+    const sink = createWorkflowEntryNodeResponseSink({
+      ...base,
+      secretRegistry,
+      apiVersion: 'v2',
+      nodeResponseWriteConfig: { persistToDb: true, retainInMemory: false }
+    });
+    const send = vi.fn();
+    const historyPreview = getHistoryPreview({
+      completeMessages: [
+        { obj: ChatRoleEnum.Human, value: [{ text: { content: 'hello' } }] },
+        { obj: ChatRoleEnum.AI, value: [{ text: { content: `echo ${secret}` } }] }
+      ]
+    });
+    const response = makeResponse({
+      id: 'chat',
+      query: 'hello',
+      textOutput: 'ok',
+      historyPreview,
+      httpResult: { [secret]: secret }
+    });
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: send,
+        nodeResponseSink: sink
+      },
+      () => sink.publish([{ response }])
+    );
+    await sink.close();
+
+    const expected = {
+      query: 'hello',
+      textOutput: 'ok',
+      httpResult: { [masked]: masked },
+      historyPreview: [
+        { obj: ChatRoleEnum.Human, value: 'hello' },
+        { obj: ChatRoleEnum.AI, value: `echo ${masked}` }
+      ]
+    };
+    const [stored] = await findChatItemResponseDocs(dbBase);
+    expect.soft(stored.data).toMatchObject(expected);
+    expect.soft(send.mock.calls[0][0].data).toMatchObject(expected);
+    expect.soft((await getChatItemResponseData(base))[0]).toMatchObject(expected);
+    expect(historyPreview[1].value).toBe(`echo ${secret}`);
   });
 
   it('normalizes legacy unknown runtime enums on composeNodeResponseDetail display exit', () => {

@@ -1,3 +1,4 @@
+import { RuntimeSecretRegistry, sanitizeNodeResponse } from './logSanitizer';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
@@ -17,7 +18,11 @@ import {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { WorkflowNodeResponseWriteConfig } from '../utils/entry';
 import type { WorkflowRuntimeSummaryType } from '../type';
-import { createWorkflowRuntimeSummary, updateWorkflowRuntimeSummary } from '../utils/summary';
+import {
+  createWorkflowRuntimeSummary,
+  omitInvalidResponseBranches,
+  updateWorkflowRuntimeSummary
+} from '../utils/summary';
 import { WorkflowContext } from './index';
 
 export type WorkflowNodeResponseInput = {
@@ -100,6 +105,7 @@ export const createWorkflowNodeResponseActivity = (): WorkflowNodeResponseActivi
  */
 export const createWorkflowEntryNodeResponseSink = (
   props: WorkflowNodeResponseScopeOptions & {
+    secretRegistry?: RuntimeSecretRegistry;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
@@ -287,6 +293,7 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
 class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   readonly hasOutput = true;
   private readonly publishedResponseKeys = new Set<string>();
+  private readonly secretRegistry: RuntimeSecretRegistry;
   private readonly writer: WorkflowNodeResponseWriter;
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
@@ -295,16 +302,19 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
 
   constructor({
     writer,
+    secretRegistry = new RuntimeSecretRegistry(),
     apiVersion,
     responseAllData = true,
     responseDetail = true
   }: {
     writer: WorkflowNodeResponseWriter;
+    secretRegistry?: RuntimeSecretRegistry;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
   }) {
     this.writer = writer;
+    this.secretRegistry = secretRegistry;
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
@@ -321,10 +331,13 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       const normalizedParentId = response.parentId ?? parentId;
 
       const normalizedResponse = normalizeNodeResponseChildren({
-        ...response,
+        ...omitInvalidResponseBranches(response),
         ...(normalizedParentId !== undefined ? { parentId: normalizedParentId } : {})
       });
-      return removePublishedChildren(normalizedResponse, this.publishedResponseKeys);
+      return sanitizeNodeResponse(
+        removePublishedChildren(normalizedResponse, this.publishedResponseKeys),
+        this.secretRegistry
+      );
     });
     const markPublishedAndEmit = (targetResponses: ChatHistoryItemResType[]) => {
       responses.forEach((response) => {

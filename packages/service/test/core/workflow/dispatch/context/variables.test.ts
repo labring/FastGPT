@@ -93,6 +93,14 @@ describe('WorkflowVariableState', () => {
       expect(state.get('files')).toEqual(['http://preview.local/restored']);
       expect(state.getStoreValue('files')).toEqual([file]);
       expect(state.get('password')).toBe('restored-secret');
+      const branch = state.clone();
+      await branch.set('password', 'branch-token');
+      const child = await createState({ sourceVariableState: branch });
+      expect(child.secretRegistry).toBe(state.secretRegistry);
+      const echo = 'restored-secret branch-token';
+      expect(state.secretRegistry.sanitizeText(echo)).toBe('r***t b***n');
+      expect((await createState()).secretRegistry.sanitizeText(echo)).toBe(echo);
+      expect(JSON.stringify(state.secretRegistry)).toBe('{}');
       expect(state.get('keep')).toBe('original-kept');
       expect(state.toStoreRecord()).not.toHaveProperty('chatId');
       expect(JSON.stringify(state.toStoreRecord())).not.toContain('restored-secret');
@@ -157,6 +165,27 @@ describe('WorkflowVariableState', () => {
   });
 
   describe('set', () => {
+    it('外部注入覆盖密码变量后继续登记实际值和更新值，且不写入存储', async () => {
+      const state = await createState({
+        variablesConfig: [
+          {
+            key: 'code',
+            label: 'Code',
+            description: '',
+            type: VariableInputEnum.password,
+            valueType: WorkflowIOValueTypeEnum.string
+          }
+        ],
+        externalVariables: { code: 'provider-key', plain: 'example' }
+      });
+      expect(state.get('code')).toBe('provider-key');
+      expect(await state.set('code', 'updated-key')).toBe('updated-key');
+      expect(state.toStoreRecord()).toEqual({});
+      expect(state.secretRegistry.sanitizeText('provider-key updated-key example')).toBe(
+        'p***y u***y example'
+      );
+    });
+
     it.each(['chatId', 'externalToken', 'ephemeral'])(
       'updates runtime-only %s without persisting it',
       async (key) => {

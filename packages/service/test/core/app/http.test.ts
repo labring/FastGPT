@@ -37,6 +37,24 @@ describe('runHTTPTool request routing', () => {
     getTestInstanceConfig().security.checkInternalIp = originalCheckInternalIp;
   });
 
+  it('只登记解密后的专用请求头，普通头继续发送', async () => {
+    const registerSecretHeaders = vi.fn();
+    await runHTTPTool({
+      method: 'POST',
+      baseUrl: 'https://example.com',
+      toolPath: '/echo',
+      params: {},
+      headerSecret: { 'X-Secret': { value: 'test-secret' } },
+      customHeaders: { 'X-API-Key': 'plain' },
+      registerSecretHeaders
+    });
+    expect(registerSecretHeaders).toHaveBeenCalledExactlyOnceWith({ 'X-Secret': 'test-secret' });
+    expect(axiosMock.mock.calls[0][0].headers).toMatchObject({
+      'X-Secret': 'test-secret',
+      'X-API-Key': 'plain'
+    });
+  });
+
   it.each(['POST', 'PUT', 'PATCH'])(
     'sends imported %s JSON rather than an empty object',
     async (method) => {

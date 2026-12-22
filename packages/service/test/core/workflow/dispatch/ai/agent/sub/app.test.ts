@@ -911,6 +911,13 @@ describe('agent sub app dispatchApp', () => {
       chatConfig: {
         variables: [
           {
+            key: 'code',
+            label: 'code',
+            type: VariableInputEnum.password,
+            valueType: WorkflowIOValueTypeEnum.string,
+            description: ''
+          },
+          {
             key: 'internal',
             label: 'Internal',
             type: VariableInputEnum.internal,
@@ -926,7 +933,7 @@ describe('agent sub app dispatchApp', () => {
       workflowRuntimeSummary: undefined
     });
 
-    await dispatchApp({
+    const result = await dispatchApp({
       callId: 'call_child_2',
       app: {
         id: 'child-app',
@@ -944,6 +951,7 @@ describe('agent sub app dispatchApp', () => {
         tmbId: 'member'
       },
       customAppVariables: {
+        code: '09',
         internal: 'external value'
       },
       userChatInput: 'hello',
@@ -957,6 +965,10 @@ describe('agent sub app dispatchApp', () => {
       workflowDispatchDeep: 0
     } as any);
 
+    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '***', userChatInput: 'hello' });
+    expect(
+      getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get('code')
+    ).toBe('09');
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get(
         'internal'

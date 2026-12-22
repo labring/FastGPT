@@ -1,3 +1,4 @@
+import { RuntimeSecretRegistry } from '@fastgpt/service/core/workflow/dispatch/context/logSanitizer';
 import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -77,6 +78,23 @@ describe('dispatchHttp468Request empty keys', () => {
     axiosMock.mockResolvedValue({ data: {} });
     isInternalAddressMock.mockReset();
     isInternalAddressMock.mockResolvedValue(false);
+  });
+
+  it('登记并发送专用头，日志只包含普通头且不按头名识别凭据', async () => {
+    const props = buildProps(ContentTypes.none);
+    const registry = new RuntimeSecretRegistry();
+    props.variableContext.secretRegistry = registry;
+    props.params[NodeInputKeyEnum.headerSecret] = { 'X-Secret': { value: 'token-1234' } };
+    props.params[NodeInputKeyEnum.httpHeaders] = [
+      { key: 'X-API-Key', type: 'string', value: 'tenant-a' }
+    ];
+    const result = await dispatchHttp468Request(props);
+    expect(axiosMock.mock.calls[0][0].headers).toMatchObject({
+      'X-Secret': 'token-1234',
+      'X-API-Key': 'tenant-a'
+    });
+    expect(result.responseData?.headers).toEqual({ 'X-API-Key': 'tenant-a' });
+    expect(registry.sanitizeText('token-1234 tenant-a')).toBe('t***4 tenant-a');
   });
 
   it.each(
