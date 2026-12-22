@@ -46,6 +46,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
   inspectMongoExplainResult,
@@ -68,7 +69,6 @@ import {
   type TeamAuditsDatabase
 } from '../../../../db/repos/teamAudit/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import {
   TeamAuditCollectionName,
   teamAuditMongoCollection,
@@ -2403,6 +2403,50 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           ['requestedAt', requestedAt],
           ['scheduledCancelAt', scheduledCancelAt]
         ]);
+
+        // 0000..0099 年份严格公历校验：闰年 0000-02-29（旧 Date.UTC 会误映射为非闰年 1900）与 0050-06-15 正常还原 Date；
+        // 平年 0050-02-29 挂在受控 Date 字段上仍保持原始字符串，不被误解析进位为 0050-03-01。
+        const yearZeroLeap = new Date('0000-02-29T00:00:00.000Z');
+        const year50Date = new Date('0050-06-15T12:00:00.000Z');
+        const invalidYear50Leap = '0050-02-29T00:00:00.000Z';
+        const earlyYearRecord = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date(tsSubmit.getTime() + 1_000),
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              requestSource: 'self',
+              requestedAt: yearZeroLeap,
+              scheduledCancelAt: year50Date,
+              rawIsoString: plainIsoValue
+            }
+          }
+        });
+        const invalidLeapRecord = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            timestamp: new Date(tsSubmit.getTime() + 1_500),
+            event: AuditEventEnum.ACCOUNT_CANCELLATION_SUBMIT,
+            metadata: {
+              userId: targetUserId,
+              requestSource: 'self',
+              requestedAt: invalidYear50Leap
+            }
+          }
+        });
+        const earlyYearRead = await repo.findTeamLogsByIds({
+          teamId,
+          ids: [earlyYearRecord._id, invalidLeapRecord._id]
+        });
+        expect(earlyYearRead).toHaveLength(2);
+        assertMetadataShape(earlyYearRead[0]!.metadata, [
+          ['requestedAt', yearZeroLeap],
+          ['scheduledCancelAt', year50Date]
+        ]);
+        expect(earlyYearRead[1]!.metadata.requestedAt).toBe(invalidYear50Leap);
         assertMetadataShape(teamByIds[1]!.metadata, [
           ['requestedAt', requestedAt],
           ['scheduledCancelAt', scheduledCancelAt]
@@ -2441,7 +2485,18 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
           cutoffDate: archiveCutoff,
           limit: 20
         });
-        expect(archivePage.items).toHaveLength(5);
+        expect(archivePage.items).toHaveLength(7);
+        const archivedEarlyYear = archivePage.items.find(
+          (item) => item._id === earlyYearRecord._id
+        )!;
+        const archivedInvalidLeap = archivePage.items.find(
+          (item) => item._id === invalidLeapRecord._id
+        )!;
+        assertMetadataShape(archivedEarlyYear.metadata, [
+          ['requestedAt', yearZeroLeap],
+          ['scheduledCancelAt', year50Date]
+        ]);
+        expect(archivedInvalidLeap.metadata.requestedAt).toBe(invalidYear50Leap);
         const archivedSubmit = archivePage.items.find((item) => item._id === createdSubmit._id)!;
         const archivedCancel = archivePage.items.find((item) => item._id === cancelId)!;
         const archivedFinalize = archivePage.items.find((item) => item._id === finalizeId)!;
@@ -2901,6 +2956,19 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       }));
       await obLogDb.insertInto(TeamAuditTableName).values(multiChunkRows).execute();
 
+      // 另在查询窗口外写入历史管理员登录噪声行，验证带时间窗的管理端查询严格命中 fg_op_log_evt_ts_id（而非 fg_op_log_evt_id 或 fg_op_log_ts_team）。
+      const historicalAdminNoiseRows = Array.from({ length: 200 }, (_, idx) => ({
+        _id: createEntityId(),
+        team_id: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmb_id: createEntityId(),
+        scope: null,
+        timestamp: new Date(dateStart.getTime() - (idx + 1) * 60_000),
+        event: AdminAuditEventEnum.ADMIN_LOGIN,
+        resources: null,
+        metadata: '{}'
+      }));
+      await obLogDb.insertInto(TeamAuditTableName).values(historicalAdminNoiseRows).execute();
+
       await sql`ANALYZE TABLE \`operationlogs\``.execute(obLogDb);
 
       const archivePage1 = await repo.findTeamArchivePage({
@@ -2979,8 +3047,8 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
               offset: 0,
               limit: 10
             }),
-          expectedPageIndex: /fg_op_log_evt_id|fg_op_log_ts_team/,
-          expectedCountIndex: /fg_op_log_evt_id|fg_op_log_ts_team/
+          expectedPageIndex: /fg_op_log_evt_ts_id/,
+          expectedCountIndex: /fg_op_log_evt_ts_id/
         },
         {
           name: 'findTeamArchivePage',
@@ -3161,8 +3229,28 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
       expect(adminIdsExport.length).toBeGreaterThanOrEqual(1);
       const adminIdsPlans = await explainCapture.explainQueries(adminIdsQueries);
       expect(adminIdsPlans).toHaveLength(1);
-      expect(adminIdsPlans[0]!.plan).toMatch(/fg_op_log_evt_id|fg_op_log_ts_team/);
+      expect(adminIdsPlans[0]!.plan).toContain('fg_op_log_evt_ts_id');
       expect(adminIdsPlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+
+      // 单分区超大 offset 溢出保护：findTeamPage / findAdminPage 返回准确总数与空页且不触发 SeekDB INT64 报错。
+      const overflowTeamPage = await repo.findTeamPage({
+        teamId: targetTeamId,
+        dateStart,
+        dateEnd,
+        offset: Number.MAX_SAFE_INTEGER,
+        limit: 10
+      });
+      expect(overflowTeamPage.total).toBeGreaterThanOrEqual(2);
+      expect(overflowTeamPage.list).toEqual([]);
+      const overflowAdminPage = await repo.findAdminPage({
+        dateStart,
+        dateEnd,
+        events: [AdminAuditEventEnum.ADMIN_LOGIN],
+        offset: Number.MAX_SAFE_INTEGER,
+        limit: 10
+      });
+      expect(overflowAdminPage.total).toBeGreaterThanOrEqual(1);
+      expect(overflowAdminPage.list).toEqual([]);
 
       let adminBatchRows: Awaited<ReturnType<typeof repo.findAdminLogsByIds>> = [];
       const adminBatchQueries = await explainCapture.captureNonTx(async () => {

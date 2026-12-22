@@ -1,14 +1,15 @@
-import { sql, type InsertObject, type SqlBool } from 'kysely';
+import { sql, type InsertObject } from 'kysely';
 import type { OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
 import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlIndexedBinaryEq,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { clampQueryLimit, isQueryOffsetOutOfRange, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -145,26 +146,31 @@ export class OceanBaseOpsPerfEventRepository
       maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT
     });
     const offset = (safePageNum - 1) * safeLimit;
+    const isOffsetOutOfRange = isQueryOffsetOutOfRange(offset, safeLimit);
     const trimmedResourceId = resourceId?.trim();
     const hasResourceFilter = trimmedResourceId !== undefined && trimmedResourceId.length > 0;
+    // 预取服务器 UTC 时钟并以常量绑定，避免 UTC_TIMESTAMP(3) 导致 SeekDB 低估主索引选择性误选 fg_ops_perf_evt_expire。
+    const serverNow = await this.getServerTime(tx);
 
     const buildBase = () => {
       let query = db
         .selectFrom(OpsPerfEventTableName)
         .where('domain', '=', validDomain)
         .where('create_time', '>=', validStartTime)
-        .where(sql<SqlBool>`\`ops_perf_events\`.\`expire_at\` > UTC_TIMESTAMP(3)`);
+        .where('ops_perf_events.expire_at', '>', serverNow);
 
       if (reason !== undefined) {
-        query = query.where('reason', '=', reason);
+        query = query.where(sqlIndexedBinaryEq('reason', reason));
       }
       if (searchMode !== undefined) {
-        query = query.where('dim_search_mode', '=', searchMode);
+        query = query.where(sqlIndexedBinaryEq('dim_search_mode', searchMode));
       }
       if (indexScale !== undefined) {
-        query = query.where('dim_index_scale', '=', indexScale);
+        query = query.where(sqlIndexedBinaryEq('dim_index_scale', indexScale));
       }
       if (hasResourceFilter) {
+        // 子表与主表同事务写入相同 expire_at，外层已按主表过滤过期行；
+        // 移除子表冗余 expire_at 谓词使 EXISTS 可走 fg_ops_perf_evt_res_lookup 覆盖索引半连接。
         query = query.where((eb) =>
           eb.exists(
             eb
@@ -178,7 +184,6 @@ export class OceanBaseOpsPerfEventRepository
                 Buffer.from(trimmedResourceId, 'utf8')
               )
               .where('ops_perf_event_resources.create_time', '>=', validStartTime)
-              .where(sql<SqlBool>`\`ops_perf_event_resources\`.\`expire_at\` > UTC_TIMESTAMP(3)`)
           )
         );
       }
@@ -192,28 +197,30 @@ export class OceanBaseOpsPerfEventRepository
           .select(sql<string>`COUNT(*)`.as('total'))
           .executeTakeFirst(),
       runSecond: () =>
-        buildBase()
-          .select([
-            '_id',
-            'schema_version',
-            'domain',
-            'create_time',
-            'expire_at',
-            'reason',
-            'status',
-            'error_code',
-            'team_id',
-            'resource_ids',
-            'total_ms',
-            'dims',
-            'stages',
-            'detail'
-          ])
-          .orderBy('create_time', 'desc')
-          .orderBy('_id', 'desc')
-          .limit(safeLimit)
-          .offset(offset)
-          .execute()
+        isOffsetOutOfRange
+          ? Promise.resolve([])
+          : buildBase()
+              .select([
+                '_id',
+                'schema_version',
+                'domain',
+                'create_time',
+                'expire_at',
+                'reason',
+                'status',
+                'error_code',
+                'team_id',
+                'resource_ids',
+                'total_ms',
+                'dims',
+                'stages',
+                'detail'
+              ])
+              .orderBy('create_time', 'desc')
+              .orderBy('_id', 'desc')
+              .limit(safeLimit)
+              .offset(offset)
+              .execute()
     });
 
     const mapped = rows.map((row) => ({

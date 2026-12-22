@@ -34,6 +34,7 @@ import {
   clampQueryLimit,
   clampQueryOffset,
   dedupeNonEmptyStrings,
+  isQueryOffsetOutOfRange,
   omitUndefinedFields,
   PersistedDateSchema
 } from '../../../parse';
@@ -447,6 +448,7 @@ export class OceanBaseOpsEventRepository
     ] as const;
 
     if (userIdChunks.length <= 1) {
+      const isOffsetOutOfRange = isQueryOffsetOutOfRange(safeOffset, safeLimit);
       const [[totalRow, rows], categoryRows] = await this.runReadPair({
         tx,
         runFirst: () =>
@@ -457,13 +459,15 @@ export class OceanBaseOpsEventRepository
                 .select(sql<string>`COUNT(*)`.as('total'))
                 .executeTakeFirst(),
             runSecond: () =>
-              buildBase(true)
-                .select(rowColumns)
-                .orderBy('created_at', 'desc')
-                .orderBy('_id', 'desc')
-                .limit(safeLimit)
-                .offset(safeOffset)
-                .execute()
+              isOffsetOutOfRange
+                ? Promise.resolve([])
+                : buildBase(true)
+                    .select(rowColumns)
+                    .orderBy('created_at', 'desc')
+                    .orderBy('_id', 'desc')
+                    .limit(safeLimit)
+                    .offset(safeOffset)
+                    .execute()
           }),
         runSecond: () =>
           buildBase(false)

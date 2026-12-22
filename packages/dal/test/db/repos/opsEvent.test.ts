@@ -24,6 +24,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
   type ContractBackendContext
@@ -45,7 +46,6 @@ import {
   type OpsEventsDatabase
 } from '../../../db/repos/opsEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from './contractHelpers';
-import { createOceanBaseExplainCapture } from './oceanbaseExplainTestHelpers';
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -861,6 +861,25 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           { category: 'pod_ready_timeout', count: 1 },
           { category: 'volume_error', count: 1 }
         ]);
+
+        // 单分区超大 offset 溢出保护：返回准确总数与分类汇总及空列表，不触发 SeekDB INT64 报错。
+        const overflowPage = await repo.findPage({
+          domain: 'sandbox',
+          since,
+          level: 'error',
+          teamId: 'team-1',
+          category: 'pod_ready_timeout',
+          offset: Number.MAX_SAFE_INTEGER,
+          pageSize: 10
+        });
+        expect(overflowPage).toEqual({
+          total: 1,
+          list: [],
+          summaryByCategory: [
+            { category: 'pod_ready_timeout', count: 1 },
+            { category: 'volume_error', count: 1 }
+          ]
+        });
 
         // 正则特殊字符转义 + 仅匹配 resourceId/sourceId/message 与 matchedUserIds（屏蔽 detail 内字段）
         for (const keyword of ['[ns-4gabgrbc] (pods=20/20)', 'src-alpha', 'app-sbx-1']) {

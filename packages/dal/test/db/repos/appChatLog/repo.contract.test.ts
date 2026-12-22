@@ -21,6 +21,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
@@ -43,7 +44,6 @@ import {
   type AppChatLogsDatabase
 } from '../../../../db/repos/appChatLog/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -279,11 +279,13 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
   });
 
   it('scans only active UTC years for IANA DST, covers concurrent write windows, and chunks wide year sets', async () => {
-    const mockNowMs = Date.parse('2026-03-07T18:00:00.000Z');
-    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(mockNowMs);
+    let mockNowMs = Date.parse('2026-03-07T18:00:00.000Z');
     let yearsToReturn: number[] = [1970, 2470];
 
     const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
+        return { rows: [{ now_utc: new Date(mockNowMs) }] };
+      }
       if (compiled.sql.includes('DISTINCT YEAR(`create_time`)')) {
         return { rows: yearsToReturn.map((utcYear) => ({ utcYear })) };
       }
@@ -296,156 +298,154 @@ describe('AppChatLogRepository Phase 1A dialect, schema purity & contract backen
       oceanBaseExecutorResolver: () => db
     });
 
-    try {
-      const repo = injectRepo(AppChatLogRepoToken);
+    const repo = injectRepo(AppChatLogRepoToken);
 
-      // 1. 跨 500 年稀疏年份只扫描活跃年份与当前写入窗口，避免空白世纪扫描与错桶外推。
-      const startedAt = performance.now();
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('1970-01-01T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const elapsedMs = performance.now() - startedAt;
-      expect(elapsedMs).toBeLessThan(200);
+    // 1. 跨 500 年稀疏年份只扫描活跃年份与当前写入窗口，避免空白世纪扫描与错桶外推。
+    const startedAt = performance.now();
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const elapsedMs = performance.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(200);
 
-      const wideAggQuery = queries.at(-1)!;
-      const whenCount = (wideAggQuery.sql.match(/\bWHEN\b/g) ?? []).length;
-      expect(whenCount).toBe(6);
-      expect(
-        wideAggQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '1970-04-26T07:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(
-        wideAggQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(
-        wideAggQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2470-03-09T07:00:00.000Z'
-        )
-      ).toBe(true);
+    const wideAggQuery = queries.at(-1)!;
+    const whenCount = (wideAggQuery.sql.match(/\bWHEN\b/g) ?? []).length;
+    expect(whenCount).toBe(6);
+    expect(
+      wideAggQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '1970-04-26T07:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(
+      wideAggQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(
+      wideAggQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2470-03-09T07:00:00.000Z'
+      )
+    ).toBe(true);
 
-      // 2. 空表直接短路返回，不再下发聚合 SQL。
-      const preEmptyCount = queries.length;
-      yearsToReturn = [];
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('1970-01-01T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      expect(queries.length - preEmptyCount).toBe(1);
+    // 2. 空表直接短路返回，不再下发聚合 SQL。
+    const preEmptyCount = queries.length;
+    yearsToReturn = [];
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    expect(queries.length - preEmptyCount).toBe(1);
 
-      // 3. 仅包含单条历史年份 1970 时仍精确覆盖 1970 与当前 DST 切换点，且末块保持开上界。
-      yearsToReturn = [1970];
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('1970-01-01T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const singleHistQuery = queries.at(-1)!;
-      expect(singleHistQuery.sql).not.toContain('AND `create_time` < ?');
-      expect(
-        singleHistQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '1970-04-26T07:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(
-        singleHistQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
-        )
-      ).toBe(true);
+    // 3. 仅包含单条历史年份 1970 时仍精确覆盖 1970 与当前 DST 切换点，且末块保持开上界。
+    yearsToReturn = [1970];
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const singleHistQuery = queries.at(-1)!;
+    expect(singleHistQuery.sql).not.toContain('AND `create_time` < ?');
+    expect(
+      singleHistQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '1970-04-26T07:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(
+      singleHistQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
+      )
+    ).toBe(true);
 
-      // 4. 当前年份在 DST 切换前但 now + 1d 跨越切换边界时，偏移表须覆盖切换点。
-      yearsToReturn = [2026];
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('2026-03-07T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const dstAggQuery = queries.at(-1)!;
-      expect(dstAggQuery.sql).not.toContain('AND `create_time` < ?');
-      expect(
-        dstAggQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(dstAggQuery.parameters).toContain(-18000);
-      expect(dstAggQuery.parameters).toContain(-14400);
+    // 4. 当前年份在 DST 切换前但 now + 1d 跨越切换边界时，偏移表须覆盖切换点。
+    yearsToReturn = [2026];
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('2026-03-07T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const dstAggQuery = queries.at(-1)!;
+    expect(dstAggQuery.sql).not.toContain('AND `create_time` < ?');
+    expect(
+      dstAggQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2026-03-08T07:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(dstAggQuery.parameters).toContain(-300);
+    expect(dstAggQuery.parameters).toContain(-240);
 
-      // 5. 跨年写入窗口（12-31 23:00Z -> 次日 01-01 23:00Z）自动并入下一年份。
-      dateNowSpy.mockReturnValue(Date.parse('2026-12-31T23:00:00.000Z'));
-      yearsToReturn = [2026];
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('2026-12-31T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const rolloverQuery = queries.at(-1)!;
-      expect((rolloverQuery.sql.match(/\bWHEN\b/g) ?? []).length).toBe(4);
-      expect(
-        rolloverQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2027-03-14T07:00:00.000Z'
-        )
-      ).toBe(true);
+    // 5. 跨年写入窗口（12-31 23:00Z -> 次日 01-01 23:00Z）由 buildOceanBaseTimezoneChunks 交集覆盖下一年边界。
+    mockNowMs = Date.parse('2026-12-31T23:00:00.000Z');
+    yearsToReturn = [2026];
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('2026-12-31T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const rolloverQuery = queries.at(-1)!;
+    expect(rolloverQuery.parameters).toContain(-300);
+    expect(rolloverQuery.sql).not.toContain('AND `create_time` < ?');
 
-      // 6. 离散区间发生基准偏移变化（Europe/London 1970 全年 BST +01:00 -> 2026 冬令时 GMT 0）时补发合成切换点。
-      dateNowSpy.mockReturnValue(mockNowMs);
-      yearsToReturn = [1970];
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('1970-01-01T00:00:00.000Z'),
-          timezone: 'Europe/London',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const londonQuery = queries.at(-1)!;
-      expect(
-        londonQuery.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2025-12-31T00:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(londonQuery.parameters).toContain(3600);
+    // 6. 离散区间发生基准偏移变化（Europe/London 1970 全年 BST +01:00 -> 2026 冬令时 GMT 0）时补发合成切换点（60 分钟偏移）。
+    mockNowMs = Date.parse('2026-03-07T18:00:00.000Z');
+    yearsToReturn = [1970];
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        timezone: 'Europe/London',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const londonQuery = queries.at(-1)!;
+    expect(
+      londonQuery.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2026-03-06T18:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(londonQuery.parameters).toContain(60);
 
-      // 7. 超过 50 个活跃 UTC 年份时按当地 1 月 1 日 00:00 零重叠切分，末块保持开上界。
-      const preChunkCount = queries.length;
-      yearsToReturn = Array.from({ length: 51 }, (_, idx) => 1970 + idx);
-      expect(
-        await repo.getDashboardChatFormStats({
-          startTime: new Date('1970-01-01T00:00:00.000Z'),
-          timezone: 'America/New_York',
-          granularity: 'day'
-        })
-      ).toEqual([]);
-      const chunkQueries = queries.slice(preChunkCount + 1);
-      expect(chunkQueries).toHaveLength(2);
-      expect(chunkQueries[0]!.sql).toContain('AND `create_time` < ?');
-      expect(
-        chunkQueries[0]!.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2020-01-01T05:00:00.000Z'
-        )
-      ).toBe(true);
-      expect(chunkQueries[1]!.sql).not.toContain('AND `create_time` < ?');
-      expect(
-        chunkQueries[1]!.parameters.some(
-          (param) => param instanceof Date && param.toISOString() === '2020-01-01T05:00:00.000Z'
-        )
-      ).toBe(true);
-    } finally {
-      dateNowSpy.mockRestore();
-    }
+    // 7. 超过 25 个活跃 UTC 年份时按当地 1 月 1 日 00:00 零重叠切分（51 年 -> 25 + 25 + 1），末块保持开上界。
+    const preChunkCount = queries.length;
+    yearsToReturn = Array.from({ length: 51 }, (_, idx) => 1970 + idx);
+    expect(
+      await repo.getDashboardChatFormStats({
+        startTime: new Date('1970-01-01T00:00:00.000Z'),
+        timezone: 'America/New_York',
+        granularity: 'day'
+      })
+    ).toEqual([]);
+    const chunkQueries = queries.slice(preChunkCount + 2);
+    expect(chunkQueries).toHaveLength(3);
+    expect(chunkQueries[0]!.sql).toContain('AND `create_time` < ?');
+    expect(
+      chunkQueries[0]!.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '1995-01-01T05:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(chunkQueries[1]!.sql).toContain('AND `create_time` < ?');
+    expect(
+      chunkQueries[1]!.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2020-01-01T05:00:00.000Z'
+      )
+    ).toBe(true);
+    expect(chunkQueries[2]!.sql).not.toContain('AND `create_time` < ?');
+    expect(
+      chunkQueries[2]!.parameters.some(
+        (param) => param instanceof Date && param.toISOString() === '2020-01-01T05:00:00.000Z'
+      )
+    ).toBe(true);
   });
 });
 
@@ -2350,6 +2350,18 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           });
           expect(totalRes?.totalUsers).toBe(4);
           expect(totalRes?.totalChats).toBe(7);
+
+          // 单分区超大 offset 溢出保护：返回准确总数与空页且不触发 SeekDB INT64 报错。
+          const overflowUsers = await repo.aggregateUsers({
+            teamId,
+            appId,
+            dateStart,
+            dateEnd,
+            offset: Number.MAX_SAFE_INTEGER,
+            limit: 10
+          });
+          expect(overflowUsers.total).toBe(4);
+          expect(overflowUsers.list).toEqual([]);
           const totalPlans = await explainCapture.explainQueries(totalQueries);
           expect(totalPlans).toHaveLength(2);
           for (const entry of totalPlans) {
@@ -2357,37 +2369,104 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
             expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
 
-          let chartRes: Awaited<ReturnType<typeof repo.getChartAggregates>> | undefined;
-          const chartQueries = await explainCapture.captureNonTx(async () => {
-            chartRes = await repo.getChartAggregates({
-              teamId,
-              appId,
-              dateStart,
-              dateEnd,
-              sources: [ChatSourceEnum.api],
-              offsetMilliseconds: 0,
-              retentionOffsetMilliseconds: DAY_MS,
-              userTimespan: AppLogTimespanEnum.day,
-              sourceTimespan: AppLogTimespanEnum.day
-            });
+          // 同应用跨年 is_first_chat=1 噪声（2025 年，窗外）：验证 fg_acl_first_ct (team_id, app_id, is_first_chat, create_time)
+          // 在带/不带 sources 两种留存查询下都能按 create_time 范围裁剪（零全表扫），并在 finally 清理以免影响后续统计断言。
+          const crossYearNoiseIds = Array.from({ length: 200 }, () => createEntityId());
+          const crossYearNoiseRows = crossYearNoiseIds.map((id, idx) => {
+            const oldTime = new Date(Date.parse('2025-01-01T00:00:00.000Z') + idx * 86_400_000);
+            return {
+              _id: id,
+              team_id: teamId,
+              app_id: appId,
+              chat_id: `cross-year-chat-${idx}`,
+              user_id: `cross-year-user-${idx}`,
+              active_chat_key: null,
+              publish_source_type: ChatSourceEnum.api,
+              publish_source_id: null,
+              source: ChatSourceEnum.api,
+              source_name: null,
+              create_time: oldTime,
+              update_time: oldTime,
+              chat_item_count: 1,
+              error_count: 0,
+              total_points: 0,
+              total_input_tokens: 0,
+              total_output_tokens: 0,
+              good_feedback_count: 0,
+              bad_feedback_count: 0,
+              total_response_time: 0,
+              is_first_chat: 1
+            };
           });
-          expect(chartRes?.dailyMetrics.length).toBeGreaterThan(0);
-          expect(chartRes?.userCounts.length).toBeGreaterThan(0);
-          expect(chartRes?.sourceCounts.length).toBeGreaterThan(0);
-          expect(chartRes?.retentionCounts).toEqual([
-            { timestamp: Date.parse('2026-11-10T00:00:00.000Z'), retainedCount: 2 }
-          ]);
-          const chartPlans = await explainCapture.explainQueries(chartQueries);
-          expect(chartPlans).toHaveLength(4);
-          const retentionPlan = chartPlans.find((item) =>
-            item.sql.toLowerCase().includes('inner join')
-          );
-          expect(retentionPlan, 'missing retention INNER JOIN plan').toBeDefined();
-          expect(retentionPlan!.plan).toContain('fg_acl_first_ct');
-          expect(retentionPlan!.plan).toContain('fg_acl_team_app_ut_usr');
-          for (const entry of chartPlans) {
-            expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
-            expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+          try {
+            await obDb.insertInto(AppChatLogTableName).values(crossYearNoiseRows).execute();
+            await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
+
+            let chartRes: Awaited<ReturnType<typeof repo.getChartAggregates>> | undefined;
+            const chartQueries = await explainCapture.captureNonTx(async () => {
+              chartRes = await repo.getChartAggregates({
+                teamId,
+                appId,
+                dateStart,
+                dateEnd,
+                sources: [ChatSourceEnum.api],
+                offsetMilliseconds: 0,
+                retentionOffsetMilliseconds: DAY_MS,
+                userTimespan: AppLogTimespanEnum.day,
+                sourceTimespan: AppLogTimespanEnum.day
+              });
+            });
+            expect(chartRes?.dailyMetrics.length).toBeGreaterThan(0);
+            expect(chartRes?.userCounts.length).toBeGreaterThan(0);
+            expect(chartRes?.sourceCounts.length).toBeGreaterThan(0);
+            expect(chartRes?.retentionCounts).toEqual([
+              { timestamp: Date.parse('2026-11-10T00:00:00.000Z'), retainedCount: 2 }
+            ]);
+            const chartPlans = await explainCapture.explainQueries(chartQueries);
+            expect(chartPlans).toHaveLength(4);
+            const retentionPlan = chartPlans.find((item) =>
+              item.sql.toLowerCase().includes('inner join')
+            );
+            expect(retentionPlan, 'missing retention INNER JOIN plan').toBeDefined();
+            expect(retentionPlan!.plan).toContain('fg_acl_first_ct');
+            expect(retentionPlan!.plan).toMatch(
+              /range_key\(\[app_chat_logs\.team_id\],\s*\[app_chat_logs\.app_id\],\s*\[app_chat_logs\.is_first_chat\],\s*\[app_chat_logs\.create_time\]/i
+            );
+            expect(retentionPlan!.plan).toContain('fg_acl_team_app_ut_usr');
+            for (const entry of chartPlans) {
+              expect(entry.plan).toContain('fg_acl_team_app_ut_usr');
+              expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
+            }
+
+            const chartNoSourceQueries = await explainCapture.captureNonTx(() =>
+              repo.getChartAggregates({
+                teamId,
+                appId,
+                dateStart,
+                dateEnd,
+                offsetMilliseconds: 0,
+                retentionOffsetMilliseconds: DAY_MS,
+                userTimespan: AppLogTimespanEnum.day,
+                sourceTimespan: AppLogTimespanEnum.day
+              })
+            );
+            const chartNoSourcePlans = await explainCapture.explainQueries(chartNoSourceQueries);
+            expect(chartNoSourcePlans).toHaveLength(4);
+            const noSourceRetentionPlan = chartNoSourcePlans.find((item) =>
+              item.sql.toLowerCase().includes('inner join')
+            );
+            expect(noSourceRetentionPlan).toBeDefined();
+            expect(noSourceRetentionPlan!.plan).toContain('fg_acl_first_ct');
+            expect(noSourceRetentionPlan!.plan).toMatch(
+              /range_key\(\[app_chat_logs\.team_id\],\s*\[app_chat_logs\.app_id\],\s*\[app_chat_logs\.is_first_chat\],\s*\[app_chat_logs\.create_time\]/i
+            );
+            expect(noSourceRetentionPlan!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          } finally {
+            await obDb
+              .deleteFrom(AppChatLogTableName)
+              .where('_id', 'in', crossYearNoiseIds)
+              .execute();
+            await sql`ANALYZE TABLE \`app_chat_logs\``.execute(obDb);
           }
 
           const priorQueries = await explainCapture.captureRolledBackTx((tx) =>
@@ -2480,7 +2559,7 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           expect(deletePlans[0]!.plan).toContain('fg_acl_team_app_ut_usr');
           expect(deletePlans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
         }
-      });
+      }, 90_000);
 
       it('keeps trailing-space chatId buckets isolated across rounds, legacy fallback, metrics, feedback, and dashboard trend counts', async () => {
         const teamId = createEntityId();
@@ -2865,6 +2944,29 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           expect(dashPlan).toBeDefined();
           expect(dashPlan!.plan).toContain('fg_acl_create_time');
           expect(dashPlan!.plan).not.toContain('TABLE FULL SCAN');
+
+          // IANA 时区分支同样走服务端时钟与 fg_acl_create_time 范围裁剪（覆盖 DISTINCT YEAR 与 GROUP BY bucket_date）。
+          const ianaDashQueries = await explainCapture.captureNonTx(() =>
+            repo.getDashboardChatFormStats({
+              startTime: dashNarrowStart,
+              timezone: 'America/New_York',
+              granularity: 'day'
+            })
+          );
+          expect(ianaDashQueries.some((q) => /UTC_TIMESTAMP\(3\)/i.test(q.sql))).toBe(true);
+          const ianaDashPlans = await explainCapture.explainQueries(ianaDashQueries);
+          const ianaYearPlan = ianaDashPlans.find((item) =>
+            item.sql.toLowerCase().includes('distinct year(`create_time`)')
+          );
+          expect(ianaYearPlan).toBeDefined();
+          expect(ianaYearPlan!.plan).toContain('fg_acl_create_time');
+          expect(ianaYearPlan!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          const ianaBucketPlan = ianaDashPlans.find((item) =>
+            item.sql.toLowerCase().includes('group by `bucket_date`')
+          );
+          expect(ianaBucketPlan).toBeDefined();
+          expect(ianaBucketPlan!.plan).toContain('fg_acl_create_time');
+          expect(ianaBucketPlan!.plan).not.toMatch(/TABLE FULL SCAN/i);
 
           // NO_BACKSLASH_ESCAPES 会话内直接新写含反斜杠与双引号的 chat_id / user_id / source_name，
           // 并验证同会话与恢复模式后的首聊判定、指标与反馈更新均精确命中原值、零双反斜杠 5C5C。

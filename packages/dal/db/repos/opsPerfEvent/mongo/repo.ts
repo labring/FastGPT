@@ -4,7 +4,7 @@ import { OpsPerfDomainWriteSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildMongoNotExpiredDateExpr } from '../../../mongo/query';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { clampQueryLimit, isQueryOffsetOutOfRange, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -141,6 +141,13 @@ export class MongoOpsPerfEventRepository
     const trimmedResourceId = resourceId?.trim();
     if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
       filter.resourceIds = trimmedResourceId;
+    }
+
+    if (isQueryOffsetOutOfRange(offset, safeLimit)) {
+      return {
+        total: await this.model.countDocuments(filter, readOpts),
+        list: []
+      };
     }
 
     const { total, list } = await this.findOffsetPage({

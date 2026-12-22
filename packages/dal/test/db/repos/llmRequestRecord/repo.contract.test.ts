@@ -13,6 +13,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
   isMongoIndexScanStage,
@@ -34,7 +35,6 @@ import {
   type LLMRequestRecordsDatabase
 } from '../../../../db/repos/llmRequestRecord/oceanbase/table';
 import { getDbServerNow } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
   new Date(baseTime.getTime() + offsetHours * 3600_000);

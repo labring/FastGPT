@@ -11,6 +11,7 @@ import { isDbUniqueConflictError } from '../../../errors';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
+  sqlIndexedBinaryEq,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
@@ -39,6 +40,8 @@ import {
 } from './table';
 
 const MAX_BUCKET_MERGE_ATTEMPTS = 3;
+// 非事务刷盘每批 50 个桶（每新桶最多 3 条 SQL = 最多 150 条/事务），避免上层 2,000 桶大刷盘触及 30s 事务超时整窗丢数。
+const NON_TX_BUCKET_MERGE_CHUNK_SIZE = 50;
 const SAFE_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const readFiniteNum = (value: unknown): number =>
@@ -251,56 +254,62 @@ export class OceanBaseOpsPerfBucketRepository
     const parsedItems = items.map((item) => MergeOpsPerfBucketItemWriteSchema.parse(item));
     const entries = aggregateOpsPerfBucketItems(parsedItems);
 
-    // 按唯一键字典序加锁并在行锁内合并 JSON，杜绝交叉锁死锁并在首次创建并发竞争时回退更新。
-    await writeTx.run(async (executor) => {
-      for (const entry of entries) {
-        const { firstItem } = entry;
-        for (let attempt = 0; attempt < MAX_BUCKET_MERGE_ATTEMPTS; attempt += 1) {
-          if (await this.lockAndMergeExistingBucket(executor, entry)) {
-            break;
-          }
-
-          // 若同业务键仍存在已过期但尚未物理清理的旧桶，先在同事务内按精确键+过期条件删除，再插入新桶。
-          // 并发碰撞行若在唯一冲突与重试锁读之间瞬间过期，会在下一轮重新走到此处清理并重建。
-          await this.deleteExpiredBucketByKey(executor, firstItem);
-
-          const searchMode = extractNullableStringProp(firstItem.dims, 'searchMode');
-          const indexScale = extractNullableStringProp(firstItem.dims, 'indexScale');
-          try {
-            await this.withUniqueConflict(() =>
-              executor
-                .insertInto(OpsPerfBucketTableName)
-                .values({
-                  _id: createEntityId(),
-                  schema_version: firstItem.schemaVersion,
-                  domain: firstItem.domain,
-                  granularity: firstItem.granularity,
-                  bucket_time: firstItem.bucketTime,
-                  expire_at: firstItem.expireAt,
-                  dim_key: Buffer.from(firstItem.dimKey, 'utf8'),
-                  dim_search_mode: searchMode !== null ? sqlOceanBaseUtf8Bin(searchMode) : null,
-                  dim_index_scale: indexScale !== null ? sqlOceanBaseUtf8Bin(indexScale) : null,
-                  dims: sqlOceanBaseJsonLiteral(JSON.stringify(firstItem.dims)),
-                  total: sqlOceanBaseJsonLiteral(JSON.stringify(entry.total)),
-                  stages: sqlOceanBaseJsonLiteral(JSON.stringify(entry.stages)),
-                  metrics: sqlOceanBaseJsonLiteral(JSON.stringify(entry.metrics))
-                })
-                .execute()
-            );
-            break;
-          } catch (error) {
-            if (
-              attempt + 1 < MAX_BUCKET_MERGE_ATTEMPTS &&
-              isDbUniqueConflictError(error) &&
-              this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
-            ) {
-              continue;
+    // 仅在外部显式传入 tx 时保持单事务原子性；无外部 tx 时按有界分片逐批提交，
+    // 避免大窗口刷盘超时导致已清空内存缓冲的整窗指标全部回滚丢失。
+    // 每批按唯一键字典序加锁并在行锁内合并 JSON，杜绝交叉锁死锁并在首次创建并发竞争时回退更新。
+    const entryChunks =
+      tx !== undefined ? [entries] : this.chunkBatch(entries, NON_TX_BUCKET_MERGE_CHUNK_SIZE);
+    for (const chunk of entryChunks) {
+      await writeTx.run(async (executor) => {
+        for (const entry of chunk) {
+          const { firstItem } = entry;
+          for (let attempt = 0; attempt < MAX_BUCKET_MERGE_ATTEMPTS; attempt += 1) {
+            if (await this.lockAndMergeExistingBucket(executor, entry)) {
+              break;
             }
-            throw error;
+
+            // 若同业务键仍存在已过期但尚未物理清理的旧桶，先在同事务内按精确键+过期条件删除，再插入新桶。
+            // 并发碰撞行若在唯一冲突与重试锁读之间瞬间过期，会在下一轮重新走到此处清理并重建。
+            await this.deleteExpiredBucketByKey(executor, firstItem);
+
+            const searchMode = extractNullableStringProp(firstItem.dims, 'searchMode');
+            const indexScale = extractNullableStringProp(firstItem.dims, 'indexScale');
+            try {
+              await this.withUniqueConflict(() =>
+                executor
+                  .insertInto(OpsPerfBucketTableName)
+                  .values({
+                    _id: createEntityId(),
+                    schema_version: firstItem.schemaVersion,
+                    domain: firstItem.domain,
+                    granularity: firstItem.granularity,
+                    bucket_time: firstItem.bucketTime,
+                    expire_at: firstItem.expireAt,
+                    dim_key: Buffer.from(firstItem.dimKey, 'utf8'),
+                    dim_search_mode: searchMode !== null ? sqlOceanBaseUtf8Bin(searchMode) : null,
+                    dim_index_scale: indexScale !== null ? sqlOceanBaseUtf8Bin(indexScale) : null,
+                    dims: sqlOceanBaseJsonLiteral(JSON.stringify(firstItem.dims)),
+                    total: sqlOceanBaseJsonLiteral(JSON.stringify(entry.total)),
+                    stages: sqlOceanBaseJsonLiteral(JSON.stringify(entry.stages)),
+                    metrics: sqlOceanBaseJsonLiteral(JSON.stringify(entry.metrics))
+                  })
+                  .execute()
+              );
+              break;
+            } catch (error) {
+              if (
+                attempt + 1 < MAX_BUCKET_MERGE_ATTEMPTS &&
+                isDbUniqueConflictError(error) &&
+                this.isUniqueConflictOnKey({ error, keyNames: [OpsPerfBucketUniqueKeyName] })
+              ) {
+                continue;
+              }
+              throw error;
+            }
           }
         }
-      }
-    });
+      });
+    }
   }
 
   async findByDomainSince<D extends OpsPerfDomain = OpsPerfDomain>({
@@ -338,10 +347,10 @@ export class OceanBaseOpsPerfBucketRepository
       .where(sql<SqlBool>`\`expire_at\` > UTC_TIMESTAMP(3)`);
 
     if (searchMode !== undefined) {
-      query = query.where('dim_search_mode', '=', searchMode);
+      query = query.where(sqlIndexedBinaryEq('dim_search_mode', searchMode));
     }
     if (indexScale !== undefined) {
-      query = query.where('dim_index_scale', '=', indexScale);
+      query = query.where(sqlIndexedBinaryEq('dim_index_scale', indexScale));
     }
 
     const rows = await query.orderBy('bucket_time', 'desc').execute();

@@ -27,6 +27,7 @@ import {
   clampQueryLimit,
   clampQueryOffset,
   dedupeNonEmptyStrings,
+  isQueryOffsetOutOfRange,
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -89,11 +90,12 @@ const parseStrictIsoDateTime = (value: string): Date | undefined => {
   if (!Number.isFinite(timestampMs)) {
     return undefined;
   }
-  // 校验公历月日未发生 Date.parse 溢出顺延（如 2026-02-30）。
+  // 使用 setUTCFullYear 避免 0000..0099 年份被 Date.UTC 误映射为 1900+year，并校验公历月日未发生溢出顺延（如 2026-02-30）。
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  const calendarCheck = new Date(0);
+  calendarCheck.setUTCFullYear(year, month - 1, day);
   if (
     calendarCheck.getUTCFullYear() !== year ||
     calendarCheck.getUTCMonth() + 1 !== month ||
@@ -586,6 +588,7 @@ export class OceanBaseTeamAuditRepository
   }): Promise<{ total: number; rows: SelectedTeamAuditRow[] }> {
     if (partitions.length === 1) {
       const singlePartition = partitions[0]!;
+      const isOffsetOutOfRange = isQueryOffsetOutOfRange(offset, limit);
       const [totalRow, rows] = await this.runReadPair({
         tx,
         runFirst: () =>
@@ -593,6 +596,9 @@ export class OceanBaseTeamAuditRepository
             .select(sql<string>`COUNT(*)`.as('total'))
             .executeTakeFirst(),
         runSecond: () => {
+          if (isOffsetOutOfRange) {
+            return Promise.resolve([] as SelectedTeamAuditRow[]);
+          }
           const columns = [
             '_id',
             'team_id',

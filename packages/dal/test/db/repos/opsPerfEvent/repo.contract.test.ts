@@ -21,6 +21,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
   type ContractBackendContext
@@ -44,7 +45,6 @@ import {
   type OpsPerfEventsDatabase
 } from '../../../../db/repos/opsPerfEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 7): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -120,10 +120,15 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
   });
 
   it('routes to OceanBase under oceanbase dialect and rejects foreign mongo DbSessions', async () => {
-    const { db, queries } = createMockOceanBaseKysely(async () => ({
-      rows: [],
-      numAffectedRows: BigInt(1)
-    }));
+    const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
+        return { rows: [{ now_utc: new Date('2026-12-01T00:00:00.000Z') }] };
+      }
+      return {
+        rows: [],
+        numAffectedRows: BigInt(1)
+      };
+    });
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
@@ -176,6 +181,9 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     const startTime = new Date('2026-12-01T00:00:00.000Z');
     const expireAt = createFutureExpireAt(startTime);
     const { db, queries } = createMockOceanBaseKysely(async (compiled) => {
+      if (compiled.sql.includes('UTC_TIMESTAMP(3)')) {
+        return { rows: [{ now_utc: startTime }] };
+      }
       if (compiled.sql.includes('insert into `ops_perf_event_resources`')) {
         throw Object.assign(
           new Error(
@@ -209,7 +217,9 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     expect(existsQueries).toHaveLength(2);
     for (const q of existsQueries) {
       expect(q.sql).toContain('`ops_perf_event_resources`.`create_time` >= ?');
-      expect(q.parameters.filter((p) => p instanceof Date)).toHaveLength(2);
+      expect(q.sql).not.toContain('`ops_perf_event_resources`.`expire_at`');
+      // 3 个 Date 参数：主表 create_time >= startTime、预取常量 serverNow（expire_at > serverNow）、子表 create_time >= startTime。
+      expect(q.parameters.filter((p) => p instanceof Date)).toHaveLength(3);
     }
 
     const txSession = createManagedDbSession({
@@ -515,12 +525,15 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         let activeByRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
         if (backend.dialect === 'oceanbase') {
           const obLogDb = getObLogDb();
-          // 临时写入双表噪声行并 ANALYZE 后验证 EXISTS 子查询与主表均命中预期索引且零 TABLE FULL SCAN。
-          const noiseRows = Array.from({ length: 120 }, (_, idx) => ({
+          // 临时写入同域 'dataset.search' 分布于过去 7 天的活跃噪声行并 ANALYZE，
+          // 配合常量绑定 serverNow 验证主索引命中（严格拒绝 fg_ops_perf_evt_expire 与 TABLE FULL SCAN）
+          // 及 EXISTS 子查询覆盖索引半连接（不回读 ops_perf_event_resources.expire_at）。
+          const noiseRows = Array.from({ length: 240 }, (_, idx) => ({
             eventId: createEntityId(),
-            noiseTime: new Date(baseTime.getTime() - (idx + 10) * 1_000),
+            noiseTime: new Date(baseTime.getTime() - (idx + 1) * 2_520_000),
             noiseRes: `noise-res-${idx}`
           }));
+          const noiseIds = noiseRows.map((row) => row.eventId);
           const noiseExpireAt = createFutureExpireAt(baseTime);
           try {
             await obLogDb
@@ -529,7 +542,7 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
                 noiseRows.map((row) => ({
                   _id: row.eventId,
                   schema_version: 1,
-                  domain: 'noise.domain',
+                  domain: 'dataset.search',
                   create_time: row.noiseTime,
                   expire_at: noiseExpireAt,
                   reason: 'sample',
@@ -552,7 +565,7 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
                 noiseRows.map((row) => ({
                   _id: createEntityId(),
                   event_id: row.eventId,
-                  domain: 'noise.domain',
+                  domain: 'dataset.search',
                   create_time: row.noiseTime,
                   expire_at: noiseExpireAt,
                   resource_id: Buffer.from(row.noiseRes, 'utf8')
@@ -577,7 +590,9 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
                 pageSize: 10
               });
             });
-            const queryPlans = await explainCapture.explainQueries(capturedQueries);
+            const queryPlans = (await explainCapture.explainQueries(capturedQueries)).filter(
+              (item) => item.sql.includes('ops_perf_events')
+            );
             expect(queryPlans).toHaveLength(2);
             const countPlan = queryPlans.find((item) =>
               item.sql.toLowerCase().includes('count(*)')
@@ -592,13 +607,14 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             expect(countPlan, 'missing COUNT(*) plan with resourceId').toBeDefined();
             expect(pagePlan, 'missing page plan with resourceId').toBeDefined();
             for (const entry of queryPlans) {
+              expect(entry.sql).not.toContain('ops_perf_event_resources`.`expire_at');
               expect(entry.plan).toContain('ops_perf_event_resources');
               expect(entry.plan).toContain('fg_ops_perf_evt_res_lookup');
+              expect(entry.plan).not.toContain('fg_ops_perf_evt_expire');
               expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
             }
 
-            // 无资源条件的分页（配套 COUNT + 排序页）须命中域时间或过期索引，拒绝 TABLE FULL SCAN。
-            // 注：SeekDB 对运行时函数 `expire_at > UTC_TIMESTAMP(3)` 按保守选择率估算，在噪声行数较小时可能优先选 `fg_ops_perf_evt_expire`。
+            // 无资源条件的分页（配套 COUNT + 排序页）必须命中 fg_ops_perf_evt_dom_ct_id，严禁回退 fg_ops_perf_evt_expire 或全表扫。
             let activeNoRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
             const noResQueries = await explainCapture.captureNonTx(async () => {
               activeNoRes = await repo.findPage({
@@ -609,14 +625,17 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               });
             });
             expect(activeNoRes?.total).toBe(3);
-            const noResPlans = await explainCapture.explainQueries(noResQueries);
+            const noResPlans = (await explainCapture.explainQueries(noResQueries)).filter((item) =>
+              item.sql.includes('ops_perf_events')
+            );
             expect(noResPlans).toHaveLength(2);
             for (const entry of noResPlans) {
-              expect(entry.plan).toMatch(/fg_ops_perf_evt_(?:dom_ct_id|expire)/);
+              expect(entry.plan).toContain('fg_ops_perf_evt_dom_ct_id');
+              expect(entry.plan).not.toContain('fg_ops_perf_evt_expire');
               expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
             }
 
-            // 按 reason 过滤的分页（配套 COUNT + 排序页）同样校验索引命中。
+            // 按 reason 过滤的分页（配套 COUNT + 排序页）必须命中 fg_ops_perf_evt_dom_rsn_ct_id，严禁回退 fg_ops_perf_evt_expire。
             let reasonRes: Awaited<ReturnType<typeof repo.findPage>> | undefined;
             const reasonQueries = await explainCapture.captureNonTx(async () => {
               reasonRes = await repo.findPage({
@@ -628,21 +647,21 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
               });
             });
             expect(reasonRes?.total).toBe(1);
-            const reasonPlans = await explainCapture.explainQueries(reasonQueries);
+            const reasonPlans = (await explainCapture.explainQueries(reasonQueries)).filter(
+              (item) => item.sql.includes('ops_perf_events')
+            );
             expect(reasonPlans).toHaveLength(2);
             for (const entry of reasonPlans) {
-              expect(entry.plan).toMatch(/fg_ops_perf_evt_(?:dom_rsn_ct_id|dom_ct_id|expire)/);
+              expect(entry.plan).toContain('fg_ops_perf_evt_dom_rsn_ct_id');
+              expect(entry.plan).not.toContain('fg_ops_perf_evt_expire');
               expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
             }
           } finally {
             await obLogDb
               .deleteFrom(OpsPerfEventResourceTableName)
-              .where('domain', '=', 'noise.domain')
+              .where('event_id', 'in', noiseIds)
               .execute();
-            await obLogDb
-              .deleteFrom(OpsPerfEventTableName)
-              .where('domain', '=', 'noise.domain')
-              .execute();
+            await obLogDb.deleteFrom(OpsPerfEventTableName).where('_id', 'in', noiseIds).execute();
           }
         } else {
           activeByRes = await repo.findPage({
@@ -657,6 +676,50 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
         }
         expect(activeByRes?.total).toBe(1);
         expect(activeByRes?.list[0]?.reason).toBe('sample');
+
+        // 超大 pageNum（乘积超 MAX_SAFE_INTEGER / 溢出 Infinity）双引擎统一返回准确总数与空页，不触发 SeekDB INT64 报错。
+        for (const overflowPageNum of [Number.MAX_SAFE_INTEGER, 1e308]) {
+          const overflowPage = await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            pageNum: overflowPageNum,
+            pageSize: 10
+          });
+          expect(overflowPage).toEqual({ total: 3, list: [] });
+        }
+
+        // NO-PAD 精确字节比较：尾随空格不应命中 reason / searchMode / indexScale。
+        expect(
+          await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            reason: 'degraded ' as Parameters<typeof repo.findPage<'dataset.search'>>[0]['reason'],
+            pageNum: 1,
+            pageSize: 10
+          })
+        ).toEqual({ total: 0, list: [] });
+        expect(
+          await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            searchMode: 'embedding ' as Parameters<
+              typeof repo.findPage<'dataset.search'>
+            >[0]['searchMode'],
+            pageNum: 1,
+            pageSize: 10
+          })
+        ).toEqual({ total: 0, list: [] });
+        expect(
+          await repo.findPage({
+            domain: 'dataset.search',
+            startTime: baseTime,
+            indexScale: 'm_100k ' as Parameters<
+              typeof repo.findPage<'dataset.search'>
+            >[0]['indexScale'],
+            pageNum: 1,
+            pageSize: 10
+          })
+        ).toEqual({ total: 0, list: [] });
 
         const byReason = await repo.findPage({
           domain: 'dataset.search',
@@ -1606,7 +1669,9 @@ describe('OpsPerfEventRepository live contract (MongoDB + OceanBase shared mode)
             });
             expect(res.total).toBe(1);
           });
-          const queryPlans = await explainCapture.explainQueries(capturedQueries);
+          const queryPlans = (await explainCapture.explainQueries(capturedQueries)).filter((item) =>
+            item.sql.includes('ops_perf_events')
+          );
           expect(queryPlans).toHaveLength(2);
           const countPlan = queryPlans.find((item) => item.sql.toLowerCase().includes('count(*)'));
           const pagePlan = queryPlans.find(

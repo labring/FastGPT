@@ -65,7 +65,7 @@ export const APP_CHAT_LOG_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_chat
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_acl_active_chat_uq\` (\`active_chat_key\`),
   KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`(191)),
-  KEY \`fg_acl_first_ct\` (\`is_first_chat\`, \`team_id\`, \`app_id\`, \`source\`, \`create_time\`),
+  KEY \`fg_acl_first_ct\` (\`team_id\`, \`app_id\`, \`is_first_chat\`, \`create_time\`),
   KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`(191), \`create_time\`),
   KEY \`fg_acl_chat_ut\` (\`team_id\`, \`app_id\`, \`chat_id\`(191), \`update_time\`, \`_id\`),
   KEY \`fg_acl_create_time\` (\`create_time\`)

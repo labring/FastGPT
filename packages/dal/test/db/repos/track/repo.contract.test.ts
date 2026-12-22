@@ -19,6 +19,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -43,7 +44,6 @@ import {
   type TracksDatabase
 } from '../../../../db/repos/track/oceanbase/table';
 import { parseJsonIfStr } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 describe('TrackRepository Phase 1B topology & schema guards', () => {
   afterEach(async () => {
@@ -260,6 +260,107 @@ describe('TrackRepository Phase 1B topology & schema guards', () => {
         ]
       })
     ).rejects.toBeInstanceOf(DbTransactionOutcomeUnknownError);
+  });
+
+  it('commits flushCountBatch in bounded chunks when tx is omitted and stays single-tx when tx is supplied', async () => {
+    const txChunkSizes: number[] = [];
+    const committedTeams = new Set<string>();
+    let txCount = 0;
+
+    const createTrackTxDb = (pending: Set<string>, failOnInsert: boolean) =>
+      createMockOceanBaseKysely(async (compiled) => {
+        const normalized = compiled.sql.replace(/\s+/g, ' ').trim().toUpperCase();
+        if (normalized.startsWith('SELECT')) {
+          return { rows: [], numAffectedRows: 0n };
+        }
+        if (normalized.startsWith('INSERT')) {
+          if (failOnInsert) {
+            throw new Error('simulated track chunk failure');
+          }
+          const teamParam = compiled.parameters.find(
+            (param) =>
+              Buffer.isBuffer(param) &&
+              /^(?:non-tx|with-tx|partial)-\d{3}$/.test(param.toString('utf8'))
+          );
+          if (Buffer.isBuffer(teamParam)) {
+            pending.add(teamParam.toString('utf8'));
+          }
+          return { rows: [], numAffectedRows: 1n };
+        }
+        return { rows: [], numAffectedRows: 0n };
+      }).db;
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as ReturnType<typeof createTrackTxDb> | undefined) ??
+        createTrackTxDb(new Set(), false),
+      transactionRunner: async ({ execute }) => {
+        txCount += 1;
+        const pending = new Set<string>();
+        const result = await execute(createTrackTxDb(pending, false));
+        txChunkSizes.push(pending.size);
+        for (const teamId of pending) {
+          committedTeams.add(teamId);
+        }
+        return result;
+      }
+    });
+
+    const repo = injectRepo(TrackRepoToken);
+    const bucketTime = new Date('2026-10-28T00:00:00.000Z');
+    const makeItems = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, idx) => ({
+        event: TrackEnum.teamChatQPM,
+        teamId: `${prefix}-${String(idx).padStart(3, '0')}`,
+        count: 1,
+        createTime: bucketTime
+      }));
+
+    await repo.flushCountBatch({ items: makeItems(120, 'non-tx') });
+    expect(txCount).toBe(3);
+    expect(txChunkSizes).toEqual([50, 50, 20]);
+    expect(committedTeams.size).toBe(120);
+
+    const externalPending = new Set<string>();
+    const externalTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: createTrackTxDb(externalPending, false)
+    }).session;
+    txCount = 0;
+    await repo.flushCountBatch({ items: makeItems(120, 'with-tx'), tx: externalTx });
+    expect(txCount).toBe(0);
+    expect(externalPending.size).toBe(120);
+
+    await closeDbRuntime();
+    committedTeams.clear();
+    txChunkSizes.length = 0;
+    let partialTxCount = 0;
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as ReturnType<typeof createTrackTxDb> | undefined) ??
+        createTrackTxDb(new Set(), false),
+      transactionRunner: async ({ execute }) => {
+        partialTxCount += 1;
+        const pending = new Set<string>();
+        const result = await execute(createTrackTxDb(pending, partialTxCount === 2));
+        txChunkSizes.push(pending.size);
+        for (const teamId of pending) {
+          committedTeams.add(teamId);
+        }
+        return result;
+      }
+    });
+    await expect(
+      injectRepo(TrackRepoToken).flushCountBatch({ items: makeItems(120, 'partial') })
+    ).rejects.toThrow('simulated track chunk failure');
+    expect(partialTxCount).toBe(2);
+    expect(txChunkSizes).toEqual([50]);
+    expect(committedTeams.size).toBe(50);
   });
 
   it('falls back unknown persisted track event on read and strictly rejects unknown write event', () => {

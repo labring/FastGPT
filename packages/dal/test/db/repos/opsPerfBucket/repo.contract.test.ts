@@ -23,6 +23,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
   type ContractBackendContext
@@ -46,7 +47,6 @@ import {
   type OpsPerfBucketsDatabase
 } from '../../../../db/repos/opsPerfBucket/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow, parseJsonIfStr } from '../contractHelpers';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 90): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
@@ -267,6 +267,110 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
     expect(expiredDeletes).toBe(2);
     expect(inserts).toBe(2);
   });
+
+  it('commits mergeBucketIncrements in bounded chunks when tx is omitted and stays single-tx when tx is supplied', async () => {
+    const txChunkSizes: number[] = [];
+    const committedKeys = new Set<string>();
+    let txCount = 0;
+
+    const createTxDb = (pending: Set<string>, failOnInsert: boolean) =>
+      createMockOceanBaseKysely(async (compiled) => {
+        if (compiled.sql.startsWith('select ') && compiled.sql.includes('for update')) {
+          return { rows: [] };
+        }
+        if (compiled.sql.startsWith('delete from `ops_perf_buckets`')) {
+          return { rows: [], numAffectedRows: BigInt(0) };
+        }
+        if (compiled.sql.startsWith('insert into `ops_perf_buckets`')) {
+          if (failOnInsert) {
+            throw new Error('simulated chunk 2 failure');
+          }
+          const dimKeyParam = compiled.parameters[6];
+          pending.add(
+            Buffer.isBuffer(dimKeyParam) ? dimKeyParam.toString('utf8') : String(dimKeyParam)
+          );
+          return { rows: [], numAffectedRows: BigInt(1) };
+        }
+        return { rows: [] };
+      }).db;
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as ReturnType<typeof createTxDb> | undefined) ?? createTxDb(new Set(), false),
+      transactionRunner: async ({ execute }) => {
+        txCount += 1;
+        const pending = new Set<string>();
+        const result = await execute(createTxDb(pending, false));
+        txChunkSizes.push(pending.size);
+        for (const key of pending) {
+          committedKeys.add(key);
+        }
+        return result;
+      }
+    });
+
+    const repo = injectRepo(OpsPerfBucketRepoToken);
+    const now = new Date('2026-11-01T00:00:00.000Z');
+    const makeItems = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, idx) => ({
+        domain: 'dataset.embedding' as const,
+        granularity: '1h' as const,
+        bucketTime: now,
+        expireAt: new Date(now.getTime() + 3600_000),
+        dimKey: `${prefix}-${String(idx).padStart(3, '0')}`,
+        dims: { model: 'bge-m3' },
+        total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 }
+      }));
+
+    await repo.mergeBucketIncrements({ items: makeItems(120, 'non-tx') });
+    expect(txCount).toBe(3);
+    expect(txChunkSizes).toEqual([50, 50, 20]);
+    expect(committedKeys.size).toBe(120);
+
+    // 外部显式传 tx 时保持单事务原子性（不按 50 分片）。
+    const externalPending = new Set<string>();
+    const externalTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: createTxDb(externalPending, false)
+    }).session;
+    txCount = 0;
+    await repo.mergeBucketIncrements({ items: makeItems(120, 'with-tx'), tx: externalTx });
+    expect(txCount).toBe(0);
+    expect(externalPending.size).toBe(120);
+
+    // 非事务分片中途失败时，已提交的前序分片保留而不整窗丢弃。
+    await closeDbRuntime();
+    committedKeys.clear();
+    txChunkSizes.length = 0;
+    let partialTxCount = 0;
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        (nativeTx as ReturnType<typeof createTxDb> | undefined) ?? createTxDb(new Set(), false),
+      transactionRunner: async ({ execute }) => {
+        partialTxCount += 1;
+        const pending = new Set<string>();
+        const result = await execute(createTxDb(pending, partialTxCount === 2));
+        txChunkSizes.push(pending.size);
+        for (const key of pending) {
+          committedKeys.add(key);
+        }
+        return result;
+      }
+    });
+    await expect(
+      injectRepo(OpsPerfBucketRepoToken).mergeBucketIncrements({
+        items: makeItems(120, 'partial')
+      })
+    ).rejects.toThrow('simulated chunk 2 failure');
+    expect(partialTxCount).toBe(2);
+    expect(txChunkSizes).toEqual([50]);
+    expect(committedKeys.size).toBe(50);
+  });
 });
 
 describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode)', () => {
@@ -456,6 +560,29 @@ describe('OpsPerfBucketRepository live contract (MongoDB + OceanBase shared mode
           useReadReplica: true
         });
         expect(mergedBuckets).toHaveLength(1);
+        // NO-PAD 精确字节比较：尾随空格不应命中 'mixedRecall' / 'm_100k'。
+        expect(
+          await repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime: hour1,
+            searchMode: 'mixedRecall ' as Parameters<
+              typeof repo.findByDomainSince<'dataset.search'>
+            >[0]['searchMode'],
+            indexScale: 'm_100k'
+          })
+        ).toHaveLength(0);
+        expect(
+          await repo.findByDomainSince({
+            domain: 'dataset.search',
+            granularity: '1h',
+            startTime: hour1,
+            searchMode: 'mixedRecall',
+            indexScale: 'm_100k ' as Parameters<
+              typeof repo.findByDomainSince<'dataset.search'>
+            >[0]['indexScale']
+          })
+        ).toHaveLength(0);
         const merged = mergedBuckets[0]!;
         expect(merged._id).toBe(rawInitialId);
         expect(merged.schemaVersion).toBe(1);
@@ -2282,7 +2409,9 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
         })
       );
       const dimsPlans = await explainCapture.explainQueries(dimsQueries);
-      const dimsPlan = dimsPlans.find((item) => item.sql.includes('`dim_search_mode` = ?'));
+      const dimsPlan = dimsPlans.find((item) =>
+        item.sql.includes('`dim_search_mode` = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin')
+      );
       expect(dimsPlan).toBeDefined();
       expect(dimsPlan!.plan).toMatch(/fg_ops_perf_bkt_dom_dims|fg_ops_perf_bkt_dom_g_bt/);
       expect(dimsPlan!.plan).not.toContain('TABLE FULL SCAN');

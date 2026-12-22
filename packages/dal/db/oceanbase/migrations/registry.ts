@@ -296,6 +296,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_team_tmb_evt\` (\`team_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_evt_id\` (\`event\`, \`_id\`),
+  KEY \`fg_op_log_evt_ts_id\` (\`event\`, \`timestamp\`, \`_id\`),
   KEY \`fg_op_log_ts_team\` (\`timestamp\`, \`team_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`ops_perf_buckets\` (
@@ -379,7 +380,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_acl_active_chat_uq\` (\`active_chat_key\`),
   KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`(191)),
-  KEY \`fg_acl_first_ct\` (\`is_first_chat\`, \`team_id\`, \`app_id\`, \`source\`, \`create_time\`),
+  KEY \`fg_acl_first_ct\` (\`team_id\`, \`app_id\`, \`is_first_chat\`, \`create_time\`),
   KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`(191), \`create_time\`),
   KEY \`fg_acl_chat_ut\` (\`team_id\`, \`app_id\`, \`chat_id\`(191), \`update_time\`, \`_id\`),
   KEY \`fg_acl_create_time\` (\`create_time\`)

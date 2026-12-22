@@ -35,5 +35,6 @@ export const TEAM_AUDIT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`operationl
   KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_team_tmb_evt\` (\`team_id\`, \`tmb_id\`, \`event\`),
   KEY \`fg_op_log_evt_id\` (\`event\`, \`_id\`),
+  KEY \`fg_op_log_evt_ts_id\` (\`event\`, \`timestamp\`, \`_id\`),
   KEY \`fg_op_log_ts_team\` (\`timestamp\`, \`team_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
