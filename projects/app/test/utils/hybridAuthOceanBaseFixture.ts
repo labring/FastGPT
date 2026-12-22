@@ -85,7 +85,7 @@ export const selectCoreOceanBaseDdls = (tables: readonly string[]): string[] => 
   return ddls;
 };
 
-const createHybridAuthMockExecutor = ({
+export const createHybridAuthMockExecutor = ({
   defaultGroup,
   seededPermissionRows = [],
   owner,

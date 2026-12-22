@@ -2613,10 +2613,13 @@ export class OceanBaseAppRepository
     }
 
     const columns = includePinnedFields ? PINNED_LIST_ITEM_COLUMNS : BASE_LIST_ITEM_COLUMNS;
-    const boundedLimit =
-      limit !== undefined && Number.isFinite(limit) && limit > 0
+    const truncatedLimit =
+      limit !== undefined && Number.isFinite(limit)
         ? Math.min(Math.trunc(limit), Number.MAX_SAFE_INTEGER)
         : undefined;
+    // 与 MongoDB find({ limit: 0 }) / 置顶聚合 ($limit 仅在 > 0 时追加) 对齐：0 < limit < 1 截断为 0 时不加 LIMIT。
+    const boundedLimit =
+      truncatedLimit !== undefined && truncatedLimit > 0 ? truncatedLimit : undefined;
     const useJsonTable = this.totalListFilterParams(normalized) > LARGE_IN_BUDGET_THRESHOLD;
 
     const baseQuery = this.applyListSort(
@@ -4466,25 +4469,17 @@ export class OceanBaseAppRepository
     }
 
     return writeTx.run(async (exec) => {
-      // 先锁主表再删子表，与所有更新路径保持一致锁序防 AB-BA 死锁。
-      const parentRow = await exec
-        .selectFrom(AppTableName)
-        .select('_id')
-        .where('_id', '=', normalizedId)
-        .limit(1)
-        .forUpdate()
-        .executeTakeFirst();
-      if (parentRow === undefined) {
-        return false;
-      }
-      await exec.deleteFrom(AppAncestorTableName).where('app_id', '=', normalizedId).execute();
-      await exec.deleteFrom(AppModelIssueTableName).where('app_id', '=', normalizedId).execute();
+      // 先删主表再删子表：与所有更新路径保持父表优先锁序防 AB-BA 死锁，
+      // 且主表已缺失时仍清理同应用孤儿祖先与模型问题索引并返回 false。
       const res = await exec
         .deleteFrom(AppTableName)
         .where('_id', '=', normalizedId)
         .limit(1)
         .executeTakeFirst();
-      return Number(res.numDeletedRows ?? 0n) === 1;
+      const deleted = Number(res.numDeletedRows ?? 0n) === 1;
+      await exec.deleteFrom(AppAncestorTableName).where('app_id', '=', normalizedId).execute();
+      await exec.deleteFrom(AppModelIssueTableName).where('app_id', '=', normalizedId).execute();
+      return deleted;
     });
   }
 }

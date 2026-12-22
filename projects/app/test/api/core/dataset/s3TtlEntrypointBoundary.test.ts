@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import appCreateHandler from '@/pages/api/core/app/create';
+import appCreateHandler, { onCreateApp } from '@/pages/api/core/app/create';
 import appUpdateHandler from '@/pages/api/core/app/update';
 import datasetCreateHandler from '@/pages/api/core/dataset/create';
 import datasetUpdateHandler from '@/pages/api/core/dataset/update';
@@ -12,7 +12,9 @@ import {
 import * as dalContainer from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -37,6 +39,8 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
+import * as resourcePerm from '@fastgpt/service/support/permission/app/resource';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import * as inlineImageEntity from '@fastgpt/service/core/dataset/data/inlineImages/entity';
@@ -322,33 +326,58 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       delete_time: null
     };
     const mockObAppUpdates: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObAppInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObVersionInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObS3TtlQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
 
     await withHybridOceanBaseMongoRuntime(
       async () => {
-        // AppRepoToken 与 AppVersionRepoToken 已支持 OceanBase，静态头像创建仍混用 Mongo 专用仓储，必须在回调前 fail-closed。
-        const staticFailCallIndex = txCalls.length;
-        const staticFail = await Call(appCreateHandler, {
+        // AppRepoToken、ResourcePermissionRepoToken 与 AppVersionRepoToken 均已支持 OceanBase，
+        // 静态头像空白应用创建应在混合模式下直接走 OB 事务成功提交，不依赖 S3TtlRepoToken。
+        const staticOkCallIndex = txCalls.length;
+        const staticOk = await Call(appCreateHandler, {
           auth: owner,
           body: {
-            name: 'hybrid-static-app-fail',
+            name: 'hybrid-static-app-ok',
             type: AppTypeEnum.simple,
             avatar: '/icon/logo.svg',
             nodes: []
           }
         });
-        expect(staticFail.code).toBe(500);
-        const staticFailTx = txCalls
-          .slice(staticFailCallIndex)
+        expect(staticOk.code, JSON.stringify(staticOk)).toBe(200);
+        const staticOkAppId = String(staticOk.data);
+        const staticOkTx = txCalls
+          .slice(staticOkCallIndex)
           .find((c) => c.repos.includes(AppRepoToken));
-        expect(staticFailTx).toBeDefined();
-        expect(staticFailTx!.callbackRan).toBe(false);
-        expect(staticFailTx!.error).toBeInstanceOf(DbConfigurationError);
-        expect(staticFailTx!.repos).toContain(ResourcePermissionRepoToken);
-        expect(staticFailTx!.repos).not.toContain(S3TtlRepoToken);
-        expect(await countAppDocs({ name: 'hybrid-static-app-fail' })).toBe(0);
+        expect(staticOkTx).toBeDefined();
+        expect(staticOkTx!.callbackRan).toBe(true);
+        expect(staticOkTx!.repos).toEqual([
+          AppRepoToken,
+          ResourcePermissionRepoToken,
+          AppVersionRepoToken
+        ]);
+        expect(staticOkTx!.repos).not.toContain(S3TtlRepoToken);
+        expect(await countAppDocs({ name: 'hybrid-static-app-ok' })).toBe(0);
+        if (sharedObUrl) {
+          const createdStaticApp = await injectRepo(AppRepoToken).findById({ id: staticOkAppId });
+          expect(createdStaticApp?.name).toBe('hybrid-static-app-ok');
+          expect(createdStaticApp?.avatar).toBe('/icon/logo.svg');
+          const createdStaticVersion = await injectRepo(AppVersionRepoToken).findLatestByAppId({
+            appId: staticOkAppId
+          });
+          expect(createdStaticVersion?.appId).toBe(staticOkAppId);
+        } else {
+          expect(mockObAppInserts).toHaveLength(1);
+          expect(mockObVersionInserts).toHaveLength(1);
+        }
 
-        const s3FailCallIndex = txCalls.length;
-        const s3CreateFail = await Call(appCreateHandler, {
+        // 受管 S3 头像空白应用创建声明 [AppRepoToken, ResourcePermissionRepoToken, AppVersionRepoToken, S3TtlRepoToken]，
+        // 四个仓储均已支持 OceanBase，应在混合模式下直接走 OB 事务成功提交并带 S3TtlRepoToken 参与刷新。
+        const s3OkCallIndex = txCalls.length;
+        const s3TtlCountBefore = mockObS3TtlQueries.length;
+        const appInsertCountBefore = mockObAppInserts.length;
+        const versionInsertCountBefore = mockObVersionInserts.length;
+        const s3CreateOk = await Call(appCreateHandler, {
           auth: owner,
           body: {
             name: 'hybrid-s3-app',
@@ -357,14 +386,62 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
             nodes: []
           }
         });
-        expect(s3CreateFail.code).toBe(500);
+        expect(s3CreateOk.code, JSON.stringify(s3CreateOk)).toBe(200);
+        const s3CreateAppId = String(s3CreateOk.data);
         const s3CreateTx = txCalls
-          .slice(s3FailCallIndex)
+          .slice(s3OkCallIndex)
           .find((c) => c.repos.includes(S3TtlRepoToken));
         expect(s3CreateTx).toBeDefined();
-        expect(s3CreateTx!.callbackRan).toBe(false);
-        expect(s3CreateTx!.error).toBeInstanceOf(DbConfigurationError);
+        expect(s3CreateTx!.callbackRan).toBe(true);
+        expect(s3CreateTx!.repos).toEqual([
+          AppRepoToken,
+          ResourcePermissionRepoToken,
+          AppVersionRepoToken,
+          S3TtlRepoToken
+        ]);
         expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
+        if (sharedObUrl) {
+          const createdS3App = await injectRepo(AppRepoToken).findById({ id: s3CreateAppId });
+          expect(createdS3App?.name).toBe('hybrid-s3-app');
+          expect(createdS3App?.avatar).toBe(managedAvatarUrl);
+          const createdS3Version = await injectRepo(AppVersionRepoToken).findLatestByAppId({
+            appId: s3CreateAppId
+          });
+          expect(createdS3Version?.appId).toBe(s3CreateAppId);
+        } else {
+          expect(mockObAppInserts).toHaveLength(appInsertCountBefore + 1);
+          expect(mockObVersionInserts).toHaveLength(versionInsertCountBefore + 1);
+          expect(mockObS3TtlQueries.length).toBeGreaterThan(s3TtlCountBefore);
+        }
+
+        // 存在未命中目录的模型引用时需声明 Mongo-only 的 AIModelRepoToken，必须在 S3 头像复制与事务回调前 fail-closed。
+        const missingModelId = createEntityId();
+        const prepareAvatarCopySpy = vi.spyOn(imageController, 'prepareS3AvatarCopy');
+        const filterResourcesSpy = vi
+          .spyOn(resourcePerm, 'filterAuthorizedAppResources')
+          .mockResolvedValueOnce([{ type: 'model', id: missingModelId }]);
+        const mixedCallIndex = txCalls.length;
+        try {
+          await expect(
+            onCreateApp({
+              teamId: owner.teamId,
+              tmbId: owner.tmbId,
+              name: 'hybrid-missing-model-fail',
+              type: AppTypeEnum.simple,
+              avatar: managedAvatarUrl,
+              copyAvatar: true,
+              nodes: []
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          expect(prepareAvatarCopySpy).not.toHaveBeenCalled();
+          expect(
+            txCalls.slice(mixedCallIndex).find((c) => c.repos.includes(AIModelRepoToken))
+          ).toBeUndefined();
+          expect(await countAppDocs({ name: 'hybrid-missing-model-fail' })).toBe(0);
+        } finally {
+          filterResourcesSpy.mockRestore();
+          prepareAvatarCopySpy.mockRestore();
+        }
 
         if (sharedObUrl) {
           const obApp = await injectRepo(AppRepoToken).create({
@@ -449,7 +526,13 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
             }
             return { rows: [] };
           }
-          if (lowerSql.startsWith('update `apps`')) {
+          if (lowerSql.startsWith('insert into `apps`')) {
+            mockObAppInserts.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.startsWith('insert into `app_versions`')) {
+            mockObVersionInserts.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.includes('`s3_ttls`')) {
+            mockObS3TtlQueries.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.startsWith('update `apps`')) {
             mockObAppUpdates.push({ sql: query.sql, parameters: query.parameters });
           }
           return { rows: [], numAffectedRows: BigInt(1) };

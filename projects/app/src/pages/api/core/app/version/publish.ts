@@ -144,7 +144,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     requireAutoRerank: !autoSave && !!isPublish
   });
 
-  // 仅在工作流实际引用技能时才声明 AgentSkillRepoToken（混合模式下引用技能仍 fail-closed，无技能普通应用可正常走 Mongo 事务）。
+  // AppRepoToken / AppVersionRepoToken 已适配 OceanBase，而 DatasetRepoToken（及正式发布所需的 AIModelRepoToken）仍为 Mongo-only；
+  // 混合模式下事务会按已声明仓储在回调前 fail-closed，仅在工作流实际引用技能时额外声明 AgentSkillRepoToken。
   const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
   const saveTxRepos = hasSkillReference
     ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]

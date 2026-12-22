@@ -2844,8 +2844,10 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       });
       const deleteEntries = await explainQueries(deleteCaptured);
       expect(deletedCount).toBeGreaterThanOrEqual(2);
-      // 锁序：先 SELECT ... FOR UPDATE 锁 app_versions 主表，再删子表，最后删主表。
-      expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^select\b.*\bfor update$/);
+      // 锁序：先删 app_versions 主表，再删 app_version_resources 子表，保持父表优先锁序且不拉全量 ID 进内存。
+      expect(deleteEntries).toHaveLength(2);
+      expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^delete from `app_versions`/);
+      expect(deleteEntries[1]?.sql.toLowerCase()).toMatch(/^delete from `app_version_resources`/);
       expect(deleteEntries.some((plan) => plan.plan.includes('fg_avr_app_ver'))).toBe(true);
       expect(
         deleteEntries.some(
@@ -3326,6 +3328,59 @@ describe('AppVersionRepository MongoDB legacy upgrade, bidirectional compat, exp
       ).rejects.toThrow('simulated external tx rollback');
       expect(await countRows(AppVersionTableName, txAppId)).toBe(105);
       expect(await countRows(AppVersionResourceTableName, txAppId)).toBe(315);
+      expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
+
+      // 6b. 外部显式 tx 下主表已缺失时仍须清理孤儿资源索引，支持回滚、提交与幂等重复删除
+      const txOrphanAppId = createEntityId();
+      await obDb
+        .insertInto(AppVersionResourceTableName)
+        .values([
+          {
+            version_id: createEntityId(),
+            app_id: txOrphanAppId,
+            seq: 0,
+            resource_type: 'model',
+            resource_id: 'tx-orphan-m1'
+          },
+          {
+            version_id: createEntityId(),
+            app_id: txOrphanAppId,
+            seq: 1,
+            resource_type: 'dataset',
+            resource_id: createEntityId()
+          }
+        ])
+        .execute();
+      await expect(
+        instrumentBackgroundDelete(
+          () =>
+            runInTransaction(
+              async (tx) => {
+                expect(await repo.deleteByAppId({ appId: txOrphanAppId, tx })).toBe(0);
+                return 0;
+              },
+              { repos: [AppVersionRepoToken] }
+            ),
+          { failOnTxIndex: 1 }
+        )
+      ).rejects.toThrow('simulated mid-batch delete failure');
+      expect(await countRows(AppVersionResourceTableName, txOrphanAppId)).toBe(2);
+
+      const committedOrphanRun = await instrumentBackgroundDelete(() =>
+        runInTransaction((tx) => repo.deleteByAppId({ appId: txOrphanAppId, tx }), {
+          repos: [AppVersionRepoToken]
+        })
+      );
+      expect(committedOrphanRun.deleted).toBe(0);
+      expect(committedOrphanRun.txStats[0]?.deletedVersions).toBe(0);
+      expect(committedOrphanRun.txStats[0]?.deletedResources).toBe(2);
+      expect(await countRows(AppVersionResourceTableName, txOrphanAppId)).toBe(0);
+      expect(
+        await runInTransaction((tx) => repo.deleteByAppId({ appId: txOrphanAppId, tx }), {
+          repos: [AppVersionRepoToken]
+        })
+      ).toBe(0);
       expect(await countRows(AppVersionTableName, controlAppId)).toBe(2);
       expect(await countRows(AppVersionResourceTableName, controlAppId)).toBe(6);
 

@@ -1486,27 +1486,18 @@ export class OceanBaseAppVersionRepository
     // 调用方显式传入事务时保留单事务原子性，供编排层统一提交或回滚。
     if (tx !== undefined) {
       return writeTx.run(async (exec) => {
-        // 先锁主表再删子表，与所有更新路径保持一致锁序防 AB-BA 死锁。
-        const lockedVersions = await exec
-          .selectFrom(AppVersionTableName)
-          .select('_id')
-          .where('app_id', '=', normalizedAppId)
-          .orderBy('time', 'asc')
-          .orderBy('_id', 'asc')
-          .forUpdate()
-          .execute();
-        if (lockedVersions.length === 0) {
-          return 0;
-        }
-        await exec
-          .deleteFrom(AppVersionResourceTableName)
-          .where('app_id', '=', normalizedAppId)
-          .execute();
+        // 先删主表再删子表：既与所有更新路径保持父表优先锁序防 AB-BA 死锁、避免拉全量版本 ID 进内存，
+        // 又保证主表缺失时仍清理同应用孤儿资源索引并返回主表实际删除行数。
         const res = await exec
           .deleteFrom(AppVersionTableName)
           .where('app_id', '=', normalizedAppId)
           .executeTakeFirst();
-        return Number(res.numDeletedRows ?? 0n);
+        const deletedCount = Number(res.numDeletedRows ?? 0n);
+        await exec
+          .deleteFrom(AppVersionResourceTableName)
+          .where('app_id', '=', normalizedAppId)
+          .execute();
+        return deletedCount;
       });
     }
 

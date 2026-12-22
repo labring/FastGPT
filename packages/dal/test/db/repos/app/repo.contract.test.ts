@@ -1699,6 +1699,33 @@ describe.each(backends)('AppRepository contract ($name)', (backend) => {
     expect(
       (await repo.findList({ filter: { teamId }, limit: 1e20 })).map((r) => r._id).sort()
     ).toEqual(unlimitedList.map((r) => r._id).sort());
+    // 0 < limit < 1 截断为 0 时，findList 与 Mongo 保持一致视为不限行数，findListPage 返回空页 + 真实总数。
+    expect(
+      (await repo.findList({ filter: { teamId }, pinnedFirst: false, limit: 0.5 }))
+        .map((r) => r._id)
+        .sort()
+    ).toEqual(unlimitedList.map((r) => r._id).sort());
+    expect(
+      (await repo.findList({ filter: { teamId }, pinnedFirst: true, limit: 0.5 }))
+        .map((r) => r._id)
+        .sort()
+    ).toEqual(unlimitedList.map((r) => r._id).sort());
+    expect(
+      await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: false,
+        offset: 0,
+        limit: 0.5
+      })
+    ).toEqual({ list: [], total: unlimitedList.length });
+    expect(
+      await repo.findListPage({
+        filter: { teamId },
+        pinnedFirst: true,
+        offset: 0,
+        limit: 0.5
+      })
+    ).toEqual({ list: [], total: unlimitedList.length });
     expect(
       await repo.findListPage({
         filter: { teamId },
@@ -2964,7 +2991,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       }
       expect(roots).toEqual([deletedParent._id]);
 
-      // 8. deleteById 级联清理 app_ancestors / app_model_issues
+      // 8. deleteById 级联清理 app_ancestors / app_model_issues（含主表缺失孤儿行在外部 tx 回滚/提交/幂等重试及非 tx 分支）
       expect(await repo.deleteById({ id: longApp._id })).toBe(true);
       const orphanIssues = await obDb
         .selectFrom(AppModelIssueTableName)
@@ -2972,6 +2999,77 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         .where('app_id', '=', longApp._id)
         .execute();
       expect(orphanIssues).toEqual([]);
+
+      const seedAppOrphans = async (targetAppId: string) => {
+        await obDb
+          .insertInto(AppAncestorTableName)
+          .values({
+            app_id: targetAppId,
+            team_id: teamId,
+            type: AppTypeEnum.folder,
+            ancestor_id: parentFolder._id,
+            depth: 1
+          })
+          .execute();
+        await obDb
+          .insertInto(AppModelIssueTableName)
+          .values({
+            app_id: targetAppId,
+            seq: 0,
+            model_id: 'orphan-model',
+            status: 'invalid',
+            model_type: ModelTypeEnum.llm
+          })
+          .execute();
+      };
+      const countAppOrphans = async (
+        targetAppId: string,
+        db: typeof obDb = obDb
+      ): Promise<{ ancestors: number; issues: number }> => {
+        const [ancRow, issueRow] = await Promise.all([
+          db
+            .selectFrom(AppAncestorTableName)
+            .select((eb) => eb.fn.countAll<string>().as('cnt'))
+            .where('app_id', '=', targetAppId)
+            .executeTakeFirstOrThrow(),
+          db
+            .selectFrom(AppModelIssueTableName)
+            .select((eb) => eb.fn.countAll<string>().as('cnt'))
+            .where('app_id', '=', targetAppId)
+            .executeTakeFirstOrThrow()
+        ]);
+        return { ancestors: Number(ancRow.cnt), issues: Number(issueRow.cnt) };
+      };
+
+      const txOrphanAppId = createEntityId();
+      await seedAppOrphans(txOrphanAppId);
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            expect(await repo.deleteById({ id: txOrphanAppId, tx })).toBe(false);
+            throw new Error('simulated app orphan external tx rollback');
+          },
+          { repos: [AppRepoToken] }
+        )
+      ).rejects.toThrow('simulated app orphan external tx rollback');
+      expect(await countAppOrphans(txOrphanAppId)).toEqual({ ancestors: 1, issues: 1 });
+      expect(
+        await runInTransaction((tx) => repo.deleteById({ id: txOrphanAppId, tx }), {
+          repos: [AppRepoToken]
+        })
+      ).toBe(false);
+      expect(await countAppOrphans(txOrphanAppId)).toEqual({ ancestors: 0, issues: 0 });
+      expect(
+        await runInTransaction((tx) => repo.deleteById({ id: txOrphanAppId, tx }), {
+          repos: [AppRepoToken]
+        })
+      ).toBe(false);
+
+      const nonTxOrphanAppId = createEntityId();
+      await seedAppOrphans(nonTxOrphanAppId);
+      expect(await repo.deleteById({ id: nonTxOrphanAppId })).toBe(false);
+      expect(await countAppOrphans(nonTxOrphanAppId)).toEqual({ ancestors: 0, issues: 0 });
+      expect(await repo.deleteById({ id: nonTxOrphanAppId })).toBe(false);
 
       // 9. 灌入多租户噪声行（teamId 维持 200 行代表常规租户占比，含真实直接子文件夹与祖先链路；另设 pubSelectivityTeamId 含 1,005 未发布 + 15 已发布以验证 is_published 选择性，以及 106 条软删记录跨 2 批游标遍历 + 1 条子行软删父行核验）+ ANALYZE TABLE，验证 SeekDB EXPLAIN 无全扫/多余 SORT
       const pubSelectivityTeamId = createEntityId();
@@ -3055,6 +3153,24 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         model_type: ModelTypeEnum.llm
       }));
       await obDb.insertInto(AppModelIssueTableName).values(noiseModelIssues).execute();
+      const hiddenExplainAppId = createEntityId();
+      await obDb
+        .insertInto(AppTableName)
+        .values({
+          _id: hiddenExplainAppId,
+          parent_id: null,
+          ancestor_ids: null,
+          team_id: teamId,
+          tmb_id: tmbId,
+          name: 'hidden-explain-app',
+          type: AppTypeEnum.hidden,
+          intro_is_null: 0,
+          update_time: new Date('2026-12-01T00:00:00.000Z'),
+          update_time_is_null: 0,
+          create_time: new Date('2026-12-01T00:00:00.000Z'),
+          delete_time: null
+        })
+        .execute();
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
@@ -3253,7 +3369,11 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(globalScanPage2Plans[0]).toContain('fg_app_del_pub_id_type');
 
       // 验证修正列序后的 fg_app_team_type_del_id (team_id, type, delete_time, _id) 命中 findHiddenIdByTeam 与 count({ teamId, types })
-      const hiddenPlans = await explainNonTx(() => repo.findHiddenIdByTeam({ teamId }));
+      let foundHiddenId: string | null = null;
+      const hiddenPlans = await explainNonTx(async () => {
+        foundHiddenId = await repo.findHiddenIdByTeam({ teamId });
+      });
+      expect(foundHiddenId).toBe(hiddenExplainAppId);
       expect(hiddenPlans[0]).toContain('fg_app_team_type_del_id');
       const countByTypePlans = await explainNonTx(() =>
         repo.count({ teamId, types: [AppTypeEnum.folder] })
@@ -3345,9 +3465,11 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         });
         const deleteEntries = await explainQueries(deleteCaptured);
         expect(hardDeleted).toBe(true);
-        // 锁序：先 SELECT ... FOR UPDATE 锁主表，再删 app_ancestors / app_model_issues，最后删 apps 主表。
-        expect(deleteEntries).toHaveLength(4);
-        expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^select\b.*\bfor update$/);
+        // 锁序：先删 apps 主表，再删 app_ancestors / app_model_issues 子表，保持父表优先锁序且清理孤儿行。
+        expect(deleteEntries).toHaveLength(3);
+        expect(deleteEntries[0]?.sql.toLowerCase()).toMatch(/^delete from `apps`/);
+        expect(deleteEntries[1]?.sql.toLowerCase()).toMatch(/^delete from `app_ancestors`/);
+        expect(deleteEntries[2]?.sql.toLowerCase()).toMatch(/^delete from `app_model_issues`/);
         for (const entry of deleteEntries) {
           expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
           expect(entry.plan, entry.sql).toMatch(
