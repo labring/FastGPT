@@ -4818,46 +4818,26 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
             updateTime: Date;
             variables: Record<string, unknown>;
           }) => {
-            if (backend.dialect === 'mongo') {
-              await ctx.insertRawRow({
-                table: ChatCollectionName,
-                row: {
-                  _id: new Types.ObjectId(opts.id),
-                  chatId: opts.chatId,
-                  teamId: new Types.ObjectId(teamId),
-                  tmbId: new Types.ObjectId(tmbId),
-                  sourceType: ChatSourceTypeEnum.app,
-                  appId: new Types.ObjectId(exportAppId),
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  variables: opts.variables,
-                  errorCount: 0,
-                  createTime: opts.updateTime,
-                  updateTime: opts.updateTime
-                }
-              });
-            } else {
-              await ctx.insertRawRow({
-                table: ChatTableName,
-                row: {
-                  _id: opts.id,
-                  chat_id: Buffer.from(opts.chatId, 'utf8'),
-                  team_id: teamId,
-                  tmb_id: tmbId,
-                  source_type: ChatSourceTypeEnum.app,
-                  app_id: exportAppId,
-                  source: ChatSourceEnum.online,
-                  title: '',
-                  title_is_null: 0,
-                  variables: sqlOceanBaseJson(opts.variables),
-                  error_count: 0,
-                  summary_llm_input_tokens: 0,
-                  summary_llm_output_tokens: 0,
-                  create_time: opts.updateTime,
-                  update_time: opts.updateTime
-                }
-              });
-            }
+            await ctx.insertRawRow({
+              table: ChatTableName,
+              row: {
+                _id: opts.id,
+                chat_id: Buffer.from(opts.chatId, 'utf8'),
+                team_id: teamId,
+                tmb_id: tmbId,
+                source_type: ChatSourceTypeEnum.app,
+                app_id: exportAppId,
+                source: ChatSourceEnum.online,
+                title: '',
+                title_is_null: 0,
+                variables: sqlOceanBaseJson(opts.variables),
+                error_count: 0,
+                summary_llm_input_tokens: 0,
+                summary_llm_output_tokens: 0,
+                create_time: opts.updateTime,
+                update_time: opts.updateTime
+              }
+            });
           };
 
           await insertExportRow({
