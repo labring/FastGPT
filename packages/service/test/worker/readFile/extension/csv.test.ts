@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
+import { readFileRawText } from '@fastgpt/service/worker/readFile/extension/rawText';
 
 describe('readCsvRawText', () => {
   it('should keep raw text and remove empty rows and columns from format text', async () => {
@@ -53,5 +54,20 @@ describe('readCsvRawText', () => {
     expect(lines).toHaveLength(rowCount + 2);
     expect(lines?.slice(0, 3)).toEqual(['| id | note |', '| --- | --- |', '| 0 | value |']);
     expect(lines?.at(-1)).toBe(`| ${rowCount - 1} | value |`);
+  });
+
+  it('keeps the same params reusable between TXT and CSV parsing', async () => {
+    const params = {
+      extension: 'txt',
+      buffer: Buffer.from('a,b\n1,2', 'utf-8'),
+      encoding: 'utf-8'
+    };
+
+    expect((await readFileRawText(params)).rawText).toBe('a,b\n1,2');
+
+    params.extension = 'csv';
+    const result = await readCsvRawText(params);
+    expect(result.rawText).toBe('a,b\n1,2');
+    expect(result.formatText).toContain('| a | b |');
   });
 });

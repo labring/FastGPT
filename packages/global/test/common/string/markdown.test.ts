@@ -8,6 +8,27 @@ import {
   replaceMarkdownImageAltText,
   unescapeMarkdownImageUrl
 } from '@fastgpt/global/common/string/markdown';
+import { simpleText } from '@fastgpt/global/common/string/tools';
+
+/** 冻结的原始 main 实现，作为 simpleMarkdownText 的行为 oracle。 */
+const originalSimpleMarkdownText = (rawText: string) => {
+  rawText = simpleText(rawText);
+  rawText = rawText.replace(/\[([^\]]+)\]\((.+?)\)/g, (match, linkText, url) => {
+    const cleanedLinkText = linkText.replace(/\n/g, ' ').trim();
+    if (!url) return '';
+    return `[${cleanedLinkText}](${url})`;
+  });
+  const reg1 = /\\([#`!*()+_\[\]{}\\.-])/g;
+  if (reg1.test(rawText)) rawText = rawText.replace(reg1, '$1');
+  rawText = rawText.replace(/\\\\n/g, '\\n');
+  ['####', '###', '##', '#', '```', '~~~'].forEach((item) => {
+    const reg = new RegExp(`\\n\\s*${item}`, 'g');
+    if (reg.test(rawText)) {
+      rawText = rawText.replace(new RegExp(`(\\n)( *)(${item})`, 'g'), '$1$3');
+    }
+  });
+  return rawText.trim();
+};
 
 describe('markdown 字符串处理函数测试', () => {
   describe('simpleMarkdownText', () => {
@@ -90,6 +111,342 @@ describe('markdown 字符串处理函数测试', () => {
 
       // simpleText 不会移除所有空白,只是 trim
       expect(result).toBe('');
+    });
+
+    it('与 main 原实现的固定边界用例保持一致', () => {
+      const cases = [
+        '  hello  ',
+        'a\r\nb\rc\n\n\n\nd',
+        'a  b\t\t c',
+        'a \x01  b',
+        '\x01abc',
+        'abc\x01',
+        '  \n  # h\n  ## h2',
+        'a\r  # h\r  ```js\r  ~~~',
+        '\n  \\# h',
+        '\n  \\```\n  \\~~~',
+        '\\\\n \\\\\\n \\\\# \\#',
+        '[Hello\nWorld](https://example.com)',
+        '[  text  ](url)',
+        '[\x01text](url)',
+        '[a\r\nb](url)',
+        '[a](u) [b](v\nw)',
+        '[Text]()',
+        '[a](u)x[b](v)',
+        '[a](u\n[b](v)',
+        '[a](u[b](v)',
+        '[a]b(v)[c](w)',
+        '[a](u)[b\nc](v)',
+        '[a](u)(v)',
+        '[[a]](u)',
+        '[a]((u))',
+        '[a](x)y)',
+        '[a]( ) [b](c)',
+        '[a](u)\n\n\n[b](v)',
+        'Line  \nNext',
+        'x\\\\n y',
+        'x\\\\\\\\ny',
+        'x\\\\\\ny',
+        '\u2028a  b\u2028',
+        '\u3000 a \u3000',
+        '[' + 'a'.repeat(10000),
+        '[a](' + 'b'.repeat(10000),
+        'before ' + '[a](u'.repeat(100)
+      ];
+      for (const input of cases) {
+        expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+          originalSimpleMarkdownText(input)
+        );
+      }
+    });
+
+    it('U+1680 空白与普通空白一致参与 trim 和压缩', () => {
+      expect(simpleMarkdownText('\u1680abc')).toBe('abc');
+      expect(simpleMarkdownText('a\u1680\u1680b')).toBe('a b');
+    });
+
+    it('失败链接回溯时保留 URL 内的下一个候选', () => {
+      expect(simpleMarkdownText('[(]([\r](\\)')).toBe('[(]([]()');
+    });
+
+    it('链接文本 trim 暴露的反斜杠仍按转义规则处理', () => {
+      expect(simpleMarkdownText('[\\\t](n)')).toBe('[](n)');
+      expect(simpleMarkdownText('[\\\n](n)')).toBe('[](n)');
+    });
+
+    it('有效链接后接半开区间候选与大量空白分片时与 main 原实现一致', () => {
+      const fragments = Array.from({ length: 2000 }, (_, index) => {
+        if (index % 3 === 0) return '[0, 1) ';
+        if (index % 3 === 1) return '  \t ';
+        return `word${index} `;
+      });
+      const input = `[intro](https://example.com) ${fragments.join('')}`;
+
+      expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+    });
+
+    it('链接及未闭合候选跨分块边界与超长单行/超长链接时与 main 原实现一致', () => {
+      const unit = 'w ';
+      const base64k = unit.repeat(Math.floor(65500 / unit.length));
+      const base48k = '甲乙丙丁\n'.repeat(Math.floor((48 * 1024) / 5));
+      const giantBody = '甲乙  丙丁\r\n\n\n\\# \\\\n 行内容\n'.repeat(14_000);
+      const cases = [
+        `${base64k}[link](https://example.com) tail`,
+        `${base64k}[long\nlink](https://example.com/a\nb) tail`,
+        `${base64k}[0, 1) ${'word '.repeat(500)} no closing bracket`,
+        `${base64k}x[0, 1) ${'  '.repeat(1000)}[(]([\\r](\\\\) tail`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\u2028 v)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\u2028v)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](u\\)  x`,
+        `${base48k.slice(0, 48 * 1024 - 5)}[a\nb](x]y[z)  tail`,
+        `前导  \\[${giantBody}\\\n ](https://example.com/a\u2028 b)  后缀  词`,
+        `a [${' '.repeat(300_000)}\\\\\n ](u)  b`,
+        `${'a'.repeat(48 * 1024 - 1)}😀😀  😀`,
+        `${'abc  def\\#\\\\n'.repeat(8_000)}[0, 1) ${'xyz  '.repeat(8_000)}`
+      ];
+
+      for (const input of cases) {
+        expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+      }
+      expect(simpleMarkdownText()).toBe('');
+      expect(simpleMarkdownText(undefined)).toBe('');
+    });
+
+    it('已闭合链接 URL 含左括号且后续正文超过 256 KiB 时保留全部换行', () => {
+      const input =
+        '[ref](https://example.org/?q=[abc)\n\n# 标题\n\n' +
+        '这是普通的正文段落。\n\n第二段正文。\n\n'.repeat(15_000) +
+        '[next](u)';
+
+      const result = simpleMarkdownText(input);
+      expect(result).toBe(originalSimpleMarkdownText(input));
+      expect((result.match(/\n/g) || []).length).toBe(60_004);
+    });
+
+    it('无连续非空白字符的超长单行按空白边缘分块且输出一致', () => {
+      const inputs = [
+        '1  2  3  4  '.repeat(20_000),
+        '[  [  ]  `  ~  '.repeat(10_000),
+        'a\t\tb\u3000\u3000c\u00a0\u00a0d  '.repeat(10_000)
+      ];
+      const originalReplace = String.prototype.replace;
+      for (const input of inputs) {
+        const expected = originalSimpleMarkdownText(input);
+        let maxReplaceLength = 0;
+        const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+          this: string,
+          searchValue,
+          replaceValue
+        ) {
+          maxReplaceLength = Math.max(maxReplaceLength, this.length);
+          return originalReplace.call(this, searchValue, replaceValue);
+        });
+        try {
+          expect(simpleMarkdownText(input)).toBe(expected);
+        } finally {
+          replaceSpy.mockRestore();
+        }
+        // 单片控制在 48 KiB + 16 KiB 搜索窗口 + 1 哨兵字符以内，防止整行回退为单次大串 replace。
+        expect(maxReplaceLength).toBeLessThanOrEqual(65_537);
+      }
+    });
+
+    it('单行多片重复半开区间且后文无闭合链接时保持线性扫描距离', () => {
+      const build = (repeats: number) =>
+        `[intro](https://example.com) ${'[0, 1) '.repeat(repeats)}`;
+      const smallInput = build(100_000);
+      const largeInput = build(400_000);
+      const originalIndexOf = String.prototype.indexOf;
+
+      expect(simpleMarkdownText(smallInput)).toBe(smallInput.trim());
+
+      let scannedChars = 0;
+      const indexOfSpy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+        this: string,
+        searchString: string,
+        position?: number
+      ) {
+        const start = Math.max(0, position ?? 0);
+        const found = originalIndexOf.call(this, searchString, position);
+        scannedChars += (found === -1 ? this.length : found) - start;
+        return found;
+      });
+      try {
+        expect(simpleMarkdownText(largeInput)).toBe(largeInput.trim());
+      } finally {
+        indexOfSpy.mockRestore();
+      }
+      // 单调游标与缺失括号剪枝应将累计扫描距离控制在输入长度的线性倍数内（退化回退会达到 ~30 倍）。
+      expect(scannedChars).toBeLessThanOrEqual(largeInput.length * 4);
+
+      const multiUnclosedUrl = `${'[a]('.repeat(400)}${'x'.repeat(60_000)}\n`;
+      expect(simpleMarkdownText(multiUnclosedUrl)).toBe(
+        originalSimpleMarkdownText(multiUnclosedUrl)
+      );
+    });
+
+    it('未闭合区间候选的处理耗时随文本规模近线性增长', () => {
+      const buildInput = (repeats: number) =>
+        `[intro](https://example.com) [0, 1) ${'word (0, 1)\t  '.repeat(repeats)}`;
+      const smallInput = buildInput(40_000);
+      const largeInput = buildInput(160_000);
+      const smallExpected = originalSimpleMarkdownText(smallInput);
+      const largeExpected = originalSimpleMarkdownText(largeInput);
+
+      const smallStartedAt = performance.now();
+      const smallResult = simpleMarkdownText(smallInput);
+      const smallDuration = performance.now() - smallStartedAt;
+
+      const largeStartedAt = performance.now();
+      const largeResult = simpleMarkdownText(largeInput);
+      const largeDuration = performance.now() - largeStartedAt;
+
+      expect(smallResult).toBe(smallExpected);
+      expect(largeResult).toBe(largeExpected);
+      expect(smallDuration).toBeLessThan(1000);
+      expect(largeDuration).toBeLessThan(2000);
+      // 输入扩大 4 倍；平方级排空会增长约 16 倍，线性处理应远低于该比例。
+      expect(largeDuration).toBeLessThan(Math.max(smallDuration * 8, 100));
+    });
+
+    it('反斜杠、控制字符与行首标记组合与 main 原实现一致', () => {
+      const markers = ['#', '##', '####', '```', '~~~', '`', '~', ''];
+      const prefixes = ['', 'x', '\n', '\n  ', '\n\t', '\n \t ', '\n\x01', '\n\u3000'];
+      const tails = ['n', 'ny', '#', '`', '', '\\', '\\n', '\\#', 'n#'];
+      for (let count = 0; count <= 8; count++) {
+        const slashes = '\\'.repeat(count);
+        for (const prefix of prefixes) {
+          for (const marker of markers) {
+            const input = `${prefix}${slashes}${marker}`;
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+          for (const tail of tails) {
+            const input = `${prefix}${slashes}${tail}y`;
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+        }
+      }
+
+      const headingBodies = [
+        '  # h',
+        '  ## h',
+        '  #### h',
+        '  ```js',
+        '  ~~~',
+        '\t# h',
+        ' \t# h',
+        '\x01\x00 # h',
+        '\x01\u3000 # h',
+        ' \u3000 # h',
+        ' \u2028 # h',
+        '  \\# h',
+        '  \\```js',
+        '  \\~~~',
+        '  \\\\# h',
+        '  \x01\\# h',
+        [' ', '`', '\\', '`', '`', '~~~'].join(''),
+        [' ', '`', '\\', '`', '`', '```js'].join('')
+      ];
+      for (const body of headingBodies) {
+        for (const end of ['', '\ny', '\n  ']) {
+          const input = `x\n${body}${end}`;
+          expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+            originalSimpleMarkdownText(input)
+          );
+        }
+      }
+    });
+
+    it('链接文本与 URL 边界组合与 main 原实现一致', () => {
+      const texts = [
+        'a',
+        ' a',
+        'a ',
+        '\x01a',
+        'a\x01',
+        'a\nb',
+        'a\rb',
+        'a\r\nb',
+        'a\n\n\nb',
+        'a\u2028b',
+        'a\u3000 b',
+        ' ',
+        '\x01'
+      ];
+      const urls = ['u', 'u)', 'u)v)', 'u\nv', 'u\rv', 'u\u2028v', 'u\u2028 v', 'u\u3000 v', ' '];
+      const wraps = [
+        (text: string, url: string) => `[${text}](${url})`,
+        (text: string, url: string) => `x [${text}](${url}) y`,
+        (text: string, url: string) => `[\n${text}](${url})`,
+        (text: string, url: string) => `x\n  [#${text}](${url})\n\n`
+      ];
+      for (const text of texts) {
+        for (const url of urls) {
+          for (const wrap of wraps) {
+            const input = wrap(text, url);
+            expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+              originalSimpleMarkdownText(input)
+            );
+          }
+        }
+      }
+    });
+
+    it('随机语料下与 main 原实现输出一致', () => {
+      const alphabet = [
+        'a',
+        'b',
+        'n',
+        ' ',
+        '\u00a0',
+        '\t',
+        '\n',
+        '\r',
+        '\r\n',
+        '#',
+        '`',
+        '~',
+        '[',
+        ']',
+        '(',
+        ')',
+        '\\',
+        '*',
+        '-',
+        '!',
+        '.',
+        '_',
+        '+',
+        '{',
+        '}',
+        '\x00',
+        '\x01',
+        '\u3000',
+        '\u2028',
+        '```',
+        '~~~',
+        '\\n',
+        '\\#'
+      ];
+      let seed = 0x12345678;
+      const random = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      for (let round = 0; round < 5000; round++) {
+        const length = Math.floor(random() * 250);
+        let input = '';
+        for (let i = 0; i < length; i++) {
+          input += alphabet[Math.floor(random() * alphabet.length)];
+        }
+        expect(simpleMarkdownText(input), JSON.stringify(input)).toBe(
+          originalSimpleMarkdownText(input)
+        );
+      }
     });
   });
 

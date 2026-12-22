@@ -15,18 +15,22 @@ export const hashStr = (str: string) => {
   return crypto.createHash('sha256').update(str).digest('hex');
 };
 
-/** 统一换行和行内空白，保留汉字之间的分隔。 */
-export const simpleText = (text = '') => {
-  text = text.trim();
-  text = text.replace(/\r\n|\r/g, '\n');
-  text = text.replace(/\n{3,}/g, '\n\n');
-  // 只压缩正文字符之间的连续空白，保留行首缩进和 Markdown 硬换行所需的行尾空格；
-  // 用捕获左侧字符 + 前瞻右侧字符代替后行断言以兼容 iOS < 16.4。
-  text = text.replace(/(\S)[^\S\r\n]{2,}(?=\S)/g, '$1 ');
-  text = text.replace(/[\x00-\x08]/g, ' ');
+// 只压缩正文字符之间的连续空白，保留行首缩进和 Markdown 硬换行所需的行尾空格；
+// 用捕获左侧字符 + 前瞻右侧字符代替后行断言以兼容 iOS < 16.4。
+const SIMPLE_TEXT_INLINE_WS_REG = /(\S)[^\S\r\n]{2,}(?=\S)/g;
+const SIMPLE_TEXT_CONTROL_REG = /[\x00-\x08]/g;
 
+/** 统一换行和行内空白（不含首尾 trim），供 `simpleText` 与 Markdown 分块清理共用。 */
+export const normalizeSimpleText = (text = '') => {
+  if (text.includes('\r')) text = text.replace(/\r\n|\r/g, '\n');
+  if (text.includes('\n\n\n')) text = text.replace(/\n{3,}/g, '\n\n');
+  text = text.replace(SIMPLE_TEXT_INLINE_WS_REG, '$1 ');
+  text = text.replace(SIMPLE_TEXT_CONTROL_REG, ' ');
   return text;
 };
+
+/** 统一换行和行内空白，保留汉字之间的分隔。 */
+export const simpleText = (text = '') => normalizeSimpleText(text.trim());
 
 /** 隐藏错误文本中的 URL 地址和 ns- 标识，保留 JSON 字段及转义边界。 */
 export const replaceSensitiveText = (text: string) => {

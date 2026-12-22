@@ -1,6 +1,11 @@
 import { parentPort } from 'worker_threads';
 import { readFileRawText } from './extension/rawText';
-import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
+import type {
+  ReadRawTextByBuffer,
+  ReadRawTextProps,
+  ReadFileResponse,
+  UploadFileHandler
+} from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
 import { readDocsFile } from './extension/docx';
@@ -80,10 +85,10 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
     }
   });
 
-const read = async (
+const read = (
   params: ReadRawTextByBuffer,
   options: { uploadFile?: UploadFileHandler } = {}
-) => {
+): Promise<ReadFileResponse> => {
   switch (params.extension) {
     case 'txt':
     case 'md':
@@ -123,65 +128,103 @@ const read = async (
   }
 };
 
-parentPort?.on('message', async (props: IncomingMessage) => {
-  if (isWorkerUploadFileResponse(props.type) || isLoadFileResponse(props.type)) {
-    return;
-  }
+type ReadTaskState = {
+  processingStartedAt?: number;
+  sourceMetadata?: MaterializedWorkerFile['metadata'];
+};
 
-  const {
-    id,
-    buffer: transferredBuffer,
-    sharedBuffer,
-    bufferSize,
-    extension,
-    encoding,
-    imageKeyOptions
-  } = props;
+/**
+ * 解析输入缓冲并直接尾返回解析 Promise，避免外层异步帧或闭包在解析等待期间继续持有输入 Buffer。
+ */
+const startReadTask = async ({
+  props,
+  state,
+  uploadFile
+}: {
+  props: IncomingMessage;
+  state: ReadTaskState;
+  uploadFile?: UploadFileHandler;
+}): Promise<ReadFileResponse> => {
+  const loadedFile =
+    props.buffer || props.sharedBuffer
+      ? undefined
+      : await requestMaterializedFile({ id: props.id });
+  const rawBuffer = props.buffer ?? props.sharedBuffer ?? loadedFile?.buffer;
+  if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
-  await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
-    let processingStartedAt: number | undefined;
-    try {
-      const loadedFile =
-        transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
-      const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
-      if (!rawBuffer) throw new Error('Read file worker missing buffer');
+  const sourceMetadata = loadedFile?.metadata;
+  state.sourceMetadata = sourceMetadata;
+  // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
+  state.processingStartedAt = performance.now();
 
+  return read(
+    {
+      extension: sourceMetadata?.extension ?? props.extension,
+      encoding: sourceMetadata?.encoding ?? props.encoding,
       // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-      const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
-      const finalExtension = loadedFile?.metadata?.extension ?? extension;
-      const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
+      buffer: Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? props.bufferSize)
+    },
+    { uploadFile }
+  );
+};
 
-      const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
-        taskId: id,
-        parentPort,
-        enabled: Boolean(imageKeyOptions?.prefix)
+/** 独立挂接回包与监听器清理，避免与消息对象或输入 Buffer 共享外层闭包上下文。 */
+const finishReadTask = ({
+  id,
+  state,
+  cleanup,
+  taskPromise
+}: {
+  id: string;
+  state: ReadTaskState;
+  cleanup: () => void;
+  taskPromise: Promise<ReadFileResponse>;
+}) => {
+  void taskPromise
+    .then((data) => {
+      const processingDurationMs =
+        state.processingStartedAt === undefined
+          ? undefined
+          : performance.now() - state.processingStartedAt;
+      parentPort?.postMessage({
+        id,
+        type: 'success',
+        processingDurationMs,
+        data: state.sourceMetadata ? { ...data, sourceMetadata: state.sourceMetadata } : data
       });
-
-      try {
-        // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
-        processingStartedAt = performance.now();
-        const data = await read(
-          { extension: finalExtension, encoding: finalEncoding, buffer },
-          { uploadFile: uploadFileHandler.uploadFile }
-        );
-
-        parentPort?.postMessage({
-          id,
-          type: 'success',
-          processingDurationMs: performance.now() - processingStartedAt,
-          data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
-        });
-      } finally {
-        uploadFileHandler.cleanup();
-      }
-    } catch (error) {
+    })
+    .catch((error: unknown) => {
       parentPort?.postMessage({
         id,
         type: 'error',
         data: error,
         processingDurationMs:
-          processingStartedAt === undefined ? undefined : performance.now() - processingStartedAt
+          state.processingStartedAt === undefined
+            ? undefined
+            : performance.now() - state.processingStartedAt
       });
-    }
+    })
+    .finally(cleanup);
+};
+
+parentPort?.on('message', (props: IncomingMessage) => {
+  if (isWorkerUploadFileResponse(props.type) || isLoadFileResponse(props.type)) {
+    return;
+  }
+
+  const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
+    taskId: props.id,
+    parentPort,
+    enabled: Boolean(props.imageKeyOptions?.prefix)
+  });
+  const state: ReadTaskState = {};
+  const taskPromise = runWithWorkerLogger({ taskId: props.id, parentPort }, () =>
+    startReadTask({ props, state, uploadFile: uploadFileHandler.uploadFile })
+  );
+  finishReadTask({
+    id: props.id,
+    state,
+    cleanup: uploadFileHandler.cleanup,
+    taskPromise
   });
 });

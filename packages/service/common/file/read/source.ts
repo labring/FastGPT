@@ -126,16 +126,24 @@ export const createS3FileSource = ({
   sizeBytes: number;
   metadata: FileSourceMetadata;
   getStream: (signal: AbortSignal) => Promise<Readable>;
-}): S3FileSource => ({
-  kind: 's3',
-  sizeBytes: Math.max(0, sizeBytes),
-  metadata,
-  materialize: async ({ signal }) => {
-    const stream = await getStream(signal);
-    const buffer = await readStreamToBuffer({ stream, signal });
-    return { buffer, metadata };
-  }
-});
+}): S3FileSource => {
+  const trustedSizeBytes = Math.max(0, sizeBytes);
+  const expectedSize = Number.isSafeInteger(trustedSizeBytes) ? trustedSizeBytes : undefined;
+  return {
+    kind: 's3',
+    sizeBytes: trustedSizeBytes,
+    metadata,
+    materialize: async ({ signal }) => {
+      const stream = await getStream(signal);
+      const buffer = await readStreamToBuffer({
+        stream,
+        signal,
+        ...(expectedSize === undefined ? {} : { expectedSize })
+      });
+      return { buffer, metadata };
+    }
+  };
+};
 
 /** 创建经过 URL 出站策略校验、大小仍未知的外部 HTTP 文件来源。 */
 export const createExternalHttpFileSource = ({
