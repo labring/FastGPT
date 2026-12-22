@@ -1,5 +1,6 @@
 import { Schema, type Types } from 'mongoose';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
@@ -30,6 +31,7 @@ export type DatasetParseChunkMongoDoc = {
   a?: string | null;
   imageId?: string | null;
   metadata?: Record<string, unknown> | null;
+  systemPageRange?: DatasetDataSystemPageRange | null;
   chunkIndex?: number | null;
   draftIndexes?: DatasetParseChunkDraftIndexMongoDoc[] | null;
   indexStatus?: DatasetDataDocumentTrainingStatus | null;
@@ -89,6 +91,7 @@ const DatasetParseChunkMongoSchema = new Schema<DatasetParseChunkMongoDoc>(
     a: String,
     imageId: String,
     metadata: Object,
+    systemPageRange: Object,
     chunkIndex: {
       type: Number,
       default: 0

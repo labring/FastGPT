@@ -36265,6 +36265,44 @@
                     },
                     "required": false,
                     "description": "自定义元数据"
+                  },
+                  {
+                    "name": "pageStart",
+                    "schema": {
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "primitive",
+                          "type": "number"
+                        },
+                        {
+                          "kind": "primitive",
+                          "type": "null"
+                        }
+                      ],
+                      "description": "原始文件起始页码，无值为 null"
+                    },
+                    "required": false,
+                    "description": "原始文件起始页码，无值为 null"
+                  },
+                  {
+                    "name": "pageEnd",
+                    "schema": {
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "primitive",
+                          "type": "number"
+                        },
+                        {
+                          "kind": "primitive",
+                          "type": "null"
+                        }
+                      ],
+                      "description": "原始文件结束页码，无值为 null"
+                    },
+                    "required": false,
+                    "description": "原始文件结束页码，无值为 null"
                   }
                 ],
                 "additionalProperties": false
@@ -36501,6 +36539,44 @@
                             },
                             "required": false,
                             "description": "是否已更新"
+                          },
+                          {
+                            "name": "pageStart",
+                            "schema": {
+                              "kind": "union",
+                              "variants": [
+                                {
+                                  "kind": "primitive",
+                                  "type": "number"
+                                },
+                                {
+                                  "kind": "primitive",
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "原始文件起始页码，无值为 null"
+                            },
+                            "required": false,
+                            "description": "原始文件起始页码，无值为 null"
+                          },
+                          {
+                            "name": "pageEnd",
+                            "schema": {
+                              "kind": "union",
+                              "variants": [
+                                {
+                                  "kind": "primitive",
+                                  "type": "number"
+                                },
+                                {
+                                  "kind": "primitive",
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "原始文件结束页码，无值为 null"
+                            },
+                            "required": false,
+                            "description": "原始文件结束页码，无值为 null"
                           }
                         ],
                         "additionalProperties": false
@@ -70857,6 +70933,44 @@
             },
             "required": false,
             "description": "自定义元数据"
+          },
+          {
+            "name": "pageStart",
+            "schema": {
+              "kind": "union",
+              "variants": [
+                {
+                  "kind": "primitive",
+                  "type": "number"
+                },
+                {
+                  "kind": "primitive",
+                  "type": "null"
+                }
+              ],
+              "description": "原始文件起始页码，无值为 null"
+            },
+            "required": false,
+            "description": "原始文件起始页码，无值为 null"
+          },
+          {
+            "name": "pageEnd",
+            "schema": {
+              "kind": "union",
+              "variants": [
+                {
+                  "kind": "primitive",
+                  "type": "number"
+                },
+                {
+                  "kind": "primitive",
+                  "type": "null"
+                }
+              ],
+              "description": "原始文件结束页码，无值为 null"
+            },
+            "required": false,
+            "description": "原始文件结束页码，无值为 null"
           }
         ],
         "additionalProperties": false
@@ -71093,6 +71207,44 @@
                     },
                     "required": false,
                     "description": "是否已更新"
+                  },
+                  {
+                    "name": "pageStart",
+                    "schema": {
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "primitive",
+                          "type": "number"
+                        },
+                        {
+                          "kind": "primitive",
+                          "type": "null"
+                        }
+                      ],
+                      "description": "原始文件起始页码，无值为 null"
+                    },
+                    "required": false,
+                    "description": "原始文件起始页码，无值为 null"
+                  },
+                  {
+                    "name": "pageEnd",
+                    "schema": {
+                      "kind": "union",
+                      "variants": [
+                        {
+                          "kind": "primitive",
+                          "type": "number"
+                        },
+                        {
+                          "kind": "primitive",
+                          "type": "null"
+                        }
+                      ],
+                      "description": "原始文件结束页码，无值为 null"
+                    },
+                    "required": false,
+                    "description": "原始文件结束页码，无值为 null"
                   }
                 ],
                 "additionalProperties": false
