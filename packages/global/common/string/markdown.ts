@@ -28,23 +28,29 @@ const isSimpleTextWhitespaceCode = (code: number) =>
   code === 0x3000 ||
   code === 0xfeff;
 
-/** 判断单行超长文本中 `index` 是否处于不跨空白、反斜杠、括号、围栏符号与代理对的安全切点。 */
+const isInlineWhitespaceCode = (code: number) =>
+  code !== 10 && code !== 13 && isSimpleTextWhitespaceCode(code);
+
+/** 判断单行文本中 `index` 是否处于安全切点（允许切在非空白与完整行内空白串之间，由下一块哨兵保留压缩语义）。 */
 const isSafeIntraLineCut = (text: string, index: number) => {
   const prev = text.charCodeAt(index - 1);
+  if (prev <= 32 || prev === 92 || isSimpleTextWhitespaceCode(prev)) return false;
   const curr = text.charCodeAt(index);
+  if (isInlineWhitespaceCode(curr)) return true;
+  if (
+    prev === 91 || // [
+    prev === 93 || // ]
+    prev === 96 || // `
+    prev === 126 // ~
+  ) {
+    return false;
+  }
   return (
-    prev > 32 &&
     curr > 32 &&
-    prev !== 92 && // \\
-    prev !== 91 && // [
-    prev !== 93 && // ]
     curr !== 93 && // ]
-    prev !== 96 && // `
     curr !== 96 && // `
-    prev !== 126 && // ~
     curr !== 126 && // ~
     !(prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff) &&
-    !isSimpleTextWhitespaceCode(prev) &&
     !isSimpleTextWhitespaceCode(curr)
   );
 };
@@ -84,7 +90,7 @@ const cleanMarkdownSlice = (slice: string) => {
   return cleanMarkdownPostRules(text);
 };
 
-/** 判断 `closeIndex` 处的 `]` 能否形成合法的 `](url)`，成立时返回闭合 `)` 后一位，否则返回 -1。 */
+/** 判断 `closeIndex` 处的 `]` 能否形成合法的 `](url)`；成立返回闭合 `)` 后一位，未找到 `)` 返回 -(终止位 + 2)，其余失败返回 -1。 */
 const findLinkEnd = ({
   text,
   closeIndex,
@@ -96,11 +102,14 @@ const findLinkEnd = ({
 }) => {
   const urlStart = closeIndex + 2;
   if (urlStart >= end || text.charCodeAt(closeIndex + 1) !== 40) return -1;
+  let hasLineSep = false;
   for (let i = urlStart; i < end; i++) {
     const code = text.charCodeAt(i);
-    if (code === 10 || code === 13) return -1;
+    if (code === 10 || code === 13) return -(i + 2);
+    if (code === 0x2028 || code === 0x2029) hasLineSep = true;
     if (code === 41 && i > urlStart) {
-      // 连同首尾 `(`/`)` 一起归一化，确保 `(\u2028 v)` 等行内空白折叠与整串行为完全一致。
+      if (!hasLineSep) return i + 1;
+      // 含 `\u2028`/`\u2029` 时连同首尾 `(`/`)` 一起归一化，确保行内空白折叠与整串行为完全一致。
       const normalizedParen = normalizeSimpleTextSlice(text.slice(closeIndex + 1, i + 1));
       return normalizedParen.length >= 3 &&
         !SIMPLE_MARKDOWN_LINE_TERMINATOR_REG.test(normalizedParen)
@@ -108,10 +117,10 @@ const findLinkEnd = ({
         : -1;
     }
   }
-  return -2; // 一直扫描到文本末尾既无换行也无 `)`，调用方可据此剪枝后续同类探测。
+  return -(end + 2);
 };
 
-/** 在 `[pos, end)` 内寻找下一个不破坏跨块规则的原始切点（优先落在换行串正前方）。 */
+/** 在 `[pos, end)` 内寻找下一个不破坏跨块规则的原始切点（优先落在换行串正前方，其次落在单行安全边界）。 */
 const findNextRawChunkEnd = ({ text, pos, end }: { text: string; pos: number; end: number }) => {
   const target = Math.min(end, pos + SIMPLE_MARKDOWN_CHUNK_SIZE);
   if (target >= end) return end;
@@ -137,7 +146,12 @@ const findNextRawChunkEnd = ({ text, pos, end }: { text: string; pos: number; en
     if (code === 10 || code === 13) return i;
   }
 
-  for (let i = target; i < end; i++) {
+  // 超长单行优先在有界窗口内找安全切点（含非空白后紧跟行内空白串边缘），找不到时再向后兜底。
+  const intraLimit = Math.min(end, target + SIMPLE_MARKDOWN_NEWLINE_SCAN_LIMIT);
+  for (let i = target; i < intraLimit; i++) {
+    if (isSafeIntraLineCut(text, i)) return i;
+  }
+  for (let i = intraLimit; i < end; i++) {
     const code = text.charCodeAt(i);
     if (code === 10 || code === 13) {
       const prev = text.charCodeAt(i - 1);
@@ -198,10 +212,17 @@ const appendGiantLinkChunks = ({
 
   const linkPieces: string[] = [];
   let cursor = openIndex + 1;
+  let linkPrecededByNonWs = false;
   while (cursor < closeIndex) {
     const next = findNextRawChunkEnd({ text, pos: cursor, end: closeIndex });
-    const normalized = normalizeSimpleTextSlice(text.slice(cursor, next)).replace(/\n/g, ' ');
+    const rawPiece = text.slice(cursor, next);
+    const normalized = (
+      linkPrecededByNonWs
+        ? normalizeSimpleTextSlice(`x${rawPiece}`).slice(1)
+        : normalizeSimpleTextSlice(rawPiece)
+    ).replace(/\n/g, ' ');
     if (normalized) linkPieces.push(normalized);
+    linkPrecededByNonWs = next < closeIndex && isInlineWhitespaceCode(text.charCodeAt(next));
     cursor = next;
   }
 
@@ -243,29 +264,19 @@ export const simpleMarkdownText = (rawText = '') => {
   let changed = false;
   let pos = start;
   let precededByNonWs = false;
-  // 单调缓存后方首个 `[` 与 `]` 的链接探测结果，确保遇未闭合 `[` 或无 `)` 长行时严格 O(N)。
+  // 按从左到右非重叠语义单调推进 `[` 游标并剪枝无 `]`/同行无 `)` 区间，确保全文扫描严格 O(N)。
   let nextOpenIndex = rawText.indexOf('[', start);
-  let cachedCloseIndex = -2;
-  let cachedLinkEnd = -1;
-  let noUrlCloseFrom = -1;
-
-  const findUnclosedOpenBefore = (limit: number) => {
-    let lastClose = -1;
-    for (let i = limit - 1; i >= nextOpenIndex; i--) {
-      if (rawText.charCodeAt(i) === 93) {
-        lastClose = i;
-        break;
-      }
-    }
-    const openIdx = lastClose === -1 ? nextOpenIndex : rawText.indexOf('[', lastClose + 1);
-    return openIdx !== -1 && openIdx < limit ? openIdx : -1;
-  };
+  let noMoreCloseBracket = false;
+  let noParenStart = -1;
+  let noParenEnd = -1;
 
   const probeLinkEnd = (closeIndex: number) => {
-    if (noUrlCloseFrom !== -1 && closeIndex + 2 >= noUrlCloseFrom) return -1;
+    const urlStart = closeIndex + 2;
+    if (urlStart >= noParenStart && urlStart < noParenEnd) return -1;
     const found = findLinkEnd({ text: rawText, closeIndex, end });
-    if (found === -2) {
-      noUrlCloseFrom = closeIndex + 2;
+    if (found <= -2) {
+      noParenStart = urlStart;
+      noParenEnd = -found - 2;
       return -1;
     }
     return found;
@@ -273,68 +284,47 @@ export const simpleMarkdownText = (rawText = '') => {
 
   while (pos < end) {
     let cut = findNextRawChunkEnd({ text: rawText, pos, end });
-    let nextPrecededByNonWs = false;
 
-    if (cut < end && nextOpenIndex !== -1 && nextOpenIndex < cut) {
+    if (cut < end && !noMoreCloseBracket && nextOpenIndex !== -1 && nextOpenIndex < cut) {
       let spanOpen = -1;
       let spanClose = -1;
       let spanEnd = -1;
+      let cursor = nextOpenIndex;
 
-      // 1. 若单行切点落在 `](url)` 内部，优先按最左匹配延展到闭合 `)`（URL 内可能含 `[` 或 `]`）。
-      const cutCode = rawText.charCodeAt(cut);
-      if (cutCode !== 10 && cutCode !== 13) {
-        let lineStart = cut;
-        while (lineStart > pos) {
-          const c = rawText.charCodeAt(lineStart - 1);
-          if (c === 10 || c === 13) break;
-          lineStart--;
+      while (cursor !== -1 && cursor < cut) {
+        const closeIdx = rawText.indexOf(']', cursor + 1);
+        if (closeIdx === -1 || closeIdx >= end) {
+          noMoreCloseBracket = true;
+          cursor = -1;
+          break;
         }
-        let searchFrom = Math.max(lineStart, nextOpenIndex + 1);
-        while (searchFrom < cut) {
-          const closeIdx = rawText.indexOf('](', searchFrom);
-          if (closeIdx === -1 || closeIdx >= cut) break;
-          const urlEnd = probeLinkEnd(closeIdx);
-          if (urlEnd > cut) {
-            const openIdx = findUnclosedOpenBefore(closeIdx);
-            if (openIdx !== -1) {
-              spanOpen = openIdx;
-              spanClose = closeIdx;
-              spanEnd = urlEnd;
-              break;
-            }
-          }
-          searchFrom = closeIdx + 2;
+        if (closeIdx === cursor + 1) {
+          cursor = rawText.indexOf('[', closeIdx + 1);
+          continue;
         }
-      }
-
-      // 2. 否则检查 cut 前是否存在未闭合 `[` 且后方闭合为合法 `](url)`。
-      if (spanEnd === -1) {
-        const firstOpenAfterClose = findUnclosedOpenBefore(cut);
-        if (firstOpenAfterClose !== -1) {
-          if (cachedCloseIndex !== -1 && cachedCloseIndex < cut) {
-            cachedCloseIndex = rawText.indexOf(']', cut);
-            if (cachedCloseIndex >= end) cachedCloseIndex = -1;
-            cachedLinkEnd = cachedCloseIndex === -1 ? -1 : probeLinkEnd(cachedCloseIndex);
+        const urlEnd = probeLinkEnd(closeIdx);
+        if (urlEnd !== -1) {
+          if (urlEnd <= cut) {
+            // 已完整闭合的链接会消费其 URL 区间，跳过 URL 内的 `[`/`]` 避免与后文误配。
+            cursor = rawText.indexOf('[', urlEnd);
+            continue;
           }
-          if (cachedLinkEnd !== -1) {
-            spanOpen = firstOpenAfterClose;
-            spanClose = cachedCloseIndex;
-            spanEnd = cachedLinkEnd;
-          }
+          spanOpen = cursor;
+          spanClose = closeIdx;
+          spanEnd = urlEnd;
+          break;
         }
+        // `[cursor, closeIdx)` 内所有 `[` 均命中同一非法 `closeIdx`，直接越过 `closeIdx` 继续探测。
+        cursor = rawText.indexOf('[', closeIdx + 1);
       }
 
       if (spanEnd !== -1) {
-        // 链接在 `)` 处闭合；若紧随其后是行内空白，下一块用非空白哨兵保持行内空白压缩语义。
         const afterCode = spanEnd < end ? rawText.charCodeAt(spanEnd) : -1;
-        nextPrecededByNonWs =
-          afterCode !== -1 &&
-          afterCode !== 10 &&
-          afterCode !== 13 &&
-          isSimpleTextWhitespaceCode(afterCode);
+        const linkNextPrecededByNonWs = afterCode !== -1 && isInlineWhitespaceCode(afterCode);
 
         if (spanEnd - pos <= SIMPLE_MARKDOWN_MAX_LINK_SPAN) {
           cut = spanEnd;
+          nextOpenIndex = rawText.indexOf('[', spanEnd);
         } else {
           appendGiantLinkChunks({
             text: rawText,
@@ -347,10 +337,12 @@ export const simpleMarkdownText = (rawText = '') => {
           });
           changed = true;
           pos = spanEnd;
-          precededByNonWs = nextPrecededByNonWs;
-          if (nextOpenIndex < pos) nextOpenIndex = rawText.indexOf('[', pos);
+          precededByNonWs = linkNextPrecededByNonWs;
+          nextOpenIndex = rawText.indexOf('[', pos);
           continue;
         }
+      } else {
+        nextOpenIndex = cursor;
       }
     }
 
@@ -360,8 +352,8 @@ export const simpleMarkdownText = (rawText = '') => {
       : cleanMarkdownSlice(slice);
     if (cleaned !== slice) changed = true;
     chunks.push(cleaned);
+    precededByNonWs = cut < end && isInlineWhitespaceCode(rawText.charCodeAt(cut));
     pos = cut;
-    precededByNonWs = nextPrecededByNonWs;
     if (nextOpenIndex !== -1 && nextOpenIndex < pos) nextOpenIndex = rawText.indexOf('[', pos);
   }
 

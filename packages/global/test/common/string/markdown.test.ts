@@ -212,6 +212,52 @@ describe('markdown 字符串处理函数测试', () => {
       expect(simpleMarkdownText(undefined)).toBe('');
     });
 
+    it('已闭合链接 URL 含左括号且后续正文超过 256 KiB 时保留全部换行', () => {
+      const input =
+        '[ref](https://example.org/?q=[abc)\n\n# 标题\n\n' +
+        '这是普通的正文段落。\n\n第二段正文。\n\n'.repeat(15_000) +
+        '[next](u)';
+
+      const result = simpleMarkdownText(input);
+      expect(result).toBe(originalSimpleMarkdownText(input));
+      expect((result.match(/\n/g) || []).length).toBe(60_004);
+    });
+
+    it('无连续非空白字符的超长单行按空白边缘分块且输出一致', () => {
+      const inputs = [
+        '1  2  3  4  '.repeat(20_000),
+        '[  [  ]  `  ~  '.repeat(10_000),
+        'a\t\tb\u3000\u3000c\u00a0\u00a0d  '.repeat(10_000)
+      ];
+      for (const input of inputs) {
+        expect(simpleMarkdownText(input)).toBe(originalSimpleMarkdownText(input));
+      }
+    });
+
+    it('单行多片重复半开区间且后文无闭合链接时保持线性耗时', () => {
+      const build = (repeats: number) =>
+        `[intro](https://example.com) ${'[0, 1) '.repeat(repeats)}`;
+      const smallInput = build(100_000);
+      const largeInput = build(400_000);
+
+      const smallStart = performance.now();
+      const smallResult = simpleMarkdownText(smallInput);
+      const smallMs = performance.now() - smallStart;
+
+      const largeStart = performance.now();
+      const largeResult = simpleMarkdownText(largeInput);
+      const largeMs = performance.now() - largeStart;
+
+      expect(smallResult).toBe(smallInput.trim());
+      expect(largeResult).toBe(largeInput.trim());
+      expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 150));
+
+      const multiUnclosedUrl = `${'[a]('.repeat(400)}${'x'.repeat(60_000)}\n`;
+      expect(simpleMarkdownText(multiUnclosedUrl)).toBe(
+        originalSimpleMarkdownText(multiUnclosedUrl)
+      );
+    });
+
     it('未闭合区间候选的处理耗时随文本规模近线性增长', () => {
       const buildInput = (repeats: number) =>
         `[intro](https://example.com) [0, 1) ${'word (0, 1)\t  '.repeat(repeats)}`;
