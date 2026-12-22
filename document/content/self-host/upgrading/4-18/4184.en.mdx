@@ -49,6 +49,7 @@ The upgrade leaves existing Dataset content unchanged. When you sync a website a
 11. **[Datasets & files]** During continuous indexing, each chunking Worker now restarts after 10,000 tasks instead of 100. This reduces how often Workers reload the tokenizer vocabulary. Chunking rules and concurrency limits stay the same.
 12. **[Datasets & files]** Web content extraction now processes links and media URLs in a single pass. Pro website sync parses each page once and discovers links before cleaning up the content, so it still finds pages linked only through icons.
 13. **[Models & billing]** Model management requests now have separate rate limits for each team member, including system administrators. Import previews, provider log lists, log details, and monitoring queries share a limit of 2 requests per second. Bulk model imports and bulk replacements of team model references share a separate limit of 2 requests per second. Connectivity tests for draft and installed models share a limit of 5 requests per second. The batch test dialog queues tests automatically, including retries for individual models.
+14. **[Datasets & files]** FastGPT now cleans text in chunks and streams reads and writes to the raw text cache. This reduces peak memory use when parsing large TXT and Markdown files. Some files may queue when available memory is low.
 
 The table shows median times for improvements 6 and 7 in a local development environment after warm-up. Reranking preparation excludes model response time. File reads include the full parsing process in the Worker.
 
@@ -66,6 +67,8 @@ We tested improvements 11 and 12 in a Node.js 24 container with 2 CPU cores and 
 
 - In the **text chunking test**, a single Worker processed 10,001 consecutive tasks with long passages in English and Chinese, tables, and code. Median batch time across three runs fell from 33.67 s to 9.32 s, with identical chunks. In a separate test with little word repetition, peak process memory rose by about 29 MiB and P95 latency per task increased from 1.37 ms to 2.47 ms.
 - For the **web page parsing test**, we replayed six page snapshots five times and took the median of the per-page averages. DOM processing fell from 73.3 ms to 66.1 ms for direct URL fetches and from 56.0 ms to 36.8 ms for Pro website sync. These times exclude downloads, Markdown conversion, and database writes.
+
+We tested improvement 14 in a Node.js 24 container with 4 CPU cores and 8 GiB of memory. We used simulated object storage streams and the actual parsing Worker. Each TXT file was 200 MiB. Across three runs, median peak process memory fell from 2,243 MiB to 1,050 MiB for a single file. With four files submitted together, median peak memory fell from 6,652 MiB to 2,932 MiB and median batch time dropped from 4.38 s to 3.13 s. The parsed text was identical before and after the change.
 
 ## 🔒 Security fixes
 
