@@ -63,7 +63,7 @@
     "minio": "catalog:",
     "mongoose": "catalog:",
     "multer": "2.5.0",
-    "mysql2": "^3.23.1",
+    "mysql2": "^3.25.0",
     "node-cron": "^4.6.0",
     "p-limit": "^7.2.0",
     "papaparse": "5.4.1",
