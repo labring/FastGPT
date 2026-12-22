@@ -29,7 +29,8 @@ import type {
   DbDialect,
   DbLogMode,
   DbSession,
-  DbTransactionRunner
+  DbTransactionRunner,
+  DialectAwareRepoToken
 } from '../db/types';
 
 // 延迟加载 `kysely` 供同步桩构造器按需使用，避免纯 Mongo 测试导入 `@fastgpt/dal/testing` 时静态加载 MySQL/Kysely 模块图。
@@ -884,6 +885,64 @@ export const captureAndExplainMongoQuery = async <TDoc>({
   };
 };
 
+const captureOrderedExecutorQueries = async <TDatabase>(
+  targetDb: Kysely<TDatabase>,
+  run: () => Promise<unknown>
+): Promise<CompiledQuery[]> => {
+  const executor = targetDb.getExecutor();
+  const originalExecuteDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const originalStreamDescriptor = Object.getOwnPropertyDescriptor(executor, 'stream');
+  const originalExecuteQuery = executor.executeQuery as (...args: unknown[]) => unknown;
+  const originalStream = executor.stream as (...args: unknown[]) => unknown;
+  const orderedCalls: Array<{ order: number; query: CompiledQuery }> = [];
+  let nextOrder = 0;
+
+  const restoreMethod = (
+    name: 'executeQuery' | 'stream',
+    descriptor: PropertyDescriptor | undefined
+  ) => {
+    if (descriptor !== undefined) {
+      Object.defineProperty(executor, name, descriptor);
+    } else {
+      Reflect.deleteProperty(executor, name);
+    }
+  };
+
+  Object.defineProperty(executor, 'executeQuery', {
+    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+      if (compiledQuery !== undefined) {
+        nextOrder += 1;
+        orderedCalls.push({ order: nextOrder, query: compiledQuery });
+      }
+      return originalExecuteQuery.call(this, compiledQuery, ...rest);
+    },
+    configurable: true,
+    writable: true
+  });
+
+  Object.defineProperty(executor, 'stream', {
+    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
+      if (compiledQuery !== undefined) {
+        nextOrder += 1;
+        orderedCalls.push({ order: nextOrder, query: compiledQuery });
+      }
+      return originalStream.call(this, compiledQuery, ...rest);
+    },
+    configurable: true,
+    writable: true
+  });
+
+  try {
+    await run();
+  } finally {
+    restoreMethod('stream', originalStreamDescriptor);
+    restoreMethod('executeQuery', originalExecuteDescriptor);
+  }
+
+  orderedCalls.sort((a, b) => a.order - b.order);
+  return orderedCalls.map((entry) => entry.query);
+};
+
 const runCapturedOceanBaseExplains = async ({
   db,
   explainDb = db,
@@ -900,31 +959,7 @@ const runCapturedOceanBaseExplains = async ({
   queries: CompiledQuery[];
   entries: Array<{ sql: string; plan: string }>;
 }> => {
-  const executor = db.getExecutor();
-  const originalDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
-  const originalExecuteQuery = executor.executeQuery as (...args: unknown[]) => unknown;
-  const captured: CompiledQuery[] = [];
-
-  Object.defineProperty(executor, 'executeQuery', {
-    value: function (this: unknown, compiledQuery: CompiledQuery, ...rest: unknown[]) {
-      if (compiledQuery !== undefined) {
-        captured.push(compiledQuery);
-      }
-      return originalExecuteQuery.call(this, compiledQuery, ...rest);
-    },
-    configurable: true,
-    writable: true
-  });
-
-  try {
-    await run();
-  } finally {
-    if (originalDescriptor !== undefined) {
-      Object.defineProperty(executor, 'executeQuery', originalDescriptor);
-    } else {
-      Reflect.deleteProperty(executor, 'executeQuery');
-    }
-  }
+  const captured = await captureOrderedExecutorQueries(db, run);
 
   const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
   const entries: Array<{ sql: string; plan: string }> = [];
@@ -940,6 +975,355 @@ const runCapturedOceanBaseExplains = async ({
   }
 
   return { queries: captured, entries };
+};
+
+export type OceanBaseExplainPlanEntry = {
+  sql: string;
+  plan: string;
+};
+
+export type OceanBaseAllowedFullScanIndex = {
+  table: string;
+  indexNames: readonly string[];
+};
+
+export type OceanBaseExplainQueriesOptions = {
+  includePrefixes?: readonly string[];
+  allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[];
+};
+
+export type OceanBaseExplainCapture = {
+  captureNonTx: (run: () => Promise<unknown>) => Promise<CompiledQuery[]>;
+  captureRolledBackTx: (run: (tx: DbSession) => Promise<unknown>) => Promise<CompiledQuery[]>;
+  explainQueries: (
+    captured: readonly CompiledQuery[],
+    options?: OceanBaseExplainQueriesOptions
+  ) => Promise<OceanBaseExplainPlanEntry[]>;
+};
+
+class RollbackCaptureSentinel extends Error {}
+
+/**
+ * 校验单条 OceanBase/SeekDB `EXPLAIN` 计划文本未触发未豁免的 `TABLE FULL SCAN`。
+ * 仅在显式提供 `allowedCoveringIndexes` 时，允许目标表上无回表（`is_index_back=false`）的窄覆盖二级索引扫描，
+ * 始终拒绝裸基表全扫、未登记索引全扫以及无法解析的 `TABLE FULL SCAN` 文本。
+ */
+export const assertOceanBasePlanNoFullTableScan = (
+  entry: OceanBaseExplainPlanEntry,
+  options?: { allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[] }
+): void => {
+  if (entry.plan.trim().length === 0) {
+    throw new Error(`OceanBase EXPLAIN returned an empty plan for SQL:\n${entry.sql}`);
+  }
+  if (!/TABLE FULL SCAN/i.test(entry.plan)) {
+    return;
+  }
+
+  const allowed = options?.allowedCoveringIndexes ?? [];
+  if (allowed.length === 0) {
+    throw new Error(
+      `OceanBase EXPLAIN detected TABLE FULL SCAN for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+    );
+  }
+
+  // SeekDB 计划表形如 `|1 |TABLE FULL SCAN |table(index_name[,Reverse]) |...|`，
+  // 详情段以 `<id> - ` 开头，仅允许显式登记的窄覆盖二级索引且 `is_index_back=false`。
+  const lines = entry.plan.split('\n');
+  let matchedOperatorLine = false;
+  for (const line of lines) {
+    if (!/TABLE FULL SCAN/i.test(line)) {
+      continue;
+    }
+    const rowMatch = line.match(/^\|\s*(\d+)\s*\|[\s│├└─]*TABLE FULL SCAN\s*\|\s*([^|\s]+)\s*\|/i);
+    if (rowMatch === null || rowMatch[1] === undefined || rowMatch[2] === undefined) {
+      throw new Error(
+        `OceanBase EXPLAIN contains unparseable TABLE FULL SCAN for SQL:\n${entry.sql}\nLine: ${line}\nPlan:\n${entry.plan}`
+      );
+    }
+    matchedOperatorLine = true;
+    const opId = rowMatch[1];
+    const scanTarget = rowMatch[2];
+    const targetMatch = scanTarget.match(/^([A-Za-z0-9_]+)\(([A-Za-z0-9_]+)(?:,Reverse)?\)$/);
+    const targetTable = targetMatch?.[1];
+    const targetIndex = targetMatch?.[2];
+    const isAllowedIndex =
+      targetTable !== undefined &&
+      targetIndex !== undefined &&
+      allowed.some((item) => item.table === targetTable && item.indexNames.includes(targetIndex));
+    if (!isAllowedIndex) {
+      throw new Error(
+        `OceanBase EXPLAIN detected disallowed TABLE FULL SCAN on "${scanTarget}" for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+      );
+    }
+
+    const detailStartIdx = lines.findIndex((candidate) =>
+      new RegExp(`^\\s*${opId}\\s*-\\s`).test(candidate)
+    );
+    if (detailStartIdx === -1) {
+      throw new Error(
+        `OceanBase EXPLAIN missing operator detail block for TABLE FULL SCAN op ${opId} on "${scanTarget}"\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+      );
+    }
+    const detailLines: string[] = [];
+    for (let idx = detailStartIdx; idx < lines.length; idx += 1) {
+      if (idx > detailStartIdx && /^\s*\d+\s*-\s/.test(lines[idx]!)) {
+        break;
+      }
+      detailLines.push(lines[idx]!);
+    }
+    if (!/is_index_back=false\b/i.test(detailLines.join('\n'))) {
+      throw new Error(
+        `OceanBase EXPLAIN TABLE FULL SCAN on "${scanTarget}" is missing is_index_back=false\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+      );
+    }
+  }
+
+  if (!matchedOperatorLine) {
+    throw new Error(
+      `OceanBase EXPLAIN detected unexpected TABLE FULL SCAN text for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+    );
+  }
+};
+
+/**
+ * 创建 OceanBase/SeekDB 契约测试共用的 SQL 捕获与 `EXPLAIN` 夹具（同时按调用顺序捕获 `executeQuery` 与 `stream`）。
+ * - `captureNonTx`：捕获非事务执行器发出的真实编译 SQL，并在 `finally` 中恢复原执行器方法；
+ * - `captureRolledBackTx`：在声明目标仓储的事务内捕获真实 SQL，仅吞掉内部回滚哨兵异常，其余异常原样上抛；
+ * - `explainQueries`：默认跳过 `INSERT`（或按 `includePrefixes` 筛选），携带原始绑定参数执行 `EXPLAIN` 并逐条强制校验无未豁免 `TABLE FULL SCAN`。
+ */
+export const createOceanBaseExplainCapture = <TDatabase>({
+  executor,
+  repoToken,
+  datasource = 'main'
+}: {
+  executor: Kysely<TDatabase>;
+  repoToken: DialectAwareRepoToken;
+  datasource?: DbDatasource;
+}): OceanBaseExplainCapture => {
+  const captureNonTx = (run: () => Promise<unknown>): Promise<CompiledQuery[]> =>
+    captureOrderedExecutorQueries(executor, run);
+
+  const captureRolledBackTx = async (
+    run: (tx: DbSession) => Promise<unknown>
+  ): Promise<CompiledQuery[]> => {
+    const { getOceanBaseExecutor } = await import('../db/oceanbase/base');
+    let captured: CompiledQuery[] = [];
+    try {
+      await runInTransaction(
+        async (tx) => {
+          const txDb = getOceanBaseExecutor<TDatabase>({
+            datasource,
+            tx
+          });
+          // 每次事务尝试单独收集，避免冲突重试时混入上一轮已回滚尝试的 SQL。
+          captured = await captureOrderedExecutorQueries(txDb, () => run(tx));
+          throw new RollbackCaptureSentinel('rollback explain capture');
+        },
+        { repos: [repoToken], datasource }
+      );
+    } catch (error) {
+      if (!(error instanceof RollbackCaptureSentinel)) {
+        throw error;
+      }
+    }
+    return captured;
+  };
+
+  const explainQueries = async (
+    captured: readonly CompiledQuery[],
+    options?: OceanBaseExplainQueriesOptions
+  ): Promise<OceanBaseExplainPlanEntry[]> => {
+    const { CompiledQuery: CompiledQueryClass } = loadKyselySync();
+    const prefixes = options?.includePrefixes?.map((prefix) => prefix.toLowerCase());
+    const results: OceanBaseExplainPlanEntry[] = [];
+    for (const query of captured) {
+      if (prefixes !== undefined) {
+        const lowered = query.sql.trimStart().toLowerCase();
+        if (!prefixes.some((prefix) => lowered.startsWith(prefix))) {
+          continue;
+        }
+      } else if (/^\s*insert\b/i.test(query.sql)) {
+        continue;
+      }
+      const explainRes = await executor.executeQuery<Record<string, unknown>>(
+        CompiledQueryClass.raw(`EXPLAIN ${query.sql}`, [...query.parameters])
+      );
+      const plan = explainRes.rows.map((row) => String(row['Query Plan'] ?? '')).join('\n');
+      const entry: OceanBaseExplainPlanEntry = { sql: query.sql, plan };
+      assertOceanBasePlanNoFullTableScan(entry, {
+        allowedCoveringIndexes: options?.allowedCoveringIndexes
+      });
+      results.push(entry);
+    }
+    return results;
+  };
+
+  return {
+    captureNonTx,
+    captureRolledBackTx,
+    explainQueries
+  };
+};
+
+export type OceanBaseExplainScanRule = {
+  /** OceanBase 执行计划中出现的目标表名或 SQL 别名。 */
+  table: string;
+  /** 期望命中的索引名（`PRIMARY` 或 `fg_*`），支持传入多个可接受候选。 */
+  index: string | readonly string[];
+};
+
+export type OceanBaseExplainPlanRule = {
+  sqlPrefix: 'select' | 'update' | 'delete';
+  /** 至少声明一条目标表/别名索引断言，严禁空规则放行。 */
+  scans: readonly OceanBaseExplainScanRule[];
+  sqlIncludes?: RegExp;
+  sqlExcludes?: RegExp;
+  label: string;
+};
+
+const extractPlanTreeSection = (plan: string): string => {
+  const outputsIdx = plan.search(/^[ \t]*Outputs[ \t]*&[ \t]*filters[ \t]*:/im);
+  return outputsIdx === -1 ? plan : plan.slice(0, outputsIdx);
+};
+
+const extractPlanScans = (
+  planTree: string
+): { fullScans: string[]; scans: Array<{ table: string; index: string }> } => {
+  const fullScans: string[] = [];
+  const scans: Array<{ table: string; index: string }> = [];
+  for (const line of planTree.split(/\r?\n/)) {
+    // 严格锚定 SeekDB/OceanBase 计划树算子行，忽略非算子文本与 Outputs & filters。
+    if (!/^\|[ \t]*\d+[ \t]*\|/.test(line)) {
+      continue;
+    }
+    const cols = line.split('|');
+    const operator = (cols[2] ?? '').trim();
+    const name = (cols[3] ?? '').trim();
+    if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
+      fullScans.push(line.trim());
+      continue;
+    }
+    if (/\bTABLE[ \t]+(?:GET|RANGE[ \t]+SCAN|SKIP[ \t]+SCAN)\b/i.test(operator)) {
+      const match = name.match(/^([A-Za-z0-9_$]+)(?:\(([A-Za-z0-9_$]+)(?:[ \t]*,[^)]*)?\))?$/);
+      if (match !== null && match[1] !== undefined) {
+        scans.push({
+          table: match[1],
+          index: match[2] ?? 'PRIMARY'
+        });
+      }
+    }
+  }
+  return { fullScans, scans };
+};
+
+const matchesScanRule = (
+  actual: { table: string; index: string },
+  rule: OceanBaseExplainScanRule
+): boolean => {
+  const expectedIndexes = Array.isArray(rule.index) ? rule.index : [rule.index];
+  return actual.table === rule.table && expectedIndexes.includes(actual.index);
+};
+
+/**
+ * 校验捕获到的非 `INSERT` SQL 数量、语句前缀及可选正则约束，并逐条核实 SeekDB/OceanBase 执行计划：
+ * - 校验 `rules.length > 0` 与非空 `table` / `index`；
+ * - 仅解析计划树算子行（截断 `Outputs & filters:`），显式拒绝 `TABLE FULL SCAN`；
+ * - 双向核对预期与实际扫描算子，严禁漏声明或放行多余表扫描。
+ */
+export const assertOceanBaseExplainEntries = async ({
+  captured,
+  explainQueries,
+  rules,
+  label
+}: {
+  captured: readonly CompiledQuery[];
+  explainQueries: OceanBaseExplainCapture['explainQueries'];
+  rules: readonly OceanBaseExplainPlanRule[];
+  label: string;
+}): Promise<OceanBaseExplainPlanEntry[]> => {
+  if (rules.length === 0) {
+    throw new Error(`Expected ${label} to declare at least one EXPLAIN rule`);
+  }
+  const plans = await explainQueries(captured);
+  if (plans.length !== rules.length) {
+    throw new Error(
+      `Expected ${label} to capture ${rules.length} non-INSERT SQL statements, got ${plans.length}:\n${plans.map((p) => p.sql).join('\n---\n')}`
+    );
+  }
+
+  for (const [idx, rule] of rules.entries()) {
+    const entry = plans[idx]!;
+    if (!entry.sql.trimStart().toLowerCase().startsWith(rule.sqlPrefix)) {
+      throw new Error(
+        `Expected ${rule.label} SQL to start with ${rule.sqlPrefix}, got:\n${entry.sql}`
+      );
+    }
+    if (rule.sqlIncludes !== undefined && !rule.sqlIncludes.test(entry.sql)) {
+      throw new Error(
+        `Expected ${rule.label} SQL to match ${rule.sqlIncludes}, got:\n${entry.sql}`
+      );
+    }
+    if (rule.sqlExcludes !== undefined && rule.sqlExcludes.test(entry.sql)) {
+      throw new Error(
+        `Expected ${rule.label} SQL not to match ${rule.sqlExcludes}, got:\n${entry.sql}`
+      );
+    }
+    if (rule.scans.length === 0) {
+      throw new Error(`Expected ${rule.label} to declare at least one table/index scan rule`);
+    }
+    for (const scan of rule.scans) {
+      if (scan.table.trim().length === 0) {
+        throw new Error(`Expected ${rule.label} scan rule table name to be non-empty`);
+      }
+      const expectedIndexes = Array.isArray(scan.index) ? scan.index : [scan.index];
+      if (expectedIndexes.length === 0) {
+        throw new Error(
+          `Expected ${rule.label} scan rule for ${scan.table} to declare at least one index`
+        );
+      }
+      for (const indexName of expectedIndexes) {
+        if (indexName.trim().length === 0) {
+          throw new Error(
+            `Expected ${rule.label} scan rule index name for ${scan.table} to be non-empty`
+          );
+        }
+      }
+    }
+
+    const planTree = extractPlanTreeSection(entry.plan);
+    const { fullScans, scans: actualScans } = extractPlanScans(planTree);
+    if (fullScans.length > 0) {
+      throw new Error(
+        `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
+      );
+    }
+    if (actualScans.length === 0) {
+      throw new Error(
+        `Expected ${rule.label} EXPLAIN plan tree to contain at least one scan operator, got:\n${entry.plan}`
+      );
+    }
+
+    for (const scan of rule.scans) {
+      const expectedIndexes = Array.isArray(scan.index) ? scan.index : [scan.index];
+      const matched = actualScans.some((actual) => matchesScanRule(actual, scan));
+      if (!matched) {
+        throw new Error(
+          `Expected ${rule.label} EXPLAIN to scan ${scan.table} using ${expectedIndexes.join(' | ')}, got:\n${entry.plan}`
+        );
+      }
+    }
+
+    const undeclaredScans = actualScans.filter(
+      (actual) => !rule.scans.some((scan) => matchesScanRule(actual, scan))
+    );
+    if (undeclaredScans.length > 0) {
+      throw new Error(
+        `Expected ${rule.label} EXPLAIN to declare all scan operators, got undeclared ${JSON.stringify(undeclaredScans)} in:\n${entry.plan}`
+      );
+    }
+  }
+
+  return plans;
 };
 
 /**

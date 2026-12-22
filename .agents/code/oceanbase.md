@@ -188,7 +188,7 @@ MySQL / OceanBase 的 `utf8mb4_bin` 按 `PAD SPACE` 规则忽略尾部空格（`
 
 1. **双引擎契约全覆盖**：目标域 `repo.contract.test.ts` 调用 `createContractBackends` 必须**同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`**，并在 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 下实库全绿。
 2. **SeekDB `EXPLAIN` 四条硬门槛（逐域必过）**：
-   - 多域 PR 中**每个**新适配 OB 的域都必须在各自 `repo.contract.test.ts` 补齐 SeekDB `EXPLAIN`（统一复用 `packages/dal/test/db/repos/oceanbaseExplainTestHelpers.ts` 的 `createOceanBaseExplainCapture`），严禁仅留 Mongo `explain` 或只挑部分域验证；
+   - 多域 PR 中**每个**新适配 OB 的域都必须在各自 `repo.contract.test.ts` 补齐 SeekDB `EXPLAIN`（统一复用 `@fastgpt/dal/testing` 的 `createOceanBaseExplainCapture`），严禁仅留 Mongo `explain` 或只挑部分域验证；
    - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁止子表 0 行噪声）；
    - 必须覆盖全部核心查询/更新/删除分支（含跨双唯一索引 `OR`、`EXISTS` 子查询、管理分页，以及**用真实已写入状态数据**触发第 2 页 keyset `OR` 游标分支，禁止查 0 行状态空跑）；
    - 断言必须**显式拒绝 `TABLE FULL SCAN`**（如 `expect(plan).not.toMatch(/TABLE FULL SCAN/i)`）并核对命中预期 `fg_*` / `PRIMARY` 索引，严禁使用放行 `TABLE FULL SCAN` 的宽松正则。

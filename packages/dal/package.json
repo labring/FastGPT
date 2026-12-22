@@ -35,6 +35,7 @@
     "./db/errors": "./db/errors.ts",
     "./db/runtime": "./db/runtime.ts",
     "./db/parse": "./db/parse.ts",
+    "./db/timezone": "./db/timezone.ts",
     "./db/transaction": "./db/transaction.ts",
     "./db/container": "./db/container.ts",
     "./db/mongo/base": "./db/mongo/base.ts",

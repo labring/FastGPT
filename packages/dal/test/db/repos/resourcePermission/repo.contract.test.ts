@@ -14,7 +14,6 @@ import {
   extractOceanBaseDuplicateKeyName,
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import {
   ResourcePermissionCollectionName,
@@ -36,6 +35,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   inspectMongoExplainResult,
   type ContractBackendContext,

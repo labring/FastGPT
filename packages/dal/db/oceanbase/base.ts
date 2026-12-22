@@ -1,6 +1,7 @@
 import {
   sql,
   type ExpressionBuilder,
+  type GeneratedAlways,
   type InsertObject,
   type Kysely,
   type RawBuilder,
@@ -10,7 +11,7 @@ import {
 } from 'kysely';
 import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { hashStr, replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
@@ -20,6 +21,11 @@ import {
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
+import {
+  buildDbTimezoneChunks,
+  type DbTimezoneOffsetSchedule,
+  type DbTimezoneSpec
+} from '../timezone';
 import { runInTransaction, unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession } from '../types';
 
@@ -54,6 +60,19 @@ export const sqlOceanBaseBinary = (value: string): RawBuilder<Buffer> =>
  */
 export const sqlOceanBaseJsonLiteral = (jsonText: string): RawBuilder<string> =>
   sql<string>`CAST(CONVERT(${Buffer.from(jsonText, 'utf8')} USING utf8mb4) AS JSON)`;
+
+/**
+ * 将 JSON 值按 UTF-8 字节绑定并显式转换为 `JSON`，规避 `NO_BACKSLASH_ESCAPES` 下反斜杠翻倍或 `ER_INVALID_JSON_TEXT`。
+ * 遇到不可序列化的顶层值（如 `undefined`、函数、Symbol）时 fail-closed 抛 `TypeError`；
+ * 注意：`sqlOceanBaseJson(null)` 生成的是 SQL JSON 字面量 `'null'` 而非 SQL `NULL`，可空列写 SQL `NULL` 须直接绑定 JS `null`。
+ */
+export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) {
+    throw new TypeError('sqlOceanBaseJson value must be JSON-serializable');
+  }
+  return sqlOceanBaseJsonLiteral(serialized);
+};
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
   if (
@@ -171,6 +190,13 @@ export const isOceanBaseUniqueConflictOnKey = ({
 
 const OCEANBASE_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
+/** IANA/固定偏移时区按局部自然年切分后的 OceanBase 查询分块。 */
+export type OceanBaseTimezoneChunk = {
+  lowerBound: Date;
+  upperBound: Date | null;
+  buildLocalDatetimeSql: (column: string | RawBuilder<unknown>) => RawBuilder<unknown>;
+};
+
 const assertOceanBaseIdentifier = (column: string, contextLabel: string): string => {
   const trimmed = column.trim();
   if (!OCEANBASE_IDENTIFIER_PATTERN.test(trimmed)) {
@@ -179,6 +205,103 @@ const assertOceanBaseIdentifier = (column: string, contextLabel: string): string
     );
   }
   return trimmed;
+};
+
+const resolveOceanBaseColumnExpr = (
+  column: string | RawBuilder<unknown>,
+  contextLabel: string
+): RawBuilder<unknown> =>
+  typeof column === 'string' ? sql.ref(assertOceanBaseIdentifier(column, contextLabel)) : column;
+
+/** 构造固定秒偏移的 OceanBase 本地时间表达式（零偏移直返列引用，整分钟优先使用 `TIMESTAMPADD(MINUTE, ...)`）。 */
+export const buildOceanBaseFixedOffsetDatetimeSql = (
+  column: string | RawBuilder<unknown>,
+  offsetSeconds: number
+): RawBuilder<unknown> => {
+  if (!Number.isSafeInteger(offsetSeconds)) {
+    throw new RangeError(
+      `OceanBase timezone offsetSeconds must be a safe integer, got ${offsetSeconds}`
+    );
+  }
+  const colRef = resolveOceanBaseColumnExpr(column, 'timezone column');
+  if (offsetSeconds === 0) {
+    return colRef;
+  }
+  if (offsetSeconds % 60 === 0) {
+    return sql`TIMESTAMPADD(MINUTE, ${offsetSeconds / 60 || 0}, ${colRef})`;
+  }
+  return sql`TIMESTAMPADD(SECOND, ${offsetSeconds}, ${colRef})`;
+};
+
+const buildOffsetScheduleDatetimeSql = (
+  column: string | RawBuilder<unknown>,
+  schedule: DbTimezoneOffsetSchedule
+): RawBuilder<unknown> => {
+  const colRef = resolveOceanBaseColumnExpr(column, 'timezone column');
+  if (schedule.transitions.length === 0) {
+    return buildOceanBaseFixedOffsetDatetimeSql(colRef, schedule.initialOffsetSeconds);
+  }
+
+  const allWholeMinutes =
+    schedule.initialOffsetSeconds % 60 === 0 &&
+    schedule.transitions.every((transition) => transition.offsetSeconds % 60 === 0);
+  const unit = allWholeMinutes ? 'MINUTE' : 'SECOND';
+  const divisor = allWholeMinutes ? 60 : 1;
+
+  let currentOffset = schedule.initialOffsetSeconds;
+  const whenClauses: RawBuilder<unknown>[] = [];
+  for (const transition of schedule.transitions) {
+    whenClauses.push(
+      sql`WHEN ${colRef} < ${transition.boundary} THEN ${currentOffset / divisor || 0}`
+    );
+    currentOffset = transition.offsetSeconds;
+  }
+  const offsetExpr = sql`CASE ${sql.join(whenClauses, sql` `)} ELSE ${currentOffset / divisor || 0} END`;
+  return sql`TIMESTAMPADD(${sql.raw(unit)}, ${offsetExpr}, ${colRef})`;
+};
+
+/**
+ * 复用 `@fastgpt/dal/db/timezone` 的惰性分块生成器与 UTC 偏移调度表，按需将其映射为 OceanBase 本地时间 SQL 表达式
+ * （零 `CONVERT_TZ` 依赖，兼容 SeekDB；固定偏移与无切换分块直出 `TIMESTAMPADD` 或原列引用）。
+ */
+export function* buildOceanBaseTimezoneChunks({
+  timezoneSpec,
+  startTime,
+  activeYears,
+  now = new Date()
+}: {
+  timezoneSpec: DbTimezoneSpec;
+  startTime: Date;
+  activeYears: readonly number[];
+  now?: Date;
+}): Generator<OceanBaseTimezoneChunk, void, undefined> {
+  for (const chunk of buildDbTimezoneChunks({ timezoneSpec, startTime, activeYears, now })) {
+    yield {
+      lowerBound: chunk.lowerBound,
+      upperBound: chunk.upperBound,
+      buildLocalDatetimeSql: (column) => buildOffsetScheduleDatetimeSql(column, chunk.schedule)
+    };
+  }
+}
+
+export type OceanBaseGeneratedAlways<T> = GeneratedAlways<T>;
+
+/**
+ * 构造「`SHA2(..., 256)` 摘要列定位索引 + 原文列 `CAST(... AS BINARY)` 逐字节复验」精确等值条件，
+ * 支持无界长度业务键并规避 `utf8mb4_bin` `PAD SPACE` 与 `NO_BACKSLASH_ESCAPES`。
+ */
+export const sqlOceanBaseExactSha256Match = ({
+  hashColumn,
+  valueColumn,
+  value
+}: {
+  hashColumn: string;
+  valueColumn: string;
+  value: string;
+}): RawBuilder<SqlBool> => {
+  const validHashCol = assertOceanBaseIdentifier(hashColumn, 'SHA-256 hash column');
+  const validValueCol = assertOceanBaseIdentifier(valueColumn, 'SHA-256 value column');
+  return sql<SqlBool>`(${sql.ref(validHashCol)} = ${sqlOceanBaseUtf8Bin(hashStr(value))} AND CAST(${sql.ref(validValueCol)} AS BINARY) = ${sqlOceanBaseBinary(value)})`;
 };
 
 const assertBitmaskColumn = (column: string): string =>

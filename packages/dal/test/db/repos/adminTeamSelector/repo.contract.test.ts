@@ -11,6 +11,7 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import {
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -32,7 +33,6 @@ import {
   TeamMemberTableName,
   type TeamMemberDatabase
 } from '../../../../db/repos/teamMember/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [

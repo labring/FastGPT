@@ -29,20 +29,18 @@ import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/d
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   inspectMongoExplainResult,
-  type ContractBackendContext
+  type ContractBackendContext,
+  type OceanBaseExplainPlanRule
 } from '@fastgpt/dal/testing';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import {
-  assertOceanBaseExplainEntries,
-  createOceanBaseExplainCapture,
-  type OceanBaseExplainPlanRule
-} from '../oceanbaseExplainTestHelpers';
 import { DEFAULT_AGENT_SKILL_CHILD_SCAN_BATCH_SIZE } from '../../../../db/repos/_shared/agentSkill';
 import {
   AgentSkillCollectionName,

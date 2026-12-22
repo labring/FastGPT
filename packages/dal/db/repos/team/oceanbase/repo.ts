@@ -1200,12 +1200,14 @@ export class OceanBaseTeamRepository
       defaultLimit: DEFAULT_TEAM_PAGE_LIMIT,
       maxLimit: MAX_TEAM_PAGE_LIMIT
     });
+    const hasTeamName = teamName !== undefined && teamName.length > 0;
+    const isUnfiltered = normalizedTeamId === null && !hasTeamName;
     const buildFilteredQuery = () => {
       let query = executor.selectFrom(TeamTableName);
       if (normalizedTeamId !== null) {
         query = query.where('_id', '=', normalizedTeamId);
       }
-      if (teamName !== undefined && teamName.length > 0) {
+      if (hasTeamName) {
         query = query.where(() => sqlCaseInsensitiveContains('name', teamName));
       }
       return query;
@@ -1218,13 +1220,39 @@ export class OceanBaseTeamRepository
           .select((eb) => eb.fn.countAll<string>().as('count'))
           .executeTakeFirstOrThrow(),
       runSecond: () =>
-        buildFilteredQuery()
-          .select(['_id', 'name', 'balance', 'create_time', 'owner_id'])
-          .orderBy('create_time', 'desc')
-          .orderBy('_id', 'desc')
-          .limit(safeLimit)
-          .offset(safeOffset)
-          .execute()
+        isUnfiltered
+          ? // 无过滤分页先扫窄覆盖索引 fg_teams_create_id 定页取主键，再回表读取摘要列，避免二级索引回表全扫。
+            executor
+              .selectFrom(TeamTableName)
+              .innerJoin(
+                executor
+                  .selectFrom(TeamTableName)
+                  .select(['_id'])
+                  .orderBy('create_time', 'desc')
+                  .orderBy('_id', 'desc')
+                  .limit(safeLimit)
+                  .offset(safeOffset)
+                  .as('page_ids'),
+                'page_ids._id',
+                `${TeamTableName}._id`
+              )
+              .select([
+                `${TeamTableName}._id`,
+                `${TeamTableName}.name`,
+                `${TeamTableName}.balance`,
+                `${TeamTableName}.create_time`,
+                `${TeamTableName}.owner_id`
+              ])
+              .orderBy(`${TeamTableName}.create_time`, 'desc')
+              .orderBy(`${TeamTableName}._id`, 'desc')
+              .execute()
+          : buildFilteredQuery()
+              .select(['_id', 'name', 'balance', 'create_time', 'owner_id'])
+              .orderBy('create_time', 'desc')
+              .orderBy('_id', 'desc')
+              .limit(safeLimit)
+              .offset(safeOffset)
+              .execute()
     });
 
     return {

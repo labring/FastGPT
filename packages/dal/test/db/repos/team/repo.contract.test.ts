@@ -25,6 +25,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
@@ -35,7 +36,6 @@ import {
   TeamTableName,
   type TeamDatabase
 } from '../../../../db/repos/team/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 
 const backends = createContractBackends({
   mongoCollections: [teamMongoCollection],
@@ -714,7 +714,36 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     });
     expect(byExactId.total).toBe(1);
     expect(byExactId.list[0]?._id).toBe(t2);
-  });
+
+    // 无过滤 findAdminPage 同 createTime 跨页翻页：严格按 _id DESC 稳定排序且各页 total 一致
+    const baselinePage = await repo.findAdminPage({ offset: 0, limit: 1 });
+    const sharedCreateTime = new Date('2030-01-01T00:00:00.000Z');
+    const tieIdLow = new Types.ObjectId('f00000000000000000000001').toHexString();
+    const tieIdMid = new Types.ObjectId('f00000000000000000000002').toHexString();
+    const tieIdHigh = new Types.ObjectId('f00000000000000000000003').toHexString();
+    await repo.create({
+      data: { _id: tieIdMid, name: 'Tie Mid', ownerId, createTime: sharedCreateTime }
+    });
+    await repo.create({
+      data: { _id: tieIdLow, name: 'Tie Low', ownerId, createTime: sharedCreateTime }
+    });
+    await repo.create({
+      data: { _id: tieIdHigh, name: 'Tie High', ownerId, createTime: sharedCreateTime }
+    });
+    const expectedTotal = baselinePage.total + 3;
+    const prevTopId = baselinePage.list[0]?._id;
+    const tiePage1 = await repo.findAdminPage({ offset: 0, limit: 2 });
+    const tiePage2 = await repo.findAdminPage({ offset: 2, limit: 2 });
+    const tiePageShift = await repo.findAdminPage({ offset: 1, limit: 2 });
+    expect(tiePage1.total).toBe(expectedTotal);
+    expect(tiePage2.total).toBe(expectedTotal);
+    expect(tiePageShift.total).toBe(expectedTotal);
+    expect(tiePage1.list.map((d) => d._id)).toEqual([tieIdHigh, tieIdMid]);
+    expect(tiePageShift.list.map((d) => d._id)).toEqual([tieIdMid, tieIdLow]);
+    expect(tiePage2.list.map((d) => d._id)).toEqual(
+      prevTopId !== undefined ? [tieIdLow, prevTopId] : [tieIdLow]
+    );
+  }, 60_000);
 
   it('handles atomic updates, settings $unset/previousAvatar, TTL rate-limits, and tx commit/rollback', async () => {
     const ownerId = createEntityId();
@@ -1362,18 +1391,29 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     ];
 
     for (const [label, expectedIndex, captured] of cases) {
+      if (label === 'findAdminPage') {
+        expect(captured).toHaveLength(2);
+        const [countQuery, pageQuery] = captured;
+        // COUNT(*) 与无过滤分页统一经共享 explainQueries 逐算子检查，仅允许窄覆盖二级索引 fg_teams_create_id 无回表扫描。
+        const [countPlan, pagePlan] = await explainQueries([countQuery!, pageQuery!], {
+          allowedCoveringIndexes: [{ table: TeamTableName, indexNames: ['fg_teams_create_id'] }]
+        });
+        expect(countPlan?.plan, `${label}: ${countPlan?.sql}\n${countPlan?.plan}`).toMatch(
+          /teams\(fg_teams_create_id(?:,Reverse)?\)/i
+        );
+        expect(pagePlan?.plan, `${label}: ${pagePlan?.sql}\n${pagePlan?.plan}`).toMatch(
+          /teams\(fg_teams_create_id(?:,Reverse)?\)/i
+        );
+        expect(pagePlan?.plan, `${label}: ${pagePlan?.sql}\n${pagePlan?.plan}`).toContain(
+          'limit(20)'
+        );
+        continue;
+      }
+
       const plans = await explainQueries(captured);
       expect(plans.length, `${label} captured queries`).toBeGreaterThan(0);
       for (const entry of plans) {
-        if (label === 'findAdminPage') {
-          // 无过滤后台分页必须走二级覆盖索引 fg_teams_create_id，绝不允许回退到基础表 teams 全扫
-          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).toMatch(
-            /teams\(fg_teams_create_id(?:,Reverse)?\)/i
-          );
-          expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
-            /TABLE FULL SCAN[^\n]*\bteams\b(?!\()/i
-          );
-        } else if (label === 'iterateMarkedDeletionIds_pages') {
+        if (label === 'iterateMarkedDeletionIds_pages') {
           // 首页与翻页均必须走 fg_teams_delete_time_id 覆盖索引范围扫描，禁止主表 TABLE FULL SCAN
           expect(entry.plan, `${label}: ${entry.sql}\n${entry.plan}`).not.toMatch(
             /TABLE FULL SCAN/i

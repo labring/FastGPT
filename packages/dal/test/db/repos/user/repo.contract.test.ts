@@ -26,6 +26,7 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
@@ -36,7 +37,6 @@ import {
   UserTableName,
   type UserDatabase
 } from '../../../../db/repos/user/oceanbase/table';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { teamMemberMongoCollection } from '../../../../db/repos/teamMember/mongo/schema';
 import {
   TEAM_MEMBER_OCEANBASE_DDL,

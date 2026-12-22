@@ -15,18 +15,16 @@ import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
+  assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
-  createOceanBaseTestHarness,
-  type ContractBackendContext
-} from '@fastgpt/dal/testing';
-import {
-  assertOceanBaseExplainEntries,
   createOceanBaseExplainCapture,
+  createOceanBaseTestHarness,
+  type ContractBackendContext,
   type OceanBaseExplainPlanRule
-} from '../oceanbaseExplainTestHelpers';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';

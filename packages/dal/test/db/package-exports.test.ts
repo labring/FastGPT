@@ -49,6 +49,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/errors',
   '@fastgpt/dal/db/runtime',
   '@fastgpt/dal/db/parse',
+  '@fastgpt/dal/db/timezone',
   '@fastgpt/dal/db/transaction',
   '@fastgpt/dal/db/container',
   '@fastgpt/dal/db/oceanbase/migrations/types',
