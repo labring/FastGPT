@@ -70,7 +70,12 @@ import { chatSubagentItemMongoCollection } from './chatSubagentItem/mongo/schema
 import { CHAT_SUBAGENT_ITEM_OCEANBASE_DDL } from './chatSubagentItem/oceanbase/table';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetMongoCollection } from './dataset/mongo/schema';
+import { DATASET_ANCESTOR_OCEANBASE_DDL, DATASET_OCEANBASE_DDL } from './dataset/oceanbase/table';
 import { datasetCollectionMongoCollection } from './datasetCollection/mongo/schema';
+import {
+  DATASET_COLLECTION_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL
+} from './datasetCollection/oceanbase/table';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import {
@@ -339,5 +344,9 @@ export const coreOceanBaseDdls: readonly string[] = [
   TEAM_SUBSCRIPTION_OCEANBASE_DDL,
   USAGE_OCEANBASE_DDL,
   USAGE_ITEM_OCEANBASE_DDL,
-  USAGE_TASK_OCEANBASE_DDL
+  USAGE_TASK_OCEANBASE_DDL,
+  DATASET_OCEANBASE_DDL,
+  DATASET_ANCESTOR_OCEANBASE_DDL,
+  DATASET_COLLECTION_OCEANBASE_DDL,
+  DATASET_COLLECTION_TAG_VALUE_OCEANBASE_DDL
 ];

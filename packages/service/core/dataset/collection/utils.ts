@@ -3,7 +3,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isProVersion } from '../../../common/system/constants';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbTransactionConflictError,
@@ -605,15 +605,12 @@ export const syncCollection = async (
         if (!hasMatchedContent(latest)) return null;
         return applyMatchedLandedContent(latest, tx);
       },
-      {
-        repos: [
-          DatasetCollectionRepoToken,
-          DatasetDataRepoToken,
-          DatasetQaTrainingRepoToken,
-          S3TtlRepoToken
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        S3TtlRepoToken
+      ])
     );
     if (revertOutcome) {
       if (revertOutcome.needsWakeup) {
@@ -686,18 +683,15 @@ export const syncCollection = async (
         );
         return { result: DatasetCollectionSyncResultEnum.success, needsWakeup: true };
       },
-      {
-        repos: [
-          DatasetRepoToken,
-          DatasetCollectionRepoToken,
-          DatasetDataRepoToken,
-          DatasetQaTrainingRepoToken,
-          UsageRepoToken,
-          UsageItemRepoToken,
-          S3TtlRepoToken
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken,
+        S3TtlRepoToken
+      ])
     );
   } catch (error) {
     if (!isDbTransactionOutcomeUnknownError(error)) {

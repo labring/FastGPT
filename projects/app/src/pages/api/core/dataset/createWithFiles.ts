@@ -23,7 +23,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
@@ -176,88 +176,85 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
         ])
       ];
 
-      return runInTransaction(
-        async (tx) => {
-          // 1. Create dataset
-          const dataset = await datasetRepo.create({
-            data: {
-              _id: datasetId,
-              parentId: parentId ? String(parentId) : null,
-              name,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              ...buildDatasetModelFields({
-                agent: agentModelData,
-                embedding: vectorModelData,
-                vlm: vlmModelData
-              }),
-              avatar,
-              intro: '',
-              type: DatasetTypeEnum.dataset,
-              ...(sangforFileParseConfig && { sangforFileParseConfig })
-            },
-            tx
-          });
+      return runInTransaction(async (tx) => {
+        // 1. Create dataset
+        const dataset = await datasetRepo.create({
+          data: {
+            _id: datasetId,
+            parentId: parentId ? String(parentId) : null,
+            name,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...buildDatasetModelFields({
+              agent: agentModelData,
+              embedding: vectorModelData,
+              vlm: vlmModelData
+            }),
+            avatar,
+            intro: '',
+            type: DatasetTypeEnum.dataset,
+            ...(sangforFileParseConfig && { sangforFileParseConfig })
+          },
+          tx
+        });
 
-          // 2. Create permission
-          await createResourceDefaultCollaborators({
-            resource: dataset,
-            resourceType: PerResourceTypeEnum.dataset,
-            tmbId,
-            tx
-          });
+        // 2. Create permission
+        await createResourceDefaultCollaborators({
+          resource: dataset,
+          resourceType: PerResourceTypeEnum.dataset,
+          tmbId,
+          tx
+        });
 
-          // 3. Refresh avatar (remove temporary TTL in the same transaction)
-          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+        // 3. Refresh avatar (remove temporary TTL in the same transaction)
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
 
-          // 4. Create collections and atomically remove temporary TTL of copied dataset files
-          const collections: Array<{ _id: string; name: string }> = [];
+        // 4. Create collections and atomically remove temporary TTL of copied dataset files
+        const collections: Array<{ _id: string; name: string }> = [];
 
-          for (const file of preparedFiles) {
-            const { collectionId } = await createCollectionAndInsertData({
-              dataset,
-              modelAuthContext: { modelHandle, authorizedIds },
-              createCollectionParams: {
-                datasetId: dataset._id,
-                teamId,
-                tmbId,
-                type: DatasetCollectionTypeEnum.file,
-                name: file.name,
-                fileId: file.newKey,
-                metadata: {
-                  relatedImgId: file.newKey
-                },
-                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-                chunkTriggerMinSize: 1000,
-                chunkSettingMode: ChunkSettingModeEnum.auto,
-                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-                chunkSize: 1024,
-                indexSize: 512,
-                customPdfParse: false
+        for (const file of preparedFiles) {
+          const { collectionId } = await createCollectionAndInsertData({
+            dataset,
+            modelAuthContext: { modelHandle, authorizedIds },
+            createCollectionParams: {
+              datasetId: dataset._id,
+              teamId,
+              tmbId,
+              type: DatasetCollectionTypeEnum.file,
+              name: file.name,
+              fileId: file.newKey,
+              metadata: {
+                relatedImgId: file.newKey
               },
-              tx
-            });
-            collections.push({ _id: collectionId, name: file.name });
-          }
-
-          lease.assertValid();
-
-          return {
-            response: {
-              datasetId: String(dataset._id),
-              name: dataset.name,
-              avatar: dataset.avatar,
-              vectorModel: {
-                modelId: vectorModelData.modelId,
-                model: vectorModelData.model
-              }
+              trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+              chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+              chunkTriggerMinSize: 1000,
+              chunkSettingMode: ChunkSettingModeEnum.auto,
+              chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+              chunkSize: 1024,
+              indexSize: 512,
+              customPdfParse: false
             },
-            createdCollections: collections
-          };
-        },
-        { repos, timeoutScope: 'commit' }
-      );
+            tx
+          });
+          collections.push({ _id: collectionId, name: file.name });
+        }
+
+        lease.assertValid();
+
+        return {
+          response: {
+            datasetId: String(dataset._id),
+            name: dataset.name,
+            avatar: dataset.avatar,
+            vectorModel: {
+              modelId: vectorModelData.modelId,
+              model: vectorModelData.model
+            }
+          },
+          createdCollections: collections
+        };
+      }, withMongoCommitTimeout(repos));
     }
   );
 

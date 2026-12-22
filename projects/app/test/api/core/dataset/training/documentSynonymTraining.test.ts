@@ -12,7 +12,6 @@ import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { collectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import {
@@ -213,10 +212,19 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
   }
 });
 
-it('commits reconciliation on companion Mongo when synonym is disabled and fails closed before callback when enabled in mixed mode', async () => {
+it('fails closed before callback in mixed mode after OB-19 regardless of synonym flag', async () => {
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   const origRunInTransaction = dalTransaction.runInTransaction;
-  const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+  let mockCollectionRow: Record<string, unknown> = {};
+  const mockOb = createMockOceanBaseKysely((compiled) => {
+    if (compiled.sql.includes('`dataset_collections`')) {
+      return { rows: [mockCollectionRow] };
+    }
+    if (compiled.sql.includes('`datasets`')) {
+      return { rows: [{ _id: String(mockCollectionRow.dataset_id) }] };
+    }
+    return { rows: [] };
+  });
   const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
 
   try {
@@ -225,6 +233,22 @@ it('commits reconciliation on companion Mongo when synonym is disabled and fails
     await connectionMongo.connection
       .db!.collection('dataset_collections')
       .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { training } });
+    mockCollectionRow = {
+      _id: String(collection._id),
+      team_id: String(scope.teamId),
+      dataset_id: String(scope.datasetId),
+      training_status: 'active',
+      training_paused_at: null,
+      training_revision: 1,
+      training_run_id: null,
+      training_usage_id: training.usageId,
+      training_parse_status: null,
+      training_parse_run_id: null,
+      training_parse_clear_before_promote: null,
+      training_parse_next_promote_seq: null,
+      training_parse_raw_text_s3_key: null,
+      training_json: JSON.stringify(training)
+    };
 
     await closeDbRuntime();
     const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
@@ -254,20 +278,13 @@ it('commits reconciliation on companion Mongo when synonym is disabled and fails
     );
     expect(callbackExecuted).toBe(false);
     expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-    expect(
-      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
-    ).toMatchObject({
-      status: 'active',
-      usageId: training.usageId
-    });
 
-    // 2. 关闭同义词：走伴生 Mongo 正常收尾清除训练状态
+    // 2. 关闭同义词：因 DatasetCollectionRepoToken 已具备 OB 能力而 DatasetDataRepoToken 仍为 Mongo-only，同样在回调前 fail-closed
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
-    await reconcileDatasetTraining(scope.collectionId);
+    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
+      DbConfigurationError
+    );
     expect(oceanBaseTxSpy).not.toHaveBeenCalled();
-    expect(
-      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
-    ).toBeUndefined();
   } finally {
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
     await closeDbRuntime();

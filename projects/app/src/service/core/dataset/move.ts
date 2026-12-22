@@ -14,7 +14,7 @@ import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermi
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { checkMoveFolderDepth } from '@fastgpt/service/common/parentFolder/depth';
 import {
   getFolderAncestorIdsFromParentId,
@@ -229,10 +229,11 @@ export const moveDataset = async ({
       });
       await rewriteDescendantPaths();
     },
-    {
-      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout([
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      ResourcePermissionRepoToken
+    ])
   );
 
   logDatasetMove({ tmbId, teamId, dataset, targetName });

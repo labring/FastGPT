@@ -1,7 +1,7 @@
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
@@ -85,10 +85,11 @@ export async function updateCollectionCollaboratorsWithAuth({
 
       return { changedClbs, collaborators, updated: true };
     },
-    {
-      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-      timeoutScope: 'commit'
-    }
+    withMongoCommitTimeout([
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      ResourcePermissionRepoToken
+    ])
   );
 }
 

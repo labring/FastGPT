@@ -58,7 +58,7 @@ import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openap
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import {
   getSystemInstanceConfig,
   onSystemInstanceConfigSnapshot
@@ -209,32 +209,29 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const shouldEnqueue =
     collection.training.parse?.status === 'active' ||
     (await hasRunnableWork()) ||
-    (await runInTransaction(
-      async (tx) => {
-        // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
-        const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
-          collectionId: String(collectionId),
+    (await runInTransaction(async (tx) => {
+      // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
+      const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
+        collectionId: String(collectionId),
+        tx
+      });
+      if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
+
+      if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
+        return true;
+      }
+      await settleDatasetTrainingRoundAfterWrite(scope, tx);
+      // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
+      // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
+      if (synonymEnabled) {
+        await cleanupUnusedDatasetSynonymMappings({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
           tx
         });
-        if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
-
-        if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
-          return true;
-        }
-        await settleDatasetTrainingRoundAfterWrite(scope, tx);
-        // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-        // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
-        if (synonymEnabled) {
-          await cleanupUnusedDatasetSynonymMappings({
-            teamId: String(scope.teamId),
-            datasetId: String(scope.datasetId),
-            tx
-          });
-        }
-        return false;
-      },
-      { repos: reconcileTxRepos, timeoutScope: 'commit' }
-    ));
+      }
+      return false;
+    }, withMongoCommitTimeout(reconcileTxRepos)));
 
   if (shouldEnqueue) {
     await enqueueDatasetTrainingBatch({
@@ -1861,13 +1858,10 @@ function writeWhileOwned<T>(
   write: (tx: DbSession) => Promise<T>,
   repos: readonly DialectAwareRepoToken[]
 ) {
-  return runInTransaction(
-    async (tx) => {
-      // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
-      return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
-    },
-    { repos, timeoutScope: 'commit' }
-  );
+  return runInTransaction(async (tx) => {
+    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
+    return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
+  }, withMongoCommitTimeout(repos));
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

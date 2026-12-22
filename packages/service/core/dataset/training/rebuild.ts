@@ -10,7 +10,7 @@ import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -213,8 +213,9 @@ export async function runRebuild({
   let task = initial;
   while (true) {
     assertValid?.();
-    const result = await runInTransaction((tx) => preparePage(scope, task, tx), {
-      repos: [
+    const result = await runInTransaction(
+      (tx) => preparePage(scope, task, tx),
+      withMongoCommitTimeout([
         DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
@@ -223,9 +224,8 @@ export async function runRebuild({
         ...(task.kind === 'synonym'
           ? [DatasetSynonymRepoToken, DatasetSynonymMappingRepoToken]
           : [])
-      ],
-      timeoutScope: 'commit'
-    });
+      ])
+    );
     if (result.collectionIds.length)
       await enqueueDatasetTrainingBatch({
         teamId: scope.teamId,

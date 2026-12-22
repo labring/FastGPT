@@ -17,7 +17,7 @@ import {
   type ResumeDatasetInheritPermissionBody
 } from '@fastgpt/global/openapi/core/dataset/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import { syncDatasetToCollections } from '@fastgpt/service/support/permission/collection/controller';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -81,10 +81,11 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
           tx
         });
       },
-      {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        ResourcePermissionRepoToken
+      ])
     );
   } else {
     await datasetRepo.setInheritPermission({

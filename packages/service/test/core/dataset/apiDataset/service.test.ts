@@ -1185,7 +1185,7 @@ describe('createApiDatasetCollection', () => {
   });
 
   describe('混合模式事务 repos 声明与标签快照', () => {
-    it('无标签与带 V2/旧版标签导入因包含 OB-capable ResourcePermissionRepoToken 均在回调前拒绝且零账单写入', async () => {
+    it('混合模式下因包含未迁 OceanBase 仓储而在回调前 fail-closed，且保留提交超时声明', async () => {
       const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
       const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
       const mongoTxSpy = vi.fn(async ({ execute }) => {
