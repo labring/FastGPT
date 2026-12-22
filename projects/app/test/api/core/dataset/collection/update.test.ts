@@ -12,6 +12,9 @@ import type {
   DatasetCollectionTagType
 } from '@fastgpt/global/core/dataset/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createOceanBaseTestHarness, type OceanBaseTestHarness } from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
@@ -28,6 +31,7 @@ import type {
   DatasetCollectionRepository
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
@@ -38,13 +42,14 @@ import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixt
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
+import { spyOnRunInTransaction, spyOnWithMongoCommitTimeout } from '@test/utils/dalTransactionSpy';
 import {
-  ensureHybridAuthDefaultGroup,
   HYBRID_AUTH_OCEANBASE_TABLES,
-  selectCoreOceanBaseDdls
+  restoreMongoRuntime,
+  selectCoreOceanBaseDdls,
+  withHybridOceanBaseMongoRuntime,
+  type SeededPermissionRow
 } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
-import { createHybridOceanBaseRuntime } from '@test/utils/hybridOceanBaseRuntime';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -57,13 +62,33 @@ const hybridBoundaryTables = [
   ...HYBRID_AUTH_OCEANBASE_TABLES
 ] as const;
 const hybridBoundaryDdls = selectCoreOceanBaseDdls(hybridBoundaryTables);
-const hybridRuntime = createHybridOceanBaseRuntime({
-  tables: hybridBoundaryTables,
-  ddls: hybridBoundaryDdls
-});
+let sharedObHarness: OceanBaseTestHarness | undefined;
+let sharedObUrl: string | undefined;
 
-beforeAll(() => hybridRuntime.setup(), 60_000);
-afterAll(() => hybridRuntime.teardown(), 60_000);
+beforeAll(async () => {
+  const obUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim();
+  if (!obUri) return;
+  sharedObHarness = await createOceanBaseTestHarness({
+    uri: obUri,
+    tables: [...hybridBoundaryTables],
+    ddls: hybridBoundaryDdls
+  });
+  const row = await sharedObHarness.db
+    .selectNoFrom((eb) => eb.fn<string>('DATABASE', []).as('db'))
+    .executeTakeFirstOrThrow();
+  const parsedUrl = new URL(obUri);
+  parsedUrl.pathname = `/${row.db}`;
+  sharedObUrl = parsedUrl.toString();
+  await restoreMongoRuntime();
+}, 60_000);
+
+afterAll(async () => {
+  await closeDbRuntime();
+  await sharedObHarness?.close();
+  sharedObHarness = undefined;
+  sharedObUrl = undefined;
+  configureDalRuntime({ dialect: 'mongo' });
+}, 60_000);
 
 const datasetCollectionRepoOverrides = vi.hoisted((): Partial<DatasetCollectionRepository> => ({}));
 
@@ -950,14 +975,22 @@ describe('update collection syncChildren', () => {
     const { owner, dataset, file } = await fixture();
     const { calls: txCalls } = spyOnRunInTransaction();
     const authTeamId = String(owner.teamId);
-    const mockDefaultGroup = !hybridRuntime.isRealOceanBase()
-      ? await ensureHybridAuthDefaultGroup(authTeamId)
-      : undefined;
+    const mockQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const datasetPermissionRow: SeededPermissionRow = {
+      _id: createEntityId(),
+      team_id: authTeamId,
+      resource_type: PerResourceTypeEnum.dataset,
+      resource_id: String(dataset._id),
+      resource_id_is_null: 0,
+      resource_name: '',
+      collaborator_type: 'tmb',
+      collaborator_id: String(owner.tmbId),
+      permission: ManageRoleVal
+    };
 
-    await hybridRuntime.withHybridRuntime(
-      async (ctx) => {
-        if (ctx.isRealOceanBase) {
-          await ensureHybridAuthDefaultGroup(authTeamId);
+    await withHybridOceanBaseMongoRuntime(
+      async () => {
+        if (sharedObUrl) {
           await injectRepo(DatasetRepoToken).create({
             data: {
               _id: String(dataset._id),
@@ -975,6 +1008,13 @@ describe('update collection syncChildren', () => {
             name: file.name,
             type: file.type,
             inheritPermission: false
+          });
+          await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
+            teamId: authTeamId,
+            resourceType: PerResourceTypeEnum.dataset,
+            resourceId: String(dataset._id),
+            collaborator: { tmbId: String(owner.tmbId) },
+            permission: ManageRoleVal
           });
         }
 
@@ -994,38 +1034,23 @@ describe('update collection syncChildren', () => {
           ResourcePermissionRepoToken
         ]);
         expect(taglessCalls[0]!.callbackRan).toBe(true);
-        if (ctx.isRealOceanBase) {
+        if (sharedObUrl) {
           expect((await findCollectionById(String(file._id)))?.name).toBe('mixed-mode-renamed');
         }
 
         const taggedStart = txCalls.length;
-        const taggedWriteStart = ctx.mockQueries.length;
-        const resolveCalls: Array<{
-          repos: Parameters<typeof dalTransaction.resolveTransactionDialect>[0];
-          error?: unknown;
-        }> = [];
-        const origResolveDialect = dalTransaction.resolveTransactionDialect;
-        const resolveSpy = vi
-          .spyOn(dalTransaction, 'resolveTransactionDialect')
-          .mockImplementation((repos) => {
-            const entry: (typeof resolveCalls)[number] = { repos: [...repos] };
-            resolveCalls.push(entry);
-            try {
-              return origResolveDialect(repos);
-            } catch (error) {
-              entry.error = error;
-              throw error;
-            }
-          });
+        const taggedWriteStart = mockQueries.length;
+        const { calls: resolveCalls, restore: restoreResolveSpy } = spyOnWithMongoCommitTimeout();
+        const taggedResolveStart = resolveCalls.length;
         try {
           const taggedRes = await Call(updateHandler, {
             auth: owner,
             body: { id: String(file._id), name: 'must-not-persist', tags: ['mixed-tag'] }
           });
           expect(taggedRes.code).not.toBe(200);
-          const taggedResolves = resolveCalls.filter((call) =>
-            call.repos.includes(DatasetCollectionRepoToken)
-          );
+          const taggedResolves = resolveCalls
+            .slice(taggedResolveStart)
+            .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
           expect(taggedResolves).toHaveLength(1);
           expect(taggedResolves[0]!.repos).toEqual([
             DatasetCollectionRepoToken,
@@ -1040,139 +1065,150 @@ describe('update collection syncChildren', () => {
             .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
           expect(taggedCalls).toHaveLength(0);
         } finally {
-          resolveSpy.mockRestore();
+          restoreResolveSpy();
         }
-        if (ctx.isRealOceanBase) {
+        if (sharedObUrl) {
           expect((await findCollectionById(String(file._id)))?.name).toBe('mixed-mode-renamed');
         } else {
           expect(
-            ctx.mockQueries
+            mockQueries
               .slice(taggedWriteStart)
               .filter((q) => !q.sql.trimStart().toLowerCase().startsWith('select'))
           ).toHaveLength(0);
         }
       },
-      (query) => {
-        const sqlLower = query.sql.trimStart().toLowerCase();
-        if (!sqlLower.startsWith('select')) {
-          return { rows: [], numAffectedRows: BigInt(1) };
+      {
+        oceanBaseUrl: sharedObUrl,
+        seededPermissionRows: [datasetPermissionRow],
+        authTeamId,
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
+        mockObHandler: (query) => {
+          mockQueries.push({ sql: query.sql, parameters: query.parameters });
+          const sqlLower = query.sql.trimStart().toLowerCase();
+          if (!sqlLower.startsWith('select')) {
+            return { rows: [], numAffectedRows: BigInt(1) };
+          }
+          if (query.sql.includes('`dataset_collections`')) {
+            return {
+              rows: [
+                {
+                  _id: String(file._id),
+                  parent_id: null,
+                  team_id: String(file.teamId),
+                  tmb_id: String(file.tmbId),
+                  dataset_id: String(file.datasetId),
+                  type: file.type,
+                  name: file.name,
+                  tags_json: JSON.stringify([]),
+                  create_time: new Date(),
+                  update_time: new Date(),
+                  file_id: null,
+                  chunk_image_prefix_id: null,
+                  raw_link: null,
+                  api_file_id: null,
+                  external_file_id: null,
+                  external_file_url: null,
+                  raw_text_length: null,
+                  hash_raw_text: null,
+                  parse_incomplete: null,
+                  metadata_json: JSON.stringify({}),
+                  forbid: null,
+                  inherit_permission: 0,
+                  custom_pdf_parse: null,
+                  api_file_parent_id: null,
+                  sync_children: null,
+                  training_type: null,
+                  chunk_trigger_type: null,
+                  chunk_trigger_min_size: null,
+                  data_enhance_collection_name: null,
+                  image_index: null,
+                  auto_indexes: null,
+                  index_prefix_title: null,
+                  chunk_setting_mode: null,
+                  chunk_split_mode: null,
+                  paragraph_chunk_ai_mode: null,
+                  paragraph_chunk_deep: null,
+                  paragraph_chunk_min_size: null,
+                  chunk_size: null,
+                  chunk_splitter: null,
+                  index_size: null,
+                  qa_prompt: null,
+                  training_status: null,
+                  training_paused_at: null,
+                  training_revision: null,
+                  training_run_id: null,
+                  training_usage_id: null,
+                  training_parse_status: null,
+                  training_parse_run_id: null,
+                  training_parse_clear_before_promote: null,
+                  training_parse_next_promote_seq: null,
+                  training_parse_raw_text_s3_key: null,
+                  training_json: null
+                }
+              ]
+            };
+          }
+          if (query.sql.includes('`datasets`')) {
+            return {
+              rows: [
+                {
+                  _id: String(dataset._id),
+                  parent_id: null,
+                  ancestor_ids_json: null,
+                  user_id: null,
+                  team_id: String(dataset.teamId),
+                  tmb_id: String(dataset.tmbId),
+                  type: dataset.type,
+                  avatar: dataset.avatar ?? '/icon/logo.svg',
+                  name: dataset.name,
+                  intro: dataset.intro ?? '',
+                  create_time: new Date(),
+                  update_time: new Date(),
+                  vector_model: null,
+                  vector_model_id: null,
+                  agent_model: null,
+                  agent_model_id: null,
+                  vlm_model: null,
+                  vlm_model_id: null,
+                  website_config_json: null,
+                  website_rebuild_pending: null,
+                  chunk_settings_json: null,
+                  sangfor_file_parse_config_json: null,
+                  inherit_permission: 1,
+                  collection_permission_enabled: 1,
+                  collection_permission_task_enable: null,
+                  collection_permission_task_json: null,
+                  collection_permission_task_updated_at: null,
+                  collection_permission_version: 0,
+                  model_issues_json: null,
+                  has_model_issues: 0,
+                  rebuild_task_json: null,
+                  rebuild_task_run_id: null,
+                  rebuild_task_step: null,
+                  rebuild_task_updated_at: null,
+                  sync_scope_version: 0,
+                  vector_data_json: null,
+                  api_dataset_server_json: null,
+                  delete_time: null,
+                  auto_sync: null,
+                  next_sync_at: null,
+                  sync_all: 0,
+                  external_read_url: null,
+                  default_permission: null,
+                  api_server_json: null,
+                  feishu_server_json: null,
+                  yuque_server_json: null,
+                  dingtalk_server_json: null
+                }
+              ]
+            };
+          }
+          return { rows: [] };
         }
-        if (mockDefaultGroup && query.sql.includes('`team_member_groups`')) {
-          return {
-            rows: [
-              {
-                _id: mockDefaultGroup._id,
-                team_id: mockDefaultGroup.teamId,
-                name: mockDefaultGroup.name
-              }
-            ]
-          };
-        }
-        if (query.sql.includes('`dataset_collections`')) {
-          return {
-            rows: [
-              {
-                _id: String(file._id),
-                parent_id: null,
-                team_id: String(file.teamId),
-                tmb_id: String(file.tmbId),
-                dataset_id: String(file.datasetId),
-                type: file.type,
-                name: file.name,
-                tags_json: JSON.stringify([]),
-                create_time: new Date(),
-                update_time: new Date(),
-                file_id: null,
-                chunk_image_prefix_id: null,
-                raw_link: null,
-                api_file_id: null,
-                external_file_id: null,
-                external_file_url: null,
-                raw_text_length: null,
-                hash_raw_text: null,
-                parse_incomplete: null,
-                metadata_json: JSON.stringify({}),
-                forbid: null,
-                inherit_permission: 0,
-                custom_pdf_parse: null,
-                api_file_parent_id: null,
-                sync_children: null,
-                training_type: null,
-                chunk_trigger_type: null,
-                chunk_trigger_min_size: null,
-                data_enhance_collection_name: null,
-                image_index: null,
-                auto_indexes: null,
-                index_prefix_title: null,
-                chunk_setting_mode: null,
-                chunk_split_mode: null,
-                paragraph_chunk_ai_mode: null,
-                paragraph_chunk_deep: null,
-                paragraph_chunk_min_size: null,
-                chunk_size: null,
-                chunk_splitter: null,
-                index_size: null,
-                qa_prompt: null,
-                training_status: null,
-                training_paused_at: null,
-                training_revision: null,
-                training_run_id: null,
-                training_usage_id: null,
-                training_parse_status: null,
-                training_parse_run_id: null,
-                training_parse_clear_before_promote: null,
-                training_parse_next_promote_seq: null,
-                training_parse_raw_text_s3_key: null,
-                training_json: null
-              }
-            ]
-          };
-        }
-        if (query.sql.includes('`datasets`')) {
-          return {
-            rows: [
-              {
-                _id: String(dataset._id),
-                parent_id: null,
-                ancestor_ids_json: null,
-                user_id: null,
-                team_id: String(dataset.teamId),
-                tmb_id: String(dataset.tmbId),
-                type: dataset.type,
-                avatar: dataset.avatar ?? '/icon/logo.svg',
-                name: dataset.name,
-                intro: dataset.intro ?? '',
-                create_time: new Date(),
-                update_time: new Date(),
-                vector_model: null,
-                vector_model_id: null,
-                agent_model: null,
-                agent_model_id: null,
-                vlm_model: null,
-                vlm_model_id: null,
-                website_config_json: null,
-                website_rebuild_pending: null,
-                chunk_settings_json: null,
-                sangfor_file_parse_config_json: null,
-                inherit_permission: 1,
-                collection_permission_enabled: 1,
-                collection_permission_task_enable: null,
-                vector_data_json: null,
-                api_dataset_server_json: null,
-                delete_time: null,
-                auto_sync: null,
-                sync_all: 0,
-                external_read_url: null,
-                default_permission: null,
-                api_server_json: null,
-                feishu_server_json: null,
-                yuque_server_json: null,
-                dingtalk_server_json: null
-              }
-            ]
-          };
-        }
-        return { rows: [] };
       }
     );
     expect((await findCollectionById(file._id))?.name).toBe(file.name);

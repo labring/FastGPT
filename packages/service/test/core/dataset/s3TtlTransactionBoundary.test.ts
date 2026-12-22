@@ -12,6 +12,7 @@ import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermi
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatFileTypeEnum,
@@ -62,7 +63,7 @@ import { spyOnRunInTransaction, spyOnWithMongoCommitTimeout } from '@test/utils/
 import {
   createHybridOceanBaseRuntime,
   defaultHybridMockOceanBaseResponder
-} from '@test/utils/hybridOceanBaseRuntime';
+} from '@test/utils/hybridOceanBaseMongoFixture';
 import { countDatasetDataDocs, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
 const boundaryTables = [
@@ -74,6 +75,7 @@ const boundaryTables = [
   'chat_checkpoints',
   'chat_subagent_items',
   'resource_permissions',
+  'system_moderation_plugins',
   'datasets',
   'dataset_ancestors',
   'dataset_collections',
@@ -300,8 +302,8 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     await withHybridOceanBaseMongoRuntime(async () => {
       const resolved = spyOnWithMongoCommitTimeout();
       try {
-        // 1. needsParse 的 link 集合无 S3 fileId：省略 S3TtlRepoToken，但与 Mongo-only 仓储混用时仍在回调前 fail-closed。
-        //    事务前模型校验可能触发独立的纯 Mongo 事务，因此按 DatasetCollectionRepoToken 筛选目标建档调用。
+        // 1. needsParse 的 link 集合无 S3 fileId：OB-12 后 Usage/UsageItem 已支持 OceanBase，预检不再混库拒绝，
+        //    省略 S3TtlRepoToken 直接路由 OceanBase；因数据集仅在 Mongo 种子中，事务回调内会按 OB 主库报 unExistDataset 且零 Mongo 写入。
         const linkStart = txCalls.length;
         const linkResolveStart = resolved.calls.length;
         await expect(
@@ -314,19 +316,23 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
               rawLink: 'https://example.com'
             }
           })
-        ).rejects.toThrow(DbConfigurationError);
+        ).rejects.toBe(DatasetErrEnum.unExist);
         const linkCreateResolves = resolved.calls
           .slice(linkResolveStart)
           .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
         expect(linkCreateResolves).toHaveLength(1);
-        expect(linkCreateResolves[0]?.error).toBeInstanceOf(DbConfigurationError);
+        expect(linkCreateResolves[0]?.error).toBeUndefined();
         expect(linkCreateResolves[0]?.repos).toContain(ResourcePermissionRepoToken);
         expect(linkCreateResolves[0]?.repos).not.toContain(S3TtlRepoToken);
-        expect(
-          txCalls.slice(linkStart).filter((call) => call.repos.includes(DatasetCollectionRepoToken))
-        ).toHaveLength(0);
+        const linkTxs = txCalls
+          .slice(linkStart)
+          .filter((call) => call.repos.includes(DatasetCollectionRepoToken));
+        expect(linkTxs).toHaveLength(1);
+        expect(linkTxs[0]!.callbackRan).toBe(true);
+        expect(linkTxs[0]!.error).toBe(DatasetErrEnum.unExist);
+        expect(linkTxs[0]!.repos).not.toContain(S3TtlRepoToken);
 
-        // 2. 纯文本 virtual 集合：省略 S3TtlRepoToken，但与 Mongo-only 仓储混用时仍在回调前 fail-closed。
+        // 2. 纯文本 virtual 集合：省略 S3TtlRepoToken，但训练路径仍声明 Mongo-only DatasetDataRepoToken，混合模式在回调前 fail-closed。
         const textStart = txCalls.length;
         const textResolveStart = resolved.calls.length;
         await expect(
@@ -351,7 +357,8 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
           txCalls.slice(textStart).filter((call) => call.repos.includes(DatasetCollectionRepoToken))
         ).toHaveLength(0);
 
-        // 3. 携带 S3 fileId 的集合：声明 S3TtlRepoToken，混合模式进回调前失败，零写入。
+        // 3. 携带 S3 fileId 的集合：OB-12 后涉及仓储均已支持 OceanBase，声明 S3TtlRepoToken 并进入 OB 事务；
+        //    数据集未在 OB 种子时事务回调按主库报 unExistDataset，零 Mongo 写入。
         const fileFailStart = txCalls.length;
         const fileResolveStart = resolved.calls.length;
         await expect(
@@ -364,14 +371,20 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
               fileId: ownFileKey
             }
           })
-        ).rejects.toThrow(DbConfigurationError);
+        ).rejects.toBe(DatasetErrEnum.unExist);
         const fileResolves = resolved.calls.slice(fileResolveStart);
         const fileResolve = fileResolves.find((call) => call.repos.includes(S3TtlRepoToken));
-        expect(fileResolve?.error).toBeInstanceOf(DbConfigurationError);
+        expect(fileResolve).toBeDefined();
+        expect(fileResolve?.error).toBeUndefined();
         expect(fileResolve?.repos).toContain(DatasetCollectionRepoToken);
-        expect(txCalls.slice(fileFailStart)).toHaveLength(0);
+        const fileTxs = txCalls
+          .slice(fileFailStart)
+          .filter((call) => call.repos.includes(S3TtlRepoToken));
+        expect(fileTxs).toHaveLength(1);
+        expect(fileTxs[0]!.callbackRan).toBe(true);
+        expect(fileTxs[0]!.error).toBe(DatasetErrEnum.unExist);
 
-        // 4. 携带分块内嵌 S3 图片的集合：声明 S3TtlRepoToken，混合模式进回调前失败，零写入。
+        // 4. 携带分块内嵌 S3 图片的集合：训练路径仍声明 Mongo-only DatasetDataRepoToken，混合模式在回调前 fail-closed。
         const chunkImgFailStart = txCalls.length;
         const chunkImgResolveStart = resolved.calls.length;
         await expect(

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import type { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
@@ -115,6 +114,7 @@ vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
 import { COLLECTION_ASYNC_STAGING_BASE_TX_REPOS } from '@fastgpt/service/core/dataset/collection/controller';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import { spyOnWithMongoCommitTimeout } from '@test/utils/dalTransactionSpy';
 
 /** 本地 collection 使用真实 ObjectId；别名只用于表达测试中的树关系。 */
 const localIds = new Map<string, string>();
@@ -1185,7 +1185,7 @@ describe('createApiDatasetCollection', () => {
   });
 
   describe('混合模式事务 repos 声明与标签快照', () => {
-    it('混合模式下因包含未迁 OceanBase 仓储而在回调前 fail-closed，且保留提交超时声明', async () => {
+    it('混合模式下无标签与对象标签路由 OceanBase，旧版字符串标签因 Mongo-only 仓储在回调前 fail-closed', async () => {
       const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
       const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
       const mongoTxSpy = vi.fn(async ({ execute }) => {
@@ -1201,17 +1201,7 @@ describe('createApiDatasetCollection', () => {
         }
       });
 
-      const origRun = actualRunInTransaction.current!;
-      const capturedOptions: Array<Parameters<typeof runInTransaction>[1]> = [];
-      let callbackExecuted = false;
-      mockRunInTransaction.mockImplementation((callback, options) => {
-        capturedOptions.push(options);
-        return origRun(async (tx) => {
-          callbackExecuted = true;
-          return callback(tx);
-        }, options);
-      });
-
+      const { calls: resolveCalls, restore: restoreResolveSpy } = spyOnWithMongoCommitTimeout();
       try {
         await closeDbRuntime();
         configureDbRuntime({
@@ -1225,38 +1215,55 @@ describe('createApiDatasetCollection', () => {
           }
         });
 
-        await expect(call({ apiFiles: [apiFile('tagless-file', 'file')] })).rejects.toThrow(
-          DbConfigurationError
-        );
-        expect(callbackExecuted).toBe(false);
+        await expect(call({ apiFiles: [apiFile('tagless-file', 'file')] })).resolves.toEqual({
+          successCount: 1,
+          failedCount: 0
+        });
+        expect(resolveCalls).toHaveLength(1);
+        expect(resolveCalls[0]!.repos).toEqual([...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS]);
+        expect(resolveCalls[0]!.error).toBeUndefined();
+        expect(resolveCalls[0]!.result).toEqual({
+          repos: [...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS]
+        });
+        expect(mockRunInTransaction).toHaveBeenCalledTimes(1);
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
         expect(mongoTxSpy).not.toHaveBeenCalled();
-        expect(capturedOptions[0]).toMatchObject({
-          repos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
-          timeoutMs: 5 * 60 * 1000,
-          timeoutScope: 'commit'
-        });
-        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+        expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(1);
 
-        callbackExecuted = false;
         const objectTags = [{ tag: 'category', value: ['alpha'] }];
         await expect(
           call({ apiFiles: [apiFile('tagged-v2-file', 'file')], tags: objectTags })
-        ).rejects.toThrow(DbConfigurationError);
-        expect(callbackExecuted).toBe(false);
-        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+        ).resolves.toEqual({ successCount: 1, failedCount: 0 });
+        expect(resolveCalls).toHaveLength(2);
+        expect(resolveCalls[1]!.repos).toEqual(
+          expect.arrayContaining([...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS])
+        );
+        expect(resolveCalls[1]!.repos.length).toBeGreaterThan(
+          COLLECTION_ASYNC_STAGING_BASE_TX_REPOS.length
+        );
+        expect(resolveCalls[1]!.error).toBeUndefined();
+        expect(mockRunInTransaction).toHaveBeenCalledTimes(2);
+        expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(2);
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
         expect(mongoTxSpy).not.toHaveBeenCalled();
 
-        callbackExecuted = false;
         await expect(
           call({ apiFiles: [apiFile('tagged-v1-file', 'file')], tags: ['legacy-tag'] })
         ).rejects.toThrow(DbConfigurationError);
-        expect(callbackExecuted).toBe(false);
-        expect(mockCreateApiFileCollectionsBatch).not.toHaveBeenCalled();
+        expect(resolveCalls).toHaveLength(3);
+        expect(resolveCalls[2]!.repos).toEqual(
+          expect.arrayContaining([...COLLECTION_ASYNC_STAGING_BASE_TX_REPOS])
+        );
+        expect(resolveCalls[2]!.repos.length).toBeGreaterThan(
+          COLLECTION_ASYNC_STAGING_BASE_TX_REPOS.length
+        );
+        expect(resolveCalls[2]!.error).toBeInstanceOf(DbConfigurationError);
+        expect(mockRunInTransaction).toHaveBeenCalledTimes(2);
+        expect(mockCreateApiFileCollectionsBatch).toHaveBeenCalledTimes(2);
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();
         expect(mongoTxSpy).not.toHaveBeenCalled();
       } finally {
+        restoreResolveSpy();
         await closeDbRuntime();
       }
     });

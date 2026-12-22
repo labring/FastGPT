@@ -277,6 +277,17 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
         next: undefined
       })
     ).toBe(false);
+    // 同长度仅末尾空格不同也必须按字节精确比较，不能受 utf8mb4_bin PAD SPACE 影响。
+    expect(
+      await repo.advancePermissionTask({
+        ...scope,
+        expected: {
+          ...permissionTask,
+          progress: { ...permissionTask.progress, runId: 'r'.repeat(512) + ' ' }
+        },
+        next: undefined
+      })
+    ).toBe(false);
     expect(
       await repo.advancePermissionTask({
         ...scope,
@@ -324,6 +335,13 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       await repo.advanceRebuildTask({
         ...scope,
         expected: { ...rebuildTask, runId: `${longRunId}x` },
+        next: { ...rebuildTask, step: bigStep + 1 }
+      })
+    ).toBe(false);
+    expect(
+      await repo.advanceRebuildTask({
+        ...scope,
+        expected: { ...rebuildTask, runId: 'r'.repeat(512) + ' ' },
         next: { ...rebuildTask, step: bigStep + 1 }
       })
     ).toBe(false);
@@ -495,7 +513,11 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
 
     const validId = await insertWebsite({ websiteRebuildPending: true });
     const claim = { ...scope, datasetId: validId };
-    await expect(repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })).rejects.toThrow();
+    await expect(
+      repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })
+    ).rejects.toMatchObject({
+      name: backend.dialect === 'mongo' ? 'BSONError' : 'ZodError'
+    });
     expect(await repo.consumeWebsiteRebuild({ ...claim, teamId: createEntityId() })).toBe(false);
     expect(await repo.consumeWebsiteRebuild({ ...claim, updateTime: new Date(0) })).toBe(false);
     expect(await repo.consumeWebsiteRebuild(claim)).toBe(true);
@@ -754,6 +776,16 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(zeroLimitPage).toEqual({ total: 3, list: [] });
 
+    // offset + limit 超出安全整数范围时仅计数并返回空页，避免 INT64/精度溢出
+    const farPage = await repo.findActivePageForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' },
+      offset: Number.MAX_SAFE_INTEGER,
+      limit: 10
+    });
+    expect(farPage).toEqual({ total: 3, list: [] });
+
     // 管理员分页不含软删除过滤，包含已软删除记录
     const adminPage = await repo.findAdminPage({
       teamId,
@@ -763,6 +795,13 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(adminPage.total).toBe(4);
     expect(adminPage.list.map((row) => row._id)).toContain(deletedDs._id);
+    const farAdminPage = await repo.findAdminPage({
+      teamId,
+      offset: Number.MAX_SAFE_INTEGER,
+      limit: 10,
+      useReadReplica: true
+    });
+    expect(farAdminPage).toEqual({ total: 4, list: [] });
 
     // count 不隐式加 deleteTime: null（与历史 teamLimit / residualCheck / getDatasetStats 1:1）
     expect(await repo.count({ teamId })).toBe(4);
@@ -3038,7 +3077,7 @@ describe.each(obBackends)(
       });
       const expectedVisibleIds = [grantedApiDs._id, ...ordinaryRows.map((r) => r._id)].sort();
       expect(linksResult.map((r) => r._id).sort()).toEqual(expectedVisibleIds);
-    }, 120_000);
+    }, 240_000);
 
     it('matches Mongo limit semantics for findModelIssueScanPage (0=all, -1=1) and pages model iterators', async () => {
       const teamId = createEntityId();

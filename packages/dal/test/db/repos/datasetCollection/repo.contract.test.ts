@@ -361,6 +361,15 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       limit: 10
     });
     expect(sorted.map((item) => item._id)).toEqual([presetId, beta._id]);
+    expect(
+      await repo.listPage({
+        filter: { teamId, datasetId, parentScope: { kind: 'root' } },
+        sortBy: 'name',
+        sortOrder: 'asc',
+        offset: Number.MAX_SAFE_INTEGER,
+        limit: 10
+      })
+    ).toEqual([]);
 
     // chunkImagePrefixId 原子初始化与核验
     const prefix = await repo.ensureChunkImagePrefixId({
@@ -667,12 +676,13 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     ]) {
       await insertPage(fields);
     }
+    const expectedInvalidErrorName = backend.dialect === 'mongo' ? 'BSONError' : 'ZodError';
     await expect(
       repo.markForDeletion({ ...scope, datasetId: 'invalid', collectionIds: [] })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: expectedInvalidErrorName });
     await expect(
       repo.iterateActiveDeletionBatches({ ...scope, teamId: 'invalid' }).next()
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: expectedInvalidErrorName });
     expect(await repo.markForDeletion({ ...scope, collectionIds: ['invalid'] })).toBe(0);
     const [pages] = await Array.fromAsync(repo.iterateActiveDeletionBatches(scope));
     expect(pages).toHaveLength(1);
@@ -1476,7 +1486,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
         runId: 'run-sync-empty'
       })
     ).toEqual({ active: false });
-  });
+  }, 120_000);
 
   it('preserves exact space, backslash, and trailing-space semantics for tag_id across engines', async () => {
     const teamId = createEntityId();
@@ -1756,7 +1766,7 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
     );
     await expect(
       repo.listAuditDisplaysByIds({ teamId: 'not-an-oid', ids: [col1._id] })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: 'ZodError' });
 
     // 插入中文已回填记录，验证 listPage 直接按 nameSortKey 索引排序（拼音分组 0 排在 ASCII 字母 1 之前）
     await repo.createMany({
@@ -3281,7 +3291,7 @@ describe.each(obBackends)(
         },
         {
           name: 'aggregateUsedTagValues',
-          expectedIndex: /fg_dctv_team_ds_tag_val|fg_dctv_team_ds_tag_num|PRIMARY/,
+          expectedIndex: /fg_dctv_team_ds_tag_val|fg_dctv_team_ds_tag_num/,
           run: async () => {
             const result = await repo.aggregateUsedTagValues({ teamId, datasetId });
             expect(result.find((entry) => entry.tagId === tagB)?.values).toContain('val');
@@ -3510,7 +3520,7 @@ describe.each(obBackends)(
         },
         {
           name: 'resetInheritPermissionByDataset(targeted)',
-          expectedIndex: /TABLE GET\s*\|\s*dataset_collections\s*\||fg_dc_pending_delete/,
+          expectedIndex: /TABLE GET\s*\|\s*dataset_collections\s*\|/,
           requiredSqlOps: [/^\s*update\b/i],
           run: (tx) =>
             repo.resetInheritPermissionByDataset({

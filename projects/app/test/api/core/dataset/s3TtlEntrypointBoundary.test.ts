@@ -966,57 +966,55 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
       rebuilding: false
     };
 
-    await hybridRuntime.withHybridOceanBaseMongoRuntime(
-      async () => {
-        const resolveCalls = spyOnWithMongoCommitTimeout();
-        try {
-          // 1. 纯文本自定义索引省略 S3TtlRepoToken，因混合 OB-capable DatasetCollectionRepoToken 与 Mongo-only Data/VectorTask 而在回调前 fail-closed。
-          const plainResolveStart = resolveCalls.calls.length;
-          const plainTxStart = txCalls.length;
-          await expect(
-            createDatasetDataIndex({
-              data: baseDataItem,
-              type: DatasetDataIndexTypeEnum.custom,
-              text: 'plain custom index',
-              model: embeddingModel
-            })
-          ).rejects.toThrow(DbConfigurationError);
-          const plainResolve = resolveCalls.calls
-            .slice(plainResolveStart)
-            .find((call) => call.repos.includes(DatasetCollectionRepoToken));
-          expect(plainResolve?.error).toBeInstanceOf(DbConfigurationError);
-          expect(plainResolve?.repos).not.toContain(S3TtlRepoToken);
-          expect(txCalls.slice(plainTxStart)).toHaveLength(0);
-          const afterPlainDoc = await findDatasetDataDocById(dataId);
-          expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(
-            false
-          );
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(async () => {
+      const resolveCalls = spyOnWithMongoCommitTimeout();
+      try {
+        // 1. 纯文本自定义索引省略 S3TtlRepoToken，因混合 OB-capable DatasetCollectionRepoToken 与 Mongo-only Data/VectorTask 而在回调前 fail-closed。
+        const plainResolveStart = resolveCalls.calls.length;
+        const plainTxStart = txCalls.length;
+        await expect(
+          createDatasetDataIndex({
+            data: baseDataItem,
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'plain custom index',
+            model: embeddingModel
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        const plainResolve = resolveCalls.calls
+          .slice(plainResolveStart)
+          .find((call) => call.repos.includes(DatasetCollectionRepoToken));
+        expect(plainResolve?.error).toBeInstanceOf(DbConfigurationError);
+        expect(plainResolve?.repos).not.toContain(S3TtlRepoToken);
+        expect(txCalls.slice(plainTxStart)).toHaveLength(0);
+        const afterPlainDoc = await findDatasetDataDocById(dataId);
+        expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(
+          false
+        );
 
-          // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
-          const customImgResolveStart = resolveCalls.calls.length;
-          const customImgStart = txCalls.length;
-          await expect(
-            createDatasetDataIndex({
-              data: {
-                ...baseDataItem,
-                updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
-                indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
-              },
-              type: DatasetDataIndexTypeEnum.custom,
-              text: `custom img ![img](${chunkImageKey})`,
-              model: embeddingModel
-            })
-          ).rejects.toThrow(DbConfigurationError);
-          const customImgResolve = resolveCalls.calls
-            .slice(customImgResolveStart)
-            .find((call) => call.repos.includes(S3TtlRepoToken));
-          expect(customImgResolve?.error).toBeInstanceOf(DbConfigurationError);
-          expect(txCalls.slice(customImgStart)).toHaveLength(0);
-        } finally {
-          resolveCalls.restore();
-        }
+        // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
+        const customImgResolveStart = resolveCalls.calls.length;
+        const customImgStart = txCalls.length;
+        await expect(
+          createDatasetDataIndex({
+            data: {
+              ...baseDataItem,
+              updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
+              indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
+            },
+            type: DatasetDataIndexTypeEnum.custom,
+            text: `custom img ![img](${chunkImageKey})`,
+            model: embeddingModel
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        const customImgResolve = resolveCalls.calls
+          .slice(customImgResolveStart)
+          .find((call) => call.repos.includes(S3TtlRepoToken));
+        expect(customImgResolve?.error).toBeInstanceOf(DbConfigurationError);
+        expect(txCalls.slice(customImgStart)).toHaveLength(0);
+      } finally {
+        resolveCalls.restore();
       }
-    );
+    });
 
     // 3. 纯 Mongo 模式下验证 updateSystemIndexes 合并窗口内并发前插自定义图片索引仍会触发重试保护（不进入 S3Ttl 事务）。
     {

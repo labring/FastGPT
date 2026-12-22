@@ -216,12 +216,13 @@ it('fails closed before callback in mixed mode after OB-19 regardless of synonym
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
   const origRunInTransaction = dalTransaction.runInTransaction;
   let mockCollectionRow: Record<string, unknown> = {};
+  let mockDatasetRow: Record<string, unknown> = {};
   const mockOb = createMockOceanBaseKysely((compiled) => {
     if (compiled.sql.includes('`dataset_collections`')) {
       return { rows: [mockCollectionRow] };
     }
     if (compiled.sql.includes('`datasets`')) {
-      return { rows: [{ _id: String(mockCollectionRow.dataset_id) }] };
+      return { rows: [mockDatasetRow] };
     }
     return { rows: [] };
   });
@@ -248,6 +249,57 @@ it('fails closed before callback in mixed mode after OB-19 regardless of synonym
       training_parse_next_promote_seq: null,
       training_parse_raw_text_s3_key: null,
       training_json: JSON.stringify(training)
+    };
+    mockDatasetRow = {
+      _id: String(scope.datasetId),
+      parent_id: null,
+      ancestor_ids_json: JSON.stringify([]),
+      user_id: null,
+      team_id: String(scope.teamId),
+      tmb_id: String(scope.tmbId),
+      type: 'dataset',
+      avatar: null,
+      name: 'reconcile-dataset',
+      intro: '',
+      create_time: new Date(),
+      update_time: new Date(),
+      vector_model: null,
+      vector_model_id: null,
+      agent_model: null,
+      agent_model_id: null,
+      vlm_model: null,
+      vlm_model_id: null,
+      model_issues_json: null,
+      has_model_issues: 0,
+      website_config_json: null,
+      website_rebuild_pending: null,
+      chunk_settings_json: null,
+      sangfor_file_parse_config_json: null,
+      inherit_permission: 1,
+      collection_permission_enabled: 0,
+      collection_permission_task_enable: null,
+      collection_permission_task_run_id: null,
+      collection_permission_task_step: null,
+      collection_permission_task_json: null,
+      collection_permission_task_updated_at: null,
+      collection_permission_version: 0,
+      rebuild_task_json: null,
+      rebuild_task_run_id: null,
+      rebuild_task_step: null,
+      rebuild_task_updated_at: null,
+      sync_scope_version: 0,
+      vector_data_json: null,
+      api_dataset_server_json: null,
+      delete_time: null,
+      auto_sync: null,
+      next_sync_at: null,
+      sync_all: 0,
+      external_read_url: null,
+      default_permission: null,
+      api_server_json: null,
+      feishu_server_json: null,
+      yuque_server_json: null,
+      dingtalk_server_json: null
     };
 
     await closeDbRuntime();

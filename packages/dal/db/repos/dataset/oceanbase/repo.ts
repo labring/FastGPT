@@ -35,6 +35,7 @@ import {
 } from '../../../oceanbase/base';
 import {
   clampQueryOffset,
+  isQueryOffsetOutOfRange,
   omitUndefinedFields,
   PersistedDateSchema,
   resolveEntityIdScope
@@ -2449,6 +2450,8 @@ export class OceanBaseDatasetRepository
 
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
+    // 拦截 `offset + limit` 超出安全整数范围（SQL INT64 OFFSET/LIMIT 与 top-K 窗口），仅计数并返回空页。
+    const offsetOutOfRange = safeLimit > 0 && isQueryOffsetOutOfRange(safeOffset, safeLimit);
 
     if (this.needsBudgetedActiveListResolution(filter)) {
       const plan = this.planBudgetedActiveListPartitions(filter);
@@ -2460,6 +2463,7 @@ export class OceanBaseDatasetRepository
 
       if (
         plan.canExactCountInSql &&
+        !offsetOutOfRange &&
         (safeLimit <= 0 || targetWindow <= DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)
       ) {
         let total = 0;
@@ -2549,7 +2553,7 @@ export class OceanBaseDatasetRepository
               continue;
             }
             total += 1;
-            if (safeLimit > 0) {
+            if (safeLimit > 0 && !offsetOutOfRange) {
               pushBoundedTopK({
                 heap: keyHeap,
                 item: {
@@ -2566,7 +2570,7 @@ export class OceanBaseDatasetRepository
           }
         }
       );
-      if (safeLimit <= 0 || total === 0) {
+      if (safeLimit <= 0 || total === 0 || offsetOutOfRange) {
         return { total, list: [] };
       }
       keyHeap.sort(compareEntry);
@@ -2615,7 +2619,7 @@ export class OceanBaseDatasetRepository
       filter
     ).executeTakeFirst();
     const total = Number(countRow?.cnt ?? 0);
-    if (safeLimit <= 0 || total === 0) {
+    if (safeLimit <= 0 || total === 0 || offsetOutOfRange) {
       return { total, list: [] };
     }
 
@@ -2681,12 +2685,13 @@ export class OceanBaseDatasetRepository
 
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : 0;
+    const offsetOutOfRange = safeLimit > 0 && isQueryOffsetOutOfRange(safeOffset, safeLimit);
 
     const countRow = await applyFilters(
       executor.selectFrom(DatasetTableName).select(sql<string>`COUNT(*)`.as('cnt'))
     ).executeTakeFirst();
     const total = Number(countRow?.cnt ?? 0);
-    if (safeLimit <= 0 || total === 0) {
+    if (safeLimit <= 0 || total === 0 || offsetOutOfRange) {
       return { total, list: [] };
     }
 

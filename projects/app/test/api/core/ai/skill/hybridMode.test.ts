@@ -1,4 +1,10 @@
-import { answerGraph } from '#fastgpt/app/test/utils/workflowFixture';
+import {
+  answerGraph,
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
 import copyHandler from '@/pages/api/core/ai/skill/copy';
 import createFolderHandler from '@/pages/api/core/ai/skill/folder/create';
 import createHandler from '@/pages/api/core/ai/skill/create';
@@ -452,7 +458,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     };
   };
 
-  it('fails closed before callback when saving or publishing a workflow without skills in hybrid mode, while keeping pure Mongo green', async () => {
+  it('saves and publishes without skills on OceanBase in hybrid mode, while keeping pure Mongo green', async () => {
     const { owner } = await getFakeUsers(0);
     const app = await insertAppDoc({
       name: 'No Skill Hybrid App',
@@ -463,11 +469,12 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const appId = String(app._id);
     const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
 
-    const { txLogs, queries } = await enableHybridRuntime({
+    const { txLogs, queries, obTxSpy } = await enableHybridRuntime({
       owner,
       app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
     });
 
+    // OB-19 后 saveTxRepos 中的 App/AppVersion/Dataset 均已支持 OceanBase，无技能保存直接走 OB 事务。
     const saveRes = await Call(publishHandler, {
       auth: owner,
       query: { appId },
@@ -478,19 +485,21 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         isPublish: false
       }
     });
-    expect(saveRes.code).not.toBe(200);
-    expect(String(saveRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
-    );
-    // OB-1/OB-4 后 getAuthorizedModelIds 的模型权限缓存与系统模型目录读取可独立走 tmp_datas / 模型目录事务，但绝不应触达应用发布或其他写表。
+    expect(saveRes.code, JSON.stringify(saveRes)).toBe(200);
+    const saveTxCount = obTxSpy.mock.calls.length;
+    expect(saveTxCount).toBeGreaterThan(0);
     expect(
-      txLogs.every((log) =>
-        log.every((s) =>
-          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+      txLogs.some((log) =>
+        log.some(
+          (s) => !s.trimStart().toLowerCase().startsWith('select') && !s.includes('`tmp_datas`')
         )
       )
     ).toBe(true);
+    expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
 
+    // App/AppVersion/Dataset/AIModel 仓储均已适配 OceanBase，正式发布直接走 OB 事务。
+    const publishQueryStart = queries.length;
+    const publishTxLogStart = txLogs.length;
     const publishRes = await Call(publishHandler, {
       auth: owner,
       query: { appId },
@@ -500,23 +509,26 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         versionName: 'v1'
       }
     });
-    expect(publishRes.code).not.toBe(200);
-    expect(String(publishRes.error)).toMatch(
-      /Cannot mix oceanbase-capable and mongo-only repositories/
-    );
+    expect(publishRes.code, JSON.stringify(publishRes)).toBe(200);
+    expect(obTxSpy.mock.calls.length).toBeGreaterThan(saveTxCount);
     expect(
-      txLogs.every((log) =>
-        log.every((s) =>
-          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+      txLogs
+        .slice(publishTxLogStart)
+        .some((log) =>
+          log.some(
+            (s) => !s.trimStart().toLowerCase().startsWith('select') && !s.includes('`tmp_datas`')
+          )
         )
-      )
-    ).toBe(true);
-    expect(
-      queries
-        .filter((q) => !q.sql.includes('`tmp_datas`'))
-        .every((q) => q.sql.trim().toLowerCase().startsWith('select'))
     ).toBe(true);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
+    expect(
+      queries
+        .slice(publishQueryStart)
+        .some((q) => q.sql.toLowerCase().includes('insert into `app_versions`'))
+    ).toBe(true);
+    expect(
+      queries.slice(publishQueryStart).some((q) => q.sql.toLowerCase().includes('update `apps`'))
+    ).toBe(true);
 
     // 恢复纯 Mongo 运行时后，无技能应用的保存与正式发布均保持正常成功。
     await closeDbRuntime();
@@ -546,7 +558,7 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     expect(mongoPublishRes.code, JSON.stringify(mongoPublishRes)).toBe(200);
   });
 
-  it('fails closed before callback when publishing a workflow referencing skills in hybrid mode', async () => {
+  it('publishes a workflow referencing skills directly on OceanBase in hybrid mode', async () => {
     const { owner } = await getFakeUsers(0);
     const app = await insertAppDoc({
       name: 'Skill Ref Hybrid App',
@@ -557,16 +569,21 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     const appId = String(app._id);
     const beforeMongoVersions = await countAppVersionDocs({ appId: app._id });
     const skillId = createEntityId();
-    const { txLogs, queries } = await enableHybridRuntime({
+    const { txLogs, obTxSpy } = await enableHybridRuntime({
       owner,
+      skillId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       app: { _id: appId, teamId: String(owner.teamId), tmbId: String(owner.tmbId), name: app.name }
     });
 
+    const publishTxLogStart = txLogs.length;
     const res = await Call(publishHandler, {
       auth: owner,
       query: { appId },
       body: {
         nodes: [
+          startNode,
           {
             nodeId: 'agent-1',
             name: 'Agent',
@@ -577,30 +594,35 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
                 label: 'Skills',
                 renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
                 value: [{ skillId }]
-              }
+              },
+              {
+                key: NodeInputKeyEnum.useAgentSandbox,
+                label: 'Use Sandbox',
+                renderTypeList: [FlowNodeInputTypeEnum.switch],
+                value: true
+              },
+              questionInput(NodeInputKeyEnum.userChatInput),
+              modelInput()
             ],
             outputs: []
           }
         ],
-        edges: [],
+        edges: [startEdge('agent-1')],
         isPublish: true,
         versionName: 'v1'
       }
     });
 
-    expect(res.code).not.toBe(200);
-    expect(String(res.error)).toMatch(/Cannot mix oceanbase-capable and mongo-only repositories/);
+    expect(res.code, String(res.error)).toBe(200);
+    expect(obTxSpy.mock.calls.length).toBeGreaterThan(0);
     expect(
-      txLogs.every((log) =>
-        log.every((s) =>
-          ['`tmp_datas`', '`ai_default_models`', '`ai_models`'].some((table) => s.includes(table))
+      txLogs
+        .slice(publishTxLogStart)
+        .some((log) =>
+          log.some(
+            (s) => !s.trimStart().toLowerCase().startsWith('select') && !s.includes('`tmp_datas`')
+          )
         )
-      )
-    ).toBe(true);
-    expect(
-      queries
-        .filter((q) => !q.sql.includes('`tmp_datas`'))
-        .every((q) => q.sql.trim().toLowerCase().startsWith('select'))
     ).toBe(true);
     expect(await countAppVersionDocs({ appId: app._id })).toBe(beforeMongoVersions);
   });

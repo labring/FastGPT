@@ -47,6 +47,7 @@ import {
 import {
   clampQueryLimit,
   clampQueryOffset,
+  isQueryOffsetOutOfRange,
   PersistedDateSchema,
   resolveEntityIdScope
 } from '../../../parse';
@@ -5100,6 +5101,10 @@ export class OceanBaseDatasetCollectionRepository
       defaultLimit: DEFAULT_LIST_LIMIT,
       maxLimit: MAX_LIST_LIMIT
     });
+    // 拦截 `offset + limit` 超出安全整数范围（SQL INT64 OFFSET/LIMIT 与 top-K 窗口），空页短路。
+    if (isQueryOffsetOutOfRange(safeOffset, safeLimit)) {
+      return [];
+    }
     const dir = sortOrder === 'desc' ? 'desc' : 'asc';
     const sortCol =
       sortBy === 'name' ? 'name_sort_key' : sortBy === 'createTime' ? 'create_time' : 'update_time';

@@ -29,7 +29,7 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
@@ -144,8 +144,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     requireAutoRerank: !autoSave && !!isPublish
   });
 
-  // AppRepoToken / AppVersionRepoToken / AIModelRepoToken 已适配 OceanBase，而 DatasetRepoToken 仍为 Mongo-only；
-  // 混合模式下事务会按已声明仓储在回调前 fail-closed，仅在工作流实际引用技能时额外声明 AgentSkillRepoToken。
+  // App / AppVersion / Dataset（引用技能时含 AgentSkill）及正式发布声明的 AIModel 仓储均已适配 OceanBase；
+  // 通过 withMongoCommitTimeout 统一生成事务选项（Mongo 保留 commit 超时，OceanBase 省略）。
   const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
   const saveTxRepos = hasSkillReference
     ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
@@ -229,34 +229,28 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   };
 
   if (autoSave) {
-    const savedVersion = await runInTransaction(
-      async (tx) => {
-        const metadata = await resolveSaveMetadata(tx);
-        const version = await injectRepo(AppVersionRepoToken).upsertAutoSave({
-          data: {
-            tmbId,
-            appId,
-            edges: normalizedWorkflow.edges,
-            versionName: i18nT('app:auto_save'),
-            time: new Date(),
-            ...metadata
-          },
-          tx
-        });
+    const savedVersion = await runInTransaction(async (tx) => {
+      const metadata = await resolveSaveMetadata(tx);
+      const version = await injectRepo(AppVersionRepoToken).upsertAutoSave({
+        data: {
+          tmbId,
+          appId,
+          edges: normalizedWorkflow.edges,
+          versionName: i18nT('app:auto_save'),
+          time: new Date(),
+          ...metadata
+        },
+        tx
+      });
 
-        const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
-          id: appId,
-          updateTime: new Date(),
-          tx
-        });
-        if (!updated) throw AppErrEnum.unExist;
-        return version;
-      },
-      {
-        repos: saveTxRepos,
-        timeoutScope: 'commit'
-      }
-    );
+      const updated = await injectRepo(AppRepoToken).touchUpdateTimeById({
+        id: appId,
+        updateTime: new Date(),
+        tx
+      });
+      if (!updated) throw AppErrEnum.unExist;
+      return version;
+    }, withMongoCommitTimeout(saveTxRepos));
 
     updateParentFoldersUpdateTime({
       parentId: app.parentId
@@ -333,12 +327,9 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       if (!updated) throw AppErrEnum.unExist;
       return version;
     },
-    {
-      // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，
-      // 必须静态声明 AIModelRepoToken，防止后续 Dataset/AgentSkill 切入 OB 后在事务中途撞方言不匹配（DAL I3）。
-      repos: isPublish ? [...saveTxRepos, AIModelRepoToken] : saveTxRepos,
-      timeoutScope: 'commit'
-    }
+    // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，
+    // 必须静态声明 AIModelRepoToken，防止后续 Dataset/AgentSkill 切入 OB 后在事务中途撞方言不匹配（DAL I3）。
+    withMongoCommitTimeout(isPublish ? [...saveTxRepos, AIModelRepoToken] : saveTxRepos)
   );
 
   updateParentFoldersUpdateTime({
