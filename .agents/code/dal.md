@@ -1,6 +1,6 @@
 # DAL 设计规范
 
-本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 编码与防发散架构约束按 [OceanBase 编码与架构规范](./oceanbase.md)，审查与对抗验证按 [OceanBase 接入专项审查](../skills/system/pr-review/references/oceanbase-adaptation-review.md)。
+本文约束新增或修改的数据访问层代码：`packages/dal/db/**`、`pro/admin/src/dal/**`，以及注入仓储、开启事务的 Service 与编排层。新建仓储、修复 DAL 缺陷与存量迁移都按本文执行；迁移另须遵守 [multi-db-repo-refactor](../skills/system/multi-db-repo-refactor/SKILL.md) 的「纯架构迁移 · 1:1 行为等价」红线，OceanBase 开发改造与审查共用 [OceanBase 接入与审查统一规范](./oceanbase.md)（严禁修改 MongoDB，结果一致即可）。
 
 - 架构决策与演进路线见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)、Redis/BullMQ 合同见 [Data Access Layer 设计](../design/common/dal/data-access-layer.md)；本文只写「必须怎么做」。
 - **Phase 1B 过渡期边界**：全量 OceanBase 改造收口前，非 DAL/非 OceanBase 业务功能 PR 新增集合或只读视图允许以 Mongo-only 形态落地（仅补齐 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts` 挂载 `mongo`、`registry.ts` Mongo 注册与 `exports`，不强制同步建 OceanBase 表/仓储/迁移或改 `PENDING_OCEANBASE_REPOS`），待全量 OceanBase 改造完成后集中补齐；但若 PR 修改了**已适配 OceanBase 的存量仓储**或主动涉及 `oceanbase/`，仍须保持其既有双引擎实现编译通过与契约一致。

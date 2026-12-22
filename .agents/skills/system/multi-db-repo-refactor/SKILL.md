@@ -9,7 +9,7 @@ description: >-
 
 # FastGPT MongoDB + OceanBase 领域仓储重构 SOP
 
-本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。仓储契约、实现、事务并发与测试的通用规范以 [DAL 设计规范](../../../code/dal.md) 为准；本技能补充存量迁移专属的 1:1 行为等价红线与落地流程。编码与审查细则配套 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md)、[代码规范](../../../code/syntax.md) 与 [OceanBase 接入专项审查清单](../pr-review/references/oceanbase-adaptation-review.md)。
+本技能用于将领域持久化实现收敛为 **MongoDB + OceanBase（4.3+ / SeekDB，MySQL 兼容模式）** 双引擎领域仓储，不兼容 PostgreSQL 或标准 MySQL，不做异构迁移或运行期双写。仓储契约、实现、事务并发与测试的通用规范以 [DAL 设计规范](../../../code/dal.md) 为准；本技能补充存量迁移专属的 1:1 行为等价红线与落地流程。OceanBase 接入与审查共用 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)（严禁修改 MongoDB，允许内部实现与数据过程存在差异、只要最终结果一致），架构设计见 [多库仓储架构设计](../../../design/common/dal/multi-db-repository-architecture.md) 与 [代码规范](../../../code/syntax.md)。
 
 ## 0. 第一红线：纯架构迁移 · 零业务逻辑改动
 
@@ -27,7 +27,7 @@ DAL 迁移 PR 的**唯一目标**是将既有裸 `Mongo*` 读写平稳迁入领�
 ## 1. 分期策略与范围边界
 
 - **Phase 1A（当前默认 · Mongo 先行收口）**：将业务表重构为 **DB 无关领域契约（`repo.type.ts`）+ `mongo/` 实现 + `XxxService` 注入**，物理删除旧 `schema.ts`；暂不写 `oceanbase/`。`defineRepoToken({ mongo })` 在无 `fallbackMongo` 的纯 OceanBase 下 fail-closed 抛 `DbConfigurationError`，在混合模式（主 OceanBase + 伴生 `fallbackMongo`）下自动路由伴生 Mongo；仅操作 Mongo-only 仓储的事务编排优先调用 `runInTransaction(fn, { repos: [XxxRepoToken] })` 自动推导方言（无 Token 上下文时再显式传 `{ dialect: 'mongo' }`）。
-- **Phase 1B（集中补齐 OceanBase）**：基于已定型 `repo.type.ts` 补齐 `oceanbase/{table.ts,repo.ts}`、`coreOceanBaseDdls`/`proOceanBaseDdls` 与真实 SeekDB 双引擎契约验证，并将编排层显式 `{ dialect: 'mongo' }` 切回默认主方言事务。
+- **Phase 1B（集中补齐 OceanBase）**：严格遵循 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)——**严禁修改任何 MongoDB 集合、Schema/索引或 `mongo/repo.ts`**；基于已定型 `repo.type.ts` 补齐 `oceanbase/{table.ts,repo.ts}`、`coreOceanBaseDdls`/`proOceanBaseDdls` 与真实 SeekDB 双引擎结果对拍验证（允许双引擎数据过程与实现方式存在差异，保证对外最终结果一致即可），并将编排层显式 `{ dialect: 'mongo' }` 切回默认主方言事务。
 - **范围外与架构禁区**：
   - `packages/service/core/dataset/image/schema.ts`（Mongo GridFS 历史遗留）：OceanBase 模式下不建表，走只读空降级；
   - `projects/marketplace/**`：独立应用，不在主仓多库改造范围内；
@@ -89,11 +89,11 @@ packages/service/test/<domain>/service.unit.test.ts
 
 ## 4. 5 步落地与验证流程
 
-1. **盘点调用面与旧行为基线**：检索目标 `MongoXxx` 在 `packages/`、`projects/`、`pro/admin/` 中的全部生产与测试引用，按自底向上顺序优先切调用点 `<= 15` 的叶子表。迁移前逐调用方记录 `$MERGE_BASE` 的精确基线——包括实际投影字段集、过滤谓词、分页边界、遍历顺序、非法 ID/错误处理、事务边界、字段缺省与显式 `null`、资源所属团队与当前操作团队及既有公开导出，确保迁移只做架构替换、1:1 还原旧行为；把代表性样本用于双引擎契约对照，见[测试门禁与实库验证](../pr-review/references/oceanbase-adaptation-review.md#四测试门禁与二审实库验证协同)。
+1. **盘点调用面与旧行为基线**：检索目标 `MongoXxx` 在 `packages/`、`projects/`、`pro/admin/` 中的全部生产与测试引用，按自底向上顺序优先切调用点 `<= 15` 的叶子表。迁移前逐调用方记录 `$MERGE_BASE` 的精确基线——包括实际投影字段集、过滤谓词、分页边界、遍历顺序、非法 ID/错误处理、事务边界、字段缺省与显式 `null`、资源所属团队与当前操作团队及既有公开导出，确保迁移只做架构替换、1:1 还原旧行为；把代表性样本用于双引擎最终结果对拍，见[测试门禁与提交前自查](../../../code/oceanbase.md#51-测试门禁与提交前自查)。
 2. **编写领域仓储并登记边界**：按第 2–3 节落地 `repo.type.ts`、`mongo/{schema,repo}.ts`、`repo.ts`（Phase 1B 补 `oceanbase/{table,repo}.ts`），登记 `registry.ts` 与 `packages/dal/package.json` `exports`。
 3. **迁调用方并清退旧代码**：封装 `XxxService`，迁移全部生产与测试调用方（涉及 `pro` 同步修改并更新 `pro` submodule 指针），物理删除旧 `schema.ts` / 失效类型并确认非 `migration/` 零残留。
 4. **运行最小验证集（复用 `@fastgpt/dal/testing`）**：
    - **契约测试公共工具与真实错误验证**：统一复用 `@fastgpt/dal/testing` 提供的 `createContractBackends`、`inspectMongoExplainResult`（普通查询/更新配合 `captureAndExplainMongoQuery` 或真实 Query `clone().explain('executionStats')`；聚合管道必须直接对真实 `model.aggregate(pipeline).explain('executionStats')` 结果调用 `inspectMongoExplainResult`，兼容 classic/SBE/`EXPRESS_IXSCAN` 以及 `$cursor` 与管道 `$sort`）、`assertLegacyMongoIndexUpgradeInPlace`（涉索引新增/迁移必用）、`assertPhase1APureOceanBaseFailClosed`、`runPhase1AHybridVerification`（内置 `assertRejectsOceanBaseTx` 校验真实 OB 事务被 fail-closed 拒绝并自动核对预期 OB 事务计数且在 `finally` 释放会话）、`getMongoServerTime` 与 `getCurrentMongoServerTime`；`repo.type.ts` 与 `_shared/*.ts` 纯净度由根 ESLint 规则 `fastgpt/dal-contract-purity`（`contractPurity.mjs` 单一 AST 引擎）统一保障，`schema-drift-guard.test.ts`（复用 `@fastgpt/dal/testing/schemaGuard`）专注动态实库索引同步、OceanBase DDL 幂等与注册完整性，单域契约测试严禁手写 `fs.readFileSync` 正则扫文件；批量写入混合错误（如无序 `bulkWrite` 混入 E11000 与 `CastError`）优先在真实 MongoDB 实测而非构造大量手工假错对象；严禁跨文件拷贝样板、手搓混合 `configureDbRuntime` 或绕开 ESLint 测试红线；导出边界与 Schema 守卫统一走动态目录发现 + AST 扫描，严禁手工维护百行静态清单。
    - **类型、测试编译与边界守卫**：`pnpm --filter @fastgpt/dal typecheck` 及受影响上层（如 `@fastgpt/app`、`@fastgpt/admin`）`typecheck`（防 Composite `TS2883`/`TS7056`；当修改的测试位于 `tsconfig.json` 排除 `test/` 的包时，须显式对改动测试文件执行 `tsc` 检查，防止 Vitest 仅转译执行掩盖 `TS2300` 重复导入或 `TS2322`/`TS2554` 替身类型错误）；运行主仓 `packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`（Pro 改动同步跑 `pro/admin/test/dal/db/schema-drift-guard.test.ts`）；单域契约测试调用 `syncDalMongoIndexesWithDdl` 验证完整注册表时，**断言创建列表必须按当前 `CollectionName` 过滤**且测试库名一律走 `buildWorkerIsolatedDatabaseName`（严禁硬编码全量注册表索引条数或固定库名耦合其他仓储测试）；涉及分片读写时必须构造 `CHUNK_SIZE + 1` 跨分片样本。
    - **实库契约、业务回归与 Rebase 复核**：优先复用隔离测试副本集 `FASTGPT_TEST_MONGODB_URI`（涉及 failpoint 套件时配 `--setParameter enableTestCommands=1` 与 `FASTGPT_TEST_FAILPOINT_MONGODB_URI`）。Phase 1A 调用 `createContractBackends({ mongoCollections })`（省略 `oceanBaseTables`/`oceanBaseDdls`），复用 `runPhase1AHybridVerification` 覆盖混合模式与跨方言拒绝；Phase 1B 传入非空 `oceanBaseTables`/`oceanBaseDdls`，带 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 与真实 `FASTGPT_TEST_OCEANBASE_URI` 验证**同一 `HEAD_SHA`** 的双引擎契约与归属 DDL 注册表二次幂等建表；每次 rebase 主干（含解决 `registry.ts` / `package.json` 冲突或继承新合入基类原语）后，必须重跑受影响契约套件、清理合并残骸/兼容 re-export 并对齐最新基类原语后再推送。
-5. **推前本地预审（含纯架构越界自检）**：推送或由 Draft 转 Ready 前，在独立隔离 worktree 内对照 `git diff upstream/main..HEAD` 先自查是否存在任何新增业务表/字段/枚举/异步流程、顺手修复既有旧业务缺陷、投影膨胀或语义漂移并彻底剥离，再执行只读 [`$pr-review`](../pr-review/SKILL.md)（本地推前预审模式，结合 [OceanBase 接入专项审查清单](../pr-review/references/oceanbase-adaptation-review.md)）直至 `pass`。
+5. **推前本地预审（含纯架构越界自检）**：推送或由 Draft 转 Ready 前，在独立隔离 worktree 内对照 `git diff upstream/main..HEAD` 先自查是否存在任何新增业务表/字段/枚举/异步流程、顺手修复既有旧业务缺陷、投影膨胀或语义漂移并彻底剥离，再执行只读 [`$pr-review`](../pr-review/SKILL.md)（本地推前预审模式，结合 [OceanBase 接入与审查统一规范](../../../code/oceanbase.md)）直至 `pass`。
