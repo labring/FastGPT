@@ -17,7 +17,10 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  getLLMMaxChunkSize,
+  isDatasetTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionParsePayload,
   DatasetSchemaType,
@@ -406,6 +409,14 @@ export const ensureDatasetCollectionTraining = async (
     });
     if (!updated) {
       throw syncingConflict();
+    }
+    if (canResumePaused && isDatasetTrainingPausedStatus(collection.training.status)) {
+      // 团队额度已恢复或显式恢复训练：清除同状态团队级暂停决定，避免旧决定继续拦截提交或触发中断恢复重放。
+      await injectRepo(DatasetRepoToken).clearTrainingPause({
+        teamId: normalizedTeamId,
+        statuses: [collection.training.status],
+        tx
+      });
     }
     if (parse) {
       if (parsePayload?.rawTextS3Key) {

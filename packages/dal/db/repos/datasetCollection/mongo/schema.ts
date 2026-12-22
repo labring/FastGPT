@@ -366,6 +366,14 @@ const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
       name: 'fg_dataset_collection_training_pause',
       partialFilterExpression: { 'training.status': { $exists: true } }
     }
+  },
+  // 团队活跃训练分页/撤销扫描部分索引：等值团队、状态、未删除后按 _id 游标无排序扫描。
+  {
+    key: { teamId: 1, 'training.status': 1, deleteTime: 1, _id: 1 },
+    options: {
+      name: 'fg_dataset_col_team_train_id',
+      partialFilterExpression: { 'training.status': { $exists: true } }
+    }
   }
 ];
 

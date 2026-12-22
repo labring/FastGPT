@@ -97,6 +97,7 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       s3FileDelete: mocks.s3,
       datasetRebuild: expect.any(Function),
       datasetTraining: expect.any(Function),
+      datasetTrainingPause: expect.any(Function),
       modelIssueScan: expect.any(Function),
       wechatPolling: expect.any(Function),
       teamDelete: expect.any(Function),

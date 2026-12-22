@@ -1,4 +1,5 @@
 import { recoverDatasetRebuilds } from '@fastgpt/service/core/dataset/training/rebuild';
+import { recoverDatasetTrainingPauses } from '@fastgpt/service/core/dataset/training/runtime';
 import { setCron } from '@fastgpt/service/common/system/cron';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
@@ -158,6 +159,7 @@ export const startCron = () => {
       skillDelete: resumeMarkedSkillDeleteJobs,
       datasetRebuild: recoverDatasetRebuilds,
       datasetTraining: reconcileDatasetTrainingDocuments,
+      datasetTrainingPause: recoverDatasetTrainingPauses,
       s3FileDelete: clearExpiredMinioFiles
     }
   });

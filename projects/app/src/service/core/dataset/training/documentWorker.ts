@@ -169,12 +169,13 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   if (!collection?.training) return;
 
   const scope = getWorkScope(collection);
-  const dataset = await injectRepo(DatasetRepoToken).existsActive({
-    id: String(collection.datasetId),
+  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
     teamId: String(collection.teamId),
-    useReadReplica: false
+    datasetId: String(collection.datasetId)
   });
-  if (!dataset || (await isPreparingDocument(scope))) return;
+  if (!datasetGate?.active || (datasetGate.trainingPause && !collection.training.parse?.parseRunId))
+    return;
+  if (await isPreparingDocument(scope)) return;
 
   // 事务前快照同义词开关，使 runnable 判定、repos 声明与回调内清理共用同一值，防 TOCTOU 漂移。
   const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
@@ -209,29 +210,39 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const shouldEnqueue =
     collection.training.parse?.status === 'active' ||
     (await hasRunnableWork()) ||
-    (await runInTransaction(async (tx) => {
-      // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
-      const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
-        collectionId: String(collectionId),
-        tx
-      });
-      if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
-
-      if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
-        return true;
-      }
-      await settleDatasetTrainingRoundAfterWrite(scope, tx);
-      // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-      // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
-      if (synonymEnabled) {
-        await cleanupUnusedDatasetSynonymMappings({
+    (await runInTransaction(
+      async (tx) => {
+        // 只有错误项或者全部完成时才进入写事务。和追加使用同一个文档的写锁，避免清掉新一轮工作。
+        const locked = await datasetCollectionRepo.lockActiveTrainingForReconcile({
+          collectionId: String(collectionId),
+          tx
+        });
+        if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
+        const gate = await injectRepo(DatasetRepoToken).findTrainingGate({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
           tx
         });
-      }
-      return false;
-    }, withMongoCommitTimeout(reconcileTxRepos)));
+        if (!gate?.active) return false;
+        if (gate.trainingPause && !locked.training.parse?.parseRunId) return false;
+
+        if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
+          return true;
+        }
+        await settleDatasetTrainingRoundAfterWrite(scope, tx);
+        // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
+        // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
+        if (synonymEnabled) {
+          await cleanupUnusedDatasetSynonymMappings({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            tx
+          });
+        }
+        return false;
+      },
+      withMongoCommitTimeout(reconcileTxRepos)
+    ));
 
   if (shouldEnqueue) {
     await enqueueDatasetTrainingBatch({
@@ -463,6 +474,7 @@ async function clearExistingCollectionDataForPromotion(
 
       try {
         const step = await writeWhileOwned(
+          scope,
           ownership,
           async (tx) => {
             const qaDeleted = await datasetQaTrainingService.deleteMany({
@@ -634,6 +646,7 @@ async function executeCommittedParseLanding(
     });
     const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
     await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const failed = await datasetCollectionRepo.failTrainingParse({
@@ -749,6 +762,7 @@ async function promoteStagedParseChunks(
           ...(hasPromoteDataS3Ttl ? [S3TtlRepoToken] : [])
         ];
         const committed = await writeWhileOwned(
+          scope,
           ownership,
           async (tx) => {
             if (pageTarget === 'qa') {
@@ -905,6 +919,7 @@ async function processParse(
   );
   if (!settings.success) {
     return writeWhileOwned(
+      scope,
       ownership,
       (tx) => markFailed(i18nT('dataset:retrain_invalid_settings'), tx),
       [DatasetCollectionRepoToken]
@@ -960,6 +975,7 @@ async function processParse(
   // 无需解析来源（如 virtual 集合）直接结束解析阶段。
   if (!prepared) {
     const committed = await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const ok = await datasetCollectionRepo.completeTrainingParse({
@@ -1130,6 +1146,7 @@ async function processParse(
         // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
         if (stagedCount === 0 && !clearBeforePromote) {
           const completed = await writeWhileOwned(
+            scope,
             ownership,
             async (tx) => {
               const ok = await datasetCollectionRepo.completeTrainingParse({
@@ -1156,6 +1173,7 @@ async function processParse(
         try {
           stagingCommitted = Boolean(
             await writeWhileOwned(
+              scope,
               ownership,
               async (tx) => {
                 const committed = await datasetCollectionRepo.commitTrainingParseStaging({
@@ -1241,6 +1259,7 @@ async function processParse(
             });
             const errorMsg = getErrText(error, 'Dataset parse training failed');
             await writeWhileOwned(
+              scope,
               ownership,
               (tx) =>
                 datasetCollectionRepo.failTrainingParse({
@@ -1337,6 +1356,7 @@ async function processQa(context: DocumentTrainingContext) {
       (chunk) => Boolean(chunk.imageId) && isS3ObjectKey(chunk.imageId, 'dataset')
     );
     await writeWhileOwned(
+      scope,
       ownership,
       async (tx) => {
         const deletedCount = await datasetQaTrainingService.deleteOne({
@@ -1421,6 +1441,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     if (!claims.length) return batch;
 
     const claimed = await writeWhileOwned(
+      scope,
       ownership,
       (tx) => markDatasetTrainingRebuildBatchRunning({ scope, claims }, tx),
       [DatasetCollectionRepoToken, DatasetDataRepoToken]
@@ -1537,6 +1558,7 @@ async function processIndexes(context: DocumentTrainingContext) {
       };
 
       const transitioned = await writeWhileOwned(
+        scope,
         ownership,
         (tx) =>
           datasetDataRepo.advanceRunnableWorkItemStage({
@@ -1583,6 +1605,7 @@ async function processIndexes(context: DocumentTrainingContext) {
           writeRepos: readonly DialectAwareRepoToken[] = []
         ) => {
           const committed = await writeWhileOwned(
+            scope,
             ownership,
             async (tx) => {
               if (
@@ -1705,7 +1728,7 @@ async function clearBatchProgress({ ownership, pendingProgressCleanup }: Documen
 
 /** 处理单项业务重试、失败标记与欠费暂停。 */
 async function runItem<T>(
-  { ownership, teamId, pendingProgressCleanup }: DocumentTrainingContext,
+  { ownership, teamId, pendingProgressCleanup, scope }: DocumentTrainingContext,
   {
     stage,
     itemId,
@@ -1789,7 +1812,7 @@ async function runItem<T>(
           logger.error('Document training item failed', itemLogPayload);
         }
         const errorMsg = getErrText(error, `Dataset ${stage} training failed`);
-        await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx), [
+        await writeWhileOwned(scope, ownership, (tx) => markFailed(errorMsg, tx), [
           DatasetCollectionRepoToken,
           DatasetDataRepoToken,
           DatasetQaTrainingRepoToken
@@ -1800,7 +1823,7 @@ async function runItem<T>(
   }
 }
 
-/** 命中积分不足或解析入口容量满时，在单事务内原子暂停当前集合及同团队其余可执行集合。 */
+/** 命中积分不足或解析入口容量满时，短事务登记团队暂停决定并暂停当前集合，提交后分批暂停其余可执行集合。 */
 async function pauseOnQuotaError({
   ownership,
   teamId,
@@ -1827,10 +1850,17 @@ async function pauseOnQuotaError({
 }
 
 async function canStartWork(
-  { ownership, teamId }: DocumentTrainingContext,
+  { ownership, teamId, scope, collection }: DocumentTrainingContext,
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
+  // 知识库被标记删除或处于团队暂停窗口时，当前 Worker 不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
+  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
+    teamId: String(teamId),
+    datasetId: String(scope.datasetId)
+  });
+  if (!datasetGate?.active) return false;
+  if (datasetGate.trainingPause && !collection.training?.parse?.parseRunId) return false;
   try {
     if (checkDatasetCapacity) {
       await checkDatasetIndexLimit({ teamId, insertLen: 1 });
@@ -1854,14 +1884,53 @@ function stillOwnsRun(ownership: DatasetTrainingRun) {
 }
 
 function writeWhileOwned<T>(
+  scope: Pick<DocumentTrainingContext['scope'], 'teamId' | 'datasetId'>,
   ownership: DatasetTrainingRun,
   write: (tx: DbSession) => Promise<T>,
   repos: readonly DialectAwareRepoToken[]
 ) {
-  return runInTransaction(async (tx) => {
-    // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
-    return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
-  }, withMongoCommitTimeout(repos));
+  class TrainingCommitGuardError extends Error {
+    constructor() {
+      super('Dataset training commit rejected by deletion or team pause decision');
+      this.name = 'TrainingCommitGuardError';
+    }
+  }
+  return runInTransaction(
+    async (tx) => {
+      // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
+      if (!(await lockDatasetTrainingRun(ownership, tx))) return false;
+      const result = await write(tx);
+      // 业务写入完成后再在提交前锁知识库文档复验删除/暂停决定：与暂停决定事务保持 collection -> dataset
+      // 同序加锁；同时避免在可能等待外部或 hook 的写入阶段长时间占用知识库写锁，阻塞并发取消/权限操作。
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const lockDatasetForCommit = (allowPaused = false) =>
+        datasetRepo.lockForTrainingCommit({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          allowPaused,
+          tx
+        });
+      let locked = await lockDatasetForCommit();
+      if (!locked) {
+        // 已提交暂存批次的转正（含 parseRunId）沿用既有语义不随团队配额暂停中止，但仍受删除决定拦截。
+        const parseState = await injectRepo(
+          DatasetCollectionRepoToken
+        ).findActiveTrainingParseState({
+          collectionId: String(ownership.collectionId),
+          runId: ownership.runId,
+          tx
+        });
+        if (!parseState?.parseRunId) throw new TrainingCommitGuardError();
+        locked = await lockDatasetForCommit(true);
+        if (!locked) throw new TrainingCommitGuardError();
+      }
+      return result;
+    },
+    withMongoCommitTimeout([...new Set([DatasetRepoToken, ...repos])])
+  ).catch((error) => {
+    if (error instanceof TrainingCommitGuardError) return false as T | false;
+    throw error;
+  });
 }
 
 async function getSynonymVersion({ teamId, scope }: DocumentTrainingContext) {

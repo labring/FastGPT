@@ -1,5 +1,6 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
@@ -232,6 +233,35 @@ export const DatasetCollectionIdDatasetReadSchema = DatasetCollectionReadSchema.
   datasetId: true
 });
 export type DatasetCollectionIdDatasetDTO = z.infer<typeof DatasetCollectionIdDatasetReadSchema>;
+
+/**
+ * 团队活跃训练分页窄 Read Schema：仅归一主键、知识库归属与是否处于待解析；
+ * 对历史/损坏的 `training` 字段宽容降级为非待解析，避免无关脏字段跳页漏停集合。
+ * 已提交暂存批次（存在 `parseRunId`）的转正集合统一返回 `parseActive: false`。
+ */
+export const DatasetCollectionTrainingPageReadSchema = z.object({
+  _id: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  training: z
+    .unknown()
+    .optional()
+    .transform((value): { parseActive: boolean } | undefined =>
+      isPlainRecord(value)
+        ? {
+            parseActive:
+              isPlainRecord(value.parse) &&
+              value.parse.status === 'active' &&
+              value.parse.parseRunId === undefined
+          }
+        : undefined
+    )
+});
+export type DatasetCollectionTrainingPageDTO = {
+  collectionId: string;
+  datasetId: string;
+  /** 未提交暂存批次且 `training.parse.status === 'active'`，团队暂停可直接原地暂停。 */
+  parseActive: boolean;
+};
 
 /** 集合主键 + 父级引用窄 Read Schema。 */
 export const DatasetCollectionIdParentReadSchema = DatasetCollectionReadSchema.pick({
@@ -1444,9 +1474,14 @@ export type DatasetCollectionRepository = {
   unsetTrainingIfNoParse: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
   ) => Promise<boolean>;
-  revokeActiveTrainingByDatasets: (
-    params: { teamId: string; datasetIds?: readonly string[] } & DbWriteOptions
-  ) => Promise<void>;
+  /**
+   * 按有界集合 ID 批次撤销活跃训练提交权（清空 `runId`/`runningItems`、递增 `revision`，保留 `training.status: active`）。
+   * 仅更新本团队未软删且 `training.status: 'active'` 且仍持有 `runId` 或 `runningItems` 的集合，保证重放幂等；
+   * 忽略非法或重复 ID，空列表返回 0；不脱离传入的 `tx`。
+   */
+  revokeActiveTrainingCollections: (
+    params: { teamId: string; collectionIds: readonly string[] } & DbWriteOptions
+  ) => Promise<number>;
   pauseOwnedTrainingRun: (
     params: {
       teamId: string;
@@ -1456,16 +1491,30 @@ export type DatasetCollectionRepository = {
       pausedAt: Date;
     } & DbWriteOptions
   ) => Promise<boolean>;
-  pauseTeamActiveParseTrainingRuns: (
+  /**
+   * 按 `_id` 升序游标分页读取团队活跃训练集合（`deleteTime: null`）。
+   * - `includeParsing = false`（默认）：排除已提交暂存批次（存在 `parseRunId`）的转正集合；
+   * - `includeParsing = true`：包含转正集合，供删除时撤销全部活跃训练；
+   * - `datasetIds` 可选，调用方须分片传入（超过仓储批量参数上限抛 `RangeError`）；空数组返回空页；
+   * - `parseActive` 标识未提交暂存批次（无 `parseRunId`）且 `training.parse.status === 'active'` 的集合。
+   * 非法团队/游标 ID 返回空页。
+   */
+  listActiveTeamTrainingPage: (
     params: {
       teamId: string;
-      status: DatasetCollectionTrainingPausedStatus;
-      pausedAt: Date;
-    } & DbWriteOptions
-  ) => Promise<number>;
-  listActiveTeamTrainingPage: (
-    params: { teamId: string; afterId?: string; limit: number } & DbReadOptions
-  ) => Promise<{ items: Array<{ collectionId: string; datasetId: string }>; nextCursor?: string }>;
+      afterId?: string;
+      limit: number;
+      datasetIds?: readonly string[];
+      includeParsing?: boolean;
+    } & DbReadOptions
+  ) => Promise<{
+    items: DatasetCollectionTrainingPageDTO[];
+    nextCursor?: string;
+  }>;
+  /**
+   * 按有界集合 ID 批次原地暂停本团队活跃训练集合（存在 parseRunId 的转正集合不受影响）。
+   * 调用方须在各自事务单元内传入分页后的集合 ID：超过仓储批量参数上限抛 `RangeError`，避免在事务内循环。
+   */
   pauseTeamTrainingCollections: (
     params: {
       teamId: string;

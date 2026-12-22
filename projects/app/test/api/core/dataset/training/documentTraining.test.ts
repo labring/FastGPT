@@ -293,12 +293,15 @@ it.skipIf(!redisUrl)(
             )
           ).toEqual(['Unique custom index']);
           expect(
-            mockVectorInsert.mock.calls.filter(
-              ([call]) =>
+            mockVectorInsert.mock.calls.filter(([call]) => {
+              if (!('collectionId' in call) || !('texts' in call)) return false;
+              return (
+                typeof call.collectionId === 'string' &&
                 call.collectionId === scope.collectionId &&
                 Array.isArray(call.texts) &&
                 call.texts.length > 0
-            )
+              );
+            })
           ).toHaveLength(3);
           const collection = await injectRepo(DatasetCollectionRepoToken).findById({
             id: scope.collectionId
@@ -307,6 +310,97 @@ it.skipIf(!redisUrl)(
           expect(
             (await queue.getDeduplicationJobId(scope.collectionId)) ?? undefined
           ).toBeUndefined();
+        },
+        { timeout: 10_000 }
+      );
+    } finally {
+      await redis.close();
+    }
+  }
+);
+
+it.skipIf(!redisUrl)(
+  'rejects worker commits after a team pause decision is persisted during embedding',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { push, scope } = await createPushContext();
+      const pushed = await push('Pause commit guard chunk', { indexSize: 128 });
+      expect(pushed.code).toBe(200);
+
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await datasetRepo.setTeamTrainingPause({
+          teamId: String(scope.teamId),
+          status: 'paused_unpaid',
+          pausedAt
+        });
+        return createMockVectorsResponse(inputs.map(({ input }) => input));
+      });
+
+      const { initDatasetTrainingWorker } =
+        await import('@/service/core/dataset/training/documentWorker');
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect(await datasetRepo.findTeamTrainingPause({ teamId: String(scope.teamId) })).toEqual(
+            { status: 'paused_unpaid', pausedAt }
+          );
+          const rows = await findDatasetDataDocs({ collectionId: scope.collectionId });
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexes: []
+          });
+          expect(
+            (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))
+              ?.training?.status
+          ).toBe('active');
+        },
+        { timeout: 10_000 }
+      );
+    } finally {
+      await redis.close();
+    }
+  }
+);
+
+it.skipIf(!redisUrl)(
+  'rejects worker commits after the dataset is marked deleted during embedding',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    try {
+      const { push, scope } = await createPushContext();
+      const pushed = await push('Delete commit guard chunk', { indexSize: 128 });
+      expect(pushed.code).toBe(200);
+
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
+        await datasetRepo.markDeleted({
+          teamId: String(scope.teamId),
+          datasetIds: [String(scope.datasetId)]
+        });
+        return createMockVectorsResponse(inputs.map(({ input }) => input));
+      });
+
+      const { initDatasetTrainingWorker } =
+        await import('@/service/core/dataset/training/documentWorker');
+      await initDatasetTrainingWorker();
+      await vi.waitFor(
+        async () => {
+          expect(
+            await datasetRepo.listDeletedIdsByIds({
+              teamId: String(scope.teamId),
+              datasetIds: [String(scope.datasetId)]
+            })
+          ).toEqual([String(scope.datasetId)]);
+          const rows = await findDatasetDataDocs({ collectionId: scope.collectionId });
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexes: []
+          });
         },
         { timeout: 10_000 }
       );

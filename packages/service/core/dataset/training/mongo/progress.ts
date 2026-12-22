@@ -446,12 +446,20 @@ export const claimDatasetTrainingRun = async (
     });
   const docs = injectRepo(DatasetCollectionRepoToken);
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
+  if (!doc) return null;
+  // 与删除/团队暂停共用知识库文档守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
+  const gate = await injectRepo(DatasetRepoToken).findTrainingGate({
+    teamId: String(doc.teamId),
+    datasetId: String(doc.datasetId),
+    tx
+  });
+  if (!gate?.active) return null;
+  if (gate.trainingPause && !doc.training?.parse?.parseRunId) return null;
   if (
-    !doc ||
-    (await isPreparingDocument(
+    await isPreparingDocument(
       { teamId: doc.teamId, datasetId: doc.datasetId, collectionId: doc._id },
       tx
-    ))
+    )
   )
     return null;
   return docs.claimTrainingRun({ collectionId: doc._id, runId, tx });
@@ -541,26 +549,6 @@ export const pauseOwnedDatasetTrainingRun = async (
     tx
   });
 
-/** 按条件直接原地暂停团队内全部待解析集合，避免将大批量积压集合读入 Worker 内存。 */
-export const pauseTeamActiveParseTrainingRuns = async (
-  {
-    teamId,
-    status,
-    pausedAt
-  }: {
-    teamId: string;
-    status: DatasetCollectionTrainingPausedStatus;
-    pausedAt: Date;
-  },
-  tx?: DbSession
-): Promise<number> =>
-  injectRepo(DatasetCollectionRepoToken).pauseTeamActiveParseTrainingRuns({
-    teamId: String(teamId),
-    status,
-    pausedAt,
-    tx
-  });
-
 /** 查询指定候选集合中仍存在可执行索引/重建分块的集合 ID。 */
 export const findCollectionIdsWithRunnableDatasetIndex = async (
   {
@@ -581,28 +569,3 @@ export const findCollectionIdsWithRunnableDatasetIndex = async (
     synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
     tx
   });
-
-/** 在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
-export const pauseTeamDatasetTrainingCollections = async (
-  {
-    teamId,
-    collectionIds,
-    status,
-    pausedAt
-  }: {
-    teamId: string;
-    collectionIds: string[];
-    status: DatasetCollectionTrainingPausedStatus;
-    pausedAt: Date;
-  },
-  tx?: DbSession
-): Promise<number> => {
-  if (collectionIds.length === 0) return 0;
-  return injectRepo(DatasetCollectionRepoToken).pauseTeamTrainingCollections({
-    teamId: String(teamId),
-    collectionIds: collectionIds.map(String),
-    status,
-    pausedAt,
-    tx
-  });
-};

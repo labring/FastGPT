@@ -24,9 +24,11 @@ import {
   ParagraphChunkAIModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetCollectionTrainingPausedStatusSchema,
   DatasetSchema,
   ChunkSettingsSchema,
-  sangforFileParseConfigSchema
+  sangforFileParseConfigSchema,
+  type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import {
   DatasetVectorIndexStateOptionalReadSchema,
@@ -726,6 +728,30 @@ export const DatasetRebuildRowSchema = z.object({
 });
 type RebuildScope = { teamId: string; datasetId: string };
 
+/** 团队额度暂停训练决策（临时写入团队内未删除知识库文档，分批暂停完成后清除）。 */
+export const DatasetTrainingPauseSchema = z.object({
+  status: DatasetCollectionTrainingPausedStatusSchema,
+  pausedAt: PersistedDateSchema
+});
+export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
+
+/** 训练提交前守卫窄读模型（删除标记 + 团队暂停决策）。 */
+export const DatasetTrainingGateReadSchema = z.object({
+  deleteTime: optionalNullToUndefined(PersistedDateSchema),
+  trainingPause: optionalNullToUndefined(DatasetTrainingPauseSchema)
+});
+export type DatasetTrainingGateDTO = {
+  /** 知识库存在且未软删除。 */
+  active: boolean;
+  trainingPause?: DatasetTrainingPause;
+};
+
+/** 团队暂停决策回查窄读模型。 */
+export const DatasetTrainingPauseRowReadSchema = z.object({
+  _id: EntityIdSchema,
+  trainingPause: DatasetTrainingPauseSchema
+});
+
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
   /** 主库扫描未删除且停滞至少指定毫秒数的任务，无序、无事务。 */
@@ -747,6 +773,51 @@ export type DatasetRepository = {
   lockForIndexWrite: (
     params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
   ) => Promise<boolean>;
+  /** 训练提交前守卫窄读：按团队与知识库读取删除状态与当前暂停决策；非法 ID 或未命中返回 null。 */
+  findTrainingGate: (
+    params: { teamId: string; datasetId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingGateDTO | null>;
+  /**
+   * 训练提交前的知识库级写锁与决策复验：在同一事务内递增 `collectionPermissionVersion` 与删除/暂停决定互斥。
+   * `deleteTime` 非空返回 false；未传 `allowPaused` 时存在团队暂停决策也返回 false；非法 ID 返回 false。
+   */
+  lockForTrainingCommit: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      /** 仅用于已提交暂存批次（parseRunId 存在）的转正豁免：允许忽略团队暂停决策继续占锁。 */
+      allowPaused?: boolean;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /**
+   * 原子登记团队训练暂停决定：将同一 `{ status, pausedAt }` 写入团队内全部未软删知识库文档。
+   * 返回命中的未删除知识库数量；非法团队 ID 返回 0；不改变各知识库集合的状态。
+   */
+  setTeamTrainingPause: (
+    params: {
+      teamId: string;
+      status: DatasetCollectionTrainingPausedStatus;
+      pausedAt: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  /**
+   * 清除知识库上的训练暂停决定。可按 `datasetId` 收窄到单库，并可选按 `statuses`/`pausedAt` 精确匹配。
+   * 非法团队/知识库 ID 或空 `statuses` 返回 0。
+   */
+  clearTrainingPause: (
+    params: {
+      teamId: string;
+      datasetId?: string;
+      statuses?: readonly DatasetCollectionTrainingPausedStatus[];
+      pausedAt?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  /** 主库读取团队当前仍存在的暂停决定（按 `status, pausedAt, _id` 升序取首个）；无决定或非法 ID 返回 undefined。 */
+  findTeamTrainingPause: (
+    params: { teamId: string } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<DatasetTrainingPause | undefined>;
+  /** 主库游标扫描仍持有暂停决定的不同团队 ID（去重、升序遍历），供中断恢复。 */
+  iterateTrainingPauseTeamIds: () => AsyncGenerator<string>;
 
   /** 只扫描长期没有推进的任务，事务提交时仍需校验任务编号和步数。 */
   iteratePermissionTasks: (staleAfterMs: number) => AsyncGenerator<CollectionPermissionTaskRow>;

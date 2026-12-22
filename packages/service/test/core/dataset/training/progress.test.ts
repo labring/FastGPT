@@ -1,16 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type {
   CreateDatasetCollectionWriteInput,
   DatasetCollectionRepository
 } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
+import {
+  pauseTeamDatasetTrainingRuns,
+  recoverDatasetTrainingPauses,
+  resumeUnpaidDatasetTraining
+} from '@fastgpt/service/core/dataset/training/runtime';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { clearDatasetDataCollection, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
 
@@ -20,6 +26,20 @@ const { datasetCollectionRepoOverrides, actualInjectRepo } = vi.hoisted(() => ({
     current: undefined as typeof import('@fastgpt/dal/db/container').injectRepo | undefined
   }
 }));
+
+const teamLimitMocks = vi.hoisted(() => ({
+  checkTeamAIPoints: vi.fn(),
+  checkDatasetIndexLimit: vi.fn()
+}));
+
+vi.mock(import('@fastgpt/service/support/permission/teamLimit'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    checkTeamAIPoints: teamLimitMocks.checkTeamAIPoints,
+    checkDatasetIndexLimit: teamLimitMocks.checkDatasetIndexLimit
+  };
+});
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -36,6 +56,8 @@ vi.mock('@fastgpt/dal/db/container', async () => {
 
 afterEach(() => {
   resetDalRepoOverrides(datasetCollectionRepoOverrides);
+  teamLimitMocks.checkTeamAIPoints.mockReset();
+  teamLimitMocks.checkDatasetIndexLimit.mockReset();
 });
 
 const teamA = new Types.ObjectId('65f000000000000000000201');
@@ -75,9 +97,30 @@ describe('team-level dataset training progress locks', () => {
   beforeEach(async () => {
     await Promise.all([
       connectionMongo.connection.db!.collection('dataset_collections').deleteMany({}),
+      connectionMongo.connection.db!.collection('datasets').deleteMany({}),
       clearDatasetDataCollection(),
       datasetQaTrainingService.deleteMany({ teamId: String(teamA) }),
       datasetQaTrainingService.deleteMany({ teamId: String(teamB) })
+    ]);
+    await Promise.all([
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          _id: String(datasetA),
+          teamId: String(teamA),
+          tmbId: String(tmbId),
+          name: 'dataset-a',
+          type: DatasetTypeEnum.dataset
+        }
+      }),
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          _id: String(datasetB),
+          teamId: String(teamB),
+          tmbId: String(tmbId),
+          name: 'dataset-b',
+          type: DatasetTypeEnum.dataset
+        }
+      })
     ]);
   });
 
@@ -350,17 +393,20 @@ describe('team-level dataset training progress locks', () => {
     ]);
 
     const observedDuringTx: Array<string | undefined> = [];
-    datasetCollectionRepoOverrides.pauseTeamActiveParseTrainingRuns = vi
-      .fn<DatasetCollectionRepository['pauseTeamActiveParseTrainingRuns']>()
+    const observedDatasetPauseDuringTx: Array<unknown> = [];
+    datasetCollectionRepoOverrides.pauseOwnedTrainingRun = vi
+      .fn<DatasetCollectionRepository['pauseOwnedTrainingRun']>()
       .mockImplementationOnce(async (params) => {
-        // 事务提交前，外部主库读无法观测到 owned 已暂停，恢复入口不能提前插入改回 active。
+        // 事务提交前，外部主库读无法观测到 owned 已暂停，暂停决定也未对外可见。
         const externalDoc = await connectionMongo.connection
           .db!.collection('dataset_collections')
           .findOne({ _id: new Types.ObjectId(owned._id) }, { readPreference: 'primary' });
         observedDuringTx.push(externalDoc?.training?.status);
-        return actualInjectRepo.current!(
-          DatasetCollectionRepoToken
-        ).pauseTeamActiveParseTrainingRuns(params);
+        const externalDataset = await connectionMongo.connection
+          .db!.collection('datasets')
+          .findOne({ _id: new Types.ObjectId(datasetA) }, { readPreference: 'primary' });
+        observedDatasetPauseDuringTx.push(externalDataset?.trainingPause);
+        return actualInjectRepo.current!(DatasetCollectionRepoToken).pauseOwnedTrainingRun(params);
       });
 
     try {
@@ -372,6 +418,7 @@ describe('team-level dataset training progress locks', () => {
         })
       ).toBe(true);
       expect(observedDuringTx).toEqual(['active']);
+      expect(observedDatasetPauseDuringTx).toEqual([undefined]);
       expect(
         (await injectRepo(DatasetCollectionRepoToken).findById({ id: owned._id }))?.training
       ).toMatchObject({
@@ -384,9 +431,118 @@ describe('team-level dataset training progress locks', () => {
         status: 'paused_capacity',
         revision: 2
       });
+      expect(
+        await injectRepo(DatasetRepoToken).findTeamTrainingPause({ teamId: String(teamA) })
+      ).toBeUndefined();
     } finally {
       resetDalRepoOverrides(datasetCollectionRepoOverrides);
     }
+  });
+
+  it('persists the pause decision on interruption, blocks old worker commits and resumes via recovery', async () => {
+    const [owned, siblingParse, siblingQa, failedOnly] = await Promise.all([
+      createCollection({
+        name: 'owned-interrupted',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          runId: 'run-1',
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'sibling-parse-interrupted',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'sibling-qa-interrupted',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1
+        }
+      }),
+      createCollection({
+        name: 'failed-only-interrupted',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1
+        }
+      })
+    ]);
+    await datasetQaTrainingService.createMany({
+      items: [
+        {
+          teamId: String(teamA),
+          tmbId: String(tmbId),
+          datasetId: String(datasetA),
+          collectionId: String(siblingQa._id),
+          q: 'Runnable QA source',
+          status: 'active'
+        }
+      ]
+    });
+
+    datasetCollectionRepoOverrides.pauseTeamTrainingCollections = vi
+      .fn<DatasetCollectionRepository['pauseTeamTrainingCollections']>()
+      .mockRejectedValueOnce(new Error('pause batch interrupted'))
+      .mockImplementation((params) =>
+        actualInjectRepo.current!(DatasetCollectionRepoToken).pauseTeamTrainingCollections(params)
+      );
+
+    expect(
+      await pauseTeamDatasetTrainingRuns({
+        teamId: String(teamA),
+        run: { collectionId: String(owned._id), runId: 'run-1' },
+        status: 'paused_unpaid'
+      })
+    ).toBe(true);
+
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toEqual({
+      status: 'paused_unpaid',
+      pausedAt: expect.any(Date)
+    });
+    expect((await collectionRepo.findById({ id: owned._id }))?.training?.status).toBe(
+      'paused_unpaid'
+    );
+    expect((await collectionRepo.findById({ id: siblingParse._id }))?.training?.status).toBe(
+      'active'
+    );
+    // 决定已持久化：提交前守卫拒绝旧 Worker 继续提交。
+    expect(
+      await datasetRepo.lockForTrainingCommit({
+        teamId: String(teamA),
+        datasetId: String(datasetA)
+      })
+    ).toBe(false);
+
+    await recoverDatasetTrainingPauses();
+
+    expect((await collectionRepo.findById({ id: siblingParse._id }))?.training?.status).toBe(
+      'paused_unpaid'
+    );
+    expect((await collectionRepo.findById({ id: siblingQa._id }))?.training?.status).toBe(
+      'paused_unpaid'
+    );
+    expect((await collectionRepo.findById({ id: failedOnly._id }))?.training?.status).toBe(
+      'active'
+    );
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
+    expect(
+      await datasetRepo.lockForTrainingCommit({
+        teamId: String(teamA),
+        datasetId: String(datasetA)
+      })
+    ).toBe(true);
   });
 
   it('pauses active-parse siblings in-place and paginates remaining active collections by _id cursor', async () => {
@@ -475,5 +631,141 @@ describe('team-level dataset training progress locks', () => {
     } finally {
       resetDalRepoOverrides(datasetCollectionRepoOverrides);
     }
+  });
+
+  it('clears a persisted team pause decision on resume only after the quota check passes', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const [pausedDoc, activeSibling] = await Promise.all([
+      createCollection({
+        name: 'paused-resume',
+        training: { status: 'paused_unpaid', pausedAt, usageId, revision: 1 }
+      }),
+      createCollection({
+        name: 'active-sibling-resume',
+        training: { status: 'active', usageId, revision: 1 }
+      })
+    ]);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+    await datasetRepo.setTeamTrainingPause({
+      teamId: String(teamA),
+      status: 'paused_unpaid',
+      pausedAt
+    });
+
+    teamLimitMocks.checkTeamAIPoints.mockRejectedValueOnce(TeamErrEnum.aiPointsNotEnough);
+    expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toEqual(['paused_unpaid']);
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toEqual({
+      status: 'paused_unpaid',
+      pausedAt
+    });
+    expect((await collectionRepo.findById({ id: pausedDoc._id }))?.training?.status).toBe(
+      'paused_unpaid'
+    );
+    expect(
+      await datasetRepo.lockForTrainingCommit({
+        teamId: String(teamA),
+        datasetId: String(datasetA)
+      })
+    ).toBe(false);
+
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValueOnce(undefined);
+    expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+    expect((await collectionRepo.findById({ id: pausedDoc._id }))?.training).toMatchObject({
+      status: 'active',
+      revision: 2,
+      usageId
+    });
+    expect((await collectionRepo.findById({ id: activeSibling._id }))?.training).toMatchObject({
+      status: 'active',
+      revision: 1
+    });
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
+    expect(
+      await datasetRepo.lockForTrainingCommit({
+        teamId: String(teamA),
+        datasetId: String(datasetA)
+      })
+    ).toBe(true);
+  });
+
+  it('rolls back pause decision and ownership CAS when the team has no active dataset', async () => {
+    const usageId = String(new Types.ObjectId());
+    const [owned] = await Promise.all([
+      createCollection({
+        name: 'orphan-owned',
+        training: {
+          status: 'active',
+          usageId,
+          revision: 1,
+          runId: 'run-1',
+          parse: { status: 'active' }
+        }
+      })
+    ]);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    await datasetRepo.markDeleted({ teamId: String(teamA), datasetIds: [String(datasetA)] });
+
+    expect(
+      await pauseTeamDatasetTrainingRuns({
+        teamId: String(teamA),
+        run: { collectionId: String(owned._id), runId: 'run-1' },
+        status: 'paused_unpaid'
+      })
+    ).toBe(false);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: owned._id }))?.training
+    ).toMatchObject({ status: 'active', runId: 'run-1', revision: 1 });
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
+  });
+
+  it('stops pausing remaining collections when the persisted decision changed before a page commit', async () => {
+    const [owned, sibling] = await Promise.all([
+      createCollection({
+        name: 'decision-owner',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          runId: 'run-1',
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'decision-sibling',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      })
+    ]);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    datasetCollectionRepoOverrides.listActiveTeamTrainingPage = vi
+      .fn<DatasetCollectionRepository['listActiveTeamTrainingPage']>()
+      .mockImplementationOnce(async (params) => {
+        const page = await actualInjectRepo.current!(
+          DatasetCollectionRepoToken
+        ).listActiveTeamTrainingPage(params);
+        await datasetRepo.clearTrainingPause({ teamId: String(teamA) });
+        return page;
+      });
+
+    expect(
+      await pauseTeamDatasetTrainingRuns({
+        teamId: String(teamA),
+        run: { collectionId: String(owned._id), runId: 'run-1' },
+        status: 'paused_unpaid'
+      })
+    ).toBe(true);
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: owned._id }))?.training?.status
+    ).toBe('paused_unpaid');
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: sibling._id }))?.training?.status
+    ).toBe('active');
+    expect(await datasetRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
   });
 });
