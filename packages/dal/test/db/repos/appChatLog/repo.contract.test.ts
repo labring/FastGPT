@@ -2135,6 +2135,21 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           { userId: 'u1', source: ChatSourceEnum.api, count: 1 }
         ]);
 
+        // 双端超大 offset 溢出保护（覆盖 INT64 内安全上界与超 INT64 有限值 1e308）：
+        // 仅返回准确分组总数与空页，避免 Mongo $skip 报 5107200 或 SeekDB INT64 OFFSET 报错。
+        for (const overflowOffset of [Number.MAX_SAFE_INTEGER, 1e308]) {
+          const overflowUsers = await repo.aggregateUsers({
+            teamId,
+            appId,
+            dateStart,
+            dateEnd,
+            offset: overflowOffset,
+            limit: 10
+          });
+          expect(overflowUsers.total, `offset=${overflowOffset}`).toBe(4);
+          expect(overflowUsers.list, `offset=${overflowOffset}`).toEqual([]);
+        }
+
         // 3. matchedUserIds 跨 500 分片边界拆分 'u1'（chunk 0）与 'u1 '（chunk 1），不得重复命中或重复计数。
         const matchedUserIds = [
           'u1',
@@ -2350,18 +2365,6 @@ describe('AppChatLogRepository live contract (MongoDB + OceanBase shared mode)',
           });
           expect(totalRes?.totalUsers).toBe(4);
           expect(totalRes?.totalChats).toBe(7);
-
-          // 单分区超大 offset 溢出保护：返回准确总数与空页且不触发 SeekDB INT64 报错。
-          const overflowUsers = await repo.aggregateUsers({
-            teamId,
-            appId,
-            dateStart,
-            dateEnd,
-            offset: Number.MAX_SAFE_INTEGER,
-            limit: 10
-          });
-          expect(overflowUsers.total).toBe(4);
-          expect(overflowUsers.list).toEqual([]);
           const totalPlans = await explainCapture.explainQueries(totalQueries);
           expect(totalPlans).toHaveLength(2);
           for (const entry of totalPlans) {

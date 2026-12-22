@@ -1,4 +1,4 @@
-import type { FilterQuery } from 'mongoose';
+import type { FilterQuery, PipelineStage } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { AppLogTimespanEnum } from '@fastgpt/global/core/app/logs/constants';
@@ -8,7 +8,12 @@ import {
 } from '@fastgpt/global/core/chat/publishSource/utils';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
-import { clampQueryLimit, clampQueryOffset, dedupeNonEmptyStrings } from '../../../parse';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  dedupeNonEmptyStrings,
+  isQueryOffsetOutOfRange
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -409,22 +414,37 @@ export class MongoAppChatLogRepository
       ...(andConditions.length > 0 ? { $and: andConditions } : {})
     };
 
+    const groupStages: PipelineStage[] = [
+      { $match: matchStage },
+      {
+        $group: {
+          _id: {
+            userId: '$userId',
+            source: { $ifNull: ['$publishSource.type', '$source'] }
+          },
+          count: { $sum: 1 }
+        }
+      }
+    ];
+    const aggOpts = { ...readOpts, allowDiskUse: true };
+
+    if (isQueryOffsetOutOfRange(safeOffset, safeLimit)) {
+      const [countResult] = await this.model
+        .aggregate<{ count?: unknown }>([...groupStages, { $count: 'count' }], aggOpts)
+        .exec();
+      const rawTotal = countResult?.count;
+      const total =
+        typeof rawTotal === 'number' && Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 0;
+      return { list: [], total };
+    }
+
     const [aggregateResult] = await this.model
       .aggregate<{
         list: Array<{ userId: unknown; source: unknown; count: unknown }>;
         total: Array<{ count?: unknown }>;
       }>(
         [
-          { $match: matchStage },
-          {
-            $group: {
-              _id: {
-                userId: '$userId',
-                source: { $ifNull: ['$publishSource.type', '$source'] }
-              },
-              count: { $sum: 1 }
-            }
-          },
+          ...groupStages,
           {
             $facet: {
               list: [
@@ -444,7 +464,7 @@ export class MongoAppChatLogRepository
             }
           }
         ],
-        { ...readOpts, allowDiskUse: true }
+        aggOpts
       )
       .exec();
 

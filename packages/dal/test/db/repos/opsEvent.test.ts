@@ -862,24 +862,26 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           { category: 'volume_error', count: 1 }
         ]);
 
-        // 单分区超大 offset 溢出保护：返回准确总数与分类汇总及空列表，不触发 SeekDB INT64 报错。
-        const overflowPage = await repo.findPage({
-          domain: 'sandbox',
-          since,
-          level: 'error',
-          teamId: 'team-1',
-          category: 'pod_ready_timeout',
-          offset: Number.MAX_SAFE_INTEGER,
-          pageSize: 10
-        });
-        expect(overflowPage).toEqual({
-          total: 1,
-          list: [],
-          summaryByCategory: [
-            { category: 'pod_ready_timeout', count: 1 },
-            { category: 'volume_error', count: 1 }
-          ]
-        });
+        // 单分区超大 offset 溢出保护：覆盖 INT64 内安全上界与超 INT64 有限值 1e308。
+        for (const overflowOffset of [Number.MAX_SAFE_INTEGER, 1e308]) {
+          const overflowPage = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            level: 'error',
+            teamId: 'team-1',
+            category: 'pod_ready_timeout',
+            offset: overflowOffset,
+            pageSize: 10
+          });
+          expect(overflowPage, `offset=${overflowOffset}`).toEqual({
+            total: 1,
+            list: [],
+            summaryByCategory: [
+              { category: 'pod_ready_timeout', count: 1 },
+              { category: 'volume_error', count: 1 }
+            ]
+          });
+        }
 
         // 正则特殊字符转义 + 仅匹配 resourceId/sourceId/message 与 matchedUserIds（屏蔽 detail 内字段）
         for (const keyword of ['[ns-4gabgrbc] (pods=20/20)', 'src-alpha', 'app-sbx-1']) {
