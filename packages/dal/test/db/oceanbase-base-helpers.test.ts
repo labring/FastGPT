@@ -11,6 +11,7 @@ import {
   DbError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import {
   assertValidOceanBaseChunkSize,
@@ -27,7 +28,6 @@ import {
   MAX_OCEANBASE_BIND_PARAMS,
   MAX_OCEANBASE_DELETE_BATCH_LIMIT,
   MAX_OCEANBASE_INSERT_CHUNK_SIZE,
-  MAX_UTC_TIMESTAMP_OFFSET_MS,
   OCEANBASE_LIKE_ESCAPE_CHAR,
   OceanBaseRepositoryBase,
   parseOceanBaseIntegerColumn,
@@ -474,7 +474,7 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(() => sqlOceanBaseJson(() => undefined)).toThrow(TypeError);
     expect(() => sqlOceanBaseJson(Symbol('skip'))).toThrow(TypeError);
 
-    // utcTimestampOffsetExpr 校验正有限数及 MAX_UTC_TIMESTAMP_OFFSET_MS 安全上限，避免溢出 DATETIME(3) 后静默求值为 NULL
+    // utcTimestampOffsetExpr 校验正有限数及 MAX_UTC_TIMESTAMP_OFFSET_MS 安全上限，并拆分 DAY/SECOND/MICROSECOND 避免 SeekDB INT32 秒溢出
     const addSecCompiled = utcTimestampOffsetExpr(5_000, 'add').compile(codecMock.db);
     expect(addSecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
     expect(addSecCompiled.parameters).toEqual([5]);
@@ -491,16 +491,30 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       'DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
     );
     expect(subBothCompiled.parameters).toEqual([1, 250_000]);
+    const addDaySecMicroCompiled = utcTimestampOffsetExpr(86_401_250, 'add').compile(codecMock.db);
+    expect(addDaySecMicroCompiled.sql).toBe(
+      'DATE_ADD(DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY), INTERVAL ? SECOND), INTERVAL ? MICROSECOND)'
+    );
+    expect(addDaySecMicroCompiled.parameters).toEqual([1, 1, 250_000]);
+    const carrySecCompiled = utcTimestampOffsetExpr(1_999.9996, 'add').compile(codecMock.db);
+    expect(carrySecCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
+    expect(carrySecCompiled.parameters).toEqual([2]);
+    const carryDayCompiled = utcTimestampOffsetExpr(86_399_999.9996, 'add').compile(codecMock.db);
+    expect(carryDayCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(carryDayCompiled.parameters).toEqual([1]);
+    const subMicroOnlyCompiled = utcTimestampOffsetExpr(0.0001, 'sub').compile(codecMock.db);
+    expect(subMicroOnlyCompiled.sql).toBe('UTC_TIMESTAMP(3)');
+    expect(subMicroOnlyCompiled.parameters).toEqual([]);
     const maxAddCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'add').compile(
       codecMock.db
     );
-    expect(maxAddCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
-    expect(maxAddCompiled.parameters).toEqual([MAX_UTC_TIMESTAMP_OFFSET_MS / 1000]);
+    expect(maxAddCompiled.sql).toBe('DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxAddCompiled.parameters).toEqual([36_500]);
     const maxSubCompiled = utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'sub').compile(
       codecMock.db
     );
-    expect(maxSubCompiled.sql).toBe('DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? SECOND)');
-    expect(maxSubCompiled.parameters).toEqual([MAX_UTC_TIMESTAMP_OFFSET_MS / 1000]);
+    expect(maxSubCompiled.sql).toBe('DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? DAY)');
+    expect(maxSubCompiled.parameters).toEqual([36_500]);
     for (const invalidOffset of [
       0,
       -1,

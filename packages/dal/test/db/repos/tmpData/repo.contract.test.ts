@@ -16,8 +16,10 @@ import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import {
   getOceanBaseExecutor,
-  isOceanBaseUniqueConflictOnKey
+  isOceanBaseUniqueConflictOnKey,
+  utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -2119,31 +2121,113 @@ describe('TmpDataRepository dual-engine live contract (MongoDB + optional OceanB
           }
         }, 60_000);
 
-        it('fails closed on oversized ttlMs instead of writing expire_at = NULL dead rows', async () => {
-          const dataId = 'ttl-overflow-dead-row';
-          const oversizedTtlMs = 1e15;
-          await expect(
-            repo.create({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
-          ).rejects.toBeInstanceOf(RangeError);
-          await expect(
-            repo.createIfInactive({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
-          ).rejects.toBeInstanceOf(RangeError);
-          await expect(
-            repo.upsert({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
-          ).rejects.toBeInstanceOf(RangeError);
-          await expect(
-            repo.updateIfActive({ data: { dataId, data: { v: 1 }, ttlMs: oversizedTtlMs } })
-          ).rejects.toBeInstanceOf(RangeError);
+        it('executes utcTimestampOffsetExpr at MAX_UTC_TIMESTAMP_OFFSET_MS, fractional ms, and carry boundaries on real OceanBase/SeekDB', async () => {
+          const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
+          const res = await sql<{
+            now_utc: Date;
+            add_max: Date | null;
+            sub_max: Date | null;
+            add_frac: Date | null;
+            add_carry_day: Date | null;
+          }>`SELECT
+            UTC_TIMESTAMP(3) AS now_utc,
+            ${utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'add')} AS add_max,
+            ${utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS, 'sub')} AS sub_max,
+            ${utcTimestampOffsetExpr(MAX_UTC_TIMESTAMP_OFFSET_MS - 0.5, 'add')} AS add_frac,
+            ${utcTimestampOffsetExpr(86_399_999.9996, 'add')} AS add_carry_day`.execute(obDb);
+          const row = res.rows[0];
+          expect(row?.add_max).toBeInstanceOf(Date);
+          expect(row?.sub_max).toBeInstanceOf(Date);
+          expect(row?.add_frac).toBeInstanceOf(Date);
+          expect(row?.add_carry_day).toBeInstanceOf(Date);
+          const nowMs = row!.now_utc.getTime();
+          expect(
+            Math.abs(row!.add_max!.getTime() - (nowMs + MAX_UTC_TIMESTAMP_OFFSET_MS))
+          ).toBeLessThan(5_000);
+          expect(
+            Math.abs(row!.sub_max!.getTime() - (nowMs - MAX_UTC_TIMESTAMP_OFFSET_MS))
+          ).toBeLessThan(5_000);
+          expect(
+            Math.abs(row!.add_frac!.getTime() - (nowMs + MAX_UTC_TIMESTAMP_OFFSET_MS))
+          ).toBeLessThan(5_000);
+          expect(Math.abs(row!.add_carry_day!.getTime() - (nowMs + 86_400_000))).toBeLessThan(
+            5_000
+          );
+        });
+      }
 
+      it('enforces shared MAX_UTC_TIMESTAMP_OFFSET_MS TTL boundary identically across MongoDB and OceanBase', async () => {
+        const maxDataId = 'ttl-boundary-max-ok';
+        const inactiveDataId = 'ttl-boundary-max-inactive';
+        const serverBefore = await getBackendServerNow(ctx);
+        const created = await repo.create({
+          data: { dataId: maxDataId, data: { v: 1 }, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+        });
+        expect(created.expireAt).toBeInstanceOf(Date);
+        expect(created.expireAt.getTime()).toBeGreaterThanOrEqual(
+          serverBefore.getTime() + MAX_UTC_TIMESTAMP_OFFSET_MS - 5_000
+        );
+        expect(await repo.findActiveByDataId({ dataId: maxDataId })).toMatchObject({
+          _id: created._id,
+          dataId: maxDataId,
+          data: { v: 1 }
+        });
+
+        const upserted = await repo.upsert({
+          data: { dataId: maxDataId, data: { v: 2 }, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+        });
+        expect(upserted.data).toEqual({ v: 2 });
+        expect(
+          await repo.updateIfActive({
+            data: { dataId: maxDataId, data: { v: 3 }, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          })
+        ).toMatchObject({ matchedCount: 1 });
+        expect(
+          await repo.createIfInactive({
+            data: { dataId: inactiveDataId, data: { v: 4 }, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          })
+        ).toMatchObject({ dataId: inactiveDataId, data: { v: 4 } });
+
+        expect(await repo.deleteActiveByDataId({ dataId: maxDataId })).toBe(1);
+        expect(await repo.deleteActiveByDataId({ dataId: inactiveDataId })).toBe(1);
+
+        const rejectedDataId = 'ttl-overflow-dead-row';
+        for (const invalidTtlMs of [MAX_UTC_TIMESTAMP_OFFSET_MS + 1, 1e15]) {
+          await expect(
+            repo.create({ data: { dataId: rejectedDataId, data: { v: 1 }, ttlMs: invalidTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.createIfInactive({
+              data: { dataId: rejectedDataId, data: { v: 1 }, ttlMs: invalidTtlMs }
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.upsert({ data: { dataId: rejectedDataId, data: { v: 1 }, ttlMs: invalidTtlMs } })
+          ).rejects.toBeInstanceOf(RangeError);
+          await expect(
+            repo.updateIfActive({
+              data: { dataId: rejectedDataId, data: { v: 1 }, ttlMs: invalidTtlMs }
+            })
+          ).rejects.toBeInstanceOf(RangeError);
+        }
+
+        expect(await repo.findActiveByDataId({ dataId: rejectedDataId })).toBeNull();
+        if (ctx.dialect === 'oceanbase') {
           const obDb = getOceanBaseExecutor<TmpDataDatabase>({ datasource: 'main' });
           const row = await obDb
             .selectFrom(TmpDataTableName)
             .select(['_id', 'expire_at'])
-            .where('data_id', '=', Buffer.from(dataId, 'utf8'))
+            .where('data_id', '=', Buffer.from(rejectedDataId, 'utf8'))
             .executeTakeFirst();
           expect(row).toBeUndefined();
-        });
-      }
+        } else {
+          const boundModel = getDbRuntime().bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
+            tmpDataMongoCollection
+          );
+          const doc = await boundModel.findOne({ dataId: rejectedDataId }).lean();
+          expect(doc).toBeNull();
+        }
+      });
     });
   }
 });

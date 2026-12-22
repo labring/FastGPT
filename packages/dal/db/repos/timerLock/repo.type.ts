@@ -24,7 +24,7 @@ export type AcquiredTimerLockDTO = z.infer<typeof AcquiredTimerLockReadSchema>;
 
 /**
  * 抢占/创建定时锁写契约：
- * 由调用方传入有效时长 `ttlMs`（正整数毫秒），由数据库服务端时钟统一判定过期并计算新期限。
+ * 由调用方传入有效时长 `ttlMs`（正整数毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`），由数据库服务端时钟统一判定过期并计算新期限。
  */
 export const AcquireTimerLockWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),

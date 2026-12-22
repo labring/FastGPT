@@ -15,7 +15,12 @@ import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemRespons
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  getDbRuntime,
+  type DbRuntime
+} from '@fastgpt/dal/db/runtime';
 import { unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbDialect, DbSession } from '@fastgpt/dal/db/types';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
@@ -622,18 +627,34 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     ]);
   };
 
-  it('deletes folder skills with no/S3 avatar on OceanBase and fails closed for legacy Mongo avatar', async () => {
+  it('deletes folder skills with no, S3, and legacy avatars in the same OceanBase transaction and rolls back on failure', async () => {
     const deleteSandboxesSpy = vi
       .spyOn(sandboxSourceCleanup, 'deleteSkillEditSandboxes')
       .mockResolvedValue(undefined);
     const realAvatarSource = new s3AvatarSource.S3AvatarSource();
     vi.spyOn(s3AvatarSource, 'getS3AvatarSource').mockReturnValue(realAvatarSource);
 
-    const runFolderCase = async (avatar: string | null) => {
+    const runFolderCase = async (
+      avatar: string | null,
+      options?: { legacyAvatarId?: string; failOnSql?: (sql: string) => Error | undefined }
+    ) => {
       const teamId = createEntityId();
       const skillId = createEntityId();
+      const imagesById = new Set<string>(options?.legacyAvatarId ? [options.legacyAvatarId] : []);
+      const txLogs: string[][] = [];
+      let activeTxLog: string[] | undefined;
       deleteSandboxesSpy.mockClear();
       const { queries, obTxSpy } = await configureHybridRuntime((q) => {
+        activeTxLog?.push(q.sql);
+        const injectedError = options?.failOnSql?.(q.sql);
+        if (injectedError) {
+          throw injectedError;
+        }
+        if (q.sql.includes('delete from `images`')) {
+          const targetId = String(q.parameters[0]);
+          const deleted = imagesById.delete(targetId) ? 1n : 0n;
+          return { rows: [], numAffectedRows: deleted };
+        }
         if (q.sql.includes('from `agent_skills`')) {
           if (q.sql.includes('where `_id` = ?')) {
             return {
@@ -657,8 +678,27 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         }
         return { rows: [], numAffectedRows: 1n };
       });
+      const wrappedObTxSpy = vi.fn(async ({ execute }) => {
+        const prevImages = new Set(imagesById);
+        const log: string[] = [];
+        txLogs.push(log);
+        const prevActive = activeTxLog;
+        activeTxLog = log;
+        try {
+          return await execute(
+            getDbRuntime().getOceanBaseExecutorResolver()({ datasource: 'main' })
+          );
+        } catch (error) {
+          imagesById.clear();
+          for (const id of prevImages) imagesById.add(id);
+          throw error;
+        } finally {
+          activeTxLog = prevActive;
+        }
+      });
+      obTxSpy.mockImplementation(wrappedObTxSpy);
       const job = { data: { teamId, skillId } };
-      return { queries, obTxSpy, run: () => agentSkillDeleteProcessor(job) };
+      return { queries, obTxSpy, txLogs, imagesById, run: () => agentSkillDeleteProcessor(job) };
     };
 
     for (const avatar of [null, '/api/system/img/avatar/team/my-avatar.png']) {
@@ -680,10 +720,32 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     }
 
     const legacyAvatarId = createEntityId();
-    const legacyCase = await runFolderCase(`/api/system/img/${legacyAvatarId}.png`);
-    await expect(legacyCase.run()).rejects.toBeInstanceOf(DbConfigurationError);
+    const legacyCase = await runFolderCase(`/api/system/img/${legacyAvatarId}.png`, {
+      legacyAvatarId
+    });
+    await expect(legacyCase.run()).resolves.toBeUndefined();
     expect(deleteSandboxesSpy).not.toHaveBeenCalled();
-    expect(legacyCase.obTxSpy).not.toHaveBeenCalled();
+    expect(legacyCase.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(legacyCase.obTxSpy.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope', 'commit');
+    const deleteTxLog = legacyCase.txLogs[0] ?? [];
+    expect(deleteTxLog.some((s) => s.includes('delete from `images`'))).toBe(true);
+    expect(deleteTxLog.some((s) => s.includes('delete from `agent_skills_versions`'))).toBe(true);
+    expect(deleteTxLog.some((s) => s.includes('delete from `resource_permissions`'))).toBe(true);
+    expect(deleteTxLog.some((s) => s.includes('delete from `agent_skills`'))).toBe(true);
+    expect(legacyCase.imagesById.size).toBe(0);
+
+    // 事务后续删除失败时，同事务内删除的头像记录必须回滚恢复
+    const rollbackAvatarId = createEntityId();
+    const rollbackCase = await runFolderCase(`/api/system/img/${rollbackAvatarId}.png`, {
+      legacyAvatarId: rollbackAvatarId,
+      failOnSql: (sqlText) =>
+        sqlText.includes('delete from `agent_skills`')
+          ? new Error('simulated skill delete failure')
+          : undefined
+    });
+    await expect(rollbackCase.run()).rejects.toThrow('simulated skill delete failure');
+    expect(rollbackCase.obTxSpy).toHaveBeenCalledTimes(1);
+    expect(rollbackCase.imagesById.has(rollbackAvatarId)).toBe(true);
   });
 
   it.each([
@@ -691,6 +753,11 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     {
       label: 'S3 avatar, empty chat',
       avatar: '/api/system/img/avatar/team/my-avatar.png',
+      populated: false
+    },
+    {
+      label: 'legacy avatar, empty chat',
+      avatar: `/api/system/img/${createEntityId()}.png`,
       populated: false
     },
     { label: 'no avatar, populated chat', avatar: null, populated: true },

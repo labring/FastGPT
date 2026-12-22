@@ -1,12 +1,13 @@
 import { sql } from 'kysely';
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
@@ -24,7 +25,8 @@ import { TimerLockRepoToken } from '@fastgpt/dal/db/repos/timerLock/repo';
 import { DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/timerLock/repo.type';
 import {
   TimerLockCollectionName,
-  timerLockMongoCollection
+  timerLockMongoCollection,
+  type TimerLockMongoDoc
 } from '../../../../db/repos/timerLock/mongo/schema';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import {
@@ -680,21 +682,60 @@ describe('TimerLockRepository dual-engine live contract (MongoDB + optional Ocea
           await expireBeforeReadback(staleTimerId, 'tok-preempt', 'preempt');
           expect((await repo.findById({ id: staleId }))?.ownerToken).toBe('tok-preempt');
         });
+      }
 
-        it('fails closed on oversized ttlMs instead of writing expired_time = NULL', async () => {
-          const timerId = 'ttl-overflow-lock';
+      it('enforces shared MAX_UTC_TIMESTAMP_OFFSET_MS TTL boundary identically across MongoDB and OceanBase', async () => {
+        const maxTimerId = 'ttl-boundary-max-lock';
+        const serverBefore =
+          ctx.dialect === 'mongo'
+            ? await getCurrentMongoServerTime(timerLockMongoCollection)
+            : (
+                await sql<{ now: Date }>`SELECT UTC_TIMESTAMP(3) AS now`.execute(
+                  getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' })
+                )
+              ).rows[0].now;
+        const acquired = await repo.tryAcquire({
+          data: { timerId: maxTimerId, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS, ownerToken: 'tok-max' }
+        });
+        expect(acquired).not.toBeNull();
+        expect(acquired?.expiredTime).toBeInstanceOf(Date);
+        expect(acquired!.expiredTime.getTime()).toBeGreaterThanOrEqual(
+          serverBefore.getTime() + MAX_UTC_TIMESTAMP_OFFSET_MS - 5_000
+        );
+        expect(await repo.findByTimerId({ timerId: maxTimerId })).toMatchObject({
+          _id: acquired!._id,
+          timerId: maxTimerId,
+          ownerToken: 'tok-max'
+        });
+        expect(await repo.releaseByOwner({ timerId: maxTimerId, ownerToken: 'tok-max' })).toBe(1);
+
+        const rejectedTimerId = 'ttl-overflow-lock';
+        for (const invalidTtlMs of [MAX_UTC_TIMESTAMP_OFFSET_MS + 1, 1e15]) {
           await expect(
-            repo.tryAcquire({ data: { timerId, ttlMs: 1e15, ownerToken: 'tok-overflow' } })
+            repo.tryAcquire({
+              data: { timerId: rejectedTimerId, ttlMs: invalidTtlMs, ownerToken: 'tok-overflow' }
+            })
           ).rejects.toBeInstanceOf(RangeError);
+        }
+
+        expect(await repo.findByTimerId({ timerId: rejectedTimerId })).toBeNull();
+        if (ctx.dialect === 'oceanbase') {
           const obDb = getOceanBaseExecutor<TimerLockDatabase>({ datasource: 'main' });
           const row = await obDb
             .selectFrom(TimerLockTableName)
             .select(['_id'])
-            .where('timer_id', '=', Buffer.from(timerId, 'utf8'))
+            .where('timer_id', '=', Buffer.from(rejectedTimerId, 'utf8'))
             .executeTakeFirst();
           expect(row).toBeUndefined();
-        });
-      }
+        } else {
+          const boundModel = getDbRuntime().bindMongoModel<
+            TimerLockMongoDoc,
+            Model<TimerLockMongoDoc>
+          >(timerLockMongoCollection);
+          const doc = await boundModel.findOne({ timerId: rejectedTimerId }).lean();
+          expect(doc).toBeNull();
+        }
+      });
 
       it('normalizes IDs, handles CRUD lookups, reads legacy rows without ownerToken, and fails fast on corrupted rows', async () => {
         const lockId = createEntityId();

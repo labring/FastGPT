@@ -11,7 +11,12 @@ import {
   sqlOceanBaseJson,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
-import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import {
+  assertValidTtlMs,
+  PersistedDateSchema,
+  clampQueryLimit,
+  dedupeNonEmptyStrings
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -137,6 +142,7 @@ export class OceanBaseTmpDataRepository
   }): Promise<TmpDataDTO> {
     const executor = this.db(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
     await this.withUniqueConflict(
@@ -166,6 +172,7 @@ export class OceanBaseTmpDataRepository
   }): Promise<TmpDataDTO | null> {
     const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
     const dataIdHash = hashStr(parsed.dataId);
@@ -271,6 +278,7 @@ export class OceanBaseTmpDataRepository
   }): Promise<TmpDataDTO> {
     const writeTx = this.prepareWriteTx(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
 
     const dataIdHash = hashStr(parsed.dataId);
@@ -351,6 +359,7 @@ export class OceanBaseTmpDataRepository
   }): Promise<TmpDataUpdateIfActiveResult> {
     const executor = this.db(tx);
     const parsed = UpdateTmpDataIfActiveWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
 
     const result = await executor
       .updateTable(TmpDataTableName)

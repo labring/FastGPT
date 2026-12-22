@@ -6,6 +6,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -569,19 +570,6 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
           expect(cleanupPlans[0]?.plan).not.toMatch(/TABLE FULL SCAN/i);
         });
 
-        it('fails closed on oversized ttlMs instead of evaluating DATE_SUB to NULL', async () => {
-          const oversizedTtlMs = 1e15;
-          await expect(
-            repo.findByTypeAndKey({ type: 'ttl-overflow', key: 'k1', ttlMs: oversizedTtlMs })
-          ).rejects.toBeInstanceOf(RangeError);
-          await expect(repo.findByKey({ key: 'k1', ttlMs: oversizedTtlMs })).rejects.toBeInstanceOf(
-            RangeError
-          );
-          await expect(
-            repo.deleteExpiredBefore({ ttlMs: oversizedTtlMs, limit: 10 })
-          ).rejects.toBeInstanceOf(RangeError);
-        });
-
         it('round-trips backslash, quote, emoji (2048B), >4KB, and trailing-space keys under NO_BACKSLASH_ESCAPES', async () => {
           const cases = [
             { type: "notice\\type'1", key: "team\\key'1" },
@@ -892,6 +880,68 @@ describe('CountLimitRepository dual-engine live contract (MongoDB + optional Oce
         expect(await repo.findByTypeAndKey({ type: '$createTime', key: '$$NOW' })).toEqual(
           literalRow
         );
+      });
+
+      it('enforces shared MAX_UTC_TIMESTAMP_OFFSET_MS TTL boundary identically across MongoDB and OceanBase', async () => {
+        const type = 'ttl-boundary-type';
+        const key = 'ttl-boundary-key';
+        try {
+          const first = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          });
+          expect(first?.count).toBe(1);
+          const second = await repo.tryIncrement({
+            data: { type, key, delta: 1, maxCount: 5, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS }
+          });
+          expect(second?.count).toBe(2);
+
+          expect(
+            await repo.findByTypeAndKey({ type, key, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS })
+          ).toMatchObject({ type, key, count: 2 });
+          expect(await repo.findByKey({ key, ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS })).toMatchObject([
+            { type, key, count: 2 }
+          ]);
+          expect(
+            await repo.deleteExpiredBefore({ ttlMs: MAX_UTC_TIMESTAMP_OFFSET_MS, limit: 10 })
+          ).toBe(0);
+
+          for (const invalidTtlMs of [MAX_UTC_TIMESTAMP_OFFSET_MS + 1, 1e15]) {
+            await expect(
+              repo.tryIncrement({
+                data: { type, key, delta: 1, maxCount: 5, ttlMs: invalidTtlMs }
+              })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.tryIncrement({
+                data: { type, key, delta: 1, maxCount: 0, ttlMs: invalidTtlMs }
+              })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.findByTypeAndKey({ type, key, ttlMs: invalidTtlMs })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(
+              repo.findByTypeAndKey({ type: '', key: '', ttlMs: invalidTtlMs })
+            ).rejects.toBeInstanceOf(RangeError);
+            await expect(repo.findByKey({ key, ttlMs: invalidTtlMs })).rejects.toBeInstanceOf(
+              RangeError
+            );
+            await expect(repo.findByKey({ key: '', ttlMs: invalidTtlMs })).rejects.toBeInstanceOf(
+              RangeError
+            );
+            await expect(
+              repo.deleteExpiredBefore({ ttlMs: invalidTtlMs, limit: 10 })
+            ).rejects.toBeInstanceOf(RangeError);
+          }
+
+          // 确认拒绝越界 TTL 后数据库内计数未被递增也未被删除
+          expect(await repo.findByTypeAndKey({ type, key })).toMatchObject({
+            type,
+            key,
+            count: 2
+          });
+        } finally {
+          await repo.deleteByKey({ key });
+        }
       });
 
       it('fails fast on corrupted single rows and warns & skips corrupted rows in findByKey', async () => {

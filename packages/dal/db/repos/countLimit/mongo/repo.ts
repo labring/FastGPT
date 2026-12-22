@@ -1,5 +1,5 @@
 import type { ClientSession } from 'mongoose';
-import z from 'zod';
+import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DbTransactionConflictError,
@@ -9,7 +9,7 @@ import {
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { extractMongoProjectedNow } from '../../../mongo/query';
 import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
-import { PersistedDateSchema } from '../../../parse';
+import { assertValidTtlMs, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -24,8 +24,6 @@ import {
 import { countLimitMongoCollection, type CountLimitMongoDoc } from './schema';
 
 const MAX_NON_TX_TRY_INCREMENT_ATTEMPTS = 5;
-
-const PositiveTtlMsSchema = z.number().int().positive();
 
 const COUNT_LIMIT_PROJECTION = {
   _id: 1,
@@ -96,11 +94,11 @@ export class MongoCountLimitRepository
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
     const readOpts = this.readOpts({ tx });
+    const validTtlMs = ttlMs !== undefined ? assertValidTtlMs(ttlMs, { integer: true }) : undefined;
     if (type.length === 0 || key.length === 0) {
       return null;
     }
 
-    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
     const projection =
       validTtlMs !== undefined ? COUNT_LIMIT_PROJECTION_WITH_NOW : COUNT_LIMIT_PROJECTION;
 
@@ -127,11 +125,11 @@ export class MongoCountLimitRepository
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
     const readOpts = this.readOpts({ tx });
+    const validTtlMs = ttlMs !== undefined ? assertValidTtlMs(ttlMs, { integer: true }) : undefined;
     if (key.length === 0) {
       return [];
     }
 
-    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
     const docs = await this.model
       .find(
         {
@@ -387,6 +385,7 @@ export class MongoCountLimitRepository
   }): Promise<CountLimitDomainDTO | null> {
     const txOpts = this.txOpts(tx);
     const parsed = TryIncrementCountLimitWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs, { integer: true });
     if (parsed.maxCount <= 0) {
       return null;
     }
@@ -427,7 +426,7 @@ export class MongoCountLimitRepository
     const validTtlMs =
       validBefore === undefined
         ? ttlMs !== undefined
-          ? PositiveTtlMsSchema.parse(ttlMs)
+          ? assertValidTtlMs(ttlMs, { integer: true })
           : COUNT_LIMIT_TTL_MS
         : undefined;
     if (!Number.isInteger(limit) || limit <= 0) {

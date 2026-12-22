@@ -9,6 +9,44 @@ import { DbRecordCorruptedError } from './errors';
 import type { DbLogger } from './types';
 
 /**
+ * 基于数据库服务端当前时钟的最大安全 TTL / 毫秒偏移（100 年 = `3_153_600_000_000` ms）。
+ * 保证 `DATE_ADD` / `DATE_SUB(UTC_TIMESTAMP(3), ...)` 始终落在 OceanBase `DATETIME(3)` 合法范围
+ * （`1000-01-01 00:00:00.000` .. `9999-12-31 23:59:59.999`），并让 MongoDB 与 OceanBase 接受同一 TTL 边界。
+ */
+export const MAX_UTC_TIMESTAMP_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * 方言无关的 TTL / 毫秒偏移量范围校验（fail-closed 抛 `RangeError`）：
+ * - 默认要求正有限数且 `<= MAX_UTC_TIMESTAMP_OFFSET_MS`；
+ * - `integer: true` 时额外要求 `Number.isInteger(ttlMs)`。
+ * 在 MongoDB 与 OceanBase 读写/清理前统一调用，防止双引擎接受范围或异常类型分叉。
+ */
+export const assertValidTtlMs = (
+  ttlMs: number,
+  {
+    integer = false,
+    label = 'ttlMs'
+  }: {
+    integer?: boolean;
+    label?: string;
+  } = {}
+): number => {
+  if (
+    typeof ttlMs !== 'number' ||
+    !Number.isFinite(ttlMs) ||
+    ttlMs <= 0 ||
+    ttlMs > MAX_UTC_TIMESTAMP_OFFSET_MS ||
+    (integer && !Number.isInteger(ttlMs))
+  ) {
+    const kind = integer ? 'positive integer' : 'positive finite number';
+    throw new RangeError(
+      `${label} must be a ${kind} <= ${MAX_UTC_TIMESTAMP_OFFSET_MS}, got ${ttlMs}`
+    );
+  }
+  return ttlMs;
+};
+
+/**
  * 数据库持久化日期严格校验 Schema：仅接受有效 JS `Date` 实例（MongoDB BSON Date / OceanBase DATETIME），
  * 显式拒绝字符串日期、`null`、`undefined`、`number`、`boolean` 与 `Invalid Date`（`NaN`），
  * 避免 `z.coerce.date()` 将 `null`/`0`/`false` 静默转为 1970-01-01 或掩盖破坏 Mongo TTL 索引的字符串脏行。

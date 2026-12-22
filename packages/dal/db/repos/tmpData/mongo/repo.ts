@@ -13,7 +13,12 @@ import {
   matchesUniqueConflictTarget,
   resolveUniqueIndexNamesForFields
 } from '../../../mongo/errors';
-import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import {
+  assertValidTtlMs,
+  PersistedDateSchema,
+  clampQueryLimit,
+  dedupeNonEmptyStrings
+} from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -135,6 +140,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = this.oid(parsed._id ?? createEntityId());
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
@@ -159,6 +165,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO | null> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const id = this.oid(parsed._id ?? createEntityId());
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
@@ -262,6 +269,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataDTO> {
     const txOpts = this.txOpts(tx);
     const parsed = CreateTmpDataWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
     const { set, unset } = buildSetAndUnsetPayload({
@@ -288,6 +296,7 @@ export class MongoTmpDataRepository
   }): Promise<TmpDataUpdateIfActiveResult> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateTmpDataIfActiveWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs);
     const serverNow = await this.getServerTime();
     const expireAt = new Date(serverNow.getTime() + parsed.ttlMs);
     const { set, unset } = buildSetAndUnsetPayload({

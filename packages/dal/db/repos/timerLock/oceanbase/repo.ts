@@ -9,7 +9,7 @@ import {
   sqlBinaryLikeWithEscape,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { assertValidTtlMs, clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -122,6 +122,7 @@ export class OceanBaseTimerLockRepository
   }): Promise<AcquiredTimerLockDTO | null> {
     const executor = this.db(tx);
     const parsed = AcquireTimerLockWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs, { integer: true });
     const id = parsed._id !== undefined ? this.normalizeId(parsed._id) : createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
 

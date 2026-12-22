@@ -21,6 +21,7 @@ export const CreateTmpDataWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   dataId: z.string().min(1),
   data: z.unknown().optional(),
+  /** 临时记录有效时长（正有限毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
   ttlMs: z.number().finite().positive()
 });
 export type CreateTmpDataWriteInput = z.input<typeof CreateTmpDataWriteSchema>;
@@ -28,6 +29,7 @@ export type CreateTmpDataWriteInput = z.input<typeof CreateTmpDataWriteSchema>;
 export const UpdateTmpDataIfActiveWriteSchema = z.object({
   dataId: z.string().min(1),
   data: z.unknown().optional(),
+  /** 临时记录续期时长（正有限毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
   ttlMs: z.number().finite().positive()
 });
 export type UpdateTmpDataIfActiveWriteInput = z.input<typeof UpdateTmpDataIfActiveWriteSchema>;

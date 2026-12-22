@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import z from 'zod';
+import type z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError } from '../../../errors';
@@ -8,7 +8,7 @@ import {
   OceanBaseRepositoryBase,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { assertValidTtlMs, clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -24,8 +24,6 @@ import { CountLimitTableName, type CountLimitDatabase, type CountLimitOceanBaseR
 
 const MAX_TRY_INCREMENT_ATTEMPTS = 5;
 const TYPE_KEY_UNIQUE_KEY = 'fg_count_limits_type_key';
-
-const PositiveTtlMsSchema = z.number().int().positive();
 
 /** CountLimit 仓储的 OceanBase（Kysely + mysql2）策略实现。 */
 export class OceanBaseCountLimitRepository
@@ -84,11 +82,11 @@ export class OceanBaseCountLimitRepository
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
     const executor = this.readDb({ tx });
+    const validTtlMs = ttlMs !== undefined ? assertValidTtlMs(ttlMs, { integer: true }) : undefined;
     if (type.length === 0 || key.length === 0) {
       return null;
     }
 
-    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
@@ -123,11 +121,11 @@ export class OceanBaseCountLimitRepository
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
     const executor = this.readDb({ tx });
+    const validTtlMs = ttlMs !== undefined ? assertValidTtlMs(ttlMs, { integer: true }) : undefined;
     if (key.length === 0) {
       return [];
     }
 
-    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
     let query = executor
       .selectFrom(CountLimitTableName)
       .select(['_id', 'type', 'key', 'count', 'create_time'])
@@ -281,6 +279,7 @@ export class OceanBaseCountLimitRepository
   }): Promise<CountLimitDomainDTO | null> {
     const writeTx = this.prepareWriteTx(tx);
     const parsed = TryIncrementCountLimitWriteSchema.parse(data);
+    assertValidTtlMs(parsed.ttlMs, { integer: true });
     if (parsed.maxCount <= 0) {
       return null;
     }
@@ -326,7 +325,7 @@ export class OceanBaseCountLimitRepository
     const validTtlMs =
       validBefore === undefined
         ? ttlMs !== undefined
-          ? PositiveTtlMsSchema.parse(ttlMs)
+          ? assertValidTtlMs(ttlMs, { integer: true })
           : COUNT_LIMIT_TTL_MS
         : undefined;
     if (!Number.isInteger(limit) || limit <= 0) {

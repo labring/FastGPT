@@ -21,6 +21,7 @@ import {
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
 } from '../errors';
+import { assertValidTtlMs } from '../parse';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from '../runtime';
 import {
   buildDbTimezoneChunks,
@@ -38,13 +39,6 @@ export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
 export const MAX_OCEANBASE_BIND_PARAMS = 10_000;
-/**
- * 基于 `UTC_TIMESTAMP(3)` 的最大安全毫秒偏移（100 年 = `3_153_600_000_000` ms）。
- * 保证 `DATE_ADD` / `DATE_SUB` 在当前及未来数个世纪内始终落在 OceanBase `DATETIME(3)` 合法范围
- * （`1000-01-01 00:00:00.000` .. `9999-12-31 23:59:59.999`）且 `INTERVAL` 秒数远低于 `BIGINT` 上限，
- * 防止溢出后静默求值为 `NULL`（如写入不可清理的 `expire_at = NULL` 死行）。
- */
-export const MAX_UTC_TIMESTAMP_OFFSET_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 export const OCEANBASE_LIKE_ESCAPE_CHAR = '!' as const;
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
@@ -945,35 +939,40 @@ export const parseOceanBaseTinyIntBoolean = (raw: unknown): unknown => {
 
 /**
  * 构造基于数据库服务端 `UTC_TIMESTAMP(3)` 的毫秒精度增/减偏移 SQL 表达式（匹配连接池 `timezone: 'Z'`）。
- * 使用 `SECOND` + `MICROSECOND` 组合以规避整秒与小数毫秒在部分 OceanBase/MySQL 版本的精度截断。
+ * 拆分为 `DAY` / `SECOND` / `MICROSECOND`（并处理微秒→秒→天进位），避免 SeekDB 1.0.1.0 对
+ * `INTERVAL > 2_147_483_647 SECOND` 触发 1690 `ER_DATA_OUT_OF_RANGE`，同时保留毫秒/微秒精度。
  */
 export const utcTimestampOffsetExpr = (
   offsetMs: number,
   direction: 'add' | 'sub' = 'add'
 ): RawBuilder<Date> => {
-  if (!Number.isFinite(offsetMs) || offsetMs <= 0 || offsetMs > MAX_UTC_TIMESTAMP_OFFSET_MS) {
-    throw new RangeError(
-      `utcTimestampOffsetExpr offsetMs must be a positive finite number <= ${MAX_UTC_TIMESTAMP_OFFSET_MS}, got ${offsetMs}`
-    );
+  assertValidTtlMs(offsetMs, { label: 'utcTimestampOffsetExpr offsetMs' });
+  const MS_PER_SECOND = 1_000;
+  const MS_PER_DAY = 86_400_000;
+  let days = Math.floor(offsetMs / MS_PER_DAY);
+  const remAfterDays = offsetMs - days * MS_PER_DAY;
+  let seconds = Math.floor(remAfterDays / MS_PER_SECOND);
+  let microseconds = Math.round((remAfterDays - seconds * MS_PER_SECOND) * 1_000);
+  if (microseconds === 1_000_000) {
+    microseconds = 0;
+    seconds += 1;
   }
-  const seconds = Math.trunc(offsetMs / 1000);
-  const microseconds = Math.round((offsetMs - seconds * 1000) * 1000);
-  if (direction === 'sub') {
-    if (seconds === 0) {
-      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
-    }
-    if (microseconds === 0) {
-      return sql<Date>`DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
-    }
-    return sql<Date>`DATE_SUB(DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
+  if (seconds === 86_400) {
+    seconds = 0;
+    days += 1;
   }
-  if (seconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${microseconds} MICROSECOND)`;
+
+  const parts: Array<readonly ['DAY' | 'SECOND' | 'MICROSECOND', number]> = [];
+  if (days > 0) parts.push(['DAY', days]);
+  if (seconds > 0) parts.push(['SECOND', seconds]);
+  if (microseconds > 0) parts.push(['MICROSECOND', microseconds]);
+
+  const fn = direction === 'sub' ? 'DATE_SUB' : 'DATE_ADD';
+  let expr = sql<Date>`UTC_TIMESTAMP(3)`;
+  for (const [unit, value] of parts) {
+    expr = sql<Date>`${sql.raw(fn)}(${expr}, INTERVAL ${value} ${sql.raw(unit)})`;
   }
-  if (microseconds === 0) {
-    return sql<Date>`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND)`;
-  }
-  return sql<Date>`DATE_ADD(DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${seconds} SECOND), INTERVAL ${microseconds} MICROSECOND)`;
+  return expr;
 };
 
 /** 解析当前上下文对应的 OceanBase Kysely 执行器（携带 `tx` 时优先走事务连接并忽略只读副本）。 */
