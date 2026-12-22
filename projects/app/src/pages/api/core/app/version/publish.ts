@@ -138,6 +138,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       normalizeToolModelConfig: true
     });
 
+  // 仅在工作流实际引用技能时才声明 AgentSkillRepoToken（混合模式下引用技能仍 fail-closed，无技能普通应用可正常走 Mongo 事务）。
+  const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
+  const saveTxRepos = hasSkillReference
+    ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
+    : [AppRepoToken, AppVersionRepoToken, DatasetRepoToken];
+
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
   const resolveSaveMetadata = async (tx: DbSession) => {
     const draftVersion = await getAppDraftVersion(appId, tx);
@@ -239,7 +245,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         return version;
       },
       {
-        repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+        repos: saveTxRepos,
         timeoutScope: 'commit'
       }
     );
@@ -320,7 +326,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       return version;
     },
     {
-      repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+      repos: saveTxRepos,
       timeoutScope: 'commit'
     }
   );

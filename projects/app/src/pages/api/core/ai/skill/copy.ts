@@ -9,10 +9,10 @@ import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   createSkill,
@@ -31,7 +31,7 @@ import {
   copyLegacyMongoAvatar,
   prepareS3AvatarCopy
 } from '@fastgpt/service/common/file/image/controller';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
   CopySkillBodySchema,
@@ -120,7 +120,26 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   const preassignedSkillId = createEntityId();
   const versionId = createEntityId();
 
-  // Copy the ZIP package and S3 avatar before opening the Mongo transaction. If the transaction fails,
+  // 与 copyLegacyMongoAvatar（及 app/create.ts）判定保持 1:1：仅非 S3 托管的 24-hex 历史图片才纳入 Mongo-only 的 ImageRepoToken。
+  const isManagedS3Avatar = Boolean(S3AvatarSource.extractManagedKey(skill.avatar));
+  const hasLegacyMongoAvatar = (() => {
+    if (!skill.avatar || isManagedS3Avatar) return false;
+    const segments = skill.avatar.split('/');
+    const filename = segments[segments.length - 1];
+    const imageId = filename?.split('.')[0];
+    return Boolean(imageId && isValidEntityId(imageId));
+  })();
+  const copyRepos = [
+    AgentSkillRepoToken,
+    AgentSkillsVersionRepoToken,
+    ResourcePermissionRepoToken,
+    S3TtlRepoToken,
+    ...(hasLegacyMongoAvatar ? [ImageRepoToken] : [])
+  ] as const;
+  // 在写入 S3 技能包与临时头像副本前先核验复制事务方言兼容性，避免混合模式下泄漏孤儿 S3 对象。
+  resolveTransactionDialect(copyRepos);
+
+  // Copy the ZIP package and S3 avatar before opening the transaction. If the transaction fails,
   // temporary S3 TTLs remain and the shared S3 cleanup flow removes the orphan objects.
   // Legacy Mongo binary avatars are copied inside the transaction so aborts roll them back cleanly.
   const storageInfo = await copySkillPackage(sourceVersion.storageKey, {
@@ -197,14 +216,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
       return newId;
     },
     {
-      repos: [
-        AgentSkillRepoToken,
-        AgentSkillsVersionRepoToken,
-        ResourcePermissionRepoToken,
-        S3TtlRepoToken,
-        ImageRepoToken
-      ],
-      timeoutScope: 'commit'
+      repos: copyRepos
     }
   );
 

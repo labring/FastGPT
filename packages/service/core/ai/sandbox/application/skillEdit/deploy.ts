@@ -125,8 +125,7 @@ export async function saveDeploySkillFromSandbox({
           };
         },
         {
-          repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken],
-          timeoutScope: 'commit'
+          repos: [AgentSkillRepoToken, AgentSkillsVersionRepoToken, S3TtlRepoToken]
         }
       );
 

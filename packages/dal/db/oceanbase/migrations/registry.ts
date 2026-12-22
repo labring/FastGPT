@@ -572,5 +572,58 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_user_acct_type_user_idx\` (\`type\`, \`user_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261215_1800_agent_skills',
+    datasource: 'main',
+    description: 'Create agent_skills_versions, agent_skills and agent_skill_categories tables',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`agent_skills_versions\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`skill_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
+  \`version_name\` MEDIUMTEXT NULL,
+  \`storage_key\` MEDIUMTEXT NOT NULL,
+  \`runtime_skills_json\` JSON NULL,
+  \`import_source_json\` JSON NULL,
+  \`created_at\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_asv_skill_ctime_id\` (\`skill_id\`, \`created_at\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`agent_skills\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`parent_id\` VARCHAR(64) NULL,
+  \`type\` VARCHAR(64) NULL,
+  \`inherit_permission\` TINYINT(1) NULL DEFAULT 1,
+  \`source\` VARCHAR(64) NULL,
+  \`name\` MEDIUMTEXT NULL,
+  \`description\` MEDIUMTEXT NULL,
+  \`avatar\` MEDIUMTEXT NULL,
+  \`team_id\` VARCHAR(24) NULL,
+  \`tmb_id\` VARCHAR(64) NULL,
+  \`create_time\` DATETIME(3) NULL,
+  \`update_time\` DATETIME(3) NULL,
+  \`delete_time\` DATETIME(3) NULL,
+  \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (IF(\`delete_time\` IS NOT NULL, 1, 0)) STORED NOT NULL,
+  \`current_version_id\` VARCHAR(24) NULL,
+  \`current_runtime_skills_json\` JSON NULL,
+  \`creation_status\` VARCHAR(64) NULL,
+  \`creation_error\` MEDIUMTEXT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_as_team_del_id\` (\`team_id\`, \`is_deleted\`, \`_id\`),
+  KEY \`fg_as_team_parent_del\` (\`team_id\`, \`parent_id\`, \`is_deleted\`, \`_id\`),
+  KEY \`fg_as_src_team_ctime\` (\`is_deleted\`, \`source\`, \`team_id\`, \`create_time\`, \`_id\`),
+  KEY \`fg_as_src_team_utime\` (\`is_deleted\`, \`source\`, \`team_id\`, \`update_time\`, \`_id\`),
+  KEY \`fg_as_del_src_id\` (\`is_deleted\`, \`source\`, \`_id\`),
+  KEY \`fg_as_pending_create\` (\`creation_status\`, \`source\`, \`delete_time\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`agent_skill_categories\` (
+  \`skill_id\` VARCHAR(24) NOT NULL,
+  \`category\` VARCHAR(64) NOT NULL,
+  \`position\` INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (\`skill_id\`, \`position\`),
+  KEY \`fg_asc_cat_skill\` (\`category\`, \`skill_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

@@ -4,6 +4,7 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { RuntimeSkillMetadataSchema } from '@fastgpt/global/core/ai/skill/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
+import { RuntimeSkillMetadataWriteSchema } from '../_shared/agentSkill';
 
 /** Skill 版本分页查询默认每页条数。 */
 export const DEFAULT_AGENT_SKILLS_VERSION_PAGE_LIMIT = 20;
@@ -76,7 +77,7 @@ export const CreateAgentSkillsVersionWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   versionName: z.string().optional(),
   storageKey: z.string().min(1),
-  runtimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
+  runtimeSkills: z.array(RuntimeSkillMetadataWriteSchema).optional(),
   importSource: AgentSkillsVersionImportSourceWriteSchema.optional(),
   createdAt: PersistedDateSchema.optional()
 });

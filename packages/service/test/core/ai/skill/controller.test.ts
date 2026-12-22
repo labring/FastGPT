@@ -706,7 +706,7 @@ describe('AgentSkill Controller', () => {
         await markSkillSubtreeDeleted(skillId);
         await agentSkillDeleteProcessor({
           data: { teamId: testTeamId, skillId }
-        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+        });
 
         expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
         expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
@@ -986,7 +986,7 @@ describe('AgentSkill Controller', () => {
       try {
         await agentSkillDeleteProcessor({
           data: { teamId: testTeamId, skillId: String(folder._id) }
-        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+        });
 
         expect(sandboxCleanupSpy).toHaveBeenCalledExactlyOnceWith([childSkillId]);
         expect(removeAvatarSpy).toHaveBeenCalledWith(childAvatar, expect.anything());
@@ -997,7 +997,7 @@ describe('AgentSkill Controller', () => {
         await expect(
           agentSkillDeleteProcessor({
             data: { teamId: testTeamId, skillId: String(folder._id) }
-          } as Parameters<typeof agentSkillDeleteProcessor>[0])
+          })
         ).resolves.toBeUndefined();
 
         // 消费的非枚举字段（avatar）损坏时不得吞错当“不存在”，必须抛回队列触发重试
@@ -1022,7 +1022,7 @@ describe('AgentSkill Controller', () => {
         await expect(
           agentSkillDeleteProcessor({
             data: { teamId: testTeamId, skillId: String(brokenFolder._id) }
-          } as Parameters<typeof agentSkillDeleteProcessor>[0])
+          })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         // 抛错后不应把未清理的软删记录误判为已完成
         expect(await findAgentSkillById(brokenFolder._id)).not.toBeNull();
@@ -1037,7 +1037,7 @@ describe('AgentSkill Controller', () => {
           );
         await agentSkillDeleteProcessor({
           data: { teamId: testTeamId, skillId: String(brokenFolder._id) }
-        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+        });
         expect(await findAgentSkillById(brokenFolder._id)).toBeNull();
         expect(await findAgentSkillById(brokenChildId)).toBeNull();
       } finally {

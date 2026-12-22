@@ -4,7 +4,10 @@ import { defineRepoToken } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from './oceanbaseExplainTestHelpers';
+import {
+  assertOceanBaseExplainEntries,
+  createOceanBaseExplainCapture
+} from './oceanbaseExplainTestHelpers';
 
 type DemoDatabase = {
   demo_items: {
@@ -132,5 +135,278 @@ describe('createOceanBaseExplainCapture', () => {
         throw sameMessageError;
       })
     ).rejects.toBe(sameMessageError);
+  });
+});
+
+describe('assertOceanBaseExplainEntries', () => {
+  it('validates count, prefix, sqlIncludes/sqlExcludes, rejects TABLE FULL SCAN, and anchors table/alias scans', async () => {
+    const { db } = createMockOceanBaseKysely((query) => {
+      if (query.sql.startsWith('EXPLAIN ')) {
+        return {
+          rows: [
+            { 'Query Plan': '|0 |NESTED-LOOP OUTER JOIN|' },
+            { 'Query Plan': '|1 | TABLE GET | agent_skills |' },
+            { 'Query Plan': '|2 | TABLE RANGE SCAN | agent_skill_categories(PRIMARY) |' }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(async () => {
+      await db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute();
+    });
+
+    await assertOceanBaseExplainEntries({
+      captured,
+      explainQueries,
+      label: 'join ok',
+      rules: [
+        {
+          sqlPrefix: 'select',
+          sqlIncludes: /where `name` = \?/i,
+          sqlExcludes: /left\s+join/i,
+          scans: [
+            { table: 'agent_skills', index: 'PRIMARY' },
+            { table: 'agent_skill_categories', index: 'PRIMARY' }
+          ],
+          label: 'join ok'
+        }
+      ]
+    });
+
+    // 目标表名不匹配时即使其他表命中 PRIMARY 也必须失败，且不放行带后缀的同名表
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries,
+        label: 'wrong table',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skill', index: 'PRIMARY' }],
+            label: 'wrong table'
+          }
+        ]
+      })
+    ).rejects.toThrow(/scan agent_skill using PRIMARY/);
+
+    // 显式排除 SQL 模式生效
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries,
+        label: 'excluded sql',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            sqlExcludes: /demo_items/i,
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'excluded sql'
+          }
+        ]
+      })
+    ).rejects.toThrow(/not to match/);
+
+    // 空 scans 规则必须 fail-closed
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries,
+        label: 'empty scans',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [],
+            label: 'empty scans'
+          }
+        ]
+      })
+    ).rejects.toThrow(/at least one table\/index scan rule/);
+
+    // TABLE FULL SCAN 与语句数量不匹配均必须拒绝
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          { sql: 'select 1', plan: '|0 |TABLE FULL SCAN | agent_skills |' }
+        ],
+        label: 'full scan',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'full scan'
+          }
+        ]
+      })
+    ).rejects.toThrow(/avoid TABLE FULL SCAN/);
+
+    // TABLE GET 带二级索引括号语法且严格锚定表别名
+    await assertOceanBaseExplainEntries({
+      captured,
+      explainQueries: async () => [
+        {
+          sql: 'select 1',
+          plan: '|0 |TABLE GET | r(fg_demo_key, REVERSE) |'
+        }
+      ],
+      label: 'secondary get alias',
+      rules: [
+        {
+          sqlPrefix: 'select',
+          scans: [{ table: 'r', index: 'fg_demo_key' }],
+          label: 'secondary get alias'
+        }
+      ]
+    });
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          {
+            sql: 'select 1',
+            plan: '|0 |TABLE RANGE SCAN | other_table(fg_demo_key) |'
+          }
+        ],
+        label: 'wrong table secondary',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'fg_demo_key' }],
+            label: 'wrong table secondary'
+          }
+        ]
+      })
+    ).rejects.toThrow(/scan agent_skills using fg_demo_key/);
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [],
+        label: 'count mismatch',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'count mismatch'
+          }
+        ]
+      })
+    ).rejects.toThrow(/capture 1 non-INSERT SQL statements, got 0/);
+  });
+
+  it('rejects empty rules, empty table/index names, undeclared extra scans, and ignores Outputs & filters text', async () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const { captureNonTx } = createOceanBaseExplainCapture<DemoDatabase>({
+      executor: db,
+      repoToken: DemoRepoToken
+    });
+    const captured = await captureNonTx(async () => {
+      await db.selectFrom('demo_items').select('_id').where('name', '=', 'alpha').execute();
+    });
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [],
+        label: 'empty rules',
+        rules: []
+      })
+    ).rejects.toThrow(/at least one EXPLAIN rule/);
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [{ sql: 'select 1', plan: '|0 |TABLE GET | agent_skills |' }],
+        label: 'empty table',
+        rules: [{ sqlPrefix: 'select', scans: [{ table: '  ', index: 'PRIMARY' }], label: 'empty' }]
+      })
+    ).rejects.toThrow(/table name to be non-empty/);
+
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [{ sql: 'select 1', plan: '|0 |TABLE GET | agent_skills |' }],
+        label: 'empty index',
+        rules: [
+          { sqlPrefix: 'select', scans: [{ table: 'agent_skills', index: [''] }], label: 'empty' }
+        ]
+      })
+    ).rejects.toThrow(/index name.*to be non-empty/);
+
+    // 截断 Outputs & filters 之后文本，避免注释/过滤器里的 TABLE FULL SCAN 伪造失败或伪造命中
+    await assertOceanBaseExplainEntries({
+      captured,
+      explainQueries: async () => [
+        {
+          sql: 'select 1',
+          plan: [
+            '|0 |TABLE RANGE SCAN | agent_skills(fg_as_team_del_id) |',
+            'Outputs & filters:',
+            '  comment mentions TABLE FULL SCAN and TABLE GET | fake_table |'
+          ].join('\n')
+        }
+      ],
+      label: 'outputs truncated',
+      rules: [
+        {
+          sqlPrefix: 'select',
+          scans: [{ table: 'agent_skills', index: 'fg_as_team_del_id' }],
+          label: 'outputs truncated'
+        }
+      ]
+    });
+
+    // 计划树外的非算子文本不能通过断言
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          {
+            sql: 'select 1',
+            plan: 'TABLE GET | agent_skills(PRIMARY) |'
+          }
+        ],
+        label: 'non-tree line rejected',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'non-tree line rejected'
+          }
+        ]
+      })
+    ).rejects.toThrow(/at least one scan operator/);
+
+    // 计划树出现未声明的额外扫描算子必须失败
+    await expect(
+      assertOceanBaseExplainEntries({
+        captured,
+        explainQueries: async () => [
+          {
+            sql: 'select 1',
+            plan: [
+              '|0 |NESTED-LOOP OUTER JOIN | |',
+              '|1 | TABLE GET | agent_skills |',
+              '|2 | TABLE RANGE SCAN | extra_table(PRIMARY) |'
+            ].join('\n')
+          }
+        ],
+        label: 'undeclared scan',
+        rules: [
+          {
+            sqlPrefix: 'select',
+            scans: [{ table: 'agent_skills', index: 'PRIMARY' }],
+            label: 'undeclared scan'
+          }
+        ]
+      })
+    ).rejects.toThrow(/undeclared/);
   });
 });
