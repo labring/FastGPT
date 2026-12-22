@@ -1,11 +1,10 @@
-import { ServerResponse } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { LocaleList, type localeType } from '@fastgpt/global/common/i18n/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
 import { createApiI18n } from '@fastgpt/service/common/i18n/request';
-import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   MAX_SYNC_DELETE_AFFECTED_ROWS,
   SyncDeleteLimitExceededError
@@ -25,19 +24,6 @@ const expectedMessages: Record<localeType, string> = {
   'tr-TR':
     'Tek seferde silinecek ilgili kayıt sayısı çok fazla. Değişiklik yapılmadan işlem iptal edildi; silme kapsamını daraltıp tekrar deneyin.',
   ar: 'عدد السجلات المرتبطة المراد حذفها دفعة واحدة كبير جدًا. تم إلغاء العملية دون أي تغيير؛ يرجى تقليل نطاق الحذف والمحاولة مرة أخرى.'
-};
-
-const createHttpObjects = (headers: Record<string, string> = {}) => {
-  const req = { headers } as NodeApiRequest;
-  const baseRes = new ServerResponse(req);
-  vi.spyOn(baseRes, 'write').mockReturnValue(true);
-  vi.spyOn(baseRes, 'setHeader').mockReturnThis();
-  vi.spyOn(baseRes, 'getHeader').mockReturnValue(undefined);
-  const res: NodeApiResponse = Object.assign(baseRes, {
-    status: vi.fn<NodeApiResponse['status']>().mockReturnThis(),
-    json: vi.fn<NodeApiResponse['json']>()
-  });
-  return { req, res };
 };
 
 describe('SyncDeleteLimitExceededError', () => {
@@ -77,7 +63,7 @@ describe('SyncDeleteLimitExceededError', () => {
   it.each(LocaleList)(
     'maps to real HTTP 400 with translated display message via jsonRes for %s',
     async (locale) => {
-      const http = createHttpObjects({ cookie: `NEXT_LOCALE=${locale}` });
+      const http = createNextHttpContext({ headers: { cookie: `NEXT_LOCALE=${locale}` } });
       const error = new SyncDeleteLimitExceededError({
         operation: 'deleteAppsImmediate',
         actualRows: MAX_SYNC_DELETE_AFFECTED_ROWS + 1
@@ -87,15 +73,13 @@ describe('SyncDeleteLimitExceededError', () => {
         jsonRes(http.res, { code: 500, error });
       });
 
-      expect(http.res.status).toHaveBeenCalledWith(400);
-      const payload = vi.mocked(http.res.json).mock.calls.at(-1)?.[0] as {
-        code: number;
-        message: string;
-      };
-      expect(payload.code).toBe(400);
-      expect(payload.message).toBe(expectedMessages[locale]);
-      expect(payload.message).not.toContain('deleteAppsImmediate');
-      expect(payload.message).not.toBe(expectedDisplayKey);
+      expect(http.res.statusCode).toBe(400);
+      expect(http.res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 400,
+          message: expectedMessages[locale]
+        })
+      );
     }
   );
 });

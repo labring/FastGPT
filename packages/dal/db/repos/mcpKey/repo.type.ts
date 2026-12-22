@@ -48,8 +48,16 @@ export const McpKeyNameReadSchema = McpKeyReadSchema.pick({
 export type McpKeyNameDTO = z.infer<typeof McpKeyNameReadSchema>;
 
 /**
+ * 同步删除预检 `countByTeamAndApps` 单次调用允许传入的有效去重应用 ID 上限。
+ * 调用方需先满足同步删除的父子行总量上限；仓储将整组输入放在同一条聚合查询内一次统计，
+ * 避免按 500 分片导致的跨片不同快照与逐 Key 行回传放大。
+ */
+export const MAX_MCP_KEY_DELETE_IMPACT_APP_IDS = 1000;
+
+/**
  * 按团队与多个应用 ID 统计 MCP Key 与绑定应用子行清理量（供同步删前限额校验）：
- * `keyCount` 为跨全部 appIds chunk 去重后的唯一父 Key 数，`appRefCount` 为实际匹配的绑定子行总数。
+ * `keyCount` 为整组输入命中范围内的唯一父 Key 数，`appRefCount` 为实际匹配的绑定子行总数
+ * （同一 Key 重复绑定同一应用按真实条数累计）。
  */
 export const McpKeyDeleteImpactReadSchema = z.object({
   keyCount: z.number().int().nonnegative(),
@@ -128,7 +136,8 @@ export type McpKeyRepository = {
   }) => Promise<number>;
   /**
    * 统计指定团队下多个应用命中的 MCP Key 清理影响（由同步删前限额校验使用）。
-   * `keyCount` 为跨全部 appIds chunk 去重后的唯一父 Key 数，与 `removeAppsFromTeam` 返回的唯一 Key 数口径一致；
+   * `appIds` 经 24-hex 归一与去重后最多 `MAX_MCP_KEY_DELETE_IMPACT_APP_IDS` 个，超限抛 `RangeError`；
+   * 整组输入在数据库内以单条聚合查询一次统计，保证同快照口径：`keyCount` 为唯一父 Key 数，
    * `appRefCount` 为实际匹配的绑定子行总数（同一 Key 重复绑定同一应用按真实条数累计）。
    */
   countByTeamAndApps: (params: {

@@ -9,6 +9,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateMcpKeyWriteSchema,
+  MAX_MCP_KEY_DELETE_IMPACT_APP_IDS,
   McpKeyDeleteImpactReadSchema,
   McpKeyNameReadSchema,
   McpKeyReadSchema,
@@ -629,32 +630,33 @@ export class OceanBaseMcpKeyRepository
     useReadReplica?: boolean;
   }): Promise<McpKeyDeleteImpactDTO> {
     const executor = this.readDb({ tx, useReadReplica });
-    const normalizedTeamId = this.tryNormalizeId(teamId);
     const validAppIds = toUniqueEntityIds(appIds);
+    if (validAppIds.length > MAX_MCP_KEY_DELETE_IMPACT_APP_IDS) {
+      throw new RangeError(
+        `countByTeamAndApps appIds length ${validAppIds.length} exceeds limit ${MAX_MCP_KEY_DELETE_IMPACT_APP_IDS}`
+      );
+    }
+    const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedTeamId === null || validAppIds.length === 0) {
       return { keyCount: 0, appRefCount: 0 };
     }
 
-    const matchedKeyIds = new Set<string>();
-    let appRefCount = 0;
-    for (const chunk of this.chunkBatch(validAppIds)) {
-      // 单条 SQL 同时取跨片快照一致的父 Key 与子绑定：父行按 key_id 分组去重，跨片再合并唯一 ID。
-      // 子表按实际匹配行计数（同一 Key 重复绑定同一应用按真实条数累计，与 removeAppsFromTeam 删除成本一致）。
-      const rows = await executor
-        .selectFrom(McpKeyTableName)
-        .innerJoin(McpKeyAppTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
-        .select([`${McpKeyTableName}._id`, (eb) => eb.fn.countAll<string>().as('app_count')])
-        .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
-        .where(`${McpKeyAppTableName}.app_id`, 'in', chunk)
-        .groupBy(`${McpKeyTableName}._id`)
-        .execute();
-      for (const row of rows) {
-        matchedKeyIds.add(row._id);
-        appRefCount += Number(row.app_count);
-      }
-    }
+    // 单条 SQL 在一次快照内同时统计唯一父 Key 与匹配绑定子行数，返回单行计数。
+    const row = await executor
+      .selectFrom(McpKeyTableName)
+      .innerJoin(McpKeyAppTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
+      .select([
+        (eb) => eb.fn.count<string>(`${McpKeyTableName}._id`).distinct().as('key_count'),
+        (eb) => eb.fn.countAll<string>().as('app_ref_count')
+      ])
+      .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
+      .where(`${McpKeyAppTableName}.app_id`, 'in', validAppIds)
+      .executeTakeFirstOrThrow();
     return this.parseRow(
-      { keyCount: matchedKeyIds.size, appRefCount },
+      {
+        keyCount: Number(row.key_count),
+        appRefCount: Number(row.app_ref_count)
+      },
       McpKeyDeleteImpactReadSchema
     );
   }
