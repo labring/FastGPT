@@ -1244,64 +1244,79 @@ describe('worker/utils WorkerPool', () => {
   it.each(['execution_timeout', 'cancelled'] as const)(
     '%s 终止线程时等待 terminate 完成后再释放额度并派发等待任务',
     async (mode) => {
-      const pool = createPool<
-        { simple: true; payload: string; delayMs?: number; resourceBytes: number },
-        { payload: string }
-      >({
-        name: WorkerNameEnum.readFile,
-        maxReservedThreads: 2,
-        taskTimeoutMs: mode === 'execution_timeout' ? 30 : 1000,
-        logger: createLogger(),
-        resourcePolicy: {
-          getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
-          getResourceSnapshot: () => ({
-            availableResourceBytes: 100,
-            maximumTaskResourceBytes: 100
-          }),
-          queueTimeoutMs: 1000
+      if (mode === 'execution_timeout') vi.useFakeTimers();
+      let terminate: ReturnType<typeof vi.spyOn> | undefined;
+      try {
+        const pool = createPool<
+          { simple: true; payload: string; delayMs?: number; resourceBytes: number },
+          { payload: string }
+        >({
+          name: WorkerNameEnum.readFile,
+          maxReservedThreads: 2,
+          taskTimeoutMs: mode === 'execution_timeout' ? 30 : 1000,
+          logger: createLogger(),
+          resourcePolicy: {
+            getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
+            getResourceSnapshot: () => ({
+              availableResourceBytes: 100,
+              maximumTaskResourceBytes: 100
+            }),
+            queueTimeoutMs: 1000
+          }
+        });
+
+        const controller = new AbortController();
+        const first = pool.run(
+          { simple: true, payload: 'first', delayMs: 10_000, resourceBytes: 80 },
+          undefined,
+          mode === 'cancelled' ? { signal: controller.signal } : undefined
+        );
+        const worker = pool.workerQueue[0]?.worker;
+        expect(worker).toBeDefined();
+        const originalTerminate = worker!.terminate.bind(worker!);
+        let releaseTerminate!: () => void;
+        terminate = vi.spyOn(worker!, 'terminate').mockImplementation(
+          () =>
+            new Promise<number>((resolve) => {
+              releaseTerminate = () => {
+                void originalTerminate().then(resolve);
+              };
+            })
+        );
+
+        const second = pool.run({
+          simple: true,
+          payload: 'second',
+          delayMs: 40,
+          resourceBytes: 80
+        });
+        expect(pool.waitQueue).toHaveLength(1);
+        expect(pool.workerQueue).toHaveLength(1);
+
+        if (mode === 'cancelled') {
+          controller.abort(new Error('cancelled by client'));
+          await expect(first).rejects.toThrow('cancelled by client');
+        } else {
+          const firstResult = expect(first).rejects.toMatchObject({
+            name: 'WorkerTaskExecutionTimeoutError'
+          });
+          await vi.advanceTimersByTimeAsync(30);
+          await firstResult;
         }
-      });
 
-      const controller = new AbortController();
-      const first = pool.run(
-        { simple: true, payload: 'first', delayMs: 10_000, resourceBytes: 80 },
-        undefined,
-        mode === 'cancelled' ? { signal: controller.signal } : undefined
-      );
-      const worker = pool.workerQueue[0]?.worker;
-      expect(worker).toBeDefined();
-      const originalTerminate = worker!.terminate.bind(worker!);
-      let releaseTerminate!: () => void;
-      const terminate = vi.spyOn(worker!, 'terminate').mockImplementation(
-        () =>
-          new Promise<number>((resolve) => {
-            releaseTerminate = () => {
-              void originalTerminate().then(resolve);
-            };
-          })
-      );
+        // 旧线程尚未退出前，双槽位池不得绕过额度提前派发等待任务。
+        expect(pool.workerQueue).toHaveLength(0);
+        expect(pool.reservedResourceBytes).toBe(80);
+        expect(pool.waitQueue).toHaveLength(1);
 
-      const second = pool.run({ simple: true, payload: 'second', resourceBytes: 80 });
-      expect(pool.waitQueue).toHaveLength(1);
-      expect(pool.workerQueue).toHaveLength(1);
-
-      if (mode === 'cancelled') {
-        controller.abort(new Error('cancelled by client'));
-        await expect(first).rejects.toThrow('cancelled by client');
-      } else {
-        await expect(first).rejects.toMatchObject({ name: 'WorkerTaskExecutionTimeoutError' });
+        releaseTerminate();
+        await expect(second).resolves.toEqual({ payload: 'second' });
+        expect(pool.reservedResourceBytes).toBe(0);
+        expect(pool.waitQueue).toHaveLength(0);
+      } finally {
+        terminate?.mockRestore();
+        vi.useRealTimers();
       }
-
-      // 旧线程尚未退出前，双槽位池不得绕过额度提前派发等待任务。
-      expect(pool.workerQueue).toHaveLength(0);
-      expect(pool.reservedResourceBytes).toBe(80);
-      expect(pool.waitQueue).toHaveLength(1);
-
-      releaseTerminate();
-      await expect(second).resolves.toEqual({ payload: 'second' });
-      expect(pool.reservedResourceBytes).toBe(0);
-      expect(pool.waitQueue).toHaveLength(0);
-      terminate.mockRestore();
     }
   );
 
