@@ -262,12 +262,14 @@ export class MongoDatasetTrainingPauseRepository
     if (paused) return false;
 
     const inActiveTx = this.isInActiveTransaction(txOpts);
+    const activeStatuses = DatasetCollectionTrainingPausedStatusSchema.options;
     let attempts = 0;
     while (attempts < (inActiveTx ? 1 : 2)) {
       attempts += 1;
       try {
         await this.model.updateOne(
-          { _id: teamOid, status: { $exists: false } },
+          // `status: null` 同时命中字段缺失与显式 null，与两端「非活跃状态即无决定」的读语义对齐。
+          { _id: teamOid, status: null },
           {
             $inc: { gateVersion: 1 },
             $setOnInsert: { teamId: teamOid, version: 0 }
@@ -284,7 +286,7 @@ export class MongoDatasetTrainingPauseRepository
             );
           }
           const active = await this.model
-            .findOne({ _id: teamOid, status: { $exists: true } }, { _id: 1 }, readOpts)
+            .findOne({ _id: teamOid, status: { $in: activeStatuses } }, { _id: 1 }, readOpts)
             .lean();
           if (active) return false;
           continue;

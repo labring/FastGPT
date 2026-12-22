@@ -60,7 +60,7 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       authToken: true,
       authApiKey: true
     });
-    await assertDatasetCollectionWritableDuringSync({
+    const observedTrainingPause = await assertDatasetCollectionWritableDuringSync({
       teamId,
       datasetId: String(collection.datasetId),
       collectionId
@@ -138,6 +138,7 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       datasetId: String(dataset._id),
       collectionId,
       teamPoints: { totalPoints: planStatus.totalPoints, usedPoints: planStatus.usedPoints },
+      ...(observedTrainingPause ? { observedTrainingPause } : {}),
       indexStatus: supportVlm
         ? DatasetDataIndexStageEnum.imageParse
         : DatasetDataIndexStageEnum.index,

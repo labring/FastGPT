@@ -59,6 +59,56 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
     await ctx.clearAll();
   });
 
+  const insertRawPauseRow = async ({
+    id,
+    teamId,
+    status,
+    pausedAt,
+    version,
+    gateVersion,
+    omitOptionalFields = false
+  }: {
+    id?: string;
+    teamId: string;
+    status: 'paused_unpaid' | 'paused_capacity' | null | undefined;
+    pausedAt: Date | null | undefined;
+    version: number;
+    gateVersion: number;
+    omitOptionalFields?: boolean;
+  }) => {
+    const validTeamId = /^[0-9a-fA-F]{24}$/.test(teamId);
+    const rowId = id ?? (validTeamId ? teamId : createEntityId());
+    if (ctx.dialect === 'mongo') {
+      const row: Record<string, unknown> = {
+        // 团队暂停记录按团队 ID 作为主键；异常团队 ID 行仅用于验证恢复扫描跳过异常记录。
+        _id: new Types.ObjectId(rowId),
+        teamId: validTeamId ? new Types.ObjectId(teamId) : teamId,
+        version,
+        gateVersion
+      };
+      if (!omitOptionalFields) {
+        row.status = status;
+        row.pausedAt = pausedAt;
+      }
+      await ctx.insertRawRow({
+        table: DatasetTrainingPauseCollectionName,
+        row
+      });
+      return;
+    }
+    await ctx.insertRawRow({
+      table: DatasetTrainingPauseTableName,
+      row: {
+        _id: rowId,
+        team_id: teamId,
+        status: status ?? null,
+        paused_at: pausedAt ?? null,
+        version,
+        gate_version: gateVersion
+      }
+    });
+  };
+
   it('records, touches, clears versioned pause decisions and locks training gate', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
@@ -336,6 +386,159 @@ describe.each(backends)('DatasetTrainingPauseRepository contract ($name)', (back
       version: 1
     });
     expect(await Array.fromAsync(repo.iterateTrainingPauseTeamIds())).toEqual([otherTeamId]);
+  });
+
+  it('treats explicit null and missing fields as no decision and locks gate in external tx', async () => {
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const rows = [
+      { name: 'missing fields', omitOptionalFields: true },
+      { name: 'explicit null', omitOptionalFields: false }
+    ];
+
+    for (const { omitOptionalFields } of rows) {
+      const teamId = createEntityId();
+      await insertRawPauseRow({
+        teamId,
+        status: omitOptionalFields ? undefined : null,
+        pausedAt: omitOptionalFields ? undefined : null,
+        version: 2,
+        gateVersion: 5,
+        omitOptionalFields
+      });
+
+      expect(await repo.findTeamTrainingPause({ teamId })).toBeUndefined();
+      const initialState = await repo.findTeamTrainingPauseState({ teamId });
+      expect(initialState).toStrictEqual({ version: 2, gateVersion: 5 });
+      expect(Object.prototype.hasOwnProperty.call(initialState, 'status')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(initialState, 'pausedAt')).toBe(false);
+
+      await expect(runInTransaction((tx) => repo.lockTrainingGate({ teamId, tx }))).resolves.toBe(
+        true
+      );
+      expect(await repo.findTeamTrainingPauseState({ teamId })).toStrictEqual({
+        version: 2,
+        gateVersion: 6
+      });
+      expect(await repo.lockTrainingGate({ teamId })).toBe(true);
+      expect(await repo.findTeamTrainingPauseState({ teamId })).toStrictEqual({
+        version: 2,
+        gateVersion: 7
+      });
+    }
+
+    const clearedTeamId = createEntityId();
+    await insertRawPauseRow({
+      teamId: clearedTeamId,
+      status: 'paused_unpaid',
+      pausedAt,
+      version: 1,
+      gateVersion: 0
+    });
+    expect(
+      await repo.clearTrainingPause({
+        teamId: clearedTeamId,
+        status: 'paused_unpaid',
+        pausedAt,
+        version: 1
+      })
+    ).toBe(true);
+    const clearedState = await repo.findTeamTrainingPauseState({ teamId: clearedTeamId });
+    expect(clearedState).toStrictEqual({ version: 1, gateVersion: 0 });
+  });
+
+  it('skips corrupted team IDs during recovery scan and continues paginating', async () => {
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const validTeamIds = Array.from({ length: 200 }, () => createEntityId());
+    const invalidTeamIds = ['0bad-team-id-1', 'zzzz-not-hex-id'];
+    const allTeamIds = [...validTeamIds, ...invalidTeamIds];
+    if (ctx.dialect === 'oceanbase') {
+      const executor = getOceanBaseExecutor<DatasetTrainingPauseDatabase>({
+        datasource: 'main',
+        useReadReplica: false
+      });
+      const rows: DatasetTrainingPauseDatabase[typeof DatasetTrainingPauseTableName][] =
+        allTeamIds.map((teamId) => ({
+          _id: /^[0-9a-fA-F]{24}$/.test(teamId) ? teamId : createEntityId(),
+          team_id: teamId,
+          status: 'paused_unpaid',
+          paused_at: pausedAt,
+          version: 1,
+          gate_version: 0
+        }));
+      for (let offset = 0; offset < rows.length; offset += 200) {
+        await executor
+          .insertInto(DatasetTrainingPauseTableName)
+          .values(rows.slice(offset, offset + 200))
+          .execute();
+      }
+    } else {
+      for (const teamId of allTeamIds) {
+        await insertRawPauseRow({
+          teamId,
+          status: 'paused_unpaid',
+          pausedAt,
+          version: 1,
+          gateVersion: 0
+        });
+      }
+    }
+
+    const scanned = await Array.fromAsync(repo.iterateTrainingPauseTeamIds());
+    expect(scanned).toHaveLength(validTeamIds.length);
+    expect([...scanned].sort()).toEqual([...validTeamIds].sort());
+  });
+
+  it('supports BIGINT-sized version and gateVersion counters across int32 boundary', async () => {
+    const versionBoundaryTeamId = createEntityId();
+    const gateBoundaryTeamId = createEntityId();
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    await insertRawPauseRow({
+      teamId: versionBoundaryTeamId,
+      status: null,
+      pausedAt: null,
+      version: 2_147_483_647,
+      gateVersion: 0
+    });
+    await insertRawPauseRow({
+      teamId: gateBoundaryTeamId,
+      status: null,
+      pausedAt: null,
+      version: 2_147_483_647,
+      gateVersion: 2_147_483_647
+    });
+
+    expect(await repo.lockTrainingGate({ teamId: gateBoundaryTeamId })).toBe(true);
+    expect(await repo.findTeamTrainingPauseState({ teamId: gateBoundaryTeamId })).toStrictEqual({
+      version: 2_147_483_647,
+      gateVersion: 2_147_483_648
+    });
+
+    const decision = await repo.setTeamTrainingPause({
+      teamId: versionBoundaryTeamId,
+      status: 'paused_unpaid',
+      pausedAt
+    });
+    expect(decision).toEqual({
+      status: 'paused_unpaid',
+      pausedAt,
+      version: 2_147_483_648
+    });
+    if (!decision) throw new Error('Expected team pause decision');
+    expect(await repo.touchTeamTrainingPause({ teamId: versionBoundaryTeamId, ...decision })).toBe(
+      true
+    );
+    expect(
+      await repo.touchTeamTrainingPauseVersion({
+        teamId: versionBoundaryTeamId,
+        version: decision.version
+      })
+    ).toBe(true);
+    expect(await repo.findTeamTrainingPauseState({ teamId: versionBoundaryTeamId })).toStrictEqual({
+      status: 'paused_unpaid',
+      pausedAt,
+      version: 2_147_483_648,
+      gateVersion: 2
+    });
   });
 
   it.runIf(backend.dialect === 'oceanbase')(
@@ -718,8 +921,10 @@ describe('DatasetTrainingPauseRepository MongoDB index, write bound, DDL & dual-
     expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`_id` VARCHAR(24) NOT NULL');
     expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`status` VARCHAR(32) NULL');
     expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`paused_at` DATETIME(3) NULL');
-    expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`version` INT NOT NULL DEFAULT 0');
-    expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`gate_version` INT NOT NULL DEFAULT 0');
+    expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain('`version` BIGINT NOT NULL DEFAULT 0');
+    expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain(
+      '`gate_version` BIGINT NOT NULL DEFAULT 0'
+    );
     expect(DATASET_TRAINING_PAUSE_OCEANBASE_DDL).toContain(
       'KEY `fg_dataset_training_pause_team` (`status`, `team_id`)'
     );

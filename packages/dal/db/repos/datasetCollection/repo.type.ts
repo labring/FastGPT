@@ -651,6 +651,12 @@ export type DatasetCollectionTrainingAdmissionDTO = z.infer<
   typeof DatasetCollectionTrainingAdmissionReadSchema
 >;
 
+/** 集合准入前观察到的暂停身份；普通追加仅在核额前观察到同一暂停且写入时仍匹配时恢复。 */
+export type DatasetCollectionTrainingPauseIdentity = {
+  status: DatasetCollectionTrainingPausedStatus;
+  pausedAt?: Date;
+};
+
 /** 文档训练对账初始读取窄 Read Schema。 */
 export const DatasetCollectionReconcileReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -1448,6 +1454,8 @@ export type DatasetCollectionRepository = {
         | {
             kind: 'bump';
             resume?: boolean;
+            /** 核额前观察到的暂停身份；传值时恢复更新仅在集合仍处于同一暂停标识时生效。 */
+            resumeFrom?: DatasetCollectionTrainingPauseIdentity;
             activateParse?: boolean;
             parsePayload?: DatasetCollectionParsePayload;
           }

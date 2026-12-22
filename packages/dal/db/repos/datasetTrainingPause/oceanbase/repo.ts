@@ -277,9 +277,14 @@ export class OceanBaseDatasetTrainingPauseRepository
       if (rows.length === 0) {
         break;
       }
-      for (const row of rows) {
-        yield this.parseRow({ teamId: row.team_id }, DatasetTrainingPauseTeamRowSchema).teamId;
+      const validRows = this.parseList(
+        rows.map((row) => ({ _id: row.team_id, teamId: row.team_id })),
+        DatasetTrainingPauseTeamRowSchema
+      );
+      for (const row of validRows) {
+        yield row.teamId;
       }
+      // 游标始终基于原始末行推进，避免异常行被 parseList 跳过后造成跨页死循环或漏扫。
       const tail = rows[rows.length - 1];
       if (rows.length < PAUSE_TEAM_SCAN_BATCH_SIZE || tail === undefined || tail.status === null) {
         break;

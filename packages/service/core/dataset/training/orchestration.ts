@@ -3,6 +3,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
+import type { DatasetCollectionTrainingPauseIdentity } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetDataTrainingWorkMode } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -18,7 +19,10 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { DatasetDataDocumentTrainingStatus } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  getLLMMaxChunkSize,
+  isDatasetTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/training/utils';
 import type {
   DatasetCollectionParsePayload,
   DatasetSchemaType,
@@ -233,7 +237,29 @@ type DocumentTrainingAdmission = {
   vlmModelId?: string;
   teamPoints?: TeamAIPointBalance;
   hasDatasetCapacity?: boolean;
+  /** 核额前观察到的集合暂停身份；仅当其与写事务内集合当前暂停身份一致时才允许恢复。 */
+  observedTrainingPause?: DatasetCollectionTrainingPauseIdentity;
 };
+
+/** 提取集合当前暂停身份；非暂停态或缺失训练状态返回 undefined。 */
+export const getCollectionTrainingPauseIdentity = (
+  training?: { status?: unknown; pausedAt?: Date } | null
+): DatasetCollectionTrainingPauseIdentity | undefined => {
+  if (!training || !isDatasetTrainingPausedStatus(training.status)) return undefined;
+  const { status, pausedAt } = training;
+  return pausedAt !== undefined ? { status, pausedAt } : { status };
+};
+
+const isSameTrainingPauseIdentity = (
+  left: DatasetCollectionTrainingPauseIdentity | undefined,
+  right: DatasetCollectionTrainingPauseIdentity | undefined
+): boolean =>
+  Boolean(
+    left &&
+    right &&
+    left.status === right.status &&
+    (left.pausedAt?.getTime() ?? null) === (right.pausedAt?.getTime() ?? null)
+  );
 
 /** 鉴权后立即拦截重建期间的写请求，避免上传、解析或唤醒训练后才发现冲突。事务写锁仍负责并发互斥。 */
 export const assertDatasetNotRebuilding = async ({ teamId, datasetId }: DatasetTrainingScope) => {
@@ -253,7 +279,7 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   teamId: string;
   datasetId: string;
   collectionId: string;
-}): Promise<void> => {
+}): Promise<DatasetCollectionTrainingPauseIdentity | undefined> => {
   await assertDatasetNotRebuilding({ teamId, datasetId });
   const row = await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
     id: String(collectionId),
@@ -263,6 +289,7 @@ export const assertDatasetCollectionWritableDuringSync = async ({
   if (row?.training?.parse?.clearBeforePromote) {
     throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
   }
+  return getCollectionTrainingPauseIdentity(row?.training);
 };
 
 /**
@@ -345,7 +372,8 @@ export const ensureDatasetCollectionTraining = async (
     hasWork = true,
     parse = false,
     parsePayload,
-    forceResume = false
+    forceResume = false,
+    observedTrainingPause
   } = input;
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const normalizedTeamId = String(teamId);
@@ -386,9 +414,12 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
-    // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
+    // 不使用入口外读余额单独解除团队决定或跨暂停恢复：普通追加必须核额前已观察到与写事务一致的集合暂停身份。
+    const currentPause = getCollectionTrainingPauseIdentity(collection.training);
+    const observedPauseMatches = isSameTrainingPauseIdentity(observedTrainingPause, currentPause);
     const quotaConfirmedResume = Boolean(
       !forceResume &&
+      observedPauseMatches &&
       (collection.training.status === 'paused_unpaid' ||
         (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
       teamPoints &&
@@ -414,6 +445,7 @@ export const ensureDatasetCollectionTraining = async (
       mode: {
         kind: 'bump',
         resume: canResumePaused,
+        ...(!forceResume && canResumePaused && currentPause ? { resumeFrom: currentPause } : {}),
         activateParse: parse,
         ...(parse && parsePayload ? { parsePayload } : {})
       },

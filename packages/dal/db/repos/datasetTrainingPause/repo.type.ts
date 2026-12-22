@@ -23,13 +23,29 @@ export type DatasetTrainingPause = z.infer<typeof DatasetTrainingPauseSchema>;
 export const DatasetTrainingPauseRowReadSchema = DatasetTrainingPauseSchema;
 
 /** 团队暂停决定完整状态（含清除后保留的版本与门禁版本，供恢复版本绑定与团队清理）。 */
-export const DatasetTrainingPauseStateSchema = z.object({
-  status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
-  pausedAt: optionalNullToUndefined(PersistedDateSchema),
-  version: DatasetTrainingPauseVersionSchema,
-  gateVersion: DatasetTrainingPauseVersionSchema
-});
-export type DatasetTrainingPauseState = z.infer<typeof DatasetTrainingPauseStateSchema>;
+export type DatasetTrainingPauseState = {
+  status?: DatasetCollectionTrainingPausedStatus;
+  pausedAt?: Date;
+  version: number;
+  gateVersion: number;
+};
+
+/** 团队暂停决定完整状态读模型：剔除未设置的可选键，保持双引擎 DTO 键形态一致。 */
+export const DatasetTrainingPauseStateSchema = z
+  .object({
+    status: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema),
+    pausedAt: optionalNullToUndefined(PersistedDateSchema),
+    version: DatasetTrainingPauseVersionSchema,
+    gateVersion: DatasetTrainingPauseVersionSchema
+  })
+  .transform(
+    ({ status, pausedAt, version, gateVersion }): DatasetTrainingPauseState => ({
+      ...(status !== undefined ? { status } : {}),
+      ...(pausedAt !== undefined ? { pausedAt } : {}),
+      version,
+      gateVersion
+    })
+  );
 
 /** 团队暂停恢复扫描窄读模型。 */
 export const DatasetTrainingPauseTeamRowSchema = z.object({

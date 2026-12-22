@@ -2004,6 +2004,81 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     });
     expect(deletedAfter).toBeNull();
   });
+
+  it('only resumes a paused round when resumeFrom matches its current pause identity', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const tmbId = createEntityId();
+    const usageId = createEntityId();
+    const pausedAt = new Date('2026-12-22T02:00:00.000Z');
+    const [pausedDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'resume identity gate',
+          nameSortKey: '0:r:1:resume identity gate',
+          type: DatasetCollectionTypeEnum.file,
+          training: {
+            status: 'paused_unpaid',
+            pausedAt,
+            usageId,
+            revision: 2
+          }
+        }
+      ]
+    });
+
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: pausedDoc._id,
+        mode: {
+          kind: 'bump',
+          resume: true,
+          resumeFrom: { status: 'paused_unpaid', pausedAt: new Date(pausedAt.getTime() + 1) }
+        }
+      })
+    ).toBe(false);
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: pausedDoc._id,
+        mode: {
+          kind: 'bump',
+          resume: true,
+          resumeFrom: { status: 'paused_capacity', pausedAt }
+        }
+      })
+    ).toBe(false);
+    expect((await repo.findById({ id: pausedDoc._id }))?.training).toMatchObject({
+      status: 'paused_unpaid',
+      pausedAt,
+      usageId,
+      revision: 2
+    });
+
+    expect(
+      await repo.bumpOrInitializeTraining({
+        teamId,
+        datasetId,
+        collectionId: pausedDoc._id,
+        mode: {
+          kind: 'bump',
+          resume: true,
+          resumeFrom: { status: 'paused_unpaid', pausedAt }
+        }
+      })
+    ).toBe(true);
+    expect((await repo.findById({ id: pausedDoc._id }))?.training).toMatchObject({
+      status: 'active',
+      usageId,
+      revision: 3
+    });
+  });
 });
 
 describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase 1A hybrid isolation', () => {

@@ -48,7 +48,7 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     collectionId,
     per: WritePermissionVal
   });
-  await assertDatasetCollectionWritableDuringSync({
+  const observedTrainingPause = await assertDatasetCollectionWritableDuringSync({
     teamId,
     datasetId: String(collection.datasetId),
     collectionId
@@ -120,6 +120,7 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     collectionId,
     teamPoints,
     hasDatasetCapacity: true,
+    ...(observedTrainingPause ? { observedTrainingPause } : {}),
     data: normalized.data,
     ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
     billId,

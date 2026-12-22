@@ -1901,8 +1901,8 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`team_id\` VARCHAR(24) NOT NULL,
   \`status\` VARCHAR(32) NULL,
   \`paused_at\` DATETIME(3) NULL,
-  \`version\` INT NOT NULL DEFAULT 0,
-  \`gate_version\` INT NOT NULL DEFAULT 0,
+  \`version\` BIGINT NOT NULL DEFAULT 0,
+  \`gate_version\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_dataset_training_pause_team\` (\`status\`, \`team_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`

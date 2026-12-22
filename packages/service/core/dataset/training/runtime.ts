@@ -127,6 +127,9 @@ class PauseOwnershipLostError extends Error {}
 /** 内部回滚信号：分页写入前决定已被恢复或替换，回滚本页集合写入。 */
 class PauseDecisionSupersededError extends Error {}
 
+/** 内部回滚信号：恢复页未命中任何集合或团队版本已变化时回滚本页写入（含首次门禁行）。 */
+class ResumePageRollbackError extends Error {}
+
 /**
  * 在单页短事务内复核团队暂停决定仍为本次 `{ status, pausedAt, version }`，再原地暂停本页可暂停集合，
  * 并在同一事务内对团队决定记录做条件写争用（`touchTeamTrainingPause`），确保与恢复终止/新暂停替换串行化。
@@ -444,18 +447,10 @@ export const resumeUnpaidDatasetTraining = async ({
       : undefined;
   if (existingStatuses.length === 0 && !teamPause) return;
 
-  // 团队核额前固定持久化版本，作为后续恢复批次的版本绑定基准；旧数据无记录时创建 gate 记录（version 0），
-  // 若期间已有并发暂停登记/清理导致版本或状态变化则直接中止，避免使用陈旧额度恢复新暂停下的集合。
-  let expectedVersion: number;
-  if (initialPauseState) {
-    expectedVersion = initialPauseState.version;
-  } else {
-    const locked = await pauseRepo.lockTrainingGate({ teamId: normalizedTeamId });
-    if (!locked) return;
-    const ensuredState = await pauseRepo.findTeamTrainingPauseState({ teamId: normalizedTeamId });
-    if (!ensuredState || ensuredState.status || ensuredState.version !== 0) return;
-    expectedVersion = ensuredState.version;
-  }
+  // 团队核额前固定持久版本：旧数据无记录时以预期 version 0 核额，但不在事务外建行；
+  // 首次建行与版本校验放入首个实际恢复集合的事务，避免注销完成后重建门禁行或使用陈旧额度换版恢复。
+  const expectedVersion = initialPauseState?.version ?? 0;
+  let expectedRowNeedsCreate = initialPauseState === undefined;
 
   // 支付提交后清理旧的欠费缓存，Worker 领取时使用最新余额。
   if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
@@ -534,7 +529,6 @@ export const resumeUnpaidDatasetTraining = async ({
     ...baseScope,
     statuses: resumableStatuses
   });
-  const wake: string[] = [];
   let batch: DatasetCollectionPausedTrainingItemDTO[] = [];
   let aborted = false;
 
@@ -542,65 +536,98 @@ export const resumeUnpaidDatasetTraining = async ({
     if (batch.length === 0) return true;
     const page = batch;
     batch = [];
-    const resumedItems = await runInTransaction(
-      async (tx) => {
-        // 每个有界恢复页在同一事务内按核额前版本条件写团队行并恢复集合；版本变化则本页回滚并停止。
-        if (
-          !(await pauseRepo.touchTeamTrainingPauseVersion({
-            teamId: normalizedTeamId,
-            version: expectedVersion,
-            tx
-          }))
-        ) {
-          return null;
-        }
-        const resumedPage: Array<{
-          document: DatasetCollectionPausedTrainingItemDTO;
-          parseActive: boolean;
-        }> = [];
-        for (const document of page) {
-          const expectedStatus = isDatasetTrainingPausedStatus(document.training?.status)
-            ? document.training.status
-            : undefined;
-          const resumed = await datasetCollectionRepo.resumePausedTrainingCas({
-            ...baseScope,
-            id: String(document._id),
-            expectedStatus,
-            expectedPausedAt: document.training?.pausedAt,
-            tx
-          });
-          if (resumed) {
-            resumedPage.push({ document, parseActive: resumed.parseActive });
+    try {
+      const committed = await runInTransaction(
+        async (tx) => {
+          let createdGate = false;
+          if (expectedRowNeedsCreate) {
+            // 首个实际恢复事务内条件物化门禁行（version=0）；存在活跃暂停或不同版本时整体回滚中止。
+            if (!(await pauseRepo.lockTrainingGate({ teamId: normalizedTeamId, tx }))) {
+              return false;
+            }
+            const gateState = await pauseRepo.findTeamTrainingPauseState({
+              teamId: normalizedTeamId,
+              tx
+            });
+            if (!gateState || gateState.status !== undefined || gateState.version !== 0) {
+              throw new ResumePageRollbackError();
+            }
+            createdGate = true;
+          } else if (
+            !(await pauseRepo.touchTeamTrainingPauseVersion({
+              teamId: normalizedTeamId,
+              version: expectedVersion,
+              tx
+            }))
+          ) {
+            return false;
           }
-        }
-        return resumedPage;
-      },
-      { repos: [DatasetCollectionRepoToken, DatasetTrainingPauseRepoToken] }
-    );
-    if (resumedItems === null) return false;
 
-    for (const { document, parseActive } of resumedItems) {
-      const scope = { teamId, datasetId: document.datasetId, collectionId: document._id };
-      if (
-        parseActive ||
-        (await datasetQaTrainingService.exists({
-          teamId: String(teamId),
-          datasetId: String(document.datasetId),
-          collectionId: String(document._id),
-          status: 'active'
-        })) ||
-        (await injectRepo(DatasetDataRepoToken).existsTrainingWork({
-          teamId: String(scope.teamId),
-          datasetId: String(scope.datasetId),
-          collectionId: String(scope.collectionId),
-          mode: 'runnable',
-          synonymEnabled: true
-        }))
-      ) {
-        wake.push(String(document._id));
-      }
+          const resumedPage: Array<{
+            document: DatasetCollectionPausedTrainingItemDTO;
+            parseActive: boolean;
+          }> = [];
+          for (const document of page) {
+            const expectedStatus = isDatasetTrainingPausedStatus(document.training?.status)
+              ? document.training.status
+              : undefined;
+            const resumed = await datasetCollectionRepo.resumePausedTrainingCas({
+              ...baseScope,
+              id: String(document._id),
+              expectedStatus,
+              expectedPausedAt: document.training?.pausedAt,
+              tx
+            });
+            if (resumed) {
+              resumedPage.push({ document, parseActive: resumed.parseActive });
+            }
+          }
+          // 没有成功匹配的集合时不提交首次建行；回滚本页并停止，避免在已注销/已变团队上留下门禁行。
+          if (createdGate && resumedPage.length === 0) {
+            throw new ResumePageRollbackError();
+          }
+          if (resumedPage.length > 0) {
+            // 仅在本页提交后、读取下一页前完成可运行性判断与投递，避免跨页积累全队 ID。
+            tx.afterCommit(async () => {
+              const pageWake: string[] = [];
+              for (const { document, parseActive } of resumedPage) {
+                const scope = {
+                  teamId,
+                  datasetId: document.datasetId,
+                  collectionId: document._id
+                };
+                if (
+                  parseActive ||
+                  (await datasetQaTrainingService.exists({
+                    teamId: String(teamId),
+                    datasetId: String(document.datasetId),
+                    collectionId: String(document._id),
+                    status: 'active'
+                  })) ||
+                  (await injectRepo(DatasetDataRepoToken).existsTrainingWork({
+                    teamId: String(scope.teamId),
+                    datasetId: String(scope.datasetId),
+                    collectionId: String(scope.collectionId),
+                    mode: 'runnable',
+                    synonymEnabled: true
+                  }))
+                ) {
+                  pageWake.push(String(document._id));
+                }
+              }
+              await enqueueDatasetTrainingBatch({ teamId, collectionIds: pageWake });
+            });
+          }
+          return true;
+        },
+        { repos: [DatasetCollectionRepoToken, DatasetTrainingPauseRepoToken] }
+      );
+      if (committed) expectedRowNeedsCreate = false;
+      return committed;
+    } catch (error) {
+      if (error instanceof ResumePageRollbackError) return false;
+      throw error;
     }
-    return true;
   };
 
   for await (const document of paused) {
@@ -622,6 +649,5 @@ export const resumeUnpaidDatasetTraining = async ({
     }
   }
   if (!aborted) await resumeBatch();
-  await enqueueDatasetTrainingBatch({ teamId, collectionIds: wake });
   if (blockedStatuses.length > 0) return blockedStatuses;
 };

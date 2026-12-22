@@ -1347,4 +1347,237 @@ describe('team-level dataset training progress locks', () => {
       })
     ).toBe(false);
   });
+
+  it('does not recreate a gate row when team deletion completes between paused-status read and resume scan', async () => {
+    const usageId = createEntityId();
+    const pausedAt = new Date('2026-12-22T02:00:00.000Z');
+    const paused = await createCollection({
+      name: 'legacy-deleted-team-resume',
+      training: {
+        status: 'paused_unpaid',
+        pausedAt,
+        usageId,
+        revision: 1,
+        parse: { status: 'active' }
+      }
+    });
+    const collectionRepo = actualInjectRepo.current!(DatasetCollectionRepoToken);
+    const readPausedStatuses = collectionRepo.distinctPausedTrainingStatuses.bind(collectionRepo);
+    datasetCollectionRepoOverrides.distinctPausedTrainingStatuses = async (params) => {
+      const statuses = await readPausedStatuses(params);
+      // 首次读取仍看到旧暂停集合；在读状态与首次建行/扫描之间完成团队注销。
+      await Promise.all([
+        connectionMongo.connection.db!.collection('dataset_collections').deleteMany({
+          teamId: teamA
+        }),
+        connectionMongo.connection.db!.collection('datasets').deleteMany({ _id: datasetA }),
+        connectionMongo.connection.db!.collection('dataset_training_pauses').deleteMany({
+          _id: teamA
+        }),
+        connectionMongo.connection.db!.collection('teams').deleteMany({ _id: teamA })
+      ]);
+      return statuses;
+    };
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(
+        await connectionMongo.connection.db!.collection('dataset_collections').countDocuments({
+          teamId: teamA
+        })
+      ).toBe(0);
+      expect(await injectRepo(DatasetRepoToken).count({ teamId: String(teamA) })).toBe(0);
+      expect(
+        await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPauseState({
+          teamId: String(teamA)
+        })
+      ).toBeUndefined();
+      expect(
+        await connectionMongo.connection.db!.collection('dataset_training_pauses').countDocuments({
+          _id: teamA
+        })
+      ).toBe(0);
+      expect(enqueueSpy).not.toHaveBeenCalled();
+      // 集合已随注销清空，恢复入口不得以旧文档/旧状态重建门禁行。
+      expect(String(paused._id)).toBeTruthy();
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  });
+
+  it('rolls back a newly materialized gate row when a stale paused page matches no collections', async () => {
+    const usageId = createEntityId();
+    const pausedAt = new Date('2026-12-22T02:00:00.000Z');
+    const paused = await createCollection({
+      name: 'legacy-rollback-gate-resume',
+      training: {
+        status: 'paused_unpaid',
+        pausedAt,
+        usageId,
+        revision: 1,
+        parse: { status: 'active' }
+      }
+    });
+    datasetCollectionRepoOverrides.iteratePausedTrainingForResume = async function* () {
+      await Promise.all([
+        connectionMongo.connection.db!.collection('dataset_collections').deleteMany({
+          teamId: teamA
+        }),
+        connectionMongo.connection.db!.collection('datasets').deleteMany({ _id: datasetA })
+      ]);
+      yield {
+        _id: String(paused._id),
+        datasetId: String(datasetA),
+        training: { status: 'paused_unpaid', pausedAt }
+      };
+    } as DatasetCollectionRepository['iteratePausedTrainingForResume'];
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(
+        await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPauseState({
+          teamId: String(teamA)
+        })
+      ).toBeUndefined();
+      expect(
+        await connectionMongo.connection.db!.collection('dataset_training_pauses').countDocuments({
+          _id: teamA
+        })
+      ).toBe(0);
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  });
+
+  const seedPausedCollections = async (count: number, pausedAt: Date) => {
+    const usageId = createEntityId();
+    const docs = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: Array.from({ length: count }, (_, index) => ({
+        teamId: String(teamA),
+        tmbId: String(tmbId),
+        datasetId: String(datasetA),
+        name: `bulk-paused-${index}`,
+        nameSortKey: buildDatasetCollectionNameSortKey(`bulk-paused-${index}`),
+        type: DatasetCollectionTypeEnum.file,
+        training: {
+          status: 'paused_unpaid' as const,
+          pausedAt,
+          usageId,
+          revision: 1,
+          parse: { status: 'active' as const }
+        }
+      }))
+    });
+    return docs.map((doc) => String(doc._id));
+  };
+
+  const getCollectionTrainingStatus = async () => {
+    const docs = await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .find({ teamId: teamA }, { projection: { _id: 1, 'training.status': 1 } })
+      .toArray();
+    return new Map(
+      docs.map((doc) => [String(doc._id), doc.training?.status as string | undefined])
+    );
+  };
+
+  it('delivers resumed pages immediately so a second-page failure leaves a healthy retry tail', async () => {
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const ids = await seedPausedCollections(520, pausedAt);
+    let resumeCalls = 0;
+    datasetCollectionRepoOverrides.resumePausedTrainingCas = vi
+      .fn<DatasetCollectionRepository['resumePausedTrainingCas']>()
+      .mockImplementation((params) => {
+        resumeCalls += 1;
+        if (resumeCalls > 500) {
+          return Promise.reject(new Error('second page failed'));
+        }
+        return actualInjectRepo.current!(DatasetCollectionRepoToken).resumePausedTrainingCas(
+          params
+        );
+      });
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      await expect(resumeUnpaidDatasetTraining({ teamId: String(teamA) })).rejects.toThrow(
+        'second page failed'
+      );
+
+      const firstStatuses = await getCollectionTrainingStatus();
+      const firstActive = ids.filter((id) => firstStatuses.get(id) === 'active');
+      const firstPaused = ids.filter((id) => firstStatuses.get(id) === 'paused_unpaid');
+      expect(firstActive).toHaveLength(500);
+      expect(firstPaused).toHaveLength(20);
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      expect([...enqueueSpy.mock.calls[0]![0]].sort()).toEqual([...firstActive].sort());
+
+      delete datasetCollectionRepoOverrides.resumePausedTrainingCas;
+      enqueueSpy.mockClear();
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+
+      const retryStatuses = await getCollectionTrainingStatus();
+      expect(ids.every((id) => retryStatuses.get(id) === 'active')).toBe(true);
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      expect([...enqueueSpy.mock.calls[0]![0]].sort()).toEqual([...firstPaused].sort());
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it('enqueues each resumed page before a later page version change aborts the scan', async () => {
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const newerPausedAt = new Date('2026-12-22T01:00:00.000Z');
+    const ids = await seedPausedCollections(520, pausedAt);
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    expect(
+      await pauseRepo.setTeamTrainingPause({
+        teamId: String(teamA),
+        status: 'paused_unpaid',
+        pausedAt
+      })
+    ).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+    teamLimitMocks.checkTeamAIPoints.mockResolvedValue(undefined);
+    const enqueuedPages: string[][] = [];
+    const enqueueSpy = vi
+      .spyOn(datasetTrainingMQService, 'enqueueBatch')
+      .mockImplementationOnce(async (collectionIds: string[]) => {
+        enqueuedPages.push([...collectionIds]);
+        expect(
+          await pauseRepo.setTeamTrainingPause({
+            teamId: String(teamA),
+            status: 'paused_unpaid',
+            pausedAt: newerPausedAt
+          })
+        ).toEqual({ status: 'paused_unpaid', pausedAt: newerPausedAt, version: 2 });
+        return [];
+      })
+      .mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      expect(enqueuedPages).toHaveLength(1);
+      expect(enqueuedPages[0]).toHaveLength(500);
+
+      const statuses = await getCollectionTrainingStatus();
+      const activeIds = ids.filter((id) => statuses.get(id) === 'active');
+      const pausedIds = ids.filter((id) => statuses.get(id) === 'paused_unpaid');
+      expect(activeIds).toHaveLength(500);
+      expect(pausedIds).toHaveLength(20);
+      expect([...enqueuedPages[0]!].sort()).toEqual([...activeIds].sort());
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(teamA) })).toEqual({
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt,
+        version: 2
+      });
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  }, 30_000);
 });

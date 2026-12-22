@@ -324,6 +324,7 @@ const TRAINING_ADMISSION_PROJECTION = {
   name: 1,
   fileId: 1,
   'training.status': 1,
+  'training.pausedAt': 1,
   'training.usageId': 1,
   'training.revision': 1,
   'training.parse.status': 1,
@@ -4333,6 +4334,12 @@ export class MongoDatasetCollectionRepository
       };
       const filter: FilterQuery<DatasetCollectionMongoDoc> = {
         ...baseFilter,
+        ...(mode.resume && mode.resumeFrom
+          ? {
+              'training.status': mode.resumeFrom.status,
+              'training.pausedAt': mode.resumeFrom.pausedAt ?? null
+            }
+          : {}),
         ...(mode.activateParse
           ? {
               $or: [
