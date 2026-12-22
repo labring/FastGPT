@@ -24,6 +24,14 @@ import {
   type AppTemplateDoc
 } from '../../../../db/repos/appTemplate/mongo/schema';
 
+/** 读取重载 spy 调用参数中的 options.session，兼容 Mongoose 重载未声明可选参数索引。 */
+const readCallSession = (value: unknown): unknown => {
+  if (typeof value === 'object' && value !== null && 'session' in value) {
+    return value.session;
+  }
+  return undefined;
+};
+
 describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contract guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
@@ -36,6 +44,7 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       invocations: [
         () => repo.listAll(),
         () => repo.listTemplateIds(),
+        () => repo.countByTag({ tag: 'agent' }),
         () => repo.findByTemplateId({ templateId: 'commercial-x' }),
         () => repo.findMetaByTemplateId({ templateId: 'commercial-x' }),
         () =>
@@ -162,7 +171,8 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: appTemplateMongoCollection,
-        legacyIndexes: [{ key: { templateId: 1 } }]
+        legacyIndexes: [{ key: { templateId: 1 } }],
+        expectedCreatedIndexNames: []
       });
       expect(syncReport.created).toEqual([]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
@@ -212,6 +222,13 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       });
       expect(communityOverride?.name).toBeUndefined();
       expect(communityOverride?.workflow).toBeUndefined();
+
+      // 历史形态：仅 tags 为数组且包含目标标签的文档被统计；tags 为 null/缺失的旧文档不匹配也不报错
+      expect(await repo.countByTag({ tag: 'chat' })).toEqual({ templateCount: 1, tagCount: 1 });
+      expect(await repo.countByTag({ tag: 'missing-legacy-tag' })).toEqual({
+        templateCount: 0,
+        tagCount: 0
+      });
 
       // 4. 验证 create 保留 tags 缺省（不写入 BSON 字段）与 order 默认 -1，并可被旧模型读回
       const createdNoTags = await repo.create({
@@ -330,7 +347,7 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       ).toBe(true);
       expect((await repo.listTemplateIds()).includes('community-quick-new')).toBe(true);
 
-      // 7. 验证 deleteByTag 只删除匹配标签，不误伤 tags: null 或缺失 tags 的记录
+      // 7. 验证 countByTag 与 deleteByTag 统计口径一致，且 deleteByTag 不误伤 tags: null 或缺失 tags 的记录
       await repo.create({
         templateId: 'commercial-tag-delete',
         name: 'Delete Me By Tag',
@@ -338,8 +355,24 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
         type: 'advanced',
         workflow: { nodes: [], edges: [] }
       });
-      expect(await repo.deleteByTag({ tag: 'target-tag' })).toBe(1);
+      await repo.create({
+        templateId: 'commercial-tag-delete-2',
+        name: 'Delete Me By Tag 2',
+        tags: ['target-tag'],
+        type: 'advanced',
+        workflow: { nodes: [], edges: [] }
+      });
+      expect(await repo.countByTag({ tag: 'no-such-tag' })).toEqual({
+        templateCount: 0,
+        tagCount: 0
+      });
+      expect(await repo.countByTag({ tag: 'target-tag' })).toEqual({
+        templateCount: 2,
+        tagCount: 3
+      });
+      expect(await repo.deleteByTag({ tag: 'target-tag' })).toBe(2);
       expect(await repo.findByTemplateId({ templateId: 'commercial-tag-delete' })).toBeNull();
+      expect(await repo.findByTemplateId({ templateId: 'commercial-tag-delete-2' })).toBeNull();
       expect(await repo.findByTemplateId({ templateId: 'commercial-legacy-nulls' })).not.toBeNull();
       expect(
         await repo.findByTemplateId({ templateId: 'commercial-created-notags' })
@@ -402,7 +435,17 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
         order: 100 + idx,
         workflow: { nodes: [], edges: [] }
       }));
-      await db.collection(AppTemplateCollectionName).insertMany(extraTemplates);
+      const taggedSamples = Array.from({ length: 5 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        templateId: `commercial-tag-sample-${idx}`,
+        name: `Tag Sample ${idx}`,
+        tags: ['explain-tag', `extra-tag-${idx}`],
+        type: 'advanced',
+        workflow: { nodes: [], edges: [] }
+      }));
+      await db
+        .collection(AppTemplateCollectionName)
+        .insertMany([...extraTemplates, ...taggedSamples]);
 
       const model = getDbRuntime().bindMongoModel<AppTemplateDoc, Model<AppTemplateDoc>>(
         appTemplateMongoCollection
@@ -494,6 +537,11 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
       expect(deleteExplain.usesIndex('templateId_1')).toBe(true);
       expect(await repo.deleteByTemplateId({ templateId: 'commercial-sample-5' })).toBeNull();
 
+      expect(await repo.countByTag({ tag: 'explain-tag' })).toEqual({
+        templateCount: 5,
+        tagCount: 10
+      });
+
       // 10. 验证事务内 nativeTx (.session) 透传与回滚语义
       const findTxSpy = vi.spyOn(model, 'find');
       const findOneTxSpy = vi.spyOn(model, 'findOne');
@@ -537,16 +585,20 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
             await repo.deleteByTag({ tag: 'tx-tag', tx });
             await repo.deleteByTemplateId({ templateId: 'commercial-tx-1', tx });
 
-            expect(createTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
-            expect(findOneAndUpdateTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(bulkWriteTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
-            expect(bulkWriteTxSpy.mock.calls[1]?.[1]?.session).toBe(expectedSession);
-            expect(findOneTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(findOneTxSpy.mock.calls[1]?.[2]?.session).toBe(expectedSession);
-            expect(findTxSpy.mock.calls[0]?.[2]?.session).toBe(expectedSession);
-            expect(findTxSpy.mock.calls[1]?.[2]?.session).toBe(expectedSession);
-            expect(deleteManyTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
-            expect(findOneAndDeleteTxSpy.mock.calls[0]?.[1]?.session).toBe(expectedSession);
+            expect(readCallSession(createTxSpy.mock.calls[0]?.at(1))).toBe(expectedSession);
+            expect(readCallSession(findOneAndUpdateTxSpy.mock.calls[0]?.at(2))).toBe(
+              expectedSession
+            );
+            expect(readCallSession(bulkWriteTxSpy.mock.calls[0]?.at(1))).toBe(expectedSession);
+            expect(readCallSession(bulkWriteTxSpy.mock.calls[1]?.at(1))).toBe(expectedSession);
+            expect(readCallSession(findOneTxSpy.mock.calls[0]?.at(2))).toBe(expectedSession);
+            expect(readCallSession(findOneTxSpy.mock.calls[1]?.at(2))).toBe(expectedSession);
+            expect(readCallSession(findTxSpy.mock.calls[0]?.at(2))).toBe(expectedSession);
+            expect(readCallSession(findTxSpy.mock.calls[1]?.at(2))).toBe(expectedSession);
+            expect(readCallSession(deleteManyTxSpy.mock.calls[0]?.at(1))).toBe(expectedSession);
+            expect(readCallSession(findOneAndDeleteTxSpy.mock.calls[0]?.at(1))).toBe(
+              expectedSession
+            );
           },
           { repos: [AppTemplateRepoToken] }
         );
@@ -616,6 +668,8 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
 
         await assertRejectsOceanBaseTx((obTx) => repo.listAll({ tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) => repo.listTemplateIds({ tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.countByTag({ tag: 'hybrid-tag', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.countByTag({ tag: '', tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
         );
@@ -653,6 +707,8 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
 
         await expectRejectsLogTx((logTx) => repo.listAll({ tx: logTx }));
         await expectRejectsLogTx((logTx) => repo.listTemplateIds({ tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.countByTag({ tag: 'hybrid-tag', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.countByTag({ tag: '', tx: logTx }));
         await expectRejectsLogTx((logTx) =>
           repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
         );

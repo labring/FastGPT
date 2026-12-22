@@ -54,6 +54,10 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
 });
 
 import { AppTemplateData } from '@fastgpt/service/core/app/templates/service';
+import {
+  MAX_SYNC_DELETE_AFFECTED_ROWS,
+  SyncDeleteLimitExceededError
+} from '@fastgpt/service/core/app/syncDeleteLimit';
 
 const createMockSession = () => {
   let registeredCount = 0;
@@ -83,6 +87,10 @@ const createRepoStubs = () => {
   const appTemplateRepo: AppTemplateRepository = {
     listAll: vi.fn<AppTemplateRepository['listAll']>(async () => []),
     listTemplateIds: vi.fn<AppTemplateRepository['listTemplateIds']>(async () => []),
+    countByTag: vi.fn<AppTemplateRepository['countByTag']>(async () => ({
+      templateCount: 0,
+      tagCount: 0
+    })),
     findByTemplateId: vi.fn<AppTemplateRepository['findByTemplateId']>(async () => null),
     findMetaByTemplateId: vi.fn<AppTemplateRepository['findMetaByTemplateId']>(async () => null),
     create: vi.fn<AppTemplateRepository['create']>(
@@ -289,6 +297,105 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       tag: 'category-b',
       tx: session
     });
+  });
+
+  it('allows deleteType at the exact affected-row boundary and refreshes cache after commit', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: Math.floor(MAX_SYNC_DELETE_AFFECTED_ROWS / 2),
+      tagCount: Math.ceil(MAX_SYNC_DELETE_AFFECTED_ROWS / 2)
+    });
+    const { session, flushAfterCommit } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async (fn) => {
+        await fn(session);
+        await flushAfterCommit();
+      }
+    });
+
+    await data.deleteType('category-boundary');
+
+    expect(appTemplateRepo.countByTag).toHaveBeenCalledWith({
+      tag: 'category-boundary',
+      tx: session
+    });
+    expect(appTemplateTypeRepo.deleteByTypeId).toHaveBeenCalledWith({
+      typeId: 'category-boundary',
+      tx: session
+    });
+    expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
+      tag: 'category-boundary',
+      tx: session
+    });
+    expect(mocks.cacheRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects over-limit deleteType before writes when tx is provided', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: 501,
+      tagCount: 501
+    });
+    const runTx =
+      vi.fn<
+        (fn: (tx: DbSession) => Promise<void>, repos: readonly RepoToken<object>[]) => Promise<void>
+      >();
+    const { session, callbackCount } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx
+    });
+
+    const error = await data.deleteType('category-over-limit', session).catch((err) => err);
+    expect(error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    expect(error).toMatchObject({
+      actualRows: 1002,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(error.message).toMatch(/exceeding the limit of 1000/);
+
+    expect(appTemplateRepo.countByTag).toHaveBeenCalledWith({
+      tag: 'category-over-limit',
+      tx: session
+    });
+    expect(appTemplateTypeRepo.deleteByTypeId).not.toHaveBeenCalled();
+    expect(appTemplateRepo.deleteByTag).not.toHaveBeenCalled();
+    expect(runTx).not.toHaveBeenCalled();
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
+  });
+
+  it('rejects over-limit deleteType in self-managed tx without writes or cache refresh', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: 500,
+      tagCount: 501
+    });
+    const { session, callbackCount } = createMockSession();
+    const runTx = vi.fn(async (fn: (tx: DbSession) => Promise<void>) => {
+      await fn(session);
+    });
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx
+    });
+
+    await expect(data.deleteType('category-self-tx-over-limit')).rejects.toThrow(
+      SyncDeleteLimitExceededError
+    );
+
+    expect(runTx).toHaveBeenCalledTimes(1);
+    expect(appTemplateTypeRepo.deleteByTypeId).not.toHaveBeenCalled();
+    expect(appTemplateRepo.deleteByTag).not.toHaveBeenCalled();
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
   });
 
   it('separates community operational updates from commercial full updates and manages S3 avatar TTL on update/delete', async () => {

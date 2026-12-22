@@ -26,6 +26,7 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
 import { migrateAppTemplateWorkflowToCurrent } from './utils';
+import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from '../syncDeleteLimit';
 
 type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
   Partial<
@@ -374,6 +375,15 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
   async deleteType(typeId: string, tx?: DbSession) {
     await this.mutate(
       async (activeTx) => {
+        // 写前校验实际影响的父子行总量（命中模板父行 + 展开标签子行），防止双库仓储分批循环在事务内无界展开。
+        const impact = await this.appTemplateRepo.countByTag({ tag: typeId, tx: activeTx });
+        const affectedRows = impact.templateCount + impact.tagCount;
+        if (affectedRows > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+          throw new SyncDeleteLimitExceededError({
+            operation: 'appTemplate.deleteType',
+            actualRows: affectedRows
+          });
+        }
         await this.appTemplateTypeRepo.deleteByTypeId({ typeId, tx: activeTx });
         await this.appTemplateRepo.deleteByTag({ tag: typeId, tx: activeTx });
       },

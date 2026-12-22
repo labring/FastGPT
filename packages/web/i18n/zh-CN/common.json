@@ -1491,6 +1491,7 @@
   "api_error.workflow_checkpoint_plan": "工作流断点已发生变化，请重新运行",
   "api_error.workflow_already_started": "工作流已开始运行",
   "api_error.workflow_signal_conflict": "工作流的同一条连线收到了冲突的信号",
+  "api_error.sync_delete_limit_exceeded": "单次同步删除的关联数据过多，已取消本次删除且未做任何修改，请缩小删除范围后重试。",
   "puzzle_captcha_title": "安全验证",
   "puzzle_captcha_hint": "拖动下方滑块，将图片转正",
   "puzzle_captcha_slider": "旋转图片",

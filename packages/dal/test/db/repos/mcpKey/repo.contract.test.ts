@@ -16,12 +16,16 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import { McpKeyReadSchema } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import {
+  MAX_MCP_KEY_DELETE_IMPACT_APP_IDS,
+  McpKeyReadSchema
+} from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/oceanbase/base';
 import {
   McpKeyCollectionName,
@@ -145,6 +149,9 @@ describe('McpKeyRepository dialect, schema purity & OceanBase L0 SQL behavior', 
       await expect(
         repo.removeAppsFromTeam({ teamId, appIds: [], tx: mongoSession.session })
       ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: mongoSession.session })
+      ).rejects.toThrow(DbConfigurationError);
     } finally {
       mongoSession.dispose('aborted');
       logObSession.dispose('aborted');
@@ -173,6 +180,13 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
     oceanBaseDdls: [MCP_KEY_OCEANBASE_DDL, MCP_KEY_APP_OCEANBASE_DDL]
   });
 
+  const readObjectProperty = (value: unknown, key: string): unknown => {
+    if (typeof value !== 'object' || value === null || !(key in value)) {
+      return undefined;
+    }
+    return Reflect.get(value, key);
+  };
+
   for (const backend of backends) {
     describe(`[${backend.name}]`, () => {
       let ctx!: ContractBackendContext;
@@ -189,6 +203,58 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
       afterAll(async () => {
         await backend.teardown();
       }, 120_000);
+
+      /** 统计一次 countByTeamAndApps 调用实际发出的查询数与数据库回传给应用层的行数。 */
+      const measureCountByTeamAndApps = async (
+        run: () => Promise<{ keyCount: number; appRefCount: number }>
+      ): Promise<{
+        impact: { keyCount: number; appRefCount: number };
+        queryCount: number;
+        returnedRows: number;
+      }> => {
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
+            mcpKeyMongoCollection
+          );
+          const aggregateSpy = vi.spyOn(model, 'aggregate');
+          try {
+            const impact = await run();
+            const queryCount = aggregateSpy.mock.calls.length;
+            let returnedRows = 0;
+            for (const result of aggregateSpy.mock.results) {
+              const rows: unknown = await result.value;
+              if (Array.isArray(rows)) {
+                returnedRows += rows.length;
+              }
+            }
+            return { impact, queryCount, returnedRows };
+          } finally {
+            aggregateSpy.mockRestore();
+          }
+        }
+
+        const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+          datasource: 'main'
+        }) as Kysely<McpKeyDatabase>;
+        const executor = obDb.getExecutor();
+        const executeSpy = vi.spyOn(executor, 'executeQuery');
+        try {
+          const impact = await run();
+          const results: unknown[] = await Promise.all(
+            executeSpy.mock.results.map((result) => result.value)
+          );
+          let returnedRows = 0;
+          for (const result of results) {
+            const rows = readObjectProperty(result, 'rows');
+            if (Array.isArray(rows)) {
+              returnedRows += rows.length;
+            }
+          }
+          return { impact, queryCount: executeSpy.mock.calls.length, returnedRows };
+        } finally {
+          executeSpy.mockRestore();
+        }
+      };
 
       it('supports full CRUD, key generation, scoping, app removal, team cleanup & invalid-input guards', async () => {
         const teamId1 = createEntityId();
@@ -810,6 +876,12 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
         } finally {
           errorSpy.mockRestore();
         }
+
+        // 历史空值/非数组 apps 形态不阻断计数：仅命中带有效绑定的旧 Key
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [appId] })).toEqual({
+          keyCount: 1,
+          appRefCount: 2
+        });
       });
 
       it('skips nullable or non-array apps rows safely when removing apps via $pull guard', async () => {
@@ -987,6 +1059,274 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
         ]);
       });
 
+      it('counts matched MCP keys and app bindings by team and appIds symmetrically', async () => {
+        const teamId = createEntityId();
+        const otherTeamId = createEntityId();
+        const tmbId = createEntityId();
+        const app1 = createEntityId();
+        const app2 = createEntityId();
+        const otherApp = createEntityId();
+
+        expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
+
+        const key1 = await repo.create({
+          data: {
+            name: 'Impact Key 1',
+            key: 'impact-key-1',
+            teamId,
+            tmbId,
+            apps: [
+              { appId: app1, toolName: 'tool-a', description: 'A' },
+              { appId: app1, toolName: 'tool-b', description: 'B' },
+              { appId: otherApp, toolName: 'tool-c', description: 'C' }
+            ]
+          }
+        });
+        await repo.create({
+          data: {
+            name: 'Impact Key 2',
+            key: 'impact-key-2',
+            teamId,
+            tmbId,
+            apps: [{ appId: app1, toolName: 'tool-a', description: 'A' }]
+          }
+        });
+        await repo.create({
+          data: {
+            name: 'Impact Key Other Team',
+            key: 'impact-key-3',
+            teamId: otherTeamId,
+            tmbId,
+            apps: [{ appId: app1, toolName: 'tool-a', description: 'A' }]
+          }
+        });
+
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId.toUpperCase(),
+            appIds: [app1.toUpperCase(), app1, app2, 'bad-id']
+          })
+        ).toEqual({ keyCount: 2, appRefCount: 3 });
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [otherApp] })).toEqual({
+          keyCount: 1,
+          appRefCount: 1
+        });
+        expect(await repo.countByTeamAndApps({ teamId: otherTeamId, appIds: [app1] })).toEqual({
+          keyCount: 1,
+          appRefCount: 1
+        });
+
+        expect(await repo.removeAppsFromTeam({ teamId, appIds: [app1] })).toBe(2);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [app1] })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
+        expect(await repo.findById({ id: key1._id })).toMatchObject({
+          apps: [{ appId: otherApp }]
+        });
+      });
+
+      it('enforces the 1000 appId contract cap and keeps cross-chunk rebind and high-association counts in one grouped row', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 1) 有效去重 appId 超过上限抛 RangeError；重复/非法 ID 不占上限
+        await expect(
+          repo.countByTeamAndApps({
+            teamId,
+            appIds: Array.from({ length: MAX_MCP_KEY_DELETE_IMPACT_APP_IDS + 1 }, () =>
+              createEntityId()
+            )
+          })
+        ).rejects.toThrow(RangeError);
+        const cappedAppIds = Array.from({ length: MAX_MCP_KEY_DELETE_IMPACT_APP_IDS }, () =>
+          createEntityId()
+        );
+        expect(
+          await repo.countByTeamAndApps({
+            teamId,
+            appIds: [...cappedAppIds, cappedAppIds[0]!.toUpperCase(), 'bad-id']
+          })
+        ).toEqual({ keyCount: 0, appRefCount: 0 });
+
+        // 2) 501 个 appIds 双向跨 500 分片换绑：单次聚合只回传 1 行，任一位置均为 1 父 1 子
+        const crossChunkAppIds = [
+          createEntityId(),
+          ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, () =>
+            createEntityId()
+          ),
+          createEntityId()
+        ];
+        expect(crossChunkAppIds).toHaveLength(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 1);
+        const firstChunkAppId = crossChunkAppIds[0]!;
+        const secondChunkAppId = crossChunkAppIds[crossChunkAppIds.length - 1]!;
+        const rebindKey = await repo.create({
+          data: {
+            name: 'Cross-Chunk Rebind Key',
+            key: 'cross-chunk-rebind-key',
+            teamId,
+            tmbId,
+            apps: [{ appId: firstChunkAppId, toolName: 'tool-first', description: 'first' }]
+          }
+        });
+
+        const firstState = await measureCountByTeamAndApps(() =>
+          repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })
+        );
+        expect(firstState).toEqual({
+          impact: { keyCount: 1, appRefCount: 1 },
+          queryCount: 1,
+          returnedRows: 1
+        });
+
+        await repo.updateById({
+          id: rebindKey._id,
+          teamId,
+          data: {
+            apps: [{ appId: secondChunkAppId, toolName: 'tool-second', description: 'second' }]
+          }
+        });
+        const secondState = await measureCountByTeamAndApps(() =>
+          repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })
+        );
+        expect(secondState).toEqual({
+          impact: { keyCount: 1, appRefCount: 1 },
+          queryCount: 1,
+          returnedRows: 1
+        });
+
+        await repo.updateById({
+          id: rebindKey._id,
+          teamId,
+          data: {
+            apps: [{ appId: firstChunkAppId, toolName: 'tool-first', description: 'first' }]
+          }
+        });
+        const backState = await measureCountByTeamAndApps(() =>
+          repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })
+        );
+        expect(backState).toEqual({
+          impact: { keyCount: 1, appRefCount: 1 },
+          queryCount: 1,
+          returnedRows: 1
+        });
+
+        // 3) 单应用高关联量：1 个应用关联 1200 个 Key，只回传 1 行聚合计数（不逐 Key 回传）
+        const highAssocAppId = createEntityId();
+        const highAssocKeyCount = 1200;
+        if (ctx.dialect === 'mongo') {
+          const model = getDbRuntime().bindMongoModel<McpKeyMongoDoc, Model<McpKeyMongoDoc>>(
+            mcpKeyMongoCollection
+          );
+          await model.insertMany(
+            Array.from({ length: highAssocKeyCount }, (_, index) => ({
+              _id: new Types.ObjectId(),
+              name: `High Assoc Key ${index}`,
+              key: `high-assoc-key-${index}`,
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              authProxy: false,
+              apps: [
+                {
+                  appId: new Types.ObjectId(highAssocAppId),
+                  toolName: 'tool',
+                  description: 'desc'
+                }
+              ]
+            }))
+          );
+        } else {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<McpKeyDatabase>;
+          const parents = Array.from({ length: highAssocKeyCount }, (_, index) => ({
+            _id: createEntityId(),
+            name: `High Assoc Key ${index}`,
+            key: `high-assoc-key-${index}`,
+            team_id: teamId,
+            tmb_id: tmbId,
+            auth_proxy: 0
+          }));
+          const children = parents.map((parent) => ({
+            _id: createEntityId(),
+            mcp_key_id: parent._id,
+            app_id: highAssocAppId,
+            seq: 0,
+            app_name: null,
+            tool_name: 'tool',
+            description: 'desc'
+          }));
+          for (let i = 0; i < parents.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+            await obDb
+              .insertInto(McpKeyTableName)
+              .values(parents.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+              .execute();
+          }
+          for (let i = 0; i < children.length; i += DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE) {
+            await obDb
+              .insertInto(McpKeyAppTableName)
+              .values(children.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
+              .execute();
+          }
+        }
+        const highAssoc = await measureCountByTeamAndApps(() =>
+          repo.countByTeamAndApps({ teamId, appIds: [highAssocAppId] })
+        );
+        expect(highAssoc).toEqual({
+          impact: { keyCount: highAssocKeyCount, appRefCount: highAssocKeyCount },
+          queryCount: 1,
+          returnedRows: 1
+        });
+      }, 60_000);
+
+      it('keeps parent/child impact counts snapshot-consistent under concurrent commits', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const app1 = createEntityId();
+        const app2 = createEntityId();
+        const allowed = new Set(['0:0', '1:2']);
+
+        const writer = (async () => {
+          for (let i = 0; i < 6; i += 1) {
+            await runInTransaction(
+              async (tx) => {
+                await repo.create({
+                  data: {
+                    name: `Snapshot Key ${i}`,
+                    key: `snapshot-key-${i}`,
+                    teamId,
+                    tmbId,
+                    apps: [
+                      { appId: app1, toolName: 't1', description: 'd1' },
+                      { appId: app2, toolName: 't2', description: 'd2' }
+                    ]
+                  },
+                  tx
+                });
+              },
+              { repos: [McpKeyRepoToken] }
+            );
+            await runInTransaction(
+              async (tx) => {
+                await repo.deleteByTeam({ teamId, tx });
+              },
+              { repos: [McpKeyRepoToken] }
+            );
+          }
+        })();
+        const reader = (async () => {
+          for (let i = 0; i < 40; i += 1) {
+            const impact = await repo.countByTeamAndApps({ teamId, appIds: [app1, app2] });
+            expect(allowed.has(`${impact.keyCount}:${impact.appRefCount}`)).toBe(true);
+          }
+        })();
+
+        await Promise.all([writer, reader]);
+      });
+
       it('aligns updateById modifiedCount parity, 501-app cross-chunk removal count, findByKey snapshot consistency, and OceanBase EXPLAIN', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
@@ -1063,12 +1403,25 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
             ]
           }
         });
+        // 同片命中与跨片命中均按唯一父 Key 统计（与 removeAppsFromTeam 返回 1 一致），子引用按实际绑定条数累计
+        expect(await repo.countByTeamAndApps({ teamId, appIds: [app1, app2] })).toEqual({
+          keyCount: 1,
+          appRefCount: 2
+        });
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+          keyCount: 1,
+          appRefCount: 2
+        });
         expect(
           await repo.removeAppsFromTeam({
             teamId,
             appIds: crossChunkAppIds
           })
         ).toBe(1);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+          keyCount: 0,
+          appRefCount: 0
+        });
         expect((await repo.findById({ id: multiAppKey._id }))?.apps).toEqual([]);
 
         // 4) findByKey 无外部 tx 并发 updateById（同时更改 name 与 apps）：绝不读到旧名+新应用的撕裂快照
@@ -1135,6 +1488,8 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
               }))
             )
             .execute();
+          await sql.raw(`ANALYZE TABLE \`${McpKeyTableName}\``).execute(obDb);
+          await sql.raw(`ANALYZE TABLE \`${McpKeyAppTableName}\``).execute(obDb);
 
           const byKeyExplain = await sql
             .raw<Record<string, unknown>>(
@@ -1169,6 +1524,19 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
             )
             .execute(obDb);
           expect(JSON.stringify(scopeExplain.rows)).toContain('fg_mcp_keys_team_tmb_id');
+
+          const explainCapture = createOceanBaseExplainCapture<McpKeyDatabase>({
+            executor: obDb,
+            repoToken: McpKeyRepoToken
+          });
+          const countCaptured = await explainCapture.captureNonTx(() =>
+            repo.countByTeamAndApps({ teamId, appIds: [app1, app2] })
+          );
+          const countPlans = await explainCapture.explainQueries(countCaptured);
+          expect(countPlans).toHaveLength(1);
+          const keyCountPlanText = countPlans[0]!.plan;
+          expect(keyCountPlanText).toMatch(/fg_mcp_keys_team_id|fg_mka_app_key/);
+          expect(keyCountPlanText).not.toContain('TABLE FULL SCAN');
         }
       }, 60_000);
     });

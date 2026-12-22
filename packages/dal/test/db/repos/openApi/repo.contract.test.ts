@@ -27,6 +27,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext,
   type MongoTestHarness
@@ -990,6 +991,184 @@ describe.each(
     }
   });
 
+  it('counts app cleanup impact symmetrically before deleting app keys and unsetting default personal bindings', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const otherAppId = createEntityId();
+    const tagId1 = createEntityId();
+    const tagId2 = createEntityId();
+    const legacyPersonalId = createEntityId();
+
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: 'fg-impact-app-1',
+        name: 'App Key 1',
+        tagIds: [tagId1, tagId2]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: appId.toUpperCase(),
+        apiKey: 'fg-impact-app-2',
+        name: 'App Key 2',
+        tagIds: [tagId1]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: otherAppId,
+        apiKey: 'fg-impact-other-app',
+        name: 'Other App Key',
+        tagIds: [tagId1]
+      }
+    });
+    await repo.create({
+      data: {
+        teamId: otherTeamId,
+        tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: 'fg-impact-foreign-team',
+        name: 'Foreign Team Key',
+        tagIds: [tagId1]
+      }
+    });
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: OpenApiCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apiKey: 'fg-impact-personal-default-app',
+              type: ApiKeyTypeEnum.personal,
+              appId: new Types.ObjectId(appId),
+              appName: 'Target App',
+              tagIds: [],
+              createTime: new Date('2026-12-01T08:00:00.000Z'),
+              authProxy: false,
+              disabled: false,
+              name: 'Personal With Default App',
+              usagePoints: 0
+            }
+          }
+        : {
+            table: OpenApiTableName,
+            row: {
+              _id: legacyPersonalId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              api_key: 'fg-impact-personal-default-app',
+              type: ApiKeyTypeEnum.personal,
+              app_id: appId,
+              app_name: 'Target App',
+              create_time: new Date('2026-12-01T08:00:00.000Z'),
+              auth_proxy: 0,
+              disabled: 0,
+              name: 'Personal With Default App',
+              usage_points: 0
+            }
+          }
+    );
+    const secondPersonalId = createEntityId();
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: OpenApiCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apiKey: 'fg-impact-personal-default-other-app',
+              type: ApiKeyTypeEnum.personal,
+              appId: new Types.ObjectId(otherAppId),
+              appName: 'Other Target App',
+              tagIds: [],
+              createTime: new Date('2026-12-01T08:00:00.000Z'),
+              authProxy: false,
+              disabled: false,
+              name: 'Personal With Other Default App',
+              usagePoints: 0
+            }
+          }
+        : {
+            table: OpenApiTableName,
+            row: {
+              _id: secondPersonalId,
+              team_id: teamId,
+              tmb_id: tmbId,
+              api_key: 'fg-impact-personal-default-other-app',
+              type: ApiKeyTypeEnum.personal,
+              app_id: otherAppId,
+              app_name: 'Other Target App',
+              create_time: new Date('2026-12-01T08:00:00.000Z'),
+              auth_proxy: 0,
+              disabled: 0,
+              name: 'Personal With Other Default App',
+              usage_points: 0
+            }
+          }
+    );
+
+    expect(await repo.countAppCleanupImpactByApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 0
+    });
+    expect(
+      await repo.countAppCleanupImpactByApps({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId.toUpperCase(), appId, 'bad-id']
+      })
+    ).toEqual({
+      appKeyCount: 2,
+      appKeyTagCount: 3,
+      personalKeyCount: 1
+    });
+    const crossChunkAppIds = [
+      appId,
+      ...Array.from({ length: DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+      otherAppId
+    ];
+    expect(crossChunkAppIds).toHaveLength(DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE + 1);
+    expect(
+      await repo.countAppCleanupImpactByApps({
+        teamId,
+        appIds: crossChunkAppIds.slice(0, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)
+      })
+    ).toEqual({
+      appKeyCount: 2,
+      appKeyTagCount: 3,
+      personalKeyCount: 1
+    });
+    expect(await repo.countAppCleanupImpactByApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+      appKeyCount: 3,
+      appKeyTagCount: 4,
+      personalKeyCount: 2
+    });
+
+    expect(await repo.deleteAppKeysByApps({ teamId, appIds: [appId] })).toBe(2);
+    expect(await repo.unsetDefaultAppByApps({ teamId, appIds: [appId] })).toBe(1);
+    expect(await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 0
+    });
+  });
+
   it('normalizes historical raw rows and rejects corrupted fields fail-fast', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1052,6 +1231,13 @@ describe.each(
       name: 'Api Key',
       usagePoints: 0,
       limit: { expiredTime: undefined, maxUsagePoints: -1 }
+    });
+
+    // 历史缺省 type + 大写字符串 appId 的个人 Key 也按与 unsetDefaultAppByApps 一致的口径计入清理影响
+    expect(await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] })).toEqual({
+      appKeyCount: 0,
+      appKeyTagCount: 0,
+      personalKeyCount: 1
     });
 
     // 历史 usagePoints: null 文档经单次原子更新后可从 0 正常连续累加落库
@@ -1144,6 +1330,53 @@ describe.each(
         await expect(repo.findById({ id: badId })).rejects.toThrow(DbRecordCorruptedError);
       }
     }
+  });
+
+  it('keeps app-key/tag impact counts snapshot-consistent under concurrent commits', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const appId = createEntityId();
+    const tag1 = createEntityId();
+    const tag2 = createEntityId();
+    const allowed = new Set(['0:0:0', '1:2:0']);
+
+    const writer = (async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                type: ApiKeyTypeEnum.app,
+                appId,
+                apiKey: `snap-impact-key-${i}`,
+                name: 'Snap Impact Key',
+                tagIds: [tag1, tag2]
+              },
+              tx
+            });
+          },
+          { repos: [OpenApiRepoToken] }
+        );
+        await runInTransaction(
+          async (tx) => {
+            await repo.deleteByTeam({ teamId, tx });
+          },
+          { repos: [OpenApiRepoToken] }
+        );
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const impact = await repo.countAppCleanupImpactByApps({ teamId, appIds: [appId] });
+        expect(
+          allowed.has(`${impact.appKeyCount}:${impact.appKeyTagCount}:${impact.personalKeyCount}`)
+        ).toBe(true);
+      }
+    })();
+
+    await Promise.all([writer, reader]);
   });
 
   it('handles 501-tag cross-chunk $all filtering/counting, snapshot consistency under concurrent updates, and OceanBase EXPLAIN plans', async () => {
@@ -1272,6 +1505,38 @@ describe.each(
           .values(noiseTags.slice(i, i + DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE))
           .execute();
       }
+      const countExplainAppId = createEntityId();
+      await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: ApiKeyTypeEnum.app,
+          appId: countExplainAppId,
+          apiKey: 'fg-explain-impact-app-key',
+          name: 'Explain Impact App Key',
+          tagIds: [tags[0]!, tags[1]!]
+        }
+      });
+      const explainPersonalKeyId = createEntityId();
+      await obDb
+        .insertInto(OpenApiTableName)
+        .values({
+          _id: explainPersonalKeyId,
+          team_id: teamId,
+          tmb_id: tmbId,
+          api_key: 'fg-explain-impact-personal',
+          type: ApiKeyTypeEnum.personal,
+          create_time: new Date(),
+          last_used_time: null,
+          app_id: countExplainAppId,
+          app_name: 'Explain Impact App',
+          auth_proxy: 0,
+          disabled: 0,
+          name: 'Explain Impact Personal',
+          usage_points: 0,
+          limit_config: null
+        })
+        .execute();
       await sql.raw(`ANALYZE TABLE \`${OpenApiTableName}\``).execute(obDb);
       await sql.raw(`ANALYZE TABLE \`${OpenApiKeyTagTableName}\``).execute(obDb);
 
@@ -1346,6 +1611,23 @@ describe.each(
         /TABLE GET\s*\|\s*openapis|openapis\((fg_oapi_team_tmb_id|fg_oapi_team_type_app)/
       );
       expect(manageWith501TagsPlanText).not.toMatch(/TABLE FULL SCAN\s*\|\s*openapis/);
+
+      const explainCapture = createOceanBaseExplainCapture<OpenApiDatabase>({
+        executor: obDb,
+        repoToken: OpenApiRepoToken
+      });
+      const impactCaptured = await explainCapture.captureNonTx(() =>
+        repo.countAppCleanupImpactByApps({ teamId, appIds: [countExplainAppId] })
+      );
+      const impactPlans = await explainCapture.explainQueries(impactCaptured);
+      expect(impactPlans).toHaveLength(2);
+      const appKeyImpactPlanText = impactPlans[0]!.plan;
+      const personalImpactPlanText = impactPlans[1]!.plan;
+      expect(appKeyImpactPlanText).toContain('openapis(fg_oapi_team_type_app)');
+      expect(appKeyImpactPlanText).toMatch(/TABLE RANGE SCAN\s*\|\s*openapi_key_tags/);
+      expect(appKeyImpactPlanText).not.toContain('TABLE FULL SCAN');
+      expect(personalImpactPlanText).toContain('fg_oapi_team_type_app');
+      expect(personalImpactPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 
@@ -1423,6 +1705,20 @@ describe.each(
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.countByTeamMemberPairs({ pairs: [], tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countAppCleanupImpactByApps({
+          teamId,
+          appIds: [],
+          tx: wrongDatasourceManaged.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countAppCleanupImpactByApps({
+          teamId,
+          appIds: [],
+          tx: wrongDialectManaged.session
+        })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
         repo.deleteByTeamMemberPairs({ pairs: [], tx: wrongDialectManaged.session })

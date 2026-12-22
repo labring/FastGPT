@@ -8,11 +8,13 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatSettingQuickAppDeleteImpactReadSchema,
   ChatSettingReadSchema,
   ChatSettingSelectedToolsReadSchema,
   CreateChatSettingWriteSchema,
   UpdateChatSettingWriteSchema,
   type ChatSettingDTO,
+  type ChatSettingQuickAppDeleteImpactDTO,
   type ChatSettingRepository,
   type ChatSettingSelectedToolsDTO,
   type CreateChatSettingWriteInput,
@@ -454,6 +456,49 @@ export class OceanBaseChatSettingRepository
 
       return modified;
     });
+  }
+
+  async countQuickAppsByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatSettingQuickAppDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const uniqueAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || uniqueAppIds.length === 0) {
+      return { settingCount: 0, quickAppCount: 0 };
+    }
+
+    let settingCount = 0;
+    let quickAppCount = 0;
+    for (const chunk of this.chunkBatch(uniqueAppIds)) {
+      // 单条 SQL 同时统计父设置触达次数与子引用行数，保证 READ COMMITTED 下父子快照一致。
+      const row = await executor
+        .selectFrom(ChatSettingTableName)
+        .innerJoin(
+          ChatSettingQuickAppTableName,
+          `${ChatSettingQuickAppTableName}.setting_id`,
+          `${ChatSettingTableName}._id`
+        )
+        .select([
+          (eb) => eb.fn.count<string>(`${ChatSettingTableName}._id`).distinct().as('setting_count'),
+          (eb) => eb.fn.countAll<string>().as('quick_app_count')
+        ])
+        .where(`${ChatSettingTableName}.team_id`, '=', normalizedTeamId)
+        .where(`${ChatSettingQuickAppTableName}.app_id`, 'in', chunk)
+        .executeTakeFirstOrThrow();
+      settingCount += Number(row.setting_count);
+      quickAppCount += Number(row.quick_app_count);
+    }
+    return this.parseRow(
+      { settingCount, quickAppCount },
+      ChatSettingQuickAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

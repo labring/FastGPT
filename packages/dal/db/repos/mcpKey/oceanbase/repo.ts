@@ -9,11 +9,14 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateMcpKeyWriteSchema,
+  MAX_MCP_KEY_DELETE_IMPACT_APP_IDS,
+  McpKeyDeleteImpactReadSchema,
   McpKeyNameReadSchema,
   McpKeyReadSchema,
   UpdateMcpKeyWriteSchema,
   type CreateMcpKeyWriteInput,
   type McpKeyDTO,
+  type McpKeyDeleteImpactDTO,
   type McpKeyNameDTO,
   type McpKeyRepository,
   type UpdateMcpKeyWriteInput
@@ -613,6 +616,49 @@ export class OceanBaseMcpKeyRepository
 
       return modifiedKeyIds.size;
     });
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<McpKeyDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const validAppIds = toUniqueEntityIds(appIds);
+    if (validAppIds.length > MAX_MCP_KEY_DELETE_IMPACT_APP_IDS) {
+      throw new RangeError(
+        `countByTeamAndApps appIds length ${validAppIds.length} exceeds limit ${MAX_MCP_KEY_DELETE_IMPACT_APP_IDS}`
+      );
+    }
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null || validAppIds.length === 0) {
+      return { keyCount: 0, appRefCount: 0 };
+    }
+
+    // 单条 SQL 在一次快照内同时统计唯一父 Key 与匹配绑定子行数，返回单行计数。
+    const row = await executor
+      .selectFrom(McpKeyTableName)
+      .innerJoin(McpKeyAppTableName, `${McpKeyAppTableName}.mcp_key_id`, `${McpKeyTableName}._id`)
+      .select([
+        (eb) => eb.fn.count<string>(`${McpKeyTableName}._id`).distinct().as('key_count'),
+        (eb) => eb.fn.countAll<string>().as('app_ref_count')
+      ])
+      .where(`${McpKeyTableName}.team_id`, '=', normalizedTeamId)
+      .where(`${McpKeyAppTableName}.app_id`, 'in', validAppIds)
+      .executeTakeFirstOrThrow();
+    return this.parseRow(
+      {
+        keyCount: Number(row.key_count),
+        appRefCount: Number(row.app_ref_count)
+      },
+      McpKeyDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

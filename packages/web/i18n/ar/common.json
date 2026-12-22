@@ -1491,6 +1491,7 @@
   "api_error.workflow_checkpoint_plan": "تغيّرت نقطة استئناف سير العمل. يُرجى تشغيل سير العمل من جديد.",
   "api_error.workflow_already_started": "بدأ تنفيذ سير العمل بالفعل.",
   "api_error.workflow_signal_conflict": "تلقّت إحدى وصلات سير العمل إشارات متعارضة.",
+  "api_error.sync_delete_limit_exceeded": "عدد السجلات المرتبطة المراد حذفها دفعة واحدة كبير جدًا. تم إلغاء العملية دون أي تغيير؛ يرجى تقليل نطاق الحذف والمحاولة مرة أخرى.",
   "puzzle_captcha_title": "التحقق الأمني",
   "puzzle_captcha_hint": "اسحب شريط التمرير لتعديل اتجاه الصورة حتى تصبح مستقيمة",
   "puzzle_captcha_slider": "تدوير الصورة",

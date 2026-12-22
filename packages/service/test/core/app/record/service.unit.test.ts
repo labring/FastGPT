@@ -27,6 +27,7 @@ const createMockRepo = () => {
   const repo: AppRecordRepository = {
     upsertUsage,
     findRecentByMember,
+    countByTeamAndAppIds: vi.fn<AppRecordRepository['countByTeamAndAppIds']>(async () => 0),
     deleteByMemberAndApp,
     deleteByTeamAndAppIds
   };
@@ -40,9 +41,10 @@ const createMockRepo = () => {
   };
 };
 
-const createMockLogger = (): AppRecordLogger & { error: ReturnType<typeof vi.fn> } => ({
-  error: vi.fn()
-});
+const createMockLogger = () => {
+  const error = vi.fn<AppRecordLogger['error']>();
+  return { error };
+};
 
 describe('AppRecordService (DI unit tests)', () => {
   it('records usage via upsertUsage with injected clock without tx', async () => {

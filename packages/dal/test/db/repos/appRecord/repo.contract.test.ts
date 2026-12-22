@@ -21,6 +21,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   DEFAULT_RECENT_APP_RECORD_LIMIT,
   MAX_RECENT_APP_RECORD_LIMIT
@@ -51,6 +52,9 @@ describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend
       })
     ).toThrow(/AppRecordRepository/);
     expect(() => repo.findRecentByMember({ tmbId: id })).toThrow(DbConfigurationError);
+    expect(() => repo.countByTeamAndAppIds({ teamId: id, appIds: [id] })).toThrow(
+      DbConfigurationError
+    );
     expect(() => repo.deleteByMemberAndApp({ tmbId: id, appId: id })).toThrow(DbConfigurationError);
     expect(() => repo.deleteByTeamAndAppIds({ teamId: id, appIds: [id] })).toThrow(
       DbConfigurationError
@@ -229,6 +233,17 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           data: { tmbId: otherMemberId, teamId: otherTeamId, appId: delApp1 }
         });
 
+        // countByTeamAndAppIds 与 deleteByTeamAndAppIds 过滤口径一致（团队隔离 + ID 归一化去重）
+        expect(await repo.countByTeamAndAppIds({ teamId: 'invalid', appIds: [delApp1] })).toBe(0);
+        expect(await repo.countByTeamAndAppIds({ teamId: teamId1, appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndAppIds({ teamId: teamId1, appIds: ['not-an-id'] })).toBe(0);
+        expect(
+          await repo.countByTeamAndAppIds({
+            teamId: teamId1.toUpperCase(),
+            appIds: [delApp1.toUpperCase(), delApp1.toLowerCase(), 'invalid-id', delApp2, keepApp]
+          })
+        ).toBe(3);
+
         expect(await repo.deleteByMemberAndApp({ tmbId: 'invalid', appId: delApp1 })).toBe(0);
         expect(await repo.deleteByMemberAndApp({ tmbId, appId: 'invalid' })).toBe(0);
         expect(await repo.deleteByMemberAndApp({ tmbId, appId: keepApp })).toBe(1);
@@ -254,6 +269,32 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           (await repo.findRecentByMember({ tmbId: otherMemberId })).map((r) => r.appId)
         ).toEqual([delApp1]);
+      });
+
+      it('counts more than 500 unique appIds across Mongo query chunks without dropping tail matches', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const firstAppId = createEntityId();
+        const lastAppId = createEntityId();
+        const crossChunkAppIds = [
+          firstAppId,
+          ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+          lastAppId
+        ];
+        expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: firstAppId } });
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: lastAppId } });
+
+        expect(
+          await repo.countByTeamAndAppIds({
+            teamId,
+            appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+          })
+        ).toBe(1);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.deleteByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(0);
       });
 
       it('retries ordinary ClientSession E11000 once and maps active-tx E11000 without reusing aborted tx', async () => {
@@ -843,6 +884,9 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
           repo.findRecentByMember({ tmbId, tx: foreignOceanBaseSession })
         ).rejects.toThrow(/DbSession dialect mismatch/);
         await expect(
+          repo.countByTeamAndAppIds({ teamId, appIds: [], tx: foreignOceanBaseSession })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+        await expect(
           repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: foreignOceanBaseSession })
         ).rejects.toThrow(/DbSession dialect mismatch/);
         await expect(
@@ -864,6 +908,12 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
             dialect: 'mongo',
             datasource: 'log'
           })
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) => repo.countByTeamAndAppIds({ teamId, appIds: [], tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
         ).rejects.toThrow(/datasource mismatch/i);
         await expect(
           runInTransaction(

@@ -70,6 +70,12 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { processError } from '@fastgpt/service/common/response';
+import {
+  MAX_SYNC_DELETE_AFFECTED_ROWS,
+  SyncDeleteLimitExceededError
+} from '@fastgpt/service/core/app/syncDeleteLimit';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import type { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
@@ -463,6 +469,52 @@ describe('App Delete API Integration', () => {
 
     await connectionMongo.connection.db?.collection('system_plugin_tools').deleteOne({ pluginId });
     await deleteOneAppDoc({ _id: workflowToolApp._id });
+  });
+
+  it('rejects over-limit deleteApp before marking deleted or enqueueing cleanup', async () => {
+    const testApp = await insertAppDoc({
+      name: 'Over-Limit Delete API App',
+      teamId: rootUser.teamId,
+      tmbId: rootUser.tmbId,
+      type: AppTypeEnum.simple
+    });
+    const appId = String(testApp._id);
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const appRefCount = MAX_SYNC_DELETE_AFFECTED_ROWS - 1;
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        name: 'Over-Limit Delete API MCP',
+        teamId: rootUser.teamId,
+        tmbId: rootUser.tmbId,
+        apps: Array.from({ length: appRefCount }, (_, index) => ({
+          appId,
+          toolName: `tool-${index}`,
+          description: `desc-${index}`
+        }))
+      }
+    });
+    const mockQueue = createMockAppDeleteQueue('job-over-limit');
+
+    const result = await Call(handler, {
+      auth: rootUser,
+      query: { appId }
+    });
+
+    expect(result.code).toBe(500);
+    expect(result.error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    const error = result.error as SyncDeleteLimitExceededError;
+    expect(error.displayMessage).toBe(i18nT('common:api_error.sync_delete_limit_exceeded'));
+    expect(processError({ error })).toMatchObject({
+      code: 400,
+      httpStatus: 400,
+      message: i18nT('common:api_error.sync_delete_limit_exceeded')
+    });
+    expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps).toHaveLength(appRefCount);
+    expect(mockQueue.add).not.toHaveBeenCalled();
+
+    await deleteOneAppDoc({ _id: testApp._id });
+    await mcpKeyRepo.deleteById({ id: mcpKey._id });
   });
 
   it('should handle non-existent app gracefully', async () => {

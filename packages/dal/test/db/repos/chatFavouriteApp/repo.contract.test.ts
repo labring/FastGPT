@@ -27,6 +27,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext,
   type MongoTestHarness
 } from '@fastgpt/dal/testing';
@@ -280,6 +281,14 @@ describe.each(
     expect(rows.every((row) => Array.isArray(row.favouriteTags))).toBe(true);
     expect(rows.slice(0, 3).every((row) => row.favouriteTags.length === 0)).toBe(true);
 
+    // 历史缺失 favouriteTags/order（null/缺省）形态下计数安全：父行命中、标签子行计 0
+    expect(
+      await repo.countByTeamAndApps({
+        teamId,
+        appIds: [legacyAppId, validAppId, highOrderAppId, orderedAppId]
+      })
+    ).toEqual({ favouriteCount: 4, favouriteTagCount: 0 });
+
     // favouriteTags: null / 空子表存在时执行 removeTagsFromTeam 不得报错
     expect(
       await repo.removeTagsFromTeam({
@@ -355,6 +364,12 @@ describe.each(
         repo.listByTeam({ teamId: 'bad', tx: wrongDatasourceManaged.session })
       ).rejects.toThrow(DbConfigurationError);
       await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: wrongDatasourceManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.countByTeamAndApps({ teamId: 'bad', appIds: [], tx: wrongDialectManaged.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
         repo.upsertManyByTeamAndApp({
           teamId,
           items: [],
@@ -382,6 +397,111 @@ describe.each(
         tx: wrongDatasourceManaged.session
       })
     ).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('counts favourite apps and tag child rows by team and appIds symmetrically', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const appId1 = createEntityId();
+    const appId2 = createEntityId();
+    const otherAppId = createEntityId();
+
+    expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toEqual({
+      favouriteCount: 0,
+      favouriteTagCount: 0
+    });
+
+    await repo.upsertManyByTeamAndApp({
+      teamId,
+      items: [
+        { appId: appId1, order: 1 },
+        { appId: appId2, order: 2 },
+        { appId: otherAppId, order: 3 }
+      ]
+    });
+    await repo.upsertManyByTeamAndApp({
+      teamId: otherTeamId,
+      items: [{ appId: appId1, order: 1 }]
+    });
+    const teamRows = await repo.listByTeam({ teamId });
+    const row1 = teamRows.find((item) => item.appId === appId1)!;
+    const row2 = teamRows.find((item) => item.appId === appId2)!;
+    const rowOther = teamRows.find((item) => item.appId === otherAppId)!;
+    await repo.updateTagsByIdsInTeam({
+      teamId,
+      items: [
+        { id: row1._id, tags: ['fast', 'favorite'] },
+        { id: row2._id, tags: ['fast'] },
+        { id: rowOther._id, tags: ['ignored'] }
+      ]
+    });
+
+    expect(
+      await repo.countByTeamAndApps({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId1.toUpperCase(), appId1, appId2, 'bad-id']
+      })
+    ).toEqual({
+      favouriteCount: 2,
+      favouriteTagCount: 3
+    });
+    expect(await repo.countByTeamAndApps({ teamId: otherTeamId, appIds: [appId1] })).toEqual({
+      favouriteCount: 1,
+      favouriteTagCount: 0
+    });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: [otherAppId] })).toEqual({
+      favouriteCount: 1,
+      favouriteTagCount: 1
+    });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: [createEntityId()] })).toEqual({
+      favouriteCount: 0,
+      favouriteTagCount: 0
+    });
+  });
+
+  it('keeps parent/tag impact counts snapshot-consistent under concurrent commits', async () => {
+    const teamId = createEntityId();
+    const appId = createEntityId();
+    const allowed = new Set(['0:0', '1:2']);
+
+    const writer = (async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await runInTransaction(
+          async (tx) => {
+            await repo.upsertManyByTeamAndApp({
+              teamId,
+              items: [{ appId, order: i }],
+              tx
+            });
+            const rows = await repo.listByTeam({ teamId, tx });
+            const row = rows.find((item) => item.appId === appId);
+            if (row === undefined) {
+              throw new Error('Expected favourite app row inside transaction');
+            }
+            await repo.updateTagsByIdsInTeam({
+              teamId,
+              items: [{ id: row._id, tags: ['snap-a', 'snap-b'] }],
+              tx
+            });
+          },
+          { repos: [ChatFavouriteAppRepoToken] }
+        );
+        await runInTransaction(
+          async (tx) => {
+            await repo.deleteByTeamAndApps({ teamId, appIds: [appId], tx });
+          },
+          { repos: [ChatFavouriteAppRepoToken] }
+        );
+      }
+    })();
+    const reader = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        const impact = await repo.countByTeamAndApps({ teamId, appIds: [appId] });
+        expect(allowed.has(`${impact.favouriteCount}:${impact.favouriteTagCount}`)).toBe(true);
+      }
+    })();
+
+    await Promise.all([writer, reader]);
   });
 
   it('supports long favouriteTags (>=256 chars), 501-tag chunked counting parity, concurrent listByTeam snapshot consistency, and OceanBase EXPLAIN', async () => {
@@ -430,6 +550,39 @@ describe.each(
       })
     ).toBe(2);
     expect((await repo.listByTeam({ teamId }))[0]?.favouriteTags).toEqual([remainTag]);
+
+    // 501 个 appIds 跨片计数：首片命中 appId（1 标签），尾片命中 secondAppId（1 标签）
+    const secondAppId = createEntityId();
+    await repo.upsertManyByTeamAndApp({
+      teamId,
+      items: [{ appId: secondAppId, order: 2 }]
+    });
+    const secondRow = (await repo.listByTeam({ teamId })).find(
+      (item) => item.appId === secondAppId
+    );
+    if (secondRow === undefined) {
+      throw new Error('Expected second favourite app row');
+    }
+    await repo.updateTagsByIdsInTeam({
+      teamId,
+      items: [{ id: secondRow._id, tags: ['tag-second'] }]
+    });
+    const crossChunkAppIds = [
+      appId,
+      ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+      secondAppId
+    ];
+    expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+    expect(
+      await repo.countByTeamAndApps({
+        teamId,
+        appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+      })
+    ).toEqual({ favouriteCount: 1, favouriteTagCount: 1 });
+    expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toEqual({
+      favouriteCount: 2,
+      favouriteTagCount: 2
+    });
 
     // 并发 listByTeam({ tag: tagA }) 与 updateTagsByIdsInTeam 切换标签：按 tagA 筛选返回的行绝不能缺失 tagA
     const tagA = 'tag-alpha-race';
@@ -517,6 +670,20 @@ describe.each(
       expect(tagPlanText).toContain('fg_cfat_tag_hash_fav');
       expect(tagPlanText).toContain('fg_cfat_fav_seq');
       expect(tagPlanText).not.toContain('TABLE FULL SCAN');
+
+      const explainCapture = createOceanBaseExplainCapture<ChatFavouriteAppDatabase>({
+        executor: obDb,
+        repoToken: ChatFavouriteAppRepoToken
+      });
+      const countCaptured = await explainCapture.captureNonTx(() =>
+        repo.countByTeamAndApps({ teamId, appIds: [appId, secondAppId] })
+      );
+      const countPlans = await explainCapture.explainQueries(countCaptured);
+      expect(countPlans).toHaveLength(1);
+      const countPlanText = countPlans[0]!.plan;
+      expect(countPlanText).toContain('fg_cfa_team_app');
+      expect(countPlanText).toContain('fg_cfat_fav_seq');
+      expect(countPlanText).not.toContain('TABLE FULL SCAN');
     }
   }, 60_000);
 });

@@ -1491,6 +1491,7 @@
   "api_error.workflow_checkpoint_plan": "İş akışı kontrol noktası değişti. Lütfen iş akışını yeniden çalıştırın.",
   "api_error.workflow_already_started": "İş akışı zaten başlatıldı.",
   "api_error.workflow_signal_conflict": "Bir iş akışı bağlantısı çelişkili sinyaller aldı.",
+  "api_error.sync_delete_limit_exceeded": "Tek seferde silinecek ilgili kayıt sayısı çok fazla. Değişiklik yapılmadan işlem iptal edildi; silme kapsamını daraltıp tekrar deneyin.",
   "puzzle_captcha_title": "Güvenlik doğrulaması",
   "puzzle_captcha_hint": "Görseli dik konuma getirmek için aşağıdaki kaydırıcıyı sürükle",
   "puzzle_captcha_slider": "Görseli döndür",

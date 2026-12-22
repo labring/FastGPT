@@ -9,12 +9,14 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatFavouriteAppDeleteImpactReadSchema,
   ChatFavouriteAppIdReadSchema,
   ChatFavouriteAppReadSchema,
   ReorderChatFavouriteAppItemWriteSchema,
   UpdateChatFavouriteAppTagsItemWriteSchema,
   UpsertChatFavouriteAppItemWriteSchema,
   type ChatFavouriteAppDTO,
+  type ChatFavouriteAppDeleteImpactDTO,
   type ChatFavouriteAppRepository,
   type ReorderChatFavouriteAppItemWriteInput,
   type UpdateChatFavouriteAppTagsItemWriteInput,
@@ -515,6 +517,61 @@ export class OceanBaseChatFavouriteAppRepository
       }
       return deleted;
     });
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatFavouriteAppDeleteImpactDTO> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const validAppIds = toUniqueEntityIds(appIds);
+    if (normalizedTeamId === null || validAppIds.length === 0) {
+      return { favouriteCount: 0, favouriteTagCount: 0 };
+    }
+
+    let favouriteCount = 0;
+    let favouriteTagCount = 0;
+    for (const chunk of this.chunkBatch(validAppIds)) {
+      // 单条 SQL 内的父行与相关子查询共享同一语句快照；子表按父 _id 走 fg_cfat_fav_seq 范围查找，避免聚合外连接全扫子表。
+      const row = await executor
+        .selectFrom((eb) =>
+          eb
+            .selectFrom(ChatFavouriteAppTableName)
+            .select([
+              `${ChatFavouriteAppTableName}._id`,
+              (subEb) =>
+                subEb
+                  .selectFrom(ChatFavouriteAppTagTableName)
+                  .select((countEb) => countEb.fn.countAll<string>().as('count'))
+                  .whereRef(
+                    `${ChatFavouriteAppTagTableName}.favourite_app_id`,
+                    '=',
+                    `${ChatFavouriteAppTableName}._id`
+                  )
+                  .as('tag_count')
+            ])
+            .where(`${ChatFavouriteAppTableName}.team_id`, '=', normalizedTeamId)
+            .where(`${ChatFavouriteAppTableName}.app_id`, 'in', chunk)
+            .as('parent_counts')
+        )
+        .select((eb) => [
+          eb.fn.countAll<string>().as('favourite_count'),
+          eb.fn.sum<string>('tag_count').as('favourite_tag_count')
+        ])
+        .executeTakeFirstOrThrow();
+      favouriteCount += Number(row.favourite_count);
+      favouriteTagCount += Number(row.favourite_tag_count ?? 0);
+    }
+    return this.parseRow(
+      { favouriteCount, favouriteTagCount },
+      ChatFavouriteAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

@@ -6,12 +6,14 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
+  ChatFavouriteAppDeleteImpactReadSchema,
   ChatFavouriteAppIdReadSchema,
   ChatFavouriteAppReadSchema,
   ReorderChatFavouriteAppItemWriteSchema,
   UpdateChatFavouriteAppTagsItemWriteSchema,
   UpsertChatFavouriteAppItemWriteSchema,
   type ChatFavouriteAppDTO,
+  type ChatFavouriteAppDeleteImpactDTO,
   type ChatFavouriteAppRepository,
   type ReorderChatFavouriteAppItemWriteInput,
   type UpdateChatFavouriteAppTagsItemWriteInput,
@@ -278,6 +280,60 @@ export class MongoChatFavouriteAppRepository
       }),
       txOpts
     });
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<ChatFavouriteAppDeleteImpactDTO> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const appOids = this.validUniqueOids(appIds);
+    if (teamOid === null || appOids.length === 0) {
+      return { favouriteCount: 0, favouriteTagCount: 0 };
+    }
+
+    let favouriteCount = 0;
+    let favouriteTagCount = 0;
+    for (const chunk of this.chunkBatch(appOids)) {
+      const rows = await this.model.aggregate<{
+        favouriteCount?: unknown;
+        favouriteTagCount?: unknown;
+      }>(
+        [
+          {
+            $match: {
+              teamId: teamOid,
+              appId: buildEqOrInFilter(chunk)
+            }
+          },
+          {
+            $group: {
+              _id: null,
+              favouriteCount: { $sum: 1 },
+              favouriteTagCount: {
+                $sum: {
+                  $cond: [{ $isArray: '$favouriteTags' }, { $size: '$favouriteTags' }, 0]
+                }
+              }
+            }
+          },
+          { $project: { _id: 0, favouriteCount: 1, favouriteTagCount: 1 } }
+        ],
+        readOpts
+      );
+      favouriteCount += Number(rows[0]?.favouriteCount ?? 0);
+      favouriteTagCount += Number(rows[0]?.favouriteTagCount ?? 0);
+    }
+    return this.parseRow(
+      { favouriteCount, favouriteTagCount },
+      ChatFavouriteAppDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {

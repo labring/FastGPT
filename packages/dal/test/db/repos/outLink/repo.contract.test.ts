@@ -9,6 +9,7 @@ import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/e
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   CreateOutLinkWriteSchema,
   OUT_LINK_DEFAULT_MAX_USAGE_POINTS,
@@ -82,6 +83,8 @@ const buildAllMethodInvocations = ({
       types: [PublishChannelEnum.share],
       tx
     }),
+  () => repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [id], tx }),
+  () => repo.countByTeamAndApps({ teamId: id, appIds: [], tx }),
   () => repo.findNamesByTeamAppAndIds({ teamId: 'bad-id', appId: id, ids: [], tx }),
   () => repo.findPublishSourceRefsByShareIds({ shareIds: [], tx }),
   () => repo.findOwnerTransferCandidates({ teamId: 'bad-id', tmbId: id, tx }),
@@ -277,6 +280,8 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.deleteById({ id: 'bad-id', teamId: teamId1 })).toBe(0);
         expect(await repo.deleteByTeam({ teamId: 'bad-id' })).toBe(0);
         expect(await repo.deleteByTeamAndApps({ teamId: teamId1, appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndApps({ teamId: 'bad-id', appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndApps({ teamId: teamId1, appIds: ['bad-id'] })).toBe(0);
 
         // 写契约拒绝非法输入与空局部更新
         await expect(
@@ -680,7 +685,32 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterUsage?.usagePoints).toBe(12.5);
         expect(afterUsage?.lastTime).toEqual(usedAt);
 
-        // 7. 删除租户隔离：deleteById / deleteByTeamAndApps / deleteByTeam
+        // 7. 删除租户隔离：countByTeamAndApps / deleteById / deleteByTeamAndApps / deleteByTeam
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId1.toUpperCase(),
+            appIds: [appId1.toUpperCase(), appId1, 'bad-id']
+          })
+        ).toBe(4);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId2,
+            appIds: [appId1]
+          })
+        ).toBe(0);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId2,
+            appIds: [appId2]
+          })
+        ).toBe(1);
+        expect(
+          await repo.countByTeamAndApps({
+            teamId: teamId1,
+            appIds: [createEntityId()]
+          })
+        ).toBe(0);
+
         expect(await repo.deleteById({ id: shareLink._id, teamId: teamId2 })).toBe(0);
         expect(await repo.deleteById({ id: shareLink._id, teamId: teamId1 })).toBe(1);
         expect(await repo.findByIdInTeam({ id: shareLink._id, teamId: teamId1 })).toBeNull();
@@ -690,6 +720,50 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByIdInTeam({ id: foreignShare._id, teamId: teamId2 })).not.toBeNull();
         expect(await repo.deleteByTeam({ teamId: teamId2 })).toBe(1);
         expect(await repo.findByIdInTeam({ id: foreignShare._id, teamId: teamId2 })).toBeNull();
+      });
+
+      it('counts more than 500 unique appIds across query chunks and matches delete scope', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const firstAppId = createEntityId();
+        const lastAppId = createEntityId();
+        const crossChunkAppIds = [
+          firstAppId,
+          ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+          lastAppId
+        ];
+        expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+
+        await repo.create({
+          data: {
+            shareId: 'chunk-share-first',
+            teamId,
+            tmbId,
+            appId: firstAppId,
+            type: PublishChannelEnum.share,
+            name: 'Chunk Share First'
+          }
+        });
+        await repo.create({
+          data: {
+            shareId: 'chunk-share-last',
+            teamId,
+            tmbId,
+            appId: lastAppId,
+            type: PublishChannelEnum.share,
+            name: 'Chunk Share Last'
+          }
+        });
+
+        expect(
+          await repo.countByTeamAndApps({
+            teamId,
+            appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+          })
+        ).toBe(1);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.deleteByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.countByTeamAndApps({ teamId, appIds: crossChunkAppIds })).toBe(0);
       });
 
       it('sends only $unset when clearing an MCP link expiry', async () => {

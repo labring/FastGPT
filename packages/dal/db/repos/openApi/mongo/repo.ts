@@ -10,12 +10,14 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateOpenApiWriteSchema,
   OPEN_API_DEFAULT_MAX_USAGE_POINTS,
+  OpenApiAppCleanupImpactReadSchema,
   OpenApiDomainReadSchema,
   OpenApiNameReadSchema,
   OpenApiTagKeyCountReadSchema,
   OpenApiTransferKeyReadSchema,
   UpdateOpenApiWriteSchema,
   type CreateOpenApiWriteInput,
+  type OpenApiAppCleanupImpactDTO,
   type OpenApiDomainDTO,
   type OpenApiNameDTO,
   type OpenApiRepository,
@@ -79,6 +81,38 @@ export class MongoOpenApiRepository
       filters.push({ teamId: teamOid, tmbId: tmbOid });
     }
     return filters;
+  }
+
+  /**
+   * 构造解除个人 Key 默认应用绑定（含未迁移 `type` 字段的历史文档；`appId` 兼容 ObjectId 与大小写字符串）
+   * 的 Mongo 过滤条件，供写前计数与 `unsetDefaultAppByApps` 共用同一语义。
+   */
+  private buildPersonalKeysDefaultAppFilter(
+    teamOid: Types.ObjectId,
+    appOids: readonly Types.ObjectId[]
+  ): FilterQuery<OpenApiMongoDoc> {
+    const lowerHexes = appOids.map((oid) => oid.toHexString());
+    // 须将 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $toLower 收到 ObjectId/null 报错。
+    return {
+      teamId: teamOid,
+      $and: [
+        buildPersonalKeyTypeFilter(),
+        {
+          $or: [
+            { appId: buildEqOrInFilter(appOids) },
+            {
+              $expr: {
+                $cond: {
+                  if: { $eq: [{ $type: '$appId' }, 'string'] },
+                  then: { $in: [{ $toLower: '$appId' }, { $literal: lowerHexes }] },
+                  else: false
+                }
+              }
+            }
+          ]
+        }
+      ]
+    };
   }
 
   async findByApiKey({
@@ -531,30 +565,8 @@ export class MongoOpenApiRepository
 
     let modified = 0;
     for (const chunk of this.chunkBatch(appOids)) {
-      const lowerHexes = chunk.map((oid) => oid.toHexString());
-      // 历史文档 appId 可能以大小写字符串或 ObjectId 存储，Schema 为 ObjectId 时直接传入字符串会被 Mongoose 强制转型；
-      // 须将 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $toLower 收到 ObjectId/null 报错。
       const result = await this.model.updateMany(
-        {
-          teamId: teamOid,
-          $and: [
-            buildPersonalKeyTypeFilter(),
-            {
-              $or: [
-                { appId: buildEqOrInFilter(chunk) },
-                {
-                  $expr: {
-                    $cond: {
-                      if: { $eq: [{ $type: '$appId' }, 'string'] },
-                      then: { $in: [{ $toLower: '$appId' }, { $literal: lowerHexes }] },
-                      else: false
-                    }
-                  }
-                }
-              ]
-            }
-          ]
-        },
+        this.buildPersonalKeysDefaultAppFilter(teamOid, chunk),
         {
           $unset: { appId: '', appName: '' }
         },
@@ -563,6 +575,66 @@ export class MongoOpenApiRepository
       modified += result.modifiedCount;
     }
     return modified;
+  }
+
+  async countAppCleanupImpactByApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<OpenApiAppCleanupImpactDTO> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const appOids = this.validUniqueOids(appIds);
+    if (!teamOid || appOids.length === 0) {
+      return { appKeyCount: 0, appKeyTagCount: 0, personalKeyCount: 0 };
+    }
+
+    let appKeyCount = 0;
+    let appKeyTagCount = 0;
+    let personalKeyCount = 0;
+    for (const chunk of this.chunkBatch(appOids)) {
+      const appKeyRows = await this.model.aggregate<{
+        appKeyCount?: unknown;
+        appKeyTagCount?: unknown;
+      }>(
+        [
+          {
+            $match: {
+              teamId: teamOid,
+              type: ApiKeyTypeEnum.app,
+              appId: buildEqOrInFilter(chunk)
+            }
+          },
+          {
+            $group: {
+              _id: null,
+              appKeyCount: { $sum: 1 },
+              appKeyTagCount: {
+                $sum: {
+                  $cond: [{ $isArray: '$tagIds' }, { $size: '$tagIds' }, 0]
+                }
+              }
+            }
+          },
+          { $project: { _id: 0, appKeyCount: 1, appKeyTagCount: 1 } }
+        ],
+        readOpts
+      );
+      appKeyCount += Number(appKeyRows[0]?.appKeyCount ?? 0);
+      appKeyTagCount += Number(appKeyRows[0]?.appKeyTagCount ?? 0);
+      personalKeyCount += await this.model.countDocuments(
+        this.buildPersonalKeysDefaultAppFilter(teamOid, chunk),
+        readOpts
+      );
+    }
+    return this.parseRow(
+      { appKeyCount, appKeyTagCount, personalKeyCount },
+      OpenApiAppCleanupImpactReadSchema
+    );
   }
 
   async countPersonalKeysByTagIds({

@@ -314,6 +314,11 @@ export type SystemPluginToolRepository = {
     params: { associatedPluginIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
 
+  /** 统计 `customConfig.associatedPluginId` 命中指定工作流应用 ID 列表的系统工具数量（用于同步删前限额校验）。 */
+  countByAssociatedPluginIds: (
+    params: { associatedPluginIds: readonly string[] } & DbReadOptions
+  ) => Promise<number>;
+
   /**
    * 将处于 `Offline` 状态且 `pluginId` 精确匹配任一前缀或属于其子工具（`${prefix}/...`）的记录恢复为 `Normal`。
    * DB 无关前缀语义：MongoDB 使用等值 + 转义锚定前缀索引扫描，OceanBase 使用 `IN` + `LIKE CONCAT(?, '/%')`。
