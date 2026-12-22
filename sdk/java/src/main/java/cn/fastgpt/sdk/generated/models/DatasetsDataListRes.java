@@ -99,6 +99,12 @@ public final class DatasetsDataListRes {
     @JsonProperty("updated")
     private Boolean updated;
 
+    @JsonProperty("pageStart")
+    private Double pageStart;
+
+    @JsonProperty("pageEnd")
+    private Double pageEnd;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private DatasetsDataListResListItem() {}
@@ -206,6 +212,22 @@ public final class DatasetsDataListRes {
     @JsonProperty("updated")
     public Boolean updated() {
       return updated;
+    }
+
+    /**
+     * 原始文件起始页码，无值为 null
+     */
+    @JsonProperty("pageStart")
+    public Double pageStart() {
+      return pageStart;
+    }
+
+    /**
+     * 原始文件结束页码，无值为 null
+     */
+    @JsonProperty("pageEnd")
+    public Double pageEnd() {
+      return pageEnd;
     }
 
     @JsonAnySetter

@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { DatasetDataSystemPageRangeSchema } from '@fastgpt/global/core/dataset/pageRange';
 import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
@@ -27,6 +28,7 @@ export const DatasetQaTrainingDomainReadSchema = z
     q: nullishToDefault(z.string(), () => ''),
     chunkIndex: nullishToDefault(z.number(), () => 0),
     dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
+    systemPageRange: optionalNullToUndefined(DatasetDataSystemPageRangeSchema),
     status: nullishToDefault(DatasetQaTrainingStatusReadSchema, 'active'),
     errorMsg: optionalNullToUndefined(z.string()),
     createTime: optionalNullToUndefined(PersistedDateSchema),
@@ -41,6 +43,7 @@ export const DatasetQaTrainingDomainReadSchema = z
     q: row.q,
     chunkIndex: row.chunkIndex,
     ...omitUndefinedFields({ dataMetadata: row.dataMetadata }),
+    ...omitUndefinedFields({ systemPageRange: row.systemPageRange }),
     status: row.status,
     ...omitUndefinedFields({
       errorMsg: row.errorMsg,
@@ -59,6 +62,7 @@ export const CreateDatasetQaTrainingWriteSchema = z.object({
   q: z.string().optional(),
   chunkIndex: z.number().optional(),
   dataMetadata: z.record(z.string(), z.any()).optional(),
+  systemPageRange: DatasetDataSystemPageRangeSchema.optional(),
   status: DatasetQaTrainingStatusSchema.optional(),
   errorMsg: z.string().optional()
 });

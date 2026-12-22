@@ -2,6 +2,7 @@ import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import { DatasetQaTrainingStatusSchema } from '../repo.type';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 
 export const DatasetQaTrainingCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetQaTrainings;
 
@@ -13,6 +14,7 @@ export type DatasetQaTrainingMongoDoc = {
   q?: string | null;
   chunkIndex?: number | null;
   dataMetadata?: Record<string, unknown> | null;
+  systemPageRange?: DatasetDataSystemPageRange | null;
   status: 'active' | 'error';
   errorMsg?: string | null;
   createTime?: Date | null;
@@ -28,6 +30,7 @@ const DatasetQaTrainingMongoSchema = new Schema(
     q: { type: String, default: '' },
     chunkIndex: { type: Number, default: 0 },
     dataMetadata: Schema.Types.Mixed,
+    systemPageRange: Schema.Types.Mixed,
     status: {
       type: String,
       enum: DatasetQaTrainingStatusSchema.options,

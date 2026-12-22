@@ -16,6 +16,10 @@ import {
   type DatasetCollectionParseStatus,
   type DatasetCollectionTrainingStatus
 } from '@fastgpt/global/core/dataset/type';
+import {
+  DatasetPageInfoStatusSchema,
+  type DatasetCollectionSystemPageInfo
+} from '@fastgpt/global/core/dataset/pageRange';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -32,6 +36,7 @@ export type DatasetCollectionParseMongoDoc = {
   stagedCount?: number;
   nextPromoteSeq?: number;
   pendingHashRawText?: string;
+  pendingSystemPageInfo?: DatasetCollectionSystemPageInfo | null;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -70,6 +75,7 @@ export type DatasetCollectionMongoDoc = {
   rawTextLength?: number;
   hashRawText?: string;
   parseIncomplete?: boolean;
+  systemPageInfo?: DatasetCollectionSystemPageInfo;
 
   metadata?: Record<string, unknown>;
   deleteTime?: Date;
@@ -151,7 +157,21 @@ const CollectionParseMongoSchema = new Schema(
     parseRunId: String,
     stagedCount: Number,
     nextPromoteSeq: Number,
-    pendingHashRawText: String
+    pendingHashRawText: String,
+    pendingSystemPageInfo: {
+      type: new Schema(
+        {
+          boundaries: [Number],
+          status: {
+            type: String,
+            enum: DatasetPageInfoStatusSchema.options,
+            required: true
+          }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    }
   },
   { _id: false }
 );
@@ -241,6 +261,19 @@ const DatasetCollectionMongoSchema = new Schema(
     rawTextLength: Number,
     hashRawText: String,
     parseIncomplete: Boolean,
+    systemPageInfo: {
+      type: new Schema(
+        {
+          boundaries: [Number],
+          status: {
+            type: String,
+            enum: DatasetPageInfoStatusSchema.options,
+            required: true
+          }
+        },
+        { _id: false }
+      )
+    },
 
     metadata: {
       type: Object,

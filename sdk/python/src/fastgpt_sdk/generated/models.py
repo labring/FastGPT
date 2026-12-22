@@ -2357,6 +2357,8 @@ class DatasetsDataDetailRes(FastGPTResponseModel):
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
     is_owner: bool = Field(validation_alias=AliasChoices("is_owner", "isOwner"), serialization_alias="isOwner", description="是否为 owner")
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
+    page_start: float | None = Field(default=None, validation_alias=AliasChoices("page_start", "pageStart"), serialization_alias="pageStart", description="原始文件起始页码，无值为 null")
+    page_end: float | None = Field(default=None, validation_alias=AliasChoices("page_end", "pageEnd"), serialization_alias="pageEnd", description="原始文件结束页码，无值为 null")
 
 
 class DatasetsDataListReq(FastGPTRequestModel):
@@ -2382,6 +2384,8 @@ class DatasetsDataListResListItem(FastGPTResponseModel):
     index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     updated: bool | None = Field(default=None, description="是否已更新")
+    page_start: float | None = Field(default=None, validation_alias=AliasChoices("page_start", "pageStart"), serialization_alias="pageStart", description="原始文件起始页码，无值为 null")
+    page_end: float | None = Field(default=None, validation_alias=AliasChoices("page_end", "pageEnd"), serialization_alias="pageEnd", description="原始文件结束页码，无值为 null")
 
 
 class DatasetsDataListRes(FastGPTResponseModel):

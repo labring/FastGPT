@@ -3,6 +3,7 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { DatasetDataSystemPageRangeSchema } from '@fastgpt/global/core/dataset/pageRange';
 import { datasetDataDocumentTrainingStatuses } from '@fastgpt/global/core/dataset/data/utils';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession, DbWriteOptions } from '../../types';
@@ -50,6 +51,7 @@ export const CreateDatasetParseChunkWriteSchema = z
     a: z.string().optional(),
     imageId: z.string().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
+    systemPageRange: DatasetDataSystemPageRangeSchema.optional(),
     chunkIndex: z.number().int().nonnegative().optional(),
     draftIndexes: z.array(DatasetParseChunkDraftIndexWriteSchema).optional(),
     indexStatus: DatasetParseChunkIndexStatusSchema.optional(),
@@ -85,6 +87,7 @@ export const DatasetParseChunkReadSchema = z
     a: optionalNullToUndefined(z.string()),
     imageId: optionalNullToUndefined(z.string()),
     metadata: optionalNullToUndefined(z.record(z.string(), z.unknown())),
+    systemPageRange: optionalNullToUndefined(DatasetDataSystemPageRangeSchema),
     chunkIndex: nullishToDefault(z.number().int().nonnegative(), 0),
     draftIndexes: optionalNullToUndefined(z.array(DatasetParseChunkDraftIndexReadSchema)),
     indexStatus: optionalNullToUndefined(DatasetParseChunkIndexStatusSchema),
