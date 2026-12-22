@@ -446,6 +446,19 @@ export const patchPerfContext = <D extends OpsPerfDomain>(options: {
 };
 
 /**
+ * 在深层调用点基于当前 domain 上下文执行原子更新（如多模型分组并发聚合统计）。
+ * 无活跃上下文时静默跳过。
+ */
+export const updatePerfContext = <D extends OpsPerfDomain>(
+  domain: D,
+  updater: (state: PerfContextState<D>) => void
+) => {
+  const state = getDomainState(domain);
+  if (!state) return;
+  updater(state);
+};
+
+/**
  * 直接上报一次独立域的性能度量（如伴生域 dataset.rerank / dataset.queryExtension），
  * 不依赖外层上下文，默认仅入小时聚合桶（不重复写单点）。
  */

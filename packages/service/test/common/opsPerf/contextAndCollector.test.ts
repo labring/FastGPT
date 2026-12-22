@@ -19,7 +19,12 @@ import {
   trackPerfStage,
   withPerfContext
 } from '@fastgpt/service/common/opsPerf/context';
-import { trackDatasetEmbeddingPerf } from '@fastgpt/service/common/opsPerf/datasetSearch';
+import {
+  recordDatasetPgRoutePerf,
+  recordDatasetSearchFilterPerf,
+  recordDatasetVectorRoutePerf,
+  trackDatasetEmbeddingPerf
+} from '@fastgpt/service/common/opsPerf/datasetSearch';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
 import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
 
@@ -511,7 +516,11 @@ describe('opsPerf context and collector', () => {
     const snapshot = getOpsPerfBufferSnapshotForTest();
     expect(snapshot.buckets).toHaveLength(1);
     expect(snapshot.buckets[0]?.total.errorCount).toBe(501);
-    expect(snapshot.buckets[0]?.metrics.droppedEventCount).toBe(1);
+    expect(
+      snapshot.buckets[0]?.domain === 'dataset.search'
+        ? snapshot.buckets[0].metrics.droppedEventCount
+        : undefined
+    ).toBe(1);
     expect(snapshot.events).toHaveLength(500);
   });
 
@@ -592,7 +601,11 @@ describe('opsPerf context and collector', () => {
     }
     const snapshot = getOpsPerfBufferSnapshotForTest();
     expect(snapshot.events).toHaveLength(20);
-    expect(snapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+    expect(
+      snapshot.buckets[0]?.domain === 'dataset.search'
+        ? snapshot.buckets[0].metrics.droppedEventCount
+        : undefined
+    ).toBeUndefined();
   });
 
   it('tracks dataset.embedding metrics only inside active dataset.search context and skips non-search calls', async () => {
@@ -775,7 +788,11 @@ describe('opsPerf context and collector', () => {
     expect(afterRejectedSnapshot.events).toHaveLength(500);
     expect(afterRejectedSnapshot.events[0]?.reason).toBe('sample');
     expect(afterRejectedSnapshot.events[0]?.detail).toEqual({ resultCount: 5 });
-    expect(afterRejectedSnapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+    expect(
+      afterRejectedSnapshot.buckets[0]?.domain === 'dataset.search'
+        ? afterRejectedSnapshot.buckets[0].metrics.droppedEventCount
+        : undefined
+    ).toBeUndefined();
 
     // 3. 随后送入 1 条合法异常事件时，正常淘汰原有普通样本；若全为异常样本再收到非法输入仍不计入丢弃缺口
     enqueueOpsPerfRecord({
@@ -800,6 +817,87 @@ describe('opsPerf context and collector', () => {
       dims,
       detail: { resultCount: -1 }
     });
-    expect(getOpsPerfBufferSnapshotForTest().buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+    const afterInvalidErrorBucket = getOpsPerfBufferSnapshotForTest().buckets[0];
+    expect(
+      afterInvalidErrorBucket?.domain === 'dataset.search'
+        ? afterInvalidErrorBucket.metrics.droppedEventCount
+        : undefined
+    ).toBeUndefined();
+  });
+
+  it('aggregates multi-group embeddingModel, filter counts, vector route index scale, and PG route without last-writer overwrite', async () => {
+    vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    await withPerfContext(
+      {
+        domain: 'dataset.search',
+        force: true,
+        teamId: '507f1f77bcf86cd799439011',
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 'unknown',
+          usingReRank: false,
+          usingExtension: false,
+          searchEngine: 'pg'
+        },
+        detail: {
+          embeddingModel: 'bge-m3,text-embedding-3'
+        }
+      },
+      async () => {
+        await Promise.all([
+          trackDatasetEmbeddingPerf({ model: { model: 'bge-m3' }, inputCount: 2 }, async () => ({
+            tokens: 20
+          })),
+          trackDatasetEmbeddingPerf(
+            { model: { model: 'text-embedding-3' }, inputCount: 2 },
+            async () => ({ tokens: 30 })
+          )
+        ]);
+
+        recordDatasetSearchFilterPerf({
+          hasMetadataFilter: true,
+          hasPermissionFilter: false,
+          filterCollectionCount: 3,
+          forbidCollectionCount: 1
+        });
+        recordDatasetSearchFilterPerf({
+          hasMetadataFilter: false,
+          hasPermissionFilter: true,
+          filterCollectionCount: 5,
+          forbidCollectionCount: 2
+        });
+
+        recordDatasetVectorRoutePerf({
+          datasetVectorData: [{ rows: 4_000 }],
+          hnswEfSearch: 200
+        });
+        recordDatasetVectorRoutePerf({
+          datasetVectorData: [{ rows: 8_000 }],
+          hnswEfSearch: 250
+        });
+
+        recordDatasetPgRoutePerf({ usesHnsw: true, maxScanTuples: 5_000 });
+        recordDatasetPgRoutePerf({ usesHnsw: false, maxScanTuples: 1_000 });
+      }
+    );
+
+    const snapshot = getOpsPerfBufferSnapshotForTest();
+    const searchEvent = snapshot.events.find((item) => item.domain === 'dataset.search');
+    expect(searchEvent).toBeDefined();
+    expect(searchEvent?.detail).toMatchObject({
+      embeddingModel: 'bge-m3,text-embedding-3',
+      hasMetadataFilter: true,
+      hasPermissionFilter: true,
+      filterCollectionCount: 8,
+      forbidCollectionCount: 3,
+      totalIndexCount: 12_000,
+      maxDatasetIndexCount: 8_000,
+      hnswEfSearch: 250,
+      pgUsesHnsw: true,
+      pgMaxRows: 5_000
+    });
+    expect(searchEvent?.dims.indexScale).toBe('m_100k');
   });
 });

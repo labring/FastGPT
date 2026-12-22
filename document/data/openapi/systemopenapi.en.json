@@ -49906,7 +49906,7 @@
     "/core/dataset/search": {
       "post": {
         "summary": "Dataset Search",
-        "description": "Search across one or more readable datasets using an API Key or login session. Vector recall requires matching active embedding models across target datasets, and results respect collection-level permissions. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters.",
+        "description": "Search across one or more readable datasets using an API Key or login session. Supports joint search across datasets with different embedding models (up to 10 distinct embedding models per request), and results respect collection-level permissions. Cross-embedding multi-dataset searches (non-full-text with a text query) require a rerank model: omitting `rerank` automatically fuses results with the system global default rerank model (returning an error if unconfigured or unauthorized), and explicitly passing `rerank.enabled=false` is rejected. Choose either `result.topk` (returns top 1–100 items without token truncation) or `result.maxTokens` (truncates on complete chunks with no fixed cap); defaults to `topk=20` when omitted, and prioritizes `topk` if both are sent. Response `meta` reports effective execution parameters.",
         "tags": [
           "Dataset Search"
         ],
@@ -49933,7 +49933,7 @@
                           "example": "68ee0bd23d17260b7829b137",
                           "description": "ObjectId"
                         },
-                        "description": "Target dataset IDs (max 100; deduplicated server-side with per-dataset read permission checks)",
+                        "description": "Target dataset IDs (up to 100); deduplicated server-side with per-dataset read permission checks. Supports joint search across datasets using different embedding models (up to 10 distinct embedding models per request)",
                         "example": [
                           "507f1f77bcf86cd799439011"
                         ]
@@ -50705,10 +50705,7 @@
                     "additionalProperties": false
                   },
                   "rerank": {
-                    "default": {
-                      "enabled": false
-                    },
-                    "description": "Rerank configuration; do not pass model or weight when disabled",
+                    "description": "Rerank configuration. When omitted, single-embedding searches do not rerank by default, while cross-embedding multi-dataset searches (non-full-text with a text query) automatically fuse results with the system default rerank model (returning an error if unconfigured or unauthorized). Explicitly passing `enabled=false` is only supported for single-embedding or full-text search and is rejected for cross-embedding non-full-text searches. Do not pass model, candidateNum, or weight when disabled.",
                     "example": {
                       "enabled": false
                     },
@@ -50721,20 +50718,20 @@
                               {
                                 "type": "boolean",
                                 "const": false,
-                                "description": "Disable Rerank",
+                                "description": "Explicitly disable rerank (also disables automatic rerank for cross-embedding multi-dataset searches, using RRF fusion only with zero rerank billing)",
                                 "example": false
                               }
                             ],
                             "x-fastgpt-union-parameter": {
                               "label": "",
                               "position": "only"
-                            }
+                            },
+                            "description": "Explicitly disable rerank (supported only for single-embedding or full-text search; rejected for cross-embedding non-full-text searches)"
                           }
                         },
                         "required": [
                           "enabled"
                         ],
-                        "additionalProperties": false,
                         "description": ""
                       },
                       {
@@ -50803,7 +50800,6 @@
                         "required": [
                           "enabled"
                         ],
-                        "additionalProperties": false,
                         "description": ""
                       }
                     ],
@@ -50926,7 +50922,7 @@
                           },
                           "similarity": {
                             "default": 0,
-                            "description": "Minimum similarity score threshold (applied when `usingSimilarityFilter` is enabled)",
+                            "description": "Follows retrieval score threshold semantics; effective only when reranking is explicitly enabled or during single-embedding semantic search, and skipped during cross-embedding auto-rerank. Check usingSimilarityFilter for actual effectiveness.",
                             "example": 0,
                             "type": "number",
                             "minimum": 0,
@@ -50960,7 +50956,7 @@
                           },
                           "similarity": {
                             "default": 0,
-                            "description": "Minimum similarity score threshold (applied when `usingSimilarityFilter` is enabled)",
+                            "description": "Follows retrieval score threshold semantics; effective only when reranking is explicitly enabled or during single-embedding semantic search, and skipped during cross-embedding auto-rerank. Check usingSimilarityFilter for actual effectiveness.",
                             "example": 0,
                             "type": "number",
                             "minimum": 0,
@@ -53326,6 +53322,16 @@
                                 }
                               },
                               "additionalProperties": false
+                            },
+                            "autoRerankStatus": {
+                              "type": "string",
+                              "enum": [
+                                "available",
+                                "unconfigured",
+                                "unauthorized"
+                              ],
+                              "example": "available",
+                              "description": "Availability status of the system global default rerank model for the current viewer without an app publish snapshot (available, unconfigured, or unauthorized; matches server-side auto-rerank semantics without falling back to a secondary rerank model)"
                             }
                           },
                           "required": [

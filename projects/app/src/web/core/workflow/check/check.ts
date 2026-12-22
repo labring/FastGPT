@@ -133,6 +133,7 @@ const checkWorkflow = ({
           })
         },
         sandbox,
+        autoRerankStatus: modelData?.autoRerankStatus,
         checkAgentResources
       }).map((issue) => ({
         issue: formatWorkflowRuleIssue({ issue, node: data, t }),

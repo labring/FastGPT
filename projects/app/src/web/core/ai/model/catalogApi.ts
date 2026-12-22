@@ -5,6 +5,7 @@ import {
   ModelScopeReadSchema,
   ModelTypeOptionalReadSchema
 } from '@fastgpt/global/core/ai/model/schema';
+import { AutoRerankStatusReadSchema } from '@fastgpt/global/core/dataset/search/utils';
 import type {
   GetModelCatalogQuery,
   GetModelCatalogResponse,
@@ -46,10 +47,15 @@ export const getUserModelCatalog = async ({
   );
   if (response.data === undefined) return response;
   const data = assertResponseObject(response.data, 'user model catalog data');
+  const { autoRerankStatus, ...restData } = data;
+  const normalizedAutoRerankStatus = AutoRerankStatusReadSchema.parse(autoRerankStatus);
   return {
     ...response,
     data: {
-      ...data,
+      ...restData,
+      ...(normalizedAutoRerankStatus !== undefined
+        ? { autoRerankStatus: normalizedAutoRerankStatus }
+        : {}),
       models: normalizeArrayResponse(data.models, (model) => {
         const validModel = assertResponseObject(model, 'user model catalog item');
         return {

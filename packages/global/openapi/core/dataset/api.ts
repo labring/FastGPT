@@ -203,6 +203,10 @@ export const CreateDatasetWithFilesResponseSchema = z.object({
   }),
   vectorModel: z
     .object({
+      modelId: z.string().optional().meta({
+        example: '68ad85a7463006c963799a06',
+        description: '向量模型 ID'
+      }),
       model: z.string().meta({
         example: 'text-embedding-3-small',
         description: '向量模型名称'

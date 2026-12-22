@@ -1279,15 +1279,6 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       _id: legacyChunkDocId,
       vectorModelId: legacyChunkModelOid.toHexString()
     });
-
-    const chunkedVlmRefs = await repo.listVlmModelRefsByIds({
-      teamId,
-      datasetIds: oversizedIds
-    });
-    expect(chunkedVlmRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
-      _id: legacyChunkDocId,
-      vlmModelId: legacyChunkModelOid.toHexString()
-    });
   });
 });
 

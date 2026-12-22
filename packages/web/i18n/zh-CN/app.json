@@ -141,7 +141,6 @@
   "custom_plugin_user_guide_label": "使用说明",
   "custom_plugin_user_guide_placeholder": "使用 markdown 语法",
   "dataset": "知识库",
-  "dataset.Select_dataset_model_tip": "仅能选择同一个索引模型的知识库",
   "dataset.Missing_index_model": "缺失索引模型",
   "dataset.Missing_index_model_select_tip": "该知识库缺失索引模型，无法选择",
   "dataset.Configure_index_model_first": "请先配置索引模型",

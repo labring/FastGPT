@@ -221,7 +221,7 @@ export const dispatchTool = async ({
             )
           )
         : undefined;
-      const { pluginInput, invokeToken } = prepareSystemToolInvoke({
+      const { pluginInput, invokeToken } = await prepareSystemToolInvoke({
         appId,
         chatId,
         uId: uid,

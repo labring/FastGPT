@@ -71,7 +71,6 @@ import {
   DatasetVectorDataRowReadSchema,
   DatasetVectorIndexFieldSchema,
   DatasetVectorIndexStateWriteSchema,
-  DatasetVlmModelRefReadSchema,
   UpdateDatasetConfigWriteSchema,
   type CreateDatasetWriteInput,
   type DatasetAccessibleCardDTO,
@@ -115,7 +114,6 @@ import {
   type DatasetVectorDataRowDTO,
   type DatasetVectorIndexField,
   type DatasetVectorIndexState,
-  type DatasetVlmModelRefDTO,
   type UpdateDatasetConfigWriteInput
 } from '../repo.type';
 import { datasetMongoCollection, type DatasetMongoDoc } from './schema';
@@ -256,7 +254,6 @@ const SEARCH_TARGET_PROJECTION = {
   vlmModel: 1
 } as const;
 const INDEX_MODEL_REF_PROJECTION = { _id: 1, vectorModelId: 1, vectorModel: 1 } as const;
-const VLM_MODEL_REF_PROJECTION = { _id: 1, vlmModelId: 1, vlmModel: 1 } as const;
 const EMBEDDING_SWITCH_PROJECTION_WITH_LEGACY = {
   _id: 1,
   name: 1,
@@ -2231,37 +2228,6 @@ export class MongoDatasetRepository
         _id: idFilter,
         teamId: teamOid,
         deleteTime: null
-      })
-    });
-  }
-
-  async listVlmModelRefsByIds({
-    teamId,
-    datasetIds,
-    tx,
-    useReadReplica
-  }: { teamId: string; datasetIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetVlmModelRefDTO[]
-  > {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return [];
-    }
-    const oids = this.validUniqueOids(datasetIds);
-    if (oids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: oids,
-      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: VLM_MODEL_REF_PROJECTION,
-      readSchema: DatasetVlmModelRefReadSchema,
-      readOpts,
-      buildFilter: (idFilter) => ({
-        _id: idFilter,
-        teamId: teamOid
       })
     });
   }

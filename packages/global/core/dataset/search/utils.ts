@@ -1,5 +1,62 @@
+import type z from 'zod';
+import { ModelErrEnum } from '../../../common/error/code/model';
+import { UserConfigError, UserError } from '../../../common/error/utils';
+import { i18nT } from '../../../common/i18n/utils';
+import { optionalFallbackEnum } from '../../../common/zod/enum';
 import { SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
+
+/** 跨 Embedding 联合检索时系统默认重排模型的可用状态读契约（目录响应与业务状态单一来源，兼容旧目录缺字段与未知值）。 */
+export const AutoRerankStatusReadSchema = optionalFallbackEnum([
+  'available',
+  'unconfigured',
+  'unauthorized'
+] as const);
+
+/** 跨 Embedding 联合检索时系统默认重排模型的可用状态。 */
+export type AutoRerankStatus = NonNullable<z.infer<typeof AutoRerankStatusReadSchema>>;
+
+export type MultiEmbeddingRerankErrorReason = 'unconfigured' | 'unauthorized' | 'disabled';
+
+/**
+ * 构造跨 Embedding 知识库检索缺少可用重排模型时的明确业务错误：
+ * - `unconfigured`：系统未配置全局默认重排模型（HTTP 400）；
+ * - `unauthorized`：系统已配置默认重排模型但当前身份无权使用且未命中应用快照（HTTP 403，保留 ModelErrEnum.unAuthModel）；
+ * - `disabled`：调用方显式禁用了重排（HTTP 400）。
+ */
+export const createMultiEmbeddingRerankError = (
+  reason: MultiEmbeddingRerankErrorReason
+): UserError => {
+  if (reason === 'unauthorized') {
+    return new UserError(
+      ModelErrEnum.unAuthModel,
+      i18nT('dataset:search_default_rerank_unauthorized')
+    );
+  }
+  if (reason === 'disabled') {
+    return new UserConfigError(
+      'Rerank model is required when searching across datasets with different embedding models',
+      i18nT('dataset:search_multi_embedding_rerank_required')
+    );
+  }
+  return new UserConfigError(
+    'System default rerank model is not configured',
+    i18nT('dataset:search_default_rerank_not_configured')
+  );
+};
+
+/** 单次知识库联合检索允许的最大异构 Embedding 模型分组数上限。 */
+export const MAX_SEARCH_EMBEDDING_MODEL_GROUPS = 10;
+
+/** 校验单次检索去重后的异构 Embedding 模型数不超过上限，超限时抛出明确配置错误。 */
+export const assertSearchEmbeddingModelLimit = (distinctModelCount: number): void => {
+  if (distinctModelCount > MAX_SEARCH_EMBEDDING_MODEL_GROUPS) {
+    throw new UserConfigError(
+      `At most ${MAX_SEARCH_EMBEDDING_MODEL_GROUPS} distinct embedding models are supported in a single search`,
+      i18nT('dataset:search_embedding_models_exceed_limit')
+    );
+  }
+};
 
 /** 重排候选数的边界、步长与默认值；UI 与服务端共用，避免两处漂移。 */
 export const rerankCandidateNumRange = {
@@ -20,6 +77,25 @@ export const normalizeRerankCandidateNum = (value?: number | null) => {
     return rerankCandidateNumRange.default;
   }
   return value;
+};
+
+/**
+ * 判断已选有效知识库是否包含 2 个及以上不同的 Embedding 模型。
+ * 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
+ */
+export const hasMultipleDatasetEmbeddingModels = (
+  datasets?: ReadonlyArray<{ error?: unknown; vectorModel?: { modelId?: string; model?: string } }>
+): boolean => {
+  if (!datasets || datasets.length < 2) return false;
+  const modelKeys = new Set<string>();
+  for (const dataset of datasets) {
+    if (dataset.error) continue;
+    const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
+    if (!modelKey) continue;
+    modelKeys.add(modelKey);
+    if (modelKeys.size >= 2) return true;
+  }
+  return false;
 };
 
 /* dataset search result concat */

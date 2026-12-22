@@ -43,19 +43,36 @@ describe('structured knowledge search HTTP boundary', () => {
         scope: { datasetIds: [id] },
         query: { text: 'question', imageKeys: [] },
         retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-        rerank: { enabled: false },
         queryExtension: { enabled: false },
         result: { topk: 20, similarity: 0 }
       },
       auth: expect.objectContaining({ teamId: id, apikey: 'test-key' }),
       usageAppName: 'account_usage:dataset_search'
     });
+    expect(mocks.search.mock.calls[0][0].params.rerank).toBeUndefined();
     expect(result.list).toEqual([]);
     expect(result.meta).toEqual({
       durationMs: 10,
       usingSimilarityFilter: true,
       usingReRank: false
     });
+  });
+
+  it('passes explicit rerank: { enabled: false } through to the application service', async () => {
+    await handler(
+      request({
+        scope: { datasetIds: [id] },
+        query: { text: 'question' },
+        rerank: { enabled: false }
+      })
+    );
+    expect(mocks.search).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          rerank: { enabled: false }
+        })
+      })
+    );
   });
 
   it('maps the search test billing scene without passing it into retrieval parameters', async () => {

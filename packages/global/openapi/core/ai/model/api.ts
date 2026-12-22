@@ -23,6 +23,7 @@ import {
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
+import { AutoRerankStatusReadSchema } from '../../../../core/dataset/search/utils';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 import { ModelDefaultIdsSchema } from '../../../../core/ai/model/default';
@@ -150,7 +151,12 @@ export const GetModelCatalogResponseSchema = z.object({
     .object({
       models: z.array(MyModelItemSchema),
       providers: z.array(ModelProviderSchema),
-      defaultModelIds: ModelDefaultIdsSchema
+      defaultModelIds: ModelDefaultIdsSchema,
+      autoRerankStatus: AutoRerankStatusReadSchema.meta({
+        example: 'available',
+        description:
+          '当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（available=可用，unconfigured=系统未配置默认重排模型，unauthorized=已配置但无使用权限；与服务端自动重排口径一致，不回退到次选重排模型）'
+      })
     })
     .optional()
     .meta({ description: '版本变化或成员显式请求创建人资料时返回完整目录；否则版本一致时省略' })

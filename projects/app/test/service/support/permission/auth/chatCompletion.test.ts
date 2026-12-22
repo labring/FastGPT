@@ -293,7 +293,6 @@ describe('authChatCompletionHeaderRequest', () => {
         } as any,
         appId: String(app._id),
         authProxy: {
-          username: 'completion-header-owner-proxy-app-per',
           tmbId: member.tmbId
         }
       })
@@ -348,13 +347,14 @@ describe('authChatCompletionHeaderRequest', () => {
     });
     expect(appKeyAuth.hasVerifiedMember).toBe(false);
 
-    const appKeyInvoke = prepareSystemToolInvoke({
+    const appKeyInvoke = await prepareSystemToolInvoke({
       appId: String(appKeyAuth.app._id),
       chatId: 'chat-app-key',
       uId: 'biz-user-1',
       teamId: appKeyAuth.teamId,
       tmbId: appKeyAuth.tmbId,
       hasVerifiedMember: appKeyAuth.hasVerifiedMember,
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       rawToolInput: {}
     });
@@ -377,13 +377,14 @@ describe('authChatCompletionHeaderRequest', () => {
     });
     expect(personalKeyAuth.hasVerifiedMember).toBe(true);
 
-    const personalKeyInvoke = prepareSystemToolInvoke({
+    const personalKeyInvoke = await prepareSystemToolInvoke({
       appId: String(personalKeyAuth.app._id),
       chatId: 'chat-personal-key',
       uId: personalKeyAuth.tmbId,
       teamId: personalKeyAuth.teamId,
       tmbId: personalKeyAuth.tmbId,
       hasVerifiedMember: personalKeyAuth.hasVerifiedMember,
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       rawToolInput: {}
     });

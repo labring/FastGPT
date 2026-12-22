@@ -59,6 +59,7 @@ export const createWorkflowAgentToolProvider = ({
           appTeamId: context.runningAppInfo?.teamId,
           teamId: context.runningUserInfo.teamId,
           tmbId: context.runningUserInfo.tmbId,
+          ...(context.runningUserInfo.isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
           llmModel: context.modelData,
           userKey: context.externalProvider.openaiAccount,
           userQuery: userRawQuery,

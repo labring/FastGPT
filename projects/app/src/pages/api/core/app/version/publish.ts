@@ -126,17 +126,22 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     teamId,
     tmbId
   });
-  const { resources: extracted, unresolvedToolCandidates } =
-    await inspectAppResourcesWithToolModels({
-      nodes: normalizedWorkflow.nodes,
-      chatConfig: normalizedWorkflow.chatConfig,
-      teamId,
-      tmbId,
-      modelHandle,
-      // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
-      onToolDetailError: isPublish ? 'throw' : 'ignore',
-      normalizeToolModelConfig: true
-    });
+  const {
+    resources: extracted,
+    unresolvedToolCandidates,
+    autoRerankModelId
+  } = await inspectAppResourcesWithToolModels({
+    nodes: normalizedWorkflow.nodes,
+    chatConfig: normalizedWorkflow.chatConfig,
+    teamId,
+    tmbId,
+    modelHandle,
+    // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
+    onToolDetailError: isPublish ? 'throw' : 'ignore',
+    normalizeToolModelConfig: true,
+    // 正式发布时静态绑定跨 Embedding 知识库且未显式开启重排的节点/工具必须具备全局默认重排模型。
+    requireAutoRerank: !autoSave && !!isPublish
+  });
 
   // 仅在工作流实际引用技能时才声明 AgentSkillRepoToken（混合模式下引用技能仍 fail-closed，无技能普通应用可正常走 Mongo 事务）。
   const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
@@ -173,6 +178,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       appId,
       extracted,
       unresolvedToolCandidates,
+      autoRerankModelId,
       tmbId,
       teamId,
       isRoot,

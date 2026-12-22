@@ -31,6 +31,7 @@ const PENDING_HANDLE_CODES = new Set<string>([
   'resource_no_permission',
   'model_unavailable',
   'model_unavailable_short',
+  WorkflowIssueCode.multiEmbeddingRerankUnconfigured,
   WorkflowIssueCode.sandboxSkillUnavailable,
   'sandbox_not_configured',
   'sandbox_plan_not_supported'
@@ -65,6 +66,7 @@ const getWorkflowIssueSummaryKey = ({
     case WorkflowIssueCode.modelUnavailable:
     case WorkflowIssueCode.modelUnavailableShort:
     case WorkflowIssueCode.modelUpcomingDeprecation:
+    case WorkflowIssueCode.multiEmbeddingRerankUnconfigured:
       return i18nT('workflow:issues.model');
     case WorkflowIssueCode.toolCallEmpty:
     case WorkflowIssueCode.toolMissing:

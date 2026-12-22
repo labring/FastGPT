@@ -190,7 +190,7 @@ public final class DatasetsDataDetailRes {
 
   /**
    * 索引状态，字段缺失表示已索引的历史数据
-   * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+   * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
    */
   @JsonProperty("indexStatus")
   public String indexStatus() {
@@ -258,7 +258,7 @@ public final class DatasetsDataDetailRes {
 
     /**
      * 索引类型, 外部接口不需要传，都 custom，其他 type 是系统自动生成的
-     * Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom".
+     * Allowed values: "default", "imageEmbedding", "summary", "question", "image", "custom", "unknown".
      */
     @JsonProperty("type")
     public String type() {

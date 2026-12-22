@@ -2,6 +2,12 @@ import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagno
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  hasMultipleDatasetEmbeddingModels,
+  type AutoRerankStatus
+} from '@fastgpt/global/core/dataset/search/utils';
+import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
+import { collectStaticAutoRerankDatasetInputs } from '@fastgpt/global/common/workflow/reference';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
@@ -131,14 +137,33 @@ export const checkAgentResourceIssues = ({
   return issues;
 };
 
+/** 收集节点内静态绑定多 Embedding 知识库且未显式开启重排（非全文）的输入键。 */
+export const collectMultiEmbeddingAutoRerankInputKeys = (
+  data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
+): string[] =>
+  collectStaticAutoRerankDatasetInputs(data)
+    .filter(
+      ({ value }) =>
+        Array.isArray(value) && hasMultipleDatasetEmbeddingModels(normalizeSelectedDatasets(value))
+    )
+    .map(({ inputKey }) => inputKey);
+
+/** 判断节点是否依赖系统默认重排模型（用于按需读取模型目录中的 `autoRerankStatus`）。 */
+export const hasMultiEmbeddingAutoRerankRequirement = (
+  data: Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>
+): boolean => collectMultiEmbeddingAutoRerankInputKeys(data).length > 0;
+
 /** 仅根据当前环境和资源快照补充诊断，静态配置由 Core 检查。 */
 export const checkWorkflowNodeResourceRules = ({
   data,
   sandbox,
+  autoRerankStatus,
   checkAgentResources = true
 }: {
   data: StoreNodeItemType & Pick<FlowNodeItemType, 'status'>;
   sandbox?: WorkflowSandboxCheckData;
+  /** 系统默认重排可用状态；仅在确认系统未配置默认重排时于前端直接阻断跨 Embedding 节点。 */
+  autoRerankStatus?: AutoRerankStatus;
   checkAgentResources?: boolean;
 }): WorkflowRuleIssue[] => {
   const issues: WorkflowRuleIssue[] = [];
@@ -219,6 +244,16 @@ export const checkWorkflowNodeResourceRules = ({
         hasSkills: isAgentNode && Array.isArray(skills) && skills.length > 0
       })
     );
+  }
+
+  // 系统未配置默认重排模型时，静态绑定多 Embedding 知识库且未显式开启重排的非全文节点直接在前端标红阻断。
+  if (autoRerankStatus === 'unconfigured') {
+    for (const inputKey of collectMultiEmbeddingAutoRerankInputKeys(data)) {
+      issues.push({
+        code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
+        inputKey
+      });
+    }
   }
 
   return issues;

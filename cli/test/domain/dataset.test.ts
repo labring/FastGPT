@@ -180,7 +180,13 @@ describe('DatasetService (cli/src/domain/dataset/dataset-service.ts)', () => {
   it.each([
     {
       options: {},
-      expected: { budget: { topk: 20 }, similarity: 0, mode: 'embedding', enabled: false }
+      expected: {
+        budget: { topk: 20 },
+        similarity: 0,
+        mode: 'embedding',
+        rerank: undefined,
+        usingReRank: false
+      }
     },
     {
       options: {
@@ -193,12 +199,19 @@ describe('DatasetService (cli/src/domain/dataset/dataset-service.ts)', () => {
         budget: { maxTokens: 25000 },
         similarity: 0.5,
         mode: 'fullTextRecall',
-        enabled: true
+        rerank: { enabled: true, weight: 0.5 },
+        usingReRank: true
       }
     },
     {
       options: { topk: 5, maxTokens: 0, similarity: 0, rerank: { enabled: false } },
-      expected: { budget: { topk: 5 }, similarity: 0, mode: 'embedding', enabled: false }
+      expected: {
+        budget: { topk: 5 },
+        similarity: 0,
+        mode: 'embedding',
+        rerank: { enabled: false },
+        usingReRank: false
+      }
     }
   ] as const)(
     'maps CLI search options to the unified search API: $options',
@@ -219,7 +232,7 @@ describe('DatasetService (cli/src/domain/dataset/dataset-service.ts)', () => {
               sourceName: 'readme.md'
             }
           ],
-          meta: { durationMs: 412, usingReRank: expected.enabled, usingSimilarityFilter: true }
+          meta: { durationMs: 412, usingReRank: expected.usingReRank, usingSimilarityFilter: true }
         };
       });
 
@@ -236,11 +249,15 @@ describe('DatasetService (cli/src/domain/dataset/dataset-service.ts)', () => {
         scope: { datasetIds: [validId] },
         query: { text: 'What is FastGPT?', imageKeys: [] },
         retrieval: { mode: expected.mode, embeddingWeight: 0.5 },
-        rerank: expected.enabled ? { enabled: true, weight: 0.5 } : { enabled: false },
+        ...(expected.rerank !== undefined ? { rerank: expected.rerank } : {}),
         queryExtension: { enabled: false },
         result: { ...expected.budget, similarity: expected.similarity },
         usageScene: 'search'
       });
+      if (expected.rerank === undefined) {
+        expect(capturedBody).not.toHaveProperty('rerank');
+        expect(capturedBody.rerank).toBeUndefined();
+      }
       expect(res.data?.list).toHaveLength(1);
       expect(res.data?.meta.durationMs).toBe(412);
       expect(res.message).toBe(`Retrieved 1 chunks (412ms) using mode "${expected.mode}"`);

@@ -317,7 +317,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return [[input.key, input.value]];
         })
       );
-      const preparedInvoke = prepareSystemToolInvoke({
+      const preparedInvoke = await prepareSystemToolInvoke({
         appId,
         chatId,
         uId,

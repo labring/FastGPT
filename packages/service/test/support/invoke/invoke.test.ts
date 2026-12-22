@@ -1,4 +1,3 @@
-import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
@@ -20,7 +19,6 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
-import { addDays } from 'date-fns';
 
 const mockGetToolFilePrefix = vi.hoisted(() => vi.fn());
 const mockUploadChatFile = vi.hoisted(() => vi.fn());
@@ -48,6 +46,9 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
   }
 }));
 
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
@@ -407,7 +408,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     });
   });
 
-  it('prepareSystemToolInvoke 规范化大小写实体 ID 并按权限与同团队快照收窄模型和知识库授权', () => {
+  it('prepareSystemToolInvoke 规范化大小写实体 ID 并按权限与同团队快照收窄模型和知识库授权', async () => {
     const lowerModelId = '68ad85a7463006c963799a05';
     const upperModelId = lowerModelId.toUpperCase();
     const lowerDatasetId = '507f1f77bcf86cd799439011';
@@ -428,12 +429,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       datasetIds: [{ datasetId: ` ${upperDatasetId} `, name: 'KB 1' }, '507f1f77bcf86cd799439088'],
       query: '507f1f77bcf86cd799439099'
     };
-    const datasetReadPrepared = prepareSystemToolInvoke({
+    const datasetReadPrepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       isAnonymousVisitor: true,
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext,
@@ -458,12 +460,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     });
 
     // 未提供 boundToolInput 时 fail-closed，不签发任何快照预授权
-    const dynamicOnlyPrepared = prepareSystemToolInvoke({
+    const dynamicOnlyPrepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -479,12 +482,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(dynamicOnlySession.authorizedDatasetIds).toBeUndefined();
 
     // 仅声明 model:invoke：签发模型授权，不签发知识库授权
-    const modelOnlyPrepared = prepareSystemToolInvoke({
+    const modelOnlyPrepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['model:invoke']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -504,12 +508,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(modelOnlySession.authorizedDatasetIds).toBeUndefined();
 
     // 跨团队快照或无关权限均不签发任何快照授权
-    const crossTeamPrepared = prepareSystemToolInvoke({
+    const crossTeamPrepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
       resourceContext: { ...resourceContext, teamId: 'team-other' },
       inputSchema: datasetToolSchema,
@@ -521,12 +526,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(crossTeamSession.authorizedModelIds).toBeUndefined();
     expect(crossTeamSession.authorizedDatasetIds).toBeUndefined();
 
-    const unrelatedPermPrepared = prepareSystemToolInvoke({
+    const unrelatedPermPrepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['file-upload:allow']],
       resourceContext,
       inputSchema: datasetToolSchema,
@@ -539,7 +545,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(unrelatedSession.authorizedDatasetIds).toBeUndefined();
   });
 
-  it('prepareSystemToolInvoke 统一完成 selectDataset 去重归一、未填可选字段清理与 invokeToken 签发', () => {
+  it('prepareSystemToolInvoke 统一完成 selectDataset 去重归一、未填可选字段清理与 invokeToken 签发', async () => {
     const resourceContext = {
       teamId: 'team-1',
       isRoot: true,
@@ -549,7 +555,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       ])
     };
 
-    const prepared = prepareSystemToolInvoke({
+    const prepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
@@ -605,7 +611,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     });
     expect(session.isAnonymousVisitor).toBeUndefined();
 
-    const withoutAppId = prepareSystemToolInvoke({
+    const withoutAppId = await prepareSystemToolInvoke({
       chatId: 'chat-1',
       uId: 'user-1',
       teamId: 'team-1',
@@ -619,13 +625,14 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(withoutAppId.invokeToken).toBeUndefined();
   });
 
-  it('prepareSystemToolInvoke 为匿名分享访客写入 isAnonymousVisitor 而不写入 hasVerifiedMember', () => {
-    const prepared = prepareSystemToolInvoke({
+  it('prepareSystemToolInvoke 为匿名分享访客写入 isAnonymousVisitor 而不写入 hasVerifiedMember', async () => {
+    const prepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'share-visitor-1',
       teamId: 'team-1',
       tmbId: 'publisher-member-1',
+      toolId: 'systemTool-kbSearch',
       isAnonymousVisitor: true,
       permissions: [PluginPermissionEnum['dataset:read']],
       inputSchema: datasetToolSchema,
@@ -639,13 +646,14 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     expect(anonymousSession.hasVerifiedMember).toBeUndefined();
   });
 
-  it('prepareSystemToolInvoke 未显式传入 hasVerifiedMember 时不写入成员校验标记（应用 API Key 场景）', () => {
-    const prepared = prepareSystemToolInvoke({
+  it('prepareSystemToolInvoke 未显式传入 hasVerifiedMember 时不写入成员校验标记（应用 API Key 场景）', async () => {
+    const prepared = await prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'external-uid-1',
       teamId: 'team-1',
       tmbId: 'key-owner-member-1',
+      toolId: 'systemTool-kbSearch',
       hasVerifiedMember: false,
       permissions: [PluginPermissionEnum['dataset:read']],
       inputSchema: datasetToolSchema,
@@ -657,6 +665,92 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     ).getDatasetReadSession();
     expect(appKeySession.hasVerifiedMember).toBeUndefined();
     expect(appKeySession.isAnonymousVisitor).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 按需读取团队目录，仅为静态绑定多库且快照含默认重排模型时签发受限 autoRerankAuthorization', async () => {
+    const ds1 = '507f1f77bcf86cd799439021';
+    const ds2 = '507f1f77bcf86cd799439022';
+    const rerankId = '507f1f77bcf86cd799439023';
+    const otherModelId = '507f1f77bcf86cd799439024';
+    const catalogHandle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'system',
+          isActive: true,
+          modelId: rerankId,
+          model: 'rerank-default',
+          name: 'Default Rerank',
+          provider: 'OpenAI',
+          type: 'rerank',
+          config: {}
+        })
+      ],
+      configuredDefaultModelIds: { rerank: rerankId },
+      revision: 1,
+      version: 'invoke-auto-rerank-v1'
+    });
+    const getTeamModelHandleSpy = vi
+      .spyOn(modelCatalogService, 'getTeamModelHandle')
+      .mockResolvedValue(catalogHandle);
+    const resourceContext = {
+      teamId: 'team-1',
+      resourceMap: new Map([
+        [`dataset:${ds1}`, { type: 'dataset', id: ds1 }],
+        [`dataset:${ds2}`, { type: 'dataset', id: ds2 }],
+        [`model:${rerankId}`, { type: 'model', id: rerankId }],
+        [`model:${otherModelId}`, { type: 'model', id: otherModelId }]
+      ])
+    };
+
+    try {
+      const multiPrepared = await prepareSystemToolInvoke({
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'member-1',
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        hasVerifiedMember: true,
+        toolId: 'systemTool-dsTool',
+        permissions: [PluginPermissionEnum['dataset:read']],
+        resourceContext,
+        inputSchema: datasetToolSchema,
+        rawToolInput: { datasetIds: [ds1, ds2] },
+        boundToolInput: { datasetIds: [{ datasetId: ds1.toUpperCase() }, { datasetId: ds2 }] }
+      });
+      expect(getTeamModelHandleSpy).toHaveBeenCalledExactlyOnceWith({ teamId: 'team-1' });
+      const multiSession = InvokeProcessor.getInstanceFromToken(
+        multiPrepared.invokeToken
+      ).getDatasetReadSession();
+      expect(multiSession.authorizedModelIds).toBeUndefined();
+      expect(multiSession.autoRerankAuthorization).toEqual({
+        modelId: rerankId,
+        datasetGroups: [[ds1, ds2]]
+      });
+
+      // 单库工具绝不读取模型目录，也不签发 autoRerankAuthorization
+      getTeamModelHandleSpy.mockClear();
+      const singlePrepared = await prepareSystemToolInvoke({
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'member-1',
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        hasVerifiedMember: true,
+        toolId: 'systemTool-dsTool',
+        permissions: [PluginPermissionEnum['dataset:read']],
+        resourceContext,
+        inputSchema: datasetToolSchema,
+        rawToolInput: { datasetIds: [ds1] },
+        boundToolInput: { datasetIds: [{ datasetId: ds1 }] }
+      });
+      expect(getTeamModelHandleSpy).not.toHaveBeenCalled();
+      expect(
+        InvokeProcessor.getInstanceFromToken(singlePrepared.invokeToken).getDatasetReadSession()
+          .autoRerankAuthorization
+      ).toBeUndefined();
+    } finally {
+      getTeamModelHandleSpy.mockRestore();
+    }
   });
 
   it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {

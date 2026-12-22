@@ -21,6 +21,16 @@ export const InvokeSessionSchema = z.object({
   authorizedModelIds: z.array(z.string()).optional(),
   /** Dataset IDs pre-authorized by the active workflow's published resource snapshot. */
   authorizedDatasetIds: z.array(z.string().min(1)).optional(),
+  /**
+   * Scoped auto-rerank authorization bound strictly to statically authorized multi-dataset groups
+   * of the current tool invocation; never expands general `authorizedModelIds` or `model:invoke`.
+   */
+  autoRerankAuthorization: z
+    .object({
+      modelId: z.string().min(1),
+      datasetGroups: z.array(z.array(z.string().min(1)).min(2)).min(1)
+    })
+    .optional(),
   permissions: PluginPermissionListSchema.default([])
 });
 

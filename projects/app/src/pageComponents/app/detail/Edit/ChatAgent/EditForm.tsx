@@ -28,6 +28,7 @@ import { useAgentSandboxCapability } from '../../hooks/useAgentSandboxCapability
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
 import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -436,6 +437,7 @@ const EditForm = ({
                 similarity={appForm.dataset.similarity}
                 limit={appForm.dataset.limit}
                 usingReRank={appForm.dataset.usingReRank}
+                hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
                 usingExtensionQuery={appForm.dataset.datasetSearchUsingExtensionQuery}
                 queryExtensionModel={
                   appForm.dataset.datasetSearchExtensionModelId ||
@@ -596,6 +598,8 @@ const EditForm = ({
             vectorModel: item.vectorModel,
             error: item.error
           }))}
+          searchMode={appForm.dataset.searchMode}
+          usingReRank={appForm.dataset.usingReRank}
           onClose={onCloseKbSelect}
           onChange={(e) => {
             setAppForm((state) => ({
@@ -615,6 +619,7 @@ const EditForm = ({
           maxTokens={tokenLimit}
           showTagFilter={!!feConfigs?.isPlus}
           datasetIds={datasetIds}
+          hasMultiEmbeddingModels={hasMultipleDatasetEmbeddingModels(selectDatasets)}
           tagFilterReferenceList={tagFilterReferenceList}
           onClose={onCloseDatasetParams}
           onSuccess={(e) => {
