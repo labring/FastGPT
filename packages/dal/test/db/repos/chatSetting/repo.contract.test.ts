@@ -606,6 +606,8 @@ describe.each(
           }))
         )
         .execute();
+      await sql.raw(`ANALYZE TABLE \`${ChatSettingTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${ChatSettingQuickAppTableName}\``).execute(obDb);
 
       const byTeamExplain = await sql
         .raw<Record<string, unknown>>(

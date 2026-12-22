@@ -708,4 +708,44 @@ describe('deleteAppsImmediate synchronous transaction cap', () => {
     });
     expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps).toEqual([]);
   });
+
+  it('commits exactly 1000 affected rows when 997 appIds span both chunks and share one MCP key with 2 bindings', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const appIds = Array.from({ length: MAX_SYNC_DELETE_AFFECTED_ROWS - 3 }, () =>
+      createEntityId()
+    );
+    // 队列序号 0 落在首批 500 分片，序号 500 落在第二分片，同一 MCP Key 绑定两条记录
+    const firstChunkAppId = appIds[0]!;
+    const secondChunkAppId = appIds[500]!;
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        name: 'Boundary Cross-Chunk MCP Key',
+        apps: [
+          { appId: firstChunkAppId, toolName: 'tool-first', description: 'desc-first' },
+          { appId: secondChunkAppId, toolName: 'tool-second', description: 'desc-second' }
+        ]
+      }
+    });
+
+    // 997 个父应用跨两个分片 + 同一 MCP Key 唯一父键 1 + 2 条绑定 = 1000 行（恰好到达上限）
+    expect(await mcpKeyRepo.countByTeamAndApps({ teamId, appIds })).toEqual({
+      keyCount: 1,
+      appRefCount: 2
+    });
+
+    await runInTransaction(async (tx) => {
+      await deleteAppsImmediate({ teamId, appIds, tx });
+    });
+
+    expect(await mcpKeyRepo.countByTeamAndApps({ teamId, appIds })).toEqual({
+      keyCount: 0,
+      appRefCount: 0
+    });
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps).toEqual([]);
+  });
 });

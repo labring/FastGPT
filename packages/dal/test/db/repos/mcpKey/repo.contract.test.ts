@@ -1273,6 +1273,8 @@ describe('McpKeyRepository dual-engine live contract (MongoDB + OceanBase/SeekDB
               }))
             )
             .execute();
+          await sql.raw(`ANALYZE TABLE \`${McpKeyTableName}\``).execute(obDb);
+          await sql.raw(`ANALYZE TABLE \`${McpKeyAppTableName}\``).execute(obDb);
 
           const byKeyExplain = await sql
             .raw<Record<string, unknown>>(
