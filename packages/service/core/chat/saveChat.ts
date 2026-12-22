@@ -552,7 +552,8 @@ export const finalizeChatRound = async (props: Props) => {
       }
 
       // chat 记录在 prepare 阶段已经存在，这里补齐运行结果相关的会话级字段并释放 generating 状态。
-      await chatRepo.finalizeRound({
+      // 若父会话已被并发清理删除或标记 cleanupId，抛错回滚整轮消息/文件/断点写入，避免留下孤儿记录。
+      const updatedChat = await chatRepo.finalizeRound({
         data: {
           ...chatSource,
           chatId,
@@ -572,6 +573,9 @@ export const finalizeChatRound = async (props: Props) => {
         },
         tx
       });
+      if (!updatedChat) {
+        throw new Error(`Chat session not found or cleaning up: ${chatId}`);
+      }
 
       await persistChatFiles({
         contents: processedContent,
@@ -643,12 +647,15 @@ export const failChatRound = async (params: FailChatRoundParams) => {
 
     await runInTransaction(
       async (tx) => {
-        await chatRepo.markRoundFailed({
+        const updatedChat = await chatRepo.markRoundFailed({
           ...chatSource,
           chatId,
           updateTime: now,
           tx
         });
+        if (!updatedChat) {
+          return;
+        }
 
         if (responseChatItemId) {
           await chatItemRepo.setAiErrorMsg({
@@ -904,7 +911,8 @@ export const updateInteractiveChat = async ({
         );
       }
       // 更新交互式工作流节点后的 chat 会话变量与沙箱元数据。
-      await injectRepo(ChatRepoToken).updateInteractiveRound({
+      // 若父会话已被并发清理删除或标记 cleanupId，抛错回滚本轮交互更新与断点写入。
+      const updatedChat = await injectRepo(ChatRepoToken).updateInteractiveRound({
         data: {
           ...chatSource,
           chatId,
@@ -922,6 +930,9 @@ export const updateInteractiveChat = async ({
         },
         tx
       });
+      if (!updatedChat) {
+        throw new Error(`Chat session not found or cleaning up: ${chatId}`);
+      }
 
       await persistChatFiles({
         contents: [userContent, aiContent],

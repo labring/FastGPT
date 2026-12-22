@@ -10,6 +10,7 @@ import {
   DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
+  DbTransactionConflictError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { MAX_UTC_TIMESTAMP_OFFSET_MS } from '@fastgpt/dal/db/parse';
@@ -22,6 +23,8 @@ import {
   compareOceanBaseUtf8,
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   DEFAULT_OCEANBASE_MAX_BIND_PARAMS,
+  decodeOceanBaseThreeStateJson,
+  decodeOceanBaseThreeStateString,
   DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE,
   escapeOceanBaseLikePattern,
   extractOceanBaseDuplicateKeyName,
@@ -37,6 +40,7 @@ import {
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtcDate,
+  parseOceanBaseUtf8Binary,
   queryOceanBaseServerTime,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
@@ -54,6 +58,7 @@ import {
   sqlOceanBaseJson,
   sqlOceanBaseJsonLiteral,
   sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn,
   utcTimestampOffsetExpr
 } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
@@ -348,6 +353,22 @@ class TestHelperOceanBaseRepository extends OceanBaseRepositoryBase<
     executeBatch: (limit: number) => Promise<{ numDeletedRows?: bigint }>;
   }): Promise<number> {
     return this.deleteInBoundedBatches(params);
+  }
+
+  deletePage(params: {
+    limit: number;
+    status: string;
+    orderByColumns?: readonly (keyof HelperRow & string)[];
+    idChunkSize?: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    return this.deleteManyPage({
+      limit: params.limit,
+      orderByColumns: params.orderByColumns,
+      idChunkSize: params.idChunkSize,
+      applyScope: (eb) => eb('status', '=', params.status),
+      tx: params.tx
+    });
   }
 }
 
@@ -2540,5 +2561,196 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
       `CAST(CONVERT(X'${expectedBytes.toString('hex')}' USING utf8mb4) AS JSON)`
     );
     expect(formatted).not.toContain('\\\\');
+  });
+
+  it('binds JSON payloads via UTF-8 buffers, decodes VARBINARY buffers, and preserves three-state nullable strings', () => {
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const jsonCompiled = sqlOceanBaseJson({ a: 'b\\c"d' }).compile(db);
+    expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');
+    expect(jsonCompiled.parameters).toEqual([Buffer.from(JSON.stringify({ a: 'b\\c"d' }), 'utf8')]);
+    expect(() => sqlOceanBaseJson(undefined)).toThrow(TypeError);
+
+    expect(parseOceanBaseUtf8Binary(undefined)).toBeUndefined();
+    expect(parseOceanBaseUtf8Binary(null)).toBeNull();
+    expect(parseOceanBaseUtf8Binary(Buffer.from('a\\b ', 'utf8'))).toBe('a\\b ');
+    expect(parseOceanBaseUtf8Binary('plain')).toBe('plain');
+
+    expect(decodeOceanBaseThreeStateString(null, 0)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateString(null, 1)).toBeNull();
+    expect(decodeOceanBaseThreeStateString(Buffer.from('', 'utf8'), 0)).toBe('');
+    expect(decodeOceanBaseThreeStateString(Buffer.from('x ', 'utf8'), 0)).toBe('x ');
+
+    expect(decodeOceanBaseThreeStateJson(null, null)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(undefined, undefined)).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson(null, 'NULL')).toBeNull();
+    expect(decodeOceanBaseThreeStateJson(null, 'null')).toBeNull();
+    expect(
+      decodeOceanBaseThreeStateJson(Buffer.from('NULL', 'utf8'), Buffer.from('NULL', 'utf8'))
+    ).toBe(null);
+    expect(decodeOceanBaseThreeStateJson(null, 'OBJECT')).toBeUndefined();
+    expect(decodeOceanBaseThreeStateJson('{}', 'OBJECT')).toEqual({});
+    expect(decodeOceanBaseThreeStateJson({ a: 1 }, 'OBJECT')).toEqual({ a: 1 });
+    expect(decodeOceanBaseThreeStateJson(0, 'INTEGER')).toBe(0);
+    expect(decodeOceanBaseThreeStateJson(false, 'BOOLEAN')).toBe(false);
+    expect(decodeOceanBaseThreeStateJson('', 'STRING')).toBe('');
+    expect(decodeOceanBaseThreeStateJson('null', 'STRING')).toBe('null');
+    expect(decodeOceanBaseThreeStateJson('false', 'STRING')).toBe('false');
+    expect(decodeOceanBaseThreeStateJson('123', 'STRING')).toBe('123');
+    expect(decodeOceanBaseThreeStateJson('{}', 'STRING')).toBe('{}');
+    expect(decodeOceanBaseThreeStateJson('[]', 'STRING')).toBe('[]');
+    expect(decodeOceanBaseThreeStateJson('{"a":1}', 'STRING')).toBe('{"a":1}');
+    expect(decodeOceanBaseThreeStateJson('"abc"', 'STRING')).toBe('"abc"');
+    expect(decodeOceanBaseThreeStateJson('plain', 'STRING')).toBe('plain');
+
+    expect(sqlOceanBaseVarbinaryIn('code', []).compile(db)).toMatchObject({
+      sql: '1 = 0',
+      parameters: []
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['']).compile(db)).toMatchObject({
+      sql: '`code` = ?',
+      parameters: [Buffer.alloc(0)]
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['a\\b ']).compile(db)).toMatchObject({
+      sql: '`code` = ?',
+      parameters: [Buffer.from('a\\b ', 'utf8')]
+    });
+    expect(sqlOceanBaseVarbinaryIn('code', ['', 'a', 'b\\c ']).compile(db)).toMatchObject({
+      sql: '(`code` = ? OR `code` IN (?, ?))',
+      parameters: [Buffer.alloc(0), Buffer.from('a', 'utf8'), Buffer.from('b\\c ', 'utf8')]
+    });
+    expect(() => sqlOceanBaseVarbinaryIn('bad col', ['a'])).toThrow(RangeError);
+  });
+
+  it('validates deleteManyPage limits, chunks deletes with shared scope, and re-selects after zero-row concurrent rebind', async () => {
+    const makeRepo = (handler: Parameters<typeof createMockOceanBaseKysely>[0]) => {
+      const mock = createMockOceanBaseKysely(handler);
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+        oceanBaseExecutorResolver: () => mock.db
+      });
+      return { repo: new TestHelperOceanBaseRepository(runtime), queries: mock.queries };
+    };
+
+    const { repo: guardRepo } = makeRepo(() => ({ rows: [] }));
+    for (const badLimit of [0, -1, 1.5, MAX_OCEANBASE_DELETE_BATCH_LIMIT + 1]) {
+      await expect(guardRepo.deletePage({ limit: badLimit, status: 'pending' })).rejects.toThrow(
+        RangeError
+      );
+    }
+
+    // Chunked delete keeps applyScope in both SELECT and every DELETE chunk.
+    const ids = ['id-1', 'id-2', 'id-3', 'id-4', 'id-5'];
+    const { repo: chunkRepo, queries: chunkQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: ids.map((_id) => ({ _id })) };
+      }
+      return { rows: [], numAffectedRows: BigInt(compiled.parameters.length - 1) };
+    });
+    expect(await chunkRepo.deletePage({ limit: 5, status: 'pending', idChunkSize: 2 })).toBe(5);
+    expect(chunkQueries).toHaveLength(4);
+    expect(chunkQueries[0]!.sql).toMatch(/select\s+`_id`\s+AS\s+_id/i);
+    expect(chunkQueries[0]!.sql).toContain('`status` = ?');
+    expect(chunkQueries[0]!.parameters).toEqual(['pending', 5]);
+    for (const [idx, expectedIds] of [
+      [1, ['id-1', 'id-2']],
+      [2, ['id-3', 'id-4']],
+      [3, ['id-5']]
+    ] as const) {
+      expect(chunkQueries[idx]!.sql).toMatch(/delete\s+from\s+`ob_helper_items`/i);
+      expect(chunkQueries[idx]!.sql).toContain('`status` = ?');
+      expect(chunkQueries[idx]!.parameters).toEqual(['pending', ...expectedIds]);
+    }
+
+    // Re-select loop retries when concurrent rebind causes DELETE to affect 0 rows.
+    let selectRound = 0;
+    const { repo: retryRepo, queries: retryQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        selectRound += 1;
+        return {
+          rows:
+            selectRound === 1 ? [{ _id: 'rebound-1' }, { _id: 'rebound-2' }] : [{ _id: 'next-1' }]
+        };
+      }
+      return { rows: [], numAffectedRows: selectRound === 1 ? 0n : 1n };
+    });
+    expect(await retryRepo.deletePage({ limit: 2, status: 'pending' })).toBe(1);
+    expect(retryQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(retryQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(2);
+
+    // Returns 0 when follow-up re-select finds no remaining rows in scope.
+    let emptyRound = 0;
+    const { repo: emptyRepo, queries: emptyQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        emptyRound += 1;
+        return { rows: emptyRound === 1 ? [{ _id: 'rebound-only' }] : [] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    expect(await emptyRepo.deletePage({ limit: 2, status: 'pending' })).toBe(0);
+    expect(emptyQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(2);
+    expect(emptyQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(1);
+
+    // Bounded retry cap prevents infinite loop under REPEATABLE READ when DELETE keeps returning 0.
+    const { repo: stuckRepo, queries: stuckQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'stuck-1' }] };
+      }
+      return { rows: [], numAffectedRows: 0n };
+    });
+    await expect(stuckRepo.deletePage({ limit: 2, status: 'pending' })).rejects.toThrow(
+      DbTransactionConflictError
+    );
+    expect(stuckQueries.filter((q) => /^\s*select\b/i.test(q.sql))).toHaveLength(10);
+    expect(stuckQueries.filter((q) => /^\s*delete\b/i.test(q.sql))).toHaveLength(10);
+
+    // Custom orderByColumns validates fail-closed after session check and compiles ASC order ending in _id.
+    const foreignMongoTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        guardRepo.deletePage({
+          limit: 2,
+          status: 'pending',
+          orderByColumns: ['status'],
+          tx: foreignMongoTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignMongoTx.dispose('aborted');
+    }
+    const callRawDeletePage = (orderByColumns: readonly string[]) => {
+      const deleteFn = Reflect.get(guardRepo, 'deleteManyPage') as (params: {
+        limit: number;
+        applyScope: (eb: any) => any;
+        orderByColumns?: readonly string[];
+      }) => Promise<number>;
+      return deleteFn.call(guardRepo, {
+        limit: 2,
+        applyScope: (eb: any) => eb('status', '=', 'pending'),
+        orderByColumns
+      });
+    };
+    for (const badOrder of [[], ['status'], ['ob_helper_items._id'], ['bad col', '_id']] as const) {
+      await expect(callRawDeletePage(badOrder)).rejects.toThrow(RangeError);
+    }
+    const { repo: orderedRepo, queries: orderedQueries } = makeRepo((compiled) => {
+      if (/^\s*select\b/i.test(compiled.sql)) {
+        return { rows: [{ _id: 'ord-1' }] };
+      }
+      return { rows: [], numAffectedRows: 1n };
+    });
+    expect(
+      await orderedRepo.deletePage({
+        limit: 2,
+        status: 'pending',
+        orderByColumns: ['status', '_id']
+      })
+    ).toBe(1);
+    expect(orderedQueries[0]!.sql).toMatch(/ORDER BY\s+`status`\s+ASC,\s*`_id`\s+ASC/i);
   });
 });

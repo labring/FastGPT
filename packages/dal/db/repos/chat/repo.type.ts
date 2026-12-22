@@ -672,6 +672,9 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
+  /** 在活跃事务内锁住目标父会话行，串行化同一会话的反馈读取、写入、聚合与标志同步。 */
+  lockForFeedbackUpdate: (params: ChatRecordScope & { tx: DbSession }) => Promise<boolean>;
+
   syncFeedbackFlags: (
     params: ChatRecordScope & {
       flags: SyncFeedbackFlagsWriteInput;

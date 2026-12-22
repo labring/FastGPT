@@ -10,6 +10,7 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -27,7 +28,7 @@ import {
 } from '@test/utils/appChatLogFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatItemRepoOverrides = vi.hoisted((): Partial<ChatItemRepository> => ({}));
 
@@ -52,6 +53,19 @@ describe('updateUserFeedback api test', () => {
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
     vi.restoreAllMocks();
+  });
+
+  beforeAll(async () => {
+    // 预热懒加载的 chatitems 索引就绪屏障，避免首次事务在锁住 chats 后才建索引触发 Mongo 8.3 catalog WriteConflict。
+    const actualContainer = await vi.importActual<typeof import('@fastgpt/dal/db/container')>(
+      '@fastgpt/dal/db/container'
+    );
+    await actualContainer.injectRepo(ChatItemRepoToken).findAiUserFeedbackByDataId({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: createEntityId(),
+      chatId: '__warmup__',
+      dataId: '__warmup__'
+    });
   });
 
   beforeEach(async () => {

@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
-import type { ChatSubagentItemRepository } from './repo.type';
 import { MongoChatSubagentItemRepository } from './mongo/repo';
+import { OceanBaseChatSubagentItemRepository } from './oceanbase/repo';
+import type { ChatSubagentItemRepository } from './repo.type';
 
-/** ChatSubagentItem 仓储 DI Token（Phase 1A：MongoDB 实现，与未迁出的 chats/chatitems 保持同事务方言一致）。 */
+/** ChatSubagentItem 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎）。 */
 export const ChatSubagentItemRepoToken = defineRepoToken<ChatSubagentItemRepository>(
   'ChatSubagentItemRepository',
   {
-    mongo: (runtime) => new MongoChatSubagentItemRepository(runtime)
+    mongo: (runtime) => new MongoChatSubagentItemRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseChatSubagentItemRepository(runtime)
   }
 );

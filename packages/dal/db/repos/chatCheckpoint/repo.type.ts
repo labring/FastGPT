@@ -8,30 +8,35 @@ import {
   PendingInterruptEntrySchema,
   ScopeCheckpointSchema
 } from '@fastgpt/global/core/workflow/checkpoint/type';
-import { PersistedDateSchema } from '../../parse';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /**
  * ChatCheckpoint 领域读模型 Schema（仓储统一出口归一化）。
  * 表中仅保存当前未完成的活跃挂起断点（存在即活跃，交互完成、停止、回滚或删除会话即物理删除）。
  */
-export const ChatCheckpointDomainReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  sourceType: strictEnum(ChatSourceTypeEnum, {
-    reason: 'Persisted chat checkpoint isolation scope discriminator'
-  }),
-  sourceId: EntityIdSchema,
-  chatId: ChatIdSchema.min(1),
-  aiChatItemDataId: z.string().min(1),
-  usageId: optionalNullToUndefined(z.string().min(1)),
-  /** 按 scopePath 索引的扁平作用域断点表（含各层 dag 游标与容器私有 nodeState）。 */
-  scopes: z.record(z.string(), ScopeCheckpointSchema),
-  /** 按优先级排序的待处理中断队列（priority=0 的 paymentPause 始终排最前；队首即当前展示卡片）。 */
-  pendingInterrupts: z.array(PendingInterruptEntrySchema),
-  createdAt: PersistedDateSchema,
-  updatedAt: PersistedDateSchema
-});
+export const ChatCheckpointDomainReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    teamId: EntityIdSchema,
+    sourceType: strictEnum(ChatSourceTypeEnum, {
+      reason: 'Persisted chat checkpoint isolation scope discriminator'
+    }),
+    sourceId: EntityIdSchema,
+    chatId: ChatIdSchema.min(1),
+    aiChatItemDataId: z.string().min(1),
+    usageId: optionalNullToUndefined(z.string().min(1)),
+    /** 按 scopePath 索引的扁平作用域断点表（含各层 dag 游标与容器私有 nodeState）。 */
+    scopes: z.record(z.string(), ScopeCheckpointSchema),
+    /** 按优先级排序的待处理中断队列（priority=0 的 paymentPause 始终排最前；队首即当前展示卡片）。 */
+    pendingInterrupts: z.array(PendingInterruptEntrySchema),
+    createdAt: PersistedDateSchema,
+    updatedAt: PersistedDateSchema
+  })
+  .transform(({ usageId, ...required }) => ({
+    ...required,
+    ...omitUndefinedFields({ usageId })
+  }));
 export type ChatCheckpointDomainDTO = z.infer<typeof ChatCheckpointDomainReadSchema>;
 
 export const UpsertChatCheckpointWriteSchema = z.object({

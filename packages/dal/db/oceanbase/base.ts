@@ -1,5 +1,7 @@
 import {
+  expressionBuilder,
   sql,
+  type Expression,
   type ExpressionBuilder,
   type GeneratedAlways,
   type InsertObject,
@@ -17,6 +19,7 @@ import {
   DbBoundedDeleteBudgetError,
   DbConfigurationError,
   DbError,
+  DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict as wrapUniqueConflict
@@ -35,6 +38,10 @@ export const DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE = 500;
 export const MAX_OCEANBASE_INSERT_CHUNK_SIZE = 5_000;
 export const DEFAULT_OCEANBASE_NON_TX_DELETE_BATCH_SIZE = 500;
 export const MAX_OCEANBASE_DELETE_BATCH_LIMIT = 10_000;
+export const DEFAULT_OCEANBASE_DELETE_BATCH_SIZE = 2_000;
+export const DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE = 400;
+const MAX_DELETE_PAGE_ZERO_ROW_RETRIES = 10;
+export const OCEANBASE_INT64_MAX = 9223372036854775807n;
 export const DEFAULT_OCEANBASE_CLAIM_WINDOW_SIZE = 32;
 export const DEFAULT_OCEANBASE_MAX_CLAIM_WINDOWS = 32;
 export const DEFAULT_OCEANBASE_MAX_BIND_PARAMS = 1_500;
@@ -76,6 +83,88 @@ export const sqlOceanBaseJson = (value: unknown): RawBuilder<string> => {
     throw new TypeError('sqlOceanBaseJson value must be JSON-serializable');
   }
   return sqlOceanBaseJsonLiteral(serialized);
+};
+
+/**
+ * 构造 `VARBINARY` 列的精确 `IN` 谓词，兼容 SeekDB `IN (X'', ...)` 漏匹配空字节串 `X''` 的已知行为：
+ * 将 `''` 拆为可命中索引的 `col = X''`（`Buffer.alloc(0)`），非空值按 UTF-8 `Buffer` 十六进制字面量走 `=` / `IN (...)`。
+ */
+export const sqlOceanBaseVarbinaryIn = (
+  column: string,
+  values: readonly string[]
+): RawBuilder<SqlBool> => {
+  const safeCol = sql.ref(assertOceanBaseIdentifier(column, 'VARBINARY IN column'));
+  const nonEmptyBuffers: Buffer[] = [];
+  let hasEmpty = false;
+  for (const value of values) {
+    if (value.length === 0) {
+      hasEmpty = true;
+    } else {
+      nonEmptyBuffers.push(Buffer.from(value, 'utf8'));
+    }
+  }
+  if (!hasEmpty && nonEmptyBuffers.length === 0) {
+    return sql<SqlBool>`1 = 0`;
+  }
+  const branches: RawBuilder<SqlBool>[] = [];
+  if (hasEmpty) {
+    branches.push(sql<SqlBool>`${safeCol} = ${Buffer.alloc(0)}`);
+  }
+  if (nonEmptyBuffers.length === 1) {
+    branches.push(sql<SqlBool>`${safeCol} = ${nonEmptyBuffers[0]!}`);
+  } else if (nonEmptyBuffers.length > 1) {
+    branches.push(sql<SqlBool>`${safeCol} IN (${sql.join(nonEmptyBuffers)})`);
+  }
+  return branches.length === 1 ? branches[0]! : sql<SqlBool>`(${sql.join(branches, sql` OR `)})`;
+};
+
+/** 将 OceanBase `VARBINARY` 列返回的 `Buffer` 按 UTF-8 解码为字符串；透传 `undefined`、`null` 与非二进制值。 */
+export const parseOceanBaseUtf8Binary = (raw: unknown): unknown => {
+  if (raw === undefined || raw === null) {
+    return raw;
+  }
+  return Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
+};
+
+/**
+ * 按 `*_is_null` 哨兵列还原 OceanBase 可空字符串三态（`undefined` 缺失 / `null` 显式空值 / `string`），
+ * 并透明解码 `VARBINARY` 返回的 `Buffer`。
+ */
+export const decodeOceanBaseThreeStateString = (
+  rawValue: unknown,
+  rawIsNull: unknown
+): string | null | undefined => {
+  if (rawValue !== null && rawValue !== undefined) {
+    const decoded = parseOceanBaseUtf8Binary(rawValue);
+    return typeof decoded === 'string' ? decoded : String(decoded);
+  }
+  return parseOceanBaseTinyIntBoolean(rawIsNull) === true ? null : undefined;
+};
+
+/**
+ * 按 `JSON_TYPE(col)` 还原 OceanBase 可空 JSON 列的三态语义：
+ * - SQL `NULL`（或未选出 `JSON_TYPE`）返回 `undefined`；
+ * - 原生 JSON `null`（`JSON_TYPE = 'NULL'`）返回 `null`；
+ * - 原生 JSON 字符串（`JSON_TYPE = 'STRING'`）且驱动已解码为 `string` 时原样返回，避免二次 `JSON.parse` 改变类型；
+ * - 其余 JSON 值交由 `parseOceanBaseJsonColumn` 解码（`rawValue` 为 `null`/`undefined` 时仍返回 `undefined`）。
+ */
+export const decodeOceanBaseThreeStateJson = (rawValue: unknown, rawJsonType: unknown): unknown => {
+  if (rawJsonType === null || rawJsonType === undefined) {
+    return undefined;
+  }
+  const jsonType = parseOceanBaseUtf8Binary(rawJsonType);
+  const normalizedType = typeof jsonType === 'string' ? jsonType.toUpperCase() : undefined;
+  if (normalizedType === 'NULL') {
+    return null;
+  }
+  if (rawValue === null || rawValue === undefined) {
+    return undefined;
+  }
+  if (normalizedType === 'STRING' && typeof rawValue === 'string') {
+    // mysql2 默认按 MYSQL_TYPE_JSON 解码字符串；再次 JSON.parse 会将 'null'/'false'/'123'/'{}' 等改型。
+    return rawValue;
+  }
+  return parseOceanBaseJsonColumn(rawValue);
 };
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
@@ -1514,6 +1603,119 @@ export abstract class OceanBaseRepositoryBase<
       if (affected < limit) {
         return totalDeleted;
       }
+    }
+  }
+
+  /**
+   * 按指定排序列（默认 `['_id']`，末尾必须以 `'_id'` 作为唯一决胜副键）分批选页删除，
+   * 并在 `DELETE` 语句上强制复用同一作用域谓词 `applyScope`
+   * （对齐 `MongoRepositoryBase.deleteManyPage`，防止选页与删除之间并发改绑导致按旧 `_id` 误删）。
+   * 单批 `_id IN (...)` 默认按 `400` 切分，为外层 `applyScope` 预留绑定参数预算（<= 1,500）。
+   */
+  protected async deleteManyPage({
+    limit,
+    applyScope,
+    orderByColumns,
+    idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE,
+    tx
+  }: {
+    limit: number;
+    applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    orderByColumns?: readonly (keyof TDatabase[TTableName] & string)[];
+    idChunkSize?: number;
+    tx?: DbSession;
+  }): Promise<number> {
+    const executor = this.db(tx);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_OCEANBASE_DELETE_BATCH_LIMIT) {
+      throw new RangeError('Invalid deletion page size');
+    }
+    assertValidOceanBaseChunkSize(idChunkSize);
+
+    const resolvedOrderBy = orderByColumns ?? ['_id'];
+    if (resolvedOrderBy.length === 0) {
+      throw new RangeError('deleteManyPage orderByColumns must not be empty');
+    }
+    const validatedOrderByCols = resolvedOrderBy.map((col) => {
+      const valid = assertOceanBaseIdentifier(col, 'deleteManyPage orderBy column');
+      if (valid.includes('.')) {
+        throw new RangeError(
+          `deleteManyPage orderBy column must be an unqualified column name, got "${col}"`
+        );
+      }
+      return valid;
+    });
+    if (validatedOrderByCols.at(-1) !== '_id') {
+      throw new RangeError(
+        'deleteManyPage orderByColumns must end with "_id" as the unique tie-breaker'
+      );
+    }
+
+    const tableRef = sql.table(this.tableName);
+    const scopeExpr = applyScope(expressionBuilder<TDatabase, TTableName>());
+    const orderBySql = sql.join(validatedOrderByCols.map((col) => sql`${sql.ref(col)} ASC`));
+
+    for (let attempt = 0; attempt < MAX_DELETE_PAGE_ZERO_ROW_RETRIES; attempt += 1) {
+      const selectRes = await sql<{ _id: string }>`
+        SELECT ${sql.ref('_id')} AS _id
+        FROM ${tableRef}
+        WHERE ${scopeExpr}
+        ORDER BY ${orderBySql}
+        LIMIT ${limit}
+      `.execute(executor);
+      if (selectRes.rows.length === 0) {
+        return 0;
+      }
+
+      let deleted = 0;
+      for (const idChunk of this.chunkBatch(
+        selectRes.rows.map((row) => row._id),
+        idChunkSize
+      )) {
+        const deleteRes = await sql`
+          DELETE FROM ${tableRef}
+          WHERE ${scopeExpr}
+            AND ${sql.ref('_id')} IN (${sql.join(idChunk)})
+        `.execute(executor);
+        deleted += Number(deleteRes.numAffectedRows ?? 0n);
+      }
+      if (deleted > 0) {
+        return deleted;
+      }
+    }
+    throw new DbTransactionConflictError(
+      undefined,
+      `deleteManyPage exhausted ${MAX_DELETE_PAGE_ZERO_ROW_RETRIES} zero-row retries on table "${this.tableName}"`
+    );
+  }
+
+  /**
+   * 仅用于无外层事务（`tx === undefined`）的全范围删除：循环复用 `deleteManyPage` 按有界批次物理删除，
+   * 避免单条无 `LIMIT` 的 `DELETE` 锁住大范围记录或放大单笔隐式事务日志。
+   */
+  protected async deleteAllPages({
+    applyScope,
+    orderByColumns,
+    batchSize = DEFAULT_OCEANBASE_DELETE_BATCH_SIZE,
+    idChunkSize = DEFAULT_OCEANBASE_DELETE_ID_CHUNK_SIZE
+  }: {
+    applyScope: (eb: ExpressionBuilder<TDatabase, TTableName>) => Expression<SqlBool>;
+    orderByColumns?: readonly (keyof TDatabase[TTableName] & string)[];
+    batchSize?: number;
+    idChunkSize?: number;
+  }): Promise<number> {
+    let deletedTotal = 0;
+    while (true) {
+      // deleteManyPage 首行执行 this.db(undefined) 并校验 batchSize / idChunkSize / orderByColumns，确保先于任何参数错误拒绝已关闭运行时。
+      const deleted = await this.deleteManyPage({
+        limit: batchSize,
+        applyScope,
+        orderByColumns,
+        idChunkSize
+      });
+      if (deleted === 0) {
+        return deletedTotal;
+      }
+      deletedTotal += deleted;
     }
   }
 

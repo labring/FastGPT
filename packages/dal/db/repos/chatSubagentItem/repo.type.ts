@@ -12,27 +12,32 @@ import {
   AIChatItemValueWriteSchema,
   UserChatItemValueItemSchema
 } from '@fastgpt/global/core/chat/type';
-import { PersistedDateSchema } from '../../parse';
+import { omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 子 Agent 单轮执行记录领域读模型（1-run-1-doc，零格式转换）。 */
-export const ChatSubagentRunReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  subSessionId: EntityIdSchema,
-  targetAppId: EntityIdSchema,
-  rootSourceType: fallbackEnum(ChatSourceTypeEnum),
-  rootSourceId: EntityIdSchema,
-  rootChatId: ChatIdSchema.min(1),
-  rootChatItemDataId: z.string().min(1),
-  runSeq: z.number().int().min(1),
-  parentRunSeq: optionalNullToUndefined(z.number().int().min(1)),
-  // 历史存量记录可能尚未写入 status / createdAt，或落库为显式 null；读边界归一为 undefined，非空未知状态降级为 'unknown'。
-  status: optionalNullToUndefined(fallbackEnum(SUB_AGENT_RUN_STATUS_VALUES)),
-  createdAt: optionalNullToUndefined(PersistedDateSchema),
-  input: z.array(UserChatItemValueItemSchema),
-  steps: z.array(AIChatItemValueSchema)
-});
+export const ChatSubagentRunReadSchema = z
+  .object({
+    _id: EntityIdSchema,
+    teamId: EntityIdSchema,
+    subSessionId: EntityIdSchema,
+    targetAppId: EntityIdSchema,
+    rootSourceType: fallbackEnum(ChatSourceTypeEnum),
+    rootSourceId: EntityIdSchema,
+    rootChatId: ChatIdSchema.min(1),
+    rootChatItemDataId: z.string().min(1),
+    runSeq: z.number().int().min(1),
+    parentRunSeq: optionalNullToUndefined(z.number().int().min(1)),
+    // 历史存量记录可能尚未写入 status / createdAt，或落库为显式 null；读边界归一为 undefined，非空未知状态降级为 'unknown'。
+    status: optionalNullToUndefined(fallbackEnum(SUB_AGENT_RUN_STATUS_VALUES)),
+    createdAt: optionalNullToUndefined(PersistedDateSchema),
+    input: z.array(UserChatItemValueItemSchema),
+    steps: z.array(AIChatItemValueSchema)
+  })
+  .transform(({ parentRunSeq, status, createdAt, ...required }) => ({
+    ...required,
+    ...omitUndefinedFields({ parentRunSeq, status, createdAt })
+  }));
 export type ChatSubagentRunRead = z.infer<typeof ChatSubagentRunReadSchema>;
 
 /** 子 Agent 单轮终态纯追加写契约。 */
