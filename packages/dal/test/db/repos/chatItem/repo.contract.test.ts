@@ -16,10 +16,10 @@ import {
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import {

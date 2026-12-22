@@ -26,9 +26,9 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type {

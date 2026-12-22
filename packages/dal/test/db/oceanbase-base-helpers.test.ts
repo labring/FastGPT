@@ -2566,7 +2566,7 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     expect(formatted).not.toContain('\\\\');
   });
 
-  it('computes exact UTF-8 byte length predicates and SHA-256 digests without trailing-space folding', () => {
+  it('binds JSON payloads via UTF-8 buffers, decodes VARBINARY buffers, and preserves three-state nullable strings', () => {
     const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
     const jsonCompiled = sqlOceanBaseJson({ a: 'b\\c"d' }).compile(db);
     expect(jsonCompiled.sql).toBe('CAST(CONVERT(? USING utf8mb4) AS JSON)');

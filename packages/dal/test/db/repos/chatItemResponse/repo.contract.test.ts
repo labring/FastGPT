@@ -23,10 +23,10 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { createOceanBaseExplainCapture } from '../oceanbaseExplainTestHelpers';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { OceanBaseChatItemResponseRepository } from '../../../../db/repos/chatItemResponse/oceanbase/repo';
