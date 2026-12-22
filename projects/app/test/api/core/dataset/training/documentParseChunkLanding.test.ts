@@ -1160,22 +1160,21 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         async () => {
           const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
           expect(col?.training?.parse).toBeUndefined();
+          // 等 Worker 释放 training.runId（processDatasetTraining finally），确保后续索引阶段已实际执行并结束。
+          expect(col?.training?.runId).toBeUndefined();
         },
         { timeout: 20_000 }
       );
 
       expect(await countDatasetDataDocs({ collectionId })).toBe(600);
       expect(
-        (
-          await stagingRepo.listBatchForPromotion({
-            teamId: String(root.teamId),
-            datasetId,
-            collectionId,
-            parseRunId,
-            limit: 10
-          })
-        ).items
-      ).toHaveLength(0);
+        await stagingRepo.countByParseRun({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId,
+          parseRunId
+        })
+      ).toBe(0);
       // 已提交暂存转正不受暂停阻断，但暂停决定本身保持未清除，后续索引阶段仍被暂停守卫拦截。
       expect(await pauseRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual(
         pauseDecision
@@ -1195,6 +1194,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     const pausedAt = new Date();
     let pauseInjected = false;
     let pauseDecision: Awaited<ReturnType<typeof pauseRepo.setTeamTrainingPause>> = null;
+    let attemptedParseRunId: string | undefined;
     let commitCalls = 0;
 
     vi.spyOn(systemConstants, 'isProVersion').mockImplementation(() => true);
@@ -1223,6 +1223,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     };
     repoHooks.onCommitTrainingParseStaging = async (orig, params) => {
       commitCalls += 1;
+      attemptedParseRunId = params.parseRunId;
       return orig(params);
     };
     vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
@@ -1244,16 +1245,17 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         async () => {
           expect(pauseInjected).toBe(true);
           expect(commitCalls).toBe(1);
-          expect(
-            await stagingRepo.deleteBatchByScope({
-              scope: { teamId: String(root.teamId), datasetId, collectionId }
-            })
-          ).toBe(0);
+          expect(attemptedParseRunId).toBeDefined();
+          const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
+          // 等 Worker 退出并释放 training.runId，确保未提交暂存清理已执行完毕后再做只读断言。
+          expect(col?.training?.runId).toBeUndefined();
         },
         { timeout: 15_000 }
       );
 
       expect(pauseDecision).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+      expect(attemptedParseRunId).toBeDefined();
+      if (!attemptedParseRunId) throw new Error('Expected attempted parseRunId');
       expect(paragraphApiSpy).toHaveBeenCalledTimes(1);
       const pendingUsage = await runInTransaction(
         (tx) => usageTaskRepo.readBatch(String(root.teamId), 10, tx),
@@ -1261,6 +1263,14 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       );
       expect(pendingUsage.events).toHaveLength(0);
       expect(settlementSpy).not.toHaveBeenCalled();
+      expect(
+        await stagingRepo.countByParseRun({
+          teamId: String(root.teamId),
+          datasetId,
+          collectionId,
+          parseRunId: attemptedParseRunId
+        })
+      ).toBe(0);
       const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
       expect(col?.training?.parse).toEqual({ status: 'active' });
       expect(await countDatasetDataDocs({ collectionId })).toBe(0);

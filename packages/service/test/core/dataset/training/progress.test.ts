@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import type { DatasetTrainingPauseRepository } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo.type';
@@ -718,6 +719,112 @@ describe('team-level dataset training progress locks', () => {
         datasetId: String(datasetA)
       })
     ).toBe(true);
+  });
+
+  it('continues resuming paused collections when drain clears the old decision during quota check', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const pausedDoc = await createCollection({
+      name: 'resume-after-drain-clear',
+      training: {
+        status: 'paused_unpaid',
+        pausedAt,
+        usageId,
+        revision: 1,
+        parse: { status: 'active' }
+      }
+    });
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    const decision = await pauseRepo.setTeamTrainingPause({
+      teamId: String(teamA),
+      status: 'paused_unpaid',
+      pausedAt
+    });
+    expect(decision).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+    teamLimitMocks.checkTeamAIPoints.mockImplementation(async () => {
+      // 模拟额度校验期间分页暂停已完成并按身份清除旧决定。
+      expect(
+        await pauseRepo.clearTrainingPause({
+          teamId: String(teamA),
+          status: 'paused_unpaid',
+          pausedAt,
+          version: 1
+        })
+      ).toBe(true);
+    });
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedDoc._id }))?.training
+      ).toMatchObject({
+        status: 'active',
+        revision: 2,
+        usageId,
+        parse: { status: 'active' }
+      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(teamA) })).toBeUndefined();
+      expect(enqueueSpy).toHaveBeenCalledWith([String(pausedDoc._id)]);
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+  });
+
+  it('aborts resuming collections when a newer pause decision replaces the old one during quota check', async () => {
+    const usageId = String(new Types.ObjectId());
+    const pausedAt = new Date('2026-12-22T00:00:00.000Z');
+    const newerPausedAt = new Date('2026-12-22T01:00:00.000Z');
+    const pausedDoc = await createCollection({
+      name: 'resume-aborted-by-new-pause',
+      training: {
+        status: 'paused_unpaid',
+        pausedAt,
+        usageId,
+        revision: 1,
+        parse: { status: 'active' }
+      }
+    });
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    const oldDecision = await pauseRepo.setTeamTrainingPause({
+      teamId: String(teamA),
+      status: 'paused_unpaid',
+      pausedAt
+    });
+    expect(oldDecision).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+    teamLimitMocks.checkTeamAIPoints.mockImplementation(async () => {
+      const newerDecision = await pauseRepo.setTeamTrainingPause({
+        teamId: String(teamA),
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt
+      });
+      expect(newerDecision).toEqual({
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt,
+        version: 2
+      });
+    });
+    const enqueueSpy = vi.spyOn(datasetTrainingMQService, 'enqueueBatch').mockResolvedValue([]);
+
+    try {
+      expect(await resumeUnpaidDatasetTraining({ teamId: String(teamA) })).toBeUndefined();
+      expect(
+        (await injectRepo(DatasetCollectionRepoToken).findById({ id: pausedDoc._id }))?.training
+      ).toMatchObject({
+        status: 'paused_unpaid',
+        pausedAt,
+        revision: 1,
+        parse: { status: 'active' }
+      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(teamA) })).toEqual({
+        status: 'paused_unpaid',
+        pausedAt: newerPausedAt,
+        version: 2
+      });
+      expect(enqueueSpy).not.toHaveBeenCalled();
+    } finally {
+      enqueueSpy.mockRestore();
+    }
   });
 
   it('rolls back pause decision and ownership CAS when the team has no active dataset', async () => {

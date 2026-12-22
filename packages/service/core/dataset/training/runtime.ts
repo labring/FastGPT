@@ -494,8 +494,12 @@ export const resumeUnpaidDatasetTraining = async ({
       { repos: [DatasetTrainingPauseRepoToken] }
     );
     if (!cleared) {
-      // 决定已被并发恢复清除或被新暂停替换：停止本轮回调，避免继续恢复新决定下的集合。
-      return blockedStatuses.length > 0 ? blockedStatuses : undefined;
+      // 决定可能在额度检查期间已被分页清理或并发恢复移除；若主库已无决定，仍需继续恢复暂停集合。
+      // 仅当存在新的暂停决定时才中止，避免在新暂停下恢复集合。
+      const latestPause = await pauseRepo.findTeamTrainingPause({ teamId: normalizedTeamId });
+      if (latestPause) {
+        return blockedStatuses.length > 0 ? blockedStatuses : undefined;
+      }
     }
   }
 

@@ -2207,6 +2207,12 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
       expect(datasetTrainingAfterId).toBeDefined();
       for (const params of [
         { teamId, datasetIds: [rebuildScope.datasetId], limit: 1 },
+        {
+          teamId,
+          datasetIds: [rebuildScope.datasetId],
+          limit: 1,
+          includeParsing: true
+        },
         ...(datasetTrainingAfterId
           ? [
               {
@@ -2214,6 +2220,13 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
                 datasetIds: [rebuildScope.datasetId],
                 afterId: datasetTrainingAfterId,
                 limit: 1
+              },
+              {
+                teamId,
+                datasetIds: [rebuildScope.datasetId],
+                afterId: datasetTrainingAfterId,
+                limit: 1,
+                includeParsing: true
               }
             ]
           : [])
@@ -2228,6 +2241,11 @@ describe('DatasetCollectionRepository Mongo index upgrade, explain plans & Phase
           true
         );
         expect(explainTrainingByDatasetIds.explain.hasSort).toBe(false);
+        const stats = explainTrainingByDatasetIds.explain.explain.executionStats;
+        // explain 捕获不带 limit 的同 filter 查询：仅扫描目标知识库内有限文档（2 个活跃集合），不扩大扫描量。
+        expect(stats.nReturned).toBeLessThanOrEqual(2);
+        expect(stats.totalDocsExamined).toBeLessThanOrEqual(2);
+        expect(stats.totalKeysExamined).toBeLessThanOrEqual(2);
       }
 
       // 4. 副本读必须显式透传 readPreference='secondaryPreferred' 与 readConcern={ level: 'local' }，
