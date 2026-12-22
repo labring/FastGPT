@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { Schema, Types } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -1481,21 +1481,78 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
               { repos: [AIModelRepoToken], timeoutMs: 20_000 }
             );
             await lockReady;
-            const syncPromise = repo.bulkSyncSystemModels({
-              operations: [
-                {
-                  kind: 'upsertNew',
-                  data: buildSystemLlmInput(raceModel, {
-                    _id: explicitId,
-                    name: `Imported ${mode}`
-                  })
-                }
-              ]
+            const obDb = getOceanBaseExecutor<AIModelDatabase>();
+            const executor = obDb.getExecutor();
+            const originalExecuteQuery = executor.executeQuery.bind(executor);
+            let releaseActiveUpdate!: () => void;
+            const activeUpdateStarted = new Promise<void>((resolve) => {
+              releaseActiveUpdate = resolve;
             });
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            releaseCommit();
-            await mutatorTx;
-            await syncPromise;
+            let activeUpdateSql: string | undefined;
+            const executeQuerySpy = vi
+              .spyOn(executor, 'executeQuery')
+              .mockImplementation(async (compiledQuery, queryId) => {
+                const sqlText = compiledQuery.sql;
+                const isActiveModelUpdate =
+                  /^\s*update\s+`?ai_models`?/i.test(sqlText) &&
+                  /`?model_hash`?\s*=/i.test(sqlText) &&
+                  /`?delete_time`?\s+is\s+null/i.test(sqlText);
+                if (isActiveModelUpdate) {
+                  const resultPromise = originalExecuteQuery(compiledQuery, queryId);
+                  activeUpdateSql ??= sqlText;
+                  releaseActiveUpdate();
+                  return resultPromise;
+                }
+                return originalExecuteQuery(compiledQuery, queryId);
+              });
+            let released = false;
+            const releaseCommitOnce = () => {
+              if (released) return;
+              released = true;
+              releaseCommit();
+            };
+            let syncPromise: Promise<void> | undefined;
+            try {
+              syncPromise = repo.bulkSyncSystemModels({
+                operations: [
+                  {
+                    kind: 'upsertNew',
+                    data: buildSystemLlmInput(raceModel, {
+                      _id: explicitId,
+                      name: `Imported ${mode}`
+                    })
+                  }
+                ]
+              });
+              syncPromise.catch(() => undefined);
+              try {
+                await new Promise<void>((resolve, reject) => {
+                  const timer = setTimeout(
+                    () =>
+                      reject(
+                        new Error('bulkSyncSystemModels did not issue the active-model UPDATE SQL')
+                      ),
+                    10_000
+                  );
+                  timer.unref?.();
+                  void activeUpdateStarted.then(() => {
+                    clearTimeout(timer);
+                    resolve();
+                  });
+                });
+                expect(activeUpdateSql).toMatch(/^\s*update\s+`?ai_models`?/i);
+                expect(activeUpdateSql).toMatch(/`?model_hash`?\s*=/i);
+                expect(activeUpdateSql).toMatch(/`?delete_time`?\s+is\s+null/i);
+              } finally {
+                releaseCommitOnce();
+              }
+              await mutatorTx;
+              await syncPromise;
+            } finally {
+              releaseCommitOnce();
+              executeQuerySpy.mockRestore();
+              await Promise.allSettled([mutatorTx, syncPromise ?? Promise.resolve()]);
+            }
 
             expect(
               await repo.findByIdInScope({ modelId: explicitId, scope: systemScope })
@@ -1574,6 +1631,15 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             expect(
               await repo.listIssueScanModels([createdSystem[2]._id, createdSystem[0]._id])
             ).toHaveLength(2);
+            expect(
+              await repo.listDeletedSummaries({
+                teamId,
+                modelIds: [createdSystem[0]._id, createdTeam[0]._id]
+              })
+            ).toHaveLength(2);
+            expect(
+              await repo.findByIdInScope({ modelId: createdTeam[1]._id, scope: teamScope })
+            ).not.toBeNull();
           });
           const txCaptured = await capture.captureRolledBackTx(async (tx) => {
             expect(
@@ -1602,6 +1668,19 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
               tx
             });
             await repo.softDeleteByIds({ modelIds: [createdSystem[4]._id], tx });
+            expect(
+              await repo.updateActiveStatusByIdsInScope({
+                modelIds: [
+                  createdSystem[5]._id,
+                  createdSystem[6]._id,
+                  createdTeam[1]._id,
+                  'bad-id'
+                ],
+                scope: systemScope,
+                isActive: false,
+                tx
+              })
+            ).toEqual({ matchedCount: 2, modifiedCount: 2 });
           });
           const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
           expect(plans.length).toBeGreaterThan(0);
@@ -1618,11 +1697,45 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
                 /fg_ai_model_scope_del_model|fg_ai_model_scope_team_del_model/i
               );
             }
-            if (/delete_time`? is not null/i.test(querySql)) {
-              expect(plan, querySql).toMatch(
-                /fg_ai_model_scope_del_id|fg_ai_model_scope_team_del_id/i
-              );
+            if (/delete_time`? is not null/i.test(querySql) && !/`_id`\s+in\s*\(/i.test(querySql)) {
+              expect(plan, querySql).toMatch(/fg_ai_model_scope_(?:team_)?del_(?:id|model)/i);
             }
+          }
+          const deletedByIdPlans = plans.filter(
+            ({ sql: querySql }) =>
+              /delete_time`?\s+is\s+not\s+null/i.test(querySql) && /`_id`\s+in\s*\(/i.test(querySql)
+          );
+          expect(deletedByIdPlans.length).toBeGreaterThan(0);
+          for (const { sql: querySql, plan } of deletedByIdPlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/PRIMARY|range_key\(\[ai_models\._id\]\)/i);
+          }
+          const memberPointPlans = plans.filter(
+            ({ sql: querySql }) =>
+              /`_id`\s*=\s*\?/i.test(querySql) &&
+              /`tmb_id`\s*=\s*\?/i.test(querySql) &&
+              /`delete_time`\s+is\s+null/i.test(querySql)
+          );
+          expect(memberPointPlans.length).toBeGreaterThan(0);
+          for (const { sql: querySql, plan } of memberPointPlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(
+              /PRIMARY|fg_ai_model_scope_team_del_id|range_key\(\[ai_models\._id\]\)/i
+            );
+          }
+          const activeUpdatePlans = plans.filter(
+            ({ sql: querySql }) =>
+              /^\s*update\s+`?ai_models`?/i.test(querySql) &&
+              /`?is_active`?\s*=/i.test(querySql) &&
+              /`_id`\s+in\s*\(/i.test(querySql) &&
+              !/`?model_hash`?\s*=/i.test(querySql)
+          );
+          expect(activeUpdatePlans.length).toBeGreaterThan(0);
+          for (const { sql: querySql, plan } of activeUpdatePlans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(
+              /PRIMARY|range_key\(\[ai_models\._id\]\)|fg_ai_model_scope_(?:team_)?del_id/i
+            );
           }
         }, 120_000);
       }

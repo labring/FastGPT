@@ -13,9 +13,9 @@ import {
   OceanBaseRepositoryBase,
   sqlOceanBaseJson
 } from '../../../oceanbase/base';
+import { omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession } from '../../../types';
-import { sanitizeDefaultModelIds } from '../../_shared/aiModel';
 import {
   AIModelCatalogDefaultsReadSchema,
   AIModelCatalogDomainReadSchema,
@@ -38,6 +38,8 @@ import {
 
 const AI_MODEL_CATALOG_SCOPE_KEY_INDEX = 'fg_ai_model_cat_scope_key';
 const PENDING_SCAN_SCOPE_PAGE_SIZE = 100;
+/** 单次确认的修订号批次上限，保证单条 DELETE 参数有界且目录行锁按短事务释放。 */
+const PENDING_SCAN_ACK_CHUNK_SIZE = 400;
 
 const buildScopeKey = (scope: z.output<typeof AIModelCatalogScopeSchema>): string =>
   scope.scope === ModelScopeEnum.system ? 'system' : `team:${scope.teamId}`;
@@ -245,31 +247,37 @@ export class OceanBaseAIModelCatalogRepository
   }: Parameters<AIModelCatalogRepository['acknowledgeIssueScans']>[0]): Promise<void> {
     const writeTx = this.prepareWriteTx();
     const parsedScope = AIModelCatalogScopeSchema.parse(scope);
-    if (revisions.length === 0) {
+    const acknowledged = Array.from(new Set(revisions));
+    if (acknowledged.length === 0) {
       return;
     }
     const scopeKey = buildScopeKey(parsedScope);
-    const acknowledged = Array.from(new Set(revisions));
 
-    await writeTx.run(async (txExecutor, activeTx) => {
-      const lockedRows = await this.selectForUpdate<Pick<AIModelCatalogOceanBaseRow, '_id'>>({
-        tx: activeTx,
-        skipLocked: false,
-        buildQuery: (db) =>
-          db.selectFrom(AIModelCatalogTableName).select(['_id']).where('scope_key', '=', scopeKey)
+    for (const chunk of this.chunkBatch(acknowledged, PENDING_SCAN_ACK_CHUNK_SIZE)) {
+      const lockedCatalog = await writeTx.run(async (txExecutor, activeTx) => {
+        const lockedRows = await this.selectForUpdate<Pick<AIModelCatalogOceanBaseRow, '_id'>>({
+          tx: activeTx,
+          skipLocked: false,
+          buildQuery: (db) =>
+            db.selectFrom(AIModelCatalogTableName).select(['_id']).where('scope_key', '=', scopeKey)
+        });
+
+        const locked = lockedRows[0];
+        if (locked === undefined) {
+          return false;
+        }
+
+        await txExecutor
+          .deleteFrom(AIModelCatalogPendingScanTableName)
+          .where('catalog_id', '=', locked._id)
+          .where('revision', 'in', chunk)
+          .executeTakeFirst();
+        return true;
       });
-
-      const locked = lockedRows[0];
-      if (locked === undefined) {
+      if (!lockedCatalog) {
         return;
       }
-
-      await txExecutor
-        .deleteFrom(AIModelCatalogPendingScanTableName)
-        .where('catalog_id', '=', locked._id)
-        .where('revision', 'in', acknowledged)
-        .executeTakeFirst();
-    });
+    }
   }
 
   async *iterateScopesWithPendingIssueScans(): AsyncGenerator<AIModelCatalogScope> {
@@ -406,7 +414,7 @@ export class OceanBaseAIModelCatalogRepository
     tx?: DbSession;
   }): Promise<void> {
     const _executor = this.db(tx);
-    const parsedDefaults = sanitizeDefaultModelIds(
+    const parsedDefaults = omitUndefinedFields(
       UpsertSystemDefaultModelIdsWriteSchema.parse(defaultModelIds)
     );
 

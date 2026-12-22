@@ -17,8 +17,6 @@ import {
 } from '@fastgpt/global/migration/schema';
 import { isDbTransientConflictError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type {
   ActiveSystemMigrationRunInput,
   ClaimSystemMigrationLeaseInput,
@@ -26,16 +24,21 @@ import type {
   SaveSystemMigrationCheckpointInput,
   SaveSystemMigrationStageProgressInput,
   SystemMigrationClaimedLeaseDTO,
-  SystemMigrationStateDTO,
-  SystemMigrationStateEnsureEntry
+  SystemMigrationStateDTO
 } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
   completeMigration,
+  ensureSystemMigrationStates,
   failMigration,
   getMigrationFailedRecords,
-  saveMigrationFailedRecords
+  getSystemMigrationStates,
+  resolveSystemMigrationStateRepo,
+  saveMigrationFailedRecords,
+  usesLegacyMongoMigrationStore,
+  type SystemMigrationOwnedEnsureEntry,
+  type SystemMigrationStoreOwnership
 } from './entity';
 import {
   systemMigrations,
@@ -53,33 +56,49 @@ type SystemMigrationTiming = {
 type SystemMigrationExecutionOutcome = 'succeeded' | 'failed' | 'interrupted';
 
 export type SystemMigrationRunnerStore = {
-  ensureStates: (entries: readonly SystemMigrationStateEnsureEntry[]) => Promise<void>;
-  getStates: (migrationIds: readonly string[]) => Promise<SystemMigrationStateDTO[]>;
+  ensureStates: (entries: readonly SystemMigrationOwnedEnsureEntry[]) => Promise<void>;
+  getStates: (
+    migrationIds: readonly string[],
+    options?: { legacyMongoIds?: ReadonlySet<string> }
+  ) => Promise<SystemMigrationStateDTO[]>;
   getFailedRecords: typeof getMigrationFailedRecords;
   claimLease: (
-    params: ClaimSystemMigrationLeaseInput
+    params: ClaimSystemMigrationLeaseInput & SystemMigrationStoreOwnership
   ) => Promise<SystemMigrationClaimedLeaseDTO | null>;
-  renewLease: (params: RenewSystemMigrationLeaseInput) => Promise<boolean>;
-  isLeaseActive: (params: ActiveSystemMigrationRunInput) => Promise<boolean>;
-  saveCheckpoint: (params: SaveSystemMigrationCheckpointInput) => Promise<boolean>;
+  renewLease: (
+    params: RenewSystemMigrationLeaseInput & SystemMigrationStoreOwnership
+  ) => Promise<boolean>;
+  isLeaseActive: (
+    params: ActiveSystemMigrationRunInput & SystemMigrationStoreOwnership
+  ) => Promise<boolean>;
+  saveCheckpoint: (
+    params: SaveSystemMigrationCheckpointInput & SystemMigrationStoreOwnership
+  ) => Promise<boolean>;
   saveFailedRecords: typeof saveMigrationFailedRecords;
-  saveProgress: (params: SaveSystemMigrationStageProgressInput) => Promise<boolean>;
+  saveProgress: (
+    params: SaveSystemMigrationStageProgressInput & SystemMigrationStoreOwnership
+  ) => Promise<boolean>;
   complete: typeof completeMigration;
   fail: typeof failMigration;
 };
 
-/** 默认生产存储：单集合操作直接复用 DAL 状态仓储契约，跨集合事务协调委托 entity。 */
+/** 默认生产存储：按任务归属路由到主库或伴生 Mongo，跨集合事务协调委托 entity。 */
 export const defaultSystemMigrationRunnerStore: SystemMigrationRunnerStore = {
-  ensureStates: (entries) => injectRepo(SystemMigrationStateRepoToken).ensureStates({ entries }),
-  getStates: (migrationIds) =>
-    injectRepo(SystemMigrationStateRepoToken).findByIds({ migrationIds }),
+  ensureStates: (entries) => ensureSystemMigrationStates(entries),
+  getStates: (migrationIds, options) =>
+    getSystemMigrationStates(migrationIds, options?.legacyMongoIds),
   getFailedRecords: getMigrationFailedRecords,
-  claimLease: (params) => injectRepo(SystemMigrationStateRepoToken).claimLease(params),
-  renewLease: (params) => injectRepo(SystemMigrationStateRepoToken).renewLease(params),
-  isLeaseActive: (params) => injectRepo(SystemMigrationStateRepoToken).isLeaseActive(params),
-  saveCheckpoint: (params) => injectRepo(SystemMigrationStateRepoToken).saveCheckpoint(params),
+  claimLease: ({ requiresLegacyMongo, ...params }) =>
+    resolveSystemMigrationStateRepo(requiresLegacyMongo).claimLease(params),
+  renewLease: ({ requiresLegacyMongo, ...params }) =>
+    resolveSystemMigrationStateRepo(requiresLegacyMongo).renewLease(params),
+  isLeaseActive: ({ requiresLegacyMongo, ...params }) =>
+    resolveSystemMigrationStateRepo(requiresLegacyMongo).isLeaseActive(params),
+  saveCheckpoint: ({ requiresLegacyMongo, ...params }) =>
+    resolveSystemMigrationStateRepo(requiresLegacyMongo).saveCheckpoint(params),
   saveFailedRecords: saveMigrationFailedRecords,
-  saveProgress: (params) => injectRepo(SystemMigrationStateRepoToken).saveStageProgress(params),
+  saveProgress: ({ requiresLegacyMongo, ...params }) =>
+    resolveSystemMigrationStateRepo(requiresLegacyMongo).saveStageProgress(params),
   complete: completeMigration,
   fail: failMigration
 };
@@ -176,6 +195,16 @@ export const createSystemMigrationRunner = ({
   const activeAbortControllers = new Set<AbortController>();
   const loggedFailures = new Set<string>();
   const { startupMigrations, backgroundMigrations } = createSystemMigrationPlan(migrations);
+  const migrationById = new Map(migrations.map((migration) => [migration.id, migration]));
+  const collectLegacyMongoIds = (ids: readonly string[]): ReadonlySet<string> => {
+    const legacyIds = new Set<string>();
+    for (const id of ids) {
+      if (usesLegacyMongoMigrationStore(migrationById.get(id)?.requiresLegacyMongo)) {
+        legacyIds.add(id);
+      }
+    }
+    return legacyIds;
+  };
   const startupIds = new Set(startupMigrations.map((migration) => migration.id));
   let startupCompleted = startupIds.size === 0;
   let backgroundEnabled = startupCompleted;
@@ -298,7 +327,9 @@ export const createSystemMigrationRunner = ({
       getCheckpoint: async (schema, options) => {
         // 提交结果未知时 afterCommit 未必执行，仅在调用方要求核实时从主库重读。
         if (options?.refresh) {
-          const [persisted] = await store.getStates([migration.id]);
+          const [persisted] = await store.getStates([migration.id], {
+            legacyMongoIds: collectLegacyMongoIds([migration.id])
+          });
           if (
             persisted?.runId !== runId ||
             persisted.status !== SystemMigrationStatusEnum.running
@@ -310,17 +341,32 @@ export const createSystemMigrationRunner = ({
         }
         return currentCheckpoint === undefined ? undefined : schema.parse(currentCheckpoint);
       },
-      getFailedRecords: () => store.getFailedRecords(migration.id),
+      getFailedRecords: () =>
+        store.getFailedRecords(migration.id, {
+          requiresLegacyMongo: migration.requiresLegacyMongo
+        }),
       reportFailedRecords: async (input) => {
         const failedRecords = parseFailedRecordSnapshot(input);
         await runFencedMutation(() =>
-          store.saveFailedRecords({ migrationId: migration.id, runId, failedRecords })
+          store.saveFailedRecords({
+            migrationId: migration.id,
+            runId,
+            failedRecords,
+            requiresLegacyMongo: migration.requiresLegacyMongo
+          })
         );
       },
       saveCheckpoint: async (checkpoint, tx) => {
         assertMigrationCheckpointSize(checkpoint);
         await runFencedMutation(
-          () => store.saveCheckpoint({ migrationId: migration.id, runId, checkpoint, tx }),
+          () =>
+            store.saveCheckpoint({
+              migrationId: migration.id,
+              runId,
+              checkpoint,
+              tx,
+              requiresLegacyMongo: migration.requiresLegacyMongo
+            }),
           tx
         );
         const committed = () => {
@@ -337,7 +383,12 @@ export const createSystemMigrationRunner = ({
           );
         }
         await runFencedMutation(() =>
-          store.saveProgress({ migrationId: migration.id, runId, progress })
+          store.saveProgress({
+            migrationId: migration.id,
+            runId,
+            progress,
+            requiresLegacyMongo: migration.requiresLegacyMongo
+          })
         );
         progressState.set(progress.key, progress.status);
         if (
@@ -359,7 +410,13 @@ export const createSystemMigrationRunner = ({
         }
       },
       assertActive: async () => {
-        await runFencedMutation(() => store.isLeaseActive({ migrationId: migration.id, runId }));
+        await runFencedMutation(() =>
+          store.isLeaseActive({
+            migrationId: migration.id,
+            runId,
+            requiresLegacyMongo: migration.requiresLegacyMongo
+          })
+        );
       },
       fail: async (input) => {
         // 先持久化再抛出专用异常；若此时失去 lease，runFencedMutation 会转成失权错误。
@@ -376,7 +433,8 @@ export const createSystemMigrationRunner = ({
             migrationId: migration.id,
             runId,
             stageKey: currentProgressKey,
-            error
+            error,
+            requiresLegacyMongo: migration.requiresLegacyMongo
           })
         );
         throw new SystemMigrationFailureReportedError(error.message);
@@ -392,7 +450,8 @@ export const createSystemMigrationRunner = ({
           migrationId: migration.id,
           runId,
           leaseDurationMs: resolvedTiming.leaseDurationMs,
-          allowFailed: startupIds.has(migration.id)
+          allowFailed: startupIds.has(migration.id),
+          requiresLegacyMongo: migration.requiresLegacyMongo
         });
         if (!renewed) {
           loseLease('System migration heartbeat lost its lease');
@@ -437,7 +496,12 @@ export const createSystemMigrationRunner = ({
       if (abortController.signal.aborted) return 'interrupted';
 
       concurrencyLease?.assertValid();
-      const completed = await store.complete({ migrationId: migration.id, runId, result });
+      const completed = await store.complete({
+        migrationId: migration.id,
+        runId,
+        result,
+        requiresLegacyMongo: migration.requiresLegacyMongo
+      });
       if (!completed) {
         loseLease('System migration completed after its lease was lost');
         return 'interrupted';
@@ -509,7 +573,8 @@ export const createSystemMigrationRunner = ({
             migrationId: migration.id,
             runId,
             stageKey: currentProgressKey,
-            error: normalizeMigrationFailure(error)
+            error: normalizeMigrationFailure(error),
+            requiresLegacyMongo: migration.requiresLegacyMongo
           });
           if (!failed) {
             loseLease('System migration failed after its lease was lost');
@@ -574,8 +639,9 @@ export const createSystemMigrationRunner = ({
        * 成功状态写回后循环会立刻再次选中同一任务，变成只读空转的死循环。
        */
       const executedResumableIds = new Set<string>();
+      const legacyMongoIds = collectLegacyMongoIds(migrationIds);
       while (!stopped) {
-        const states = await store.getStates(migrationIds);
+        const states = await store.getStates(migrationIds, { legacyMongoIds });
         const stateMap = new Map(states.map((state) => [state._id, state]));
         let migration: SystemMigration | undefined;
         let hasActiveDependencies = false;
@@ -648,7 +714,8 @@ export const createSystemMigrationRunner = ({
             allowFailed: startup,
             // resumable 任务的成功态不是终态，允许重新领取以补写注册表后来新增的成员。
             allowSucceeded: migration.resumable,
-            allowWaiting: Boolean(migration.requiresLegacyMongo && !hasLegacyMongoSource())
+            allowWaiting: Boolean(migration.requiresLegacyMongo && !hasLegacyMongoSource()),
+            requiresLegacyMongo: migration.requiresLegacyMongo
           });
           // stop 或共享名额丢失可能发生在 claim 期间，不能再开始业务执行。
           if (stopped) return 'interrupted';
@@ -784,7 +851,9 @@ export const createSystemMigrationRunner = ({
       });
       while (!stopped) {
         try {
-          const states = await store.getStates([...startupIds]);
+          const states = await store.getStates([...startupIds], {
+            legacyMongoIds: collectLegacyMongoIds([...startupIds])
+          });
           if (stopped) break;
           const stateMap = new Map(states.map((state) => [state._id, state]));
           for (const migration of startupMigrations) {

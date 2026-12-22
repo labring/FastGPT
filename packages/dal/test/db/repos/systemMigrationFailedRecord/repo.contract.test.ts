@@ -64,6 +64,15 @@ describe('SystemMigrationFailedRecordRepository runtime boundaries & OceanBase L
     }
   });
 
+  it('declares binary exact-width migration and stage key DDL', () => {
+    expect(SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL).toContain(
+      '`migration_id` VARBINARY(764) NOT NULL'
+    );
+    expect(SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL).toContain(
+      '`stage_key` VARBINARY(764) NOT NULL'
+    );
+  });
+
   it('short-circuits empty inputs and rejects foreign tx under oceanbase dialect', async () => {
     const executedSql: string[] = [];
     const { db } = createMockOceanBaseKysely((compiled) => {
@@ -351,6 +360,14 @@ describe('SystemMigrationFailedRecordRepository live contract (dual-engine Mongo
           expect(await repo.countByMigrationIdsAndStage({ migrationIds: [spacedMig], tx })).toEqual(
             [{ migrationId: spacedMig, stageKey: spacedStage, count: 1 }]
           );
+          expect(
+            await repo.countByMigrationIdsAndStage({ migrationIds: [spacedMig, plainMig], tx })
+          ).toEqual(
+            expect.arrayContaining([
+              { migrationId: spacedMig, stageKey: spacedStage, count: 1 },
+              { migrationId: plainMig, stageKey: plainStage, count: 1 }
+            ])
+          );
           expect(await repo.deleteByMigrationId({ migrationId: plainMig, tx })).toBe(1);
           expect(await repo.findByMigrationId({ migrationId: spacedMig, tx })).toHaveLength(1);
           expect(await repo.findByMigrationId({ migrationId: plainMig, tx })).toEqual([]);
@@ -386,6 +403,91 @@ describe('SystemMigrationFailedRecordRepository live contract (dual-engine Mongo
         expect(persisted).toHaveLength(1);
         expect(persisted[0]).toMatchObject({ migrationId: spacedMig, stageKey: spacedStage });
         expect(await repo.findByMigrationId({ migrationId: plainMig })).toEqual([]);
+      });
+
+      it('groups and reads migration and stage keys that differ only by trailing spaces independently', async () => {
+        const plainMig = 'mig-identity';
+        const spacedMig = `${plainMig} `;
+        const plainStage = 'scan';
+        const spacedStage = `${plainStage} `;
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.replaceByMigrationId({
+              migrationId: plainMig,
+              runId: 'run-plain-mig',
+              failedRecords: [
+                {
+                  stageKey: plainStage,
+                  data: { variant: 'plain-plain' },
+                  reason: { message: 'a' }
+                },
+                {
+                  stageKey: spacedStage,
+                  data: { variant: 'plain-spaced' },
+                  reason: { message: 'b' }
+                }
+              ],
+              tx
+            });
+            await repo.replaceByMigrationId({
+              migrationId: spacedMig,
+              runId: 'run-spaced-mig',
+              failedRecords: [
+                {
+                  stageKey: plainStage,
+                  data: { variant: 'spaced-plain' },
+                  reason: { message: 'c' }
+                },
+                {
+                  stageKey: spacedStage,
+                  data: { variant: 'spaced-spaced' },
+                  reason: { message: 'd' }
+                }
+              ],
+              tx
+            });
+          },
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
+
+        await expect(
+          repo.findByMigrationId({ migrationId: plainMig, stageKey: plainStage })
+        ).resolves.toMatchObject([
+          { migrationId: plainMig, stageKey: plainStage, data: { variant: 'plain-plain' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: plainMig, stageKey: spacedStage })
+        ).resolves.toMatchObject([
+          { migrationId: plainMig, stageKey: spacedStage, data: { variant: 'plain-spaced' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: spacedMig, stageKey: plainStage })
+        ).resolves.toMatchObject([
+          { migrationId: spacedMig, stageKey: plainStage, data: { variant: 'spaced-plain' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: spacedMig, stageKey: spacedStage })
+        ).resolves.toMatchObject([
+          { migrationId: spacedMig, stageKey: spacedStage, data: { variant: 'spaced-spaced' } }
+        ]);
+
+        const counts = await repo.countByMigrationIdsAndStage({
+          migrationIds: [plainMig, spacedMig]
+        });
+        expect(counts).toHaveLength(4);
+        expect(counts).toEqual(
+          expect.arrayContaining([
+            { migrationId: plainMig, stageKey: plainStage, count: 1 },
+            { migrationId: plainMig, stageKey: spacedStage, count: 1 },
+            { migrationId: spacedMig, stageKey: plainStage, count: 1 },
+            { migrationId: spacedMig, stageKey: spacedStage, count: 1 }
+          ])
+        );
+
+        expect(await repo.deleteByMigrationId({ migrationId: plainMig })).toBe(2);
+        await expect(repo.findByMigrationId({ migrationId: plainMig })).resolves.toEqual([]);
+        await expect(repo.findByMigrationId({ migrationId: spacedMig })).resolves.toHaveLength(2);
       });
 
       it('requires an active transaction before deleting and rolls back entire snapshot when second insert batch fails', async () => {

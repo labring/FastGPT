@@ -6,17 +6,33 @@ import {
   type SystemMigrationFailedRecordsResponse,
   type SystemMigrationListResponse
 } from '@fastgpt/global/migration/schema';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
-import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
-import { getMigrationFailedRecords } from './entity';
+import {
+  countSystemMigrationFailedRecords,
+  ensureSystemMigrationStates,
+  getMigrationFailedRecords,
+  getSystemMigrationStates,
+  resolveSystemMigrationStateRepo,
+  usesLegacyMongoMigrationStore
+} from './entity';
 import { systemMigrations, type SystemMigration } from './registry';
 import { SystemMigrationDependencyError } from './error';
 import { createSystemMigrationPlan } from './plan';
 
 const getStateMap = (states: SystemMigrationStateDTO[]) =>
   new Map(states.map((state) => [state._id, state]));
+
+const collectLegacyMongoIds = (
+  migrations: readonly Pick<SystemMigration, 'id' | 'requiresLegacyMongo'>[]
+): ReadonlySet<string> => {
+  const legacyIds = new Set<string>();
+  for (const migration of migrations) {
+    if (usesLegacyMongoMigrationStore(migration.requiresLegacyMongo)) {
+      legacyIds.add(migration.id);
+    }
+  }
+  return legacyIds;
+};
 
 /** 启动和重试均要求前置任务成功；缺失、等待、执行中和失败状态都不能作为完成依据。 */
 const assertMigrationDependenciesComplete = async (
@@ -25,9 +41,13 @@ const assertMigrationDependenciesComplete = async (
 ): Promise<void> => {
   const dependencyIds = migration.dependsOn ?? [];
   if (!dependencyIds.length) return;
-  const stateMap = getStateMap(
-    await injectRepo(SystemMigrationStateRepoToken).findByIds({ migrationIds: [...dependencyIds] })
+  const migrationById = new Map(registry.map((item) => [item.id, item]));
+  const legacyMongoIds = new Set(
+    dependencyIds.filter((id) =>
+      usesLegacyMongoMigrationStore(migrationById.get(id)?.requiresLegacyMongo)
+    )
   );
+  const stateMap = getStateMap(await getSystemMigrationStates(dependencyIds, legacyMongoIds));
   const incompleteId = dependencyIds.find(
     (id) => stateMap.get(id)?.status !== SystemMigrationStatusEnum.succeeded
   );
@@ -40,28 +60,25 @@ const assertMigrationDependenciesComplete = async (
   }
 };
 
-/** 合并不可变静态元数据和 Mongo 最新运行状态，供管理员页面读取。 */
+/** 合并不可变静态元数据和任务归属库中的最新运行状态，供管理员页面读取。 */
 export const getSystemMigrationList = async (
   migrations: readonly SystemMigration[] = systemMigrations
 ): Promise<SystemMigrationListResponse> => {
   const startupIds = new Set(
     createSystemMigrationPlan(migrations).startupMigrations.map((migration) => migration.id)
   );
-  const stateRepo = injectRepo(SystemMigrationStateRepoToken);
-  const failedRecordRepo = injectRepo(SystemMigrationFailedRecordRepoToken);
   const migrationIds = migrations.map((migration) => migration.id);
-  let states = await stateRepo.findByIds({ migrationIds });
+  const legacyMongoIds = collectLegacyMongoIds(migrations);
+  let states = await getSystemMigrationStates(migrationIds, legacyMongoIds);
   const existingIds = new Set(states.map((state) => state._id));
   const missingMigrations = migrations.filter((migration) => !existingIds.has(migration.id));
   if (missingMigrations.length > 0) {
     // 页面可能先于 runner 请求列表；按注册模式原子初始化，手动任务不能短暂暴露为 pending。
-    await stateRepo.ensureStates({ entries: missingMigrations });
-    states = await stateRepo.findByIds({ migrationIds });
+    await ensureSystemMigrationStates(missingMigrations);
+    states = await getSystemMigrationStates(migrationIds, legacyMongoIds);
   }
   const stateMap = getStateMap(states);
-  const failedRecordCounts = await failedRecordRepo.countByMigrationIdsAndStage({
-    migrationIds
-  });
+  const failedRecordCounts = await countSystemMigrationFailedRecords(migrationIds, legacyMongoIds);
   const failedRecordCountMap = new Map<string, Map<string, number>>();
   for (const { migrationId, stageKey, count } of failedRecordCounts) {
     const stageCountMap = failedRecordCountMap.get(migrationId) ?? new Map<string, number>();
@@ -70,7 +87,7 @@ export const getSystemMigrationList = async (
   }
 
   return SystemMigrationListResponseSchema.parse({
-    serverTime: await stateRepo.getServerTime(),
+    serverTime: await resolveSystemMigrationStateRepo(legacyMongoIds.size > 0).getServerTime(),
     migrations: migrations.map((migration, index) => {
       const state = stateMap.get(migration.id);
       const stageFailedRecordCounts =
@@ -144,7 +161,10 @@ export const getSystemMigrationFailedRecords = async ({
   return SystemMigrationFailedRecordsResponseSchema.parse({
     migrationId,
     stageKey,
-    failedRecords: await getMigrationFailedRecords(migrationId, stageKey)
+    failedRecords: await getMigrationFailedRecords(migrationId, {
+      stageKey,
+      requiresLegacyMongo: migration.requiresLegacyMongo
+    })
   });
 };
 
@@ -163,7 +183,11 @@ export const retrySystemMigration = async (
     );
   }
   await assertMigrationDependenciesComplete(migration, migrations);
-  if (!(await injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId }))) {
+  if (
+    !(await resolveSystemMigrationStateRepo(migration.requiresLegacyMongo).resetFailed({
+      migrationId
+    }))
+  ) {
     // 条件更新把重复点击、执行中和已成功任务统一挡在状态边界外。
     throw new UserError('Only a failed system migration can be retried');
   }
@@ -180,7 +204,7 @@ export const startManualSystemMigration = async (
     throw new UserError('Only a manual system migration can be started');
   }
   await assertMigrationDependenciesComplete(migration, migrations);
-  const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+  const stateRepo = resolveSystemMigrationStateRepo(migration.requiresLegacyMongo);
   await stateRepo.ensureStates({ entries: [migration] });
   if (!(await stateRepo.enqueueManual({ migrationId }))) {
     throw new UserError('Only a waiting system migration can be started');

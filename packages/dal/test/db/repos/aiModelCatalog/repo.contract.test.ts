@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type CompiledQuery, type Kysely } from 'kysely';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -207,6 +207,58 @@ describe('AIModelCatalogRepository purity, schema & OceanBase L0 contracts', () 
       logObTx.dispose();
     }
   });
+
+  it('chunks acknowledgeIssueScans DELETE batches and only acknowledges requested revisions', async () => {
+    const catalogId = createEntityId();
+    const lockQueries: CompiledQuery[] = [];
+    const deleteQueries: CompiledQuery[] = [];
+    const { db } = createMockOceanBaseKysely((compiled) => {
+      const normalized = compiled.sql.trimStart().toLowerCase();
+      if (normalized.includes('for update')) {
+        lockQueries.push(compiled);
+        return { rows: [{ _id: catalogId }] };
+      }
+      if (normalized.startsWith('delete')) {
+        deleteQueries.push(compiled);
+        return { rows: [], numAffectedRows: 0n };
+      }
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: ({ nativeTx }) => (nativeTx as typeof db | undefined) ?? db,
+      transactionRunner: async ({ execute }) => execute(db)
+    });
+    try {
+      const repo = injectRepo(AIModelCatalogRepoToken);
+      const requested = Array.from({ length: 5001 }, (_, i) => i + 1);
+      await repo.acknowledgeIssueScans({
+        scope: { scope: ModelScopeEnum.system },
+        revisions: [...requested.slice(0, 500), ...requested, 6000]
+      });
+
+      // 5,001 个修订号曾生成单条 5,002 参数 DELETE 并长期持目录行锁；现按 400 分批，单批仅锁一次目录行。
+      expect(lockQueries).toHaveLength(13);
+      expect(deleteQueries).toHaveLength(13);
+      const revisionChunks = deleteQueries.map((query) =>
+        query.parameters.filter((value): value is number => typeof value === 'number')
+      );
+      expect(revisionChunks.map((chunk) => chunk.length)).toEqual([
+        ...Array.from({ length: 12 }, () => 400),
+        202
+      ]);
+      expect(revisionChunks.flat()).toEqual([...requested, 6000]);
+      for (const query of deleteQueries) {
+        expect(query.sql).toMatch(/`revision`\s+in\s*\(/i);
+        expect(query.parameters.length).toBeLessThanOrEqual(401);
+        expect(query.parameters.filter((value) => value === catalogId)).toHaveLength(1);
+      }
+      expect(deleteQueries.some((query) => query.parameters.includes(5002))).toBe(false);
+    } finally {
+      await closeDbRuntime();
+    }
+  });
 });
 
 describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBase)', () => {
@@ -302,6 +354,110 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
         ]);
         expect(await Array.fromAsync(repo.iterateScopesWithPendingIssueScans())).toEqual([
           teamScope
+        ]);
+      });
+
+      it('acknowledges pending scans across multiple bounded batches without deleting concurrent additions', async () => {
+        const scope = { scope: ModelScopeEnum.system } as const;
+        const otherTeamId = createEntityId();
+        const otherScope = { scope: ModelScopeEnum.team, teamId: otherTeamId } as const;
+        const seededCatalogId = createEntityId();
+        const otherCatalogId = createEntityId();
+        const requested = Array.from({ length: 900 }, (_, i) => i + 1);
+        const concurrentRevision = 901;
+        const pendingBatches = [...requested, concurrentRevision].map((revision) => ({
+          revision,
+          changes: []
+        }));
+
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: AI_MODEL_CATALOG_COLLECTION_NAME,
+            row: {
+              _id: new Types.ObjectId(),
+              ...scope,
+              defaultModelIds: {},
+              catalogRevision: concurrentRevision,
+              pendingIssueScans: pendingBatches
+            }
+          });
+          await ctx.insertRawRow({
+            table: AI_MODEL_CATALOG_COLLECTION_NAME,
+            row: {
+              _id: new Types.ObjectId(),
+              ...otherScope,
+              teamId: new Types.ObjectId(otherTeamId),
+              defaultModelIds: {},
+              catalogRevision: 1,
+              pendingIssueScans: [{ revision: 1, changes: [] }]
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: seededCatalogId,
+              ...scope,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: concurrentRevision
+            }
+          });
+          await ctx.insertRawRow({
+            table: AIModelCatalogTableName,
+            row: {
+              _id: otherCatalogId,
+              scope: ModelScopeEnum.team,
+              team_id: otherTeamId,
+              default_model_ids: JSON.stringify({}),
+              catalog_revision: 1
+            }
+          });
+          const obDb = getOceanBaseExecutor<AIModelCatalogDatabase>();
+          const rows = pendingBatches.map((pending) => ({
+            catalog_id: seededCatalogId,
+            revision: pending.revision,
+            changes: JSON.stringify([]),
+            created_at_ms: null,
+            due_at_ms: null
+          }));
+          for (let offset = 0; offset < rows.length; offset += 400) {
+            const chunk = rows.slice(offset, offset + 400);
+            if (chunk.length > 0) {
+              await obDb.insertInto(AIModelCatalogPendingScanTableName).values(chunk).execute();
+            }
+          }
+          await ctx.insertRawRow({
+            table: AIModelCatalogPendingScanTableName,
+            row: {
+              catalog_id: otherCatalogId,
+              revision: 1,
+              changes: JSON.stringify([]),
+              created_at_ms: null,
+              due_at_ms: null
+            }
+          });
+        }
+
+        await repo.acknowledgeIssueScans({ scope, revisions: requested });
+        await expect(repo.listPendingIssueScans(scope)).resolves.toEqual([
+          { revision: concurrentRevision, changes: [] }
+        ]);
+        await expect(repo.listPendingIssueScans(otherScope)).resolves.toEqual([
+          { revision: 1, changes: [] }
+        ]);
+
+        // 中断后重试重复确认已扫描批次保持幂等，且在途新增的未确认修订号不被误删。
+        await repo.acknowledgeIssueScans({
+          scope,
+          revisions: [...requested.slice(0, 400), ...requested]
+        });
+        await expect(repo.listPendingIssueScans(scope)).resolves.toEqual([
+          { revision: concurrentRevision, changes: [] }
+        ]);
+        await repo.acknowledgeIssueScans({ scope, revisions: [concurrentRevision] });
+        await expect(repo.listPendingIssueScans(scope)).resolves.toEqual([]);
+        await expect(repo.listPendingIssueScans(otherScope)).resolves.toEqual([
+          { revision: 1, changes: [] }
         ]);
       });
 
@@ -862,13 +1018,61 @@ describe('AIModelCatalogRepository live contract (dual-engine MongoDB & OceanBas
               tx
             });
           });
-          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          const ackQueries: CompiledQuery[] = [];
+          const obRuntime = getDbRuntime();
+          const originalGetTransactionRunner = obRuntime.getTransactionRunner.bind(obRuntime);
+          const txRunnerSpy = vi.spyOn(obRuntime, 'getTransactionRunner').mockImplementation(() => {
+            const originalRunner = originalGetTransactionRunner();
+            return async (params) =>
+              originalRunner({
+                ...params,
+                execute: async (nativeTx) => {
+                  const txDb = nativeTx as Kysely<AIModelCatalogDatabase>;
+                  const executor = txDb.getExecutor();
+                  const originalExecuteQuery = executor.executeQuery.bind(executor);
+                  const execSpy = vi
+                    .spyOn(executor, 'executeQuery')
+                    .mockImplementation(async (compiledQuery, queryId) => {
+                      ackQueries.push(compiledQuery);
+                      return originalExecuteQuery(compiledQuery, queryId);
+                    });
+                  try {
+                    return await params.execute(nativeTx);
+                  } finally {
+                    execSpy.mockRestore();
+                  }
+                }
+              });
+          });
+          try {
+            await repo.acknowledgeIssueScans({ scope: systemScope, revisions: [1] });
+          } finally {
+            txRunnerSpy.mockRestore();
+          }
+          await expect(repo.listPendingIssueScans(systemScope)).resolves.toEqual([
+            { revision: 2, createdAt: 1000, dueAt: 2000, changes: [] }
+          ]);
+
+          const plans = await capture.explainQueries([
+            ...nonTxCaptured,
+            ...txCaptured,
+            ...ackQueries
+          ]);
           for (const { sql: querySql, plan } of plans) {
             expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
             expect(plan, querySql).toMatch(
               /PRIMARY|fg_ai_model_cat_scope_key|range_key\(\[ai_default_(?:models|model_pending_scans)\./i
             );
           }
+          const ackDeleteEntry = plans.find(({ sql: querySql }) =>
+            /^\s*delete\s+from\s+`?ai_default_model_pending_scans`?/i.test(querySql)
+          );
+          expect(ackDeleteEntry).toBeDefined();
+          expect(ackDeleteEntry!.sql).toMatch(/`revision`\s+in\s*\(/i);
+          expect(ackDeleteEntry!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(ackDeleteEntry!.plan).toMatch(
+            /PRIMARY|fg_ai_model_cat_scope_key|range_key\(\[ai_default_model_pending_scans\./i
+          );
           const pagePlans = plans.filter(({ sql: querySql }) => /\bexists\b/i.test(querySql));
           expect(pagePlans).toHaveLength(pageQueries.length);
           for (const { sql: querySql, plan } of pagePlans) {

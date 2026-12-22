@@ -5,10 +5,11 @@ import { DbConfigurationError } from '../../../errors';
 import {
   decodeOceanBaseThreeStateJson,
   OceanBaseRepositoryBase,
-  sqlBinaryIn,
+  parseOceanBaseUtf8Binary,
   sqlIndexedBinaryEq,
   sqlOceanBaseJson,
   sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn,
   utcTimestampOffsetExpr
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
@@ -40,6 +41,8 @@ import {
 
 const ISO_DATE_STRING_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const toMigrationIdBytes = (migrationId: string): Buffer => Buffer.from(migrationId, 'utf8');
 
 const SYSTEM_MIGRATION_STATE_SELECT = [
   '_id',
@@ -130,7 +133,7 @@ export class OceanBaseSystemMigrationStateRepository
 
   private mapRow(row: SystemMigrationStateSelectedRow) {
     return {
-      _id: row._id,
+      _id: String(parseOceanBaseUtf8Binary(row._id)),
       status: row.status,
       runId: row.run_id,
       heartbeatAt: row.heartbeat_at,
@@ -165,7 +168,7 @@ export class OceanBaseSystemMigrationStateRepository
 
     const now = new Date();
     const rows = entries.map(({ id: migrationId, manual }) => ({
-      _id: sqlOceanBaseUtf8Bin(migrationId),
+      _id: toMigrationIdBytes(migrationId),
       status: manual ? SystemMigrationStatusEnum.waiting : SystemMigrationStatusEnum.pending,
       created_at: now,
       updated_at: now
@@ -205,8 +208,7 @@ export class OceanBaseSystemMigrationStateRepository
       const rows = await executor
         .selectFrom(SystemMigrationStateTableName)
         .select(SYSTEM_MIGRATION_STATE_SELECT)
-        .where(sql<SqlBool>`${sql.ref('_id')} IN (${sql.join(chunk.map(sqlOceanBaseUtf8Bin))})`)
-        .where(sqlBinaryIn('_id', chunk))
+        .where(sqlOceanBaseVarbinaryIn('_id', chunk))
         .execute();
       for (const row of rows) {
         results.push(this.parseRow(this.mapRow(row)));
@@ -224,7 +226,7 @@ export class OceanBaseSystemMigrationStateRepository
     const row = await executor
       .selectFrom(SystemMigrationStateTableName)
       .select(['status'])
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .limit(1)
       .executeTakeFirst();
 
@@ -267,7 +269,7 @@ export class OceanBaseSystemMigrationStateRepository
         lease_expire_at: leaseExpireAtExpr,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       }))
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where((eb) =>
         eb.or([
           eb('status', '=', SystemMigrationStatusEnum.pending),
@@ -302,7 +304,7 @@ export class OceanBaseSystemMigrationStateRepository
         sql<unknown>`JSON_TYPE(checkpoint)`.as('checkpoint_json_type'),
         sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')
       ])
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where(sqlIndexedBinaryEq('run_id', runId))
       .limit(1)
       .executeTakeFirst();
@@ -320,7 +322,7 @@ export class OceanBaseSystemMigrationStateRepository
 
     return this.parseNullable(
       {
-        _id: row._id,
+        _id: String(parseOceanBaseUtf8Binary(row._id)),
         status: row.status,
         runId: row.run_id,
         heartbeatAt: row.heartbeat_at,
@@ -353,7 +355,7 @@ export class OceanBaseSystemMigrationStateRepository
         lease_expire_at: leaseExpireAtExpr,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', 'in', allowedStatuses)
       .where(sqlIndexedBinaryEq('run_id', runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -367,7 +369,7 @@ export class OceanBaseSystemMigrationStateRepository
     const row = await executor
       .selectFrom(SystemMigrationStateTableName)
       .select(['_id'])
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
       .where(sqlIndexedBinaryEq('run_id', runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -390,7 +392,7 @@ export class OceanBaseSystemMigrationStateRepository
         checkpoint: sqlOceanBaseJson(checkpoint),
         updated_at: new Date()
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
       .where(sqlIndexedBinaryEq('run_id', runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -411,7 +413,7 @@ export class OceanBaseSystemMigrationStateRepository
       .set({
         updated_at: now
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
       .where(sqlIndexedBinaryEq('run_id', runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -445,7 +447,7 @@ export class OceanBaseSystemMigrationStateRepository
           db
             .selectFrom(SystemMigrationStateTableName)
             .select(['_id', 'progress', sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')])
-            .where(sqlIndexedBinaryEq('_id', migrationId))
+            .where('_id', '=', toMigrationIdBytes(migrationId))
             .where('status', '=', SystemMigrationStatusEnum.running)
             .where(sqlIndexedBinaryEq('run_id', runId))
             .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -457,21 +459,18 @@ export class OceanBaseSystemMigrationStateRepository
       }
 
       const rawProgress = decodeOceanBaseThreeStateJson(locked.progress, locked.progress_json_type);
-      let nextProgress: unknown[];
-      if (rawProgress === undefined || rawProgress === null) {
-        nextProgress = [storedProgress];
-      } else if (Array.isArray(rawProgress)) {
-        const existingIndex = rawProgress.findIndex(
-          (item) => isPlainRecord(item) && item.key === progress.key
-        );
-        nextProgress =
-          existingIndex >= 0
-            ? rawProgress.map((item, idx) => (idx === existingIndex ? storedProgress : item))
-            : [...rawProgress, storedProgress];
-      } else {
-        // 历史单对象/标量等异常形态：不静默覆盖原值，交由读出口暴露损坏并保留原快照。
+      // 历史单对象/标量等异常形态：不静默覆盖原值，交由读出口暴露损坏并保留原快照。
+      if (rawProgress !== undefined && rawProgress !== null && !Array.isArray(rawProgress)) {
         return false;
       }
+      const existingProgress = Array.isArray(rawProgress) ? rawProgress : [];
+      const existingIndex = existingProgress.findIndex(
+        (item) => isPlainRecord(item) && item.key === progress.key
+      );
+      const nextProgress =
+        existingIndex >= 0
+          ? existingProgress.map((item, idx) => (idx === existingIndex ? storedProgress : item))
+          : [...existingProgress, storedProgress];
 
       await txExecutor
         .updateTable(SystemMigrationStateTableName)
@@ -479,7 +478,7 @@ export class OceanBaseSystemMigrationStateRepository
           progress: sqlOceanBaseJson(nextProgress),
           updated_at: updatedAt
         })
-        .where(sqlIndexedBinaryEq('_id', migrationId))
+        .where('_id', '=', toMigrationIdBytes(migrationId))
         .execute();
 
       return true;
@@ -507,7 +506,7 @@ export class OceanBaseSystemMigrationStateRepository
         run_id: null,
         last_error: null
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.running)
       .where(sqlIndexedBinaryEq('run_id', runId))
       .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -543,7 +542,7 @@ export class OceanBaseSystemMigrationStateRepository
         db
           .selectFrom(SystemMigrationStateTableName)
           .select(['_id', 'progress', sql<unknown>`JSON_TYPE(progress)`.as('progress_json_type')])
-          .where(sqlIndexedBinaryEq('_id', migrationId))
+          .where('_id', '=', toMigrationIdBytes(migrationId))
           .where('status', '=', SystemMigrationStatusEnum.running)
           .where(sqlIndexedBinaryEq('run_id', runId))
           .where(sql<SqlBool>`${sql.ref('lease_expire_at')} > UTC_TIMESTAMP(3)`)
@@ -618,7 +617,7 @@ export class OceanBaseSystemMigrationStateRepository
           : {}),
         updated_at: now
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .execute();
 
     return true;
@@ -641,7 +640,7 @@ export class OceanBaseSystemMigrationStateRepository
         heartbeat_at: null,
         lease_expire_at: null
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.failed)
       .executeTakeFirst();
 
@@ -662,7 +661,7 @@ export class OceanBaseSystemMigrationStateRepository
         status: SystemMigrationStatusEnum.pending,
         updated_at: sql<Date>`UTC_TIMESTAMP(3)`
       })
-      .where(sqlIndexedBinaryEq('_id', migrationId))
+      .where('_id', '=', toMigrationIdBytes(migrationId))
       .where('status', '=', SystemMigrationStatusEnum.waiting)
       .executeTakeFirst();
 

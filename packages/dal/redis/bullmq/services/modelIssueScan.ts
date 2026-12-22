@@ -12,6 +12,8 @@ const MODEL_ISSUE_SCAN_DELAY_MS = 60 * 60 * 1000;
 const ENQUEUE_LEASE_TTL_MS = 15_000;
 const RUN_LEASE_TTL_MS = 120_000;
 const RUN_RETRY_DELAY_MS = 60_000;
+/** 单次确认的修订号分批上限，避免单条 DELETE 参数无界增长。 */
+const MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE = 400;
 
 type ModelIssueScanScope = { scope: 'system' } | { scope: 'team'; teamId: string };
 type ModelStatus = 'active' | ModelIssueStatus;
@@ -301,7 +303,16 @@ export class ModelIssueScanMQService {
           assertActive();
           await processor(data, assertActive);
           assertActive();
-          if (revisions.length) await outbox.acknowledge(revisions);
+          for (
+            let offset = 0;
+            offset < revisions.length;
+            offset += MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE
+          ) {
+            if (offset > 0) assertActive();
+            await outbox.acknowledge(
+              revisions.slice(offset, offset + MODEL_ISSUE_SCAN_ACK_CHUNK_SIZE)
+            );
+          }
         };
         try {
           await this.withRunLease(dedupId, async (lease) => {

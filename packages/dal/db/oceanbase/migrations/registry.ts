@@ -188,7 +188,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       'Create system_migration_states, system_migration_failed_records, model_status_probe_records, ai_default_models, ai_default_model_pending_scans, and ai_models tables (PR OB-4)',
     up: [
       `CREATE TABLE IF NOT EXISTS \`system_migration_states\` (
-  \`_id\` VARCHAR(191) NOT NULL,
+  \`_id\` VARBINARY(764) NOT NULL,
   \`status\` VARCHAR(32) NOT NULL,
   \`run_id\` VARCHAR(128) NULL,
   \`heartbeat_at\` DATETIME(3) NULL,
@@ -206,9 +206,9 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_migration_failed_records\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`migration_id\` VARCHAR(191) NOT NULL,
+  \`migration_id\` VARBINARY(764) NOT NULL,
   \`run_id\` VARCHAR(128) NOT NULL,
-  \`stage_key\` VARCHAR(191) NOT NULL,
+  \`stage_key\` VARBINARY(764) NOT NULL,
   \`data\` JSON NOT NULL,
   \`reason\` JSON NOT NULL,
   \`created_at\` DATETIME(3) NULL,

@@ -1,14 +1,14 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { DbConfigurationError } from '../../../errors';
 import {
   decodeOceanBaseThreeStateJson,
   OceanBaseRepositoryBase,
-  sqlBinaryIn,
-  sqlIndexedBinaryEq,
+  parseOceanBaseUtf8Binary,
   sqlOceanBaseJson,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -54,9 +54,9 @@ export class OceanBaseSystemMigrationFailedRecordRepository
   private mapRow(row: SystemMigrationFailedRecordSelectedRow) {
     return {
       _id: row._id,
-      migrationId: row.migration_id,
+      migrationId: String(parseOceanBaseUtf8Binary(row.migration_id)),
       runId: row.run_id,
-      stageKey: row.stage_key,
+      stageKey: String(parseOceanBaseUtf8Binary(row.stage_key)),
       data: decodeOceanBaseThreeStateJson(row.data, row.data_json_type),
       reason: decodeOceanBaseThreeStateJson(row.reason, row.reason_json_type),
       createdAt: row.created_at
@@ -86,10 +86,10 @@ export class OceanBaseSystemMigrationFailedRecordRepository
         sql<unknown>`JSON_TYPE(data)`.as('data_json_type'),
         sql<unknown>`JSON_TYPE(reason)`.as('reason_json_type')
       ])
-      .where(sqlIndexedBinaryEq('migration_id', migrationId));
+      .where(sqlOceanBaseVarbinaryIn('migration_id', [migrationId]));
 
     if (stageKey !== undefined && stageKey.length > 0) {
-      query = query.where(sqlIndexedBinaryEq('stage_key', stageKey));
+      query = query.where(sqlOceanBaseVarbinaryIn('stage_key', [stageKey]));
     }
 
     const rows = await query.orderBy('_id', 'asc').execute();
@@ -115,18 +115,15 @@ export class OceanBaseSystemMigrationFailedRecordRepository
       const rows = await executor
         .selectFrom(SystemMigrationFailedRecordTableName)
         .select(['migration_id', 'stage_key', (eb) => eb.fn.countAll<string>().as('count')])
-        .where(
-          sql<SqlBool>`${sql.ref('migration_id')} IN (${sql.join(chunk.map(sqlOceanBaseUtf8Bin))})`
-        )
-        .where(sqlBinaryIn('migration_id', chunk))
+        .where(sqlOceanBaseVarbinaryIn('migration_id', chunk))
         .groupBy(['migration_id', 'stage_key'])
         .execute();
 
       for (const row of rows) {
         results.push(
           SystemMigrationFailedRecordCountReadSchema.parse({
-            migrationId: row.migration_id,
-            stageKey: row.stage_key,
+            migrationId: String(parseOceanBaseUtf8Binary(row.migration_id)),
+            stageKey: String(parseOceanBaseUtf8Binary(row.stage_key)),
             count: Number(row.count)
           })
         );
@@ -158,7 +155,7 @@ export class OceanBaseSystemMigrationFailedRecordRepository
 
     await executor
       .deleteFrom(SystemMigrationFailedRecordTableName)
-      .where(sqlIndexedBinaryEq('migration_id', migrationId))
+      .where(sqlOceanBaseVarbinaryIn('migration_id', [migrationId]))
       .executeTakeFirst();
 
     if (failedRecords.length === 0) {
@@ -168,9 +165,9 @@ export class OceanBaseSystemMigrationFailedRecordRepository
     const resolvedCreatedAt = createdAt ?? new Date();
     const rows = failedRecords.map((record) => ({
       _id: createEntityId(),
-      migration_id: sqlOceanBaseUtf8Bin(migrationId),
+      migration_id: Buffer.from(migrationId, 'utf8'),
       run_id: sqlOceanBaseUtf8Bin(runId),
-      stage_key: sqlOceanBaseUtf8Bin(record.stageKey),
+      stage_key: Buffer.from(record.stageKey, 'utf8'),
       data: sqlOceanBaseJson(record.data),
       reason: sqlOceanBaseJson({ message: record.reason.message }),
       created_at: resolvedCreatedAt
@@ -193,7 +190,7 @@ export class OceanBaseSystemMigrationFailedRecordRepository
     const executor = this.db(tx);
     const res = await executor
       .deleteFrom(SystemMigrationFailedRecordTableName)
-      .where(sqlIndexedBinaryEq('migration_id', migrationId))
+      .where(sqlOceanBaseVarbinaryIn('migration_id', [migrationId]))
       .executeTakeFirst();
 
     return Number(res?.numDeletedRows ?? 0n);

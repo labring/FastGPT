@@ -69,6 +69,11 @@ describe('SystemMigrationStateRepository runtime boundaries & OceanBase L0 contr
     }
   });
 
+  it('declares binary exact-width primary key DDL for migration state IDs', () => {
+    expect(SYSTEM_MIGRATION_STATE_OCEANBASE_DDL).toContain('`_id` VARBINARY(764) NOT NULL');
+    expect(SYSTEM_MIGRATION_STATE_OCEANBASE_DDL).toContain('PRIMARY KEY (`_id`)');
+  });
+
   it('compiles UTC_TIMESTAMP(3) queries, short-circuits empty IN arrays, and rejects foreign tx under oceanbase dialect', async () => {
     const executedSql: string[] = [];
     const { db } = createMockOceanBaseKysely((compiled) => {
@@ -320,6 +325,60 @@ describe('SystemMigrationStateRepository live contract (dual-engine MongoDB & Oc
         const allAuto = await repo.findByIds({ migrationIds: batchIds });
         expect(allAuto).toHaveLength(505);
         expect(await repo.findByIds({ migrationIds: [] })).toEqual([]);
+      });
+
+      it('keeps migration IDs differing only by trailing spaces distinct across ensure and read', async () => {
+        const plainId = '20261220_trailing_identity';
+        const spacedId = `${plainId} `;
+        await repo.ensureStates({
+          entries: [{ id: plainId, manual: true }, { id: spacedId }]
+        });
+        await repo.ensureStates({
+          entries: [{ id: plainId, manual: true }, { id: spacedId }]
+        });
+
+        const states = await repo.findByIds({ migrationIds: [plainId, spacedId] });
+        expect(states).toHaveLength(2);
+        const stateById = new Map(states.map((state) => [state._id, state]));
+        expect(stateById.get(plainId)?.status).toBe(SystemMigrationStatusEnum.waiting);
+        expect(stateById.get(spacedId)?.status).toBe(SystemMigrationStatusEnum.pending);
+
+        expect(
+          await repo.claimLease({
+            migrationId: plainId,
+            runId: 'run-plain-id',
+            leaseDurationMs: 60_000,
+            allowWaiting: true
+          })
+        ).toMatchObject({ _id: plainId, status: SystemMigrationStatusEnum.running });
+        expect(await repo.isLeaseActive({ migrationId: spacedId, runId: 'run-plain-id' })).toBe(
+          false
+        );
+        expect(await repo.isLeaseActive({ migrationId: plainId, runId: 'run-plain-id' })).toBe(
+          true
+        );
+        expect(
+          await repo.saveCheckpoint({
+            migrationId: plainId,
+            runId: 'run-plain-id',
+            checkpoint: { cursor: 1 }
+          })
+        ).toBe(true);
+
+        const [plainAfter, spacedAfter] = await Promise.all([
+          repo.findByIds({ migrationIds: [plainId] }),
+          repo.findByIds({ migrationIds: [spacedId] })
+        ]);
+        expect(plainAfter[0]).toMatchObject({
+          _id: plainId,
+          status: SystemMigrationStatusEnum.running,
+          checkpoint: { cursor: 1 }
+        });
+        expect(spacedAfter[0]).toMatchObject({
+          _id: spacedId,
+          status: SystemMigrationStatusEnum.pending
+        });
+        expect(spacedAfter[0]?.checkpoint).toBeUndefined();
       });
 
       it('reads authoritative server UTC time via getServerTime', async () => {

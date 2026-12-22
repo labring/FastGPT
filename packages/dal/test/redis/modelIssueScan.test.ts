@@ -7,6 +7,7 @@ import {
   type ModelIssueScanJobData,
   type ModelStatusChange
 } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
+import type { PendingModelIssueScan } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { createBinding, getWrappedProcessor } from './bullmqTestHelpers';
@@ -38,11 +39,12 @@ const initialJobData = {
   delta: { revisions: [1], dueAt, changes: { 'model-a': initialChange } }
 } satisfies ModelIssueScanJobData;
 
-const makeJob = (data: ModelIssueScanJobData = initialJobData) => {
+const makeJob = (data: ModelIssueScanJobData = initialJobData, attemptsMade = 0) => {
   const job = {
     id: 'job-1',
     deduplicationId: 'system',
     data,
+    attemptsMade,
     moveToDelayed: vi.fn().mockResolvedValue(undefined),
     updateData: vi.fn(async (data: ModelIssueScanJobData) => {
       job.data = data;
@@ -327,6 +329,108 @@ describe('model issue scan queue', () => {
     expect(queue.removeDeduplicationKey).not.toHaveBeenCalled();
     expect(processor).not.toHaveBeenCalled();
     expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges scanned revisions in bounded batches without touching concurrent additions', async () => {
+    const { queue, service, binding } = makeService();
+    const pending = new Map<number, PendingModelIssueScan>();
+    for (let revision = 1; revision <= 802; revision++) {
+      pending.set(revision, { revision, changes: [] });
+    }
+    const acknowledged: number[][] = [];
+    const outbox = {
+      load: vi.fn(async () => Array.from(pending.values())),
+      acknowledge: vi.fn(async (revisions: readonly number[]) => {
+        acknowledged.push([...revisions]);
+        for (const revision of revisions) {
+          pending.delete(revision);
+        }
+      })
+    };
+    const revisions = Array.from({ length: 801 }, (_, index) => index + 1);
+    const job = makeJob({
+      scope: 'system',
+      delta: { dueAt, changes: {}, revisions }
+    });
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+
+    await getWrappedProcessor<ReturnType<typeof makeJob>>(binding)(job, 'token');
+
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(acknowledged.map((chunk) => [chunk.length, chunk[0], chunk.at(-1)])).toEqual([
+      [400, 1, 400],
+      [400, 401, 800],
+      [1, 801, 801]
+    ]);
+    expect(Array.from(pending.keys())).toEqual([802]);
+  });
+
+  it('retries remaining acknowledgement batches after lease loss between chunks', async () => {
+    const { queue, service, binding, lease } = makeService();
+    const pending = new Map<number, PendingModelIssueScan>();
+    for (let revision = 1; revision <= 801; revision++) {
+      pending.set(revision, { revision, changes: [] });
+    }
+    const revisions = Array.from({ length: 801 }, (_, index) => index + 1);
+    const acknowledged: number[][] = [];
+    let leaseLost = false;
+    lease.assertValid.mockImplementation(() => {
+      if (leaseLost) throw new Error('Lease lost');
+    });
+    const outbox = {
+      load: vi.fn(async () => Array.from(pending.values())),
+      acknowledge: vi.fn(async (chunk: readonly number[]) => {
+        acknowledged.push([...chunk]);
+        for (const revision of chunk) {
+          pending.delete(revision);
+        }
+        if (acknowledged.length === 1) {
+          leaseLost = true;
+        }
+      })
+    };
+    const job = makeJob({
+      scope: 'system',
+      delta: { dueAt, changes: {}, revisions }
+    });
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+    const process = getWrappedProcessor<ReturnType<typeof makeJob>>(binding);
+
+    await expect(process(job, 'token')).rejects.toThrow('Lease lost');
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(acknowledged).toEqual([revisions.slice(0, 400)]);
+    expect(Array.from(pending.keys())).toEqual(revisions.slice(400));
+    expect(outbox.load).not.toHaveBeenCalled();
+
+    leaseLost = false;
+    job.attemptsMade = 1;
+    await process(job, 'token');
+    expect(processor).toHaveBeenCalledTimes(2);
+    expect(outbox.load).toHaveBeenCalledTimes(1);
+    expect(acknowledged.slice(1).flat()).toEqual(revisions);
+    expect(Array.from(pending.keys())).toEqual([]);
+  });
+
+  it('skips rescan when the retry has no pending scanned revisions left', async () => {
+    const { queue, service, binding } = makeService();
+    const outbox = {
+      load: vi.fn(async () => []),
+      acknowledge: vi.fn(async () => undefined)
+    };
+    const job = makeJob(initialJobData, 1);
+    queue.getJob.mockResolvedValue(job);
+    const processor = vi.fn(async () => undefined);
+    service.getWorker(processor, () => outbox);
+
+    await getWrappedProcessor<ReturnType<typeof makeJob>>(binding)(job, 'token');
+
+    expect(outbox.load).toHaveBeenCalledTimes(1);
+    expect(processor).not.toHaveBeenCalled();
+    expect(outbox.acknowledge).not.toHaveBeenCalled();
   });
 
   it('normalizes uppercase 24-hex teamId in deduplication ID, lease key, and job payload', async () => {
