@@ -13,6 +13,7 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
@@ -328,10 +329,10 @@ it.skipIf(!redisUrl)(
       const pushed = await push('Pause commit guard chunk', { indexSize: 128 });
       expect(pushed.code).toBe(200);
 
-      const datasetRepo = injectRepo(DatasetRepoToken);
+      const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
       const pausedAt = new Date('2026-12-22T00:00:00.000Z');
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await datasetRepo.setTeamTrainingPause({
+        await pauseRepo.setTeamTrainingPause({
           teamId: String(scope.teamId),
           status: 'paused_unpaid',
           pausedAt
@@ -344,9 +345,11 @@ it.skipIf(!redisUrl)(
       await initDatasetTrainingWorker();
       await vi.waitFor(
         async () => {
-          expect(await datasetRepo.findTeamTrainingPause({ teamId: String(scope.teamId) })).toEqual(
-            { status: 'paused_unpaid', pausedAt }
-          );
+          expect(await pauseRepo.findTeamTrainingPause({ teamId: String(scope.teamId) })).toEqual({
+            status: 'paused_unpaid',
+            pausedAt,
+            version: 1
+          });
           const rows = await findDatasetDataDocs({ collectionId: scope.collectionId });
           expect(rows).toHaveLength(1);
           expect(rows[0]).toMatchObject({

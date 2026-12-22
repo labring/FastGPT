@@ -263,6 +263,11 @@ export type DatasetCollectionTrainingPageDTO = {
   parseActive: boolean;
 };
 
+/** 团队暂停 CAS 成功后回读的所属知识库 ID。 */
+export const DatasetCollectionTrainingPauseTargetReadSchema = z.object({
+  datasetId: EntityIdSchema
+});
+
 /** 集合主键 + 父级引用窄 Read Schema。 */
 export const DatasetCollectionIdParentReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -1490,7 +1495,7 @@ export type DatasetCollectionRepository = {
       status: DatasetCollectionTrainingPausedStatus;
       pausedAt: Date;
     } & DbWriteOptions
-  ) => Promise<boolean>;
+  ) => Promise<string | null>;
   /**
    * 按 `_id` 升序游标分页读取团队活跃训练集合（`deleteTime: null`）。
    * - `includeParsing = false`（默认）：排除已提交暂存批次（存在 `parseRunId`）的转正集合；

@@ -3,17 +3,12 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 
 /** 删除后撤销活跃训练的单页集合上限，保证单笔事务写入行数有界。 */
 const REVOKE_PAGE_SIZE = 500;
 /** 按知识库 ID 分片扫描的片大小，与集合仓储批量参数预算一致。 */
 const REVOKE_DATASET_CHUNK_SIZE = 500;
-
-const normalizeValidDatasetIds = (datasetIds: readonly string[]) =>
-  Array.from(
-    new Set(datasetIds.filter((id) => isValidEntityId(id)).map((id) => normalizeEntityId(id)))
-  );
 
 /**
  * 按稳定 `_id` 游标分页、逐批提交撤销指定团队/知识库内活跃训练的提交权。
@@ -32,7 +27,7 @@ export const drainDatasetTrainingRevocation = async ({
     datasetIds === undefined
       ? [undefined]
       : (() => {
-          const validIds = normalizeValidDatasetIds(datasetIds);
+          const validIds = toUniqueEntityIds(datasetIds);
           const chunks: string[][] = [];
           for (let offset = 0; offset < validIds.length; offset += REVOKE_DATASET_CHUNK_SIZE) {
             chunks.push(validIds.slice(offset, offset + REVOKE_DATASET_CHUNK_SIZE));

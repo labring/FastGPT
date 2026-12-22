@@ -28,6 +28,7 @@ import { initDatasetTrainingWorker } from '@/service/core/dataset/training/docum
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import type { DatasetCollectionRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
@@ -1109,7 +1110,7 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
     const redis = await openTrainingQueue(redisUrl);
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
-    const datasetRepo = injectRepo(DatasetRepoToken);
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
 
     try {
       const { root, datasetId, createCollection } = await createStagingTestContext();
@@ -1141,11 +1142,12 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
 
       // 直接持久化团队暂停决定且不调用 drain 清除，确保整个搬运与末页 completeTrainingParse 提交期间暂停决定持续生效。
       const pausedAt = new Date();
-      await datasetRepo.setTeamTrainingPause({
+      const pauseDecision = await pauseRepo.setTeamTrainingPause({
         teamId: String(root.teamId),
         status: 'paused_capacity',
         pausedAt
       });
+      expect(pauseDecision).toEqual({ status: 'paused_capacity', pausedAt, version: 1 });
 
       mockGetVectors.mockClear();
       await enqueueDatasetTrainingBatch({
@@ -1175,30 +1177,43 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         ).items
       ).toHaveLength(0);
       // 已提交暂存转正不受暂停阻断，但暂停决定本身保持未清除，后续索引阶段仍被暂停守卫拦截。
-      expect(await datasetRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual({
-        status: 'paused_capacity',
-        pausedAt
-      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual(
+        pauseDecision
+      );
       expect(mockGetVectors).not.toHaveBeenCalled();
     } finally {
       await redis.close();
     }
   }, 25_000);
 
-  it('rejects a new staging commit when a team pause decision is persisted before commit and cleans uncommitted staging', async () => {
+  it('rejects a new staging commit when a team pause decision is persisted before commit and preserves zero usage, staging and formal rows', async () => {
     const redis = await openTrainingQueue(redisUrl);
     const stagingRepo = injectRepo(DatasetParseChunkRepoToken);
     const colRepo = injectRepo(DatasetCollectionRepoToken);
-    const datasetRepo = injectRepo(DatasetRepoToken);
+    const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+    const usageTaskRepo = injectRepo(UsageTaskRepoToken);
     const pausedAt = new Date();
     let pauseInjected = false;
+    let pauseDecision: Awaited<ReturnType<typeof pauseRepo.setTeamTrainingPause>> = null;
     let commitCalls = 0;
+
+    vi.spyOn(systemConstants, 'isProVersion').mockImplementation(() => true);
+    const paragraphApiSpy = vi.spyOn(fastgptProApi, 'postCreateParagraphTitle').mockResolvedValue({
+      resultText: '# Section 1\nParagraph source content for paused staging commit.',
+      totalInputTokens: 10,
+      totalOutputTokens: 20,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0
+    });
+    const settlementSpy = vi
+      .spyOn(usageSubmit, 'enqueueUsageSettlement')
+      .mockResolvedValue(undefined);
 
     repoHooks.onStagingCreateMany = async (orig, params) => {
       const inserted = await orig(params);
       if (!pauseInjected) {
         pauseInjected = true;
-        await datasetRepo.setTeamTrainingPause({
+        pauseDecision = await pauseRepo.setTeamTrainingPause({
           teamId: String(params.items[0].teamId),
           status: 'paused_unpaid',
           pausedAt
@@ -1211,14 +1226,17 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
       return orig(params);
     };
     vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({
-      title: 'paused-new-staging.csv',
-      rawText: '',
-      importedTable: { chunks: buildStructuredChunks(20), rawTextLength: 400 }
+      title: 'paused-new-staging.txt',
+      rawText: 'Paragraph source content for paused staging commit.'
     });
 
     try {
-      const { root, datasetId, createCollection } = await createStagingTestContext();
-      const { collectionId } = await createCollection('paused-new-staging.csv');
+      const { root, datasetId, createCollection } = await createStagingTestContext({
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+        chunkSettingMode: ChunkSettingModeEnum.custom,
+        paragraphChunkAIMode: ParagraphChunkAIModeEnum.force
+      });
+      const { collectionId } = await createCollection('paused-new-staging.txt');
 
       await initDatasetTrainingWorker();
 
@@ -1235,13 +1253,20 @@ describe.skipIf(!redisUrl)('Plan A staged parse chunk landing and recovery', () 
         { timeout: 15_000 }
       );
 
+      expect(pauseDecision).toEqual({ status: 'paused_unpaid', pausedAt, version: 1 });
+      expect(paragraphApiSpy).toHaveBeenCalledTimes(1);
+      const pendingUsage = await runInTransaction(
+        (tx) => usageTaskRepo.readBatch(String(root.teamId), 10, tx),
+        { repos: [UsageTaskRepoToken] }
+      );
+      expect(pendingUsage.events).toHaveLength(0);
+      expect(settlementSpy).not.toHaveBeenCalled();
       const col = await colRepo.findById({ id: collectionId, teamId: String(root.teamId) });
       expect(col?.training?.parse).toEqual({ status: 'active' });
       expect(await countDatasetDataDocs({ collectionId })).toBe(0);
-      expect(await datasetRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual({
-        status: 'paused_unpaid',
-        pausedAt
-      });
+      expect(await pauseRepo.findTeamTrainingPause({ teamId: String(root.teamId) })).toEqual(
+        pauseDecision
+      );
     } finally {
       await redis.close();
     }

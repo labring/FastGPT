@@ -13,7 +13,6 @@ import {
   DatasetTypeEnum,
   datasetSyncIntervalMs
 } from '@fastgpt/global/core/dataset/constants';
-import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildModelIssueUpdatePipeline, modelIssuesUpdate } from '../../../mongo/modelIssueUpdate';
 import {
@@ -57,7 +56,6 @@ import {
   DatasetRebuildTaskSchema,
   DatasetRebuildRowSchema,
   DatasetTrainingGateReadSchema,
-  DatasetTrainingPauseRowReadSchema,
   CollectionPermissionTaskRowSchema,
   CollectionPermissionTaskSchema,
   DatasetPermissionLockReadSchema,
@@ -113,7 +111,6 @@ import {
   type DatasetSyncScopeDTO,
   type DatasetTransferItemDTO,
   type DatasetTrainingGateDTO,
-  type DatasetTrainingPause,
   type DatasetTreeNodeDTO,
   type DatasetTypeApiServerDTO,
   type DatasetVectorDataRowDTO,
@@ -126,8 +123,7 @@ import { datasetMongoCollection, type DatasetMongoDoc } from './schema';
 const ID_PROJECTION = { _id: 1 } as const;
 const ID_PARENT_PROJECTION = { _id: 1, parentId: 1 } as const;
 const NAME_PROJECTION = { _id: 1, name: 1 } as const;
-const TRAINING_GATE_PROJECTION = { deleteTime: 1, trainingPause: 1 } as const;
-const TEAM_TRAINING_PAUSE_PROJECTION = { _id: 1, trainingPause: 1 } as const;
+const TRAINING_GATE_PROJECTION = { deleteTime: 1 } as const;
 const SUMMARY_PROJECTION = { _id: 1, name: 1, intro: 1 } as const;
 const DETAIL_REF_PROJECTION = {
   _id: 1,
@@ -531,17 +527,13 @@ export class MongoDatasetRepository
       .lean();
     const parsed = this.parseNullable(row, DatasetTrainingGateReadSchema);
     if (!parsed) return null;
-    return {
-      active: parsed.deleteTime === undefined,
-      ...(parsed.trainingPause !== undefined ? { trainingPause: parsed.trainingPause } : {})
-    };
+    return { active: parsed.deleteTime === undefined };
   }
 
-  /** 数据集文档级写锁：与删除/暂停决定写同一文档串行化，阻止旧 Worker 跨过决定提交。 */
+  /** 知识库文档级删除互斥写锁：仅未删除时递增 `collectionPermissionVersion`。团队暂停门禁由暂停决定仓储在同一事务内协作。 */
   async lockForTrainingCommit({
     teamId,
     datasetId,
-    allowPaused = false,
     tx
   }: Parameters<DatasetRepository['lockForTrainingCommit']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -552,115 +544,11 @@ export class MongoDatasetRepository
     }
 
     const res = await this.model.collection.updateOne(
-      {
-        _id: datasetOid,
-        teamId: teamOid,
-        deleteTime: null,
-        ...(allowPaused ? {} : { trainingPause: null })
-      },
+      { _id: datasetOid, teamId: teamOid, deleteTime: null },
       { $inc: { collectionPermissionVersion: 1 } },
       txOpts
     );
     return res.matchedCount === 1;
-  }
-
-  async setTeamTrainingPause({
-    teamId,
-    status,
-    pausedAt,
-    tx
-  }: Parameters<DatasetRepository['setTeamTrainingPause']>[0]): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return 0;
-    }
-    const validStatus = DatasetCollectionTrainingPausedStatusSchema.parse(status);
-    const validPausedAt = PersistedDateSchema.parse(pausedAt);
-    const res = await this.model.updateMany(
-      { teamId: teamOid, deleteTime: null },
-      { $set: { trainingPause: { status: validStatus, pausedAt: validPausedAt } } },
-      txOpts
-    );
-    return res.matchedCount ?? 0;
-  }
-
-  async clearTrainingPause({
-    teamId,
-    datasetId,
-    statuses,
-    pausedAt,
-    tx
-  }: Parameters<DatasetRepository['clearTrainingPause']>[0]): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return 0;
-    }
-    const filter: FilterQuery<DatasetMongoDoc> = { teamId: teamOid };
-    if (datasetId !== undefined) {
-      const datasetOid = this.tryOid(datasetId);
-      if (datasetOid === null) {
-        return 0;
-      }
-      filter._id = datasetOid;
-    }
-    if (statuses !== undefined) {
-      if (statuses.length === 0) {
-        return 0;
-      }
-      filter['trainingPause.status'] = {
-        $in: statuses.map((status) => DatasetCollectionTrainingPausedStatusSchema.parse(status))
-      };
-    }
-    if (pausedAt !== undefined) {
-      filter['trainingPause.pausedAt'] = PersistedDateSchema.parse(pausedAt);
-    }
-    const res = await this.model.updateMany(filter, { $unset: { trainingPause: '' } }, txOpts);
-    return res.modifiedCount ?? 0;
-  }
-
-  async findTeamTrainingPause({
-    teamId,
-    tx
-  }: Parameters<DatasetRepository['findTeamTrainingPause']>[0]): Promise<
-    DatasetTrainingPause | undefined
-  > {
-    const readOpts = this.readOpts({ tx, forcePrimary: true });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return undefined;
-    }
-    const row = await this.model
-      .findOne(
-        {
-          teamId: teamOid,
-          'trainingPause.status': { $in: DatasetCollectionTrainingPausedStatusSchema.options }
-        },
-        TEAM_TRAINING_PAUSE_PROJECTION,
-        readOpts
-      )
-      .sort({ 'trainingPause.status': 1, 'trainingPause.pausedAt': 1, _id: 1 })
-      .lean();
-    return row ? this.parseRow(row, DatasetTrainingPauseRowReadSchema).trainingPause : undefined;
-  }
-
-  async *iterateTrainingPauseTeamIds() {
-    const cursor = this.model
-      .aggregate([
-        {
-          $match: {
-            'trainingPause.status': { $in: DatasetCollectionTrainingPausedStatusSchema.options }
-          }
-        },
-        { $group: { _id: '$teamId' } },
-        { $sort: { _id: 1 } }
-      ])
-      .read('primary')
-      .cursor({ batchSize: 100 });
-    for await (const row of this.iterateRows(cursor, DatasetReadSchema.pick({ _id: true }))) {
-      yield row._id;
-    }
   }
 
   /** 进度和分块在同一事务。使用服务端时间，旧执行者不能推进新的任务。 */

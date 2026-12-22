@@ -45,6 +45,7 @@ import {
   DatasetCollectionDeleteDetailReadSchema,
   DatasetCollectionIdDatasetReadSchema,
   DatasetCollectionTrainingPageReadSchema,
+  DatasetCollectionTrainingPauseTargetReadSchema,
   DatasetCollectionIdParentReadSchema,
   DatasetCollectionIdReadSchema,
   DatasetCollectionIdTypeReadSchema,
@@ -4581,27 +4582,34 @@ export class MongoDatasetCollectionRepository
     runId: string;
     status: DatasetCollectionTrainingPausedStatus;
     pausedAt: Date;
-  } & DbWriteOptions): Promise<boolean> {
+  } & DbWriteOptions): Promise<string | null> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const colOid = this.tryOid(collectionId);
     if (teamOid === null || colOid === null || !runId) {
-      return false;
+      return null;
     }
 
     const validStatus = DatasetCollectionTrainingPausedStatusWriteSchema.parse(status);
     const validPausedAt = PersistedDateSchema.parse(pausedAt);
-    const res = await this.model.updateOne(
-      {
-        _id: colOid,
-        teamId: teamOid,
-        'training.status': 'active',
-        'training.runId': runId
-      },
-      buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
-      txOpts
-    );
-    return res.matchedCount > 0;
+    const row = await this.model
+      .findOneAndUpdate(
+        {
+          _id: colOid,
+          teamId: teamOid,
+          'training.status': 'active',
+          'training.runId': runId
+        },
+        buildTrainingPauseUpdate({ status: validStatus, pausedAt: validPausedAt }),
+        {
+          ...txOpts,
+          returnDocument: 'after',
+          projection: { datasetId: 1 }
+        }
+      )
+      .lean();
+    if (!row) return null;
+    return String(this.parseRow(row, DatasetCollectionTrainingPauseTargetReadSchema).datasetId);
   }
 
   async listActiveTeamTrainingPage({

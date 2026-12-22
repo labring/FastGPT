@@ -9,6 +9,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
@@ -79,6 +80,7 @@ import {
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   claimDatasetTrainingRun,
+  findDatasetTrainingGate,
   isPreparingDocument,
   cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
@@ -88,6 +90,7 @@ import {
   getActiveDatasetTrainingParseState,
   getDeletableParseRawTextS3Key,
   iterateDatasetParsePages,
+  lockDatasetTrainingCommit,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
@@ -169,7 +172,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   if (!collection?.training) return;
 
   const scope = getWorkScope(collection);
-  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
+  const datasetGate = await findDatasetTrainingGate({
     teamId: String(collection.teamId),
     datasetId: String(collection.datasetId)
   });
@@ -182,6 +185,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
   const reconcileTxRepos: readonly DialectAwareRepoToken[] = [
     DatasetRepoToken,
     DatasetCollectionRepoToken,
+    DatasetTrainingPauseRepoToken,
     DatasetDataRepoToken,
     DatasetQaTrainingRepoToken,
     ...(synonymEnabled ? [DatasetSynonymRepoToken, DatasetSynonymMappingRepoToken] : [])
@@ -218,7 +222,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
           tx
         });
         if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
-        const gate = await injectRepo(DatasetRepoToken).findTrainingGate({
+        const gate = await findDatasetTrainingGate({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
           tx
@@ -1858,7 +1862,7 @@ async function canStartWork(
 ) {
   if (!(await stillOwnsRun(ownership))) return false;
   // 知识库被标记删除或处于团队暂停窗口时，当前 Worker 不再开始新工作（已提交暂存转正仍由提交守卫豁免）。
-  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
+  const datasetGate = await findDatasetTrainingGate({
     teamId: String(teamId),
     datasetId: String(scope.datasetId)
   });
@@ -1915,22 +1919,20 @@ function writeWhileOwned<T>(
       // 与训练准入（dataset -> collection）存在交叉加锁顺序，冲突由 Mongo WriteConflict / OB 1213 事务重试收敛。
       // 仅已提交暂存批次的转正路径由调用方声明 allowPausedByCommittedParse，按写前状态固定豁免；
       // 初始暂存提交（commitTrainingParseStaging）不得携带该标志，避免新暂存批次在暂停期间提交。
-      const datasetRepo = injectRepo(DatasetRepoToken);
-      const lockDatasetForCommit = (allowPaused = false) =>
-        datasetRepo.lockForTrainingCommit({
+      // 知识库删除锁与团队暂停决定门禁锁在同一事务内按 dataset -> pause 顺序协作争用。
+      if (
+        !(await lockDatasetTrainingCommit({
           teamId: String(scope.teamId),
           datasetId: String(scope.datasetId),
-          allowPaused,
+          allowPaused: allowPausedByCommittedParse,
           tx
-        });
-      if (!(await lockDatasetForCommit())) {
-        if (!allowPausedByCommittedParse) throw new TrainingCommitGuardError();
-        // allowPaused 仍要求 deleteTime: null，删除决定下转正批次也必须中止。
-        if (!(await lockDatasetForCommit(true))) throw new TrainingCommitGuardError();
+        }))
+      ) {
+        throw new TrainingCommitGuardError();
       }
       return result;
     },
-    withMongoCommitTimeout([...new Set([DatasetRepoToken, ...repos])])
+    withMongoCommitTimeout([...new Set([DatasetRepoToken, DatasetTrainingPauseRepoToken, ...repos])])
   ).catch((error) => {
     if (error instanceof TrainingCommitGuardError) return false as T | false;
     throw error;

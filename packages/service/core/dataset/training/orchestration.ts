@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
 import type { DatasetDataTrainingWorkMode } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -326,6 +327,7 @@ export const ensureDatasetCollectionTraining = async (
     const repos: DialectAwareRepoToken[] = [
       DatasetRepoToken,
       DatasetCollectionRepoToken,
+      DatasetTrainingPauseRepoToken,
       UsageRepoToken,
       UsageItemRepoToken,
       ...(input.parse && input.hasWork !== false ? [S3TtlRepoToken] : [])
@@ -388,13 +390,14 @@ export const ensureDatasetCollectionTraining = async (
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
     // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
-    const canResumePaused = Boolean(
-      forceResume ||
-      ((collection.training.status === 'paused_unpaid' ||
+    const quotaConfirmedResume = Boolean(
+      !forceResume &&
+      (collection.training.status === 'paused_unpaid' ||
         (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
-        teamPoints &&
-        hasTeamAIPoints(teamPoints))
+      teamPoints &&
+      hasTeamAIPoints(teamPoints)
     );
+    const canResumePaused = Boolean(forceResume || quotaConfirmedResume);
     const updated = await datasetCollectionRepo.bumpOrInitializeTraining({
       teamId: normalizedTeamId,
       datasetId: normalizedDatasetId,
@@ -410,13 +413,23 @@ export const ensureDatasetCollectionTraining = async (
     if (!updated) {
       throw syncingConflict();
     }
-    if (canResumePaused && isDatasetTrainingPausedStatus(collection.training.status)) {
-      // 团队额度已恢复或显式恢复训练：清除同状态团队级暂停决定，避免旧决定继续拦截提交或触发中断恢复重放。
-      await injectRepo(DatasetRepoToken).clearTrainingPause({
+    // 仅已通过额度校验（非 forceResume 强制恢复）的入口可按当前决定精确身份解除同状态团队暂停；
+    // 手工重训/同步的 forceResume 不得清掉较新的团队暂停决定。
+    if (quotaConfirmedResume && isDatasetTrainingPausedStatus(collection.training.status)) {
+      const pauseRepo = injectRepo(DatasetTrainingPauseRepoToken);
+      const currentPause = await pauseRepo.findTeamTrainingPause({
         teamId: normalizedTeamId,
-        statuses: [collection.training.status],
         tx
       });
+      if (currentPause && currentPause.status === collection.training.status) {
+        await pauseRepo.clearTrainingPause({
+          teamId: normalizedTeamId,
+          status: currentPause.status,
+          pausedAt: currentPause.pausedAt,
+          version: currentPause.version,
+          tx
+        });
+      }
     }
     if (parse) {
       if (parsePayload?.rawTextS3Key) {
@@ -490,6 +503,7 @@ export const resolveAppendDatasetIndexTrainingTxRepos = ({
 }): DialectAwareRepoToken[] => [
   DatasetRepoToken,
   DatasetCollectionRepoToken,
+  DatasetTrainingPauseRepoToken,
   UsageRepoToken,
   UsageItemRepoToken,
   ...(hasWork ? [DatasetDataRepoToken] : []),
@@ -628,6 +642,7 @@ export const appendDatasetQaTraining = async (
   const repos: DialectAwareRepoToken[] = [
     DatasetRepoToken,
     DatasetCollectionRepoToken,
+    DatasetTrainingPauseRepoToken,
     UsageRepoToken,
     UsageItemRepoToken,
     ...(sourceChunks.length > 0 ? [DatasetQaTrainingRepoToken] : []),

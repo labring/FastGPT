@@ -20,10 +20,6 @@ import type {
   FeishuServerType,
   YuqueServerType
 } from '@fastgpt/global/core/dataset/apiDataset/type';
-import {
-  DatasetCollectionTrainingPausedStatusSchema,
-  type DatasetCollectionTrainingPausedStatus
-} from '@fastgpt/global/core/dataset/type';
 import type {
   ChunkSettingsType,
   IultmzhFileParseConfigType
@@ -107,11 +103,6 @@ export type DatasetMongoDoc = {
   rebuildTask?: DatasetRebuildTask & { updatedAt: Date };
   collectionPermissionTask?: CollectionPermissionTask & { updatedAt: Date };
   syncScopeVersion?: number | null;
-  /** 团队额度暂停训练决策：临时写入团队内未删除知识库，分批暂停完成后清除。 */
-  trainingPause?: {
-    status: DatasetCollectionTrainingPausedStatus;
-    pausedAt: Date;
-  } | null;
   vectorData?: DatasetVectorData | null;
   apiDatasetServer?: ApiDatasetServerType | null;
   deleteTime?: Date | null;
@@ -292,21 +283,6 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
       type: Number,
       default: 0
     },
-    // 团队额度暂停训练决策：与知识库文档写锁同源，分批暂停完成后清除。
-    trainingPause: {
-      type: new Schema(
-        {
-          status: {
-            type: String,
-            enum: DatasetCollectionTrainingPausedStatusSchema.options,
-            required: true
-          },
-          pausedAt: { type: Date, required: true }
-        },
-        { _id: false }
-      ),
-      default: undefined
-    },
     // 整体可选；计数不持久化。索引建成并通过数据库目录核验后才能置为 ready。
     vectorData: {
       type: new Schema(
@@ -376,13 +352,6 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
       options: {
         name: 'fg_dataset_permission_task',
         partialFilterExpression: { 'collectionPermissionTask.updatedAt': { $exists: true } }
-      }
-    },
-    {
-      key: { 'trainingPause.status': 1, teamId: 1, 'trainingPause.pausedAt': 1, _id: 1 },
-      options: {
-        name: 'fg_dataset_training_pause',
-        partialFilterExpression: { 'trainingPause.status': { $exists: true } }
       }
     },
     { key: { teamId: 1, createTime: 1 } },

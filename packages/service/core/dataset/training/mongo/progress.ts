@@ -9,6 +9,8 @@ import type {
   DatasetParseChunkDeleteScope,
   DatasetParseChunkScanCursor
 } from '@fastgpt/dal/db/repos/datasetParseChunk/repo.type';
+import { DatasetTrainingPauseRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo';
+import type { DatasetTrainingPause } from '@fastgpt/dal/db/repos/datasetTrainingPause/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -435,6 +437,76 @@ export async function isPreparingDocument(
   return !!task?.dataId && task.collectionId === normalizeEntityId(String(collectionId));
 }
 
+/** 训练门禁视图：合并知识库删除状态与团队暂停决定，供领取/对账/开工/提交共用。 */
+export type DatasetTrainingGate = {
+  active: boolean;
+  trainingPause?: DatasetTrainingPause;
+};
+
+/** 读取训练门禁：知识库已删除/不存在时不再读取暂停决定。 */
+export const findDatasetTrainingGate = async ({
+  teamId,
+  datasetId,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  tx?: DbSession;
+}): Promise<DatasetTrainingGate | null> => {
+  const datasetGate = await injectRepo(DatasetRepoToken).findTrainingGate({
+    teamId,
+    datasetId,
+    tx
+  });
+  if (!datasetGate) return null;
+  if (!datasetGate.active) return { active: false };
+  const trainingPause = await injectRepo(DatasetTrainingPauseRepoToken).findTeamTrainingPause({
+    teamId,
+    tx
+  });
+  return {
+    active: true,
+    ...(trainingPause !== undefined ? { trainingPause } : {})
+  };
+};
+
+/**
+ * 训练提交前门禁锁：先与知识库删除决定互斥占锁，再在同一事务内争用团队暂停决定记录。
+ * `allowPaused` 仅用于已提交暂存批次转正豁免与暂停决定源库存活校验；传入 `tx` 时由调用方事务统一提交/回滚。
+ */
+export const lockDatasetTrainingCommit = async ({
+  teamId,
+  datasetId,
+  allowPaused = false,
+  tx
+}: {
+  teamId: string;
+  datasetId: string;
+  allowPaused?: boolean;
+  tx?: DbSession;
+}): Promise<boolean> => {
+  const lock = async (activeTx: DbSession) => {
+    if (
+      !(await injectRepo(DatasetRepoToken).lockForTrainingCommit({
+        teamId,
+        datasetId,
+        tx: activeTx
+      }))
+    ) {
+      return false;
+    }
+    if (allowPaused) return true;
+    return injectRepo(DatasetTrainingPauseRepoToken).lockTrainingGate({
+      teamId,
+      tx: activeTx
+    });
+  };
+  if (tx) return lock(tx);
+  return runInTransaction(lock, {
+    repos: [DatasetRepoToken, DatasetTrainingPauseRepoToken]
+  });
+};
+
 /** 旧消息可能在标记中途到达。检查断点和领取执行权与标记批次写同一文档。 */
 export const claimDatasetTrainingRun = async (
   { collectionId, runId }: DatasetTrainingRun,
@@ -442,13 +514,13 @@ export const claimDatasetTrainingRun = async (
 ): Promise<DatasetCollectionSchemaType | null> => {
   if (!tx)
     return runInTransaction((active) => claimDatasetTrainingRun({ collectionId, runId }, active), {
-      repos: [DatasetRepoToken, DatasetCollectionRepoToken]
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken, DatasetTrainingPauseRepoToken]
     });
   const docs = injectRepo(DatasetCollectionRepoToken);
   const doc = await docs.findActiveTrainingForReconcile({ collectionId, tx });
   if (!doc) return null;
   // 与删除/团队暂停共用知识库文档守卫：决定已提交时拒绝领取，避免旧 Worker 继续提交。
-  const gate = await injectRepo(DatasetRepoToken).findTrainingGate({
+  const gate = await findDatasetTrainingGate({
     teamId: String(doc.teamId),
     datasetId: String(doc.datasetId),
     tx
@@ -525,7 +597,7 @@ export const clearDatasetTrainingProgress = async (
     tx
   });
 
-/** 校验当前执行权并原子暂停触发集合，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。 */
+/** 校验当前执行权并原子暂停触发集合，返回所属知识库 ID；已失权或刚恢复时返回 null。 */
 export const pauseOwnedDatasetTrainingRun = async (
   {
     teamId,
@@ -539,7 +611,7 @@ export const pauseOwnedDatasetTrainingRun = async (
     pausedAt: Date;
   },
   tx?: DbSession
-): Promise<boolean> =>
+): Promise<string | null> =>
   injectRepo(DatasetCollectionRepoToken).pauseOwnedTrainingRun({
     teamId: String(teamId),
     collectionId: String(run.collectionId),
