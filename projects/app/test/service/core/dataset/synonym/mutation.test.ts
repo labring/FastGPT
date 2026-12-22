@@ -1,3 +1,4 @@
+import { runRebuild } from '@fastgpt/service/core/dataset/training/rebuild';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 // 同义词开关已接管实例配置（94ae033d7）：assertDatasetSynonymEnabled → isDatasetSynonymEnabled
 // 读快照叶子 ?? serviceEnv。本文件通过改写 serviceEnv.DATASET_SYNONYM_ENABLED 驱动，
@@ -564,7 +565,7 @@ describe('createDatasetSynonymMutation', () => {
     await expect(findDatasetDataDocById(data._id)).resolves.not.toHaveProperty('rebuilding');
   });
 
-  it('rolls back the matcher switch when document billing cannot be created', async () => {
+  it('keeps the registered matcher and resumes the rolled back billing page exactly once', async () => {
     const data = await insertDatasetDataDoc({
       teamId,
       tmbId,
@@ -586,15 +587,49 @@ describe('createDatasetSynonymMutation', () => {
       })
     ).rejects.toThrow('training billing failed');
 
-    await expect(
-      datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
-    ).resolves.toBeNull();
+    const config = await datasetSynonymService.getConfig({
+      teamId: String(teamId),
+      datasetId: String(datasetId)
+    });
+    expect(config).toMatchObject({ version: 1 });
     await expect(
       datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
-    ).resolves.toBe(0);
+    ).resolves.toBe(1);
     await expect(countLegacyDatasetTrainingDocs({ datasetId })).resolves.toBe(0);
     expect(mockEnqueue).not.toHaveBeenCalled();
     await expect(findDatasetDataDocById(data._id)).resolves.not.toHaveProperty('indexStatus');
+    const scope = { teamId: String(teamId), datasetId: String(datasetId) };
+    const repo = injectRepo(DatasetRepoToken);
+    const task = await repo.findRebuildTask(scope);
+    if (!task) throw new Error('expected persisted rebuild');
+    expect(task).toMatchObject({ kind: 'synonym', synonymVersion: 1, step: 0 });
+    const activate = vi.spyOn(datasetSynonymService, 'activateVersion');
+    const write = vi.spyOn(datasetSynonymService, 'createMappings');
+    try {
+      await expect(
+        createDatasetSynonymMutation({
+          req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+          datasetId: scope.datasetId,
+          mappings: [createMapping('新词', '同义词')],
+          fileName: 'new.csv',
+          size: 10,
+          expectedSynonymId: config!._id,
+          expectedFileVersion: 1,
+          type: DatasetSynonymMutationTypeEnum.update
+        })
+      ).rejects.toThrow('知识库正在训练或者重建中');
+      expect(activate).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      activate.mockRestore();
+      write.mockRestore();
+    }
+    await expect(runRebuild({ scope, task })).resolves.toBe(1);
+    await expect(repo.findRebuildTask(scope)).resolves.toBeUndefined();
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+    await expect(findDatasetDataDocById(data._id)).resolves.toMatchObject({
+      indexStatus: 'rebuildSynonymPending'
+    });
   });
 
   it.each([

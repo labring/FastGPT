@@ -1,6 +1,10 @@
 import type { AnyBulkWriteOperation, FilterQuery, Types, UpdateQuery } from 'mongoose';
 import z from 'zod';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  EntityIdSchema,
+  EntityIdStringSchema
+} from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   DatasetDataIndexStageEnum,
@@ -353,6 +357,8 @@ const buildRebuildableDataMatch = (synonymVersion?: number): FilterQuery<Dataset
 });
 
 /* ===== Aggregation Output Parsers ===== */
+
+const RebuildPageRowSchema = z.object({ _id: EntityIdSchema, collectionId: EntityIdSchema });
 
 const DatasetDataDatasetCountAggRowSchema = z.object({
   _id: EntityIdSchema,
@@ -1740,38 +1746,45 @@ export class MongoDatasetDataRepository
     return this.parseList(rows, GroupIdAggRowSchema).map((row) => row._id);
   }
 
-  async findCollectionIdsWithRebuildableData({
+  async listRebuildPage({
     teamId,
     datasetId,
+    collectionIds: ids,
+    after: cursor,
     synonymVersion,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    synonymVersion?: number;
-  } & DbReadOptions): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return [];
-    }
-
-    const rows = await this.model.aggregate(
-      [
-        {
-          $match: {
-            teamId: teamOid,
-            datasetId: datasetOid,
+    limit,
+    tx
+  }: Parameters<DatasetDataRepository['listRebuildPage']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    // 先统一文档和断点的 ID 格式，避免字符串比较与 Mongo 主键排序不一致。
+    const collectionIds = ids.map((id) => EntityIdStringSchema.parse(id));
+    const after = cursor && {
+      collectionId: EntityIdStringSchema.parse(cursor.collectionId),
+      dataId: EntityIdStringSchema.parse(cursor.dataId)
+    };
+    const read = (pageIds: readonly string[], size: number, dataId?: string) =>
+      this.model
+        .find(
+          {
+            teamId: this.oid(teamId),
+            datasetId: this.oid(datasetId),
+            collectionId: buildEqOrInFilter(pageIds.map((id) => this.oid(id))),
+            ...(dataId && { _id: { $gt: this.oid(dataId) } }),
             ...buildRebuildableDataMatch(synonymVersion)
-          }
-        },
-        { $group: { _id: '$collectionId' } }
-      ],
-      readOpts
-    );
-    return this.parseList(rows, GroupIdAggRowSchema).map((row) => row._id);
+          },
+          { _id: 1, collectionId: 1 },
+          opts
+        )
+        .sort({ collectionId: 1, _id: 1 })
+        .limit(size)
+        .lean();
+
+    // 跨批先通过文档等值 + 分块主键范围定位断点。把两个游标拼成 $or 会重扫大文档前缀。
+    const continuing = after && collectionIds.includes(after.collectionId);
+    const rows = continuing ? await read([after.collectionId], limit, after.dataId) : [];
+    const rest = after ? collectionIds.filter((id) => id > after.collectionId) : collectionIds;
+    if (rows.length < limit && rest.length) rows.push(...(await read(rest, limit - rows.length)));
+    return rows.map((row) => this.parseRow(row, RebuildPageRowSchema));
   }
 
   async listRunnableIndexWork({
@@ -2223,14 +2236,14 @@ export class MongoDatasetDataRepository
   async markCollectionsRebuildPending({
     teamId,
     datasetId,
-    collectionIds,
+    dataIds,
     indexStatus,
     synonymVersion,
     tx
   }: {
     teamId: string;
     datasetId: string;
-    collectionIds: readonly string[];
+    dataIds: readonly string[];
     indexStatus:
       | DatasetDataIndexStageEnum.rebuildIndexPending
       | DatasetDataIndexStageEnum.rebuildSynonymPending;
@@ -2239,8 +2252,8 @@ export class MongoDatasetDataRepository
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    const collectionOids = this.validUniqueOids(collectionIds);
-    if (teamOid === null || datasetOid === null || collectionOids.length === 0) {
+    const dataOids = this.validUniqueOids(dataIds);
+    if (teamOid === null || datasetOid === null || dataOids.length === 0) {
       return 0;
     }
 
@@ -2248,7 +2261,7 @@ export class MongoDatasetDataRepository
       {
         teamId: teamOid,
         datasetId: datasetOid,
-        collectionId: buildEqOrInFilter(collectionOids),
+        _id: buildEqOrInFilter(dataOids),
         ...buildRebuildableDataMatch(synonymVersion)
       },
       {

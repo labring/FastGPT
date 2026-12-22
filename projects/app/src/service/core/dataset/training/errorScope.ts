@@ -11,53 +11,19 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { findDatasetCollectionsForVisibility } from '../collectionVisibleList';
 
-/** 从已鉴权的知识库取得异常查询范围，集合权限启用时显式限定可读文档。 */
-export const getDatasetTrainingErrorReadScope = async ({
-  teamId,
-  tmbId,
-  isRoot,
-  dataset
-}: Awaited<ReturnType<typeof authDataset>>) => {
-  const datasetId = String(dataset._id);
-  const scope = { teamId: String(teamId), datasetId };
-  if (
-    isRoot ||
-    dataset.collectionPermissionEnabled !== true ||
-    (await canShortCircuitCollectionPermission({ teamId, tmbId, datasetIds: [datasetId] }))
-  ) {
-    return scope;
-  }
-
-  const [collections, groups, orgIds] = await Promise.all([
-    findDatasetCollectionsForVisibility({ teamId, datasetId }),
-    getGroupsByTmbId({ tmbId, teamId }),
-    getOrgIdSetWithParentByTmbId({ tmbId, teamId })
-  ]);
-  const readableIds = await getReadableCollectionIds({
-    collections: collections.filter(({ type }) => type !== DatasetCollectionTypeEnum.folder),
-    teamId,
-    tmbId,
-    groupIds: groups.map(({ _id }) => String(_id)),
-    orgIds: Array.from(orgIds),
-    datasetPermission: dataset.permission.role,
-    collectionPermissionEnabled: true
-  });
-  return { ...scope, collectionIds: readableIds };
-};
-
-/** 从已鉴权的知识库取得批量重试范围，集合权限启用时显式限定可写文档。 */
-export const getDatasetTrainingWriteScope = async ({
-  teamId,
-  tmbId,
-  isRoot,
-  dataset
-}: Awaited<ReturnType<typeof authDataset>>): Promise<{
+/** 异常查询和批量重试共享目标库与候选文档，读、写分别按各自权限过滤。 */
+export const getDatasetTrainingErrorScope = async (
+  { tmbId, isRoot, dataset }: Awaited<ReturnType<typeof authDataset>>,
+  access: 'read' | 'write'
+): Promise<{
   teamId: string;
   datasetId: string;
   collectionIds?: string[];
 }> => {
+  // 跨团队管理时按已鉴权的知识库确定归属，操作人仍是登录成员。
+  const teamId = String(dataset.teamId);
   const datasetId = String(dataset._id);
-  const scope = { teamId: String(teamId), datasetId };
+  const scope = { teamId, datasetId };
   if (
     isRoot ||
     dataset.collectionPermissionEnabled !== true ||
@@ -72,13 +38,23 @@ export const getDatasetTrainingWriteScope = async ({
     getOrgIdSetWithParentByTmbId({ tmbId, teamId })
   ]);
   const documents = collections.filter(({ type }) => type !== DatasetCollectionTypeEnum.folder);
-  const permissionMap = await getCollectionPermissionMap({
+  const context = {
     collections: documents,
     teamId,
     tmbId,
     groupIds: groups.map(({ _id }) => String(_id)),
     orgIds: Array.from(orgIds)
-  });
+  };
+  if (access === 'read') {
+    const collectionIds = await getReadableCollectionIds({
+      ...context,
+      datasetPermission: dataset.permission.role,
+      collectionPermissionEnabled: true
+    });
+    return { ...scope, collectionIds };
+  }
+
+  const permissionMap = await getCollectionPermissionMap(context);
   const writableIds = documents
     .filter(({ _id }) => {
       const role = permissionMap.get(String(_id));

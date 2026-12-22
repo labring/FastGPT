@@ -1991,22 +1991,28 @@ export class MongoDatasetCollectionRepository
     }
   }
 
-  async disableImageIndexByDataset({
+  /** 首批使遗留 Worker 的执行权失效，保留旧账单供同义词复用。 */
+  async prepareRebuildCollections({
     teamId,
     datasetId,
+    ids,
+    disableImageIndex,
     tx
-  }: { teamId: string; datasetId: string } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    if (teamOid === null || datasetOid === null) {
-      return;
-    }
-
+  }: Parameters<DatasetCollectionRepository['prepareRebuildCollections']>[0]) {
+    const opts = this.txOpts(tx);
+    if (!ids.length) return;
     await this.model.updateMany(
-      { teamId: teamOid, datasetId: datasetOid },
-      { $set: { imageIndex: false } },
-      txOpts
+      {
+        teamId: this.oid(teamId),
+        datasetId: this.oid(datasetId),
+        _id: { $in: ids.map((id) => this.oid(id)) },
+        deleteTime: null
+      },
+      {
+        $unset: { 'training.runId': '', 'training.runningItems': '' },
+        ...(disableImageIndex ? { $set: { imageIndex: false } } : {})
+      },
+      opts
     );
   }
 
@@ -3436,43 +3442,34 @@ export class MongoDatasetCollectionRepository
     return this.parseNullable(row, DatasetCollectionTrainingAdmissionReadSchema);
   }
 
-  async listTrainingAdmissionsByIds({
+  async listRebuildCollections({
     teamId,
     datasetId,
-    ids,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    datasetId: string;
-    ids: readonly string[];
-  } & DbReadOptions): Promise<DatasetCollectionTrainingAdmissionDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const oids = this.validUniqueOids(ids);
-    if (teamOid === null || datasetOid === null || oids.length === 0) {
-      return [];
-    }
-
-    const results: DatasetCollectionTrainingAdmissionDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            teamId: teamOid,
-            datasetId: datasetOid,
-            _id: buildEqOrInFilter(chunk)
-          },
-          TRAINING_ADMISSION_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(docs, DatasetCollectionTrainingAdmissionReadSchema)) {
-        results.push(row);
-      }
-    }
-    return results;
+    collectionId,
+    inclusive,
+    limit,
+    tx
+  }: Parameters<DatasetCollectionRepository['listRebuildCollections']>[0]) {
+    const opts = this.readOpts({ tx, forcePrimary: true });
+    const rows = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          datasetId: this.oid(datasetId),
+          deleteTime: null,
+          ...(collectionId !== undefined
+            ? {
+                _id: inclusive ? { $gte: this.oid(collectionId) } : { $gt: this.oid(collectionId) }
+              }
+            : {})
+        },
+        TRAINING_ADMISSION_PROJECTION,
+        opts
+      )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return rows.map((row) => this.parseRow(row, DatasetCollectionTrainingAdmissionReadSchema));
   }
 
   async findActiveTrainingForReconcile({

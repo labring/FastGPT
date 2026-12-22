@@ -44,6 +44,7 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
   formatCollectionParamsByDataset: mockFormat
 }));
 vi.mock('@fastgpt/service/core/dataset/training/orchestration', () => ({
+  assertDatasetNotRebuilding: vi.fn(),
   ensureDatasetCollectionTraining: mockEnsure
 }));
 vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({

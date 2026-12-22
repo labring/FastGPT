@@ -1,10 +1,14 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { formatCollectionParamsByDataset } from '@fastgpt/service/core/dataset/collection/controller';
-import { ensureDatasetCollectionTraining } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  assertDatasetNotRebuilding,
+  ensureDatasetCollectionTraining
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   ChunkSettingsSchema,
   DatasetRetrainSettingsSchema
@@ -55,6 +59,7 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
 
   // 系统管理员可能跨团队操作。模型、训练账单和审计归属文档团队，审计操作人仍取登录成员。
   const teamId = String(collection.teamId);
+  await assertDatasetNotRebuilding({ teamId, datasetId: collection.datasetId });
   const modelAuthContext = await getDatasetModelAuthContext({
     dataset: collection.dataset,
     teamId,
@@ -107,7 +112,13 @@ async function handler(req: ApiRequestProps): Promise<ReTrainingCollectionRespon
         tx
       ),
     {
-      repos: [DatasetCollectionRepoToken, UsageRepoToken, UsageItemRepoToken, S3TtlRepoToken],
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        UsageRepoToken,
+        UsageItemRepoToken,
+        S3TtlRepoToken
+      ],
       timeoutScope: 'commit'
     }
   );

@@ -1,3 +1,4 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -137,7 +138,7 @@ type RebuildDatasetDataIndexesProps = {
 export class DatasetDataOperation {
   private readonly indexOperation: DatasetDataIndexOperation;
 
-  constructor(model?: EmbeddingModelDataType) {
+  constructor(private readonly model?: EmbeddingModelDataType) {
     this.indexOperation = new DatasetDataIndexOperation(model);
   }
 
@@ -239,11 +240,6 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
 
-    const assertSynonymContextCurrent = async () => {
-      if (!synonymContext) return;
-      if (await synonymContext.isCurrent()) return;
-      throw new Error('同义词配置已变化，请重试数据写入');
-    };
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const hasCreateS3Ttl =
       getChunkImageReferences([{ q: dataQ, a, imageId, indexes: results }]).size > 0 ||
@@ -251,6 +247,7 @@ export class DatasetDataOperation {
         isS3ObjectKey(imageId, 'dataset') &&
         isAuthorizedDatasetFileS3Key({ key: imageId, datasetId }));
     const createRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
       DatasetCollectionRepoToken,
       DatasetDataRepoToken,
       VectorTaskRepoToken,
@@ -275,6 +272,7 @@ export class DatasetDataOperation {
         });
         if (!active) throw DatasetErrEnum.unExistCollection;
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId: String(teamId),
           datasetId: String(datasetId),
           collectionId: String(collectionId),
@@ -301,7 +299,9 @@ export class DatasetDataOperation {
         });
         insertId = created._id;
 
-        await assertSynonymContextCurrent();
+        if (synonymContext && !(await synonymContext.isCurrent(activeTx))) {
+          throw new Error('同义词配置已变化，请重试数据写入');
+        }
         await persistChunkImageReferences({
           teamId: String(teamId),
           datasetId: String(datasetId),
@@ -428,7 +428,7 @@ export class DatasetDataOperation {
       getChunkImageReferences([{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }])
         .size > 0;
     const updateRepos: DialectAwareRepoToken[] = [
-      ...(!commit ? [DatasetCollectionRepoToken] : []),
+      ...(!commit ? [DatasetRepoToken, DatasetCollectionRepoToken] : []),
       DatasetDataRepoToken,
       ...(!commit && isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
       VectorTaskRepoToken,
@@ -442,13 +442,14 @@ export class DatasetDataOperation {
       fn: async (tx) => {
         if (!commit) {
           await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
             teamId,
             datasetId,
             collectionId,
             tx
           });
         }
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         const documentTraining =
@@ -633,7 +634,7 @@ export class DatasetDataOperation {
         ...(synonymContext ? [DatasetSynonymRepoToken] : [])
       ],
       fn: async (tx) => {
-        if (synonymContext && !(await synonymContext.isCurrent())) {
+        if (synonymContext && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
 
@@ -790,6 +791,7 @@ export class DatasetDataOperation {
         { q: nextQ, a: nextA, imageId: nextImageId, indexes: expectedMergedIndexes }
       ]).size > 0;
     const systemUpdateRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
       DatasetCollectionRepoToken,
       DatasetDataRepoToken,
       ...(isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
@@ -801,12 +803,13 @@ export class DatasetDataOperation {
     await runInTransaction(
       async (tx) => {
         await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
           teamId,
           datasetId,
           collectionId,
           tx
         });
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         // 手工新增会前插索引并更新分块时间。事务重试时也重新读取，只允许合并这类变化。
@@ -936,6 +939,7 @@ export class DatasetDataOperation {
     await this.commitDataWrite({
       tx,
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,
@@ -945,6 +949,7 @@ export class DatasetDataOperation {
       fn: async (activeTx) => {
         if (!tx) {
           await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
             teamId: String(data.teamId),
             datasetId: String(data.datasetId),
             collectionId: String(data.collectionId),

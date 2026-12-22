@@ -52,6 +52,7 @@ type DatasetPageContextType = {
   collectionFolderAccessMode?: FolderAccessMode;
 
   hasTrainingTask: boolean;
+  rebuild?: Awaited<ReturnType<typeof getDatasetTrainingQueue>>['rebuild'];
   isRefreshingStatus: boolean;
   refetchDatasetTraining: () => void;
 };
@@ -114,6 +115,7 @@ export const DatasetPageContextProvider = ({
   // dataset detail
   const [datasetDetail, setDatasetDetail] = useState(defaultDatasetDetail);
   const requestVersion = useRef(0);
+  const preparingDataset = useRef<string | undefined>(undefined);
   const [pendingSwitch, setPendingSwitch] = useState<DatasetPageContextType['permissionSwitch']>();
   const loadDatasetDetail = async (id: string) => {
     const version = ++requestVersion.current;
@@ -213,7 +215,7 @@ export const DatasetPageContextProvider = ({
 
   // 复用训练状态轮询，其他页面触发的权限切换也能被发现。仅在切换状态变化时刷新详情。
   const {
-    data: { hasTrainingTask = datasetDetail.hasTrainingTask } = {},
+    data: { hasTrainingTask = datasetDetail.hasTrainingTask, rebuild } = {},
     error: statusError,
     loading: isRefreshingStatus,
     run: refetchDatasetTraining
@@ -226,6 +228,7 @@ export const DatasetPageContextProvider = ({
         pendingSwitch?.phase !== 'submitting' &&
         datasetDetail._id === datasetId &&
         (checking ||
+          (preparingDataset.current === datasetId) !== Boolean(status.rebuild) ||
           status.collectionPermissionTask?.enable !==
             datasetDetail.collectionPermissionTask?.enable ||
           Boolean(status.collectionPermissionEnabled) !==
@@ -241,6 +244,8 @@ export const DatasetPageContextProvider = ({
           }
         }
       }
+      // 首次轮询可能先于详情返回。即使此时跳过详情刷新，也必须记住已看到的准备态。
+      preparingDataset.current = status.rebuild ? datasetId : undefined;
       return status;
     },
     {
@@ -305,6 +310,7 @@ export const DatasetPageContextProvider = ({
     collectionFolderAccessMode,
 
     hasTrainingTask,
+    rebuild,
     isRefreshingStatus,
     refetchDatasetTraining,
 

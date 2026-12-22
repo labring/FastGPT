@@ -1046,8 +1046,14 @@ export type DatasetCollectionRepository = {
       syncChildren: boolean;
     } & DbWriteOptions
   ) => Promise<void>;
-  disableImageIndexByDataset: (
-    params: { teamId: string; datasetId: string } & DbWriteOptions
+  /** 首批内撤销活跃文档的旧执行权，跳过软删。空列表不写入，非空时非法 ID 抛错。 */
+  prepareRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+      disableImageIndex: boolean;
+    } & DbWriteOptions
   ) => Promise<void>;
   ensureChunkImagePrefixId: (
     params: { teamId: string; datasetId: string; collectionId: string } & DbWriteOptions
@@ -1242,8 +1248,15 @@ export type DatasetCollectionRepository = {
   findTrainingAdmissionById: (
     params: { id: string; teamId: string; datasetId: string } & DbReadOptions
   ) => Promise<DatasetCollectionTrainingAdmissionDTO | null>;
-  listTrainingAdmissionsByIds: (
-    params: { teamId: string; datasetId: string; ids: readonly string[] } & DbReadOptions
+  /** 批次事务内按 ID 升序读取活跃文档。仅跨批文档包含游标，非法 ID 或坏行抛错。 */
+  listRebuildCollections: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId?: string;
+      inclusive: boolean;
+      limit: number;
+    } & Pick<DbReadOptions, 'tx'>
   ) => Promise<DatasetCollectionTrainingAdmissionDTO[]>;
   findActiveTrainingForReconcile: (
     params: { collectionId: string } & DbReadOptions

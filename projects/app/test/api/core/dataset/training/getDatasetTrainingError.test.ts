@@ -25,9 +25,10 @@ import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { Types } from '@fastgpt/service/common/mongo';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import { getFakeUsers, getRootUser } from '@test/datas/users';
+import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
 
@@ -106,6 +107,21 @@ describe('dataset training error list test', () => {
       code: 200,
       data: { hasError: false }
     });
+
+    // 同一篇受限文档，跨团队管理员通过鉴权后，异常标识、按库和按篇列表均应能定位。
+    const other = await getUser('training-error-admin');
+    const admin = { ...other, isRoot: true };
+    const denied = await Call(handler, { auth: other, body: { datasetId } });
+    expect(denied.error).toBe(DatasetErrEnum.unAuthDataset);
+    expect((await Call(hasErrorHandler, { auth: admin, query: { datasetId } })).data).toEqual({
+      hasError: true
+    });
+    for (const body of [{ datasetId }, { datasetId, collectionId: restricted._id }]) {
+      expect((await Call(handler, { auth: admin, body })).data).toMatchObject({
+        total: 1,
+        list: [{ collection: { collectionId: restricted._id }, errorCount: 2 }]
+      });
+    }
 
     await createError(String(readable._id), 'Readable source');
     const page = (collectionId?: string) =>

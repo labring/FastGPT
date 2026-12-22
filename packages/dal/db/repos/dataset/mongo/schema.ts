@@ -1,4 +1,4 @@
-import type { CollectionPermissionTask } from '../repo.type';
+import type { CollectionPermissionTask, DatasetRebuildTask } from '../repo.type';
 import { Schema } from 'mongoose';
 import {
   datasetModelSlotValues,
@@ -100,6 +100,7 @@ export type DatasetMongoDoc = {
   inheritPermission?: boolean | null;
   collectionPermissionEnabled?: boolean | null;
   collectionPermissionVersion?: number | null;
+  rebuildTask?: DatasetRebuildTask & { updatedAt: Date };
   collectionPermissionTask?: CollectionPermissionTask & { updatedAt: Date };
   syncScopeVersion?: number | null;
   vectorData?: DatasetVectorData | null;
@@ -224,6 +225,25 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
       type: Boolean,
       default: false
     },
+    rebuildTask: {
+      type: new Schema(
+        {
+          runId: String,
+          step: Number,
+          kind: String,
+          vectorModelId: String,
+          tmbId: String,
+          disableImageIndex: Boolean,
+          synonymVersion: Number,
+          collectionId: String,
+          dataId: String,
+          affectedDataCount: Number,
+          updatedAt: Date
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
     collectionPermissionTask: {
       type: new Schema(
         {
@@ -320,6 +340,13 @@ export const datasetMongoCollection = defineMongoCollection<DatasetMongoDoc>({
   datasource: 'main',
   schema: DatasetMongoSchema,
   indexes: [
+    {
+      key: { 'rebuildTask.updatedAt': 1 },
+      options: {
+        name: 'fg_dataset_rebuild_task',
+        partialFilterExpression: { 'rebuildTask.updatedAt': { $exists: true } }
+      }
+    },
     {
       key: { 'collectionPermissionTask.updatedAt': 1 },
       options: {

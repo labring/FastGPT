@@ -193,6 +193,8 @@
   "process.Index_Rebuild": "إعادة بناء الفهرس",
   "process.Vectorizing": "تحويل الفهرس إلى متجهات",
   "process.Waiting": "في الانتظار",
+  "rebuild_preparing": "جارٍ التحضير لإعادة بناء الفهرس. تم تحديد {{amount}} مقطع.",
+  "rebuild_waiting": "توقف التحضير. في انتظار الاستئناف التلقائي.",
   "rebuild_embedding_start_tip": "بدأ تبديل نموذج التضمين",
   "request_headers": "رؤوس الطلب، وسيُضاف 'Bearer ' تلقائيًا",
   "retain_collection": "ضبط معلمات الفهرسة",

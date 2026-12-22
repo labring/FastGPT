@@ -1,3 +1,8 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  lockDatasetCollectionForChunkWrite,
+  lockDatasetForIndexWrite
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
@@ -129,6 +134,7 @@ const retryDocumentTrainingItems = async ({
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return runInTransaction(
     async (tx) => {
+      await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
       const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
       const collection = await datasetCollectionRepo.lockTrainingForRetry({
         teamId: String(teamId),
@@ -253,6 +259,7 @@ const retryDocumentTrainingItems = async ({
     },
     {
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,
@@ -313,8 +320,8 @@ const executeCancelDocumentTrainingTask = async (
   tx: DbSession
 ): Promise<boolean> => {
   const { teamId, datasetId, collectionId } = scope;
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelIndex = cancelParse
     ? null
     : await datasetDataRepo.findTrainingTaskById({
@@ -343,6 +350,12 @@ const executeCancelDocumentTrainingTask = async (
     return false;
   }
 
+  // 排除重复取消后再加锁，以免刷新文档时间。取消解析仍允许退出同步清旧窗口。
+  if (cancelParse) {
+    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
+  } else {
+    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
+  }
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
   const parseAdmission = cancelParse
     ? await datasetCollectionRepo.findTrainingAdmissionById({
@@ -430,6 +443,7 @@ export const cancelDocumentTrainingTask = async (
     (activeTx) => executeCancelDocumentTrainingTask({ scope, taskId }, activeTx),
     {
       repos: [
+        DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetDataRepoToken,
         DatasetQaTrainingRepoToken,

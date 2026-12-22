@@ -264,7 +264,7 @@ describe('MongoIndexManager.syncModelIndexes', () => {
 });
 
 describe('dataset collection index consolidation', () => {
-  it('preserves existing indexes and adds partial indexes for training and deletion', async () => {
+  it('preserves existing indexes and adds indexes for rebuild, training and deletion', async () => {
     const datasetColCollection = coreMongoCollections.find(
       (item) => item.name === 'dataset_collections'
     );
@@ -287,7 +287,15 @@ describe('dataset collection index consolidation', () => {
     await MongoIndexManager.syncModelIndexes({ model, logger });
     const indexes = await model.collection.indexes();
     const names = new Set(indexes.map(({ name }) => name));
-    expect(names.size).toBe(15); // 11 条内置索引 + 3 条未自动删的旧索引 + 1 条客户索引。
+    // 除集合声明外，保留 Mongo 主键、3 条旧索引和 1 条客户索引。
+    expect(names.size).toBe(datasetColCollection!.indexes.length + 1 + 3 + 1);
+    const rebuildIndex = indexes.find(({ name }) => name === 'fg_dataset_col_rebuild_page');
+    expect(Object.entries(rebuildIndex?.key ?? {})).toEqual([
+      ['teamId', 1],
+      ['datasetId', 1],
+      ['deleteTime', 1],
+      ['_id', 1]
+    ]);
     expect(indexes).toContainEqual(
       expect.objectContaining({
         name: 'fg_dataset_col_pending_delete',

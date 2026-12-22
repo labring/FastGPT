@@ -403,7 +403,10 @@ export const getTrainingUsageItems = ({
 
 /** 文档账单绑定或追加工作时，在同一事务内按阶段和模型补齐预建明细。 */
 export const ensureTrainingUsageItems = async (
-  input: Parameters<typeof getTrainingUsageItems>[0],
+  input: TrainingUsageModelIds & { teamId: string } & (
+      | { usageId: string }
+      | { usageIds: readonly string[] }
+    ),
   tx?: DbSession
 ): Promise<void> => {
   if (!tx) {
@@ -412,33 +415,39 @@ export const ensureTrainingUsageItems = async (
     });
   }
   const teamId = String(input.teamId);
-  const usageId = String(input.usageId);
+  const ids = 'usageIds' in input ? input.usageIds : [input.usageId];
+  const usageIds = [...new Set(ids.map((id) => normalizeEntityId(String(id))))];
+  if (!usageIds.length) return;
+
   const usageItemRepo = injectRepo(UsageItemRepoToken);
-  const existing = await usageItemRepo.listTrainingKeysByUsageId({ teamId, usageId, tx });
-  const missing = getTrainingUsageItems({ ...input, teamId, usageId }).filter(
-    ({ itemType, modelId }) => {
-      const normalizedModelId = modelId !== undefined ? normalizeEntityId(modelId) : undefined;
-      return !existing.some(
-        (item) =>
-          item.itemType === itemType &&
-          (item.modelId !== undefined ? normalizeEntityId(item.modelId) : undefined) ===
-            normalizedModelId
-      );
-    }
-  );
-  if (missing.length > 0) {
-    // 读到缺项后先写父账单版本号（不改时间）；若结算已创建该明细，写冲突会让事务重读。
-    const matched = await injectRepo(UsageRepoToken).incrementPoints({
+  const keys = await usageItemRepo.listTrainingKeysByUsageIds({ teamId, usageIds, tx });
+  const existingByUsage = Map.groupBy(keys, (key) => key.usageId);
+
+  const missing = usageIds.flatMap((usageId) => {
+    const existing = existingByUsage.get(usageId) ?? [];
+    return getTrainingUsageItems({ ...input, teamId, usageId }).filter(
+      ({ itemType, modelId }) =>
+        !existing.some(
+          (item) => item.itemType === itemType && item.modelId === normalizeEntityId(modelId)
+        )
+    );
+  });
+  if (!missing.length) return;
+
+  // 仅锁有缺项的父账单，每张一次。并发结算若已创建明细，写冲突会让本批事务重读。
+  const parents = [...new Set(missing.map(({ usageId }) => usageId))];
+  const matched = await injectRepo(UsageRepoToken).bulkIncrementPoints({
+    items: parents.map((usageId) => ({
       teamId,
       usageId,
       totalPointsDelta: 0,
       bumpVersion: true,
-      touchTime: false,
-      tx
-    });
-    if (!matched) throw new Error('Document training usage no longer exists');
-    await usageItemRepo.createMany({ items: missing, tx });
-  }
+      touchTime: false
+    })),
+    tx
+  });
+  if (matched !== parents.length) throw new Error('Document training usage no longer exists');
+  await usageItemRepo.createMany({ items: missing, tx });
 };
 
 export const createTrainingUsage = async ({

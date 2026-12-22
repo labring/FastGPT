@@ -192,6 +192,8 @@
   "process.Index_Rebuild": "Dizini yeniden oluşturma",
   "process.Vectorizing": "Dizin vektörleştirme",
   "process.Waiting": "Sırada",
+  "rebuild_preparing": "Dizin yeniden oluşturma hazırlığı sürüyor. {{amount}} parça işaretlendi.",
+  "rebuild_waiting": "Hazırlık durdu. Otomatik kurtarma bekleniyor.",
   "rebuild_embedding_start_tip": "Embedding modeli değiştirme görevi başladı",
   "request_headers": "İstek başlığı parametreleri, Bearer otomatik eklenir",
   "retain_collection": "Dizinleme parametrelerini ayarla",

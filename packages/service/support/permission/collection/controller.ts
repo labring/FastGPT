@@ -636,7 +636,12 @@ export async function createCollectionPermissionsBatch({
   }
 
   for (const [datasetId, items] of byDataset) {
-    const enabled = await lockDatasetCollectionPermissionState({ teamId, datasetId, tx });
+    const enabled = await lockDatasetCollectionPermissionState({
+      teamId,
+      datasetId,
+      tx,
+      creating: true
+    });
     if (!enabled) {
       if (items.some((item) => item.inheritPermission === false))
         throw DatasetErrEnum.collectionPermissionDisabled;

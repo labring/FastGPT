@@ -58,6 +58,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
     loadDatasetDetail,
     updateDataset,
     hasTrainingTask,
+    rebuild,
     refreshCollectionList
   } = useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
@@ -181,6 +182,9 @@ const Info = ({ datasetId }: { datasetId: string }) => {
         refetchDatasetTraining();
         loadDatasetDetail(datasetId);
       },
+      onError() {
+        refetchDatasetTraining();
+      },
       successToast: t('dataset:rebuild_embedding_start_tip'),
       errorToast: t('common:update_failed')
     }
@@ -276,6 +280,13 @@ const Info = ({ datasetId }: { datasetId: string }) => {
               {t('common:core.ai.model.Vector Model')}
             </FormLabel>
           </Flex>
+          {rebuild && (
+            <Box role="status" fontSize="xs" color="myGray.600" mt={1}>
+              {Date.now() - new Date(rebuild.updatedAt).getTime() >= 600000
+                ? t('dataset:rebuild_waiting')
+                : t('dataset:rebuild_preparing', { amount: rebuild.affectedDataCount })}
+            </Box>
+          )}
           <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
             <AIModelSelector
               modelType={ModelTypeEnum.embedding}

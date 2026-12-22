@@ -1,3 +1,4 @@
+import { ApiHttpError } from '../../../common/http/apiError';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -47,6 +48,7 @@ export const getDatasetCollectionPermissionEnabled = async ({
  * 锁仅覆盖调用方事务，按 dataset 一次获取，不按 collection 查询。
  */
 export const lockDatasetCollectionPermissionState = async ({
+  creating,
   teamId,
   datasetId,
   tx
@@ -54,6 +56,7 @@ export const lockDatasetCollectionPermissionState = async ({
   teamId: string;
   datasetId: string;
   tx: DbSession;
+  creating?: boolean;
 }): Promise<boolean> => {
   const dataset = await injectRepo(DatasetRepoToken).lockCollectionPermissionFlag({
     datasetId: String(datasetId),
@@ -61,6 +64,9 @@ export const lockDatasetCollectionPermissionState = async ({
     tx
   });
   if (!dataset) throw DatasetErrEnum.unExist;
+  // 新文档必须和重建登记互斥。移动和删除不产生新分块，仍沿用权限开关的限制。
+  if (creating && dataset.rebuilding)
+    throw new ApiHttpError(409, 'Dataset index rebuild in progress');
   if (dataset.collectionPermissionTask) throw DatasetErrEnum.collectionPermissionBusy;
   return dataset.collectionPermissionEnabled === true;
 };

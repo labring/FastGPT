@@ -193,6 +193,8 @@
   "process.Index_Rebuild": "索引重建",
   "process.Vectorizing": "索引向量化",
   "process.Waiting": "排隊中",
+  "rebuild_preparing": "正在準備重建索引，已標記 {{amount}} 個分塊",
+  "rebuild_waiting": "準備進度已停滯，等待自動恢復",
   "rebuild_embedding_start_tip": "切換索引模型任務已開始",
   "request_headers": "請求頭",
   "retain_collection": "調整訓練參數",

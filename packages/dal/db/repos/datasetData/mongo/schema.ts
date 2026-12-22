@@ -170,6 +170,10 @@ const DatasetDataMongoSchema = new Schema<DatasetDataMongoDoc>(
 );
 
 const DATASET_DATA_STATIC_INDEXES: readonly MongoCollectionIndexDef[] = [
+  {
+    key: { teamId: 1, datasetId: 1, collectionId: 1, _id: 1 },
+    options: { name: 'fg_dataset_data_rebuild_page' }
+  },
   // list collection and count data; list data; delete collection(relate data)
   {
     key: {

@@ -41,6 +41,7 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
 
 const USAGE_ITEM_TRAINING_KEY_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   _id: 0,
+  usageId: 1,
   itemType: 1,
   modelId: 1
 };
@@ -237,27 +238,26 @@ export class UsageItemMongoRepository
     return rows;
   }
 
-  async listTrainingKeysByUsageId({
+  async listTrainingKeysByUsageIds({
     teamId,
-    usageId,
+    usageIds,
     tx,
     useReadReplica
-  }: { teamId: string; usageId: string } & DbReadOptions): Promise<UsageItemTrainingKeyDTO[]> {
+  }: Parameters<UsageItemRepository['listTrainingKeysByUsageIds']>[0]): Promise<
+    UsageItemTrainingKeyDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
-    const usageOid = this.tryOid(usageId);
-    if (teamOid === null || usageOid === null) {
-      return [];
-    }
+    if (teamOid === null) return [];
 
-    const docs = await this.model
-      .find({ teamId: teamOid, usageId: usageOid }, USAGE_ITEM_TRAINING_KEY_PROJECTION, readOpts)
-      .lean();
-
-    return this.parseList(
-      docs.map((doc) => normalizeMongoNumericFields(doc, ['itemType'])),
-      UsageItemTrainingKeyReadSchema
-    );
+    return this.findManyByInChunks({
+      values: this.validUniqueOids(usageIds),
+      buildFilter: (usageId) => ({ teamId: teamOid, usageId }),
+      projection: USAGE_ITEM_TRAINING_KEY_PROJECTION,
+      transformRaw: (doc) => normalizeMongoNumericFields(doc, ['itemType']),
+      readSchema: UsageItemTrainingKeyReadSchema,
+      readOpts
+    });
   }
 
   async incrementOne({

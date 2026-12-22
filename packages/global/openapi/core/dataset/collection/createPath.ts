@@ -71,6 +71,9 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
         200: {
           description: '重训任务已提交，返回原集合 ID',
           content: { 'application/json': { schema: ReTrainingCollectionResponseSchema } }
+        },
+        409: {
+          description: '知识库正在准备索引重建，请在准备完成后重试'
         }
       }
     }
@@ -194,6 +197,9 @@ export const DatasetCollectionCreatePath: OpenAPIPath = {
               schema: CreateCollectionWithResultResponseSchema
             }
           }
+        },
+        409: {
+          description: '知识库正在准备索引重建，请在准备完成后重试'
         }
       }
     }
