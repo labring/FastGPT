@@ -62,6 +62,7 @@ import { countDatasetDataDocs, insertDatasetDataDocs } from '@test/utils/dataset
 
 const hybridObTables = [
   's3_ttls',
+  'app_chat_logs',
   'chats',
   'chatitems',
   'chat_item_responses',
@@ -639,11 +640,14 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
 
     const assertChatRoundTxCalls = (
       calls: typeof txCalls,
-      { expectS3Ttl }: { expectS3Ttl: boolean }
+      { expectS3Ttl, expectHybridOb }: { expectS3Ttl: boolean; expectHybridOb: boolean }
     ) => {
-      expect(calls).toHaveLength(2);
-      calls.forEach((call) => {
-        expect(call.options).not.toHaveProperty('dialect');
+      // PR OB-7（#9137）已将 AppChatLog 接入 OceanBase：混合模式下 finalizeChatRound 末尾的
+      // pushAppChatLogRound 会以显式 `{ dialect: 'oceanbase' }` 自开隐式事务写 app_chat_logs；
+      // 此处仍校验 preChatRound / finalizeChatRound 主事务（无显式 dialect）的 S3Ttl 仓储声明。
+      const roundCalls = calls.filter((call) => call.options.dialect === undefined);
+      expect(roundCalls).toHaveLength(2);
+      roundCalls.forEach((call) => {
         expect(call.callbackRan).toBe(true);
         if (expectS3Ttl) {
           expect(call.repos).toContain(S3TtlRepoToken);
@@ -651,6 +655,20 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
           expect(call.repos).not.toContain(S3TtlRepoToken);
         }
       });
+
+      if (expectHybridOb) {
+        const appChatLogCalls = calls.filter((call) => call.options.dialect === 'oceanbase');
+        expect(appChatLogCalls).toHaveLength(1);
+        expect(appChatLogCalls[0]?.options).toMatchObject({
+          dialect: 'oceanbase',
+          datasource: 'log'
+        });
+        expect(appChatLogCalls[0]?.callbackRan).toBe(true);
+        expect(appChatLogCalls[0]?.error).toBeUndefined();
+        expect(appChatLogCalls[0]?.repos).toEqual([]);
+      } else {
+        expect(calls).toHaveLength(2);
+      }
     };
 
     // 真实 SeekDB 混合模式下：PR OB-16 已将 chat 域 5 表全部接入 OceanBase，
@@ -672,7 +690,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
           dataId: createEntityId(),
           value: [{ text: { content: 'hello' } }]
         });
-        assertChatRoundTxCalls(obTextTxCalls, { expectS3Ttl: false });
+        assertChatRoundTxCalls(obTextTxCalls, { expectS3Ttl: false, expectHybridOb: true });
         expect(
           await injectRepo(ChatItemRepoToken).countByChat({
             sourceType: ChatSourceTypeEnum.app,
@@ -697,7 +715,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
             }
           ]
         });
-        assertChatRoundTxCalls(obFileTxCalls, { expectS3Ttl: true });
+        assertChatRoundTxCalls(obFileTxCalls, { expectS3Ttl: true, expectHybridOb: true });
         expect(
           await injectRepo(ChatItemRepoToken).countByChat({
             sourceType: ChatSourceTypeEnum.app,
@@ -721,7 +739,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       dataId: createEntityId(),
       value: [{ text: { content: 'hello' } }]
     });
-    assertChatRoundTxCalls(mongoTextTxCalls, { expectS3Ttl: false });
+    assertChatRoundTxCalls(mongoTextTxCalls, { expectS3Ttl: false, expectHybridOb: false });
     expect(await countChatItemDocs({ chatId: mongoTextChatId })).toBe(2);
 
     const mongoFileChatId = createEntityId();
@@ -739,7 +757,7 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
         }
       ]
     });
-    assertChatRoundTxCalls(mongoFileTxCalls, { expectS3Ttl: true });
+    assertChatRoundTxCalls(mongoFileTxCalls, { expectS3Ttl: true, expectHybridOb: false });
     expect(await countChatItemDocs({ chatId: mongoFileChatId })).toBe(2);
     await expect(
       injectRepo(S3TtlRepoToken).findPendingKeys({
