@@ -457,7 +457,10 @@ describe('ChatRepository live contract', () => {
               title: input.title ?? '',
               custom_title: input.customTitle ?? null,
               welcome_text: input.welcomeText ?? null,
-              publish_source_type: input.publishSourceType ?? null,
+              publish_source_type:
+                input.publishSourceType !== null && input.publishSourceType !== undefined
+                  ? Buffer.from(input.publishSourceType, 'utf8')
+                  : null,
               publish_source_id: input.publishSourceId ?? null,
               top: input.top ? 1 : 0,
               create_time: input.createTime ?? null,
@@ -1782,6 +1785,28 @@ describe('ChatRepository live contract', () => {
             expect(filteredPlan.explain.usesIndex(testCase.indexName), testCase.label).toBe(true);
           }
 
+          const cursorTmbFilter: ChatAppLogFilter = {
+            ...filter,
+            tmbIds: [tmbId],
+            cursor: {
+              id: createEntityId(),
+              timestamp: now.getTime()
+            }
+          };
+          const cursorListPlan = await captureAndExplainMongoQuery({
+            model,
+            method: 'find',
+            run: () =>
+              repo.listAppLogsPage({
+                filter: cursorTmbFilter,
+                sort: { updateTime: -1 },
+                limit: 3
+              })
+          });
+          expect(cursorListPlan.explain.hasCollscan).toBe(false);
+          expect(cursorListPlan.explain.hasSort).toBe(false);
+          expect(cursorListPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
+
           const exportFilteredPlan = await captureAndExplainMongoQuery({
             model,
             method: 'find',
@@ -1800,6 +1825,23 @@ describe('ChatRepository live contract', () => {
           expect(
             exportFilteredPlan.explain.usesIndex('appId_1_hasGoodFeedback_1_updateTime_-1')
           ).toBe(true);
+
+          const exportCursorPlan = await captureAndExplainMongoQuery({
+            model,
+            method: 'find',
+            run: async () => {
+              const stream = repo.openAppLogExportStream({
+                filter: cursorTmbFilter,
+                needVersionName: false,
+                needVariables: false,
+                batchSize: 2
+              });
+              await Array.fromAsync(stream);
+            }
+          });
+          expect(exportCursorPlan.explain.hasCollscan).toBe(false);
+          expect(exportCursorPlan.explain.hasSort).toBe(false);
+          expect(exportCursorPlan.explain.usesIndex('appId_1_tmbId_1_updateTime_-1')).toBe(true);
 
           const historyPlan = await captureAndExplainMongoQuery({
             model,
@@ -1933,7 +1975,84 @@ describe('ChatRepository live contract', () => {
               now
             }
           });
+          const explainShareId = createEntityId();
+          await repo.createPublishSourceChat({
+            data: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: appId,
+              chatId: 'explain-share-chat',
+              teamId,
+              tmbId,
+              publishSource: { type: ChatSourceEnum.share, id: explainShareId },
+              source: ChatSourceEnum.share,
+              outLinkUid: 'explain-share-uid',
+              now
+            }
+          });
+          // Seed sibling rows sharing (app_id, out_link_uid) outside filter window so CBO prefers fg_chats_pub_outlink_utime.
+          const pubOutlinkNoiseRows = Array.from({ length: 40 }, (_, i) => ({
+            _id: createEntityId(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            app_id: appId,
+            source_type: ChatSourceTypeEnum.app,
+            chat_id: Buffer.from(`pub-noise-${i}`, 'utf8'),
+            source: ChatSourceEnum.share,
+            title: '',
+            custom_title: null,
+            welcome_text: null,
+            publish_source_type: Buffer.from(ChatSourceEnum.share, 'utf8'),
+            publish_source_id: createEntityId(),
+            out_link_uid: Buffer.from('explain-share-uid', 'utf8'),
+            top: 0,
+            create_time: new Date(now.getTime() - 10 * HOUR_MS),
+            update_time: new Date(now.getTime() - 10 * HOUR_MS),
+            delete_time: null,
+            error_count: 0,
+            summary_llm_input_tokens: 0,
+            summary_llm_output_tokens: 0
+          }));
+          await obDb.insertInto(ChatTableName).values(pubOutlinkNoiseRows).execute();
           await sql`ANALYZE TABLE chats`.execute(obDb);
+
+          const extractTopLevelUpdateTimeLeParams = (q: {
+            sql: string;
+            parameters: readonly unknown[];
+          }): Date[] => {
+            const matched: Date[] = [];
+            let paramIdx = 0;
+            let parenDepth = 0;
+            let inSingleQuote = false;
+            const text = q.sql;
+            for (let i = 0; i < text.length; i += 1) {
+              const ch = text[i];
+              if (inSingleQuote) {
+                if (ch === "'") {
+                  if (text[i + 1] === "'") {
+                    i += 1;
+                  } else {
+                    inSingleQuote = false;
+                  }
+                }
+                continue;
+              }
+              if (ch === "'") {
+                inSingleQuote = true;
+              } else if (ch === '(') {
+                parenDepth += 1;
+              } else if (ch === ')') {
+                parenDepth = Math.max(0, parenDepth - 1);
+              } else if (ch === '?') {
+                const before = text.slice(Math.max(0, i - 32), i);
+                if (parenDepth === 0 && /`update_time`\s*<=\s*$/i.test(before)) {
+                  const val = q.parameters[paramIdx];
+                  if (val instanceof Date) matched.push(val);
+                }
+                paramIdx += 1;
+              }
+            }
+            return matched;
+          };
 
           const capture = createOceanBaseExplainCapture({
             executor: obDb,
@@ -1943,6 +2062,122 @@ describe('ChatRepository live contract', () => {
           let publishGuard: Awaited<ReturnType<typeof repo.findPublishSourceGuardBySourceChatId>> =
             null;
           const cleanupSampleId = pendingCleanupRows[0]!.cleanup_id;
+          const exportEndDate = new Date(now.getTime() + 60_000);
+          const exportExplainFilter: ChatAppLogFilter = {
+            ...filter,
+            dateEnd: exportEndDate
+          };
+          const multiExportTmbIds = [tmbId, ...Array.from({ length: 500 }, () => createEntityId())];
+
+          let singleExportRows: Awaited<
+            ReturnType<
+              typeof Array.fromAsync<
+                Awaited<ReturnType<typeof repo.openAppLogExportStream>> extends AsyncIterable<
+                  infer R
+                >
+                  ? R
+                  : never
+              >
+            >
+          > = [];
+          const singleExportCaptured = await capture.captureNonTx(async () => {
+            singleExportRows = await Array.fromAsync(
+              repo.openAppLogExportStream({
+                filter: exportExplainFilter,
+                needVersionName: false,
+                needVariables: false,
+                limit: 5,
+                batchSize: 2
+              })
+            );
+          });
+          expect(singleExportRows.length).toBeGreaterThanOrEqual(3);
+          const singleCursorTime = singleExportRows[1]!.updateTime!;
+          expect(singleCursorTime.getTime()).toBeLessThan(exportEndDate.getTime());
+          expect(singleExportCaptured.length).toBeGreaterThanOrEqual(2);
+          expect(
+            extractTopLevelUpdateTimeLeParams(singleExportCaptured[1]!).map((d) => d.getTime())
+          ).toContain(singleCursorTime.getTime());
+          const singleExportPlans = await capture.explainQueries(singleExportCaptured);
+          for (const { sql: qSql, plan } of singleExportPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_app_utime_id/i);
+          }
+
+          let multiExportRows: typeof singleExportRows = [];
+          const multiExportCaptured = await capture.captureNonTx(async () => {
+            multiExportRows = await Array.fromAsync(
+              repo.openAppLogExportStream({
+                filter: { ...exportExplainFilter, tmbIds: multiExportTmbIds },
+                needVersionName: false,
+                needVariables: false,
+                limit: 5,
+                batchSize: 2
+              })
+            );
+          });
+          expect(multiExportRows.length).toBeGreaterThanOrEqual(3);
+          const multiCursorTime = multiExportRows[1]!.updateTime!;
+          expect(multiCursorTime.getTime()).toBeLessThan(exportEndDate.getTime());
+          const multiContinuationQuery = multiExportCaptured.find(({ sql: qSql }) =>
+            /`update_time`\s*<=\s*\?\s+and\s+\(`update_time`\s*<\s*\?/i.test(qSql)
+          );
+          expect(multiContinuationQuery).toBeDefined();
+          expect(
+            extractTopLevelUpdateTimeLeParams(multiContinuationQuery!).map((d) => d.getTime())
+          ).toContain(multiCursorTime.getTime());
+          const multiExportPlans = await capture.explainQueries(multiExportCaptured);
+          for (const { sql: qSql, plan } of multiExportPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_app_utime_id|fg_chats_app_tmb_utime/i);
+          }
+
+          const expiredCleanupCaptured = await capture.captureNonTx(async () => {
+            const exp1 = await repo.listExpiredForCleanup({ teamId, before: now, limit: 1 });
+            expect(exp1).toHaveLength(1);
+            expiredBatch = exp1;
+            const exp2 = await repo.listExpiredForCleanup({
+              teamId,
+              before: now,
+              after: { _id: exp1[0]!._id, updateTime: exp1[0]!.updateTime },
+              limit: 1
+            });
+            expect(exp2).toHaveLength(1);
+          });
+          expect(expiredCleanupCaptured).toHaveLength(2);
+          expect(expiredBatch[0]!.updateTime.getTime()).toBeLessThan(now.getTime());
+          expect(
+            extractTopLevelUpdateTimeLeParams(expiredCleanupCaptured[1]!).map((d) => d.getTime())
+          ).toContain(expiredBatch[0]!.updateTime.getTime());
+          const expiredCleanupPlans = await capture.explainQueries(expiredCleanupCaptured);
+          for (const { sql: qSql, plan } of expiredCleanupPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_retention_cursor/i);
+          }
+
+          const publishHistoryCaptured = await capture.captureNonTx(async () => {
+            const pubHistory = await repo.listHistoryPage({
+              scope: {
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: appId,
+                publishSourceType: ChatSourceEnum.share,
+                publishSourceId: explainShareId,
+                outLinkUid: 'explain-share-uid'
+              },
+              limit: 5
+            });
+            expect(pubHistory.total).toBe(1);
+            expect(pubHistory.list.map((item) => item.chatId)).toEqual(['explain-share-chat']);
+          });
+          expect(publishHistoryCaptured[0]!.sql).not.toMatch(
+            /CAST\(`?publish_source_type`?\s+AS\s+BINARY\)/i
+          );
+          const publishHistoryPlans = await capture.explainQueries(publishHistoryCaptured);
+          for (const { sql: qSql, plan } of publishHistoryPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, qSql).toMatch(/fg_chats_pub_outlink_utime/i);
+          }
+
           const nonTxCaptured = await capture.captureNonTx(async () => {
             expect(
               await repo.listAppLogsPage({ filter, sort: { updateTime: -1, _id: -1 }, limit: 2 })
@@ -1975,18 +2210,8 @@ describe('ChatRepository live contract', () => {
                 limit: 2
               })
             ).toHaveLength(1);
-            // 6 log-chat-* + 101 pendingCleanupRows + 2 expired-page-* share appId inside the time window.
-            expect(await repo.countAppLogs({ filter })).toBe(109);
-            const exported = await Array.fromAsync(
-              repo.openAppLogExportStream({
-                filter,
-                needVersionName: false,
-                needVariables: false,
-                limit: 5,
-                batchSize: 2
-              })
-            );
-            expect(exported.length).toBeGreaterThanOrEqual(3);
+            // 6 log-chat-* + 101 pendingCleanupRows + 2 expired-page-* + 1 explain-share-chat + 40 pubOutlinkNoiseRows share appId inside the time window.
+            expect(await repo.countAppLogs({ filter })).toBe(150);
             expect(
               await repo.listHistoryPage({
                 scope: { sourceType: ChatSourceTypeEnum.app, sourceId: appId, teamId, tmbId },
@@ -2077,16 +2302,6 @@ describe('ChatRepository live contract', () => {
                 cleanupId: cleanupSampleId
               })
             ).toHaveLength(1);
-            const exp1 = await repo.listExpiredForCleanup({ teamId, before: now, limit: 1 });
-            expect(exp1).toHaveLength(1);
-            expiredBatch = exp1;
-            const exp2 = await repo.listExpiredForCleanup({
-              teamId,
-              before: now,
-              after: { _id: exp1[0]!._id, updateTime: exp1[0]!.updateTime },
-              limit: 1
-            });
-            expect(exp2).toHaveLength(1);
             const pendingBatches = await Array.fromAsync(repo.iteratePendingCleanups(0));
             expect(pendingBatches).toHaveLength(101);
             await repo.listTeamIdsUpdatedBefore({ before: now });
@@ -2285,21 +2500,7 @@ describe('ChatRepository live contract', () => {
           const tablePlans = plans.filter(
             ({ sql: qSql }) => !/^\s*select\s+utc_timestamp\(/i.test(qSql)
           );
-          expect(tablePlans.length).toBeGreaterThanOrEqual(43);
-
-          // Verify export stream page 2+ and listExpiredForCleanup page 2+ push down top-level update_time <= ?.
-          const exportCursorQueries = tablePlans.filter(
-            ({ sql: qSql }) =>
-              /^\s*select\b/i.test(qSql) &&
-              /`update_time`\s*<=\s*\?\s+and\s+\(`update_time`\s*<\s*\?/i.test(qSql)
-          );
-          expect(exportCursorQueries.length).toBeGreaterThanOrEqual(1);
-          const expiredCursorQueries = tablePlans.filter(({ sql: qSql }) =>
-            /`team_id`\s*=\s*\?\s+and\s+`update_time`\s*<\s*\?[\s\S]*`update_time`\s*<=\s*\?/i.test(
-              qSql
-            )
-          );
-          expect(expiredCursorQueries.length).toBeGreaterThanOrEqual(1);
+          expect(tablePlans.length).toBeGreaterThanOrEqual(39);
 
           for (const { sql: qSql, plan } of tablePlans) {
             expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
@@ -2361,7 +2562,7 @@ describe('ChatRepository live contract', () => {
             expect(plan, qSql).toMatch(expectedIndex);
           }
         }
-      });
+      }, 120_000);
 
       it('supports 1024-char outLinkUid, trailing-space chatId uniqueness, history intersection/tie-break, and CAS unique conflict parity', async () => {
         const teamId = createEntityId();
@@ -2526,7 +2727,7 @@ describe('ChatRepository live contract', () => {
         });
         expect(earlierEnd).toEqual({ list: [], total: 0 });
 
-        // Must-Fix 7b: same-ms updateTime tie-breaking uses _id DESC on both engines.
+        // Must-Fix 7b: same-ms updateTime tie-breaking uses _id DESC on both engines (same params, same order).
         const tiePage = await repo.listHistoryPage({
           scope: {
             sourceType: ChatSourceTypeEnum.app,
@@ -2539,18 +2740,147 @@ describe('ChatRepository live contract', () => {
           limit: 2
         });
         expect(tiePage.total).toBe(2);
-        if (backend.dialect === 'oceanbase') {
-          expect(tiePage.list.map((item) => item.chatId)).toEqual([
-            'hist-tie-high',
-            'hist-tie-low'
-          ]);
-        } else {
-          // Mongo preserves legacy { top: -1, updateTime: -1 } index order without adding a shadow _id index.
-          expect(tiePage.list.map((item) => item.chatId).sort()).toEqual([
-            'hist-tie-high',
-            'hist-tie-low'
-          ]);
+        expect(tiePage.list.map((item) => item.chatId)).toEqual(['hist-tie-high', 'hist-tie-low']);
+
+        // Split-boundary same-ms history coverage: pinned (top: true), unpinned (top: false), and missing top.
+        const splitHistAppId = createEntityId();
+        const splitHistTime = new Date('2026-10-12T10:00:00.000Z');
+        const splitNewerTime = new Date('2026-10-12T10:01:00.000Z');
+        const splitOlderTime = new Date('2026-10-12T09:59:00.000Z');
+        const splitInsertOrder = [3, 6, 1, 5, 2, 4];
+        const insertRawHistoryRow = async (opts: {
+          id: string;
+          chatId: string;
+          top?: boolean | null;
+          updateTime: Date;
+        }) => {
+          if (backend.dialect === 'mongo') {
+            await ctx.insertRawRow({
+              table: ChatCollectionName,
+              row: {
+                _id: new Types.ObjectId(opts.id),
+                teamId: new Types.ObjectId(teamId),
+                tmbId: new Types.ObjectId(tmbId),
+                appId: new Types.ObjectId(splitHistAppId),
+                sourceType: ChatSourceTypeEnum.app,
+                chatId: opts.chatId,
+                source: ChatSourceEnum.online,
+                title: opts.chatId,
+                ...(opts.top !== undefined ? { top: opts.top } : {}),
+                createTime: opts.updateTime,
+                updateTime: opts.updateTime,
+                deleteTime: null
+              }
+            });
+          } else {
+            await ctx.insertRawRow({
+              table: ChatTableName,
+              row: {
+                _id: opts.id,
+                team_id: teamId,
+                tmb_id: tmbId,
+                app_id: splitHistAppId,
+                source_type: ChatSourceTypeEnum.app,
+                chat_id: Buffer.from(opts.chatId, 'utf8'),
+                source: ChatSourceEnum.online,
+                title: opts.chatId,
+                top: opts.top === true ? 1 : opts.top === false ? 0 : null,
+                create_time: opts.updateTime,
+                update_time: opts.updateTime,
+                delete_time: null
+              }
+            });
+          }
+        };
+        await insertRawHistoryRow({
+          id: '691000000000000000000091',
+          chatId: 'pin-newer',
+          top: true,
+          updateTime: splitNewerTime
+        });
+        for (const n of splitInsertOrder) {
+          await insertRawHistoryRow({
+            id: `69100000000000000000001${n}`,
+            chatId: `pin-tie-${n}`,
+            top: true,
+            updateTime: splitHistTime
+          });
         }
+        await insertRawHistoryRow({
+          id: '691000000000000000000092',
+          chatId: 'pin-older',
+          top: true,
+          updateTime: splitOlderTime
+        });
+        for (const n of splitInsertOrder) {
+          await insertRawHistoryRow({
+            id: `69100000000000000000002${n}`,
+            chatId: `unpin-tie-${n}`,
+            top: false,
+            updateTime: splitHistTime
+          });
+        }
+        for (const n of splitInsertOrder) {
+          await insertRawHistoryRow({
+            id: `69100000000000000000003${n}`,
+            chatId: `missing-top-${n}`,
+            updateTime: splitHistTime
+          });
+        }
+        const expectedHistOrder = [
+          'pin-newer',
+          'pin-tie-6',
+          'pin-tie-5',
+          'pin-tie-4',
+          'pin-tie-3',
+          'pin-tie-2',
+          'pin-tie-1',
+          'pin-older',
+          'unpin-tie-6',
+          'unpin-tie-5',
+          'unpin-tie-4',
+          'unpin-tie-3',
+          'unpin-tie-2',
+          'unpin-tie-1',
+          'missing-top-6',
+          'missing-top-5',
+          'missing-top-4',
+          'missing-top-3',
+          'missing-top-2',
+          'missing-top-1'
+        ];
+        const histPagesCollected: string[] = [];
+        for (let offset = 0; offset < expectedHistOrder.length; offset += 2) {
+          const page = await repo.listHistoryPage({
+            scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
+            offset,
+            limit: 2
+          });
+          expect(page.total).toBe(expectedHistOrder.length);
+          histPagesCollected.push(...page.list.map((item) => item.chatId));
+        }
+        expect(histPagesCollected).toEqual(expectedHistOrder);
+        // Single tie-group strictly inside both leftSplit and rightSplit (firstKey === lastKey).
+        const innerPinTie = await repo.listHistoryPage({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
+          offset: 3,
+          limit: 2
+        });
+        expect(innerPinTie.list.map((item) => item.chatId)).toEqual(['pin-tie-4', 'pin-tie-3']);
+        // Window spanning leftSplit + middle group + rightSplit.
+        const crossGroupHist = await repo.listHistoryPage({
+          scope: { sourceType: ChatSourceTypeEnum.app, sourceId: splitHistAppId, teamId, tmbId },
+          offset: 5,
+          limit: 6
+        });
+        expect(crossGroupHist.list.map((item) => item.chatId)).toEqual([
+          'pin-tie-2',
+          'pin-tie-1',
+          'pin-older',
+          'unpin-tie-6',
+          'unpin-tie-5',
+          'unpin-tie-4'
+        ]);
 
         // Must-Fix 7c: compareAndSetPublishSource maps target collision to DbUniqueConflictError on both engines.
         const guard = await repo.findPublishSourceGuardBySourceChatId({
@@ -3519,101 +3849,173 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(Object.hasOwn(byChatId.get('three-missing')!, 'metadata')).toBe(false);
         }
 
-        // 2. Must-Fix 3: same-millisecond log ordering with out-of-order _id inserts (2,5,1,4,3,6).
+        // 2. Must-Fix 2: same-millisecond log ordering with non-monotonic _id inserts (3,6,1,5,2,4) & ascending (11..16).
         const sortAppId = createEntityId();
-        const insertOrder = [2, 5, 1, 4, 3, 6];
-        const makeId = (n: number) => `69000000000000000000000${n}`;
-        for (const n of insertOrder) {
-          const rowId = makeId(n);
-          const chatId = `log-${n}`;
+        const insertOrder = [3, 6, 1, 5, 2, 4];
+        const makeId = (n: number) => `6900000000000000000000${String(n).padStart(2, '0')}`;
+        const insertSortLogRow = async (opts: {
+          appId: string;
+          id: string;
+          chatId: string;
+          updateTime: Date;
+          goodFeedback?: boolean;
+          badFeedback?: boolean;
+          errorCount?: number;
+        }) => {
           if (backend.dialect === 'mongo') {
             await ctx.insertRawRow({
               table: ChatCollectionName,
               row: {
-                _id: new Types.ObjectId(rowId),
-                chatId,
+                _id: new Types.ObjectId(opts.id),
+                chatId: opts.chatId,
                 teamId: new Types.ObjectId(teamId),
                 tmbId: new Types.ObjectId(tmbId),
                 sourceType: ChatSourceTypeEnum.app,
-                appId: new Types.ObjectId(sortAppId),
+                appId: new Types.ObjectId(opts.appId),
                 source: ChatSourceEnum.online,
                 title: '',
-                errorCount: 0,
-                createTime: sameTime,
-                updateTime: sameTime
+                ...(opts.goodFeedback ? { hasGoodFeedback: true } : {}),
+                ...(opts.badFeedback ? { hasBadFeedback: true } : {}),
+                errorCount: opts.errorCount ?? 0,
+                createTime: opts.updateTime,
+                updateTime: opts.updateTime
               }
             });
           } else {
             await ctx.insertRawRow({
               table: ChatTableName,
               row: {
-                _id: rowId,
-                chat_id: Buffer.from(chatId, 'utf8'),
+                _id: opts.id,
+                chat_id: Buffer.from(opts.chatId, 'utf8'),
                 team_id: teamId,
                 tmb_id: tmbId,
                 source_type: ChatSourceTypeEnum.app,
-                app_id: sortAppId,
+                app_id: opts.appId,
                 source: ChatSourceEnum.online,
                 title: '',
                 title_is_null: 0,
-                error_count: 0,
+                has_good_feedback: opts.goodFeedback ? 1 : null,
+                has_bad_feedback: opts.badFeedback ? 1 : null,
+                error_count: opts.errorCount ?? 0,
                 summary_llm_input_tokens: 0,
                 summary_llm_output_tokens: 0,
-                create_time: sameTime,
-                update_time: sameTime
+                create_time: opts.updateTime,
+                update_time: opts.updateTime
               }
             });
           }
+        };
+        for (const n of insertOrder) {
+          await insertSortLogRow({
+            appId: sortAppId,
+            id: makeId(n),
+            chatId: `log-${n}`,
+            updateTime: sameTime,
+            goodFeedback: true,
+            badFeedback: true,
+            errorCount: 1
+          });
         }
         const sortFilter: ChatAppLogFilter = {
           appId: sortAppId,
           dateStart: new Date(sameTime.getTime() - HOUR_MS),
           dateEnd: new Date(sameTime.getTime() + HOUR_MS)
         };
-        const tmbDescPages = [
-          ...(await chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1, _id: -1 },
-            skip: 0,
-            limit: 2
-          })),
-          ...(await chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1, _id: -1 },
-            skip: 2,
-            limit: 2
-          })),
-          ...(await chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId] },
-            sort: { updateTime: -1, _id: -1 },
-            skip: 4,
-            limit: 2
-          }))
-        ];
-        expect(tmbDescPages.map((r) => r.chatId)).toEqual([
-          'log-6',
-          'log-5',
-          'log-4',
-          'log-3',
-          'log-2',
-          'log-1'
-        ]);
-        const exportedOrder = await Array.fromAsync(
-          chatRepo.openAppLogExportStream({
-            filter: sortFilter,
-            needVersionName: false,
-            needVariables: false,
-            batchSize: 2
-          })
-        );
-        expect(exportedOrder.map((r) => r.chatId)).toEqual([
-          'log-6',
-          'log-5',
-          'log-4',
-          'log-3',
-          'log-2',
-          'log-1'
-        ]);
+        const expectedDesc = ['log-6', 'log-5', 'log-4', 'log-3', 'log-2', 'log-1'];
+        // Default sort (no explicit _id) across tmbIds, good, bad, has_error filters.
+        for (const extra of [
+          { tmbIds: [tmbId] },
+          { feedbackType: 'good' as const },
+          { feedbackType: 'bad' as const },
+          { errorFilter: 'has_error' as const }
+        ]) {
+          const pages = [
+            ...(await chatRepo.listAppLogsPage({
+              filter: { ...sortFilter, ...extra },
+              skip: 0,
+              limit: 2
+            })),
+            ...(await chatRepo.listAppLogsPage({
+              filter: { ...sortFilter, ...extra },
+              skip: 2,
+              limit: 2
+            })),
+            ...(await chatRepo.listAppLogsPage({
+              filter: { ...sortFilter, ...extra },
+              skip: 4,
+              limit: 2
+            }))
+          ];
+          expect(pages.map((r) => r.chatId)).toEqual(expectedDesc);
+
+          // Filtered export with limit splitting the same-ms group + cursor continuation.
+          const exp1 = await Array.fromAsync(
+            chatRepo.openAppLogExportStream({
+              filter: { ...sortFilter, ...extra },
+              needVersionName: false,
+              needVariables: false,
+              limit: 3,
+              batchSize: 2
+            })
+          );
+          expect(exp1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
+          const exp2 = await Array.fromAsync(
+            chatRepo.openAppLogExportStream({
+              filter: {
+                ...sortFilter,
+                ...extra,
+                cursor: { id: exp1[2]!._id, timestamp: exp1[2]!.updateTime!.getTime() }
+              },
+              needVersionName: false,
+              needVariables: false,
+              limit: 3,
+              batchSize: 2
+            })
+          );
+          expect(exp2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
+        }
+        // Default cursor page 1 -> page 2 continuation (no drops, no duplicates) for both non-monotonic & ascending inserts.
+        const cursorP1 = await chatRepo.listAppLogsPage({
+          filter: { ...sortFilter, tmbIds: [tmbId] },
+          limit: 3
+        });
+        expect(cursorP1.map((r) => r.chatId)).toEqual(['log-6', 'log-5', 'log-4']);
+        const cursorP2 = await chatRepo.listAppLogsPage({
+          filter: {
+            ...sortFilter,
+            tmbIds: [tmbId],
+            cursor: { id: cursorP1[2]!._id, timestamp: cursorP1[2]!.updateTime!.getTime() }
+          },
+          limit: 3
+        });
+        expect(cursorP2.map((r) => r.chatId)).toEqual(['log-3', 'log-2', 'log-1']);
+
+        const ascAppId = createEntityId();
+        for (const n of [11, 12, 13, 14, 15, 16]) {
+          await insertSortLogRow({
+            appId: ascAppId,
+            id: makeId(n),
+            chatId: `asc-${n}`,
+            updateTime: sameTime
+          });
+        }
+        const ascFilter: ChatAppLogFilter = {
+          appId: ascAppId,
+          dateStart: new Date(sameTime.getTime() - HOUR_MS),
+          dateEnd: new Date(sameTime.getTime() + HOUR_MS),
+          tmbIds: [tmbId]
+        };
+        const ascP1 = await chatRepo.listAppLogsPage({ filter: ascFilter, limit: 3 });
+        expect(ascP1.map((r) => r.chatId)).toEqual(['asc-16', 'asc-15', 'asc-14']);
+        const ascP2 = await chatRepo.listAppLogsPage({
+          filter: {
+            ...ascFilter,
+            cursor: { id: ascP1[2]!._id, timestamp: ascP1[2]!.updateTime!.getTime() }
+          },
+          limit: 3
+        });
+        expect(ascP2.map((r) => r.chatId)).toEqual(['asc-13', 'asc-12', 'asc-11']);
+
         const ascNoTmb = await chatRepo.listAppLogsPage({
           filter: sortFilter,
           sort: { updateTime: 1 },
@@ -3639,6 +4041,37 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           'log-3',
           'log-2',
           'log-1'
+        ]);
+
+        // Surround the same-ms group with newer & older rows to test leftSplit + rightSplit + firstKey === lastKey.
+        await insertSortLogRow({
+          appId: sortAppId,
+          id: makeId(90),
+          chatId: 'log-newer',
+          updateTime: new Date(sameTime.getTime() + 1000)
+        });
+        await insertSortLogRow({
+          appId: sortAppId,
+          id: makeId(91),
+          chatId: 'log-older',
+          updateTime: new Date(sameTime.getTime() - 1000)
+        });
+        const surroundedFilter: ChatAppLogFilter = { ...sortFilter, tmbIds: [tmbId] };
+        const innerTieSlice = await chatRepo.listAppLogsPage({
+          filter: surroundedFilter,
+          skip: 3,
+          limit: 2
+        });
+        expect(innerTieSlice.map((r) => r.chatId)).toEqual(['log-4', 'log-3']);
+        const fullSurrounded = [
+          ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 0, limit: 3 })),
+          ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 3, limit: 3 })),
+          ...(await chatRepo.listAppLogsPage({ filter: surroundedFilter, skip: 6, limit: 3 }))
+        ];
+        expect(fullSurrounded.map((r) => r.chatId)).toEqual([
+          'log-newer',
+          ...expectedDesc,
+          'log-older'
         ]);
 
         // 3. Must-Fix 1: NO_BACKSLASH_ESCAPES write -> restore default -> cross-mode byte-exact read-back.
@@ -4073,13 +4506,14 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           })
         ).toEqual({ list: [], total: 0 });
 
-        // 4. Multi-shard listAppLogsPage (>500 tmbIds) fetches minimal keys per shard and hydrates only winning IDs.
+        // 4. Multi-shard listAppLogsPage (>500 tmbIds) fetches bounded key batches per shard, hydrates only winning IDs, and survives deep offsets.
         const multiTmbIds = [tmbId, ...Array.from({ length: 500 }, () => createEntityId())];
         if (backend.dialect === 'oceanbase') {
           const obDb = getDbRuntime().getOceanBaseExecutorResolver()({
             datasource: 'main',
             useReadReplica: false
           }) as Kysely<ChatDatabase>;
+          await sql`ANALYZE TABLE chats`.execute(obDb);
           const capture = createOceanBaseExplainCapture({
             executor: obDb,
             repoToken: ChatRepoToken
@@ -4099,16 +4533,219 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           expect(captured[2]!.sql).not.toMatch(/,\s*`metadata`\s*(?:,|\bfrom\b)/i);
           expect(captured[2]!.sql).toMatch(/JSON_EXTRACT\(metadata,\s*'\$\.originIp'\)/i);
           expect(captured[2]!.parameters).toHaveLength(2);
+          const multiPlans = await capture.explainQueries(captured);
+          for (const { sql: qSql, plan } of multiPlans) {
+            expect(plan, qSql).not.toMatch(/TABLE FULL SCAN/i);
+          }
+          expect(multiPlans[0]!.plan).toMatch(/fg_chats_app_utime_id|fg_chats_app_tmb_utime/i);
+          expect(multiPlans[1]!.plan).toMatch(/fg_chats_app_utime_id|fg_chats_app_tmb_utime/i);
+          expect(multiPlans[2]!.plan).toMatch(/range_key\(\[chats\._id\]\)/i);
+
+          // Deep-offset multi-shard regression: bounded SQL LIMIT <= 1000, zero RangeError, interleaved shards, exact page rows.
+          const deepAppId = createEntityId();
+          const shard1TmbId = multiTmbIds[500]!;
+          const deepBaseMs = now.getTime() - 10_000_000;
+          const deepRows = Array.from({ length: 1250 }, (_, i) => ({
+            _id: createEntityId(),
+            chat_id: Buffer.from(`deep-${i}`, 'utf8'),
+            team_id: teamId,
+            tmb_id: i % 6 === 0 ? shard1TmbId : tmbId,
+            source_type: ChatSourceTypeEnum.app,
+            app_id: deepAppId,
+            source: ChatSourceEnum.online,
+            title: '',
+            title_is_null: 0,
+            error_count: 0,
+            summary_llm_input_tokens: 0,
+            summary_llm_output_tokens: 0,
+            create_time: new Date(deepBaseMs + i * 1000),
+            update_time: new Date(deepBaseMs + i * 1000)
+          }));
+          // Seed minority selectivity background noise so SeekDB CBO chooses index scans over full scan.
+          const deepNoiseRows = Array.from({ length: 2500 }, (_, i) => ({
+            _id: createEntityId(),
+            chat_id: Buffer.from(`deep-noise-${i}`, 'utf8'),
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            source_type: ChatSourceTypeEnum.app,
+            app_id: createEntityId(),
+            source: ChatSourceEnum.online,
+            title: '',
+            title_is_null: 0,
+            error_count: 0,
+            summary_llm_input_tokens: 0,
+            summary_llm_output_tokens: 0,
+            create_time: new Date(deepBaseMs + i * 1000),
+            update_time: new Date(deepBaseMs + i * 1000)
+          }));
+          for (const batch of [deepRows, deepNoiseRows]) {
+            for (let i = 0; i < batch.length; i += 250) {
+              await obDb
+                .insertInto(ChatTableName)
+                .values(batch.slice(i, i + 250))
+                .execute();
+            }
+          }
+          await sql`ANALYZE TABLE chats`.execute(obDb);
+          const deepFilter: ChatAppLogFilter = {
+            appId: deepAppId,
+            dateStart: new Date(deepBaseMs - HOUR_MS),
+            dateEnd: new Date(deepBaseMs + 20_000_000),
+            tmbIds: multiTmbIds
+          };
+          const deepCaptured = await capture.captureNonTx(async () => {
+            const deepPage = await chatRepo.listAppLogsPage({
+              filter: deepFilter,
+              skip: 1200,
+              limit: 5
+            });
+            expect(deepPage.map((row) => row.chatId)).toEqual([
+              'deep-49',
+              'deep-48',
+              'deep-47',
+              'deep-46',
+              'deep-45'
+            ]);
+          });
+          const deepKeyQueries = deepCaptured.filter((q) =>
+            /^\s*select\s+`_id`,\s*`update_time`/i.test(q.sql)
+          );
+          expect(deepKeyQueries.length).toBeGreaterThanOrEqual(3);
+          for (const q of deepKeyQueries) {
+            const limitParam = q.parameters[q.parameters.length - 1];
+            expect(Number(limitParam)).toBeLessThanOrEqual(1000);
+          }
+          const deepHydrateQuery = deepCaptured[deepCaptured.length - 1]!;
+          expect(deepHydrateQuery.parameters).toHaveLength(5);
+          const deepPlans = await capture.explainQueries([...deepKeyQueries, deepHydrateQuery]);
+          for (const keyPlan of deepPlans.slice(0, deepKeyQueries.length)) {
+            expect(keyPlan.plan, keyPlan.sql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(keyPlan.plan, keyPlan.sql).toMatch(
+              /fg_chats_app_utime_id|fg_chats_app_tmb_utime/i
+            );
+          }
+          expect(deepPlans[deepPlans.length - 1]!.plan).not.toMatch(/TABLE FULL SCAN/i);
+          expect(deepPlans[deepPlans.length - 1]!.plan).toMatch(/range_key\(\[chats\._id\]\)/i);
+
+          // Extreme offset (130,000) must not throw RangeError or send LIMIT = skip + limit.
+          const extremeCaptured = await capture.captureNonTx(async () => {
+            expect(
+              await chatRepo.listAppLogsPage({
+                filter: deepFilter,
+                skip: 130_000,
+                limit: 20
+              })
+            ).toEqual([]);
+          });
+          for (const q of extremeCaptured) {
+            const limitParam = q.parameters[q.parameters.length - 1];
+            expect(Number(limitParam)).toBeLessThanOrEqual(1000);
+          }
+
+          // Trailing-space publish_source_type isolation under VARBINARY(256) + CAS guard read parity.
+          const pubTestAppId = createEntityId();
+          const pubTestId = createEntityId();
+          const pubExactId = createEntityId();
+          const pubPadId = createEntityId();
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: pubExactId,
+              chat_id: Buffer.from('pub-exact', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: pubTestAppId,
+              source: ChatSourceEnum.share,
+              publish_source_type: Buffer.from(ChatSourceEnum.share, 'utf8'),
+              publish_source_id: pubTestId,
+              out_link_uid: Buffer.from('pub-u1', 'utf8'),
+              title: '',
+              title_is_null: 0,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: now,
+              update_time: now
+            }
+          });
+          await ctx.insertRawRow({
+            table: ChatTableName,
+            row: {
+              _id: pubPadId,
+              chat_id: Buffer.from('pub-padded', 'utf8'),
+              team_id: teamId,
+              tmb_id: tmbId,
+              source_type: ChatSourceTypeEnum.app,
+              app_id: pubTestAppId,
+              source: ChatSourceEnum.share,
+              publish_source_type: Buffer.from(`${ChatSourceEnum.share} `, 'utf8'),
+              publish_source_id: pubTestId,
+              out_link_uid: Buffer.from('pub-u1', 'utf8'),
+              title: '',
+              title_is_null: 0,
+              error_count: 0,
+              summary_llm_input_tokens: 0,
+              summary_llm_output_tokens: 0,
+              create_time: now,
+              update_time: now
+            }
+          });
+          const exactHist = await chatRepo.listHistoryPage({
+            scope: {
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: pubTestAppId,
+              publishSourceType: ChatSourceEnum.share,
+              publishSourceId: pubTestId,
+              outLinkUid: 'pub-u1'
+            }
+          });
+          expect(exactHist.list.map((row) => row.chatId)).toEqual(['pub-exact']);
+          expect(
+            await chatRepo.compareAndSetPublishSource({
+              data: {
+                id: pubExactId,
+                teamId,
+                guardMode: 'publishSourceAndUser',
+                expectedPublishSource: { type: ChatSourceEnum.share, id: pubTestId },
+                expectedOutLinkUid: 'pub-u1',
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: pubTestAppId,
+                chatId: 'pub-exact',
+                tmbId,
+                publishSource: { type: ChatSourceEnum.online },
+                source: ChatSourceEnum.online,
+                now
+              }
+            })
+          ).toBe(true);
+          expect(
+            await chatRepo.compareAndSetPublishSource({
+              data: {
+                id: pubPadId,
+                teamId,
+                guardMode: 'publishSourceAndUser',
+                expectedPublishSource: { type: ChatSourceEnum.share, id: pubTestId },
+                expectedOutLinkUid: 'pub-u1',
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: pubTestAppId,
+                chatId: 'pub-padded',
+                tmbId,
+                publishSource: { type: ChatSourceEnum.online },
+                source: ChatSourceEnum.online,
+                now
+              }
+            })
+          ).toBe(false);
         } else {
           const multiRows = await chatRepo.listAppLogsPage({
             filter: { ...filter, tmbIds: multiTmbIds },
-            sort: { updateTime: -1, _id: -1 },
             skip: 1,
             limit: 2
           });
           expect(multiRows.map((row) => row.chatId)).toEqual(['meta-empty', 'meta-null-ip']);
         }
-      });
+      }, 120_000);
     });
   }
 });

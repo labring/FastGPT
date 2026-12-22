@@ -842,7 +842,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`custom_title\` MEDIUMTEXT NULL,
   \`custom_title_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`top\` TINYINT(1) NULL DEFAULT 0,
-  \`publish_source_type\` VARCHAR(64) NULL,
+  \`publish_source_type\` VARBINARY(256) NULL,
   \`publish_source_id\` VARCHAR(128) NULL,
   \`source\` VARCHAR(64) NOT NULL,
   \`source_name\` MEDIUMTEXT NULL,

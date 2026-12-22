@@ -25,7 +25,11 @@ export type ChatOceanBaseRow = {
   >;
   custom_title_is_null: ColumnType<number, number | undefined, number>;
   top: number | null;
-  publish_source_type: string | null;
+  publish_source_type: ColumnType<
+    Buffer | string | null,
+    Buffer | RawBuilder<Buffer> | null,
+    Buffer | RawBuilder<Buffer> | null
+  >;
   publish_source_id: string | null;
   source: string;
   source_name: ColumnType<
@@ -71,7 +75,7 @@ export type ChatDatabase = {
 /**
  * 会话主表 OceanBase（4.3+ / SeekDB MySQL 兼容模式）原生建表 DDL（物理名保持 `chats`）。
  *
- * - 提取 `publish_source_type` / `publish_source_id`（`VARCHAR(128)` 兼容历史非 24-hex ID）与 `summary_llm_*_tokens` 原子累加列；
+ * - 提取 `publish_source_type`（`VARBINARY(256)` 与 `VARCHAR(64) utf8mb4` 同容，直接消除 `PAD SPACE` 双谓词）/ `publish_source_id`（`VARCHAR(128)` 兼容历史非 24-hex ID）与 `summary_llm_*_tokens` 原子累加列；
  * - 未 trim 的精确键 `chat_id` 与 `out_link_uid` 采用 `VARBINARY(4096)`（覆盖 `ChatIdSchema` / `customUid` 1024 字符 × 4 字节 UTF-8 上界），
  *   一次性消除 `utf8mb4_bin` `PAD SPACE` 尾空格冲突与 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍；
  * - 可空日志展示字段携带 `*_is_null` 哨兵列以无损保留缺失（`undefined`）/ 显式 `null` / 字符串三态；
@@ -94,7 +98,7 @@ export const CHAT_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`custom_title\` MEDIUMTEXT NULL,
   \`custom_title_is_null\` TINYINT(1) NOT NULL DEFAULT 0,
   \`top\` TINYINT(1) NULL DEFAULT 0,
-  \`publish_source_type\` VARCHAR(64) NULL,
+  \`publish_source_type\` VARBINARY(256) NULL,
   \`publish_source_id\` VARCHAR(128) NULL,
   \`source\` VARCHAR(64) NOT NULL,
   \`source_name\` MEDIUMTEXT NULL,

@@ -2,7 +2,7 @@ import { sql, type ExpressionBuilder, type SqlBool } from 'kysely';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
-import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
+import { DbTransactionConflictError } from '../../../errors';
 import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   OceanBaseRepositoryBase,
@@ -258,9 +258,6 @@ export class OceanBaseChatCheckpointRepository
             error,
             `${this.tableName} concurrent upsert exceeded retry attempts`
           );
-        }
-        if (isDbUniqueConflictError(error)) {
-          throw error;
         }
         throw error;
       }

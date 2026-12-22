@@ -128,14 +128,15 @@ const AppLogFilterArgsSchema = z.object({
 });
 
 const buildPublishSourceDto = (
-  type: string | null | undefined,
+  type: Buffer | string | null | undefined,
   id: string | null | undefined
 ): { type: string; id?: string } | undefined => {
-  if (type === null || type === undefined) {
+  const decodedType = parseOceanBaseUtf8Binary(type);
+  if (decodedType === null || decodedType === undefined) {
     return undefined;
   }
   return {
-    type,
+    type: decodedType as string,
     ...(id !== null && id !== undefined ? { id } : {})
   };
 };
@@ -152,9 +153,9 @@ const resolveChatAppLogSort = (sort?: ChatAppLogSort): { updateTime: 1 | -1; _id
 };
 
 const buildNormalizedPublishSourceExpr = () =>
-  sql<string>`CASE WHEN CAST(COALESCE(publish_source_type, source) AS BINARY) IN (${sql.join(
+  sql<Buffer>`CASE WHEN COALESCE(${sql.ref('publish_source_type')}, CAST(${sql.ref('source')} AS BINARY)) IN (${sql.join(
     KNOWN_CHAT_SOURCE_VALUES.map((v) => sqlOceanBaseBinary(v))
-  )}) THEN COALESCE(publish_source_type, source) ELSE ${ChatSourceEnum.unknown} END`;
+  )}) THEN COALESCE(${sql.ref('publish_source_type')}, CAST(${sql.ref('source')} AS BINARY)) ELSE ${sqlOceanBaseBinary(ChatSourceEnum.unknown)} END`;
 
 const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof ChatTableName>>(
   query: T,
@@ -168,13 +169,32 @@ const applyPublishSourceFilter = <T extends WhereInterface<ChatDatabase, typeof 
   }
   const uniqueSources = Array.from(new Set(sources));
   return query.where(
-    sql<SqlBool>`CAST(${buildNormalizedPublishSourceExpr()} AS BINARY) IN (${sql.join(
+    sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
       uniqueSources.map((s) => sqlOceanBaseBinary(s))
     )})`
   ) as T;
 };
 
 const MAX_APP_LOG_USER_SLICE_SIZE = 500;
+const MAX_APP_LOG_KEY_MERGE_BATCH_SIZE = 1000;
+
+const applyAppLogKeysetCursor = <T extends WhereInterface<ChatDatabase, typeof ChatTableName>>(
+  query: T,
+  cursor: { updateTime: Date; _id: string },
+  sort: { updateTime: 1 | -1; _id: 1 | -1 }
+): T => {
+  const timeBoundCmp = sort.updateTime === 1 ? '>=' : '<=';
+  const timeCmp = sort.updateTime === 1 ? '>' : '<';
+  const idCmp = sort._id === 1 ? '>' : '<';
+  return query
+    .where('update_time', timeBoundCmp, cursor.updateTime)
+    .where((eb) =>
+      eb.or([
+        eb('update_time', timeCmp, cursor.updateTime),
+        eb.and([eb('update_time', '=', cursor.updateTime), eb('_id', idCmp, cursor._id)])
+      ])
+    ) as T;
+};
 
 type AppLogUserFilterSlice =
   | { kind: 'all' }
@@ -396,11 +416,7 @@ export class OceanBaseChatRepository
       conds.push(eb('out_link_uid', '=', Buffer.from(scope.outLinkUid, 'utf8')));
     }
     if (scope.publishSourceType !== undefined) {
-      // 同时保留 utf8mb4_bin 字节绑定以命中 fg_chats_pub_outlink_utime 前缀索引，并用 BINARY 消除 PAD SPACE 尾空格折叠。
-      conds.push(eb('publish_source_type', '=', sqlOceanBaseUtf8Bin(scope.publishSourceType)));
-      conds.push(
-        sql<SqlBool>`CAST(${sql.ref('publish_source_type')} AS BINARY) = ${sqlOceanBaseBinary(scope.publishSourceType)}`
-      );
+      conds.push(eb('publish_source_type', '=', Buffer.from(scope.publishSourceType, 'utf8')));
     }
     if (scope.publishSourceId !== undefined) {
       conds.push(eb('publish_source_id', '=', scope.publishSourceId));
@@ -411,7 +427,7 @@ export class OceanBaseChatRepository
     if (scope.sources !== undefined) {
       const uniqueSources = Array.from(new Set(scope.sources));
       conds.push(
-        sql<SqlBool>`CAST(${buildNormalizedPublishSourceExpr()} AS BINARY) IN (${sql.join(
+        sql<SqlBool>`${buildNormalizedPublishSourceExpr()} IN (${sql.join(
           uniqueSources.map((s) => sqlOceanBaseBinary(s))
         )})`
       );
@@ -1318,7 +1334,7 @@ export class OceanBaseChatRepository
             chat_id: Buffer.from(parsed.chatId, 'utf8'),
             team_id: this.normalizeId(parsed.teamId),
             tmb_id: this.normalizeId(parsed.tmbId),
-            publish_source_type: parsed.publishSource.type,
+            publish_source_type: Buffer.from(parsed.publishSource.type, 'utf8'),
             publish_source_id:
               parsed.publishSource.id !== undefined
                 ? this.normalizeId(parsed.publishSource.id)
@@ -1382,7 +1398,7 @@ export class OceanBaseChatRepository
         const expectedUid = parsed.expectedOutLinkUid ?? null;
         const existingUid = parseOceanBaseUtf8Binary(existing.out_link_uid);
         if (
-          existing.publish_source_type !== expectedType ||
+          parseOceanBaseUtf8Binary(existing.publish_source_type) !== expectedType ||
           existing.publish_source_id !== expectedId ||
           existingUid !== expectedUid
         ) {
@@ -1413,7 +1429,7 @@ export class OceanBaseChatRepository
               chat_id: Buffer.from(parsed.chatId, 'utf8'),
               team_id: teamId,
               tmb_id: this.normalizeId(parsed.tmbId),
-              publish_source_type: parsed.publishSource.type,
+              publish_source_type: Buffer.from(parsed.publishSource.type, 'utf8'),
               publish_source_id:
                 parsed.publishSource.id !== undefined
                   ? this.normalizeId(parsed.publishSource.id)
@@ -1982,7 +1998,7 @@ export class OceanBaseChatRepository
       source: string;
       source_name: string | null;
       source_name_is_null: number;
-      publish_source_type: string | null;
+      publish_source_type: Buffer | string | null;
       publish_source_id: string | null;
       update_time: Date | null;
       create_time: Date | null;
@@ -2013,31 +2029,105 @@ export class OceanBaseChatRepository
         .offset(safeSkip)
         .execute();
     } else {
-      const keepCountBig = safeSkipBig + BigInt(safeLimit);
-      if (keepCountBig > BigInt(Number.MAX_SAFE_INTEGER)) {
-        return [];
-      }
-      const keepCount = Number(keepCountBig);
-      // 多分片仅拉取精简排序键 (_id, update_time) 做有界归并，最后按胜出的 <= safeLimit 个 _id 回表投影 metadata.originIp。
-      const mergedKeys: Array<{ _id: string; update_time: Date | null }> = [];
-      for (const slice of slices) {
-        const filtered = this.applyAppLogFilter(executor.selectFrom(ChatTableName), filter, slice);
+      // 多分片仅维护定长游标批（≤ 1,000）做 k-路归并，边弹出边丢弃前 safeSkip 项，避免深偏移触发栈溢出与内存线性膨胀。
+      const targetBig = safeSkipBig + BigInt(safeLimit);
+      type KeyRow = { _id: string; update_time: Date | null };
+      type KeySliceState = {
+        slice: AppLogUserFilterSlice;
+        cursor: { updateTime: Date; _id: string } | undefined;
+        buffer: KeyRow[];
+        idx: number;
+        exhausted: boolean;
+      };
+      const states: KeySliceState[] = slices.map((slice) => ({
+        slice,
+        cursor: undefined,
+        buffer: [],
+        idx: 0,
+        exhausted: false
+      }));
+      let consumedBig = 0n;
+      const refill = async (state: KeySliceState): Promise<boolean> => {
+        if (state.exhausted || state.idx < state.buffer.length) return true;
+        const remainingBig = targetBig - consumedBig;
+        if (remainingBig <= 0n) {
+          state.exhausted = true;
+          return true;
+        }
+        const pageLimit =
+          remainingBig < BigInt(MAX_APP_LOG_KEY_MERGE_BATCH_SIZE)
+            ? Number(remainingBig)
+            : MAX_APP_LOG_KEY_MERGE_BATCH_SIZE;
+        const filtered = this.applyAppLogFilter(
+          executor.selectFrom(ChatTableName),
+          filter,
+          state.slice
+        );
         if (filtered === null) {
-          return [];
+          return false;
         }
         const sliceKeys = await filtered
+          .$if(state.cursor !== undefined, (qb) =>
+            applyAppLogKeysetCursor(qb, state.cursor!, resolvedSort)
+          )
           .select(['_id', 'update_time'])
           .orderBy('update_time', updateDir)
           .orderBy('_id', idDir)
-          .limit(keepCount)
+          .limit(pageLimit)
           .execute();
-        mergedKeys.push(...sliceKeys);
-        mergedKeys.sort((a, b) => compareAppLogRows(a, b, resolvedSort));
-        if (mergedKeys.length > keepCount) {
-          mergedKeys.length = keepCount;
+        state.buffer = sliceKeys;
+        state.idx = 0;
+        if (sliceKeys.length === 0) {
+          state.exhausted = true;
+          return true;
         }
+        const lastRaw = sliceKeys[sliceKeys.length - 1]!;
+        if (!(lastRaw.update_time instanceof Date)) {
+          state.exhausted = true;
+          return true;
+        }
+        state.cursor = {
+          updateTime: lastRaw.update_time,
+          _id: String(lastRaw._id)
+        };
+        if (sliceKeys.length < pageLimit) {
+          state.exhausted = true;
+        }
+        return true;
+      };
+
+      const pageIds: string[] = [];
+      while (consumedBig < targetBig) {
+        let bestState: KeySliceState | undefined;
+        for (const state of states) {
+          if (state.idx >= state.buffer.length && !state.exhausted) {
+            const ok = await refill(state);
+            if (!ok) {
+              return [];
+            }
+          }
+          if (state.idx >= state.buffer.length) continue;
+          const candidate = state.buffer[state.idx]!;
+          if (
+            bestState === undefined ||
+            compareAppLogRows(candidate, bestState.buffer[bestState.idx]!, resolvedSort) < 0
+          ) {
+            bestState = state;
+          }
+        }
+        if (bestState === undefined) break;
+        const chosen = bestState.buffer[bestState.idx]!;
+        bestState.idx += 1;
+        if (bestState.idx >= bestState.buffer.length) {
+          bestState.buffer = [];
+          bestState.idx = 0;
+        }
+        if (consumedBig >= safeSkipBig) {
+          pageIds.push(chosen._id);
+        }
+        consumedBig += 1n;
       }
-      const pageIds = mergedKeys.slice(safeSkip, keepCount).map((row) => row._id);
+
       if (pageIds.length > 0) {
         const hydratedById = new Map<string, (typeof rows)[number]>();
         for (const idChunk of this.chunkBatch(pageIds, CHAT_CHUNK_SIZE)) {
@@ -2212,7 +2302,7 @@ export class OceanBaseChatRepository
         source: row.source,
         sourceName: decodeOceanBaseThreeStateString(row.source_name, row.source_name_is_null),
         publishSource: buildPublishSourceDto(
-          row.publish_source_type as string | null,
+          row.publish_source_type as Buffer | string | null,
           row.publish_source_id as string | null
         ),
         updateTime: row.update_time,
@@ -2241,19 +2331,7 @@ export class OceanBaseChatRepository
               const filtered = applyAppLogFilterRef(executor.selectFrom(ChatTableName), slices[0]!);
               if (filtered === null) break;
               const rows = (await filtered
-                .$if(cursor !== undefined, (qb) =>
-                  qb
-                    .where('update_time', '<=', cursor!.updateTime)
-                    .where((eb) =>
-                      eb.or([
-                        eb('update_time', '<', cursor!.updateTime),
-                        eb.and([
-                          eb('update_time', '=', cursor!.updateTime),
-                          eb('_id', '<', cursor!._id)
-                        ])
-                      ])
-                    )
-                )
+                .$if(cursor !== undefined, (qb) => applyAppLogKeysetCursor(qb, cursor!, exportSort))
                 .select(selectCols)
                 .orderBy('update_time', 'desc')
                 .orderBy('_id', 'desc')
@@ -2310,19 +2388,7 @@ export class OceanBaseChatRepository
               return;
             }
             const rows = (await filtered
-              .$if(cursor !== undefined, (qb) =>
-                qb
-                  .where('update_time', '<=', cursor!.updateTime)
-                  .where((eb) =>
-                    eb.or([
-                      eb('update_time', '<', cursor!.updateTime),
-                      eb.and([
-                        eb('update_time', '=', cursor!.updateTime),
-                        eb('_id', '<', cursor!._id)
-                      ])
-                    ])
-                  )
-              )
+              .$if(cursor !== undefined, (qb) => applyAppLogKeysetCursor(qb, cursor!, exportSort))
               .select(selectCols)
               .orderBy('update_time', 'desc')
               .orderBy('_id', 'desc')
