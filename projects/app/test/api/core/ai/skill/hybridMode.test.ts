@@ -90,12 +90,12 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
       metadata: string | null;
       metadata_is_null: number;
     };
-    const tmpDataById = new Map<string, MockTmpDataRow>();
-    const tmpDataByDataId = new Map<string, MockTmpDataRow>();
-    const imagesById = new Map<string, MockImageRow>();
+    const committedTmpDataById = new Map<string, MockTmpDataRow>();
+    const committedTmpDataByDataId = new Map<string, MockTmpDataRow>();
+    const committedImagesById = new Map<string, MockImageRow>();
     for (const img of seededImages) {
       const hasMetadata = img.metadata !== undefined && img.metadata !== null;
-      imagesById.set(img._id, {
+      committedImagesById.set(img._id, {
         _id: img._id,
         team_id: img.team_id,
         create_time: img.create_time ?? new Date('2026-06-01T00:00:00Z'),
@@ -109,219 +109,256 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
         metadata_is_null: img.metadata === undefined ? 1 : 0
       });
     }
-    const insertedSkills: Array<{ _id: string; avatar: string | null }> = [];
+    const committedInsertedSkills: Array<{ _id: string; avatar: string | null }> = [];
+    const queries: ReturnType<typeof createMockOceanBaseKysely>['queries'] = [];
     const txLogs: string[][] = [];
-    let activeTxLog: string[] | undefined;
 
-    const { db, queries } = createMockOceanBaseKysely(async (q) => {
-      activeTxLog?.push(q.sql);
-      const injectedError = failOnSql?.(q.sql);
-      if (injectedError) {
-        throw injectedError;
+    const replaceMap = <K, V>(target: Map<K, V>, source: Map<K, V>) => {
+      target.clear();
+      for (const [k, v] of source) {
+        target.set(k, v);
       }
-      if (q.sql.includes('`tmp_datas`')) {
-        const lowerSql = q.sql.trim().toLowerCase();
-        if (lowerSql.startsWith('insert into `tmp_datas`')) {
-          const id = String(q.parameters[0]);
-          const dataIdBuf = Buffer.isBuffer(q.parameters[1])
-            ? q.parameters[1]
-            : Buffer.from(String(q.parameters[1]), 'utf8');
-          const rawData = q.parameters[2];
-          const isNull = rawData === null || rawData === undefined;
-          const row: MockTmpDataRow = {
-            _id: id,
-            data_id: dataIdBuf,
-            data: isNull
+    };
+
+    const createSqlHandler =
+      ({
+        tmpDataById,
+        tmpDataByDataId,
+        imagesById,
+        insertedSkills,
+        txLog
+      }: {
+        tmpDataById: Map<string, MockTmpDataRow>;
+        tmpDataByDataId: Map<string, MockTmpDataRow>;
+        imagesById: Map<string, MockImageRow>;
+        insertedSkills: Array<{ _id: string; avatar: string | null }>;
+        txLog?: string[];
+      }) =>
+      async (q: (typeof queries)[number]) => {
+        queries.push(q);
+        txLog?.push(q.sql);
+        const injectedError = failOnSql?.(q.sql);
+        if (injectedError) {
+          throw injectedError;
+        }
+        if (q.sql.includes('`tmp_datas`')) {
+          const lowerSql = q.sql.trim().toLowerCase();
+          if (lowerSql.startsWith('insert into `tmp_datas`')) {
+            const id = String(q.parameters[0]);
+            const dataIdBuf = Buffer.isBuffer(q.parameters[1])
+              ? q.parameters[1]
+              : Buffer.from(String(q.parameters[1]), 'utf8');
+            const rawData = q.parameters[2];
+            const isNull = rawData === null || rawData === undefined;
+            const row: MockTmpDataRow = {
+              _id: id,
+              data_id: dataIdBuf,
+              data: isNull
+                ? null
+                : Buffer.isBuffer(rawData)
+                  ? rawData.toString('utf8')
+                  : String(rawData),
+              data_is_null: isNull ? 1 : 0,
+              expire_at: new Date(Date.now() + 300_000)
+            };
+            tmpDataById.set(id, row);
+            tmpDataByDataId.set(dataIdBuf.toString('utf8'), row);
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('update `tmp_datas`')) {
+            const id = String(q.parameters[q.parameters.length - 1]);
+            const existing = tmpDataById.get(id);
+            if (!existing) {
+              return { rows: [], numAffectedRows: 0n };
+            }
+            const rawData = q.parameters[0];
+            const isNull = rawData === null || rawData === undefined;
+            existing.data = isNull
               ? null
               : Buffer.isBuffer(rawData)
                 ? rawData.toString('utf8')
-                : String(rawData),
-            data_is_null: isNull ? 1 : 0,
-            expire_at: new Date(Date.now() + 300_000)
-          };
-          tmpDataById.set(id, row);
-          tmpDataByDataId.set(dataIdBuf.toString('utf8'), row);
-          return { rows: [], numAffectedRows: 1n };
-        }
-        if (lowerSql.startsWith('update `tmp_datas`')) {
-          const id = String(q.parameters[q.parameters.length - 1]);
-          const existing = tmpDataById.get(id);
-          if (!existing) {
-            return { rows: [], numAffectedRows: 0n };
+                : String(rawData);
+            existing.data_is_null = isNull ? 1 : 0;
+            existing.expire_at = new Date(Date.now() + 300_000);
+            return { rows: [], numAffectedRows: 1n };
           }
-          const rawData = q.parameters[0];
-          const isNull = rawData === null || rawData === undefined;
-          existing.data = isNull
-            ? null
-            : Buffer.isBuffer(rawData)
-              ? rawData.toString('utf8')
-              : String(rawData);
-          existing.data_is_null = isNull ? 1 : 0;
-          existing.expire_at = new Date(Date.now() + 300_000);
-          return { rows: [], numAffectedRows: 1n };
-        }
-        if (lowerSql.startsWith('delete from `tmp_datas`')) {
-          const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
-          const existing = targetBuf ? tmpDataByDataId.get(targetBuf.toString('utf8')) : undefined;
-          if (!existing) {
-            return { rows: [], numAffectedRows: 0n };
+          if (lowerSql.startsWith('delete from `tmp_datas`')) {
+            const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
+            const existing = targetBuf
+              ? tmpDataByDataId.get(targetBuf.toString('utf8'))
+              : undefined;
+            if (!existing) {
+              return { rows: [], numAffectedRows: 0n };
+            }
+            tmpDataByDataId.delete(existing.data_id.toString('utf8'));
+            tmpDataById.delete(existing._id);
+            return { rows: [], numAffectedRows: 1n };
           }
-          tmpDataByDataId.delete(existing.data_id.toString('utf8'));
-          tmpDataById.delete(existing._id);
-          return { rows: [], numAffectedRows: 1n };
-        }
-        if (lowerSql.startsWith('select')) {
-          const row = lowerSql.includes('where `_id` = ?')
-            ? tmpDataById.get(String(q.parameters[0]))
-            : (() => {
-                const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
-                return targetBuf ? tmpDataByDataId.get(targetBuf.toString('utf8')) : undefined;
-              })();
-          return { rows: row ? [row] : [] };
-        }
-      }
-      if (q.sql.includes('`images`')) {
-        const lowerSql = q.sql.trim().toLowerCase();
-        if (lowerSql.startsWith('select')) {
-          const targetId = String(q.parameters[0]);
-          const row = imagesById.get(targetId);
-          if (!row) {
-            return { rows: [] };
+          if (lowerSql.startsWith('select')) {
+            const row = lowerSql.includes('where `_id` = ?')
+              ? tmpDataById.get(String(q.parameters[0]))
+              : (() => {
+                  const targetBuf = q.parameters.find((p): p is Buffer => Buffer.isBuffer(p));
+                  return targetBuf ? tmpDataByDataId.get(targetBuf.toString('utf8')) : undefined;
+                })();
+            return { rows: row ? [row] : [] };
           }
-          if (lowerSql.includes('`team_id` = ?')) {
-            const targetTeamId = String(q.parameters[q.parameters.length - 1]);
-            if (row.team_id !== targetTeamId) {
+        }
+        if (q.sql.includes('`images`')) {
+          const lowerSql = q.sql.trim().toLowerCase();
+          if (lowerSql.startsWith('select')) {
+            const targetId = String(q.parameters[0]);
+            const row = imagesById.get(targetId);
+            if (!row) {
               return { rows: [] };
             }
+            if (lowerSql.includes('`team_id` = ?')) {
+              const targetTeamId = String(q.parameters[q.parameters.length - 1]);
+              if (row.team_id !== targetTeamId) {
+                return { rows: [] };
+              }
+            }
+            return { rows: [{ ...row, __db_now: new Date() }] };
           }
-          return { rows: [{ ...row, __db_now: new Date() }] };
+          if (lowerSql.startsWith('insert into `images`')) {
+            const id = String(q.parameters[0]);
+            const rowTeamId = String(q.parameters[1]);
+            const createTime = q.parameters[3] instanceof Date ? q.parameters[3] : new Date();
+            const expiredTime = q.parameters[4] instanceof Date ? q.parameters[4] : null;
+            const binary = Buffer.isBuffer(q.parameters[5])
+              ? q.parameters[5]
+              : Buffer.from(String(q.parameters[5]));
+            const rawMeta = q.parameters[6];
+            const isNull = rawMeta === null || rawMeta === undefined;
+            imagesById.set(id, {
+              _id: id,
+              team_id: rowTeamId,
+              create_time: createTime,
+              expired_time: expiredTime,
+              binary,
+              metadata: isNull
+                ? null
+                : Buffer.isBuffer(rawMeta)
+                  ? rawMeta.toString('utf8')
+                  : String(rawMeta),
+              metadata_is_null: isNull ? 1 : 0
+            });
+            return { rows: [], numAffectedRows: 1n };
+          }
+          if (lowerSql.startsWith('delete from `images`')) {
+            const deleted = imagesById.delete(String(q.parameters[0])) ? 1n : 0n;
+            return { rows: [], numAffectedRows: deleted };
+          }
         }
-        if (lowerSql.startsWith('insert into `images`')) {
-          const id = String(q.parameters[0]);
-          const rowTeamId = String(q.parameters[1]);
-          const createTime = q.parameters[3] instanceof Date ? q.parameters[3] : new Date();
-          const expiredTime = q.parameters[4] instanceof Date ? q.parameters[4] : null;
-          const binary = Buffer.isBuffer(q.parameters[5])
-            ? q.parameters[5]
-            : Buffer.from(String(q.parameters[5]));
-          const rawMeta = q.parameters[6];
-          const isNull = rawMeta === null || rawMeta === undefined;
-          imagesById.set(id, {
-            _id: id,
-            team_id: rowTeamId,
-            create_time: createTime,
-            expired_time: expiredTime,
-            binary,
-            metadata: isNull
-              ? null
-              : Buffer.isBuffer(rawMeta)
-                ? rawMeta.toString('utf8')
-                : String(rawMeta),
-            metadata_is_null: isNull ? 1 : 0
+        if (q.sql.startsWith('insert into `agent_skills`')) {
+          insertedSkills.push({
+            _id: String(q.parameters[0]),
+            avatar: typeof q.parameters[6] === 'string' ? q.parameters[6] : null
           });
           return { rows: [], numAffectedRows: 1n };
         }
-        if (lowerSql.startsWith('delete from `images`')) {
-          const deleted = imagesById.delete(String(q.parameters[0])) ? 1n : 0n;
-          return { rows: [], numAffectedRows: deleted };
+        if (q.sql.includes('from `agent_skills_versions`')) {
+          if (!versionId || !skillId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: versionId,
+                skill_id: skillId,
+                tmb_id: tmbId,
+                version_name: 'v1',
+                storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
+                runtime_skills_json: '[]',
+                import_source_json: null,
+                created_at: new Date('2026-06-01T00:00:00Z')
+              }
+            ]
+          };
         }
-      }
-      if (q.sql.startsWith('insert into `agent_skills`')) {
-        insertedSkills.push({
-          _id: String(q.parameters[0]),
-          avatar: typeof q.parameters[6] === 'string' ? q.parameters[6] : null
-        });
+        if (q.sql.includes('from `agent_skills`')) {
+          if (!skillId || !teamId || !tmbId) {
+            return { rows: [] };
+          }
+          return {
+            rows: [
+              {
+                _id: skillId,
+                parent_id: parentId,
+                type,
+                inherit_permission: inheritPermission ? 1 : 0,
+                source: AgentSkillSourceEnum.personal,
+                name,
+                description: '',
+                avatar,
+                team_id: teamId,
+                tmb_id: tmbId,
+                create_time: new Date('2026-06-01T00:00:00Z'),
+                update_time: new Date('2026-06-01T00:00:00Z'),
+                delete_time: null,
+                current_version_id: versionId ?? null,
+                current_runtime_skills_json: '[]',
+                creation_status: 'ready',
+                creation_error: null
+              }
+            ]
+          };
+        }
+        if (q.sql.includes('from `agent_skill_categories`')) {
+          return { rows: [] };
+        }
+        const lowerSql = q.sql.trim().toLowerCase();
+        if (
+          lowerSql.startsWith('select') &&
+          (lowerSql.includes('from `team_members`') ||
+            lowerSql.includes('from `teams`') ||
+            lowerSql.includes('from `users`'))
+        ) {
+          return authMock.db.executeQuery(q);
+        }
         return { rows: [], numAffectedRows: 1n };
-      }
-      if (q.sql.includes('from `agent_skills_versions`')) {
-        if (!versionId || !skillId || !tmbId) {
-          return { rows: [] };
-        }
-        return {
-          rows: [
-            {
-              _id: versionId,
-              skill_id: skillId,
-              tmb_id: tmbId,
-              version_name: 'v1',
-              storage_key: `agent-skills/${teamId}/${skillId}/v1.zip`,
-              runtime_skills_json: '[]',
-              import_source_json: null,
-              created_at: new Date('2026-06-01T00:00:00Z')
-            }
-          ]
-        };
-      }
-      if (q.sql.includes('from `agent_skills`')) {
-        if (!skillId || !teamId || !tmbId) {
-          return { rows: [] };
-        }
-        return {
-          rows: [
-            {
-              _id: skillId,
-              parent_id: parentId,
-              type,
-              inherit_permission: inheritPermission ? 1 : 0,
-              source: AgentSkillSourceEnum.personal,
-              name,
-              description: '',
-              avatar,
-              team_id: teamId,
-              tmb_id: tmbId,
-              create_time: new Date('2026-06-01T00:00:00Z'),
-              update_time: new Date('2026-06-01T00:00:00Z'),
-              delete_time: null,
-              current_version_id: versionId ?? null,
-              current_runtime_skills_json: '[]',
-              creation_status: 'ready',
-              creation_error: null
-            }
-          ]
-        };
-      }
-      if (q.sql.includes('from `agent_skill_categories`')) {
-        return { rows: [] };
-      }
-      const lowerSql = q.sql.trim().toLowerCase();
-      if (
-        lowerSql.startsWith('select') &&
-        (lowerSql.includes('from `team_members`') ||
-          lowerSql.includes('from `teams`') ||
-          lowerSql.includes('from `users`'))
-      ) {
-        return authMock.db.executeQuery(q);
-      }
-      return { rows: [], numAffectedRows: 1n };
-    });
+      };
+
+    // 非事务执行器直接读写 committed stores 且不记入 txLogs，精确镜像真实 runtime 的 nativeTx 分支。
+    const { db: nonTxDb } = createMockOceanBaseKysely(
+      createSqlHandler({
+        tmpDataById: committedTmpDataById,
+        tmpDataByDataId: committedTmpDataByDataId,
+        imagesById: committedImagesById,
+        insertedSkills: committedInsertedSkills
+      })
+    );
 
     const obTxSpy = vi.fn(async ({ execute }) => {
-      const prevTmpById = new Map(
-        Array.from(tmpDataById.entries()).map(([key, row]) => [key, { ...row }])
+      const txTmpDataById = new Map(
+        Array.from(committedTmpDataById.entries()).map(([key, row]) => [key, { ...row }])
       );
-      const prevTmpByDataId = new Map(
-        Array.from(tmpDataByDataId.entries()).map(([key, row]) => [key, { ...row }])
-      );
-      const prevImages = new Map(imagesById);
-      const prevSkillsLen = insertedSkills.length;
+      // 让 txTmpDataByDataId 与 txTmpDataById 共享克隆后的行对象，确保同事务内的 update 立即可见。
+      const txTmpDataByDataId = new Map<string, MockTmpDataRow>();
+      for (const row of txTmpDataById.values()) {
+        txTmpDataByDataId.set(row.data_id.toString('utf8'), row);
+      }
+      const txImagesById = new Map(committedImagesById);
+      const txInsertedSkills = [...committedInsertedSkills];
       const log: string[] = [];
       txLogs.push(log);
-      const prevActiveLog = activeTxLog;
-      activeTxLog = log;
-      try {
-        return await execute(db);
-      } catch (error) {
-        tmpDataById.clear();
-        for (const [k, v] of prevTmpById) tmpDataById.set(k, v);
-        tmpDataByDataId.clear();
-        for (const [k, v] of prevTmpByDataId) tmpDataByDataId.set(k, v);
-        imagesById.clear();
-        for (const [k, v] of prevImages) imagesById.set(k, v);
-        insertedSkills.length = prevSkillsLen;
-        throw error;
-      } finally {
-        activeTxLog = prevActiveLog;
-      }
+      const { db: txDb } = createMockOceanBaseKysely(
+        createSqlHandler({
+          tmpDataById: txTmpDataById,
+          tmpDataByDataId: txTmpDataByDataId,
+          imagesById: txImagesById,
+          insertedSkills: txInsertedSkills,
+          txLog: log
+        })
+      );
+      const result = await execute(txDb);
+      // 仅在事务成功提交时合并暂存状态；抛错直接丢弃暂存状态，使误走 nonTxDb 的写入真实泄漏。
+      replaceMap(committedTmpDataById, txTmpDataById);
+      replaceMap(committedTmpDataByDataId, txTmpDataByDataId);
+      replaceMap(committedImagesById, txImagesById);
+      committedInsertedSkills.length = 0;
+      committedInsertedSkills.push(...txInsertedSkills);
+      return result;
     });
     const mongoDeps = createMongoRuntimeDeps({
       getMainClient: () => connectionMongo
@@ -330,7 +367,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => db,
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as typeof nonTxDb) : nonTxDb,
       transactionRunner: obTxSpy,
       fallbackMongo: {
         mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
@@ -341,7 +379,13 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
 
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
-    return { queries, obTxSpy, txLogs, imagesById, insertedSkills };
+    return {
+      queries,
+      obTxSpy,
+      txLogs,
+      imagesById: committedImagesById,
+      insertedSkills: committedInsertedSkills
+    };
   };
 
   it('saves and publishes a workflow without skill references on fallbackMongo in hybrid mode', async () => {

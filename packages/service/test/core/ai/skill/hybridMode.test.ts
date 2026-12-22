@@ -15,12 +15,7 @@ import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemRespons
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import {
-  closeDbRuntime,
-  configureDbRuntime,
-  getDbRuntime,
-  type DbRuntime
-} from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
 import { unwrapNativeDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbDialect, DbSession } from '@fastgpt/dal/db/types';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
@@ -238,7 +233,8 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => db,
+      oceanBaseExecutorResolver: ({ nativeTx }) =>
+        nativeTx !== undefined ? (nativeTx as MockOceanBaseExecutor) : db,
       transactionRunner: obTxSpy,
       fallbackMongo: {
         mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
@@ -640,65 +636,75 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     ) => {
       const teamId = createEntityId();
       const skillId = createEntityId();
-      const imagesById = new Set<string>(options?.legacyAvatarId ? [options.legacyAvatarId] : []);
+      const committedImagesById = new Set<string>(
+        options?.legacyAvatarId ? [options.legacyAvatarId] : []
+      );
       const txLogs: string[][] = [];
-      let activeTxLog: string[] | undefined;
+      const queries: ReturnType<typeof createMockOceanBaseKysely>['queries'] = [];
       deleteSandboxesSpy.mockClear();
-      const { queries, obTxSpy } = await configureHybridRuntime((q) => {
-        activeTxLog?.push(q.sql);
-        const injectedError = options?.failOnSql?.(q.sql);
-        if (injectedError) {
-          throw injectedError;
-        }
-        if (q.sql.includes('delete from `images`')) {
-          const targetId = String(q.parameters[0]);
-          const deleted = imagesById.delete(targetId) ? 1n : 0n;
-          return { rows: [], numAffectedRows: deleted };
-        }
-        if (q.sql.includes('from `agent_skills`')) {
-          if (q.sql.includes('where `_id` = ?')) {
-            return {
-              rows: [
-                {
-                  _id: skillId,
-                  parent_id: null,
-                  type: AgentSkillTypeEnum.folder,
-                  avatar
-                }
-              ]
-            };
+      const createSqlHandler =
+        ({ imagesStore, txLog }: { imagesStore: Set<string>; txLog?: string[] }) =>
+        (q: (typeof queries)[number]) => {
+          queries.push(q);
+          txLog?.push(q.sql);
+          const injectedError = options?.failOnSql?.(q.sql);
+          if (injectedError) {
+            throw injectedError;
           }
-          if (q.sql.includes('`delete_time` is not null')) {
-            return { rows: [{ _id: skillId }] };
+          if (q.sql.includes('delete from `images`')) {
+            const targetId = String(q.parameters[0]);
+            const deleted = imagesStore.delete(targetId) ? 1n : 0n;
+            return { rows: [], numAffectedRows: deleted };
           }
-          if (q.sql.toLowerCase().includes('for update')) {
-            return { rows: [{ _id: skillId }] };
+          if (q.sql.includes('from `agent_skills`')) {
+            if (q.sql.includes('where `_id` = ?')) {
+              return {
+                rows: [
+                  {
+                    _id: skillId,
+                    parent_id: null,
+                    type: AgentSkillTypeEnum.folder,
+                    avatar
+                  }
+                ]
+              };
+            }
+            if (q.sql.includes('`delete_time` is not null')) {
+              return { rows: [{ _id: skillId }] };
+            }
+            if (q.sql.toLowerCase().includes('for update')) {
+              return { rows: [{ _id: skillId }] };
+            }
+            return { rows: [] };
           }
-          return { rows: [] };
-        }
-        return { rows: [], numAffectedRows: 1n };
-      });
+          return { rows: [], numAffectedRows: 1n };
+        };
+      // 非事务执行器直接读写 committedImagesById 且不记入 txLogs，精确镜像真实 runtime 的 nativeTx 分支。
+      const { obTxSpy } = await configureHybridRuntime(
+        createSqlHandler({ imagesStore: committedImagesById })
+      );
       const wrappedObTxSpy = vi.fn(async ({ execute }) => {
-        const prevImages = new Set(imagesById);
+        const txImages = new Set(committedImagesById);
         const log: string[] = [];
         txLogs.push(log);
-        const prevActive = activeTxLog;
-        activeTxLog = log;
-        try {
-          return await execute(
-            getDbRuntime().getOceanBaseExecutorResolver()({ datasource: 'main' })
-          );
-        } catch (error) {
-          imagesById.clear();
-          for (const id of prevImages) imagesById.add(id);
-          throw error;
-        } finally {
-          activeTxLog = prevActive;
-        }
+        const { db: txDb } = createMockOceanBaseKysely(
+          createSqlHandler({ imagesStore: txImages, txLog: log })
+        );
+        const result = await execute(txDb);
+        // 仅在事务成功提交时合并暂存集合；抛错直接丢弃暂存集合，使误走 nonTxDb 的删除真实泄漏。
+        committedImagesById.clear();
+        for (const id of txImages) committedImagesById.add(id);
+        return result;
       });
       obTxSpy.mockImplementation(wrappedObTxSpy);
       const job = { data: { teamId, skillId } };
-      return { queries, obTxSpy, txLogs, imagesById, run: () => agentSkillDeleteProcessor(job) };
+      return {
+        queries,
+        obTxSpy,
+        txLogs,
+        imagesById: committedImagesById,
+        run: () => agentSkillDeleteProcessor(job)
+      };
     };
 
     for (const avatar of [null, '/api/system/img/avatar/team/my-avatar.png']) {
