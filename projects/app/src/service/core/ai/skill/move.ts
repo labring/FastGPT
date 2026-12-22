@@ -183,8 +183,7 @@ export const moveSkill = async ({
       });
     },
     {
-      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken],
-      timeoutScope: 'commit'
+      repos: [AgentSkillRepoToken, ResourcePermissionRepoToken]
     }
   );
 

@@ -1,7 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
@@ -12,7 +11,6 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -1005,39 +1003,23 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         }
       });
 
-      const cases = [
-        {
-          name: 'app',
+      // agentSkill 已适配 OceanBase（成功路径见 App hybridMode.test.ts），此处仅保留仍依赖 Mongo 的 app 拒绝用例。
+      await expect(
+        service.resumeResourcePermissionInheritance({
+          resource: {
+            _id: resourceId,
+            teamId: localTeamId,
+            type: 'folder'
+          },
           resourceType: PerResourceTypeEnum.app,
-          adapter: appResourceTreePermissionAdapter,
-          expectedExtraRepo: AppRepoToken
-        },
-        {
-          name: 'agentSkill',
-          resourceType: PerResourceTypeEnum.agentSkill,
-          adapter: agentSkillTreePermissionAdapter,
-          expectedExtraRepo: AgentSkillRepoToken
-        }
-      ];
+          resourceTreeAdapter: appResourceTreePermissionAdapter
+        })
+      ).rejects.toThrow(DbConfigurationError);
 
-      for (const item of cases) {
-        await expect(
-          service.resumeResourcePermissionInheritance({
-            resource: {
-              _id: resourceId,
-              teamId: localTeamId,
-              type: 'folder'
-            },
-            resourceType: item.resourceType,
-            resourceTreeAdapter: item.adapter
-          })
-        ).rejects.toThrow(DbConfigurationError);
-
-        expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
-          ResourcePermissionRepoToken,
-          item.expectedExtraRepo
-        ]);
-      }
+      expect(txSpy.mock.calls.at(-1)?.[1]?.repos).toEqual([
+        ResourcePermissionRepoToken,
+        AppRepoToken
+      ]);
 
       expect(txRunnerSpy).not.toHaveBeenCalled();
       expect(mockOb.queries).toHaveLength(0);

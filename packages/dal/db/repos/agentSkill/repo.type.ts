@@ -22,6 +22,7 @@ import {
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
+import { RuntimeSkillMetadataWriteSchema } from '../_shared/agentSkill';
 
 /** 子 Skill 运行时元数据读路径归一化 Schema（兼容历史缺省或 `null` 描述）。 */
 const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
@@ -187,7 +188,7 @@ export const CreateAgentSkillWriteSchema = z.object({
   tmbId: EntityIdStringSchema.optional(),
   category: z.array(AgentSkillCategoryWriteSchema).optional(),
   currentVersionId: EntityIdStringSchema.optional(),
-  currentRuntimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
+  currentRuntimeSkills: z.array(RuntimeSkillMetadataWriteSchema).optional(),
   creationStatus: AgentSkillCreationStatusWriteSchema.optional(),
   creationError: z.string().optional(),
   createTime: PersistedDateSchema.optional(),
@@ -346,9 +347,10 @@ export type AgentSkillRepository = {
   ) => Promise<AgentSkillTreeLinkDTO[]>;
 
   /**
-   * 按原递归顺序返回指定节点及其全部后代（防环、事务串行）。
+   * 按层批查并按统一顺序返回指定节点及其全部后代（直接子节点按 `_id` 升序，防环、事务串行）。
    * 显式传入 `fields` 时仅投影并解析 `_id` 与指定字段，隔离未消费的历史脏字段；
    * 省略 `fields` 时返回完整 `AgentSkillDTO`。
+   * `maxDepth` 默认 `null`（兼容存量超深树，仍保留 `visited` 防环）；需要上限保护时可显式传入非负整数（如 `defaultSubtreeMaxDepth`），超限抛错且绝不返回残缺子树。
    */
   findSubtree: {
     <TField extends AgentSkillField>(
@@ -357,6 +359,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields: readonly [TField, ...TField[]];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
     (
@@ -365,6 +368,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: undefined;
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<AgentSkillDTO[]>;
     (
@@ -373,6 +377,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: readonly AgentSkillField[];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   };
