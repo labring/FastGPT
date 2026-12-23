@@ -3952,29 +3952,28 @@ describe('ChatRepository concurrent cleanup and feedback serialization', () => {
           id: cursorP1[2]!._id,
           timestamp: cursorP1[2]!.updateTime!.getTime()
         };
-        await expect(
-          chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
-            limit: 3
-          })
-        ).rejects.toThrow(RangeError);
-        await expect(
-          chatRepo.listAppLogsPage({
-            filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
-            sort: { updateTime: 1, _id: -1 },
-            limit: 3
-          })
-        ).rejects.toThrow(RangeError);
+        for (const invalidSort of [
+          undefined,
+          { _id: -1 as const },
+          { updateTime: 1 as const, _id: -1 as const },
+          { updateTime: -1 as const, _id: 1 as const }
+        ]) {
+          await expect(
+            chatRepo.listAppLogsPage({
+              filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+              sort: invalidSort,
+              limit: 3
+            })
+          ).rejects.toThrow(RangeError);
+        }
         expect(() =>
-          chatRepo.openAppLogExportStream({
-            filter: {
-              ...sortFilter,
-              tmbIds: [tmbId],
-              cursor: JSON.parse(JSON.stringify(invalidCursor))
-            },
-            needVersionName: false,
-            needVariables: false
-          })
+          Reflect.apply(chatRepo.openAppLogExportStream, chatRepo, [
+            {
+              filter: { ...sortFilter, tmbIds: [tmbId], cursor: invalidCursor },
+              needVersionName: false,
+              needVariables: false
+            }
+          ])
         ).toThrow(RangeError);
 
         const ascAppId = createEntityId();

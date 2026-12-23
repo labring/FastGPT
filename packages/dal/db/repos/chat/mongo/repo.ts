@@ -25,6 +25,10 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
 import {
+  assertChatAppLogCursorSort,
+  assertChatAppLogExportFilterWithoutCursor
+} from '../../_shared/chat';
+import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
   ChatCleanupBatchSchema,
@@ -1466,11 +1470,7 @@ export class MongoChatRepository
     limit?: number;
   } & DbReadOptions): Promise<ChatAppLogRowDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (filter.cursor !== undefined && ((sort.updateTime ?? -1) !== -1 || sort._id !== -1)) {
-      throw new RangeError(
-        'ChatRepository.listAppLogsPage with filter.cursor requires sort { updateTime: -1, _id: -1 }'
-      );
-    }
+    assertChatAppLogCursorSort(filter, sort);
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return [];
@@ -1542,9 +1542,7 @@ export class MongoChatRepository
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if ('cursor' in filter && (filter as ChatAppLogFilter).cursor !== undefined) {
-      throw new RangeError('ChatRepository.openAppLogExportStream does not support filter.cursor');
-    }
+    assertChatAppLogExportFilterWithoutCursor(filter);
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return {
