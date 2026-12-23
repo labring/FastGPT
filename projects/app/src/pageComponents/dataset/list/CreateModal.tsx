@@ -61,12 +61,12 @@ const CreateModal = ({
   const modalTitle = useMemo(() => {
     if (isExternalDataset && externalPlugin) {
       const pluginName =
-        parseI18nString(externalPlugin.name as any, i18n.language || 'zh-CN') ||
+        parseI18nString(externalPlugin.name as any, i18n?.language || 'zh-CN') ||
         externalPlugin.pluginId;
       return t('dataset:create_dataset_title', { name: pluginName });
     }
     return t('dataset:create_dataset_title', { name: t(DatasetTypeMap[type].label) });
-  }, [externalPlugin, i18n.language, isExternalDataset, t, type]);
+  }, [externalPlugin, i18n?.language, isExternalDataset, t, type]);
 
   const form = useForm<CreateDatasetBody>({
     defaultValues: {

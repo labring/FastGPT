@@ -200,7 +200,7 @@ describe('SystemInstanceConfigManager', () => {
       { domain: 'proEnv', revision: 1, overrides: { teamMode: 'multi' } }
     ]);
     const config = await systemInstanceConfig.initialize();
-    expect(Object.keys(config)).toHaveLength(17);
+    expect(Object.keys(config)).toHaveLength(18);
     expect(config).toBe(global.systemInstanceConfig);
     expect(systemInstanceConfig.get()).toBe(getSystemInstanceConfig());
     expect(config.site.name).toBe('new');

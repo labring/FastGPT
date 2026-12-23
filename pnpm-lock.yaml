@@ -49,8 +49,8 @@ catalogs:
       specifier: ^11
       version: 11.11.0
     '@fastgpt-plugin/sdk-client':
-      specifier: 1.2.0-beta.5
-      version: 1.2.0-beta.5
+      specifier: 1.3.0-alpha.3
+      version: 1.3.0-alpha.3
     '@fastgpt-sdk/anydoc':
       specifier: 0.2.5
       version: 0.2.5
@@ -618,7 +618,7 @@ importers:
         version: 1.2.8
       '@fastgpt-plugin/sdk-client':
         specifier: 'catalog:'
-        version: 1.2.0-beta.5(zod@4.6.7)
+        version: 1.3.0-alpha.3(zod@4.6.7)
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -3833,8 +3833,8 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@fastgpt-plugin/sdk-client@1.2.0-beta.5':
-    resolution: {integrity: sha512-ZadrIVbu1bcoEGwztM9u3HB80jJmIfOgq4UyWDckSzSkByprNQl5eBLew52rwezBUHYOg/ZIFCt7EnzNWVawRw==}
+  '@fastgpt-plugin/sdk-client@1.3.0-alpha.3':
+    resolution: {integrity: sha512-/qPAfzjv5FrS46FsCvBTz0SF7JQ+nbqgCZetFLz+ywZEJwRhu/UCGibsYe7wi4IOiBprDn7hqddVrQsc/auifw==}
     peerDependencies:
       zod: ^4.6.7
 
@@ -16427,7 +16427,7 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@fastgpt-plugin/sdk-client@1.2.0-beta.5(zod@4.6.7)':
+  '@fastgpt-plugin/sdk-client@1.3.0-alpha.3(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
