@@ -3782,7 +3782,8 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
             inherit_permission: 1,
             create_time: new Date(),
             update_time: new Date(),
-            api_dataset_server_json: null
+            api_dataset_server_json: null,
+            external_plugin_id: null
           });
         }
         if (hasMatchInChunk) {
@@ -3804,7 +3805,8 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
             inherit_permission: 1,
             create_time: new Date(),
             update_time: new Date(),
-            api_dataset_server_json: null
+            api_dataset_server_json: null,
+            external_plugin_id: null
           });
         }
         return { rows };
@@ -3834,5 +3836,141 @@ describe('OceanBaseDatasetRepository unit regressions (budgeted single-snapshot 
     expect(mockOb.queries.some((q) => q.sql.includes('parent_id') && /\blike\b/i.test(q.sql))).toBe(
       true
     );
+  });
+
+  it('projects only external_plugin_id in SQL for list queries and omits external_dataset_config_json in embedding switch', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const extId = createEntityId();
+    const nativeId = createEntityId();
+    const now = new Date();
+
+    const mockOb = createMockOceanBaseKysely((query) => {
+      if (/\bcount\s*\(\s*\*\s*\)/i.test(query.sql)) {
+        return { rows: [{ cnt: '2' }] };
+      }
+      if (query.sql.includes('`external_plugin_id`')) {
+        return {
+          rows: [
+            {
+              _id: extId,
+              parent_id: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              avatar: '',
+              name: 'External KB',
+              intro: '',
+              type: DatasetTypeEnum.externalDataset,
+              vector_model_id: null,
+              agent_model_id: null,
+              vlm_model_id: null,
+              vector_model: null,
+              agent_model: null,
+              vlm_model: null,
+              inherit_permission: 1,
+              create_time: now,
+              update_time: now,
+              api_dataset_server_json: null,
+              external_plugin_id: 'official/dify'
+            },
+            {
+              _id: nativeId,
+              parent_id: null,
+              team_id: teamId,
+              tmb_id: tmbId,
+              avatar: '',
+              name: 'Native KB',
+              intro: '',
+              type: DatasetTypeEnum.dataset,
+              vector_model_id: 'vec-1',
+              agent_model_id: null,
+              vlm_model_id: null,
+              vector_model: null,
+              agent_model: null,
+              vlm_model: null,
+              inherit_permission: 1,
+              create_time: now,
+              update_time: now,
+              api_dataset_server_json: null,
+              external_plugin_id: null
+            }
+          ]
+        };
+      }
+      return {
+        rows: [
+          {
+            _id: nativeId,
+            name: 'Native KB',
+            avatar: '',
+            type: DatasetTypeEnum.dataset,
+            agent_model_id: null,
+            vector_model_id: 'vec-1',
+            vector_model: null,
+            vlm_model_id: null,
+            vlm_model: null
+          }
+        ]
+      };
+    });
+
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockOb.db,
+      transactionRunner: async ({ execute }) => execute(mockOb.db)
+    });
+    const obRepo = new OceanBaseDatasetRepository(runtime);
+
+    const listItems = await obRepo.listActiveForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' }
+    });
+    const pageResult = await obRepo.findActivePageForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' },
+      offset: 0,
+      limit: 10
+    });
+    const byIds = await obRepo.listActiveListItemsByIds({
+      teamId,
+      ids: [extId, nativeId]
+    });
+    const switchTarget = await obRepo.findActiveForEmbeddingSwitch({
+      teamId,
+      datasetId: nativeId
+    });
+
+    expect(listItems.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
+      pluginId: 'official/dify'
+    });
+    expect(listItems.find((item) => item._id === nativeId)?.externalDatasetConfig).toBeUndefined();
+    expect(pageResult.list.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
+      pluginId: 'official/dify'
+    });
+    expect(byIds.find((item) => item._id === extId)?.externalDatasetConfig).toEqual({
+      pluginId: 'official/dify'
+    });
+    expect(switchTarget?._id).toBe(nativeId);
+
+    const listQueries = mockOb.queries.filter(
+      (q) => !/\bcount\s*\(\s*\*\s*\)/i.test(q.sql) && q.sql.includes('`external_plugin_id`')
+    );
+    expect(listQueries).toHaveLength(3);
+    for (const q of listQueries) {
+      expect(q.sql).toContain(
+        "JSON_UNQUOTE(JSON_EXTRACT(`external_dataset_config_json`, '$.pluginId'))"
+      );
+      // 严禁把整列 external_dataset_config_json 当作独立投影列选出（防传输凭据密文）。
+      expect(q.sql).not.toMatch(/,\s*`external_dataset_config_json`\s*(?:,|from\b)/i);
+    }
+
+    const switchQueries = mockOb.queries.filter(
+      (q) => !/\bcount\s*\(\s*\*\s*\)/i.test(q.sql) && !q.sql.includes('`external_plugin_id`')
+    );
+    expect(switchQueries).toHaveLength(1);
+    expect(switchQueries[0]?.sql).not.toContain('external_dataset_config_json');
   });
 });

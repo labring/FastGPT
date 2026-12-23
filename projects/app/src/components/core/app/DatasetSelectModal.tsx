@@ -518,7 +518,7 @@ export const DatasetSelectModal = ({
                               ) : item.type === DatasetTypeEnum.externalDataset ? (
                                 <>
                                   {(item.externalDatasetPluginName
-                                    ? parseI18nString(item.externalDatasetPluginName as any, lang)
+                                    ? parseI18nString(item.externalDatasetPluginName, lang)
                                     : undefined) || t('dataset:external_dataset')}
                                 </>
                               ) : (
@@ -612,7 +612,7 @@ export const DatasetSelectModal = ({
                             item.type === DatasetTypeEnum.externalDataset;
                           const externalPluginLabel = isExternal
                             ? (loadedItem?.externalDatasetPluginName
-                                ? parseI18nString(loadedItem.externalDatasetPluginName as any, lang)
+                                ? parseI18nString(loadedItem.externalDatasetPluginName, lang)
                                 : undefined) || t('dataset:external_dataset')
                             : undefined;
                           const loadedVectorModel = loadedItem?.vectorModel;

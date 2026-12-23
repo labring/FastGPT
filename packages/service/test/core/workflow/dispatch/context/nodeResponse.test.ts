@@ -59,7 +59,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       const writer = createWriter();
       const send = vi.fn();
       const sink = createWorkflowEntryNodeResponseSink({
-        writer: writer as any,
+        writer,
         apiVersion
       }).getChildContext({ emit: scopeEmit });
       await runWithTestWorkflowContext(
@@ -103,7 +103,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     const rootWriter = vi.fn();
     const siblingWriter = vi.fn();
     const rootSink = createWorkflowEntryNodeResponseSink({
-      writer: writer as any,
+      writer,
       apiVersion: 'v2'
     });
     await runWithTestWorkflowContext(
@@ -166,7 +166,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
   it('派生策略和 activity 视图共享当前 summary，新流程显式替换 summary，子 Scope 无关闭权限', async () => {
     const writer = createWriter();
     const entry = createWorkflowEntryNodeResponseSink({
-      writer: writer as any,
+      writer,
       defaultParentId: 'parent'
     });
     const activity = createWorkflowNodeResponseActivity();
@@ -333,7 +333,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const rawSink = createWorkflowEntryNodeResponseSink({
-          writer: writer as any,
+          writer,
           apiVersion: 'v2'
         });
         const parentSummary = createWorkflowRuntimeSummary();
@@ -382,7 +382,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
 
   it('child workflow scope 给缺少 parentId 的 response 补默认父级', async () => {
     const writer = createWriter();
-    const rawSink = createWorkflowEntryNodeResponseSink({ writer: writer as any });
+    const rawSink = createWorkflowEntryNodeResponseSink({ writer });
     const childSink = rawSink.getChildContext({
       workflowRuntimeSummary: createWorkflowRuntimeSummary(),
       defaultParentId: 'tool-response'
@@ -424,7 +424,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const sink = createWorkflowEntryNodeResponseSink({
-          writer: writer as any,
+          writer,
           apiVersion: 'v2',
           responseAllData: true,
           responseDetail: true
@@ -460,7 +460,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
 
   it('按 child id 和 parentId 共同去重，保留不同父节点下的同 id child', async () => {
     const writer = createWriter();
-    const sink = createWorkflowEntryNodeResponseSink({ writer: writer as any });
+    const sink = createWorkflowEntryNodeResponseSink({ writer });
 
     await sink.publish([
       {
@@ -526,7 +526,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       async () => {
         const workflowRuntimeSummary = createWorkflowRuntimeSummary();
         const rawSink = createWorkflowEntryNodeResponseSink({
-          writer: writer as any,
+          writer,
           apiVersion: 'v2'
         });
         const sink = rawSink.getChildContext({ workflowRuntimeSummary });
@@ -569,7 +569,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const sink = createWorkflowEntryNodeResponseSink({
-          writer: writer as any,
+          writer,
           apiVersion: 'v2',
           responseAllData: false,
           responseDetail: false
@@ -655,7 +655,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
         },
         async () => {
           const sink = createWorkflowEntryNodeResponseSink({
-            writer: createWriter() as any,
+            writer: createWriter(),
             apiVersion: 'v2',
             responseAllData: false,
             responseDetail: true,
@@ -690,7 +690,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const sink = createWorkflowEntryNodeResponseSink({
-          writer: createWriter() as any,
+          writer: createWriter(),
           apiVersion: 'v2',
           responseAllData: false,
           responseDetail: true,
@@ -715,7 +715,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const sink = createWorkflowEntryNodeResponseSink({
-          writer: createWriter() as any,
+          writer: createWriter(),
           apiVersion: 'v2',
           responseAllData: true,
           responseDetail: true,
@@ -757,7 +757,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       },
       async () => {
         const sink = createWorkflowEntryNodeResponseSink({
-          writer: createWriter() as any,
+          writer: createWriter(),
           apiVersion: 'v2',
           responseAllData: true,
           responseDetail: true,

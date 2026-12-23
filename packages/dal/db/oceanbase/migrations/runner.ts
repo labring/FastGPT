@@ -80,6 +80,243 @@ const DEFAULT_LEASE_TTL_MS = 30_000;
 const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 120_000;
 const DEFAULT_LOCK_RETRY_INTERVAL_MS = 500;
 
+const ALTER_ADD_COLUMN_RE =
+  /^ALTER\s+TABLE\s+`([A-Za-z0-9_]+)`\s+ADD\s+COLUMN\s+`([A-Za-z0-9_]+)`\s+([A-Za-z0-9_]+(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?)\s+(NULL|NOT\s+NULL)\s*;?$/i;
+const ALTER_ADD_INDEX_RE =
+  /^ALTER\s+TABLE\s+`([A-Za-z0-9_]+)`\s+ADD\s+(UNIQUE\s+)?(?:KEY|INDEX)\s+`([A-Za-z0-9_]+)`\s*\(([^)]+)\)\s*;?$/i;
+const BACKTICK_IDENT_RE = /^`([A-Za-z0-9_]+)`$/;
+
+const hasOceanBaseMysqlError = (
+  error: unknown,
+  targetCode: string,
+  targetErrno: number,
+  depth = 0
+): boolean => {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
+    return false;
+  }
+  if ('code' in error && error.code === targetCode) {
+    return true;
+  }
+  if ('errno' in error && error.errno === targetErrno) {
+    return true;
+  }
+  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
+    return hasOceanBaseMysqlError(error.cause, targetCode, targetErrno, depth + 1);
+  }
+  return false;
+};
+
+const normalizeColumnTypeSignature = (raw: string): string => {
+  const trimmed = raw.trim().toLowerCase();
+  const match = /^([a-z0-9_]+(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?)/.exec(trimmed);
+  return (match?.[1] ?? trimmed).replace(/\s+/g, '');
+};
+
+const parseIdempotentAlterAddColumn = (
+  statement: string
+): {
+  tableName: string;
+  columnName: string;
+  columnType: string;
+  isNullable: 'YES' | 'NO';
+} | null => {
+  const match = ALTER_ADD_COLUMN_RE.exec(statement.trim());
+  if (!match) {
+    return null;
+  }
+  const [, tableName, columnName, rawType, rawNullability] = match;
+  if (!tableName || !columnName || !rawType || !rawNullability) {
+    return null;
+  }
+  return {
+    tableName,
+    columnName,
+    columnType: normalizeColumnTypeSignature(rawType),
+    isNullable: rawNullability.toUpperCase().startsWith('NOT') ? 'NO' : 'YES'
+  };
+};
+
+const parseIdempotentAlterAddIndex = (
+  statement: string
+): { tableName: string; unique: boolean; indexName: string; columns: string[] } | null => {
+  const match = ALTER_ADD_INDEX_RE.exec(statement.trim());
+  if (!match) {
+    return null;
+  }
+  const [, tableName, rawUnique, indexName, rawColumns] = match;
+  if (!tableName || !indexName || !rawColumns) {
+    return null;
+  }
+  const columns: string[] = [];
+  for (const part of rawColumns.split(',')) {
+    const colMatch = BACKTICK_IDENT_RE.exec(part.trim());
+    if (!colMatch?.[1]) {
+      return null;
+    }
+    columns.push(colMatch[1]);
+  }
+  if (columns.length === 0) {
+    return null;
+  }
+  return {
+    tableName,
+    unique: Boolean(rawUnique),
+    indexName,
+    columns
+  };
+};
+
+const verifyExistingColumnMatches = async ({
+  db,
+  tableName,
+  columnName,
+  columnType,
+  isNullable
+}: {
+  db: Kysely<MigrationsLedgerDatabase>;
+  tableName: string;
+  columnName: string;
+  columnType: string;
+  isNullable: 'YES' | 'NO';
+}): Promise<boolean> => {
+  const res = await sql<{
+    COLUMN_TYPE?: string;
+    column_type?: string;
+    IS_NULLABLE?: string;
+    is_nullable?: string;
+  }>`SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName} AND COLUMN_NAME = ${columnName} LIMIT 1`.execute(
+    db
+  );
+  const row = res.rows[0];
+  if (!row) {
+    return false;
+  }
+  const actualType = row.COLUMN_TYPE ?? row.column_type;
+  const actualNullable = (row.IS_NULLABLE ?? row.is_nullable)?.trim().toUpperCase();
+  return (
+    typeof actualType === 'string' &&
+    normalizeColumnTypeSignature(actualType) === columnType &&
+    actualNullable === isNullable
+  );
+};
+
+const verifyExistingIndexMatches = async ({
+  db,
+  tableName,
+  indexName,
+  unique,
+  columns
+}: {
+  db: Kysely<MigrationsLedgerDatabase>;
+  tableName: string;
+  indexName: string;
+  unique: boolean;
+  columns: readonly string[];
+}): Promise<boolean> => {
+  const res = await sql<{
+    NON_UNIQUE?: number | string;
+    non_unique?: number | string;
+    COLUMN_NAME?: string;
+    column_name?: string;
+  }>`SELECT NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName} AND INDEX_NAME = ${indexName} ORDER BY SEQ_IN_INDEX ASC`.execute(
+    db
+  );
+  if (res.rows.length !== columns.length) {
+    return false;
+  }
+  const expectedNonUnique = unique ? 0 : 1;
+  return res.rows.every((row, index) => {
+    const rawNonUnique = row.NON_UNIQUE ?? row.non_unique;
+    const actualColumn = row.COLUMN_NAME ?? row.column_name;
+    return Number(rawNonUnique) === expectedNonUnique && actualColumn === columns[index];
+  });
+};
+
+/**
+ * 执行单条正向迁移 DDL；针对可中断续跑的增量 `ALTER TABLE ADD COLUMN / ADD KEY`，
+ * 在遇到 1060 (`ER_DUP_FIELDNAME`) 或 1061 (`ER_DUP_KEYNAME`) 时通过 `information_schema`
+ * 校验已有列/索引定义与目标完全一致才按幂等跳过，否则 fail-closed 抛错。
+ */
+const executeIdempotentUpStatement = async ({
+  db,
+  statement,
+  scope,
+  datasource,
+  migrationId,
+  logger
+}: {
+  db: Kysely<MigrationsLedgerDatabase>;
+  statement: string;
+  scope: OceanBaseMigrationScope;
+  datasource: DbDatasource;
+  migrationId: string;
+  logger: DbLogger;
+}): Promise<void> => {
+  try {
+    await sql.raw(statement).execute(db);
+  } catch (error) {
+    if (hasOceanBaseMysqlError(error, 'ER_DUP_FIELDNAME', 1060)) {
+      const parsedColumn = parseIdempotentAlterAddColumn(statement);
+      if (parsedColumn !== null) {
+        let matched = false;
+        try {
+          matched = await verifyExistingColumnMatches({ db, ...parsedColumn });
+        } catch {
+          matched = false;
+        }
+        if (matched) {
+          logger.info(
+            'OceanBase DDL migration column already exists with matching definition; skipping idempotently',
+            {
+              scope,
+              datasource,
+              migrationId,
+              table: parsedColumn.tableName,
+              column: parsedColumn.columnName
+            }
+          );
+          return;
+        }
+      }
+    }
+
+    if (hasOceanBaseMysqlError(error, 'ER_DUP_KEYNAME', 1061)) {
+      const parsedIndex = parseIdempotentAlterAddIndex(statement);
+      if (parsedIndex !== null) {
+        let matched = false;
+        try {
+          matched = await verifyExistingIndexMatches({ db, ...parsedIndex });
+        } catch {
+          matched = false;
+        }
+        if (matched) {
+          logger.info(
+            'OceanBase DDL migration index already exists with matching definition; skipping idempotently',
+            {
+              scope,
+              datasource,
+              migrationId,
+              table: parsedIndex.tableName,
+              index: parsedIndex.indexName
+            }
+          );
+          return;
+        }
+      }
+    }
+
+    throw new OceanBaseMigrationError({
+      reason: 'execution_failed',
+      scope,
+      datasource,
+      migrationId,
+      message: `Failed to execute OceanBase DDL migration "${migrationId}" on "${datasource}"`,
+      cause: error
+    });
+  }
+};
+
 type ParsedOceanBaseMigrationLockOptions = {
   ttlMs: number;
   renewIntervalMs: number;
@@ -438,18 +675,14 @@ export const runOceanBaseDdlMigrations = async ({
           for (const rawStatement of migration.up) {
             lease.assertValid();
             const statement = normalizeOceanBaseMigrationSql(rawStatement);
-            try {
-              await sql.raw(statement).execute(db);
-            } catch (error) {
-              throw new OceanBaseMigrationError({
-                reason: 'execution_failed',
-                scope: parsedScope,
-                datasource: physicalDatasource,
-                migrationId: migration.id,
-                message: `Failed to execute OceanBase DDL migration "${migration.id}" on "${physicalDatasource}"`,
-                cause: error
-              });
-            }
+            await executeIdempotentUpStatement({
+              db,
+              statement,
+              scope: parsedScope,
+              datasource: physicalDatasource,
+              migrationId: migration.id,
+              logger
+            });
           }
 
           lease.assertValid();

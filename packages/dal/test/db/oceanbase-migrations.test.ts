@@ -107,7 +107,7 @@ const createInMemoryOceanBaseLedgerDb = ({
   onExecute?: (
     query: CompiledQuery,
     state: { ledgerExists: boolean; rows: OceanBaseMigrationLedgerRow[] }
-  ) => void;
+  ) => QueryResult<any> | void;
 } = {}) => {
   const rows: OceanBaseMigrationLedgerRow[] = initialRows.map((row) => ({ ...row }));
   const state = { ledgerExists: initialLedgerExists, rows };
@@ -115,7 +115,10 @@ const createInMemoryOceanBaseLedgerDb = ({
 
   const { db, queries } = createMockOceanBaseKysely((compiled): QueryResult<any> => {
     executedSql.push(compiled.sql);
-    onExecute?.(compiled, state);
+    const customResult = onExecute?.(compiled, state);
+    if (customResult !== undefined) {
+      return customResult;
+    }
 
     const normalized = compiled.sql.trim();
     if (
@@ -2940,4 +2943,278 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (live OceanBase/SeekDB S
     expect(OceanBaseMigrationScopeSchema.safeParse('unknown').success).toBe(false);
     expect(OceanBaseMigrationScopeSchema.safeParse('admin').success).toBe(false);
   });
+
+  it('recovers idempotently after partial ALTER TABLE or pre-ledger interruption when existing definitions match, and fails closed on drift', async () => {
+    const extMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261223_0100_dataset_external_config'
+    );
+    expect(extMigration).toBeDefined();
+    if (!extMigration) return;
+
+    const createSimulatedSchemaDb = () => {
+      const columns = new Map<string, { type: string; nullable: 'YES' | 'NO' }>();
+      const indexes = new Map<string, { nonUnique: number; columns: string[] }>();
+
+      const ledgerDb = createInMemoryOceanBaseLedgerDb({
+        initialLedgerExists: true,
+        onExecute: (compiled) => {
+          const text = compiled.sql.trim();
+          if (text.startsWith('ALTER TABLE `datasets` ADD COLUMN `external_dataset_config_json`')) {
+            if (columns.has('external_dataset_config_json')) {
+              throw Object.assign(
+                new Error("Duplicate column name 'external_dataset_config_json'"),
+                {
+                  code: 'ER_DUP_FIELDNAME',
+                  errno: 1060
+                }
+              );
+            }
+            columns.set('external_dataset_config_json', { type: 'json', nullable: 'YES' });
+            return { rows: [] };
+          }
+          if (text.startsWith('ALTER TABLE `datasets` ADD COLUMN `external_plugin_id_hash`')) {
+            if (columns.has('external_plugin_id_hash')) {
+              throw Object.assign(new Error("Duplicate column name 'external_plugin_id_hash'"), {
+                code: 'ER_DUP_FIELDNAME',
+                errno: 1060
+              });
+            }
+            columns.set('external_plugin_id_hash', { type: 'char(64)', nullable: 'YES' });
+            return { rows: [] };
+          }
+          if (text.startsWith('ALTER TABLE `datasets` ADD KEY `fg_ds_ext_plugin_active`')) {
+            if (indexes.has('fg_ds_ext_plugin_active')) {
+              throw Object.assign(new Error("Duplicate key name 'fg_ds_ext_plugin_active'"), {
+                code: 'ER_DUP_KEYNAME',
+                errno: 1061
+              });
+            }
+            indexes.set('fg_ds_ext_plugin_active', {
+              nonUnique: 1,
+              columns: ['type', 'external_plugin_id_hash', 'delete_time', '_id']
+            });
+            return { rows: [] };
+          }
+          if (text.includes('information_schema.COLUMNS')) {
+            const colName = String(compiled.parameters[1]);
+            const existing = columns.get(colName);
+            return {
+              rows: existing ? [{ COLUMN_TYPE: existing.type, IS_NULLABLE: existing.nullable }] : []
+            };
+          }
+          if (text.includes('information_schema.STATISTICS')) {
+            const idxName = String(compiled.parameters[1]);
+            const existing = indexes.get(idxName);
+            return {
+              rows: existing
+                ? existing.columns.map((columnName) => ({
+                    NON_UNIQUE: existing.nonUnique,
+                    COLUMN_NAME: columnName
+                  }))
+                : []
+            };
+          }
+          return undefined;
+        }
+      });
+
+      const runtime = new DbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => ledgerDb.db
+      });
+
+      return { ledgerDb, runtime, columns, indexes };
+    };
+
+    // 场景 1：执行完第 1 条 ADD COLUMN 后、第 2 条前丢失租约 → 重启续跑自动核对列定义并补齐剩余列/索引与账本
+    const partial = createSimulatedSchemaDb();
+    await expect(
+      runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [extMigration],
+        runtime: partial.runtime,
+        leaseCache: createTrackedLeaseRunner({
+          onAssertValid: (callIndex, key) => {
+            if (callIndex === 4) {
+              throw new RedisLeaseLostError({ key, label: 'oceanbase-ddl-migration' });
+            }
+          }
+        }).leaseCache
+      })
+    ).rejects.toMatchObject({ reason: 'lease_lost' });
+    expect(partial.columns.has('external_dataset_config_json')).toBe(true);
+    expect(partial.columns.has('external_plugin_id_hash')).toBe(false);
+    expect(partial.ledgerDb.rows).toHaveLength(0);
+
+    const partialResumed = await runOceanBaseDdlMigrations({
+      scope: 'core',
+      migrations: [extMigration],
+      runtime: partial.runtime,
+      leaseCache: createTrackedLeaseRunner().leaseCache
+    });
+    expect(partialResumed.datasources[0]?.applied).toEqual([extMigration.id]);
+    expect(partial.columns.has('external_plugin_id_hash')).toBe(true);
+    expect(partial.indexes.has('fg_ds_ext_plugin_active')).toBe(true);
+    expect(partial.ledgerDb.rows).toHaveLength(1);
+
+    // 场景 2：3 条 ALTER 全部成功但在写账本前丢失租约 → 重启全部核对一致并写入账本
+    const preLedger = createSimulatedSchemaDb();
+    await expect(
+      runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [extMigration],
+        runtime: preLedger.runtime,
+        leaseCache: createTrackedLeaseRunner({
+          onAssertValid: (callIndex, key) => {
+            if (callIndex === 6) {
+              throw new RedisLeaseLostError({ key, label: 'oceanbase-ddl-migration' });
+            }
+          }
+        }).leaseCache
+      })
+    ).rejects.toMatchObject({ reason: 'lease_lost' });
+    expect(preLedger.indexes.has('fg_ds_ext_plugin_active')).toBe(true);
+    expect(preLedger.ledgerDb.rows).toHaveLength(0);
+
+    const preLedgerResumed = await runOceanBaseDdlMigrations({
+      scope: 'core',
+      migrations: [extMigration],
+      runtime: preLedger.runtime,
+      leaseCache: createTrackedLeaseRunner().leaseCache
+    });
+    expect(preLedgerResumed.datasources[0]?.applied).toEqual([extMigration.id]);
+    expect(preLedger.ledgerDb.rows).toHaveLength(1);
+
+    // 场景 3：已有列定义漂移（如错误类型 varchar(64)）时必须 fail-closed 拒绝跳过
+    const driftedCol = createSimulatedSchemaDb();
+    driftedCol.columns.set('external_dataset_config_json', {
+      type: 'varchar(64)',
+      nullable: 'YES'
+    });
+    await expect(
+      runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [extMigration],
+        runtime: driftedCol.runtime,
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      })
+    ).rejects.toMatchObject({ reason: 'execution_failed' });
+    expect(driftedCol.ledgerDb.rows).toHaveLength(0);
+
+    // 场景 4：已有索引定义漂移（列顺序不符）时必须 fail-closed 拒绝跳过
+    const driftedIdx = createSimulatedSchemaDb();
+    driftedIdx.columns.set('external_dataset_config_json', { type: 'json', nullable: 'YES' });
+    driftedIdx.columns.set('external_plugin_id_hash', { type: 'char(64)', nullable: 'YES' });
+    driftedIdx.indexes.set('fg_ds_ext_plugin_active', {
+      nonUnique: 1,
+      columns: ['type', '_id']
+    });
+    await expect(
+      runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [extMigration],
+        runtime: driftedIdx.runtime,
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      })
+    ).rejects.toMatchObject({ reason: 'execution_failed' });
+    expect(driftedIdx.ledgerDb.rows).toHaveLength(0);
+  });
+
+  it('recovers real OceanBase/SeekDB datasets ALTER migration after partial and pre-ledger interruptions when URI is provided', async () => {
+    const uri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
+    const required = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
+    if (required && uri.length === 0) {
+      throw new Error('FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI');
+    }
+    if (uri.length === 0) {
+      return;
+    }
+
+    const baseMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261215_1900_dataset_collections'
+    );
+    const extMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261223_0100_dataset_external_config'
+    );
+    expect(baseMigration).toBeDefined();
+    expect(extMigration).toBeDefined();
+    if (!baseMigration || !extMigration) return;
+
+    // 1. 部分完成中断（第 1 条 ADD COLUMN 后丢租约）
+    const partialHarness = await createOceanBaseTestHarness({ uri, tables: [], ddls: [] });
+    try {
+      await runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration],
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+      await expect(
+        runOceanBaseDdlMigrations({
+          scope: 'core',
+          migrations: [baseMigration, extMigration],
+          leaseCache: createTrackedLeaseRunner({
+            onAssertValid: (callIndex, key) => {
+              if (callIndex === 4) {
+                throw new RedisLeaseLostError({ key, label: 'oceanbase-ddl-migration' });
+              }
+            }
+          }).leaseCache
+        })
+      ).rejects.toMatchObject({ reason: 'lease_lost' });
+
+      const resumed = await runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration, extMigration],
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+      expect(resumed.datasources[0]?.applied).toEqual([extMigration.id]);
+      const inspected = await inspectOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration, extMigration]
+      });
+      expect(inspected.healthy).toBe(true);
+      expect(inspected.upToDate).toBe(true);
+    } finally {
+      await partialHarness.close();
+    }
+
+    // 2. 全部 ALTER 完成但写账本前丢租约
+    const preLedgerHarness = await createOceanBaseTestHarness({ uri, tables: [], ddls: [] });
+    try {
+      await runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration],
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+      await expect(
+        runOceanBaseDdlMigrations({
+          scope: 'core',
+          migrations: [baseMigration, extMigration],
+          leaseCache: createTrackedLeaseRunner({
+            onAssertValid: (callIndex, key) => {
+              if (callIndex === 6) {
+                throw new RedisLeaseLostError({ key, label: 'oceanbase-ddl-migration' });
+              }
+            }
+          }).leaseCache
+        })
+      ).rejects.toMatchObject({ reason: 'lease_lost' });
+
+      const resumed = await runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration, extMigration],
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+      expect(resumed.datasources[0]?.applied).toEqual([extMigration.id]);
+      const inspected = await inspectOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [baseMigration, extMigration]
+      });
+      expect(inspected.healthy).toBe(true);
+      expect(inspected.upToDate).toBe(true);
+    } finally {
+      await preLedgerHarness.close();
+    }
+  }, 120_000);
 });

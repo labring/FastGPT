@@ -76,6 +76,11 @@ const removePublishedChildren = (
   }, response);
 
 /** 请求级输出 Adapter；只在入口构建时注入，不直接放进节点的运行 Context。 */
+export type WorkflowNodeResponseWriterLike = Pick<
+  WorkflowNodeResponseWriter,
+  'record' | 'close' | 'getFlatNodeResponses'
+>;
+
 export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
   hasOutput?: boolean;
@@ -109,7 +114,7 @@ export const createWorkflowEntryNodeResponseSink = (
     showFullText?: boolean;
     isPublicShare?: boolean;
   } & (
-      | { writer: WorkflowNodeResponseWriter }
+      | { writer: WorkflowNodeResponseWriterLike }
       | { output: WorkflowNodeResponseOutputLike }
       | {
           teamId: string;
@@ -292,7 +297,7 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
 class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   readonly hasOutput = true;
   private readonly publishedResponseKeys = new Set<string>();
-  private readonly writer: WorkflowNodeResponseWriter;
+  private readonly writer: WorkflowNodeResponseWriterLike;
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
@@ -308,7 +313,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     showFullText,
     isPublicShare = false
   }: {
-    writer: WorkflowNodeResponseWriter;
+    writer: WorkflowNodeResponseWriterLike;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;

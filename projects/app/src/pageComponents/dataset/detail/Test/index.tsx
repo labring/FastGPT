@@ -27,10 +27,7 @@ const Test = ({ datasetId }: { datasetId: string }) => {
     isExternalDataset && datasetDetail.externalDatasetMeta?.available === false;
   const externalPluginDisplayName = isExternalDataset
     ? (datasetDetail.externalDatasetMeta?.pluginName
-        ? parseI18nString(
-            datasetDetail.externalDatasetMeta.pluginName as any,
-            i18n.language || 'zh-CN'
-          )
+        ? parseI18nString(datasetDetail.externalDatasetMeta.pluginName, i18n.language || 'zh-CN')
         : undefined) || datasetDetail.externalDatasetConfig?.pluginId
     : undefined;
 

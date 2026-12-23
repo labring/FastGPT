@@ -111,7 +111,7 @@ const QuoteItem = ({
   const resolvedExternalLabel = quoteItem.isExternalDataset
     ? externalDatasetLabel ||
       (quoteItem.externalDatasetPluginName
-        ? parseI18nString(quoteItem.externalDatasetPluginName as any, i18n?.language || 'zh-CN')
+        ? parseI18nString(quoteItem.externalDatasetPluginName, i18n?.language || 'zh-CN')
         : undefined) ||
       t('dataset:external_dataset')
     : undefined;

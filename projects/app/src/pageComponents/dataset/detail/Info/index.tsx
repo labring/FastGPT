@@ -69,10 +69,7 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
   const externalPluginDisplayName = isExternalDataset
     ? (datasetDetail.externalDatasetMeta?.pluginName
-        ? parseI18nString(
-            datasetDetail.externalDatasetMeta.pluginName as any,
-            i18n.language || 'zh-CN'
-          )
+        ? parseI18nString(datasetDetail.externalDatasetMeta.pluginName, i18n.language || 'zh-CN')
         : undefined) || datasetDetail.externalDatasetConfig?.pluginId
     : undefined;
   const externalPluginAvatar = isExternalDataset
