@@ -220,6 +220,9 @@ describe('UsageTableList empty state', () => {
     await act(async () => confirm?.click());
 
     expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch.mock.calls[0][0].body.title).toBe(
+      'common:user.Time,account_usage:member,account_usage:user_type,account_usage:related_object,account_usage:token_length,account_usage:total_points'
+    );
     expect(mocks.downloadFetch.mock.calls[0][0].body.appNameMap).toMatchObject({
       'common:support.wallet.usage.Optimize Prompt': '提示词优化',
       'common:support.wallet.usage.Code Copilot': 'common:support.wallet.usage.Code Copilot',

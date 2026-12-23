@@ -6,6 +6,15 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { UsageFilterController } from './useUsageFilterController';
 
+export const usageColumns = [
+  i18nT('common:user.Time'),
+  i18nT('account_usage:member'),
+  i18nT('account_usage:user_type'),
+  i18nT('account_usage:related_object'),
+  i18nT('account_usage:token_length'),
+  i18nT('account_usage:total_points')
+];
+
 const projectNameKeys = [
   i18nT('common:core.app.Question Guide'),
   i18nT('common:support.wallet.usage.Audio Speech'),
@@ -55,7 +64,7 @@ const UsageExportButton = ({
           sourcesMap: Object.fromEntries(
             Object.entries(UsageSourceMap).map(([key, config]) => [key, { label: t(config.label) }])
           ),
-          title: t('account_usage:export_title')
+          title: usageColumns.map((key) => t(key)).join(',')
         })
       }
     />

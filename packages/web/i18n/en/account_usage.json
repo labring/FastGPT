@@ -51,7 +51,6 @@
   "embedding_index": "Embedding",
   "evaluation": "App Review",
   "export_confirm_tip": "There are currently {{total}} usage records in total. Are you sure to export?",
-  "export_title": "Time,Members,Type,Related object,Tokens,AI points consumption",
   "feishu": "Lark",
   "generate_answer": "Generate app response",
   "generation_time": "Generation time",

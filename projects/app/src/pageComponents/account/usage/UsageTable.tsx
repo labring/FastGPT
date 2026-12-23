@@ -14,7 +14,7 @@ import dynamic from 'next/dynamic';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import type { UsageFilterController } from './useUsageFilterController';
-import UsageExportButton from './UsageExportButton';
+import UsageExportButton, { usageColumns } from './UsageExportButton';
 import { UsageMember } from './UsageMember';
 
 const UsageDetail = dynamic(() => import('./UsageDetail'));
@@ -103,12 +103,9 @@ const UsageTableList = ({
         <Table>
           <Thead>
             <Tr>
-              <Th>{t('common:user.Time')}</Th>
-              <Th>{t('account_usage:member')}</Th>
-              <Th>{t('account_usage:user_type')}</Th>
-              <Th>{t('account_usage:related_object')}</Th>
-              <Th>{t('account_usage:token_length')}</Th>
-              <Th>{t('account_usage:total_points')}</Th>
+              {usageColumns.map((key) => (
+                <Th key={key}>{t(key)}</Th>
+              ))}
               <Th></Th>
             </Tr>
           </Thead>

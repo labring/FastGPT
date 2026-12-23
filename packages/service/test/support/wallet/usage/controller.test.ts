@@ -301,6 +301,7 @@ describe('createEvaluationUsage', () => {
           appId,
           evaluationId,
           tx,
+          evalModelId: MODEL_ID,
           evaluationName: 'Evaluation',
           appName: 'Eval App'
         }),
@@ -319,7 +320,7 @@ describe('createEvaluationUsage', () => {
       await injectRepo(UsageItemRepoToken).listByUsageIds({ teamId, usageIds: [usageId] })
     ).toMatchObject([
       { itemType: UsageItemTypeEnum.evaluation_generateAnswer, amount: 0, count: 0 },
-      { itemType: UsageItemTypeEnum.evaluation_answerAccuracy, amount: 0 }
+      { itemType: UsageItemTypeEnum.evaluation_answerAccuracy, modelId: MODEL_ID, amount: 0 }
     ]);
   });
   it('rolls back the bill when evaluation creation fails', async () => {
@@ -333,6 +334,7 @@ describe('createEvaluationUsage', () => {
             appId: createEntityId(),
             evaluationId: createEntityId(),
             tx,
+            evalModelId: MODEL_ID,
             evaluationName: 'Evaluation',
             appName: 'Eval App'
           });

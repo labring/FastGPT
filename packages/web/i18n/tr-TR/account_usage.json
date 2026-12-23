@@ -51,7 +51,6 @@
   "embedding_index": "Dizin oluşturma",
   "evaluation": "Uygulama değerlendirmesi",
   "export_confirm_tip": "Toplam {{total}} kullanım kaydı var. Dışa aktarılsın mı?",
-  "export_title": "Zaman,Üye,Tür,İlgili nesne,Token kullanımı,AI puanı tüketimi",
   "feishu": "Lark",
   "generate_answer": "Uygulama yanıtı oluşturma",
   "generation_time": "Oluşturulma zamanı",

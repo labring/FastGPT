@@ -51,7 +51,6 @@
   "embedding_index": "索引生成",
   "evaluation": "应用评测",
   "export_confirm_tip": "当前共 {{total}} 条使用记录，确认导出？",
-  "export_title": "时间,成员,类型,关联对象,Token 消耗,AI 积分消耗",
   "feishu": "飞书",
   "generate_answer": "生成应用回答",
   "generation_time": "生成时间",
