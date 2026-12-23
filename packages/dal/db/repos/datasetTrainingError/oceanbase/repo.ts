@@ -1000,7 +1000,15 @@ export class OceanBaseDatasetTrainingErrorRepository
       4: [],
       5: []
     };
-    const pushPartition = (rank: RankBucket, count: number, partition: RankPartitionDescriptor) => {
+    const pushPartition = ({
+      rank,
+      count,
+      partition
+    }: {
+      rank: RankBucket;
+      count: number;
+      partition: RankPartitionDescriptor;
+    }) => {
       if (count <= 0) return;
       bucketCounts[rank] += count;
       partitionsByRank[rank].push({ count, partition });
@@ -1011,21 +1019,33 @@ export class OceanBaseDatasetTrainingErrorRepository
         executor.selectFrom(DATASET_COLLECTIONS_TABLE).select(sql<unknown>`COUNT(*)`.as('cnt')),
         { scope, colChunk }
       ).executeTakeFirst();
-      pushPartition(0, toSafeCount(parseErrRow?.cnt), { kind: 'parse_error', colChunk });
+      pushPartition({
+        rank: 0,
+        count: toSafeCount(parseErrRow?.cnt),
+        partition: { kind: 'parse_error', colChunk }
+      });
 
       if (paused.pausedIds.length > 0) {
         const parsePausedRow = await this.applyParsePausedScope(
           executor.selectFrom(DATASET_COLLECTIONS_TABLE).select(sql<unknown>`COUNT(*)`.as('cnt')),
           { scope, colChunk }
         ).executeTakeFirst();
-        pushPartition(0, toSafeCount(parsePausedRow?.cnt), { kind: 'parse_paused', colChunk });
+        pushPartition({
+          rank: 0,
+          count: toSafeCount(parsePausedRow?.cnt),
+          partition: { kind: 'parse_paused', colChunk }
+        });
       }
 
       const qaErrRow = await this.applyQaErrorScope(
         executor.selectFrom(DATASET_QA_TRAININGS_TABLE).select(sql<unknown>`COUNT(*)`.as('cnt')),
         { scope, colChunk, deleting }
       ).executeTakeFirst();
-      pushPartition(2, toSafeCount(qaErrRow?.cnt), { kind: 'qa_error', colChunk });
+      pushPartition({
+        rank: 2,
+        count: toSafeCount(qaErrRow?.cnt),
+        partition: { kind: 'qa_error', colChunk }
+      });
 
       const chunkErrRaw = await this.applyChunkErrorScope(
         buildChunkRankSumQuery(executor.selectFrom(DATASET_DATAS_TABLE)),
@@ -1038,10 +1058,14 @@ export class OceanBaseDatasetTrainingErrorRepository
         r5: toSafeCount(chunkErrRaw?.r5)
       };
       for (const rank of [1, 3, 4, 5] as const) {
-        pushPartition(rank, getRankBucketCount(chunkErrCounts, rank), {
-          kind: 'chunk_error',
-          colChunk,
-          statuses: getChunkStatusesForRank(rank)
+        pushPartition({
+          rank,
+          count: getRankBucketCount(chunkErrCounts, rank),
+          partition: {
+            kind: 'chunk_error',
+            colChunk,
+            statuses: getChunkStatusesForRank(rank)
+          }
         });
       }
 
@@ -1049,9 +1073,13 @@ export class OceanBaseDatasetTrainingErrorRepository
         executor.selectFrom(DATASET_DATAS_TABLE).select(sql<unknown>`COUNT(*)`.as('cnt')),
         { scope, colChunk, deleting }
       ).executeTakeFirst();
-      pushPartition(5, toSafeCount(rebuildFailedRow?.cnt), {
-        kind: 'chunk_rebuild_failed',
-        colChunk
+      pushPartition({
+        rank: 5,
+        count: toSafeCount(rebuildFailedRow?.cnt),
+        partition: {
+          kind: 'chunk_rebuild_failed',
+          colChunk
+        }
       });
     }
 
@@ -1062,7 +1090,11 @@ export class OceanBaseDatasetTrainingErrorRepository
         executor.selectFrom(DATASET_QA_TRAININGS_TABLE).select(sql<unknown>`COUNT(*)`.as('cnt')),
         { scope, pausedChunk }
       ).executeTakeFirst();
-      pushPartition(2, toSafeCount(qaPausedRow?.cnt), { kind: 'qa_paused', pausedChunk });
+      pushPartition({
+        rank: 2,
+        count: toSafeCount(qaPausedRow?.cnt),
+        partition: { kind: 'qa_paused', pausedChunk }
+      });
 
       const chunkPausedRaw = await this.applyChunkPausedScope(
         buildChunkRankSumQuery(executor.selectFrom(DATASET_DATAS_TABLE)),
@@ -1075,10 +1107,14 @@ export class OceanBaseDatasetTrainingErrorRepository
         r5: toSafeCount(chunkPausedRaw?.r5)
       };
       for (const rank of [1, 3, 4, 5] as const) {
-        pushPartition(rank, getRankBucketCount(chunkPausedCounts, rank), {
-          kind: 'chunk_paused',
-          pausedChunk,
-          statuses: getChunkStatusesForRank(rank)
+        pushPartition({
+          rank,
+          count: getRankBucketCount(chunkPausedCounts, rank),
+          partition: {
+            kind: 'chunk_paused',
+            pausedChunk,
+            statuses: getChunkStatusesForRank(rank)
+          }
         });
       }
     }

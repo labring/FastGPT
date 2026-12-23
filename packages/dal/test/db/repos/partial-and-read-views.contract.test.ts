@@ -1709,6 +1709,7 @@ describe.each(datasetErrorBackends)(
         fillerIds.push(`00000000000000000000${String(i).padStart(4, '0')}`);
       }
       const manyCollectionIds = [...sortedBudgetDelIds, ...fillerIds, budgetLiveColLastId];
+      const deletedOnlyCollectionIds = [...sortedBudgetDelIds, ...fillerIds];
       const notIn400Re = /`collection_id`\s+not\s+in\s*\((?:\s*\?\s*,){399}\s*\?\s*\)/i;
       let maxParams = 0;
       let notIn400Queries = 0;
@@ -1721,6 +1722,17 @@ describe.each(datasetErrorBackends)(
           return execute();
         },
         run: async () => {
+          const hasErrorsDeletedBefore = notIn400Queries;
+          expect(
+            await repo.hasErrors({
+              teamId: targetTeamId,
+              datasetId: dsBudget400,
+              collectionIds: deletedOnlyCollectionIds
+            })
+          ).toBe(false);
+          expect(notIn400Queries - hasErrorsDeletedBefore).toBeGreaterThanOrEqual(1);
+
+          const hasErrorsBefore = notIn400Queries;
           expect(
             await repo.hasErrors({
               teamId: targetTeamId,
@@ -1728,6 +1740,9 @@ describe.each(datasetErrorBackends)(
               collectionIds: manyCollectionIds
             })
           ).toBe(true);
+          expect(notIn400Queries - hasErrorsBefore).toBeGreaterThanOrEqual(1);
+
+          const itemPageBefore = notIn400Queries;
           const itemRes = await repo.getItemPage({
             scope: {
               teamId: targetTeamId,
@@ -1739,6 +1754,9 @@ describe.each(datasetErrorBackends)(
           });
           expect(itemRes.total).toBe(1);
           expect(itemRes.items[0]?.collectionId).toBe(budgetLiveColLastId);
+          expect(notIn400Queries - itemPageBefore).toBeGreaterThanOrEqual(1);
+
+          const colPageBefore = notIn400Queries;
           const colRes = await repo.getCollectionPage({
             scope: {
               teamId: targetTeamId,
@@ -1751,9 +1769,9 @@ describe.each(datasetErrorBackends)(
           });
           expect(colRes.total).toBe(1);
           expect(colRes.list[0]?.collection._id).toBe(budgetLiveColLastId);
+          expect(notIn400Queries - colPageBefore).toBeGreaterThanOrEqual(1);
         }
       });
-      expect(notIn400Queries).toBeGreaterThanOrEqual(3);
       expect(maxParams).toBeLessThanOrEqual(1500);
 
       // 3b. 补充 > 500 软删/暂停集合及 > 200 有错集合数据集，确保 findPausedCollections / GROUP BY 第 2 页与 rank 5 多分片游标全覆盖
