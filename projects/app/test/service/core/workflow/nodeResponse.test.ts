@@ -1,3 +1,7 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { apiI18n } from '@/service/middleware/i18n';
+import { translateNodeEvent } from '@/service/core/workflow/nodeResponseErrors';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
@@ -186,6 +190,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'node-1',
+            nodeId: 'node-1',
+            moduleName: 'Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             errorText: 'Different error'
           }
@@ -200,6 +206,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'llm-node',
+            nodeId: 'llm-node',
+            moduleName: 'Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             error: { message: 'OpenAI API key expired' }
           }
@@ -214,6 +222,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'sandbox-tool-node',
+            nodeId: 'sandbox-tool-node',
+            moduleName: 'Tool',
             moduleType: FlowNodeTypeEnum.tool,
             errorText: 'Tool error: file not found'
           }
@@ -221,4 +231,24 @@ describe('getWorkflowFinalResponseError', () => {
       })
     ).toBeUndefined();
   });
+});
+
+it('translates only node errors in the language of the receiving stream', async () => {
+  const res = new ServerResponse(new IncomingMessage(new Socket()));
+  await apiI18n({ req: { headers: { cookie: 'NEXT_LOCALE=zh-CN' } }, res }, () => {});
+  const key = 'common:api_error.workflow_depth_limit';
+  const data = JSON.stringify({ errorText: key, textOutput: key });
+  const event = 'flowNodeResponse';
+  expect(JSON.parse(translateNodeEvent({ event, data }, res))).toEqual({
+    errorText: '工作流嵌套超过 20 层，请减少嵌套层数后重试',
+    textOutput: key
+  });
+  expect(translateNodeEvent({ event: 'answer', data }, res)).toBe(data);
+  for (const raw of [
+    '{"errorText":',
+    '{"errorText":"plain error"}',
+    '{"errorText":"unknown:key"}'
+  ]) {
+    expect(translateNodeEvent({ event, data: raw }, res)).toBe(raw);
+  }
 });

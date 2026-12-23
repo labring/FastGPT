@@ -1,3 +1,7 @@
+import {
+  translateNodeErrors,
+  translateNodeEvent
+} from '@/service/core/workflow/nodeResponseErrors';
 import { randomUUID } from 'node:crypto';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
@@ -324,7 +328,7 @@ export const runAppChatCompletionsViaTransport = async (
     await releaseGenerationLeaseOnce();
 
     res.json({
-      ...(detail ? { responseData: feResponseData, newVariables } : {}),
+      ...(detail ? { responseData: translateNodeErrors(feResponseData, res), newVariables } : {}),
       title: generatedTitle,
       error: typeof finalError === 'string' ? translateApiMessage(finalError, res) : finalError,
       id: saveChatId,
@@ -383,7 +387,7 @@ export const runAppChatCompletionsViaTransport = async (
     writeSseItem: (item) =>
       getStreamResponseContext()?.responseWrite({
         event: item.event as SseResponseEventEnum | undefined,
-        data: item.data
+        data: translateNodeEvent(item, res)
       }),
     onTerminal: async ({ terminal, result, resultFetchError }) => {
       markRoundFinalized();
@@ -430,7 +434,7 @@ export const runAppChatCompletionsViaTransport = async (
           ctx?.responseWrite(
             workflowSseEvent.raw({
               event: SseResponseEventEnum.flowResponses,
-              data: JSON.stringify(feResponseData)
+              data: JSON.stringify(translateNodeErrors(feResponseData, res))
             })
           );
         }

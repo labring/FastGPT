@@ -1,3 +1,4 @@
+import { translateNodeErrors } from '@/service/core/workflow/nodeResponseErrors';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
@@ -58,16 +59,15 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
       ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
       : undefined
   });
-  if (outLinkAuthData?.shareId) {
-    return filterPublicNodeResponseData({
-      responseDetail: authRes.showCite,
-      nodeRespones: flowResponses
-    });
-  }
-
-  return authRes.canWrite === false
-    ? stripModerationRecordsFromNodeResponses(flowResponses)
-    : flowResponses;
+  const visibleResponses = outLinkAuthData?.shareId
+    ? filterPublicNodeResponseData({
+        responseDetail: authRes.showCite,
+        nodeRespones: flowResponses
+      })
+    : authRes.canWrite === false
+      ? stripModerationRecordsFromNodeResponses(flowResponses)
+      : flowResponses;
+  return translateNodeErrors(visibleResponses);
 }
 
 export default NextAPI(handler);

@@ -1,3 +1,7 @@
+import {
+  translateNodeErrors,
+  translateNodeEvent
+} from '@/service/core/workflow/nodeResponseErrors';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
@@ -472,7 +476,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           if (frame.kind === 'sse') {
             let backpressured = false;
             for (const item of frame.payload.items) {
-              if (!writeSseEvent(res, item.event, item.data)) {
+              if (!writeSseEvent(res, item.event, translateNodeEvent(item, res))) {
                 backpressured = true;
               }
             }
@@ -580,7 +584,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
               writeSseEvent(
                 res,
                 SseResponseEventEnum.flowResponses,
-                JSON.stringify(feResponseData)
+                JSON.stringify(translateNodeErrors(feResponseData, res))
               );
             }
             writeSseEvent(res, terminalPayload.doneEvent || SseResponseEventEnum.answer, '[DONE]');

@@ -1,3 +1,6 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { apiI18n } from '@/service/middleware/i18n';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -70,6 +73,17 @@ describe('getResData handler', () => {
 
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
+  });
+
+  it('localizes nested node errors without changing the stored key', async () => {
+    mockChatItem({ obj: ChatRoleEnum.AI });
+    const errorText = 'common:api_error.workflow_depth_limit';
+    const child = { id: 'child', errorText };
+    mocks.getChatItemResponseData.mockResolvedValue([{ id: 'root', childrenResponses: [child] }]);
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const result = await apiI18n({ req: { headers: {} }, res }, callHandler);
+    expect(result[0].childrenResponses?.[0].errorText).toContain('maximum nesting depth of 20');
+    expect(child.errorText).toBe(errorText);
   });
 
   it('uses unified responseData reader with legacy inline responseData as fallback', async () => {
