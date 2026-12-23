@@ -874,6 +874,71 @@ describe('POST /api/invoke/llm/chat/completions', () => {
   });
 
   describe('Real-time model usage billing (Task 6)', () => {
+    it.each([true, false])(
+      'registers evaluation usage before streaming terminal frames (native=%s)',
+      async (native) => {
+        const evaluation = {
+          usageId: '67f000000000000000000101',
+          id: '67f000000000000000000102',
+          claimToken: 'lease',
+          leaseMs: 60000
+        };
+        const token = createInvokeToken({ evaluation });
+        const meta = { id: 'chatcmpl-eval', created: 1700000101, model: 'gpt-4o-2024-11-20' };
+        const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
+        const chunk = { ...meta, object: 'chat.completion.chunk' };
+        async function* stream() {
+          yield {
+            ...chunk,
+            choices: [{ index: 0, delta: { content: 'Answer' }, finish_reason: null }]
+          };
+          yield { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] };
+          yield { ...chunk, choices: [], usage };
+        }
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: native
+            ? Object.assign(stream(), { controller: { abort: vi.fn() } })
+            : {
+                ...meta,
+                object: 'chat.completion',
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: 'assistant', content: 'Answer' },
+                    finish_reason: 'stop'
+                  }
+                ],
+                usage
+              },
+          isStreamResponse: native,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+        const ctx = createMockHttpContext({
+          authorization: `Bearer ${token}`,
+          body: {
+            model: ACTIVE_SYSTEM_LLM_ID,
+            messages: [{ role: 'user', content: 'Ask' }],
+            stream: true,
+            stream_options: { include_usage: true }
+          }
+        });
+        let beforeCommit = '';
+        mocks.pushChatItemUsage.mockImplementationOnce(async () => {
+          await Promise.resolve();
+          beforeCommit = ctx.writtenChunks.join('');
+        });
+        await completionsRoute(ctx.req as any, ctx.res as any);
+        expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
+        if (native) expect(beforeCommit).toContain('Answer');
+        expect(beforeCommit).not.toContain('[DONE]');
+        expect(beforeCommit).not.toContain('"finish_reason":"stop"');
+        expect(beforeCommit).not.toContain('total_tokens');
+        expect(ctx.writtenChunks.join('')).toMatch(
+          /"finish_reason":"stop".*"total_tokens":15.*\[DONE\]/s
+        );
+      }
+    );
+
     it('routes an evaluation tool call using the signed lease and skips the standalone plugin order', async () => {
       const evaluation = {
         usageId: '67f000000000000000000101',

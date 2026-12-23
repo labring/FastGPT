@@ -1013,17 +1013,37 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       toolCallArguments: ''
     };
 
-    const writeSseChunk = (chunk: Record<string, unknown> | ChatCompletionChunk) => {
+    const settleStream = async () => {
+      if (hasValidStreamPayload || latestUsage !== undefined) {
+        await settleOnce({
+          usage: latestUsage,
+          streamAccumulated,
+          usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey,
+          aborted: abortController.signal.aborted
+        });
+      }
+    };
+
+    // 评测可能在工具收到结束帧时立即提交答案。先登记反向调用，避免成功计数读不到模型。
+    const terminalFrames: string[] = [];
+    const writeSseChunk = (
+      chunk: Record<string, unknown> | ChatCompletionChunk,
+      terminal = false
+    ) => {
       if (!isResponseClosed()) {
-        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        const frame = `data: ${JSON.stringify(chunk)}\n\n`;
+        if (session.evaluation && (terminal || terminalFrames.length)) terminalFrames.push(frame);
+        else res.write(frame);
       }
     };
 
     // 统一结束流输出：按客户端是否开启 include_usage 决定是否在 [DONE] 前追加独立空 choices 用量尾帧。
-    const finishSseStream = () => {
+    const finishSseStream = async () => {
+      if (session.evaluation) await settleStream();
       if (abortController.signal.aborted || isResponseClosed()) {
         return;
       }
+      for (const frame of terminalFrames.splice(0)) res.write(frame);
       if (callerRequestedUsage && latestUsage && !emittedUsageOnlyChunk) {
         writeSseChunk(
           buildUsageOnlyChunk({
@@ -1054,8 +1074,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         streamAccumulated.answerText = fallbackAccumulated.answerText;
         streamAccumulated.reasoningText = fallbackAccumulated.reasoningText;
         streamAccumulated.toolCallArguments = fallbackAccumulated.toolCallArguments;
-        writeSseChunk(buildFallbackContentChunkFromCompletion(validatedFallbackResponse.response));
-        finishSseStream();
+        writeSseChunk(
+          buildFallbackContentChunkFromCompletion(validatedFallbackResponse.response),
+          true
+        );
+        await finishSseStream();
       } else if (completionResult.isStreamResponse) {
         for await (const rawChunk of completionResult.response) {
           if (abortController.signal.aborted || isResponseClosed()) {
@@ -1107,27 +1130,29 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             if (!callerRequestedUsage) {
               continue;
             }
-            writeSseChunk(chunk);
+            writeSseChunk(chunk, true);
             emittedUsageOnlyChunk = true;
             continue;
           }
 
+          const terminal = chunk.choices?.some((choice) => Boolean(choice.finish_reason));
           // 内容帧统一剥离内嵌 usage，确保所有流响应只在独立尾帧输出 usage。
           if ('usage' in chunk && chunk.usage !== undefined) {
             const { usage: _omittedUsage, ...chunkWithoutUsage } = chunk;
-            writeSseChunk(chunkWithoutUsage);
+            writeSseChunk(chunkWithoutUsage, terminal);
             continue;
           }
 
-          writeSseChunk(chunk);
+          writeSseChunk(chunk, terminal);
         }
 
-        finishSseStream();
+        await finishSseStream();
       }
     } catch (streamError) {
       if (completionResult.isStreamResponse) {
         completionResult.response.controller?.abort();
       }
+      if (session.evaluation) await settleStream();
       if (!abortController.signal.aborted && !isResponseClosed()) {
         logger.error('Invoke chat completion stream interrupted', { error: streamError });
         const errPayload: InvokeOpenAIErrorResponseType = {
@@ -1143,14 +1168,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         res.write(`event: error\ndata: ${JSON.stringify(errPayload)}\n\n`);
       }
     } finally {
-      if (hasValidStreamPayload || latestUsage !== undefined) {
-        await settleOnce({
-          usage: latestUsage,
-          streamAccumulated,
-          usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey,
-          aborted: abortController.signal.aborted
-        });
-      }
+      await settleStream();
 
       if (!res.writableEnded && !res.destroyed) {
         res.end();
