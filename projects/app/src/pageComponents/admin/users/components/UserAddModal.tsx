@@ -1,7 +1,7 @@
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { Box, Button, FormControl, Input, useDisclosure } from '@chakra-ui/react';
 import React from 'react';
-import { useForm, useWatch } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 import { addUser } from '@/web/admin/user/api';
 import { AddIcon } from '@chakra-ui/icons';
 import { hashStr } from '@fastgpt/global/common/string/tools';
@@ -10,10 +10,6 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { checkPasswordRule } from '@fastgpt/global/common/string/password';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
-import {
-  SsoPasswordUnavailableTip,
-  useAdminAddPasswordAvailability
-} from './useAdminPasswordAvailability';
 
 type TFormData = {
   username: string;
@@ -31,24 +27,16 @@ export default function UserAddModal(props: { data: any; updateData: any }) {
     register,
     handleSubmit,
     reset,
-    control,
     formState: { errors }
   } = useForm({
     defaultValues: data
   });
-  // 新增时用户名还未入库，按当前输入值实时预判是否落入 SSO 或企微受限命名空间；
-  // 用 useWatch 而非 watch()，避开 react-hooks/incompatible-library 的缓存告警。
-  const watchedUsername = useWatch({ control, name: 'username' });
-  const passwordAvailability = useAdminAddPasswordAvailability(watchedUsername);
-  const passwordAvailable = passwordAvailability === 'available';
 
   const { runAsync: onSubmit, loading: isLoading } = useRequest(
     (formData: TFormData) => {
       return addUser({
         ...formData,
-        // 策略命中时密码框未渲染，formData.password 为 undefined；hashStr 会把 undefined
-        // 变成字符串，因此必须归一成空串，交由服务端 assertUserPasswordAvailable 报错。
-        password: formData.password ? hashStr(formData.password) : '',
+        password: hashStr(formData.password),
         memberName: formData.memberName?.trim() || undefined
       });
     },
@@ -122,32 +110,28 @@ export default function UserAddModal(props: { data: any; updateData: any }) {
           />
         </FormControl>
         <FormControl mt={4}>
-          <FormLabel fontWeight="bold" required={passwordAvailable}>
+          <FormLabel fontWeight="bold" required>
             {t('admin:password')}
-            {passwordAvailable && errors && !!errors?.password && (
+            {errors && !!errors?.password && (
               <Box as="span" ml={2} fontSize="12px" color="red.500">
                 {t('admin:required')}
               </Box>
             )}
           </FormLabel>
-          {passwordAvailable ? (
-            <Input
-              {...register('password', {
-                required: 'This is required',
-                validate: (val) => {
-                  if (!val) return true;
-                  if (!checkPasswordRule(val)) {
-                    return '密码至少 8 位，且至少包含两种组合：数字、字母或特殊字符';
-                  }
-                  return true;
+          <Input
+            {...register('password', {
+              required: 'This is required',
+              validate: (val) => {
+                if (!val) return true;
+                if (!checkPasswordRule(val)) {
+                  return '密码至少 8 位，且至少包含两种组合：数字、字母或特殊字符';
                 }
-              })}
-              variant="outline"
-              placeholder={t('admin:password_must_be_at_least_8_characters_with_at_least_two_of')}
-            />
-          ) : (
-            <SsoPasswordUnavailableTip reason={passwordAvailability} />
-          )}
+                return true;
+              }
+            })}
+            variant="outline"
+            placeholder={t('admin:password_must_be_at_least_8_characters_with_at_least_two_of')}
+          />
         </FormControl>
         <FormControl mt={4}>
           <FormLabel fontWeight="bold">{t('admin:member_name')}</FormLabel>

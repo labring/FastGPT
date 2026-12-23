@@ -42,6 +42,9 @@ fastgpt-sso:
   environment:
     - SSO_PROVIDER=example
     - AUTH_TOKEN=xxxxx # 鉴权信息，fastgpt-pro 会用到。
+    # 可选：显式指定写入外部身份绑定表的认证源 type（最多 64 字符，不可使用 wechat / github / google / microsoft / wecom-saas 等内置非 SSO 保留值）。
+    # 未配置时按 SSO_PROVIDER > SSO_SYNC_PROVIDER > sso 依次推导，可保证登录与同步使用一致的 type。
+    # - SSO_EXTERNAL_ACCOUNT_TYPE=custom-sso
     # 具体对接提供商的环境变量。
 ```
 
@@ -503,6 +506,8 @@ fastgpt-sso:
 
 SSO_PROVIDER 继续负责登录，SSO_SYNC_PROVIDER=ldap 让 /user/list 和 /org/list 使用 LDAP。LDAP 不提供登录接口；如果仍需要 SSO 登录，不要将 SSO_PROVIDER 设置为 ldap。
 
+在该组合部署下，SSO-service 默认按 `SSO_EXTERNAL_ACCOUNT_TYPE` > `SSO_PROVIDER` > `SSO_SYNC_PROVIDER` > `sso` 的优先级解析对外返回的 `type`（即默认以登录侧 `SSO_PROVIDER` 为准，确保登录与同步写入一致的外部身份源）；如需自定义，可显式配置 `SSO_EXTERNAL_ACCOUNT_TYPE`（长度不超过 64 字符，不可使用 `wechat` / `github` / `google` / `microsoft` / `wecom-saas`）。
+
 #### FastGPT 侧配置
 
 fastgpt-pro 需要访问 SSO-service，并使用与 SSO-service.AUTH_TOKEN 相同的 Token：
@@ -731,12 +736,16 @@ curl -X GET "https://oauth.example/login/oauth/getUserInfo?code=xxxxxx" \
 {
   "success": true,
   "message": "",
+  "type": "feishu",
   "username": "fastgpt-123456789",
   "avatar": "https://example.webp",
   "contact": "+861234567890",
   "memberName": "成员名（非必填）"
 }
 ```
+
+- `type`（非必填）：外部认证源类型（如 `feishu` / `dingtalk` / `wecom` / `oauth2`），长度不超过 64 字符，不可使用 `wechat` / `github` / `google` / `microsoft` / `wecom-saas` 等内置非 SSO 保留值；未传或为空时缺省为 `sso`。
+- `username`（必填）：外部用户唯一 ID（不再要求携带前缀），需与 `/user/list` 返回的 `username` 保持一致。
 
 失败：
 

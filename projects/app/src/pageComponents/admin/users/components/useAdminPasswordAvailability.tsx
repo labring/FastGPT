@@ -8,8 +8,6 @@ import {
 } from '@fastgpt/global/support/user/account/password/utils';
 
 export type AdminEditPasswordAvailabilityInput = {
-  existingUsername?: string;
-  watchedUsername?: string;
   isSsoUser?: boolean;
   passwordAvailability?: PasswordAvailabilityReason;
 };
@@ -35,12 +33,7 @@ export const resolveAdminEditPasswordAvailability = ({
   return 'available';
 };
 
-/** 管理端新增用户弹窗：新建账号尚无外部身份绑定，统一按可用处理，不再按 username 前缀预判。 */
-export const useAdminAddPasswordAvailability = (
-  _username: string | undefined
-): PasswordAvailabilityReason => 'available';
-
-/** 管理端编辑用户弹窗：消费服务端绑定表权威判定，并在改名时联动预检目标用户名。 */
+/** 管理端编辑用户弹窗：消费服务端基于外部身份绑定表返回的权威密码可用性。 */
 export const useAdminEditPasswordAvailability = (
   input: AdminEditPasswordAvailabilityInput
 ): PasswordAvailabilityReason => {

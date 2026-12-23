@@ -2,20 +2,17 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
-  EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH,
-  WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE
+  BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPES,
+  DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE,
+  EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH
 } from '@fastgpt/global/support/user/account/externalAccount';
 import { PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 本期内置外部认证源类型常量；Schema 放开为非空字符串以便支持 sso-service 动态 type 与多源 SSO。 */
 export const EXTERNAL_ACCOUNT_TYPES = [
-  'sso',
-  WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE,
-  'wechat',
-  'github',
-  'google',
-  'microsoft'
+  DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE,
+  ...BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPES
 ] as const;
 export type BuiltInExternalAccountType = (typeof EXTERNAL_ACCOUNT_TYPES)[number];
 

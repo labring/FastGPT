@@ -10,9 +10,6 @@ export const BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPES = [
   WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE
 ] as const;
 
-export type BuiltInNonSsoExternalAccountType =
-  (typeof BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPES)[number];
-
 /** 当 sso-service 或自定义 SSO 未返回 type 时的缺省绑定类型。 */
 export const DEFAULT_SSO_EXTERNAL_ACCOUNT_TYPE = 'sso';
 
@@ -24,17 +21,11 @@ const BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPE_SET: ReadonlySet<string> = new Set(
 );
 
 /** 归一化外部认证源标识：去空白且校验 1..64 字符长度，非法返回 undefined。 */
-export const normalizeExternalAccountType = (rawType?: string | null): string | undefined => {
+const normalizeExternalAccountType = (rawType?: string | null): string | undefined => {
   if (typeof rawType !== 'string') return undefined;
   const trimmed = rawType.trim();
   if (!trimmed || trimmed.length > EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH) return undefined;
   return trimmed;
-};
-
-/** 判断 type 是否为明确保留给 SaaS 第三方登录的非 SSO 外部源。 */
-export const isBuiltInNonSsoExternalAccountType = (type: string): boolean => {
-  const normalized = normalizeExternalAccountType(type);
-  return normalized !== undefined && BUILT_IN_NON_SSO_EXTERNAL_ACCOUNT_TYPE_SET.has(normalized);
 };
 
 /**

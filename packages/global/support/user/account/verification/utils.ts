@@ -14,24 +14,24 @@ type ExternalVerificationMethod = Exclude<AccountVerificationMethod, 'oldPasswor
 
 type VerificationCandidate = {
   accountKind: RecognizedAccountKind;
-  methods: readonly ExternalVerificationMethod[];
+  method: ExternalVerificationMethod;
 };
 
 const BUILT_IN_EXTERNAL_ACCOUNT_VERIFICATION_MAP: ReadonlyMap<string, VerificationCandidate> =
   new Map([
-    ['wechat', { accountKind: 'wechat', methods: ['wechat'] }],
-    ['github', { accountKind: 'github', methods: ['oauth/github'] }],
-    ['google', { accountKind: 'google', methods: ['oauth/google'] }],
-    ['microsoft', { accountKind: 'microsoft', methods: ['oauth/microsoft'] }],
+    ['wechat', { accountKind: 'wechat', method: 'wechat' }],
+    ['github', { accountKind: 'github', method: 'oauth/github' }],
+    ['google', { accountKind: 'google', method: 'oauth/google' }],
+    ['microsoft', { accountKind: 'microsoft', method: 'oauth/microsoft' }],
     // SaaS 企业微信使用独立 type='wecom-saas' 严格走 oauth/wecom；私有化企微 SSO 的 type='wecom' 走 oauth/sso。
-    [WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE, { accountKind: 'wecom', methods: ['oauth/wecom'] }]
+    [WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE, { accountKind: 'wecom', method: 'oauth/wecom' }]
   ]);
 
 const resolveVerificationCandidateByType = (type: string): VerificationCandidate | undefined => {
   const builtIn = BUILT_IN_EXTERNAL_ACCOUNT_VERIFICATION_MAP.get(type);
   if (builtIn) return builtIn;
   if (isSsoExternalAccountType(type)) {
-    return { accountKind: 'sso', methods: ['oauth/sso'] };
+    return { accountKind: 'sso', method: 'oauth/sso' };
   }
   return undefined;
 };
@@ -102,17 +102,15 @@ export const resolveAccountVerificationByUsername = ({
     };
   }
 
-  const candidateMethods: readonly ExternalVerificationMethod[] =
-    accountKind === 'email' || accountKind === 'phone' ? ['code'] : [];
-
-  const method = candidateMethods.find((candidate) =>
+  const method = accountKind === 'email' || accountKind === 'phone' ? 'code' : undefined;
+  if (
+    method &&
     isExternalVerificationMethodAvailable({
-      method: candidate,
+      method,
       accountKind,
       capabilities
     })
-  );
-  if (method) {
+  ) {
     return {
       status: 'supported',
       accountKind,
@@ -173,18 +171,17 @@ export const resolveAccountVerificationByBindings = ({
     .filter((item): item is VerificationCandidate => item !== undefined);
 
   for (const candidate of candidates) {
-    const matchedMethod = candidate.methods.find((method) =>
+    if (
       isExternalVerificationMethodAvailable({
-        method,
+        method: candidate.method,
         accountKind: candidate.accountKind,
         capabilities
       })
-    );
-    if (matchedMethod) {
+    ) {
       return {
         status: 'supported',
         accountKind: candidate.accountKind,
-        method: matchedMethod
+        method: candidate.method
       };
     }
   }

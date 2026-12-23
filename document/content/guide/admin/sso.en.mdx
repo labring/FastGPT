@@ -49,6 +49,9 @@ fastgpt-sso:
   environment:
     - SSO_PROVIDER=example
     - AUTH_TOKEN=xxxxx # Auth token, used by fastgpt-pro
+    # Optional: explicitly set the external account source type stored in bindings (at most 64 chars; cannot use built-in non-SSO reserved values: wechat / github / google / microsoft / wecom-saas).
+    # When unset, resolves in order: SSO_EXTERNAL_ACCOUNT_TYPE > SSO_PROVIDER > SSO_SYNC_PROVIDER > sso, keeping login and sync consistent.
+    # - SSO_EXTERNAL_ACCOUNT_TYPE=custom-sso
     # Provider-specific environment variables below
 ```
 
@@ -512,6 +515,8 @@ fastgpt-sso:
 
 SSO_PROVIDER remains responsible for login. Setting SSO_SYNC_PROVIDER=ldap makes /user/list and /org/list use LDAP. LDAP does not provide login endpoints; do not set SSO_PROVIDER=ldap when SSO login is required.
 
+In this combined setup, SSO-service resolves the returned `type` in priority order `SSO_EXTERNAL_ACCOUNT_TYPE` > `SSO_PROVIDER` > `SSO_SYNC_PROVIDER` > `sso` (defaulting to the login `SSO_PROVIDER` so login and sync use the same external source type). Set `SSO_EXTERNAL_ACCOUNT_TYPE` to override it (at most 64 characters; must not be `wechat`, `github`, `google`, `microsoft`, or `wecom-saas`).
+
 #### FastGPT Configuration
 
 fastgpt-pro must reach the SSO service and use the same token as SSO-service.AUTH_TOKEN:
@@ -719,12 +724,16 @@ Success:
 {
   "success": true,
   "message": "",
+  "type": "feishu",
   "username": "fastgpt-123456789",
   "avatar": "https://example.webp",
   "contact": "+861234567890",
   "memberName": "Member name (optional)"
 }
 ```
+
+- `type` (optional): External account source type (e.g., `feishu`, `dingtalk`, `wecom`, `oauth2`), at most 64 characters; must not use built-in non-SSO reserved types (`wechat`, `github`, `google`, `microsoft`, `wecom-saas`). Defaults to `sso` when omitted or blank.
+- `username` (required): Unique external user ID (prefix is no longer required); must match the `username` returned by `/user/list`.
 
 Failure:
 

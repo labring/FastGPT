@@ -19,7 +19,6 @@ import {
   getUserPasswordAvailability,
   getUsersPasswordPolicyMap,
   isSsoPasswordDisabled,
-  isSsoUserByUsername,
   resolveUserPasswordAvailability,
   updatePassword,
   updateRootPassword
@@ -225,50 +224,39 @@ describe('SSO password policy', () => {
 
     try {
       await expect(isSsoPasswordDisabled()).resolves.toBe(true);
-      await expect(isSsoUserByUsername('tenant-user')).resolves.toBe(false);
-      await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(true);
+      await expect(getUserPasswordAvailability()).resolves.toBe(true);
 
-      await expect(isSsoUserByUsername('plain-sso', { userId: ssoUserId })).resolves.toBe(true);
-      await expect(getUserPasswordAvailability('plain-sso', { userId: ssoUserId })).resolves.toBe(
-        false
-      );
-      await expect(assertUserPasswordAvailable('plain-sso', { userId: ssoUserId })).rejects.toThrow(
+      await expect(getUserPasswordAvailability({ userId: ssoUserId })).resolves.toBe(false);
+      await expect(assertUserPasswordAvailable({ userId: ssoUserId })).rejects.toThrow(
         UserErrEnum.ssoPasswordUnavailable
       );
 
-      await expect(isSsoUserByUsername('feishu-u1', { userId: feishuUserId })).resolves.toBe(true);
-      await expect(
-        assertUserPasswordAvailable('feishu-u1', { userId: feishuUserId })
-      ).rejects.toThrow(UserErrEnum.ssoPasswordUnavailable);
+      await expect(getUserPasswordAvailability({ userId: feishuUserId })).resolves.toBe(false);
+      await expect(assertUserPasswordAvailable({ userId: feishuUserId })).rejects.toThrow(
+        UserErrEnum.ssoPasswordUnavailable
+      );
     } finally {
       await userAccountRepo.deleteByUserId({ userId: ssoUserId });
       await userAccountRepo.deleteByUserId({ userId: feishuUserId });
     }
   });
 
-  it.each([
-    'local',
-    'user-name@example-domain.com',
-    'wechat-openid',
-    'git-octocat',
-    'google-sub',
-    'microsoft-id',
-    'wecom-id',
-    'tenant-user'
-  ])('keeps password available for unbound account %s regardless of prefix', async (username) => {
+  it('keeps password available for unbound accounts without a userId or bindings', async () => {
     setSsoPasswordPolicy(true);
-    await expect(getUserPasswordAvailability(username)).resolves.toBe(true);
+    const unboundUserId = createEntityId();
+    await expect(getUserPasswordAvailability()).resolves.toBe(true);
+    await expect(getUserPasswordAvailability({ userId: unboundUserId })).resolves.toBe(true);
   });
 
   it('disables password for bound wecom-saas accounts regardless of disablePasswordForSsoUsers while controlling self-hosted wecom SSO by policy', async () => {
     setSsoPasswordPolicy(false);
     const userAccountRepo = injectRepo(UserAccountRepoToken);
 
-    // Unbound wecom- username is NOT treated as WeCom without a binding record
-    await expect(resolveUserPasswordAvailability('wecom-id')).resolves.toBe('available');
-    await expect(getUserPasswordAvailability('wecom-id')).resolves.toBe(true);
+    // Unbound user is NOT treated as WeCom without a binding record
+    await expect(resolveUserPasswordAvailability()).resolves.toBe('available');
+    await expect(getUserPasswordAvailability()).resolves.toBe(true);
 
-    // Bound SaaS WeCom user (even with non-wecom username) cannot use password
+    // Bound SaaS WeCom user cannot use password
     const saasWecomUserId = createEntityId();
     await userAccountRepo.bind({
       data: {
@@ -291,31 +279,27 @@ describe('SSO password policy', () => {
     });
 
     try {
-      await expect(
-        resolveUserPasswordAvailability('custom-name', { userId: saasWecomUserId })
-      ).resolves.toBe('wecom');
-      await expect(
-        getUserPasswordAvailability('custom-name', { userId: saasWecomUserId })
-      ).resolves.toBe(false);
-      await expect(
-        assertUserPasswordAvailable('custom-name', { userId: saasWecomUserId })
-      ).rejects.toThrow('Wecom user can not login with password');
+      await expect(resolveUserPasswordAvailability({ userId: saasWecomUserId })).resolves.toBe(
+        'wecom'
+      );
+      await expect(getUserPasswordAvailability({ userId: saasWecomUserId })).resolves.toBe(false);
+      await expect(assertUserPasswordAvailable({ userId: saasWecomUserId })).rejects.toThrow(
+        'Wecom user can not login with password'
+      );
 
-      await expect(
-        resolveUserPasswordAvailability('wecom-selfhosted-1', { userId: ssoWecomUserId })
-      ).resolves.toBe('available');
-      await expect(
-        getUserPasswordAvailability('wecom-selfhosted-1', { userId: ssoWecomUserId })
-      ).resolves.toBe(true);
+      await expect(resolveUserPasswordAvailability({ userId: ssoWecomUserId })).resolves.toBe(
+        'available'
+      );
+      await expect(getUserPasswordAvailability({ userId: ssoWecomUserId })).resolves.toBe(true);
 
       // When SSO password disable switch is on, self-hosted WeCom SSO user is rejected with ssoPasswordUnavailable
       setSsoPasswordPolicy(true);
-      await expect(
-        resolveUserPasswordAvailability('wecom-selfhosted-1', { userId: ssoWecomUserId })
-      ).resolves.toBe('sso');
-      await expect(
-        assertUserPasswordAvailable('wecom-selfhosted-1', { userId: ssoWecomUserId })
-      ).rejects.toThrow(UserErrEnum.ssoPasswordUnavailable);
+      await expect(resolveUserPasswordAvailability({ userId: ssoWecomUserId })).resolves.toBe(
+        'sso'
+      );
+      await expect(assertUserPasswordAvailable({ userId: ssoWecomUserId })).rejects.toThrow(
+        UserErrEnum.ssoPasswordUnavailable
+      );
     } finally {
       await userAccountRepo.deleteByUserId({ userId: saasWecomUserId });
       await userAccountRepo.deleteByUserId({ userId: ssoWecomUserId });
@@ -334,16 +318,12 @@ describe('SSO password policy', () => {
       }
     });
     try {
-      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
-        true
-      );
+      await expect(getUserPasswordAvailability({ userId: ssoUserId })).resolves.toBe(true);
 
       getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
       global.getSsoConfiguredHandler = () => false;
       await expect(isSsoPasswordDisabled()).resolves.toBe(false);
-      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
-        true
-      );
+      await expect(getUserPasswordAvailability({ userId: ssoUserId })).resolves.toBe(true);
     } finally {
       await userAccountRepo.deleteByUserId({ userId: ssoUserId });
     }
@@ -367,16 +347,14 @@ describe('SSO password policy', () => {
     global.getSsoConfiguredHandler = resolver;
 
     try {
-      await expect(getUserPasswordAvailability('root')).resolves.toBe(true);
-      await expect(getUserPasswordAvailability('unbound-hyphen')).resolves.toBe(true);
+      await expect(getUserPasswordAvailability()).resolves.toBe(true);
+      await expect(getUserPasswordAvailability({ userId: createEntityId() })).resolves.toBe(true);
       expect(resolver).not.toHaveBeenCalled();
-      await expect(
-        getUserPasswordAvailability('tenant-user', { userId: ssoUserId })
-      ).rejects.toThrow('SSO configuration is unavailable');
-      getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
-      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
-        true
+      await expect(getUserPasswordAvailability({ userId: ssoUserId })).rejects.toThrow(
+        'SSO configuration is unavailable'
       );
+      getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
+      await expect(getUserPasswordAvailability({ userId: ssoUserId })).resolves.toBe(true);
       expect(resolver).toHaveBeenCalledTimes(1);
     } finally {
       await userAccountRepo.deleteByUserId({ userId: ssoUserId });
@@ -409,26 +387,16 @@ describe('SSO password policy', () => {
       }
     });
 
-    // An unbound user with hyphenated username is treated as available (no prefix inference)
+    // An unbound user is treated as available (no prefix inference)
     const unboundHyphenUserId = createEntityId();
 
     try {
-      await expect(isSsoUserByUsername('wecom-sso-u1', { userId: ssoWecomUserId })).resolves.toBe(
-        true
+      await expect(getUserPasswordAvailability({ userId: ssoWecomUserId })).resolves.toBe(false);
+      await expect(assertUserPasswordAvailable({ userId: ssoWecomUserId })).rejects.toThrow(
+        UserErrEnum.ssoPasswordUnavailable
       );
-      await expect(
-        getUserPasswordAvailability('wecom-sso-u1', { userId: ssoWecomUserId })
-      ).resolves.toBe(false);
-      await expect(
-        assertUserPasswordAvailable('wecom-sso-u1', { userId: ssoWecomUserId })
-      ).rejects.toThrow(UserErrEnum.ssoPasswordUnavailable);
 
-      await expect(isSsoUserByUsername('tenant-hyphens', { userId: githubUserId })).resolves.toBe(
-        false
-      );
-      await expect(
-        getUserPasswordAvailability('tenant-hyphens', { userId: githubUserId })
-      ).resolves.toBe(true);
+      await expect(getUserPasswordAvailability({ userId: githubUserId })).resolves.toBe(true);
 
       const saasWecomUserId = createEntityId();
       await userAccountRepo.bind({
@@ -441,10 +409,10 @@ describe('SSO password policy', () => {
       });
       try {
         const policyMap = await getUsersPasswordPolicyMap([
-          { _id: new Types.ObjectId(ssoWecomUserId), username: 'wecom-sso-u1' },
-          { _id: new Types.ObjectId(githubUserId), username: 'tenant-hyphens' },
-          { _id: new Types.ObjectId(saasWecomUserId), username: 'custom-wecom' },
-          { _id: new Types.ObjectId(unboundHyphenUserId), username: 'legacy-sso-user' }
+          new Types.ObjectId(ssoWecomUserId),
+          new Types.ObjectId(githubUserId),
+          new Types.ObjectId(saasWecomUserId),
+          new Types.ObjectId(unboundHyphenUserId)
         ]);
         expect(policyMap.get(ssoWecomUserId)).toEqual({
           isSsoUser: true,
