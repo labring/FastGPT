@@ -35,7 +35,12 @@ vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
   };
 });
 
-import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import {
+  exportAuthorizedManifest,
+  fromAuthorizedManifest,
+  prepareDerivedWorkflowFileContext,
+  prepareWorkflowFileContext
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 const scope = {
   sourceType: ChatSourceTypeEnum.app,
   sourceId: 'app-1',
@@ -472,7 +477,7 @@ describe('prepareWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 20,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     expect(fileContext.limits).toEqual({
@@ -539,7 +544,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('does not belong to the current workflow');
   });
@@ -572,7 +577,7 @@ describe('prepareWorkflowFileContext', () => {
       scope,
       maxFileAmount: 5,
       maxBytesPerFile: 512,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     expect(fileContext.resolve(queryFile.file!.url)?.source).toEqual({
@@ -677,7 +682,9 @@ describe('prepareWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 20,
-      getPreviewUrl: vi.fn().mockResolvedValue('https://files.example.com/selected')
+      getPreviewUrl: vi
+        .fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
+        .mockResolvedValue('https://files.example.com/selected')
     });
 
     await expect(
@@ -832,7 +839,9 @@ describe('prepareWorkflowFileContext', () => {
         histories: [createHistory(createFile({ key: privateKey }))],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn().mockResolvedValue('/api/system/file/d/relative')
+        getPreviewUrl: vi
+          .fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
+          .mockResolvedValue('/api/system/file/d/relative')
       })
     ).rejects.toThrow('signer must return an absolute HTTP(S) URL');
   });
@@ -844,7 +853,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('Invalid workflow file URL');
 
@@ -858,7 +867,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('Invalid workflow file URL');
   });
@@ -884,7 +893,9 @@ describe('prepareWorkflowFileContext', () => {
       scope,
       maxFileAmount: 20,
       maxBytesPerFile: 5,
-      getPreviewUrl: vi.fn().mockResolvedValue('https://files.example.com/signed')
+      getPreviewUrl: vi
+        .fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
+        .mockResolvedValue('https://files.example.com/signed')
     });
     const ref = fileContext.resolve('https://files.example.com/signed')!;
 
@@ -1077,7 +1088,7 @@ describe('prepareWorkflowFileContext', () => {
       scope,
       maxFileAmount: 20,
       maxBytesPerFile: 5,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
     const ref = fileContext.resolve('https://cdn.example.com/report.pdf')!;
     axiosGetMock.mockResolvedValueOnce({
@@ -1136,7 +1147,7 @@ describe('prepareWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 20,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     await expect(
@@ -1157,7 +1168,9 @@ describe('prepareWorkflowFileContext', () => {
       histories,
       scope,
       maxFileAmount: 2,
-      getPreviewUrl: vi.fn().mockResolvedValue('https://files.example.com/signed')
+      getPreviewUrl: vi
+        .fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
+        .mockResolvedValue('https://files.example.com/signed')
     });
 
     expect(prepared.query[0].file?.url).toBe('https://files.example.com/signed');
@@ -1204,7 +1217,9 @@ describe('prepareWorkflowFileContext', () => {
       histories: historicalItems,
       scope,
       maxFileAmount: 2,
-      getPreviewUrl: vi.fn().mockResolvedValue('https://files.example.com/signed-historical')
+      getPreviewUrl: vi
+        .fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
+        .mockResolvedValue('https://files.example.com/signed-historical')
     });
 
     const narrowedHuman = prepared.histories[0];
@@ -1255,7 +1270,7 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
       histories: [],
       scope,
       maxFileAmount,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
   it.each(['variable', 'query', 'child'] as const)(
@@ -1425,5 +1440,189 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
     );
     expect(result.query).toHaveLength(maxFileAmount);
     expect(axiosHeadMock).toHaveBeenCalledTimes(maxFileAmount);
+  });
+
+  it('exportAuthorizedManifest 仅写入已解析类型，fromAuthorizedManifest 对未决 file/unknown 恢复远端魔数探测', async () => {
+    const pdfUrl = 'https://cdn.example.com/storage/dococtet_pdf?sig=1';
+    const docxUrl = 'https://cdn.example.com/storage/dococtet_docx?sig=2';
+    const imageUrl = 'https://cdn.example.com/storage/already_image?sig=3';
+    const legacyUnknownUrl = 'https://cdn.example.com/storage/legacy_pdf?sig=4';
+
+    const manifest = exportAuthorizedManifest({
+      scope,
+      query: [
+        { file: { url: pdfUrl, name: 'dococtet_pdf', type: ChatFileTypeEnum.unknown } },
+        { file: { url: imageUrl, name: 'photo', type: ChatFileTypeEnum.image } }
+      ],
+      variables: {
+        autoFiles: [{ url: docxUrl, type: ChatFileTypeEnum.file }]
+      }
+    });
+
+    expect(manifest).toEqual([
+      { sourceType: 'externalHttp', url: pdfUrl, name: 'dococtet_pdf' },
+      {
+        sourceType: 'externalHttp',
+        url: imageUrl,
+        name: 'photo',
+        fileType: ChatFileTypeEnum.image
+      },
+      { sourceType: 'externalHttp', url: docxUrl }
+    ]);
+
+    const pdfBody = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF'
+    );
+    const docxBody = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.alloc(26),
+      Buffer.from('[Content_Types].xmlword/document.xml')
+    ]);
+
+    axiosHeadMock.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403, headers: {}, data: Readable.from([]) }
+    });
+    axiosGetMock.mockImplementation(async (targetUrl: string) => ({
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+      data: Readable.from([targetUrl === docxUrl ? docxBody : pdfBody])
+    }));
+
+    // 混合新清单（无 fileType）与旧节点兼容清单（携带未决 file/unknown），均必须触发远端探测；已解析的 image 跳过探测。
+    const prepared = await prepareWorkflowFileContext({
+      query: [
+        { file: { url: pdfUrl, name: 'dococtet_pdf', type: ChatFileTypeEnum.unknown } },
+        { file: { url: imageUrl, name: 'photo', type: ChatFileTypeEnum.image } }
+      ],
+      histories: [],
+      scope,
+      maxFileAmount: 10,
+      authorizedManifest: [
+        ...manifest,
+        {
+          sourceType: 'externalHttp',
+          url: legacyUnknownUrl,
+          name: 'manual',
+          fileType: ChatFileTypeEnum.file
+        }
+      ]
+    });
+
+    expect(prepared.query[0].file?.type).toBe(ChatFileTypeEnum.document);
+    expect(prepared.query[1].file?.type).toBe(ChatFileTypeEnum.image);
+    expect(prepared.fileContext.resolve(pdfUrl)).toMatchObject({
+      type: ChatFileTypeEnum.document,
+      filename: 'dococtet_pdf.pdf'
+    });
+
+    const docxRef = await prepared.fileContext.register({
+      file: { url: docxUrl, name: 'manual', type: ChatFileTypeEnum.unknown },
+      source: 'variable'
+    });
+    expect(docxRef).toMatchObject({
+      name: 'manual',
+      type: ChatFileTypeEnum.document,
+      filename: 'dococtet_docx.docx'
+    });
+
+    const legacyRef = await prepared.fileContext.register({
+      file: { url: legacyUnknownUrl, name: 'manual', type: ChatFileTypeEnum.file },
+      source: 'variable'
+    });
+    expect(legacyRef).toMatchObject({
+      name: 'manual',
+      type: ChatFileTypeEnum.document,
+      filename: 'legacy_pdf.pdf'
+    });
+
+    // imageUrl 命中已解析清单短路，不发 HEAD 请求；其余 3 条未决外链各触发 1 次 HEAD->GET 探测。
+    expect(axiosHeadMock).toHaveBeenCalledTimes(3);
+
+    const pdfSource = await prepared.fileContext.getSource(pdfUrl);
+    const pdfMaterialized = await pdfSource.source.materialize({
+      signal: new AbortController().signal
+    });
+    expect(resolveFileSourceExtension(pdfMaterialized)).toBe('pdf');
+
+    const docxSource = await prepared.fileContext.getSource(docxUrl);
+    const docxMaterialized = await docxSource.source.materialize({
+      signal: new AbortController().signal
+    });
+    expect(resolveFileSourceExtension(docxMaterialized)).toBe('docx');
+
+    // 子工作流派生上下文的 resolveInputFile 同样透出已探测的 file.type，便于回写变量 storeValue。
+    const derived = await prepareDerivedWorkflowFileContext({
+      parent: prepared.fileContext,
+      files: [{ url: pdfUrl, name: 'dococtet_pdf', type: ChatFileTypeEnum.unknown }]
+    });
+    await expect(
+      derived.resolveInputFile({
+        url: pdfUrl,
+        name: 'dococtet_pdf',
+        type: ChatFileTypeEnum.unknown
+      })
+    ).resolves.toEqual({
+      url: pdfUrl,
+      type: ChatFileTypeEnum.document
+    });
+  });
+
+  it('已标为 document 但无扩展名的多轮外链清单在下载阶段仍按魔数识别 PDF 与 DOCX', async () => {
+    const pdfUrl = 'https://cdn.example.com/storage/turn2_pdf?sig=1';
+    const docxUrl = 'https://cdn.example.com/storage/turn2_docx?sig=2';
+    const pdfBody = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF'
+    );
+    const docxBody = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.alloc(26),
+      Buffer.from('word/document.xml')
+    ]);
+
+    axiosGetMock.mockImplementation(async (targetUrl: string) => ({
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+      data: Readable.from([targetUrl === docxUrl ? docxBody : pdfBody])
+    }));
+
+    const { fileContext } = fromAuthorizedManifest({
+      manifest: [
+        {
+          sourceType: 'externalHttp',
+          url: pdfUrl,
+          name: 'turn2_pdf',
+          fileType: ChatFileTypeEnum.document
+        },
+        {
+          sourceType: 'externalHttp',
+          url: docxUrl,
+          name: 'turn2_docx',
+          fileType: ChatFileTypeEnum.document
+        }
+      ],
+      scope,
+      limits: { maxFileAmount: 10, maxBytesPerFile: 10 * 1024 * 1024 }
+    });
+
+    await fileContext.register({
+      file: { url: pdfUrl, name: 'turn2_pdf', type: ChatFileTypeEnum.document },
+      source: 'variable'
+    });
+    await fileContext.register({
+      file: { url: docxUrl, name: 'turn2_docx', type: ChatFileTypeEnum.document },
+      source: 'variable'
+    });
+    expect(axiosHeadMock).not.toHaveBeenCalled();
+
+    const pdfMat = await (
+      await fileContext.getSource(pdfUrl)
+    ).source.materialize({ signal: new AbortController().signal });
+    const docxMat = await (
+      await fileContext.getSource(docxUrl)
+    ).source.materialize({ signal: new AbortController().signal });
+
+    expect(resolveFileSourceExtension(pdfMat)).toBe('pdf');
+    expect(resolveFileSourceExtension(docxMat)).toBe('docx');
   });
 });

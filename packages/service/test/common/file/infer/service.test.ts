@@ -323,6 +323,103 @@ describe('inferFileTypeFromUrl', () => {
     expect(await inferFileTypeFromUrl({ url })).toMatchObject({ contentType: mime, extension });
   });
 
+  it.each([
+    [
+      'docx',
+      'word/document.xml',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.docx'
+    ],
+    [
+      'xlsx',
+      'xl/workbook.xml',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      '.xlsx'
+    ],
+    [
+      'pptx',
+      'ppt/presentation.xml',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.pptx'
+    ]
+  ])(
+    'HEAD 403 回退 GET 且返回 application/octet-stream 时可识别 OOXML %s',
+    async (_label, marker, mime, extension) => {
+      const zipBody = Buffer.concat([
+        Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        Buffer.alloc(26),
+        Buffer.from(`[Content_Types].xml${marker}`)
+      ]);
+      vi.mocked(axios.head).mockRejectedValueOnce(httpError(403));
+      vi.mocked(axios.get).mockResolvedValueOnce(
+        response({ 'content-type': 'application/octet-stream' }, zipBody)
+      );
+
+      expect(await inferFileTypeFromUrl({ url })).toEqual({
+        url,
+        filename: `download${extension}`,
+        extension,
+        contentType: mime
+      });
+    }
+  );
+
+  it('截断的 8 KiB ZIP 前缀未命中 OOXML 标记时不强贴 .zip 后缀，完整小 ZIP 仍返回 .zip', async () => {
+    const zipPrefix = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.alloc(8188, 0x61)
+    ]);
+    vi.mocked(axios.get).mockResolvedValueOnce(
+      response(
+        {
+          'content-type': 'application/octet-stream',
+          'content-range': 'bytes 0-8191/50000'
+        },
+        zipPrefix,
+        206
+      )
+    );
+    expect(await inferFileTypeFromUrl({ url })).toEqual({
+      url,
+      filename: 'download',
+      extension: '',
+      contentType: 'application/octet-stream'
+    });
+
+    vi.mocked(axios.get).mockResolvedValueOnce(
+      response(
+        {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="report.docx"',
+          'content-range': 'bytes 0-8191/50000'
+        },
+        zipPrefix,
+        206
+      )
+    );
+    expect(await inferFileTypeFromUrl({ url })).toEqual({
+      url,
+      filename: 'report.docx',
+      extension: '.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    });
+
+    const smallPlainZip = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.alloc(26),
+      Buffer.from('plain.txt')
+    ]);
+    vi.mocked(axios.get).mockResolvedValueOnce(
+      response({ 'content-type': 'application/octet-stream' }, smallPlainZip, 200)
+    );
+    expect(await inferFileTypeFromUrl({ url })).toEqual({
+      url,
+      filename: 'download.zip',
+      extension: '.zip',
+      contentType: 'application/zip'
+    });
+  });
+
   it.each(['relative', 'file:///tmp/a', 'data:image/png;base64,ABC'])(
     '拒绝非 HTTP 链接 %s',
     async (input) => {

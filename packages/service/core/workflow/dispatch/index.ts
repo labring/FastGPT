@@ -344,7 +344,10 @@ export async function dispatchWorkFlow({
             source: 'variable'
           });
           if (!ref) throw new UserError('Invalid workflow variable file');
-          return ref.modelUrl;
+          return {
+            url: ref.modelUrl,
+            type: ref.type
+          };
         }
       })
     );

@@ -5,6 +5,7 @@ import {
   ChatRoleEnum,
   type ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { isChatFileResolvedType } from '@fastgpt/global/core/chat/file/utils';
 import {
   ChatHistoryItemResSchema,
   type AIChatItemValueItemType,
@@ -568,7 +569,8 @@ export const fromAuthorizedManifest = ({
 
     if (fileSource.type === 'externalHttp') {
       const manifestItem = manifestExternalByIdentity.get(identity);
-      if (manifestItem?.fileType) {
+      // 仅复用已完成分类的明确类型；历史/旧节点透传的 file / unknown 仍须进入 prepareChatFiles 完成探测。
+      if (manifestItem && isChatFileResolvedType(manifestItem.fileType)) {
         return registry.register({
           ref: {
             name: manifestItem.name || file.name || getFileNameFromUrl(modelUrl) || 'file',
@@ -582,7 +584,7 @@ export const fromAuthorizedManifest = ({
         });
       }
       const [parsed] = await prepareChatFiles({
-        files: [{ url: modelUrl, name: file.name, type: file.type }],
+        files: [{ url: modelUrl, name: file.name || manifestItem?.name, type: file.type }],
         maxFiles: 1,
         fileContext
       });
@@ -947,7 +949,12 @@ export const prepareDerivedWorkflowFileContext = async ({
 
   const resolveInputFile = async (file: ChatFileStoreValue) => {
     const ref = childFileContext.resolveInputFile(file);
-    if (ref) return ref.modelUrl;
+    if (ref) {
+      return {
+        url: ref.modelUrl,
+        type: ref.type
+      };
+    }
     if (rejectedFileIdentities.has(getFileIdentity(file) ?? '')) return;
     throw new UserError('Child workflow file is not selected in its file context');
   };
@@ -1027,7 +1034,8 @@ export const exportAuthorizedManifest = ({
     type?: unknown;
     strict: boolean;
   }) => {
-    const fileType = normalizeManifestFileType(type);
+    // 仅将已解析的明确类型（image/audio/video/document）写入清单；未决的 file / unknown 留空以便 Worker 侧探测。
+    const fileType = isChatFileResolvedType(type) ? type : undefined;
     if (key) {
       if (!isAuthorizedChatFileS3Key({ key, ...scope })) {
         if (strict) {

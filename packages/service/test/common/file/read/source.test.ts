@@ -55,9 +55,9 @@ describe('common/file/read/source', () => {
       getStream: async () => Readable.from([Buffer.from('hello!')])
     });
 
-    await expect(
-      source.materialize({ signal: new AbortController().signal })
-    ).rejects.toThrow('File stream exceeded expected size (6 > 5 bytes)');
+    await expect(source.materialize({ signal: new AbortController().signal })).rejects.toThrow(
+      'File stream exceeded expected size (6 > 5 bytes)'
+    );
   });
 
   it('External source 入队时不下载，物化时透传业务字节上限和读取进度', async () => {
@@ -132,6 +132,77 @@ describe('common/file/read/source', () => {
       resolveFileSourceExtension({
         metadata: { contentType: 'application/octet-stream' },
         buffer: Buffer.from([0, 1, 2, 3, 0, 255])
+      })
+    ).toBe('');
+  });
+
+  it('无后缀且空或通用二进制 MIME 时优先按确定性魔数识别 PDF 与 OOXML，防止纯 ASCII PDF 误落入 txt', () => {
+    const asciiPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n%%EOF'
+    );
+    const binaryPdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from([0, 1, 2, 255])]);
+    const zipHeader = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+    const docxBuffer = Buffer.concat([zipHeader, Buffer.from('word/document.xml')]);
+    const xlsxBuffer = Buffer.concat([zipHeader, Buffer.from('xl/workbook.xml')]);
+    const pptxBuffer = Buffer.concat([zipHeader, Buffer.from('ppt/presentation.xml')]);
+    const plainZipBuffer = Buffer.concat([zipHeader, Buffer.from('archive/readme.txt')]);
+
+    for (const contentType of [
+      undefined,
+      '',
+      'application/octet-stream',
+      'binary/octet-stream',
+      'application/binary'
+    ]) {
+      expect(resolveFileSourceExtension({ metadata: { contentType }, buffer: asciiPdf })).toBe(
+        'pdf'
+      );
+      expect(resolveFileSourceExtension({ metadata: { contentType }, buffer: binaryPdf })).toBe(
+        'pdf'
+      );
+      expect(resolveFileSourceExtension({ metadata: { contentType }, buffer: docxBuffer })).toBe(
+        'docx'
+      );
+      expect(resolveFileSourceExtension({ metadata: { contentType }, buffer: xlsxBuffer })).toBe(
+        'xlsx'
+      );
+      expect(resolveFileSourceExtension({ metadata: { contentType }, buffer: pptxBuffer })).toBe(
+        'pptx'
+      );
+      expect(
+        resolveFileSourceExtension({ metadata: { contentType }, buffer: plainZipBuffer })
+      ).toBe('');
+    }
+
+    // 正文中提及 PDF 或非标准头不误判为 PDF，仍走纯文本兜底；显式非文档扩展名或明确非文档 MIME 不被内容覆盖。
+    expect(
+      resolveFileSourceExtension({
+        metadata: { contentType: 'application/octet-stream' },
+        buffer: Buffer.from('Header example: %PDF-1.4')
+      })
+    ).toBe('txt');
+    expect(
+      resolveFileSourceExtension({
+        metadata: { contentType: 'application/octet-stream' },
+        buffer: Buffer.from('%PDF- notes without version')
+      })
+    ).toBe('txt');
+    expect(
+      resolveFileSourceExtension({
+        metadata: { filename: 'archive.zip', contentType: 'application/octet-stream' },
+        buffer: asciiPdf
+      })
+    ).toBe('zip');
+    expect(
+      resolveFileSourceExtension({
+        metadata: { contentType: 'image/png' },
+        buffer: asciiPdf
+      })
+    ).toBe('');
+    expect(
+      resolveFileSourceExtension({
+        metadata: { contentType: 'application/zip' },
+        buffer: docxBuffer
       })
     ).toBe('');
   });

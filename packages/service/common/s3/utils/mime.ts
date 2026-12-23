@@ -4,6 +4,16 @@ import { normalizeDocumentFileExtension } from '@fastgpt/global/common/file/util
 
 export const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 
+const genericBinaryMimeTypes = new Set([
+  DEFAULT_CONTENT_TYPE,
+  'binary/octet-stream',
+  'application/binary'
+]);
+
+/** 判断 MIME 是否为通用二进制占位类型（不构成具体文件格式证据）。 */
+export const isGenericBinaryMimeType = (mimeType?: string | false): boolean =>
+  genericBinaryMimeTypes.has(normalizeMimeType(mimeType, ''));
+
 export const normalizeMimeType = (
   mimeType?: string | false,
   fallback = DEFAULT_CONTENT_TYPE
