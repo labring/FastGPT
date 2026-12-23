@@ -8,6 +8,8 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/constants';
 import { SUB_AGENT_INNER_SSE_EVENT_SET } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
+  STREAM_RESET_REQUEST_HEADER,
+  STREAM_RESET_REQUEST_HEADER_ENABLED,
   STREAM_RESUME_REQUEST_HEADER,
   STREAM_RESUME_REQUEST_HEADER_ENABLED
 } from '@fastgpt/global/core/chat/constants';
@@ -68,6 +70,10 @@ export type StreamFetchErrorType = {
   statusText?: string;
   code?: number;
   data?: ChatGeneratingConflictData;
+  /** 为 true 时表示连接/网关/意外 EOF 传输层中断（非确定性业务错误），可由前端自动退避切 `/resume` 接管。 */
+  isTransportError?: boolean;
+  /** 为 true 时表示服务端已返回 HTTP 200 SSE 响应头（轮次已建立），断连后可安全重连 `/resume`。 */
+  streamOpened?: boolean;
 };
 export type ResumeStreamResponseType = StreamResponseType & {
   completedChat?: StreamNoNeedToBeResumeType;
@@ -77,7 +83,13 @@ export type ResumeStreamErrorType = {
   message: string;
   responseText: string;
   isStreamError?: boolean;
+  isTransportError?: boolean;
+  streamOpened?: boolean;
 };
+
+/** 判断 HTTP 状态码是否属于服务重启/网关抖动类可重试传输异常。 */
+export const isTransientSseHttpStatus = (status: number): boolean =>
+  status === 0 || status === 502 || status === 503 || status === 504;
 
 /** 将任意流错误稳定收敛为字符串，避免畸形响应让错误处理本身再次抛错。 */
 const getSafeStreamErrorText = (error: unknown, fallbackMessage: string) => {
@@ -89,15 +101,19 @@ const getSafeStreamErrorText = (error: unknown, fallbackMessage: string) => {
   }
 };
 
-/** 保留流请求错误的业务标识，供调用方区分可恢复冲突与普通生成错误。 */
+/** 保留流请求错误的业务标识，供调用方区分可恢复冲突、传输中断与普通生成错误。 */
 export const createStreamFetchError = ({
   error,
   fallbackMessage,
-  responseText
+  responseText,
+  isTransportError,
+  streamOpened
 }: {
   error: unknown;
   fallbackMessage: string;
   responseText: string;
+  isTransportError?: boolean;
+  streamOpened?: boolean;
 }): StreamFetchErrorType => {
   const errorResponse = getErrResponse(error);
   const conflictData = ChatGeneratingConflictDataSchema.safeParse(errorResponse?.data);
@@ -111,7 +127,9 @@ export const createStreamFetchError = ({
     ...(typeof errorResponse?.code === 'number' ? { code: errorResponse.code } : {}),
     ...(errorResponse?.statusText === ChatErrEnum.chatIsGenerating && conflictData.success
       ? { data: conflictData.data }
-      : {})
+      : {}),
+    ...(isTransportError ? { isTransportError: true } : {}),
+    ...(streamOpened ? { streamOpened: true } : {})
   };
 };
 
@@ -138,16 +156,28 @@ export const createResumeReadyNotifier = (onResumeReady?: () => void) => {
   };
 };
 
-export const shouldSendStreamResumeHeader = (url: string) =>
-  new Set([
-    '/api/v2/chat/completions',
-    '/api/proApi/core/chat/chatHome',
-    '/api/core/chat/chatTest',
-    '/api/proApi/core/chat/chatAgentHelper/completions',
-    '/api/proApi/core/workflow/builder/chat',
-    '/api/core/ai/skill/debugChat',
-    '/api/proApi/core/ai/skill/debugChat'
-  ]).has(url);
+const STREAM_RESUME_HEADER_URLS = new Set([
+  '/api/v2/chat/completions',
+  '/api/proApi/core/chat/chatHome',
+  '/api/core/chat/chatTest',
+  '/api/proApi/core/chat/chatAgentHelper/completions',
+  '/api/proApi/core/workflow/builder/chat',
+  '/api/core/ai/skill/debugChat',
+  '/api/proApi/core/ai/skill/debugChat'
+]);
+
+const STREAM_RESET_HEADER_URLS = new Set([
+  '/api/v2/chat/completions',
+  '/api/proApi/core/chat/chatHome',
+  '/api/core/chat/chatTest',
+  '/api/core/ai/skill/debugChat',
+  '/api/proApi/core/ai/skill/debugChat'
+]);
+
+export const shouldSendStreamResumeHeader = (url: string) => STREAM_RESUME_HEADER_URLS.has(url);
+
+/** 仅向支持静默清泡的 ChatBox 入口声明 `streamReset` 能力头，第三方 `/v1` OpenAI 客户端永不开启。 */
+export const shouldSendStreamResetHeader = (url: string) => STREAM_RESET_HEADER_URLS.has(url);
 
 type CommonResponseType = {
   responseValueId?: string;
@@ -307,6 +337,17 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
         break;
       }
 
+      case SseResponseEventEnum.streamReset: {
+        if (typeof obj.epoch === 'number' && Number.isSafeInteger(obj.epoch) && obj.epoch >= 1) {
+          onmessage({
+            event,
+            epoch: obj.epoch,
+            ...(obj.reason === 'shutdown' || obj.reason === 'stall' ? { reason: obj.reason } : {})
+          });
+        }
+        break;
+      }
+
       case SseResponseEventEnum.subAgentEvent: {
         const innerEvent = obj.event;
         const toolCallPath = Array.isArray(obj.toolCallPath)
@@ -368,20 +409,145 @@ function headersInitToRecord(headers: HeadersInit | undefined): Record<string, s
   return headers;
 }
 
-type SSEFetchParams = {
-  url: string;
-  requestInit: RequestInit;
-  onmessage: StartChatFnProps['generatingMessage'];
-  abortController: AbortController;
-};
-function $ssefetch(params: SSEFetchParams) {
-  const { url, requestInit, onmessage, abortController } = params;
-  const signal = abortController.signal;
-  const { headers: initHeaders, ...restRequestInit } = requestInit;
+type StreamResetMessage = Extract<
+  generatingMessageProps,
+  { event: SseResponseEventEnum.streamReset }
+>;
 
-  return new Promise<StreamResponseType>(async (resolve, reject) => {
+/**
+ * 创建单连接内 `streamReset` 单调 epoch 去重处理器：
+ * 仅在收到更高代次（或未携带数字 epoch）时先清空残留队列与文本再通知上层，
+ * 同代重复或乱序旧代重置直接忽略，避免误清当前未展示字符。
+ */
+const createStreamResetHandler = ({
+  onReset,
+  onmessage
+}: {
+  onReset: () => void;
+  onmessage: StartChatFnProps['generatingMessage'];
+}) => {
+  let lastAppliedStreamResetEpoch = 0;
+
+  return (message: StreamResetMessage) => {
+    if (typeof message.epoch === 'number') {
+      if (message.epoch <= lastAppliedStreamResetEpoch) {
+        return;
+      }
+      lastAppliedStreamResetEpoch = message.epoch;
+    }
+    onReset();
+    onmessage(message);
+  };
+};
+
+/**
+ * 校验 SSE `onopen` 响应状态与 `content-type`，区分瞬时网关故障与确定性业务错误；
+ * 判定失败并结算后立即抛出以终止 `@fortaine/fetch-event-source` 内置重试循环。
+ * 返回 `true` 表示 SSE 流已建连，返回 `false` 表示需交由 `onmessage` 读取内联 `event: error`。
+ */
+const validateSseOpenResponse = async ({
+  res,
+  textErrorFallback,
+  isSettled,
+  onfailed
+}: {
+  res: Response;
+  textErrorFallback: string;
+  isSettled: () => boolean;
+  onfailed: (err?: unknown, options?: { isTransportError?: boolean }) => void;
+}): Promise<boolean> => {
+  const contentType = res.headers.get('content-type');
+
+  if (isTransientSseHttpStatus(res.status)) {
+    onfailed(new Error(`HTTP ${res.status}`), { isTransportError: true });
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  if (contentType?.startsWith('text/plain')) {
+    const textErr = await res.clone().text();
+    onfailed(textErr, { isTransportError: false });
+    throw new Error(textErr || textErrorFallback);
+  }
+
+  if (!res.ok || !contentType?.startsWith(EventStreamContentType) || res.status !== 200) {
+    try {
+      const jsonErr = await res.clone().json();
+      onfailed(jsonErr, { isTransportError: false });
+    } catch {
+      const errorText = await res.clone().text();
+      if (!errorText.startsWith('event: error')) {
+        onfailed(undefined, { isTransportError: false });
+      }
+    }
+    if (isSettled()) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return false;
+  }
+
+  return true;
+};
+
+type RunSseStreamParams<TResult> = {
+  input: string | Request;
+  fetchOptions: Omit<
+    FetchEventSourceInit,
+    'fetch' | 'signal' | 'onopen' | 'onmessage' | 'onclose' | 'onerror' | 'openWhenHidden'
+  >;
+  abortController: AbortController;
+  onmessage: StartChatFnProps['generatingMessage'];
+  textErrorFallback: string;
+  disconnectMessage: string;
+  /** 中止时是否丢弃未展示打字队列（resume 连接直接丢弃，普通对话刷完队列）。 */
+  discardQueueOnAbort?: boolean;
+  /** 返回 true 时跳过打字队列直接派发回答（resume catchup 阶段）。 */
+  bypassTypingQueue?: () => boolean;
+  /** 控制回答文本是否按字符拆入打字队列（默认 true）。 */
+  splitAnswerTextByCharacter?: () => boolean;
+  /** 处理协议专有事件（如 resume 阶段/完成/不可用事件），返回 true 表示已消费。 */
+  handleCustomEvent?: (params: {
+    event: string;
+    data: string;
+    markTerminal: () => void;
+    setStreamError: (err: unknown) => void;
+  }) => boolean;
+  buildResult: (params: { responseText: string; title?: string }) => TResult;
+  buildError: (params: {
+    error?: unknown;
+    streamError: unknown;
+    responseText: string;
+    isTransportError?: boolean;
+    streamOpened: boolean;
+  }) => unknown;
+};
+
+/**
+ * 统一驱动 POST 主流（`$ssefetch`）与 GET 续流（`$resumefetch`）的 SSE 生命周期：
+ * 共享打字队列、控制事件屏障、`streamReset` 单调去重、`onopen` 错误分类、意外 EOF 判定与禁止内置重试。
+ */
+function runSseStream<TResult>({
+  input,
+  fetchOptions,
+  abortController,
+  onmessage,
+  textErrorFallback,
+  disconnectMessage,
+  discardQueueOnAbort = false,
+  bypassTypingQueue,
+  splitAnswerTextByCharacter,
+  handleCustomEvent,
+  buildResult,
+  buildError
+}: RunSseStreamParams<TResult>) {
+  const signal = abortController.signal;
+
+  return new Promise<TResult>(async (resolve, reject) => {
+    // 使用独立超时控制器，避免 60s 建连超时污染调用方 abortController.signal 导致被误判为用户主动停止。
+    const timeoutController = new AbortController();
+    const requestSignal = AbortSignal.any([signal, timeoutController.signal]);
+    const isConnectTimedOut = () => timeoutController.signal.aborted && !signal.aborted;
     const timer = setTimeout(() => {
-      abortController.abort('Timeout');
+      timeoutController.abort('Timeout');
     }, 60000);
 
     let responseText = '';
@@ -389,6 +555,9 @@ function $ssefetch(params: SSEFetchParams) {
     let responseQueue: AnswerQueueItem[] = [];
     let streamError: unknown;
     let finished = false;
+    let settled = false;
+    let streamOpened = false;
+    let receivedTerminalFrame = false;
 
     const applyAnswerItem = (item: AnswerQueueItem) => {
       onmessage(item);
@@ -400,13 +569,23 @@ function $ssefetch(params: SSEFetchParams) {
     };
     const flushReasoningQueue = () => {
       const reasoningCount = getStreamReasoningQueueConsumeCount(responseQueue);
-
       if (reasoningCount === 0) return;
 
       responseQueue.slice(0, reasoningCount).forEach(applyAnswerItem);
       responseQueue = responseQueue.slice(reasoningCount);
     };
+    const handleStreamReset = createStreamResetHandler({
+      onReset: () => {
+        responseQueue = [];
+        responseText = '';
+      },
+      onmessage
+    });
     const dispatchNonAnswerMessage: StartChatFnProps['generatingMessage'] = (message) => {
+      if (message.event === SseResponseEventEnum.streamReset) {
+        handleStreamReset(message);
+        return;
+      }
       // 控制事件是顺序屏障：先补齐此前收到的文本，再立即更新工具或状态；子 Agent 事件旁路根打字队列。
       if (message.event !== SseResponseEventEnum.subAgentEvent) {
         flushAnswerQueue();
@@ -414,30 +593,55 @@ function $ssefetch(params: SSEFetchParams) {
       onmessage(message);
     };
 
-    const onfailed = (err?: any) => {
+    const onfailed = (err?: unknown, options?: { isTransportError?: boolean }) => {
+      if (settled) return;
+      clearTimeout(timer);
+      // 意外传输断连且非用户中止时先刷完本地打字队列，确保未由自动重连接管时已收字符不丢失。
+      if (options?.isTransportError && !signal.aborted) {
+        flushAnswerQueue();
+      }
+      settled = true;
       finished = true;
       reject(
-        createStreamFetchError({
+        buildError({
           error: err,
-          fallbackMessage: i18nT('common:response_processing_error'),
-          responseText
+          streamError,
+          responseText,
+          isTransportError: options?.isTransportError,
+          streamOpened
         })
       );
     };
 
-    const onfinish = () => {
-      if (streamError !== undefined) {
-        return onfailed(streamError);
-      }
+    const failConnectTimeout = () => {
+      onfailed(new Error(i18nT('common:api_error.network_error')), { isTransportError: true });
+    };
 
-      return resolve({ responseText, title });
+    const onfinish = () => {
+      if (settled) return;
+      clearTimeout(timer);
+      if (streamError !== undefined) {
+        return onfailed(streamError, { isTransportError: false });
+      }
+      settled = true;
+      return resolve(buildResult({ responseText, title }));
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      finished = true;
+      if (discardQueueOnAbort) {
+        responseQueue = [];
+      } else {
+        flushAnswerQueue();
+      }
+      return onfinish();
     };
 
     function animateResponseLoop() {
+      if (settled) return;
       if (signal.aborted) {
-        flushAnswerQueue();
-
-        return onfinish();
+        return onAbort();
       }
 
       if (responseQueue.length > 0) {
@@ -448,7 +652,6 @@ function $ssefetch(params: SSEFetchParams) {
         for (let i = 0; i < fetchCount; i++) {
           applyAnswerItem(responseQueue[i]);
         }
-
         responseQueue = responseQueue.slice(fetchCount);
       }
 
@@ -460,8 +663,16 @@ function $ssefetch(params: SSEFetchParams) {
     }
 
     animateResponseLoop();
+    if (settled) return;
 
     const enqueue = (data: AnswerQueueItem) => {
+      if (discardQueueOnAbort && signal.aborted) return;
+
+      if (bypassTypingQueue?.()) {
+        applyAnswerItem(data);
+        return;
+      }
+
       // 一旦收到回答文本，先补齐此前积压的 reasoning，避免回答一直等思考动画。
       if (data.text) {
         flushReasoningQueue();
@@ -474,34 +685,41 @@ function $ssefetch(params: SSEFetchParams) {
     };
 
     try {
-      const fetchEventSourceOptions: FetchEventSourceInit = {
+      await fetchEventSource(input, {
         fetch: fetchWithSession,
-        ...restRequestInit,
-        headers: {
-          ...getLanguageRequestHeaders(),
-          ...headersInitToRecord(initHeaders)
-        },
-        signal,
+        ...fetchOptions,
+        signal: requestSignal,
         async onopen(res) {
           clearTimeout(timer);
-          const contentType = res.headers.get('content-type');
-
-          if (contentType?.startsWith('text/plain')) {
-            return onfailed(await res.clone().text());
-          }
-
-          if (!res.ok || !contentType?.startsWith(EventStreamContentType) || res.status !== 200) {
-            try {
-              onfailed(await res.clone().json());
-            } catch {
-              const error = await res.clone().text();
-              if (!error.startsWith('event: error')) {
-                onfailed();
-              }
-            }
-          }
+          streamOpened = await validateSseOpenResponse({
+            res,
+            textErrorFallback,
+            isSettled: () => settled,
+            onfailed
+          });
         },
         onmessage: ({ event, data }) => {
+          if (discardQueueOnAbort && signal.aborted) return;
+
+          if (
+            handleCustomEvent?.({
+              event,
+              data,
+              markTerminal: () => {
+                receivedTerminalFrame = true;
+              },
+              setStreamError: (err) => {
+                streamError = err;
+              }
+            })
+          ) {
+            return;
+          }
+
+          if (data === '[DONE]') {
+            receivedTerminalFrame = true;
+            return;
+          }
           if (event === SseResponseEventEnum.chatTitle) {
             try {
               title = JSON.parse(data)?.title;
@@ -512,32 +730,97 @@ function $ssefetch(params: SSEFetchParams) {
             data,
             onmessage: dispatchNonAnswerMessage,
             enqueue,
-            onerror: (err) => void (streamError = err)
+            onerror: (err) => {
+              receivedTerminalFrame = true;
+              streamError = err;
+            },
+            splitAnswerTextByCharacter: splitAnswerTextByCharacter?.() ?? true
           });
         },
         onclose() {
+          clearTimeout(timer);
+          if (isConnectTimedOut()) {
+            failConnectTimeout();
+            return;
+          }
+          if (!signal.aborted && !receivedTerminalFrame && streamError === undefined) {
+            // 服务端未发终止帧或业务 `event: error` 即关闭连接（如 API Pod 重启/网关断开）：视为传输层中断而非正常完成。
+            onfailed(new Error(disconnectMessage), { isTransportError: true });
+            return;
+          }
           finished = true;
         },
         onerror(err) {
           clearTimeout(timer);
-          onfailed(err);
-
-          throw err instanceof Error ? err : new Error(getErrText(err));
+          if (isConnectTimedOut()) {
+            failConnectTimeout();
+          } else if (!signal.aborted && !finished && !settled) {
+            onfailed(err, { isTransportError: true });
+          }
+          // 必须抛出终止 @fortaine/fetch-event-source 内置 1s 默认重试；重连节奏由 useChatResume 退避控制器统一管理。
+          throw err instanceof Error
+            ? err
+            : new Error(getSafeStreamErrorText(err, i18nT('common:response_processing_error')));
         },
         openWhenHidden: true
-      };
+      });
 
-      await fetchEventSource(getWebReqUrl(url), fetchEventSourceOptions);
+      clearTimeout(timer);
+      if (isConnectTimedOut()) {
+        failConnectTimeout();
+        return;
+      }
+      if (signal.aborted) {
+        return onAbort();
+      }
     } catch (err: unknown) {
       clearTimeout(timer);
 
-      if (abortController.signal.aborted) {
-        finished = true;
+      if (isConnectTimedOut()) {
+        failConnectTimeout();
         return;
       }
 
-      onfailed(err);
+      if (signal.aborted) {
+        return onAbort();
+      }
+
+      onfailed(err, { isTransportError: true });
     }
+  });
+}
+
+type SSEFetchParams = {
+  url: string;
+  requestInit: RequestInit;
+  onmessage: StartChatFnProps['generatingMessage'];
+  abortController: AbortController;
+};
+function $ssefetch({ url, requestInit, onmessage, abortController }: SSEFetchParams) {
+  const { headers: initHeaders, ...restRequestInit } = requestInit;
+
+  return runSseStream<StreamResponseType>({
+    input: getWebReqUrl(url),
+    fetchOptions: {
+      ...restRequestInit,
+      headers: {
+        ...getLanguageRequestHeaders(),
+        ...headersInitToRecord(initHeaders)
+      }
+    },
+    abortController,
+    onmessage,
+    textErrorFallback: i18nT('common:response_processing_error'),
+    disconnectMessage: i18nT('common:api_error.network_error'),
+    buildResult: ({ responseText, title }) => ({ responseText, title }),
+    buildError: ({ error, responseText, isTransportError, streamOpened }) =>
+      createStreamFetchError({
+        error,
+        fallbackMessage: i18nT('common:response_processing_error'),
+        responseText,
+        isTransportError,
+        streamOpened
+      })
   });
 }
 
@@ -555,237 +838,85 @@ function $resumefetch({
   onResumeReady,
   controller
 }: ResumeSSEFetchParams) {
-  const signal = controller.signal;
+  let resumePhase: StreamResumePhaseEnum = StreamResumePhaseEnum.catchup;
+  let completedChat: StreamNoNeedToBeResumeType | undefined;
+  let resumeUnavailable: ResumeUnavailableType | undefined;
+  const notifyResumeReady = createResumeReadyNotifier(onResumeReady);
 
-  return new Promise<ResumeStreamResponseType>(async (resolve, reject) => {
-    const timer = setTimeout(() => {
-      controller.abort('Timeout');
-    }, 60000);
-
-    let responseText = '';
-    let title: string | undefined;
-    let responseQueue: AnswerQueueItem[] = [];
-    let error: unknown;
-    let finished = false;
-    let resumePhase: StreamResumePhaseEnum = StreamResumePhaseEnum.catchup;
-    let completedChat: StreamNoNeedToBeResumeType | undefined;
-    let resumeUnavailable: ResumeUnavailableType | undefined;
-    const notifyResumeReady = createResumeReadyNotifier(onResumeReady);
-
-    const onfinish = () => {
-      if (error !== undefined) {
-        return onfailed(error);
+  return runSseStream<ResumeStreamResponseType>({
+    input: new Request(getWebReqUrl(url)),
+    fetchOptions: {
+      headers: {
+        ...getLanguageRequestHeaders(),
+        [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
       }
-      return resolve({ responseText, title, completedChat, resumeUnavailable });
-    };
-    const onAbort = () => {
-      finished = true;
-      responseQueue = [];
-      return onfinish();
-    };
-    const onfailed = (err?: any) => {
-      finished = true;
-      const message = getSafeStreamErrorText(
-        err ?? error,
-        i18nT('common:response_processing_error')
-      );
-      reject({
-        message,
-        responseText,
-        isStreamError: error !== undefined
-      } satisfies ResumeStreamErrorType);
-    };
-
-    const applyAnswerItem = (item: AnswerQueueItem) => {
-      onmessage(item);
-      if (item.text) responseText += item.text;
-    };
-    const flushAnswerQueue = () => {
-      responseQueue.forEach(applyAnswerItem);
-      responseQueue = [];
-    };
-    const flushReasoningQueue = () => {
-      const reasoningCount = getStreamReasoningQueueConsumeCount(responseQueue);
-
-      if (reasoningCount === 0) return;
-
-      responseQueue.slice(0, reasoningCount).forEach(applyAnswerItem);
-      responseQueue = responseQueue.slice(reasoningCount);
-    };
-    const dispatchNonAnswerMessage: StartChatFnProps['generatingMessage'] = (message) => {
-      // 恢复直播同样以控制事件为屏障，避免工具状态越过尚未展示的回答；子 Agent 事件旁路根打字队列。
-      if (message.event !== SseResponseEventEnum.subAgentEvent) {
-        flushAnswerQueue();
-      }
-      onmessage(message);
-    };
-
-    function animateResponseLoop() {
-      if (signal.aborted) {
-        return onAbort();
-      }
-
-      if (responseQueue.length > 0) {
-        const fetchCount = getStreamTypingQueueConsumeCount({
-          queueLength: responseQueue.length,
-          finished
-        });
-        for (let i = 0; i < fetchCount; i++) {
-          const item = responseQueue[i];
-          applyAnswerItem(item);
+    },
+    abortController: controller,
+    onmessage,
+    textErrorFallback: i18nT('common:response_processing_error'),
+    disconnectMessage: i18nT('common:api_error.network_error'),
+    discardQueueOnAbort: true,
+    bypassTypingQueue: () => resumePhase === StreamResumePhaseEnum.catchup,
+    splitAnswerTextByCharacter: () => resumePhase === StreamResumePhaseEnum.live,
+    handleCustomEvent: ({ event, data, markTerminal, setStreamError }) => {
+      if (event === StreamResumePhaseEvent) {
+        if (data === StreamResumePhaseEnum.catchup || data === StreamResumePhaseEnum.live) {
+          resumePhase = data;
+          notifyResumeReady(data);
         }
-
-        responseQueue = responseQueue.slice(fetchCount);
+        return true;
       }
 
-      if (finished && responseQueue.length === 0) {
-        return onfinish();
-      }
-
-      requestAnimationFrame(animateResponseLoop);
-    }
-
-    animateResponseLoop();
-
-    const enqueue = (data: AnswerQueueItem) => {
-      if (signal.aborted) return;
-
-      if (resumePhase === StreamResumePhaseEnum.catchup) {
-        applyAnswerItem(data);
-        return;
-      }
-
-      // 直播阶段收到回答文本时，先补齐此前积压的 reasoning。
-      if (data.text) {
-        flushReasoningQueue();
-      }
-      responseQueue.push(data);
-
-      if (document.hidden) {
-        animateResponseLoop();
-      }
-    };
-
-    try {
-      const req = new Request(getWebReqUrl(url));
-
-      await fetchEventSource(req, {
-        fetch: fetchWithSession,
-        headers: {
-          ...getLanguageRequestHeaders(),
-          [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
-        },
-        signal: signal,
-        async onopen(res) {
-          clearTimeout(timer);
-          const contentType = res.headers.get('content-type');
-
-          if (contentType?.startsWith('text/plain')) {
-            return onfailed(await res.clone().text());
-          }
-
-          if (!res.ok || !contentType?.startsWith(EventStreamContentType) || res.status !== 200) {
-            try {
-              onfailed(await res.clone().json());
-            } catch {
-              const error = await res.clone().text();
-              if (!error.startsWith('event: error')) {
-                onfailed();
-              }
+      if (event === StreamResumeCompletedEvent) {
+        markTerminal();
+        try {
+          const parsedCompleted = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
+          completedChat = {
+            ...parsedCompleted,
+            records: {
+              ...parsedCompleted.records,
+              list: parsedCompleted.records.list.map(normalizeChatRecordFileTypes)
             }
-          }
-        },
-        onmessage: ({ event, data }) => {
-          if (signal.aborted) return;
-
-          if (event === StreamResumePhaseEvent) {
-            if (data === StreamResumePhaseEnum.catchup || data === StreamResumePhaseEnum.live) {
-              resumePhase = data;
-              notifyResumeReady(data);
-            }
-            return;
-          }
-
-          if (event === StreamResumeCompletedEvent) {
-            try {
-              const parsedCompleted = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
-              completedChat = {
-                ...parsedCompleted,
-                records: {
-                  ...parsedCompleted.records,
-                  list: parsedCompleted.records.list.map(normalizeChatRecordFileTypes)
-                }
-              };
-            } catch (parseErr) {
-              error = getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed'));
-            }
-            return;
-          }
-
-          if (event === StreamResumeUnavailableEvent) {
-            try {
-              const parsed = ResumeUnavailableSchema.safeParse(JSON.parse(data));
-              resumeUnavailable = parsed.success
-                ? parsed.data
-                : {
-                    reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable
-                  };
-            } catch {
-              resumeUnavailable = {
-                reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable
-              };
-            }
-            onResumeUnavailable?.(resumeUnavailable);
-            return;
-          }
-
-          if (data === '[DONE]') {
-            return;
-          }
-
-          if (event === SseResponseEventEnum.chatTitle) {
-            try {
-              title = JSON.parse(data)?.title;
-            } catch {}
-          }
-
-          handleEventSourceData({
-            event,
-            data,
-            onmessage: dispatchNonAnswerMessage,
-            enqueue: enqueue,
-            onerror: (e) => void (error = e),
-            splitAnswerTextByCharacter: resumePhase === StreamResumePhaseEnum.live
-          });
-        },
-        onclose() {
-          finished = true;
-        },
-        onerror(err) {
-          clearTimeout(timer);
-
-          if (controller.signal.aborted || finished) {
-            return;
-          }
-
-          const errorMessage = getSafeStreamErrorText(
-            err,
-            i18nT('common:response_processing_error')
-          );
-          onfailed(errorMessage);
-          throw new Error(errorMessage);
-        },
-        openWhenHidden: true
-      });
-    } catch (err: unknown) {
-      clearTimeout(timer);
-
-      if (controller.signal.aborted) {
-        return onAbort();
+          };
+        } catch (parseErr) {
+          setStreamError(getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed')));
+        }
+        return true;
       }
 
-      onfailed(err);
-    }
+      if (event === StreamResumeUnavailableEvent) {
+        markTerminal();
+        try {
+          const parsed = ResumeUnavailableSchema.safeParse(JSON.parse(data));
+          resumeUnavailable = parsed.success
+            ? parsed.data
+            : { reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable };
+        } catch {
+          resumeUnavailable = { reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable };
+        }
+        onResumeUnavailable?.(resumeUnavailable);
+        return true;
+      }
+
+      return false;
+    },
+    buildResult: ({ responseText, title }) => ({
+      responseText,
+      title,
+      completedChat,
+      resumeUnavailable
+    }),
+    buildError: ({ error, streamError, responseText, isTransportError, streamOpened }) =>
+      ({
+        message: getSafeStreamErrorText(
+          error ?? streamError,
+          i18nT('common:response_processing_error')
+        ),
+        responseText,
+        isStreamError: streamError !== undefined,
+        ...(isTransportError ? { isTransportError: true } : {}),
+        ...(streamOpened ? { streamOpened: true } : {})
+      }) satisfies ResumeStreamErrorType
   });
 }
 
@@ -815,6 +946,7 @@ export const streamFetch = ({
   abortCtrl
 }: StreamFetchProps) => {
   const shouldEnableStreamResume = shouldSendStreamResumeHeader(url);
+  const shouldEnableStreamReset = shouldSendStreamResetHeader(url);
 
   return $ssefetch({
     url,
@@ -825,6 +957,9 @@ export const streamFetch = ({
         ...getLanguageRequestHeaders(),
         ...(shouldEnableStreamResume && {
           [STREAM_RESUME_REQUEST_HEADER]: STREAM_RESUME_REQUEST_HEADER_ENABLED
+        }),
+        ...(shouldEnableStreamReset && {
+          [STREAM_RESET_REQUEST_HEADER]: STREAM_RESET_REQUEST_HEADER_ENABLED
         })
       },
       body: JSON.stringify(buildStreamFetchBody({ data }))

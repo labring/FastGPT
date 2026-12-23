@@ -14,8 +14,13 @@ import {
   getStreamReasoningQueueConsumeCount,
   getStreamTypingQueueConsumeCount,
   handleEventSourceData,
-  shouldSendStreamResumeHeader
+  isTransientSseHttpStatus,
+  shouldSendStreamResetHeader,
+  shouldSendStreamResumeHeader,
+  streamFetch,
+  streamResumeFetch
 } from '@/web/common/api/fetch';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   SseResponseEventEnum,
   StreamResumePhaseEnum
@@ -305,12 +310,26 @@ describe('createResumeReadyNotifier', () => {
 });
 
 describe('shouldSendStreamResumeHeader', () => {
-  it('enables resume for the Pro Skill Helper endpoint', () => {
-    expect(shouldSendStreamResumeHeader('/api/proApi/core/ai/skill/debugChat')).toBe(true);
-  });
+  it('enables resume only for the exact 7 supported Web stream endpoints', () => {
+    for (const url of [
+      '/api/v2/chat/completions',
+      '/api/proApi/core/chat/chatHome',
+      '/api/core/chat/chatTest',
+      '/api/proApi/core/chat/chatAgentHelper/completions',
+      '/api/proApi/core/workflow/builder/chat',
+      '/api/core/ai/skill/debugChat',
+      '/api/proApi/core/ai/skill/debugChat'
+    ]) {
+      expect(shouldSendStreamResumeHeader(url), url).toBe(true);
+    }
 
-  it('enables resume for the Pro Workflow Builder endpoint', () => {
-    expect(shouldSendStreamResumeHeader('/api/proApi/core/workflow/builder/chat')).toBe(true);
+    for (const url of [
+      '/api/v1/chat/completions',
+      '/api/core/ai/optimizePrompt',
+      '/api/core/chat/resume'
+    ]) {
+      expect(shouldSendStreamResumeHeader(url), url).toBe(false);
+    }
   });
 });
 
@@ -561,5 +580,359 @@ describe('handleEventSourceData subAgentEvent', () => {
         }
       }
     ]);
+  });
+
+  it('forwards valid streamReset control frames immediately without entering typing queue and ignores invalid epochs', () => {
+    const enqueue = vi.fn();
+    const onmessage = vi.fn();
+    const onerror = vi.fn();
+
+    handleEventSourceData({
+      event: SseResponseEventEnum.streamReset,
+      data: JSON.stringify({ epoch: 2, reason: 'stall' }),
+      enqueue,
+      onmessage,
+      onerror
+    });
+    handleEventSourceData({
+      event: SseResponseEventEnum.streamReset,
+      data: JSON.stringify({ epoch: 0, reason: 'invalid' }),
+      enqueue,
+      onmessage,
+      onerror
+    });
+
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(onerror).not.toHaveBeenCalled();
+    expect(onmessage).toHaveBeenCalledExactlyOnceWith({
+      event: SseResponseEventEnum.streamReset,
+      epoch: 2,
+      reason: 'stall'
+    });
+  });
+});
+
+describe('streamReset opt-in header & transient SSE HTTP status classification', () => {
+  it('opts in only Web ChatBox stream endpoints to x-fastgpt-stream-reset and keeps /v1 untouched', () => {
+    expect(shouldSendStreamResetHeader('/api/v2/chat/completions')).toBe(true);
+    expect(shouldSendStreamResetHeader('/api/proApi/core/chat/chatHome')).toBe(true);
+    expect(shouldSendStreamResetHeader('/api/core/chat/chatTest')).toBe(true);
+    expect(shouldSendStreamResetHeader('/api/core/ai/skill/debugChat')).toBe(true);
+    expect(shouldSendStreamResetHeader('/api/proApi/core/ai/skill/debugChat')).toBe(true);
+
+    expect(shouldSendStreamResetHeader('/api/v1/chat/completions')).toBe(false);
+    expect(shouldSendStreamResetHeader('/api/core/ai/optimizePrompt')).toBe(false);
+    expect(shouldSendStreamResetHeader('/api/core/chat/resume')).toBe(false);
+  });
+
+  it('classifies transient gateway/proxy statuses separately from permanent HTTP errors', () => {
+    for (const status of [0, 502, 503, 504]) {
+      expect(isTransientSseHttpStatus(status)).toBe(true);
+    }
+    for (const status of [200, 400, 401, 403, 404, 422, 429, 500]) {
+      expect(isTransientSseHttpStatus(status)).toBe(false);
+    }
+  });
+
+  const stubRelativeRequest = (signals?: AbortSignal[]) => {
+    const OrigRequest = globalThis.Request;
+    vi.stubGlobal(
+      'Request',
+      class extends OrigRequest {
+        constructor(input: RequestInfo | URL, init?: RequestInit) {
+          if (init?.signal) signals?.push(init.signal);
+          super(
+            typeof input === 'string' && input.startsWith('/') ? `http://localhost${input}` : input,
+            init
+          );
+        }
+      }
+    );
+  };
+
+  const startStream = (
+    mode: 'post' | 'get',
+    chatId: string,
+    {
+      onMessage = vi.fn(),
+      controller = new AbortController()
+    }: {
+      onMessage?: Parameters<typeof streamFetch>[0]['onMessage'];
+      controller?: AbortController;
+    } = {}
+  ) =>
+    mode === 'post'
+      ? streamFetch({
+          url: '/api/v2/chat/completions',
+          data: { chatId, messages: [] },
+          onMessage,
+          abortCtrl: controller
+        })
+      : streamResumeFetch({ chatId, appId: 'app-1', onmessage: onMessage, controller });
+
+  it('disposes @fortaine/fetch-event-source without scheduling background 1s retries on both /resume GET and main POST failures', async () => {
+    vi.useFakeTimers();
+    stubRelativeRequest();
+    vi.stubGlobal('document', { hidden: false });
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+
+    try {
+      for (const scenario of [
+        {
+          label: 'GET 502 transient',
+          mode: 'get' as const,
+          runFetch: async () => new Response('Bad Gateway', { status: 502 }),
+          expectedTransport: true,
+          expectedStreamOpened: false
+        },
+        {
+          label: 'GET 400 business error',
+          mode: 'get' as const,
+          runFetch: async () =>
+            new Response(JSON.stringify({ message: 'invalid chat' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' }
+            }),
+          expectedTransport: false,
+          expectedStreamOpened: false
+        },
+        {
+          label: 'POST 502 transient',
+          mode: 'post' as const,
+          runFetch: async () => new Response('Bad Gateway', { status: 502 }),
+          expectedTransport: true,
+          expectedStreamOpened: false
+        },
+        {
+          label: 'POST 400 business error',
+          mode: 'post' as const,
+          runFetch: async () =>
+            new Response(JSON.stringify({ message: 'bad request' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' }
+            }),
+          expectedTransport: false,
+          expectedStreamOpened: false
+        },
+        {
+          label: 'POST network error',
+          mode: 'post' as const,
+          runFetch: async () => {
+            throw new TypeError('Failed to fetch');
+          },
+          expectedTransport: true,
+          expectedStreamOpened: false
+        },
+        ...(['post', 'get'] as const).flatMap((mode) => [
+          {
+            label: `${mode.toUpperCase()} unexpected disconnect after open (flushes 34-char typing queue)`,
+            mode,
+            runFetch: async () =>
+              new Response(
+                `${mode === 'get' ? 'event: resumePhase\ndata: live\n\n' : ''}event: answer\ndata: {"choices":[{"delta":{"content":"Partial answer before disconnect!!"}}]}\n\n`,
+                {
+                  status: 200,
+                  headers: { 'content-type': 'text/event-stream' }
+                }
+              ),
+            expectedTransport: true,
+            expectedStreamOpened: true,
+            expectedMessage: i18nT('common:api_error.network_error'),
+            expectedResponseText: 'Partial answer before disconnect!!'
+          },
+          {
+            label: `${mode.toUpperCase()} empty text/plain error fallback`,
+            mode,
+            runFetch: async () =>
+              new Response('', { status: 400, headers: { 'content-type': 'text/plain' } }),
+            expectedTransport: false,
+            expectedStreamOpened: false,
+            expectedMessage: i18nT('common:response_processing_error')
+          }
+        ])
+      ]) {
+        const received: string[] = [];
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(scenario.runFetch);
+        try {
+          const err = await startStream(
+            scenario.mode,
+            `${scenario.mode === 'get' ? 'chat-no-retry' : 'chat-post'}-${scenario.label}`,
+            {
+              onMessage: (m) =>
+                void (m.event === SseResponseEventEnum.answer && m.text && received.push(m.text))
+            }
+          ).catch((e) => e);
+
+          expect(Boolean(err?.isTransportError), scenario.label).toBe(scenario.expectedTransport);
+          expect(Boolean(err?.streamOpened), scenario.label).toBe(scenario.expectedStreamOpened);
+          if ('expectedMessage' in scenario) {
+            expect(err?.message, scenario.label).toBe(scenario.expectedMessage);
+          }
+          if ('expectedResponseText' in scenario) {
+            expect([received.join(''), err?.responseText], scenario.label).toEqual([
+              scenario.expectedResponseText,
+              scenario.expectedResponseText
+            ]);
+          }
+          expect(fetchSpy, scenario.label).toHaveBeenCalledTimes(1);
+
+          // 推进 5 秒确认 @fortaine/fetch-event-source 未挂起 1s 后台死循环重试
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(fetchSpy, scenario.label).toHaveBeenCalledTimes(1);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores duplicate same-epoch and stale lower-epoch streamReset while applying higher-epoch resets on both POST and GET streams', async () => {
+    stubRelativeRequest();
+    vi.stubGlobal('document', { hidden: false });
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      (cb: FrameRequestCallback) => (setTimeout(() => cb(0), 0), 1)
+    );
+    const sseBody =
+      'event: answer\ndata: {"choices":[{"delta":{"content":"old"}}]}\n\n' +
+      'event: streamReset\ndata: {"epoch":2,"reason":"stall"}\n\n' +
+      'event: answer\ndata: {"choices":[{"delta":{"content":"Hello "}}]}\n\n' +
+      'event: streamReset\ndata: {"epoch":2,"reason":"stall"}\n\n' +
+      'event: streamReset\ndata: {"epoch":1,"reason":"shutdown"}\n\n' +
+      'event: answer\ndata: {"choices":[{"delta":{"content":"World"}}]}\n\n' +
+      'event: streamReset\ndata: {"epoch":3,"reason":"shutdown"}\n\n' +
+      'event: answer\ndata: {"choices":[{"delta":{"content":"Fresh "}}]}\n\n' +
+      'event: streamReset\ndata: {"epoch":2,"reason":"stall"}\n\n' +
+      'event: answer\ndata: {"choices":[{"delta":{"content":"Answer"}}]}\n\n' +
+      'event: answer\ndata: [DONE]\n\n';
+    try {
+      for (const mode of ['post', 'get'] as const) {
+        const fetchSpy = vi
+          .spyOn(globalThis, 'fetch')
+          .mockResolvedValueOnce(
+            new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+          );
+        const received: string[] = [];
+        const resetEpochs: number[] = [];
+        const onMessage = (msg: { event: string; text?: string; epoch?: number }) => {
+          if (msg.event === SseResponseEventEnum.streamReset) {
+            if (typeof msg.epoch === 'number') resetEpochs.push(msg.epoch);
+            received.length = 0;
+          }
+          if (msg.event === SseResponseEventEnum.answer && msg.text) received.push(msg.text);
+        };
+        try {
+          const result = await startStream(mode, 'chat-dup-reset', { onMessage });
+          expect(resetEpochs, mode).toEqual([2, 3]);
+          expect(received.join(''), mode).toBe('Fresh Answer');
+          expect(result.responseText, mode).toBe('Fresh Answer');
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses an independent 60s connect timeout signal without aborting caller controller and keeps caller stop + post-open streams intact', async () => {
+    vi.useFakeTimers();
+    const sigs: AbortSignal[] = [];
+    stubRelativeRequest(sigs);
+    vi.stubGlobal('document', { hidden: false });
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const resetHanging = () => {
+      sigs.length = 0;
+      fetchSpy.mockReset().mockImplementation(() => new Promise<Response>(() => {}));
+      return new AbortController();
+    };
+
+    try {
+      // 1 & 2. POST/GET 60s 建连超时不污染调用方信号（报 isTransportError），调用方主动 abort 仍正常收敛并清定时器
+      for (const mode of ['post', 'get'] as const) {
+        const caller1 = resetHanging();
+        let outcome: unknown;
+        const p1 = startStream(mode, `chat-timeout-${mode}`, { controller: caller1 }).then(
+          () => {
+            outcome = 'resolved';
+          },
+          (err) => {
+            outcome = err;
+          }
+        );
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect([outcome, caller1.signal.aborted, sigs.length, sigs[0]?.aborted], mode).toEqual([
+          undefined,
+          false,
+          1,
+          false
+        ]);
+        await vi.advanceTimersByTimeAsync(1);
+        await p1;
+        expect([caller1.signal.aborted, sigs[0]?.aborted], mode).toEqual([false, true]);
+        expect(outcome, mode).toMatchObject({
+          message: i18nT('common:api_error.network_error'),
+          responseText: '',
+          isTransportError: true,
+          ...(mode === 'get' ? { isStreamError: false } : {})
+        });
+        expect(outcome, mode).not.toHaveProperty('streamOpened', true);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(fetchSpy, mode).toHaveBeenCalledTimes(1);
+
+        const caller2 = resetHanging();
+        const p2 = startStream(mode, `chat-user-abort-${mode}`, { controller: caller2 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect([sigs.length, sigs[0]?.aborted], mode).toEqual([1, false]);
+        caller2.abort('stop');
+        const res = await p2;
+        expect([caller2.signal.aborted, sigs[0]?.aborted, res.responseText], mode).toEqual([
+          true,
+          true,
+          ''
+        ]);
+        await vi.advanceTimersByTimeAsync(65_000);
+        expect(fetchSpy, mode).toHaveBeenCalledTimes(1);
+      }
+
+      // 3. 建连成功后 60s 定时器即清除：静默超过 60s 后收到终态帧仍正常完成
+      const enc = new TextEncoder();
+      let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          c.enqueue(enc.encode(': ping\n\n'));
+        }
+      });
+      fetchSpy
+        .mockReset()
+        .mockResolvedValueOnce(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        );
+      vi.stubGlobal(
+        'requestAnimationFrame',
+        (cb: FrameRequestCallback) => (setTimeout(() => cb(0), 100), 1)
+      );
+      const caller = new AbortController();
+      const pending = startStream('post', 'chat-idle-after-open', { controller: caller });
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(caller.signal.aborted).toBe(false);
+      ctrl?.enqueue(
+        enc.encode(
+          'event: answer\ndata: {"choices":[{"delta":{"content":"alive"}}]}\n\nevent: answer\ndata: [DONE]\n\n'
+        )
+      );
+      ctrl?.close();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).responseText).toBe('alive');
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

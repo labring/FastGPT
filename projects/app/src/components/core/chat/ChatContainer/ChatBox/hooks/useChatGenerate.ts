@@ -45,7 +45,8 @@ import type {
   ChatSiteItemType,
   ChatBoxInputType,
   SendPromptFnType,
-  ChatGeneratingConflictRecovery
+  ChatGeneratingConflictRecovery,
+  ChatStreamDisconnectRecovery
 } from '../type';
 import type { StartChatFnProps, SubAgentStreamMessage, generatingMessageProps } from '../../type';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
@@ -116,6 +117,7 @@ type UseChatGenerateProps = {
   notifyChatGenerateStatusChange: NotifyChatGenerateStatusChange;
   finishChatGenerateStatus: FinishChatGenerateStatus;
   onChatGeneratingConflict?: (recovery: ChatGeneratingConflictRecovery) => void;
+  onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
 };
 
 const isAbortByLeave = (reason: unknown) => {
@@ -165,7 +167,8 @@ export const useChatGenerate = ({
   generatingScroll,
   notifyChatGenerateStatusChange,
   finishChatGenerateStatus,
-  onChatGeneratingConflict
+  onChatGeneratingConflict,
+  onStreamDisconnected
 }: UseChatGenerateProps) => {
   const { t } = useTranslation();
   const { toast } = useToast();
@@ -191,6 +194,8 @@ export const useChatGenerate = ({
 
   const generatingMessageQueueRef = useRef<QueuedGeneratingMessage[]>([]);
   const subAgentMessageQueueRef = useRef<SubAgentStreamMessage[]>([]);
+  // 按单调递增 epoch 对 `streamReset` 控制事件去重，切会话或新一轮发送时清零。
+  const lastAppliedResetEpochRef = useRef(0);
   // React 状态提交前也要同步锁住发送，避免同一渲染周期创建两条本地生成流。
   const chatRequestActiveRef = useRef(false);
   const activeStreamPromiseRef = useRef<Promise<void>>();
@@ -375,6 +380,44 @@ export const useChatGenerate = ({
     generatingMessageQueueRef.current = [];
     subAgentMessageQueueRef.current = [];
   });
+  const resetStreamEpochTracker = useMemoizedFn(() => {
+    lastAppliedResetEpochRef.current = 0;
+  });
+
+  /** 静默重置当前正在生成的 AI 气泡（供 `streamReset` 续跑与断流重连 `/resume` 首次追平共用，防止重放内容重复拼接）。 */
+  const resetActiveAiBubble = useMemoizedFn((targetAiDataId?: string) => {
+    cancelGeneratingMessageQueue();
+    subAgentStreamStore.reset();
+    setChatRecords((state) => {
+      const lastIndex = state.length - 1;
+      const lastItem = state[lastIndex];
+      if (!lastItem || lastItem.obj !== ChatRoleEnum.AI) return state;
+      if (targetAiDataId && lastItem.dataId !== targetAiDataId) return state;
+      return state.map((item, index) =>
+        index !== lastIndex
+          ? item
+          : {
+              ...item,
+              value: [
+                {
+                  text: {
+                    content: ''
+                  }
+                }
+              ],
+              responseData: [],
+              durationSeconds: undefined,
+              moduleName: undefined,
+              errorMsg: undefined,
+              status: ChatStatusEnum.loading
+            }
+      );
+    });
+  });
+
+  useEffect(() => {
+    lastAppliedResetEpochRef.current = 0;
+  }, [sourceKey, chatId]);
 
   /** 子 Agent 事件全程走独立队列与 subAgentStreamStore，零触碰根 chatRecords 与滚动。 */
   const handleSubAgentMessage = useMemoizedFn((event: SubAgentStreamMessage) => {
@@ -391,6 +434,18 @@ export const useChatGenerate = ({
 
   const generatingMessage = useMemoizedFn(
     (message: generatingMessageProps & { autoTTSResponse?: boolean }) => {
+      if (message.event === SseResponseEventEnum.streamReset) {
+        const nextEpoch = typeof message.epoch === 'number' ? message.epoch : 0;
+        if (nextEpoch > 0 && nextEpoch <= lastAppliedResetEpochRef.current) {
+          return;
+        }
+        if (nextEpoch > 0) {
+          lastAppliedResetEpochRef.current = nextEpoch;
+        }
+        onGeneratingMessage?.(message);
+        resetActiveAiBubble();
+        return;
+      }
       if (message.event === SseResponseEventEnum.subAgentEvent) {
         if (message.subAgent) handleSubAgentMessage(message.subAgent);
         return;
@@ -531,6 +586,7 @@ export const useChatGenerate = ({
             responseChatItemId: getNanoid(24)
           });
           const previousAiDataId = getLastAiDataId(history);
+          lastAppliedResetEpochRef.current = 0;
           chatRequestActiveRef.current = true;
           try {
             if (autoTTSResponse) {
@@ -742,6 +798,20 @@ export const useChatGenerate = ({
             // 流可能将中断包装为 AbortError，需同时检查 controller 上保留的离开原因。
             if (isLeaveAborted() || isAbortByLeave(err)) return;
 
+            if (
+              onStreamDisconnected &&
+              chatId &&
+              err?.isTransportError === true &&
+              err?.streamOpened === true
+            ) {
+              // 主流已建连（HTTP 200 SSE）后意外断连：仅在自动重连成功接管时丢弃本地未刷队列并保持 loading/generating 态；
+              // 若接管返回 false，回落刷完队列并走常规报错收敛，避免界面永久停留在生成中。
+              if (onStreamDisconnected({ responseChatItemId: responseChatId })) {
+                cancelGeneratingMessageQueue();
+                return;
+              }
+            }
+
             flushGeneratingMessageQueue();
 
             if (isChatGeneratingError(err) && onChatGeneratingConflict) {
@@ -847,6 +917,8 @@ export const useChatGenerate = ({
     abortRequest,
     getActiveGenerateStopTarget,
     flushGeneratingMessages: flushGeneratingMessageQueue,
+    resetActiveAiBubble,
+    resetStreamEpochTracker,
     generatingMessage,
     sendPrompt
   };

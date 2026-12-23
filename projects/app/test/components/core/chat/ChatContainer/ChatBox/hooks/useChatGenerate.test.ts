@@ -16,7 +16,6 @@ import {
   createCapturedStopHandlers,
   requestStopAndAbortClient
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
-import { getInteractiveByHistories } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
 import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
@@ -30,14 +29,17 @@ import {
 import type {
   ChatBoxInputFormType,
   ChatGeneratingConflictRecovery,
-  ChatSiteItemType
+  ChatSiteItemType,
+  ChatStreamDisconnectRecovery
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
 import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import {
   MODERATION_BLOCKED_ERROR_MESSAGE,
@@ -125,13 +127,15 @@ describe('useChatGenerate.sendPrompt', () => {
     pending,
     tmbId,
     withComposer,
-    resume
+    resume,
+    onStreamDisconnected
   }: {
     chatId: string;
     pending: boolean;
     tmbId: string;
     withComposer: boolean;
     resume: boolean;
+    onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
   }) => {
     const textarea = useRef<HTMLTextAreaElement>(null);
     const activeSource = useRef<string | undefined>(sourceKey);
@@ -139,6 +143,9 @@ describe('useChatGenerate.sendPrompt', () => {
     const resumeController = useRef<AbortController>();
     const resumedChatTarget = useRef<string>();
     const [conflict, setConflict] = useState<ChatGeneratingConflictRecovery>();
+    const recoverDisconnectedRef = useRef<
+      ((recovery: ChatStreamDisconnectRecovery) => boolean) | undefined
+    >(undefined);
     useLayoutEffect(() => {
       activeChat.current = chatId;
     }, [chatId]);
@@ -174,7 +181,10 @@ describe('useChatGenerate.sendPrompt', () => {
       generatingScroll: mocks.scroll,
       notifyChatGenerateStatusChange: mocks.notifyStatus,
       finishChatGenerateStatus: mocks.finishStatus,
-      onChatGeneratingConflict: resume ? setConflict : undefined
+      onChatGeneratingConflict: resume ? setConflict : undefined,
+      onStreamDisconnected:
+        onStreamDisconnected ??
+        (resume ? (recovery) => Boolean(recoverDisconnectedRef.current?.(recovery)) : undefined)
     });
     resumeHook = useChatResume({
       enableAutoResume: resume,
@@ -186,10 +196,15 @@ describe('useChatGenerate.sendPrompt', () => {
       resumeControllerRef: resumeController,
       generatingMessage: generate.generatingMessage,
       flushGeneratingMessages: generate.flushGeneratingMessages,
+      resetActiveAiBubble: generate.resetActiveAiBubble,
+      resetStreamEpochTracker: generate.resetStreamEpochTracker,
       scrollToBottom: mocks.scroll,
       finishChatGenerateStatus: mocks.finishStatus
     });
-    const { recoverChatGeneratingConflict } = resumeHook;
+    const { recoverChatGeneratingConflict, recoverDisconnectedStream } = resumeHook;
+    useLayoutEffect(() => {
+      recoverDisconnectedRef.current = recoverDisconnectedStream;
+    }, [recoverDisconnectedStream]);
     useEffect(() => {
       if (!conflict) return;
       setConflict(undefined);
@@ -216,7 +231,8 @@ describe('useChatGenerate.sendPrompt', () => {
     pending,
     tmbId,
     withComposer,
-    resume
+    resume,
+    onStreamDisconnected
   }: {
     chatId: string;
     required: boolean;
@@ -224,6 +240,7 @@ describe('useChatGenerate.sendPrompt', () => {
     tmbId: string;
     withComposer: boolean;
     resume: boolean;
+    onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
   }) => {
     const variablesForm = useForm<ChatBoxInputFormType>({
       defaultValues: { input: '', files: [], chatStarted: false, variables: { required: '' } }
@@ -345,7 +362,8 @@ describe('useChatGenerate.sendPrompt', () => {
               pending,
               tmbId,
               withComposer,
-              resume
+              resume,
+              onStreamDisconnected
             })
           })
         })
@@ -360,11 +378,28 @@ describe('useChatGenerate.sendPrompt', () => {
     pending = false,
     tmbId = identity.tmbId,
     withComposer = false,
-    resume = false
+    resume = false,
+    onStreamDisconnected
+  }: {
+    chatId?: string;
+    required?: boolean;
+    pending?: boolean;
+    tmbId?: string;
+    withComposer?: boolean;
+    resume?: boolean;
+    onStreamDisconnected?: (recovery: ChatStreamDisconnectRecovery) => boolean;
   } = {}) =>
     act(async () =>
       root.render(
-        React.createElement(Wrapper, { chatId, required, pending, tmbId, withComposer, resume })
+        React.createElement(Wrapper, {
+          chatId,
+          required,
+          pending,
+          tmbId,
+          withComposer,
+          resume,
+          onStreamDisconnected
+        })
       )
     );
   const edit = async (text: string, files: (typeof file)[] = []) =>
@@ -1708,5 +1743,286 @@ describe('useChatGenerate.sendPrompt', () => {
     expect(subAgentStreamStore.getSnapshot('call_disc_paused')).toEqual([
       { id: undefined, text: { content: 'still paused' } }
     ]);
+  });
+
+  it('clears active AI bubble, responseData, and subAgent trace on monotonic streamReset while ignoring stale/duplicate epochs', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+
+    await act(async () => generate.sendPrompt({ text: 'hello' }));
+    await act(async () => {
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'half-epoch-1 ' });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.flowNodeResponse,
+        nodeResponse: {
+          id: 'nr-1',
+          nodeId: 'node-llm',
+          moduleName: 'LLM',
+          moduleType: FlowNodeTypeEnum.chatNode
+        }
+      });
+      subAgentStreamStore.applyEvents([
+        {
+          toolCallPath: ['sub-1'],
+          message: { event: SseResponseEventEnum.answer, text: 'old-sub-trace' }
+        }
+      ]);
+      generate.flushGeneratingMessages();
+    });
+
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'half-epoch-1 ' } }]);
+    expect(records.at(-1)?.responseData).toHaveLength(1);
+    expect(subAgentStreamStore.getSnapshot('sub-1')).toHaveLength(1);
+
+    // 收到 epoch=2 streamReset：立即清泡、清 responseData、清子 Agent 实时轨，且写入新代次内容不拼接旧半截
+    await act(async () => {
+      generate.generatingMessage({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 2,
+        reason: 'stall'
+      });
+      generate.generatingMessage({ event: SseResponseEventEnum.answer, text: 'clean-epoch-2' });
+      generate.flushGeneratingMessages();
+    });
+
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'clean-epoch-2' } }]);
+    expect(records.at(-1)?.responseData).toEqual([]);
+    expect(subAgentStreamStore.getSnapshot('sub-1')).toEqual([]);
+
+    // 重复收到 epoch=2 或更低 epoch=1 的 streamReset 必须按单调递增幂等去重，绝不误清 epoch=2 已渲染内容
+    await act(async () => {
+      generate.generatingMessage({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 2,
+        reason: 'stall'
+      });
+      generate.generatingMessage({
+        event: SseResponseEventEnum.streamReset,
+        epoch: 1,
+        reason: 'stall'
+      });
+      generate.flushGeneratingMessages();
+    });
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'clean-epoch-2' } }]);
+
+    await act(async () => request.resolve({ responseText: 'clean-epoch-2' }));
+  });
+
+  it('silently hands off post-open main stream disconnect to useChatResume 5s->5min backoff, wakes on online, resets bubble before catchup, and recovers cleanly', async () => {
+    await render({ resume: false });
+    await render({ resume: true });
+
+    // 主发送流先吐半截内容，再以 streamOpened=true 的传输错误断开（模拟 API Pod 重启）
+    mocks.start.mockImplementationOnce(async ({ generatingMessage }) => {
+      generatingMessage({ event: SseResponseEventEnum.answer, text: 'partial-before-drop' });
+      generate.flushGeneratingMessages();
+      throw {
+        message: 'Stream disconnected',
+        responseText: 'partial-before-drop',
+        isTransportError: true,
+        streamOpened: true
+      };
+    });
+
+    // 第 1 次 /resume 重试（5s 后）遇 502 传输错误；第 2 次由 online 事件提前唤醒并从头 catchup 完成
+    mocks.resume
+      .mockRejectedValueOnce({
+        message: '502 Bad Gateway',
+        isTransportError: true,
+        streamOpened: false
+      })
+      .mockImplementationOnce(async ({ onResumeReady, onmessage }) => {
+        onResumeReady?.();
+        onmessage?.({ event: SseResponseEventEnum.answer, text: 'partial-before-drop' });
+        onmessage?.({ event: SseResponseEventEnum.answer, text: ' + full-recovered' });
+        return { responseText: 'partial-before-drop + full-recovered' };
+      });
+
+    await act(async () => {
+      generate.sendPrompt({ text: 'recover me' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // 断流后不标错、不结束、不恢复草稿、气泡保持 loading
+    expect(mocks.finishStatus).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.loading);
+    expect(mocks.resume).toHaveBeenCalledTimes(0);
+
+    // 4.9s 时仍未触发；满 5s 发起第 1 次 /resume（命中 502）
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_900);
+    });
+    expect(mocks.resume).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(mocks.resume).toHaveBeenCalledTimes(1);
+    expect(mocks.finishStatus).not.toHaveBeenCalled();
+
+    // 下一次退避为 10s，但在第 1s 派发 online 事件应立即唤醒第 2 次 /resume
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      window.dispatchEvent(new dom.window.Event('online'));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(mocks.resume).toHaveBeenCalledTimes(2);
+    // 收到 catchup 首帧前已自动清泡：最终结果无重复拼接（不会出现 partial-before-droppartial-before-drop）
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.finish);
+    expect(records.at(-1)?.value).toEqual([
+      { text: { content: 'partial-before-drop + full-recovered' } }
+    ]);
+    expect(mocks.finishStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT hand off pre-open POST transport failure to useChatResume and still restores draft input', async () => {
+    mocks.start.mockRejectedValueOnce(
+      createStreamFetchError({
+        error: new Error(i18nT('common:api_error.network_error')),
+        fallbackMessage: i18nT('common:response_processing_error'),
+        responseText: '',
+        isTransportError: true,
+        streamOpened: false
+      })
+    );
+    await render({ resume: false });
+    await render({ resume: true });
+
+    await act(async () => {
+      generate.sendPrompt({ text: 'keep my draft' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mocks.resume).not.toHaveBeenCalled();
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.finish);
+    expect(records.at(-1)?.errorMsg).toBe(i18nT('common:api_error.network_error'));
+    expect(mocks.finishStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('exhausts 5s->10s->20s->40s->80s->145s (5min) reconnect budget and settles error, and cancels cleanly on user Stop during backoff wait', async () => {
+    await render({ resume: false });
+    await render({ resume: true });
+
+    // Case 1: 连续 6 次（5+10+20+40+80+145 = 300s）全部 503 后收口报错
+    mocks.start.mockRejectedValueOnce({
+      message: 'edge 503',
+      responseText: '',
+      isTransportError: true,
+      streamOpened: true
+    });
+    mocks.resume.mockRejectedValue({
+      message: 'service unavailable',
+      isTransportError: true,
+      streamOpened: false
+    });
+
+    await act(async () => {
+      generate.sendPrompt({ text: 'exhaust test' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    for (const [idx, delayMs] of [5_000, 10_000, 20_000, 40_000, 80_000, 145_000].entries()) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delayMs);
+      });
+      expect(mocks.resume).toHaveBeenCalledTimes(idx + 1);
+    }
+
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.finish);
+    expect(records.at(-1)?.errorMsg).toBe('service unavailable');
+    expect(mocks.toast).toHaveBeenCalled();
+    expect(mocks.finishStatus).toHaveBeenCalledTimes(1);
+
+    // Case 2: 退避等待期内用户点击 Stop → 立即取消定时器并收口气泡
+    mocks.resume.mockClear();
+    mocks.finishStatus.mockClear();
+    mocks.start.mockRejectedValueOnce({
+      message: 'drop before stop',
+      responseText: '',
+      isTransportError: true,
+      streamOpened: true
+    });
+
+    await act(async () => {
+      generate.sendPrompt({ text: 'stop during backoff' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.loading);
+
+    const resumeStopTarget = resumeHook.getActiveResumeStopTarget();
+    expect(resumeStopTarget.controller).toBeDefined();
+    await act(async () => {
+      const { abortClientRequest } = createCapturedStopHandlers({
+        controllers: [resumeStopTarget.controller],
+        streamPromises: [resumeStopTarget.streamPromise]
+      });
+      await requestStopAndAbortClient({
+        requestStop: async () => undefined,
+        abortClientRequest
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(mocks.resume).not.toHaveBeenCalled();
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.finish);
+    expect(mocks.finishStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands off only when onStreamDisconnected returns true and falls through to flush + error settlement when it returns false', async () => {
+    // 1. onStreamDisconnected 返回 false：不能吞掉错误或卡死 loading，须刷完本地缓冲队列并走常规报错收敛
+    const rejectedHandoff = vi.fn(() => false);
+    await render({ onStreamDisconnected: rejectedHandoff });
+
+    mocks.start.mockImplementationOnce(async ({ generatingMessage }) => {
+      generatingMessage({ event: SseResponseEventEnum.answer, text: 'queued-before-fallback' });
+      throw createStreamFetchError({
+        error: new Error(i18nT('common:api_error.network_error')),
+        fallbackMessage: i18nT('common:response_processing_error'),
+        responseText: 'queued-before-fallback',
+        isTransportError: true,
+        streamOpened: true
+      });
+    });
+
+    await send({ text: 'fallback case' });
+
+    expect(rejectedHandoff).toHaveBeenCalledExactlyOnceWith({
+      responseChatItemId: records.at(-1)?.dataId
+    });
+    expect(records.at(-1)?.value).toEqual([{ text: { content: 'queued-before-fallback' } }]);
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.finish);
+    expect(records.at(-1)?.errorMsg).toBe(i18nT('common:api_error.network_error'));
+    expect(mocks.finishStatus).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: ChatGenerateStatusEnum.done })
+    );
+
+    // 2. onStreamDisconnected 返回 true：丢弃本地未刷队列并保持 loading，不调用 finishStatus
+    mocks.finishStatus.mockClear();
+    const acceptedHandoff = vi.fn(() => true);
+    await render({ chatId: 'B', onStreamDisconnected: acceptedHandoff });
+    await act(async () => setRecords([]));
+
+    mocks.start.mockImplementationOnce(async ({ generatingMessage }) => {
+      generatingMessage({ event: SseResponseEventEnum.answer, text: 'queued-before-handoff' });
+      throw {
+        message: 'disconnected with handoff',
+        responseText: 'queued-before-handoff',
+        isTransportError: true,
+        streamOpened: true
+      };
+    });
+
+    await send({ text: 'handoff case' });
+
+    expect(acceptedHandoff).toHaveBeenCalledExactlyOnceWith({
+      responseChatItemId: records.at(-1)?.dataId
+    });
+    expect(records.at(-1)?.value).toEqual([{ text: { content: '' } }]);
+    expect(records.at(-1)?.status).toBe(ChatStatusEnum.loading);
+    expect(records.at(-1)?.errorMsg).toBeUndefined();
+    expect(mocks.finishStatus).not.toHaveBeenCalled();
   });
 });

@@ -14,7 +14,8 @@ import { postStopV2Chat } from '@/web/core/chat/api';
 import type {
   ChatBoxInputType,
   ChatGenerateStatusChangeHandler,
-  ChatGeneratingConflictRecovery
+  ChatGeneratingConflictRecovery,
+  ChatStreamDisconnectRecovery
 } from './type';
 import type { generatingMessageProps, StartChatFnProps } from '../type';
 import ChatInput from './Input/ChatInput';
@@ -384,11 +385,19 @@ const ChatBox = ({
   });
   const [chatGeneratingConflict, setChatGeneratingConflict] =
     useState<ChatGeneratingConflictRecovery>();
+  const recoverDisconnectedStreamRef = useRef<
+    ((recovery: ChatStreamDisconnectRecovery) => boolean) | undefined
+  >(undefined);
+  const handleStreamDisconnected = useMemoizedFn((recovery: ChatStreamDisconnectRecovery) =>
+    Boolean(recoverDisconnectedStreamRef.current?.(recovery))
+  );
 
   const {
     abortRequest,
     getActiveGenerateStopTarget,
     flushGeneratingMessages,
+    resetActiveAiBubble,
+    resetStreamEpochTracker,
     generatingMessage,
     sendPrompt
   } = useChatGenerate({
@@ -413,7 +422,8 @@ const ChatBox = ({
     generatingScroll,
     notifyChatGenerateStatusChange,
     finishChatGenerateStatus,
-    onChatGeneratingConflict: resolvedFeatures.autoResume ? setChatGeneratingConflict : undefined
+    onChatGeneratingConflict: resolvedFeatures.autoResume ? setChatGeneratingConflict : undefined,
+    onStreamDisconnected: resolvedFeatures.autoResume ? handleStreamDisconnected : undefined
   });
   const sendPromptWithDisabledGuard = useMemoizedFn((input: ChatBoxInputType) => {
     if (disabledSendTip) {
@@ -478,20 +488,26 @@ const ChatBox = ({
     });
   });
 
-  const { recoverChatGeneratingConflict, getActiveResumeStopTarget } = useChatResume({
-    enableAutoResume: resolvedFeatures.autoResume,
-    isReady,
-    resumeTargetAiDataId,
-    activeSourceKeyRef,
-    activeChatIdRef,
-    resumedChatTargetRef,
-    resumeControllerRef: resumeController,
-    generatingMessage,
-    flushGeneratingMessages,
-    scrollToBottom: autoScrollToBottom,
-    finishChatGenerateStatus,
-    onChatGeneratingConflictRecovered
-  });
+  const { recoverChatGeneratingConflict, recoverDisconnectedStream, getActiveResumeStopTarget } =
+    useChatResume({
+      enableAutoResume: resolvedFeatures.autoResume,
+      isReady,
+      resumeTargetAiDataId,
+      activeSourceKeyRef,
+      activeChatIdRef,
+      resumedChatTargetRef,
+      resumeControllerRef: resumeController,
+      generatingMessage,
+      flushGeneratingMessages,
+      resetActiveAiBubble,
+      resetStreamEpochTracker,
+      scrollToBottom: autoScrollToBottom,
+      finishChatGenerateStatus,
+      onChatGeneratingConflictRecovered
+    });
+  useLayoutEffect(() => {
+    recoverDisconnectedStreamRef.current = recoverDisconnectedStream;
+  }, [recoverDisconnectedStream]);
   const requestStopChat = useMemoizedFn(async () => {
     const generateTarget = getActiveGenerateStopTarget();
     const resumeTarget = getActiveResumeStopTarget();

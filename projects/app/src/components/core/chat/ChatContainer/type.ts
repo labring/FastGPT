@@ -44,7 +44,8 @@ type SpecialStreamEvent =
   | SseResponseEventEnum.toolCall
   | SseResponseEventEnum.toolParams
   | SseResponseEventEnum.toolResponse
-  | SseResponseEventEnum.subAgentEvent;
+  | SseResponseEventEnum.subAgentEvent
+  | SseResponseEventEnum.streamReset;
 
 export type SubAgentStreamMessage = {
   toolCallPath: string[];
@@ -69,6 +70,14 @@ export type generatingMessageProps =
       subAgent?: SubAgentStreamMessage;
       tool?: never;
       displayOnly?: never;
+    })
+  | (BaseGeneratingMessageProps & {
+      event: SseResponseEventEnum.streamReset;
+      epoch?: number;
+      reason?: 'shutdown' | 'stall';
+      tool?: never;
+      displayOnly?: never;
+      subAgent?: never;
     })
   | (BaseGeneratingMessageProps & {
       event: Exclude<SseResponseEventEnum | AuxiliaryGenerationEventEnum, SpecialStreamEvent>;
