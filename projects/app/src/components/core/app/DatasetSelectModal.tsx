@@ -24,9 +24,11 @@ import type {
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   hasMultipleDatasetEmbeddingModels,
+  isAutoDatasetReRank,
   type AutoRerankStatus
 } from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -259,9 +261,12 @@ export const DatasetSelectModal = ({
   );
   const isAutoRerankCandidate =
     !isRootEmpty &&
-    !usingReRank &&
-    hasMultiEmbeddingModels &&
-    (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
+    isAutoDatasetReRank({
+      usingReRank,
+      hasMultiEmbeddingModels,
+      hasExternalDataset,
+      searchMode
+    });
   const { data: queriedAutoRerankStatus, error: autoRerankQueryError } = useModelQuery({
     enabled: isAutoRerankCandidate,
     queryKey: 'autoRerankStatus',

@@ -503,7 +503,7 @@ export const resolveExternalDatasetPluginDisplayMap = async ({
     const idSet = new Set(uniqueIds);
     for (const plugin of plugins) {
       if (!idSet.has(plugin.pluginId)) continue;
-      const displayName = parseI18nString(plugin.name as any, lang || 'zh-CN') || plugin.pluginId;
+      const displayName = parseI18nString(plugin.name, lang || 'zh-CN') || plugin.pluginId;
       const avatar = 'icon' in plugin ? (plugin as { icon?: string }).icon : undefined;
       result.set(plugin.pluginId, {
         name: displayName,

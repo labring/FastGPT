@@ -59,10 +59,8 @@ const extractSecretFields = (secretSchema: unknown, lang: string): SecretFieldPr
     const xI18n = def['x-i18n'] as
       | { title?: Record<string, string>; description?: Record<string, string> }
       | undefined;
-    const rawTitle = xI18n?.title ? parseI18nString(xI18n.title as any, lang) : undefined;
-    const rawDesc = xI18n?.description
-      ? parseI18nString(xI18n.description as any, lang)
-      : undefined;
+    const rawTitle = xI18n?.title ? parseI18nString(xI18n.title, lang) : undefined;
+    const rawDesc = xI18n?.description ? parseI18nString(xI18n.description, lang) : undefined;
 
     return {
       key,
@@ -465,7 +463,7 @@ const ExternalDatasetForm = ({
             <Flex gap={2} wrap={'wrap'}>
               {pluginList.map((plugin) => {
                 const isSelected = value?.pluginId === plugin.pluginId;
-                const displayName = parseI18nString(plugin.name as any, lang) || plugin.pluginId;
+                const displayName = parseI18nString(plugin.name, lang) || plugin.pluginId;
                 return (
                   <Button
                     key={plugin.pluginId}

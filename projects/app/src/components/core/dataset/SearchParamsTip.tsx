@@ -5,6 +5,7 @@ import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { isAutoDatasetReRank } from '@fastgpt/global/core/dataset/search/utils';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import { useTranslation } from 'next-i18next';
 import React from 'react';
@@ -45,10 +46,12 @@ const SearchParamsTip = ({
 
   const hasReRankModel = true;
   const hasEmptyResponseMode = responseEmptyText !== undefined;
-  const isAutoReRank =
-    !usingReRank &&
-    hasMultiEmbeddingModels &&
-    (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
+  const isAutoReRank = isAutoDatasetReRank({
+    usingReRank,
+    hasMultiEmbeddingModels,
+    hasExternalDataset,
+    searchMode
+  });
   const hasSimilarityMode =
     usingReRank || (!hasMultiEmbeddingModels && searchMode === DatasetSearchModeEnum.embedding);
   const isTagFilterEnabled = isDatasetTagFilterOpen(collectionFilterMatch);

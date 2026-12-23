@@ -6,7 +6,7 @@ import {
   type RedisLeaseContext,
   type WithLeaseOptions
 } from '../../../redis/caches/lease';
-import { isDbUniqueConflictError } from '../../errors';
+import { hasDbErrorCode, isDbUniqueConflictError } from '../../errors';
 import type { DbRuntime } from '../../runtime';
 import type { DbDatasource, DbLogger } from '../../types';
 import { getOceanBaseExecutor } from '../base';
@@ -85,27 +85,6 @@ const ALTER_ADD_COLUMN_RE =
 const ALTER_ADD_INDEX_RE =
   /^ALTER\s+TABLE\s+`([A-Za-z0-9_]+)`\s+ADD\s+(UNIQUE\s+)?(?:KEY|INDEX)\s+`([A-Za-z0-9_]+)`\s*\(([^)]+)\)\s*;?$/i;
 const BACKTICK_IDENT_RE = /^`([A-Za-z0-9_]+)`$/;
-
-const hasOceanBaseMysqlError = (
-  error: unknown,
-  targetCode: string,
-  targetErrno: number,
-  depth = 0
-): boolean => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return false;
-  }
-  if ('code' in error && error.code === targetCode) {
-    return true;
-  }
-  if ('errno' in error && error.errno === targetErrno) {
-    return true;
-  }
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return hasOceanBaseMysqlError(error.cause, targetCode, targetErrno, depth + 1);
-  }
-  return false;
-};
 
 const normalizeColumnTypeSignature = (raw: string): string => {
   const trimmed = raw.trim().toLowerCase();
@@ -236,7 +215,8 @@ const verifyExistingIndexMatches = async ({
 /**
  * 执行单条正向迁移 DDL；针对可中断续跑的增量 `ALTER TABLE ADD COLUMN / ADD KEY`，
  * 在遇到 1060 (`ER_DUP_FIELDNAME`) 或 1061 (`ER_DUP_KEYNAME`) 时通过 `information_schema`
- * 校验已有列/索引定义与目标完全一致才按幂等跳过，否则 fail-closed 抛错。
+ * 核验已有列（`COLUMN_TYPE` + `IS_NULLABLE`）或索引（`NON_UNIQUE` + 顺序 `COLUMN_NAME`）与目标一致后幂等跳过，
+ * 不一致时 fail-closed 抛错。
  */
 const executeIdempotentUpStatement = async ({
   db,
@@ -256,7 +236,7 @@ const executeIdempotentUpStatement = async ({
   try {
     await sql.raw(statement).execute(db);
   } catch (error) {
-    if (hasOceanBaseMysqlError(error, 'ER_DUP_FIELDNAME', 1060)) {
+    if (hasDbErrorCode(error, 'ER_DUP_FIELDNAME') || hasDbErrorCode(error, 1060)) {
       const parsedColumn = parseIdempotentAlterAddColumn(statement);
       if (parsedColumn !== null) {
         let matched = false;
@@ -267,7 +247,7 @@ const executeIdempotentUpStatement = async ({
         }
         if (matched) {
           logger.info(
-            'OceanBase DDL migration column already exists with matching definition; skipping idempotently',
+            'OceanBase DDL migration column already exists with matching type/nullability; skipping idempotently',
             {
               scope,
               datasource,
@@ -281,7 +261,7 @@ const executeIdempotentUpStatement = async ({
       }
     }
 
-    if (hasOceanBaseMysqlError(error, 'ER_DUP_KEYNAME', 1061)) {
+    if (hasDbErrorCode(error, 'ER_DUP_KEYNAME') || hasDbErrorCode(error, 1061)) {
       const parsedIndex = parseIdempotentAlterAddIndex(statement);
       if (parsedIndex !== null) {
         let matched = false;
@@ -292,7 +272,7 @@ const executeIdempotentUpStatement = async ({
         }
         if (matched) {
           logger.info(
-            'OceanBase DDL migration index already exists with matching definition; skipping idempotently',
+            'OceanBase DDL migration index already exists with matching uniqueness/columns; skipping idempotently',
             {
               scope,
               datasource,

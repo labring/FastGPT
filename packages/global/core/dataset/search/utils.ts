@@ -3,7 +3,7 @@ import { ModelErrEnum } from '../../../common/error/code/model';
 import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
 import { optionalFallbackEnum } from '../../../common/zod/enum';
-import { DatasetTypeEnum, SearchScoreTypeEnum } from '../constants';
+import { DatasetSearchModeEnum, DatasetTypeEnum, SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
 
 /** 跨 Embedding 联合检索时系统默认重排模型的可用状态读契约（目录响应与业务状态单一来源，兼容旧目录缺字段与未知值）。 */
@@ -123,6 +123,26 @@ export const hasMultipleDatasetEmbeddingModels = (
   }
   return false;
 };
+
+/**
+ * 判断知识库检索是否会触发自动重排（未手动开启重排且存在多个异构召回源）：
+ * - 纯原生知识库在 `fullTextRecall`（全文检索）下不走向量空间对齐，不触发自动重排；
+ * - 包含外部知识库时，即使选择了全文检索，外部库仍按独立召回源返回异构分值，需自动重排统一打分。
+ */
+export const isAutoDatasetReRank = ({
+  usingReRank = false,
+  hasMultiEmbeddingModels = false,
+  hasExternalDataset = false,
+  searchMode
+}: {
+  usingReRank?: boolean;
+  hasMultiEmbeddingModels?: boolean;
+  hasExternalDataset?: boolean;
+  searchMode?: `${DatasetSearchModeEnum}`;
+}): boolean =>
+  !usingReRank &&
+  hasMultiEmbeddingModels &&
+  (hasExternalDataset || searchMode !== DatasetSearchModeEnum.fullTextRecall);
 
 /* dataset search result concat */
 export const datasetSearchResultConcat = (

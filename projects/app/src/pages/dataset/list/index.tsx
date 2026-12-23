@@ -143,7 +143,7 @@ const Dataset = () => {
             borderRadius: '6px',
             boxShadow: '3'
           },
-          label: parseI18nString(plugin.name as any, lang) || plugin.pluginId,
+          label: parseI18nString(plugin.name, lang) || plugin.pluginId,
           onClick: () => onSelectExternalPlugin(plugin)
         }))
       }

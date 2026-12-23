@@ -38,7 +38,7 @@ export async function handler(
   await restoreSystemPlugin(pluginId);
 
   if (authResult.teamId && authResult.tmbId) {
-    const pluginName = parseI18nString(targetPlugin.name as any, lang) || pluginId;
+    const pluginName = parseI18nString(targetPlugin.name, lang) || pluginId;
     void addAuditLogs([
       {
         teamId: authResult.teamId,

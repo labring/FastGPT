@@ -39,7 +39,8 @@ import SelectAiModel from '@/components/Select/AIModelSelector';
 import { type AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import {
   normalizeRerankCandidateNum,
-  rerankCandidateNumRange
+  rerankCandidateNumRange,
+  isAutoDatasetReRank
 } from '@fastgpt/global/core/dataset/search/utils';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -174,9 +175,12 @@ const DatasetParamsModal = ({
 
   const isAutoReRank =
     showReRank &&
-    !usingReRankWatch &&
-    hasMultiEmbeddingModels &&
-    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
+    isAutoDatasetReRank({
+      usingReRank: usingReRankWatch,
+      hasMultiEmbeddingModels,
+      hasExternalDataset,
+      searchMode: searchModeWatch
+    });
 
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;

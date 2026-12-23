@@ -489,20 +489,41 @@ describe('DatasetParamsModal', () => {
     await mocks.complete?.();
     expect(onSuccess).toHaveBeenCalledOnce();
 
-    // fullTextRecall 或 !showReRank 时不进入自动重排态（fullTextRecall 仍保留开关）
+    // 纯原生 fullTextRecall 不进入自动重排态（仍保留手动开关）
+    mocks.rerankToggle = undefined;
     const fullTextHtml = renderToStaticMarkup(
       React.createElement(DatasetParamsModal, {
         searchMode: DatasetSearchModeEnum.fullTextRecall,
         usingReRank: false,
         hasMultiEmbeddingModels: true,
+        hasExternalDataset: false,
         onClose: vi.fn(),
         onSuccess: vi.fn()
       })
     );
+    expect(fullTextHtml).not.toContain('common:core.dataset.search.auto_rerank_label');
     expect(fullTextHtml).not.toContain(
       'common:core.dataset.search.multi_embedding_auto_rerank_desc'
     );
     expect(mocks.rerankToggle).toBeTypeOf('function');
+
+    // 原生 + 外部知识库混选时，即使使用 fullTextRecall 也会触发自动重排（与 SearchParamsTip、后端执行器保持一致）
+    mocks.rerankToggle = undefined;
+    const mixedExternalFullTextHtml = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true,
+        hasExternalDataset: true,
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+    expect(mixedExternalFullTextHtml).toContain('common:core.dataset.search.auto_rerank_label');
+    expect(mixedExternalFullTextHtml).toContain(
+      'common:core.dataset.search.multi_embedding_auto_rerank_desc'
+    );
+    expect(mocks.rerankToggle).toBeUndefined();
 
     const noRerankDeployedHtml = renderToStaticMarkup(
       React.createElement(DatasetParamsModal, {

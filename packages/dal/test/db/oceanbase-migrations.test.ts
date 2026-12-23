@@ -2961,13 +2961,14 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (live OceanBase/SeekDB S
           const text = compiled.sql.trim();
           if (text.startsWith('ALTER TABLE `datasets` ADD COLUMN `external_dataset_config_json`')) {
             if (columns.has('external_dataset_config_json')) {
-              throw Object.assign(
-                new Error("Duplicate column name 'external_dataset_config_json'"),
-                {
-                  code: 'ER_DUP_FIELDNAME',
-                  errno: 1060
-                }
-              );
+              throw new Error('wrapped duplicate column', {
+                cause: Object.assign(
+                  new Error("Duplicate column name 'external_dataset_config_json'"),
+                  {
+                    errno: '1060'
+                  }
+                )
+              });
             }
             columns.set('external_dataset_config_json', { type: 'json', nullable: 'YES' });
             return { rows: [] };
