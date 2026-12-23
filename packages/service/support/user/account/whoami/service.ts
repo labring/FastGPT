@@ -1,3 +1,4 @@
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import type { WhoamiResponseType } from '@fastgpt/global/openapi/support/user/account/whoami/api';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -62,6 +63,17 @@ export async function getWhoamiDetail({
     };
   };
 
+  // 仅将成员或团队失效（unAuthTeam）视为归属无效返回 null；数据库等基础设施异常必须原样上抛，避免误转为 401。
+  const loadActiveTmbInfo = async (tmbId: string) => {
+    if (!tmbId) return null;
+    try {
+      return await getTmbInfoByTmbId({ tmbId });
+    } catch (error) {
+      if (error === TeamErrEnum.unAuthTeam) return null;
+      throw error;
+    }
+  };
+
   if (certificate.authType === AuthUserTypeEnum.token) {
     // 1. 直接复用 parseHeaderCert 已验证并附带的会话生命周期，不重复查 Redis。
     const lifecycle = certificate.session;
@@ -74,7 +86,7 @@ export async function getWhoamiDetail({
     // 2. 严格校验当前会话绑定的用户与团队成员，不使用 getUserFallbackTeam 静默切换团队。
     const [user, tmb] = await Promise.all([
       injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
-      getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
+      loadActiveTmbInfo(certificate.tmbId)
     ]);
 
     if (
@@ -177,7 +189,7 @@ export async function getWhoamiDetail({
     // 3. 个人 API Key 依赖创建者成员在当前团队内仍处于有效状态，并继承其团队权限。
     const [user, tmb] = await Promise.all([
       injectRepo(UserRepoToken).findIdentityStatusById({ id: certificate.userId }),
-      getTmbInfoByTmbId({ tmbId: certificate.tmbId }).catch(() => null)
+      loadActiveTmbInfo(certificate.tmbId)
     ]);
 
     if (

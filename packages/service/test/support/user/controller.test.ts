@@ -1,8 +1,15 @@
-import { afterAll, describe, expect, it, vi } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import { UserSchema, UserStatusWriteSchema } from '@fastgpt/global/support/user/type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -62,6 +69,69 @@ describe('getUserDetail status', () => {
       expect(UserSchema.parse(detail).status).toBe(UNKNOWN_ENUM_VALUE);
       expect(UserStatusWriteSchema.safeParse(detail.status).success).toBe(false);
     }
+  });
+});
+
+describe('getUserDetail error handling', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rethrows database errors instead of converting them to unAuthorization or triggering fallback', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `detail-db-err-${Date.now()}`, password: 'password' }
+    });
+    const tmb = await runInTransaction((tx) => createDefaultTeam({ userId: user._id, tx }));
+    const dbError = new Error('MongoServerSelectionError: Server selection timed out');
+    const createTeamIfUnavailable = vi.fn();
+
+    vi.spyOn(
+      resolveRepoInstance(TeamMemberRepoToken),
+      'findActiveOrPendingLeaveSessionById'
+    ).mockRejectedValue(dbError);
+
+    await expect(getUserDetail({ tmbId: tmb._id })).rejects.toBe(dbError);
+    await expect(
+      getUserDetail({
+        tmbId: tmb._id,
+        userId: user._id,
+        createTeamIfUnavailable
+      })
+    ).rejects.toBe(dbError);
+    expect(createTeamIfUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('preserves unAuthTeam fallback and unAuthorization semantics when the member is unavailable', async () => {
+    const user = await injectRepo(UserRepoToken).create({
+      data: { username: `detail-unauth-fallback-${Date.now()}`, password: 'password' }
+    });
+    const leftTmb = await runInTransaction((tx) => createDefaultTeam({ userId: user._id, tx }));
+    const fallbackTeam = await injectRepo(TeamRepoToken).create({
+      data: { name: 'Fallback Team', ownerId: user._id }
+    });
+    const activeTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: fallbackTeam._id,
+        userId: user._id,
+        role: TeamMemberRoleEnum.owner,
+        status: TeamMemberStatusEnum.active
+      }
+    });
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: leftTmb._id,
+      userId: user._id,
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+
+    await expect(getUserDetail({ tmbId: leftTmb._id })).rejects.toBe(ERROR_ENUM.unAuthorization);
+    await expect(getUserDetail({ tmbId: 'invalid-tmb-id' })).rejects.toBe(
+      ERROR_ENUM.unAuthorization
+    );
+
+    const detail = await getUserDetail({ tmbId: leftTmb._id, userId: user._id });
+    expect(detail.team.tmbId).toBe(activeTmb._id);
+    expect(detail.team.teamId).toBe(fallbackTeam._id);
   });
 });
 

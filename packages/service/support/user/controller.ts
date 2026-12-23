@@ -5,6 +5,7 @@ import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { getTmbInfoByTmbId } from './team/controller';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -63,7 +64,12 @@ export async function getUserDetail({
       try {
         const result = await getTmbInfoByTmbId({ tmbId, tx });
         return result;
-      } catch {}
+      } catch (error) {
+        // 仅在成员或团队确实失效时回退到其他团队或返回未认证，数据库等基础设施异常必须原样上抛。
+        if (error !== TeamErrEnum.unAuthTeam) {
+          throw error;
+        }
+      }
     }
     if (userId) {
       const fallback = await getUserFallbackTeam({

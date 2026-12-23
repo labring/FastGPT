@@ -12,7 +12,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -531,5 +531,51 @@ describe('getWhoamiDetail', () => {
         }
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
+  });
+
+  it('propagates database errors from team member lookup instead of returning unAuthorization or unAuthApiKey', async () => {
+    const { owner } = await getFakeUsers(1);
+    const keyDoc = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fastgpt-personal-db-err-5678',
+        name: 'Personal DB Error Test'
+      }
+    });
+    const dbError = new Error('MongoServerSelectionError: Server selection timed out');
+    vi.spyOn(
+      resolveRepoInstance(TeamMemberRepoToken),
+      'findActiveOrPendingLeaveSessionById'
+    ).mockRejectedValue(dbError);
+
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.token,
+          isRoot: false,
+          sessionId: `${owner.userId}:db-error`,
+          session: makeLifecycle(`${owner.userId}:db-error`, 1000)
+        }
+      })
+    ).rejects.toBe(dbError);
+
+    await expect(
+      getWhoamiDetail({
+        certificate: {
+          userId: owner.userId,
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          authType: AuthUserTypeEnum.apikey,
+          apiKeyId: String(keyDoc._id),
+          apiKeyType: ApiKeyTypeEnum.personal,
+          isRoot: false
+        }
+      })
+    ).rejects.toBe(dbError);
   });
 });

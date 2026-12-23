@@ -1,17 +1,19 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import * as tokenLoginApi from '@/pages/api/support/user/account/tokenLogin';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   TeamMemberCollectionName,
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { processError } from '@fastgpt/service/common/response';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -52,6 +54,10 @@ describe('tokenLogin API', () => {
       data: { lastLoginTmbId: String(testTmb._id) }
     });
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('should return user detail on valid token', async () => {
@@ -259,5 +265,43 @@ describe('tokenLogin API', () => {
     const res = await Call(tokenLoginApi.default, {});
 
     expect(res.code).toBe(500);
+  });
+
+  it('returns 500 on database failure instead of 401 unAuthorization, while keeping 401 for inactive members', async () => {
+    const auth = {
+      userId: String(testUser._id),
+      teamId: String(testTeam._id),
+      tmbId: String(testTmb._id),
+      isRoot: false,
+      sessionId: 'session123'
+    } as any;
+    const dbError = new Error('MongoServerSelectionError: connect ECONNREFUSED');
+
+    vi.spyOn(
+      resolveRepoInstance(TeamMemberRepoToken),
+      'findActiveOrPendingLeaveSessionById'
+    ).mockRejectedValueOnce(dbError);
+
+    const dbFailureRes = await Call(tokenLoginApi.default, { auth });
+    expect(dbFailureRes.error).toBe(dbError);
+    expect(processError({ error: dbFailureRes.error })).toMatchObject({
+      code: 500,
+      httpStatus: 500
+    });
+
+    await injectRepo(TeamMemberRepoToken).updateStatusByIdAndUser({
+      id: String(testTmb._id),
+      userId: String(testUser._id),
+      status: TeamMemberStatusEnum.leave,
+      updateTime: new Date()
+    });
+
+    const inactiveRes = await Call(tokenLoginApi.default, { auth });
+    expect(inactiveRes.error).toBe(ERROR_ENUM.unAuthorization);
+    expect(processError({ error: inactiveRes.error })).toMatchObject({
+      code: 401,
+      httpStatus: 401,
+      statusText: ERROR_ENUM.unAuthorization
+    });
   });
 });
