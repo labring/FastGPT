@@ -103,5 +103,5 @@
   "migrations.20261203_backfill_user_external_accounts.description": "Başlangıçtan sonra arka planda bağımsız olarak mevcut harici kimlik doğrulama kullanıcılarını (WeChat, GitHub, Google, Microsoft ve kesin olarak tanımlanan SaaS WeCom) gruplar halinde tarar ve kullanıcı adlarını değiştirmeden user_external_accounts bağlamalarını geriye dönük doldurur. Genel SSO ve belirsiz wecom- hesapları giriş veya senkronizasyon sırasında otomatik tamamlanmak üzere atlanır ve ardından bağlama bütünlüğü doğrulanır.",
   "migrations.20261203_backfill_user_external_accounts.users": "Harici kimlik bağlamalarını doldur",
   "migrations.20261203_backfill_user_external_accounts.validation": "Harici kimlik bağlamalarını doğrula",
-  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve girişte çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı."
+  "migrations.20261203_backfill_user_external_accounts.result": "{{scannedCount}} kullanıcı tarandı, {{backfilledCount}} harici kimlik bağlaması dolduruldu ve giriş veya senkronizasyon sırasında çözümlenmek üzere {{skippedAmbiguousWecomCount}} belirsiz wecom- hesabı atlandı."
 }

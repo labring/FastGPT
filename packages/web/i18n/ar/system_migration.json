@@ -103,5 +103,5 @@
   "migrations.20261203_backfill_user_external_accounts.description": "يعمل بشكل مستقل في الخلفية بعد بدء التشغيل لفحص مستخدمي المصادقة الخارجية الحاليين (WeChat وGitHub وGoogle وMicrosoft وWeCom SaaS المحدد بوضوح) على دفعات واستكمال روابط user_external_accounts دون تعديل أسماء المستخدمين. يتم تخطي حسابات SSO العامة وحسابات wecom- الملتبسة لاستكمالها تلقائياً عند تسجيل الدخول أو المزامنة، يلي ذلك التحقق الكامل من الروابط.",
   "migrations.20261203_backfill_user_external_accounts.users": "استكمال روابط الهويات الخارجية",
   "migrations.20261203_backfill_user_external_accounts.validation": "التحقق من روابط الهويات الخارجية",
-  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول."
+  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول أو المزامنة."
 }

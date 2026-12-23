@@ -127,11 +127,11 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 
 改造 `fastgpt-pro/admin/src/service/support/user/controller.ts`（`syncUser`）与 `sync.ts`（`syncUserAndOrg`）：
 
-- **彻底移除前缀圈人并按 `(type, externalId)` 精确匹配**：删除 `legacyPrefix` 与正则前缀圈人，读取本轮同步列表中的 `type`（单条 `user.type` 优先于顶层 `res.type`，缺省 `'sso'`）并通过 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 拉取当前团队成员绑定：
-  - 已绑定且 `binding.type` 属于本轮同步 `type` 集合的成员直接纳入同步管理集合；
+- **彻底移除前缀圈人并按 `(type, externalId)` 精确匹配**：删除 `legacyPrefix` 与正则前缀圈人，读取本轮同步响应顶层的 `res.type`（未传或空白时缺省 `'sso'`，不支持单条 `user.type` 混源同步）并通过 `userAccountRepo.listByUserIds({ userIds: teamUserIds })` 拉取当前团队成员绑定：
+  - 已绑定且 `binding.type === syncType` 的成员直接纳入同步管理集合；
   - 已绑定其他外部源（如 `wecom-saas` / `github` / `wechat` 或其他 SSO 源）的成员直接排除，防止跨源误接管；
-  - 尚无任何外部绑定的存量成员，仅当 `user.username` **精确命中**本轮上游清单且对应 `(type, externalId)` 未被他人占用时，纳入管理并自动 `bulkBind` 补绑（完全不依赖 `username` 前缀或连字符）。
-- **新建同步成员同时写绑定表**：`syncUser` 批量创建新 `User` 时，在事务内同步写入 `user_external_accounts`（`type` 取本轮归一化结果，`externalId: item.username, rawUsername: item.username`）。
+  - 尚无任何外部绑定的存量成员，仅当 `user.username` **精确命中**本轮上游清单且对应 `(syncType, externalId)` 未被他人占用时，纳入管理并自动 `bulkBind` 补绑（完全不依赖 `username` 前缀或连字符）。
+- **新建同步成员同时写绑定表**：`syncUser` 批量创建新 `User` 时，在事务内同步写入 `user_external_accounts`（`type: syncType, externalId: item.username, rawUsername: item.username`）。
 - **组织成员映射**：`syncUserAndOrg` 关联用户与部门时，纯依据绑定表 `(type, externalId)` 映射 `userId`，不再回退 `users.username`。
 
 ### 3.4 安全策略、前端入口与二次核验去前缀化
@@ -193,7 +193,7 @@ OceanBase（Phase 1B）预留：`VARCHAR(24)` ID、`utf8mb4_bin` 排序规则（
 - [x] **Pro 认证、组织同步与二次核验接入绑定表（`fastgpt-pro`）**
   - GitHub / Google / Microsoft / WeCom / WeChat / SSO Provider 输出结构化 `externalAccount`（SaaS 企微固定 `type: 'wecom-saas'`，SSO 支持动态 `type`）。
   - `usernameLoginCore` 接入绑定表优先查找 + Lazy Backfill + 建号同事务写绑定。
-  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，切换为 `UserAccountRepository` 按本轮同步动态 `type` 集合圈人与写入（未绑定存量成员仅按精确 `username` 自动补绑）。
+  - `syncUser` / `syncUserAndOrg` 移除 `split('-')[0]` 与正则前缀圈人，切换为 `UserAccountRepository` 按本轮顶层 `res.type`（缺省 `'sso'`）圈人与写入（未绑定存量成员仅按精确 `username` 自动补绑）。
   - `resolvePasswordChangeVerification` 与 `getAccountCancellationEligibility` 及回调校验切换为基于绑定表验证归属。
 - [x] **存量回填系统迁移任务与验证（主仓 + `fastgpt-pro`）**
   - 在 `projects/app/src/migration/tasks/` 实现幂等分批回填任务（含 `wecom-` 归属判定与跳过兜底策略）及回归测试。

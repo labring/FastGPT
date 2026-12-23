@@ -822,9 +822,8 @@ Return type:
 type UserListResponseListType = {
   message?: string; // Error message
   success: boolean;
-  type?: string; // Optional: external account source type (e.g., feishu / dingtalk / wecom / ldap); defaults to sso
+  type?: string; // Optional: external account source type for this sync batch (e.g., feishu / dingtalk / wecom / ldap); defaults to sso
   userList: {
-    type?: string; // Optional: per-user external account source type, overrides top-level type
     username: string; // Unique external user ID matching the username returned by the SSO interface (prefix is no longer required)
     memberName?: string; // Name, used as tmbname
     avatar?: string;

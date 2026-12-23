@@ -103,5 +103,5 @@
   "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft 및 명확히 식별되는 SaaS WeCom)를 배치 스캔하여 기존 username을 변경하지 않고 user_external_accounts 바인딩을 보충합니다. 일반 SSO 및 모호한 wecom- 접두사 계정은 로그인 또는 동기화 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
   "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
   "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
-  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 또는 동기화 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
 }
