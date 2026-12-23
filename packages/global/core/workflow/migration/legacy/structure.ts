@@ -7,6 +7,7 @@ import {
 import { PluginInputModule } from '../../template/system/pluginInput';
 import { PluginOutputModule } from '../../template/system/pluginOutput';
 import { WorkflowStart } from '../../template/system/workflowStart';
+import { stripEmptyFormNumericLimits } from '../../template/system/interactive/constants';
 import { PluginStatusEnum } from '../../../plugin/type';
 import { normalizeVariableValueType } from '../../../app/variable/utils';
 import { BoolSchema } from '../../../../common/zod';
@@ -319,17 +320,15 @@ export const migrateLegacyWorkflowStructureData = ({
         delete input.selectedType;
       }
 
-      // 旧表单清空长度上限后保存空串，画布表单配置只接受可选数字。
+      // 旧表单清空限制后可能留下空串。移除空字段，避免 undefined 写入 MongoDB 后变成 null。
       if (
         node.flowNodeType === FlowNodeTypeEnum.formInput &&
         input.key === NodeInputKeyEnum.userInputForms &&
         Array.isArray(input.value)
       ) {
-        input.value = input.value.map((field: unknown) => {
-          if (!isRecord(field) || field.maxLength !== '') return field;
-          const { maxLength: _maxLength, ...rest } = field;
-          return rest;
-        });
+        input.value = input.value.map((field: unknown) =>
+          isRecord(field) ? stripEmptyFormNumericLimits(field) : field
+        );
       }
 
       const inputList = normalizeInputList(input.inputList);

@@ -1,4 +1,5 @@
 import { hydrateWorkflowEditor } from '../../src/editor/runtime';
+import { validateWorkflowSnapshot } from '../../src/validation/document';
 import { describe, it, expect } from 'vitest';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import {
@@ -6,6 +7,7 @@ import {
   migrateStoreWorkflow
 } from '@fastgpt/global/common/workflow/editor/protocol';
 import { VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
+import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { filterAgentGeneratedToolParams } from '@fastgpt/global/core/app/formEdit/utils';
 import { compileToolRuntime, mergeToolRuntimeParams } from '@fastgpt/global/core/app/tool/runtime';
 import { UserInputFormItemSchema } from '@fastgpt/global/core/workflow/template/system/interactive/type';
@@ -225,33 +227,95 @@ describe('旧版 V2 工作流输入', () => {
     expect(stored.nodes[1].inputs[0].value).toEqual([{ ...item, renderType: 'reference' }]);
   });
 
-  it('只省略表单的空字符串长度上限，保留用户值和其他限制', () => {
-    const fields = [{ maxLength: '' }, { maxLength: 0 }, { maxLength: 100 }, {}].map(
-      (field, i) => ({
-        key: 'name' + i,
-        label: 'name',
-        type: 'input',
-        valueType: 'string',
-        required: true,
-        minLength: 1,
-        min: 0,
-        max: 10,
-        value: '用户值',
-        ...field
-      })
-    );
+  it('省略表单四个可选数值限制的空串、null 与 undefined，保留 0、合法数值及非法非空值', () => {
+    const limitVariants: Array<
+      Partial<Record<'maxLength' | 'minLength' | 'max' | 'min', unknown>>
+    > = [
+      { maxLength: '', minLength: '', max: '', min: '' },
+      { maxLength: null, minLength: null, max: null, min: null },
+      { maxLength: undefined, minLength: undefined, max: undefined, min: undefined },
+      { maxLength: 0, minLength: 0, max: 0, min: 0 },
+      { maxLength: 100, minLength: 1, min: -5, max: 10 },
+      {}
+    ];
+    const fields = limitVariants.map((field, i) => ({
+      key: 'name' + i,
+      label: 'name',
+      type: 'input',
+      valueType: 'string',
+      required: true,
+      value: '用户值',
+      ...field
+    }));
     const form = (value: unknown[]) =>
       graph('formInput', { key: 'userInputForms', value, renderTypeList: ['custom'] });
     const data = form(fields);
     data.nodes[1].outputs = fields.map(({ key }) => ({ key, valueType: 'string' }));
-    const forms = roundTrip(data).nodes[1].inputs[0].value;
-    const expected = structuredClone(fields);
-    delete expected[0].maxLength;
+    const stored = roundTrip(data);
+    const forms = stored.nodes[1].inputs[0].value;
+    const expected = fields.map((field, i) => {
+      if (i > 2) return structuredClone(field);
+      const { maxLength: _ml, minLength: _minl, max: _max, min: _min, ...rest } = field;
+      return rest;
+    });
     expect(forms).toStrictEqual(expected);
+    if (!Array.isArray(forms)) throw new Error('expected userInputForms to be an array');
+    for (const i of [0, 1, 2]) {
+      for (const limitKey of ['maxLength', 'minLength', 'max', 'min']) {
+        expect(Object.hasOwn(forms[i], limitKey)).toBe(false);
+      }
+    }
     expect(UserInputFormItemSchema.array().parse(forms)).toEqual(expected);
+    expect(
+      validateWorkflowSnapshot({
+        nodes: stored.nodes.map((node) => ({ data: node })),
+        edges: stored.edges,
+        chatConfig: stored.chatConfig
+      }).diagnostics
+    ).toEqual([]);
+    // 迁移不原地修改调用方传入的原始表单字段对象。
     expect(fields[0].maxLength).toBe('');
-    const nullable = [{ ...fields[0], maxLength: null }];
-    expect(migrateWorkflowToCurrent(form(nullable)).nodes[1].inputs[0].value).toEqual(nullable);
+    expect(fields[1].maxLength).toBeNull();
+    expect(Object.hasOwn(fields[2], 'maxLength')).toBe(true);
+
+    // 旧版运行时会推导 valueType，迁移表单配置时不能提前补写。
+    const untyped = form([{ type: 'numberInput', min: null }, null]);
+    expect(migrateWorkflowToCurrent(untyped).nodes[1].inputs[0].value).toStrictEqual([
+      { type: 'numberInput' },
+      null
+    ]);
+
+    // 非法非空数值限制不被误删，仍由严格 schema 与工作流校验拦截。
+    const invalidFields = [
+      {
+        key: 'bad',
+        label: 'bad',
+        type: 'numberInput',
+        valueType: 'number',
+        required: false,
+        min: 'not-a-number'
+      }
+    ];
+    const invalidGraph = form(invalidFields);
+    invalidGraph.nodes[1].outputs = [{ key: 'bad', valueType: 'number' }];
+    const migratedInvalid = migrateWorkflowToCurrent(invalidGraph);
+    expect(migratedInvalid.nodes[1].inputs[0].value).toEqual(invalidFields);
+    expect(
+      UserInputFormItemSchema.array().safeParse(migratedInvalid.nodes[1].inputs[0].value).success
+    ).toBe(false);
+    expect(
+      validateWorkflowSnapshot({
+        nodes: migratedInvalid.nodes.map((node) => ({ data: node })),
+        edges: migratedInvalid.edges,
+        chatConfig: migratedInvalid.chatConfig
+      }).diagnostics
+    ).toContainEqual(
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid,
+        nodeId: 'target',
+        inputKey: 'userInputForms'
+      })
+    );
   });
 
   const count = {

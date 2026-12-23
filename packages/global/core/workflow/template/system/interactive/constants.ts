@@ -42,6 +42,17 @@ const OPTIONAL_NUMERIC_LIMIT_KEYS = ['maxLength', 'minLength', 'max', 'min'] as 
 type OptionalNumericLimitKey = (typeof OPTIONAL_NUMERIC_LIMIT_KEYS)[number];
 type FormItemNumericLimitFields = Partial<Record<OptionalNumericLimitKey, unknown>>;
 
+/** 迁移旧表单时只移除空限制，保留原始 valueType 供发布校验。 */
+export const stripEmptyFormNumericLimits = (item: Record<string, unknown>) => {
+  const result = { ...item };
+  for (const key of OPTIONAL_NUMERIC_LIMIT_KEYS) {
+    if (Object.hasOwn(item, key) && normalizeOptionalNumericLimit(item[key]) === undefined) {
+      delete result[key];
+    }
+  }
+  return result;
+};
+
 /** 归一化持久化/运行时表单输入项：补齐合法 valueType，并将空数值限制转为 undefined（保留 0）。 */
 export const normalizeUserInputFormItem = <
   T extends FormItemNumericLimitFields & {
