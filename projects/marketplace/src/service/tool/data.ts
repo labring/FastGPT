@@ -1,3 +1,4 @@
+import { batchRun } from '@fastgpt/global/common/system/utils';
 import type { PluginEnginesType, ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
@@ -7,11 +8,59 @@ import {
   selectMarketplacePluginIndex,
   type MarketplaceClientVersionContext
 } from '../plugin/compatibility';
-import { compareVersions, pluginRepo } from '../plugin/repo';
+import {
+  compareVersions,
+  MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+  pluginRepo
+} from '../plugin/repo';
 import type {
   MarketplaceToolIndexSchemaType,
   MarketplaceToolManifestSchemaType
 } from '../mongo/models/tool';
+
+const MANIFEST_FETCH_CONCURRENCY = 8;
+
+type DownloadCountsMap = Awaited<ReturnType<typeof getDownloadCounts>>;
+
+type CachedDownloadCountsEntry = {
+  expiresAt: number;
+  counts: DownloadCountsMap;
+};
+
+declare global {
+  var marketplaceDownloadCountsCache: CachedDownloadCountsEntry | undefined;
+  var marketplaceDownloadCountsInflight: Promise<DownloadCountsMap> | undefined;
+}
+
+/**
+ * 独立按前台列表缓存 TTL（10 分钟）缓存全站下载统计，并合并冷启动并发请求，
+ * 避免翻页/多版本查询重复触发全表聚合。
+ */
+const getCachedDownloadCounts = async (): Promise<DownloadCountsMap> => {
+  const now = Date.now();
+  const cached = global.marketplaceDownloadCountsCache;
+  if (cached && cached.expiresAt > now) {
+    return cached.counts;
+  }
+  if (global.marketplaceDownloadCountsInflight) {
+    return global.marketplaceDownloadCountsInflight;
+  }
+
+  const inflight = getDownloadCounts()
+    .then((counts) => {
+      global.marketplaceDownloadCountsCache = {
+        expiresAt: Date.now() + MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+        counts
+      };
+      return counts;
+    })
+    .finally(() => {
+      global.marketplaceDownloadCountsInflight = undefined;
+    });
+
+  global.marketplaceDownloadCountsInflight = inflight;
+  return inflight;
+};
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
   type?: 'tool' | 'moderation';
@@ -226,70 +275,38 @@ export const getToolVersionList = async ({
 };
 
 /**
- * 按客户端版本上下文查询市场工具列表（同时返回顶层工具与其子工具记录）。
- * 列表场景复用 10 分钟轻量索引缓存与 manifest 内存缓存，按客户端版本动态筛选展示版本。
+ * 按客户端版本上下文查询市场展示列表（同时返回顶层工具与其子工具记录）。
+ * 列表场景复用 10 分钟轻量索引缓存、独立下载统计缓存与 manifest 内存缓存，冷启动按受限并发加载清单。
  */
 export const getToolList = async ({
   type,
-  toolId,
-  version,
-  client = DEFAULT_CLIENT_CONTEXT,
-  includeIncompatibleInLegacy = false
+  client = DEFAULT_CLIENT_CONTEXT
 }: {
   type?: 'tool' | 'moderation';
-  toolId?: string;
-  version?: string;
   client?: MarketplaceClientVersionContext;
-  includeIncompatibleInLegacy?: boolean;
 } = {}): Promise<MarketplaceToolListDataItem[]> => {
   const targetType = type ?? 'tool';
-  const indexes =
-    toolId || version
-      ? await pluginRepo.listToolIndexes({
-          type: targetType,
-          ...(toolId ? { toolId } : {}),
-          ...(version ? { version } : {})
-        })
-      : await pluginRepo.listCachedToolIndexes(targetType);
+  const indexes = await pluginRepo.listCachedToolIndexes(targetType);
 
   if (indexes.length === 0) return [];
 
-  type SelectedRecord = {
-    index: MarketplaceToolIndexSchemaType;
-    compatible: boolean;
-    isLatestVersion: boolean;
-    latestVersion: string;
-  };
-
-  const selectedItems: SelectedRecord[] = (() => {
-    if (version) {
-      return evaluateIndexesForClient({
-        indexes,
-        client,
-        includeIncompatibleInLegacy
-      }).map(({ index, compatible }) => ({
-        index,
-        compatible,
-        isLatestVersion: true,
-        latestVersion: index.version
-      }));
-    }
-
-    return groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
-      const selected = selectMarketplacePluginIndex({
-        sortedIndexes,
-        client,
-        includeIncompatibleInLegacy
-      });
-      return selected ? [selected] : [];
+  const selectedItems = groupSortedIndexesByPlugin(indexes).flatMap((sortedIndexes) => {
+    const selected = selectMarketplacePluginIndex({
+      sortedIndexes,
+      client
     });
-  })();
+    return selected ? [selected] : [];
+  });
 
   if (selectedItems.length === 0) return [];
 
   const [manifests, downloadCount] = await Promise.all([
-    Promise.all(selectedItems.map((item) => pluginRepo.getToolManifest(item.index))),
-    getDownloadCounts()
+    batchRun({
+      arr: selectedItems,
+      batchSize: MANIFEST_FETCH_CONCURRENCY,
+      fn: (item) => pluginRepo.getToolManifest(item.index)
+    }),
+    getCachedDownloadCounts()
   ]);
 
   return manifests.flatMap((record, idx) => {
@@ -312,6 +329,243 @@ export const getToolList = async ({
   });
 };
 
+type ResolvedToolPackage = {
+  manifest: MarketplaceToolManifestSchemaType;
+  isLatestVersion: boolean;
+  compatible: boolean;
+  latestVersion: string;
+  matchedChildren: MarketplaceToolListDataItem[];
+};
+
+/**
+ * 统一的选包与子工具匹配核心（详情与单/批量下载共用）：
+ * - 指定 `version` 时仅评估该版本；
+ * - 未指定 `version` 时按 SemVer 降序优先匹配兼容版本，均未命中时仅回退全局最新版（不扫描更老的不兼容版本）；
+ * - 父工具直接命中首条候选，子工具顺次懒加载 manifest 直到命中包含目标子工具的最高优先级版本。
+ */
+const resolveToolPackageFromIndexes = async ({
+  toolId,
+  parentToolId,
+  version,
+  sortedIndexes,
+  client,
+  includeIncompatibleInLegacy,
+  matchChildPrefix
+}: {
+  toolId: string;
+  parentToolId: string;
+  version?: string;
+  sortedIndexes: MarketplaceToolIndexSchemaType[];
+  client: MarketplaceClientVersionContext;
+  includeIncompatibleInLegacy: boolean;
+  matchChildPrefix: boolean;
+}): Promise<ResolvedToolPackage | undefined> => {
+  if (sortedIndexes.length === 0) {
+    return undefined;
+  }
+
+  const latestVersion = sortedIndexes[0].version;
+  const candidates = (() => {
+    if (version) {
+      const matched = sortedIndexes.filter((index) => index.version === version);
+      return evaluateIndexesForClient({
+        indexes: matched,
+        client,
+        includeIncompatibleInLegacy
+      });
+    }
+
+    const evaluated = evaluateIndexesForClient({
+      indexes: sortedIndexes,
+      client,
+      includeIncompatibleInLegacy
+    });
+    const compatibleCandidates = evaluated.filter((item) => item.compatible);
+    const globalLatest = evaluated[0];
+    return globalLatest && !globalLatest.compatible
+      ? [...compatibleCandidates, globalLatest]
+      : compatibleCandidates;
+  })();
+
+  if (candidates.length === 0) {
+    return undefined;
+  }
+
+  const isChildQuery = toolId !== parentToolId;
+  for (const { index, compatible } of candidates) {
+    const manifest = await pluginRepo.getToolManifest(index);
+    const isLatestVersion = manifest.version === latestVersion;
+    const childTools = getMarketplaceChildToolsFromRecord({
+      record: manifest,
+      isLatestVersion,
+      compatible,
+      latestVersion
+    });
+    const matchedChildren = isChildQuery
+      ? childTools.filter((child) =>
+          matchChildPrefix
+            ? child.toolId === toolId || child.toolId.startsWith(toolId + '/')
+            : child.toolId === toolId
+        )
+      : childTools;
+
+    if (isChildQuery && matchedChildren.length === 0) {
+      continue;
+    }
+
+    return {
+      manifest,
+      isLatestVersion,
+      compatible,
+      latestVersion,
+      matchedChildren
+    };
+  }
+
+  return undefined;
+};
+
+export type ToolDownloadTarget = {
+  toolId: string;
+  type: 'tool' | 'moderation';
+  version: string;
+  downloadUrl?: string;
+  compatible: boolean;
+};
+
+/**
+ * 解析单个工具（或子工具）的下载地址目标：仅查询目标父插件索引并按需懒加载 manifest，不聚合下载统计。
+ */
+export const resolveToolDownloadTarget = async ({
+  toolId,
+  version,
+  type,
+  client = DEFAULT_CLIENT_CONTEXT
+}: {
+  toolId: string;
+  version?: string;
+  type?: 'tool' | 'moderation';
+  client?: MarketplaceClientVersionContext;
+}): Promise<ToolDownloadTarget | undefined> => {
+  const parentToolId = toolId.split('/')[0];
+  if (!parentToolId) {
+    return undefined;
+  }
+
+  const indexes = await pluginRepo.listToolIndexes({
+    ...(type ? { type } : {}),
+    toolId: parentToolId,
+    ...(version ? { version } : {})
+  });
+  if (indexes.length === 0) {
+    return undefined;
+  }
+
+  const sortedIndexes = [...indexes].sort((a, b) => compareVersions(b.version, a.version));
+  const resolved = await resolveToolPackageFromIndexes({
+    toolId,
+    parentToolId,
+    version,
+    sortedIndexes,
+    client,
+    includeIncompatibleInLegacy: true,
+    matchChildPrefix: false
+  });
+  if (!resolved) {
+    return undefined;
+  }
+
+  return {
+    toolId,
+    type: resolved.manifest.type,
+    version: resolved.manifest.version,
+    downloadUrl: resolved.manifest.downloadUrl,
+    compatible: resolved.compatible
+  };
+};
+
+/**
+ * 批量解析多个工具（含子工具）的下载地址目标：
+ * - 先按请求 ID 缩小父插件索引查询范围，不加载无关插件清单，也不触发下载统计聚合；
+ * - 复用与详情一致的子工具逐版匹配逻辑，并限制 manifest 读取并发。
+ */
+export const resolveToolDownloadTargets = async ({
+  toolIds,
+  type,
+  client = DEFAULT_CLIENT_CONTEXT
+}: {
+  toolIds: string[];
+  type?: 'tool' | 'moderation';
+  client?: MarketplaceClientVersionContext;
+}): Promise<Map<string, ToolDownloadTarget>> => {
+  const uniqueToolIds = Array.from(new Set(toolIds.filter(Boolean)));
+  if (uniqueToolIds.length === 0) {
+    return new Map();
+  }
+
+  const parentToolIds = Array.from(
+    new Set(uniqueToolIds.map((id) => id.split('/')[0]).filter(Boolean))
+  );
+  const indexes = await pluginRepo.listToolIndexes({
+    ...(type ? { type } : {}),
+    toolIds: parentToolIds
+  });
+  if (indexes.length === 0) {
+    return new Map();
+  }
+
+  const sortedIndexesByPlugin = new Map<string, MarketplaceToolIndexSchemaType[]>();
+  for (const sortedGroup of groupSortedIndexesByPlugin(indexes)) {
+    const pluginId = sortedGroup[0]?.pluginId;
+    if (pluginId) {
+      sortedIndexesByPlugin.set(pluginId, sortedGroup);
+    }
+  }
+
+  const entries = await batchRun({
+    arr: uniqueToolIds,
+    batchSize: MANIFEST_FETCH_CONCURRENCY,
+    fn: async (requestedId): Promise<[string, ToolDownloadTarget] | undefined> => {
+      const parentToolId = requestedId.split('/')[0];
+      const sortedIndexes = sortedIndexesByPlugin.get(parentToolId);
+      if (!sortedIndexes) {
+        return undefined;
+      }
+
+      const resolved = await resolveToolPackageFromIndexes({
+        toolId: requestedId,
+        parentToolId,
+        sortedIndexes,
+        client,
+        includeIncompatibleInLegacy: true,
+        matchChildPrefix: false
+      });
+      if (!resolved) {
+        return undefined;
+      }
+
+      return [
+        requestedId,
+        {
+          toolId: requestedId,
+          type: resolved.manifest.type,
+          version: resolved.manifest.version,
+          downloadUrl: resolved.manifest.downloadUrl,
+          compatible: resolved.compatible
+        }
+      ];
+    }
+  });
+
+  const resolvedMap = new Map<string, ToolDownloadTarget>();
+  for (const entry of entries) {
+    if (entry) {
+      resolvedMap.set(entry[0], entry[1]);
+    }
+  }
+  return resolvedMap;
+};
+
 /**
  * 读取指定版本或最高兼容版本的工具详情与对应父插件包。
  * 在索引层按版本降序与兼容性筛选，按需懒加载 manifest，确保返回单一版本且不放大 S3 读取。
@@ -329,7 +583,6 @@ export const getToolDetails = async ({
     return { tools: [], packageTool: undefined, parentToolId };
   }
 
-  // 1. 查询父插件全部轻量版本索引并降序排列，确定全局最新版本。
   const indexes = await pluginRepo.listToolIndexes({
     ...(type ? { type } : {}),
     toolId: parentToolId
@@ -339,71 +592,38 @@ export const getToolDetails = async ({
   }
 
   const sortedIndexes = [...indexes].sort((a, b) => compareVersions(b.version, a.version));
-  const latestVersion = sortedIndexes[0].version;
-
-  type DetailCandidate = {
-    index: MarketplaceToolIndexSchemaType;
-    compatible: boolean;
-  };
-
-  const candidates: DetailCandidate[] = (() => {
-    if (version) {
-      const matched = sortedIndexes.filter((index) => index.version === version);
-      return evaluateIndexesForClient({ indexes: matched, client });
-    }
-
-    const evaluated = evaluateIndexesForClient({ indexes: sortedIndexes, client });
-    const compatibleCandidates = evaluated.filter((item) => item.compatible);
-    const globalLatest = evaluated[0];
-    // 兼容版本按降序优先匹配；均未命中时仅回退全局最新版（若不兼容则标 compatible: false），不扫描更老的不兼容版本。
-    return globalLatest && !globalLatest.compatible
-      ? [...compatibleCandidates, globalLatest]
-      : compatibleCandidates;
-  })();
-
-  if (candidates.length === 0) {
+  const resolved = await resolveToolPackageFromIndexes({
+    toolId,
+    parentToolId,
+    version,
+    sortedIndexes,
+    client,
+    includeIncompatibleInLegacy: false,
+    matchChildPrefix: true
+  });
+  if (!resolved) {
     return { tools: [], packageTool: undefined, parentToolId };
   }
 
-  // 2. 按优先级懒加载 manifest：父工具直接命中首条，子工具顺次匹配包含该子工具的最高优先级版本。
+  const downloadCounts = await getCachedDownloadCounts();
+  const packageTool = getMarketplaceToolFromRecord({
+    record: resolved.manifest,
+    downloadCount: downloadCounts.get(resolved.manifest.pluginId)?.downloadCount ?? 0,
+    isLatestVersion: resolved.isLatestVersion,
+    compatible: resolved.compatible,
+    latestVersion: resolved.latestVersion
+  });
   const isChildQuery = toolId !== parentToolId;
-  for (const { index, compatible } of candidates) {
-    const manifest = await pluginRepo.getToolManifest(index);
-    const isLatestVersion = manifest.version === latestVersion;
-    const childTools = getMarketplaceChildToolsFromRecord({
-      record: manifest,
-      isLatestVersion,
-      compatible,
-      latestVersion
-    });
-    const matchedChildren = isChildQuery
-      ? childTools.filter(
-          (child) => child.toolId === toolId || child.toolId.startsWith(toolId + '/')
-        )
-      : childTools;
 
-    if (isChildQuery && matchedChildren.length === 0) {
-      continue;
-    }
-
-    const downloadCounts = await getDownloadCounts();
-    const packageTool = getMarketplaceToolFromRecord({
-      record: manifest,
-      downloadCount: downloadCounts.get(manifest.pluginId)?.downloadCount ?? 0,
-      isLatestVersion,
-      compatible,
-      latestVersion
-    });
-    return {
-      tools: isChildQuery ? matchedChildren : [packageTool, ...matchedChildren],
-      packageTool,
-      parentToolId
-    };
-  }
-
-  return { tools: [], packageTool: undefined, parentToolId };
+  return {
+    tools: isChildQuery ? resolved.matchedChildren : [packageTool, ...resolved.matchedChildren],
+    packageTool,
+    parentToolId
+  };
 };
 
 export const refreshToolList = async () => {
   pluginRepo.invalidateToolCache();
+  global.marketplaceDownloadCountsCache = undefined;
+  global.marketplaceDownloadCountsInflight = undefined;
 };

@@ -133,6 +133,10 @@ export const MarketplaceToolBaseSchema = z.object({
     example: true,
     description: '是否兼容当前 fastgpt-plugin 服务版本；缺省视为 true'
   }),
+  isLatestVersion: z.boolean().optional().meta({
+    example: true,
+    description: '是否为该插件在市场中的全局最新版本'
+  }),
   latestVersion: z.string().optional().meta({
     example: '2.0.0',
     description: '该插件在市场中的全局最新版本'

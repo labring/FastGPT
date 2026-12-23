@@ -195,4 +195,61 @@ describe('/api/tool/list', () => {
       }
     });
   });
+
+  it('preserves isLatestVersion, latestVersion, compatible, and engines in final list JSON while tolerating omitted isLatestVersion', async () => {
+    toolDataMocks.getToolList.mockResolvedValue([
+      createTool({
+        toolId: 'compat-older',
+        id: 'compat-older',
+        pluginId: 'compat-older',
+        version: '1.1.0',
+        latestVersion: '2.0.0',
+        isLatestVersion: false,
+        compatible: true,
+        engines: { pluginServer: '>=1.3.0' }
+      }),
+      createTool({
+        toolId: 'legacy-no-flag',
+        id: 'legacy-no-flag',
+        pluginId: 'legacy-no-flag',
+        version: '1.0.0'
+      })
+    ]);
+
+    const { default: handler } = await import('../../../../src/pages/api/tool/list');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { 'x-fastgpt-plugin-version': '1.3.2' },
+        query: {},
+        body: {
+          pageNum: 1,
+          pageSize: 10
+        }
+      } as any,
+      res as any
+    );
+
+    expect(res.body).toMatchObject({
+      code: 200,
+      data: {
+        total: 2,
+        list: [
+          {
+            toolId: 'compat-older',
+            version: '1.1.0',
+            latestVersion: '2.0.0',
+            isLatestVersion: false,
+            compatible: true,
+            engines: { pluginServer: '>=1.3.0' }
+          },
+          {
+            toolId: 'legacy-no-flag',
+            version: '1.0.0'
+          }
+        ]
+      }
+    });
+  });
 });

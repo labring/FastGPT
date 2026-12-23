@@ -12,7 +12,7 @@ import {
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { MarketplaceHttpError, NextAPI } from '@/service/middleware/entry';
 import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
-import { getToolList } from '@/service/tool/data';
+import { resolveToolDownloadTarget, resolveToolDownloadTargets } from '@/service/tool/data';
 import { getPkgdownloadURL } from '@/service/s3';
 import { increaseDownloadCount } from '@/service/downloadCount';
 
@@ -46,14 +46,12 @@ async function handler(
   const client = resolveMarketplaceClientCompatibility(req);
 
   if (toolId) {
-    const toolList = await getToolList({
+    const matched = await resolveToolDownloadTarget({
+      toolId,
       ...(type ? { type } : {}),
-      toolId: toolId.split('/')[0],
       ...(version ? { version } : {}),
-      client,
-      includeIncompatibleInLegacy: true
+      client
     });
-    const matched = toolList.find((item) => item.toolId === toolId);
 
     if (matched?.compatible === false) {
       throw new MarketplaceHttpError(
@@ -76,11 +74,14 @@ async function handler(
   }
 
   const requestedToolIds = toolIds ?? [];
-  const toolList = await getToolList({ ...(type ? { type } : {}), client });
-  const toolMap = new Map(toolList.map((item) => [item.toolId, item]));
+  const resolvedMap = await resolveToolDownloadTargets({
+    toolIds: requestedToolIds,
+    ...(type ? { type } : {}),
+    client
+  });
   const resolvedTools = requestedToolIds.map((requestedId) => {
-    const matched = toolMap.get(requestedId);
-    if (!matched || matched.compatible === false) {
+    const matched = resolvedMap.get(requestedId);
+    if (!matched || !matched.compatible) {
       throw new MarketplaceHttpError(400, `No compatible version found for tool: ${requestedId}`);
     }
     return matched;

@@ -4,7 +4,6 @@ import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
   isValidPluginServerVersionRange,
   parsePkg,
-  PluginEnginesSchema,
   type ParsedPkgFile
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
@@ -65,15 +64,120 @@ const uploadParsedFile = async ({
   });
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const extractI18nReason = (
+  value: unknown
+): { en: string; 'zh-CN'?: string; 'zh-Hant'?: string } | undefined => {
+  if (!isRecord(value) || typeof value.en !== 'string') {
+    return undefined;
+  }
+  return {
+    en: value.en,
+    ...(typeof value['zh-CN'] === 'string' ? { 'zh-CN': value['zh-CN'] } : {}),
+    ...(typeof value['zh-Hant'] === 'string' ? { 'zh-Hant': value['zh-Hant'] } : {})
+  };
+};
+
+const collectPkgParseReasons = (
+  error: unknown
+): Array<{ en?: string; text: string }> => {
+  const reasons: Array<{ en?: string; text: string }> = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (typeof current !== 'object' || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+
+    if (isRecord(current) && 'reason' in current) {
+      const reason = current.reason;
+      if (typeof reason === 'string' && reason.trim()) {
+        reasons.push({ en: reason, text: reason });
+      } else {
+        const i18nReason = extractI18nReason(reason);
+        if (i18nReason) {
+          reasons.push({
+            en: i18nReason.en,
+            text: parseI18nString(i18nReason, 'zh-CN') || i18nReason.en
+          });
+        }
+      }
+    }
+
+    if (isRecord(current) && 'error' in current && current.error !== undefined) {
+      current = current.error;
+      continue;
+    }
+    if (isRecord(current) && 'cause' in current && current.cause !== undefined) {
+      current = current.cause;
+      continue;
+    }
+    break;
+  }
+
+  return reasons;
+};
+
 const formatPkgParseError = (error: unknown) => {
-  const reason = (error as { reason?: unknown })?.reason;
-  if (reason) {
-    return typeof reason === 'string'
-      ? reason
-      : parseI18nString(reason as { en: string; 'zh-CN'?: string; 'zh-Hant'?: string }, 'zh-CN') ||
-          JSON.stringify(reason);
+  const reasons = collectPkgParseReasons(error);
+  const uniqueTexts = Array.from(new Set(reasons.map((item) => item.text).filter(Boolean)));
+  if (uniqueTexts.length > 0) {
+    return uniqueTexts.join(': ');
   }
   return error instanceof Error ? error.message : String(error);
+};
+
+const DETERMINISTIC_TOP_LEVEL_PKG_ERRORS = new Set([
+  'Failed to read plugin package',
+  'Missing index.js in plugin package',
+  'Missing manifest.json in plugin package'
+]);
+
+const DETERMINISTIC_LOAD_PLUGIN_ERRORS = new Set([
+  'parse manifest.json failed',
+  'parse manifest.json failed: can not find type field',
+  'parse tool failed',
+  'parse moderation plugin failed'
+]);
+
+/**
+ * 判定 `parsePkg` 返回的失败是否属于确定的客户端插件包格式/清单校验错误（应返回 400）；
+ * 资源地址解析等服务端运行期异常保留原异常分类（500）。
+ */
+const isDeterministicPkgFormatError = (error: unknown): boolean => {
+  const reasons = collectPkgParseReasons(error);
+  const englishReasons = reasons
+    .map((item) => item.en)
+    .filter((value): value is string => typeof value === 'string' && value.length > 0);
+  if (englishReasons.length === 0) {
+    return false;
+  }
+
+  const topReason = englishReasons[0];
+  if (
+    DETERMINISTIC_TOP_LEVEL_PKG_ERRORS.has(topReason) ||
+    topReason.startsWith('Failed to read extracted file:') ||
+    topReason.startsWith('Unsupported or non-canonical README filename:') ||
+    topReason.startsWith('Duplicate README filename:')
+  ) {
+    return true;
+  }
+
+  if (topReason === 'Can not load plugin') {
+    return englishReasons
+      .slice(1)
+      .some(
+        (reason) =>
+          DETERMINISTIC_LOAD_PLUGIN_ERRORS.has(reason) ||
+          reason.startsWith('unsupported plugin type:')
+      );
+  }
+
+  return false;
 };
 
 export const uploadMarketplacePkg = async ({
@@ -87,37 +191,45 @@ export const uploadMarketplacePkg = async ({
   // 为每次上传分配独立 publishId，使本次在途 S3 写入与已提交或已删除的对象键完全隔离。
   const publishId = randomUUID();
 
+  let accessUrlError: unknown;
   const [parsedPkg, parseError] = await parsePkg({
     input: buffer,
     getAccessURL: async ({ pluginId, version, etag, filePath }) => {
-      const objectKey = getPluginAssetObjectKey({
-        source,
-        pluginId,
-        version,
-        etag,
-        publishId,
-        filePath
-      });
-      return [getPublicURLByKey(objectKey), null];
+      try {
+        const objectKey = getPluginAssetObjectKey({
+          source,
+          pluginId,
+          version,
+          etag,
+          publishId,
+          filePath
+        });
+        return [getPublicURLByKey(objectKey), null];
+      } catch (error) {
+        accessUrlError = error;
+        throw error;
+      }
     }
   });
 
+  if (accessUrlError !== undefined) {
+    throw accessUrlError;
+  }
+
   if (parseError || !parsedPkg) {
-    throw new Error(formatPkgParseError(parseError || 'Parse pkg failed'));
+    const message = formatPkgParseError(parseError || 'Parse pkg failed');
+    if (isDeterministicPkgFormatError(parseError)) {
+      throw new MarketplaceHttpError(400, message);
+    }
+    throw new Error(message);
   }
 
   const tool = parsedPkg.info;
   const pluginType: string = tool.type;
   if (pluginType !== 'tool' && pluginType !== 'moderation') {
-    throw new Error(`Unsupported plugin type: ${pluginType}`);
+    throw new MarketplaceHttpError(400, `Unsupported plugin type: ${pluginType}`);
   }
-  const parsedEngines = tool.engines
-    ? PluginEnginesSchema.safeParse(tool.engines)
-    : ({ success: true, data: undefined } as const);
-  if (!parsedEngines.success) {
-    throw new MarketplaceHttpError(400, 'Invalid plugin engines metadata');
-  }
-  const pluginServerRange = parsedEngines.data?.pluginServer;
+  const pluginServerRange = tool.engines?.pluginServer;
   if (pluginServerRange && !isValidPluginServerVersionRange(pluginServerRange)) {
     throw new MarketplaceHttpError(
       400,

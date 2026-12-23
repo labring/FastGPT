@@ -145,6 +145,8 @@ describe('/api/tool/detail', () => {
     s3Mocks.downloadBufferFromS3.mockClear();
     downloadMocks.getDownloadCounts.mockClear();
     Reflect.deleteProperty(globalThis, 'marketplacePluginManifestCache');
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsCache');
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsInflight');
     modelMocks.find.mockImplementation(
       ({ type, pluginId, version }: { type: string; pluginId: string; version?: string }) => ({
         lean: vi

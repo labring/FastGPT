@@ -62,14 +62,13 @@ export class MarketplaceDeleteConflictError extends Error {
   }
 }
 
+const TOOL_INDEX_IN_QUERY_CHUNK_SIZE = 100;
+
 type ToolIndexFilter = {
   type?: 'tool' | 'moderation';
   toolId?: string;
+  toolIds?: string[];
   version?: string;
-};
-
-type ToolListParams = ToolIndexFilter & {
-  latestOnly?: boolean;
 };
 
 const getSourceFilter = (source: string) => {
@@ -135,22 +134,6 @@ export const compareVersions = (a: string, b: string) => {
   return 0;
 };
 
-const getLatestToolIndexes = (indexes: MarketplaceToolIndexSchemaType[]) => {
-  const latestIndexMap = new Map<string, MarketplaceToolIndexSchemaType>();
-
-  for (const index of indexes) {
-    const latestKey = index.pluginId;
-    const existing = latestIndexMap.get(latestKey);
-    if (!existing || compareVersions(index.version, existing.version) > 0) {
-      latestIndexMap.set(latestKey, index);
-    }
-  }
-
-  return Array.from(latestIndexMap.values()).sort((a, b) => {
-    return a.pluginId.localeCompare(b.pluginId);
-  });
-};
-
 export class PluginRepo {
   private readonly supersededCleanupDelayMs: number;
 
@@ -163,6 +146,26 @@ export class PluginRepo {
   }
 
   async listToolIndexes(filter: ToolIndexFilter = {}) {
+    if (filter.toolIds) {
+      const uniqueToolIds = Array.from(new Set(filter.toolIds.filter(Boolean)));
+      if (uniqueToolIds.length === 0) {
+        return [];
+      }
+
+      const rows: unknown[] = [];
+      for (let i = 0; i < uniqueToolIds.length; i += TOOL_INDEX_IN_QUERY_CHUNK_SIZE) {
+        const chunk = uniqueToolIds.slice(i, i + TOOL_INDEX_IN_QUERY_CHUNK_SIZE);
+        const chunkRows = await MongoMarketplaceTool.find({
+          type: filter.type || 'tool',
+          pluginId: { $in: chunk },
+          ...(filter.version ? { version: filter.version } : {})
+        }).lean();
+        rows.push(...chunkRows);
+      }
+
+      return rows.map((index) => MarketplaceToolIndexZodSchema.parse(index));
+    }
+
     const indexes = await MongoMarketplaceTool.find({
       type: filter.type || 'tool',
       ...(filter.toolId ? { pluginId: filter.toolId } : {}),
@@ -351,24 +354,6 @@ export class PluginRepo {
     if (existing) {
       throw new Error(`Marketplace toolId already exists: ${record.pluginId}`);
     }
-  }
-
-  async listToolVersionIndexes(toolId?: string, type?: 'tool' | 'moderation') {
-    const indexes = await this.listToolIndexes(
-      toolId ? { toolId, ...(type ? { type } : {}) } : type ? { type } : {}
-    );
-    return toolId ? indexes : getLatestToolIndexes(indexes);
-  }
-
-  async listToolManifests(params: ToolListParams = {}) {
-    const indexes = await this.listToolIndexes({
-      type: params.type,
-      toolId: params.toolId,
-      version: params.version
-    });
-    const displayIndexes = params.latestOnly === false ? indexes : getLatestToolIndexes(indexes);
-
-    return Promise.all(displayIndexes.map((index) => this.getToolManifest(index)));
   }
 
   /**

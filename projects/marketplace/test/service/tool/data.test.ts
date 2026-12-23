@@ -110,6 +110,8 @@ describe('marketplace tool data service', () => {
     repoMocks.invalidateToolCache.mockReset();
     downloadMocks.getDownloadCounts.mockReset();
     downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsCache');
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsInflight');
   });
 
   it('sorts version list and filters compatibility by client mode', async () => {
@@ -336,7 +338,7 @@ describe('marketplace tool data service', () => {
     });
   });
 
-  it('can surface incompatible version in legacy mode when includeIncompatibleInLegacy is true', async () => {
+  it('surfaces incompatible version in legacy mode for download target resolution without reading download counts', async () => {
     const indexV2 = createIndex({
       pluginId: 'tool-a',
       version: '2.0.0',
@@ -351,32 +353,159 @@ describe('marketplace tool data service', () => {
       })
     );
 
-    const { getToolList } = await import('../../../src/service/tool/data');
-    const hidden = await getToolList({
+    const { resolveToolDownloadTarget } = await import('../../../src/service/tool/data');
+    const withVersion = await resolveToolDownloadTarget({
       toolId: 'tool-a',
       version: '2.0.0',
       client: { mode: 'legacy', serverVersion: '1.3.2' }
     });
-    expect(hidden).toEqual([]);
-
-    const exposed = await getToolList({
-      toolId: 'tool-a',
-      version: '2.0.0',
-      client: { mode: 'legacy', serverVersion: '1.3.2' },
-      includeIncompatibleInLegacy: true
-    });
-    expect(exposed).toHaveLength(1);
-    const exposedWithoutVersion = await getToolList({
-      toolId: 'tool-a',
-      client: { mode: 'legacy', serverVersion: '1.3.2' },
-      includeIncompatibleInLegacy: true
-    });
-    expect(exposedWithoutVersion).toHaveLength(1);
-    expect(exposedWithoutVersion[0]).toMatchObject({
+    expect(withVersion).toMatchObject({
       toolId: 'tool-a',
       version: '2.0.0',
       compatible: false
     });
+
+    const withoutVersion = await resolveToolDownloadTarget({
+      toolId: 'tool-a',
+      client: { mode: 'legacy', serverVersion: '1.3.2' }
+    });
+    expect(withoutVersion).toMatchObject({
+      toolId: 'tool-a',
+      version: '2.0.0',
+      compatible: false
+    });
+    expect(downloadMocks.getDownloadCounts).not.toHaveBeenCalled();
+  });
+
+  it('matches child tools across compatible versions identically in detail, single download, and batch download', async () => {
+    const indexV2 = createIndex({
+      pluginId: 'suite-a',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.4.0' }
+    });
+    const indexV11 = createIndex({
+      pluginId: 'suite-a',
+      version: '1.1.0',
+      engines: { pluginServer: '>=1.0.0' }
+    });
+    const indexV10 = createIndex({
+      pluginId: 'suite-a',
+      version: '1.0.0',
+      engines: { pluginServer: '>=1.0.0' }
+    });
+
+    repoMocks.listToolIndexes.mockResolvedValue([indexV2, indexV11, indexV10]);
+    repoMocks.getToolManifest.mockImplementation(async (index: { version: string }) =>
+      createManifest({
+        pluginId: 'suite-a',
+        version: index.version,
+        children:
+          index.version === '2.0.0' || index.version === '1.0.0'
+            ? [
+                {
+                  id: 'child',
+                  name: { en: 'Child' },
+                  description: { en: `child@${index.version}` },
+                  icon: 'icon.svg'
+                }
+              ]
+            : []
+      })
+    );
+
+    const { getToolDetails, resolveToolDownloadTarget, resolveToolDownloadTargets } = await import(
+      '../../../src/service/tool/data'
+    );
+    const client = { mode: 'versioned' as const, serverVersion: '1.3.2' };
+
+    const detail = await getToolDetails({ toolId: 'suite-a/child', client });
+    expect(detail.packageTool?.version).toBe('1.0.0');
+    expect(detail.tools[0]).toMatchObject({
+      toolId: 'suite-a/child',
+      version: '1.0.0',
+      compatible: true
+    });
+
+    downloadMocks.getDownloadCounts.mockClear();
+    const singleTarget = await resolveToolDownloadTarget({ toolId: 'suite-a/child', client });
+    expect(singleTarget).toEqual({
+      toolId: 'suite-a/child',
+      type: 'tool',
+      version: '1.0.0',
+      downloadUrl: 'https://cdn.example.com/suite-a/1.0.0.pkg',
+      compatible: true
+    });
+
+    const batchTargets = await resolveToolDownloadTargets({
+      toolIds: ['suite-a/child', 'suite-a'],
+      client
+    });
+    expect(batchTargets.get('suite-a/child')).toEqual({
+      toolId: 'suite-a/child',
+      type: 'tool',
+      version: '1.0.0',
+      downloadUrl: 'https://cdn.example.com/suite-a/1.0.0.pkg',
+      compatible: true
+    });
+    expect(batchTargets.get('suite-a')).toEqual({
+      toolId: 'suite-a',
+      type: 'tool',
+      version: '1.1.0',
+      downloadUrl: 'https://cdn.example.com/suite-a/1.1.0.pkg',
+      compatible: true
+    });
+    expect(downloadMocks.getDownloadCounts).not.toHaveBeenCalled();
+  });
+
+  it('caches download counts across list requests, narrows batch download indexes, isolates unrelated package failures, and bounds manifest concurrency', async () => {
+    const indexes = Array.from({ length: 12 }, (_, idx) =>
+      createIndex({ pluginId: `tool-${String(idx).padStart(2, '0')}`, version: '1.0.0' })
+    );
+    repoMocks.listCachedToolIndexes.mockResolvedValue(indexes);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    repoMocks.getToolManifest.mockImplementation(async (index: { pluginId: string; version: string }) => {
+      if (index.pluginId === 'broken-b') {
+        throw new Error('broken S3 object');
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return createManifest({ pluginId: index.pluginId, version: index.version });
+    });
+    downloadMocks.getDownloadCounts.mockResolvedValue(
+      new Map([['tool-00', { type: 'tool', downloadCount: 42 }]])
+    );
+
+    const { getToolList, refreshToolList, resolveToolDownloadTargets } = await import(
+      '../../../src/service/tool/data'
+    );
+
+    const first = await getToolList({ client: { mode: 'all' } });
+    const second = await getToolList({ client: { mode: 'all' } });
+    expect(first[0]?.downloadCount).toBe(42);
+    expect(second[0]?.downloadCount).toBe(42);
+    expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(1);
+    expect(maxInFlight).toBeLessThanOrEqual(8);
+
+    // 批量下载仅查询请求的 tool-00 索引，跳过下载统计，不受无关 broken-b 损坏影响。
+    repoMocks.listToolIndexes.mockImplementation(async (filter: { toolIds?: string[] }) =>
+      indexes.filter((item) => !filter.toolIds || filter.toolIds.includes(item.pluginId))
+    );
+    const batch = await resolveToolDownloadTargets({
+      toolIds: ['tool-00'],
+      client: { mode: 'versioned', serverVersion: '1.3.2' }
+    });
+    expect(repoMocks.listToolIndexes).toHaveBeenCalledWith({ toolIds: ['tool-00'] });
+    expect(batch.get('tool-00')?.downloadUrl).toBe('https://cdn.example.com/tool-00/1.0.0.pkg');
+    expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(1);
+
+    // 手动刷新清除下载统计缓存后，下次列表重新聚合。
+    await refreshToolList();
+    await getToolList({ client: { mode: 'all' } });
+    expect(downloadMocks.getDownloadCounts).toHaveBeenCalledTimes(2);
   });
 
   it('only falls back to the global latest incompatible version when querying a missing child tool', async () => {
