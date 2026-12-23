@@ -1052,6 +1052,170 @@ describe.each(datasetErrorBackends)(
       expect(parsedNullPaused.pausedStatus).toBeUndefined();
     });
 
+    it('matches Mongo semantics for normal, soft-deleted, and missing parent collections across all entries', async () => {
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const dsNormal = createEntityId();
+      const dsDeleted = createEntityId();
+      const dsMissing = createEntityId();
+      const colNormal = createEntityId();
+      const colDeleted = createEntityId();
+      const colMissing = createEntityId();
+
+      const seedChildren = async ({
+        datasetId,
+        collectionId,
+        includeNonError
+      }: {
+        datasetId: string;
+        collectionId: string;
+        includeNonError?: boolean;
+      }) => {
+        const qaErrId = createEntityId();
+        const chunkErrId = createEntityId();
+        const chunkRebuildErrId = createEntityId();
+        await Promise.all([
+          insertQa({
+            _id: qaErrId,
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            status: 'error',
+            errorMsg: 'qa err'
+          }),
+          insertChunk({
+            _id: chunkErrId,
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            indexErrorMsg: 'chunk err',
+            q: 'chunk err',
+            chunkIndex: 1,
+            indexes: []
+          }),
+          insertChunk({
+            _id: chunkRebuildErrId,
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed,
+            indexErrorMsg: 'rebuild err',
+            q: 'rebuild err',
+            chunkIndex: 2,
+            indexes: []
+          }),
+          ...(includeNonError
+            ? [
+                insertQa({
+                  teamId,
+                  tmbId,
+                  datasetId,
+                  collectionId,
+                  status: 'active'
+                }),
+                insertChunk({
+                  teamId,
+                  tmbId,
+                  datasetId,
+                  collectionId,
+                  indexStatus: DatasetDataIndexStageEnum.index,
+                  q: 'pending chunk',
+                  chunkIndex: 3,
+                  indexes: []
+                })
+              ]
+            : [])
+        ]);
+        return [qaErrId, chunkErrId, chunkRebuildErrId].sort();
+      };
+
+      await insertCollection({
+        _id: colNormal,
+        teamId,
+        tmbId,
+        datasetId: dsNormal,
+        name: 'Normal Parent.txt'
+      });
+      await insertCollection({
+        _id: colDeleted,
+        teamId,
+        tmbId,
+        datasetId: dsDeleted,
+        name: 'Deleted Parent.txt',
+        deleteTime: new Date('2026-12-01T00:00:00.000Z')
+      });
+      const normalIds = await seedChildren({ datasetId: dsNormal, collectionId: colNormal });
+      await seedChildren({ datasetId: dsDeleted, collectionId: colDeleted });
+      const missingIds = await seedChildren({
+        datasetId: dsMissing,
+        collectionId: colMissing,
+        includeNonError: true
+      });
+
+      // 1. 正常父集合：hasErrors=true / 明细 total=3 / 集合 total=1 / list.length=1
+      expect(await repo.hasErrors({ teamId, datasetId: dsNormal })).toBe(true);
+      const normalItems = await repo.getItemPage({
+        scope: { teamId, datasetId: dsNormal },
+        offset: 0,
+        limit: 10
+      });
+      expect(normalItems.total).toBe(3);
+      expect(normalItems.items.map((item) => item._id).sort()).toEqual(normalIds);
+      const normalCols = await repo.getCollectionPage({
+        scope: { teamId, datasetId: dsNormal },
+        offset: 0,
+        limit: 10,
+        itemLimit: 5
+      });
+      expect(normalCols.total).toBe(1);
+      expect(normalCols.list).toHaveLength(1);
+      expect(normalCols.list[0]?.errorCount).toBe(3);
+
+      // 2. 已软删父集合：hasErrors=false / 明细 total=0 / 集合 total=0 / list.length=0
+      expect(await repo.hasErrors({ teamId, datasetId: dsDeleted })).toBe(false);
+      expect(
+        await repo.getItemPage({
+          scope: { teamId, datasetId: dsDeleted },
+          offset: 0,
+          limit: 10
+        })
+      ).toEqual({ items: [], total: 0 });
+      expect(
+        await repo.getCollectionPage({
+          scope: { teamId, datasetId: dsDeleted },
+          offset: 0,
+          limit: 10,
+          itemLimit: 5
+        })
+      ).toEqual({ list: [], total: 0 });
+
+      // 3. 缺失父集合（历史残留孤儿行）：保留显式失败与重建失败，不误报 active/pending；集合 total=1 但无法回表集合故 list.length=0
+      expect(await repo.hasErrors({ teamId, datasetId: dsMissing })).toBe(true);
+      const missingItems = await repo.getItemPage({
+        scope: { teamId, datasetId: dsMissing },
+        offset: 0,
+        limit: 10
+      });
+      expect(missingItems.total).toBe(3);
+      expect(missingItems.items.map((item) => item._id).sort()).toEqual(missingIds);
+      expect(missingItems.items.every((item) => item.pausedStatus === undefined)).toBe(true);
+      expect(missingItems.items.every((item) => item.lockTime.getTime() === 0)).toBe(true);
+      const missingCols = await repo.getCollectionPage({
+        scope: { teamId, datasetId: dsMissing },
+        offset: 0,
+        limit: 10,
+        itemLimit: 5
+      });
+      expect(missingCols.total).toBe(1);
+      expect(missingCols.list).toHaveLength(0);
+    });
+
     it('chunks >1600 collectionIds under OceanBase param budget, handles NO_BACKSLASH_ESCAPES, and passes SeekDB EXPLAIN without full table scans', async () => {
       if (backend.name !== 'oceanbase') return;
 
@@ -1331,7 +1495,7 @@ describe.each(datasetErrorBackends)(
       await obDb.insertInto(DatasetDataTableName).values(noiseChunks).execute();
       await obDb.insertInto(DatasetDataIndexTableName).values(noiseIdxs).execute();
 
-      // 2b. 隔离作用域（覆盖 hasErrors 第 2–7 条 LIMIT 1 与 deletingIds > 400 的 needsScan 第 1/2 页）
+      // 2b. 隔离作用域（覆盖 hasErrors 第 2–7 条 LIMIT 1 与 >400 软删集合下 LEFT JOIN 过滤）
       const dsParsePaused = createEntityId();
       const dsQaError = createEntityId();
       const dsQaPaused = createEntityId();
@@ -1453,7 +1617,7 @@ describe.each(datasetErrorBackends)(
           delete_time: noiseNow
         });
       }
-      // 前 105 条严格小于存活集合 collection_id，迫使 hasMatchExcludingDeleting 执行第 1 页与第 2 页游标扫描
+      // 前 105 条属于严格小于存活集合 collection_id 的软删集合，验证 SQL JOIN 在前批全被排除后仍能找到存活记录
       for (let i = 0; i < 105; i += 1) {
         const prefix = `000000000000000000000${String(i).padStart(3, '0')}`;
         delQaRows.push({
@@ -1653,7 +1817,7 @@ describe.each(datasetErrorBackends)(
         )
         .execute(obDb);
 
-      // 3. 参数预算压测：将 400 个软删集合 ID 真正纳入 collectionIds 并把存活集合放在后续分片，断言 NOT IN 生效且最大参数 <= 1500
+      // 3. 参数预算压测：将 400 个软删集合 ID 真正纳入 collectionIds 并把存活集合放在后续分片，断言单语句参数 <= 1500
       const dsBudget400 = createEntityId();
       const budgetDelIds: string[] = [];
       const budgetDelCols: Record<string, unknown>[] = [];
@@ -1983,6 +2147,7 @@ describe.each(datasetErrorBackends)(
 
       const dsManyErrorCols = createEntityId();
       const manyErrColRows: Record<string, unknown>[] = [];
+      const manyErrQaRows: Record<string, unknown>[] = [];
       const manyErrChunkRows: Record<string, unknown>[] = [];
       for (let i = 0; i < 205; i += 1) {
         const cId = createEntityId();
@@ -1993,6 +2158,19 @@ describe.each(datasetErrorBackends)(
           dataset_id: dsManyErrorCols,
           name: `ErrCol ${i}`,
           type: DatasetCollectionTypeEnum.file
+        });
+        manyErrQaRows.push({
+          _id: createEntityId(),
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: dsManyErrorCols,
+          collection_id: cId,
+          q: `qa-err-${i}`,
+          chunk_index: i,
+          status: 'error',
+          error_msg: `qa-err-${i}`,
+          create_time: noiseNow,
+          update_time: noiseNow
         });
         manyErrChunkRows.push({
           _id: createEntityId(),
@@ -2008,6 +2186,7 @@ describe.each(datasetErrorBackends)(
         });
       }
       await obDb.insertInto(DatasetCollectionTableName).values(manyErrColRows).execute();
+      await obDb.insertInto(DatasetQaTrainingTableName).values(manyErrQaRows).execute();
       await obDb.insertInto(DatasetDataTableName).values(manyErrChunkRows).execute();
       await sql
         .raw(
@@ -2082,6 +2261,7 @@ describe.each(datasetErrorBackends)(
         });
         expect(manyErrColsPage.total).toBe(205);
         expect(manyErrColsPage.list).toHaveLength(2);
+        expect(manyErrColsPage.list.every((entry) => entry.errorCount === 2)).toBe(true);
 
         const qaMergePage = await repo.getItemPage({
           scope: {
@@ -2106,6 +2286,23 @@ describe.each(datasetErrorBackends)(
         });
         expect(chunkMergePage.total).toBe(280);
         expect(chunkMergePage.items.map((item) => item._id)).toEqual([expectedChunkOrder[136]]);
+
+        // 复用 dsMergeChunk 取 offset=278 触发两片第 3 批 rank=5 重建失败分支复合游标。
+        const chunkRebuildMergePage = await repo.getItemPage({
+          scope: {
+            teamId: targetTeamId,
+            datasetId: dsMergeChunk,
+            collectionIds: mergeChunkScopeIds
+          },
+          offset: 278,
+          limit: 1
+        });
+        expect(chunkRebuildMergePage.total).toBe(280);
+        expect(chunkRebuildMergePage.items.map((item) => item._id)).toEqual([
+          expectedChunkOrder[278]
+        ]);
+        expect(chunkRebuildMergePage.items[0]?.chunkIndex).toBe(278);
+        expect(chunkRebuildMergePage.items[0]?.mode).toBe(TrainingModeEnum.rebuildIndex);
 
         const itemPage = await repo.getItemPage({
           scope: { teamId: targetTeamId, datasetId: targetDatasetId },
@@ -2140,18 +2337,42 @@ describe.each(datasetErrorBackends)(
           (entry) => /union/i.test(entry.sql) && /straight_join\s+`dataset_datas`/i.test(entry.sql)
         )
       ).toBe(true);
+      // 分别确认 QA 与分块 GROUP BY 第 2 页续页谓词均进入真实 SeekDB 执行与 EXPLAIN。
       expect(
         captured.some(
           (entry) =>
+            /union/i.test(entry.sql) &&
+            /`dataset_qa_trainings`/i.test(entry.sql) &&
             /group\s+by\s+`t`\.`collection_id`/i.test(entry.sql) &&
-            /`(?:dd|dc)`\.`(?:collection_id|_id)`\s*>\s*/i.test(entry.sql)
+            /`qa`\.`collection_id`\s*>\s*\?/i.test(entry.sql)
         )
       ).toBe(true);
-      // 显式确认 QA 与分块归并均触发第 2 批复合游标 SQL（含 cursor.modeRank ∈ {1,4} 顶层 OR 续页与 parse 第 2 页 afterId）。
+      expect(
+        captured.some(
+          (entry) =>
+            /union/i.test(entry.sql) &&
+            /`dataset_datas`/i.test(entry.sql) &&
+            /group\s+by\s+`t`\.`collection_id`/i.test(entry.sql) &&
+            /`dd`\.`collection_id`\s*>\s*\?/i.test(entry.sql)
+        )
+      ).toBe(true);
+      // 显式确认显式失败分支使用 LEFT JOIN（而非 INNER JOIN）保留历史缺失父集合残留语义。
+      expect(
+        captured.some(
+          (entry) =>
+            /union/i.test(entry.sql) &&
+            /left\s+join\s+`dataset_collections`\s+as\s+`dc`/i.test(entry.sql)
+        )
+      ).toBe(true);
+      expect(
+        captured.every((entry) => !/inner\s+join\s+`dataset_collections`/i.test(entry.sql))
+      ).toBe(true);
+      // 显式确认 QA 与分块归并均触发第 2 批复合游标 SQL（含 cursor.modeRank ∈ {1,4} 顶层 OR 续页、rank=5 重建失败 3 分支游标与 parse 第 2 页 afterId）。
       const qaCursorRe =
         /COALESCE\(`qa`\.`chunk_index`,\s*0\)\s*>\s*\?\s*OR\s*\(COALESCE\(`qa`\.`chunk_index`,\s*0\)\s*=\s*\?\s*AND\s*`qa`\.`_id`\s*>\s*\?\)/i;
       const chunkCursorRe =
         /COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*>\s*\?\s*OR\s*\(COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*=\s*\?\s*AND\s*`dd`\.`_id`\s*>\s*\?\)/i;
+      const chunkCursorGlobalRe = new RegExp(chunkCursorRe.source, 'gi');
       const chunkRankOrCursorRe =
         /`dd`\.`index_status`\s+IN\s*\([\s\S]*?CAST\(`dd`\.`index_status`\s+AS\s+BINARY\)\s+IN\s*\([\s\S]*?\)\s*\)\s+OR\s+\(\(`dd`\.`index_status`\s+IN\s*\([\s\S]*?COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*>\s*\?/i;
       const parsePage2Re =
@@ -2161,13 +2382,21 @@ describe.each(datasetErrorBackends)(
       expect(
         captured.filter((entry) => chunkRankOrCursorRe.test(entry.sql)).length
       ).toBeGreaterThanOrEqual(2);
+      expect(
+        captured.filter(
+          (entry) =>
+            /union/i.test(entry.sql) &&
+            /`dataset_datas`/i.test(entry.sql) &&
+            (entry.sql.match(chunkCursorGlobalRe) ?? []).length === 3
+        ).length
+      ).toBeGreaterThanOrEqual(2);
       expect(captured.some((entry) => parsePage2Re.test(entry.sql))).toBe(true);
       expect(Math.max(...captured.map((entry) => entry.parameters.length))).toBeLessThanOrEqual(
         1500
       );
 
       const expectedIndexRe =
-        /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_scope_chunk_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
+        /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_del_ds|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_scope_chunk_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
       for (const entry of plans) {
         expect(entry.plan, `${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
         expect(
@@ -2422,10 +2651,9 @@ describe.each(datasetErrorBackends)(
       ];
 
       for (const testCase of cases) {
-        // 1. 计数/分组后、摘要前清错；2. 摘要后、回表前清错：均须严格返回 [A, B]，total/errorCount=2。
+        // 1. 计数/分组后、摘要前清错；2. 摘要后、回表前清错：12 种组合均须严格返回 [A, B]，total/errorCount=2。
         for (const phase of ['after_count', 'after_summary'] as const) {
           for (const entry of ['item', 'collection'] as const) {
-            if (phase === 'after_count' && entry === 'collection') continue;
             await ctx.clearAll();
             const { idA, idB } = await testCase.setup();
             let injected = false;

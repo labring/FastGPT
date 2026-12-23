@@ -445,8 +445,8 @@ const buildParseEligibleWhere = ({
 
 /**
  * 构造 `dataset_qa_trainings` 单条 `UNION` 派生表（误差与暂停分支共享单语句 MVCC 快照）：
- * - 误差分支从 `dataset_qa_trainings` 关联未软删 `dataset_collections`；
- * - 暂停分支用 `STRAIGHT_JOIN` 从 `fg_dc_team_ds_train` 驱动，避免无暂停文档时扫描海量活跃 QA 行；
+ * - 误差分支从 `dataset_qa_trainings` `LEFT JOIN` 同范围 `dataset_collections`，在 `WHERE` 中以 `dc.delete_time IS NULL` 排除已软删父行（保留缺失父行的历史残留显式失败，匹配 Mongo 1:1）；
+ * - 暂停分支用 `STRAIGHT_JOIN` 从 `fg_dc_team_ds_train` 驱动，要求存在未软删且处于暂停态的父集合，避免无暂停文档时扫描海量活跃 QA 行；
  * - 跨批零内存留存软删或暂停集合 ID 列表。
  */
 const buildQaUnionSubquery = ({
@@ -477,6 +477,8 @@ const buildQaUnionSubquery = ({
     sql<SqlBool>`\`qa\`.\`team_id\` = ${scope.teamId}`,
     sql<SqlBool>`\`qa\`.\`dataset_id\` = ${scope.datasetId}`,
     sqlIndexedBinaryEq('qa.status', 'error'),
+    // 软删排除放在 WHERE 配合 LEFT JOIN：已软删父行被排除，缺失父行的历史残留显式失败仍保留（匹配 Mongo $nin deletingIds）。
+    sql<SqlBool>`\`dc\`.\`delete_time\` IS NULL`,
     buildCollectionIdInCond({ column: 'qa.collection_id', colChunk }),
     afterCollectionId !== undefined
       ? sql<SqlBool>`\`qa\`.\`collection_id\` > ${afterCollectionId}`
@@ -499,11 +501,10 @@ const buildQaUnionSubquery = ({
   return sql`(
     (SELECT ${selectColumns}
      FROM ${sql.table(DATASET_QA_TRAININGS_TABLE)} AS \`qa\`
-     INNER JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
+     LEFT JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
        ON \`dc\`.\`_id\` = \`qa\`.\`collection_id\`
       AND \`dc\`.\`team_id\` = ${scope.teamId}
       AND \`dc\`.\`dataset_id\` = ${scope.datasetId}
-      AND \`dc\`.\`delete_time\` IS NULL
      WHERE ${errorWhere}${orderAndLimit})
     UNION
     (SELECT ${selectColumns}
@@ -568,6 +569,7 @@ const buildChunkUnionSubquery = ({
     sql<SqlBool>`\`dd\`.\`dataset_id\` = ${scope.datasetId}`,
     sql<SqlBool>`\`dd\`.\`index_error\` = 1`,
     workStatusCond,
+    sql<SqlBool>`\`dc\`.\`delete_time\` IS NULL`,
     buildCollectionIdInCond({ column: 'dd.collection_id', colChunk }),
     afterCollectionId !== undefined
       ? sql<SqlBool>`\`dd\`.\`collection_id\` > ${afterCollectionId}`
@@ -578,6 +580,7 @@ const buildChunkUnionSubquery = ({
     sql<SqlBool>`\`dd\`.\`team_id\` = ${scope.teamId}`,
     sql<SqlBool>`\`dd\`.\`dataset_id\` = ${scope.datasetId}`,
     sqlIndexedBinaryIn('dd.index_status', DATA_REBUILD_FAILED_STATUSES),
+    sql<SqlBool>`\`dc\`.\`delete_time\` IS NULL`,
     buildCollectionIdInCond({ column: 'dd.collection_id', colChunk }),
     afterCollectionId !== undefined
       ? sql<SqlBool>`\`dd\`.\`collection_id\` > ${afterCollectionId}`
@@ -599,20 +602,18 @@ const buildChunkUnionSubquery = ({
   return sql`(
     (SELECT ${workSelectCols}
      FROM ${sql.table(DATASET_DATAS_TABLE)} AS \`dd\`
-     INNER JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
+     LEFT JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
        ON \`dc\`.\`_id\` = \`dd\`.\`collection_id\`
       AND \`dc\`.\`team_id\` = ${scope.teamId}
       AND \`dc\`.\`dataset_id\` = ${scope.datasetId}
-      AND \`dc\`.\`delete_time\` IS NULL
      WHERE ${errWhere}${workOrderAndLimit})
     UNION
     (SELECT ${rebuildSelectCols}
      FROM ${sql.table(DATASET_DATAS_TABLE)} AS \`dd\`
-     INNER JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
+     LEFT JOIN ${sql.table(DATASET_COLLECTIONS_TABLE)} AS \`dc\`
        ON \`dc\`.\`_id\` = \`dd\`.\`collection_id\`
       AND \`dc\`.\`team_id\` = ${scope.teamId}
       AND \`dc\`.\`dataset_id\` = ${scope.datasetId}
-      AND \`dc\`.\`delete_time\` IS NULL
      WHERE ${rebuildWhere}${rebuildOrderAndLimit})
     UNION
     (SELECT ${workSelectCols}
@@ -630,7 +631,7 @@ const buildChunkUnionSubquery = ({
 /**
  * 跨集合训练异常只读 CQRS 视图的 OceanBase（Kysely + mysql2）仓储实现。
  *
- * - 软删排除与暂停判定全程下推 SQL（`INNER JOIN` / `STRAIGHT_JOIN` `dataset_collections`），零跨批集合 ID 内存留存；
+ * - 软删排除与暂停判定全程下推 SQL（显式失败 `LEFT JOIN` + `WHERE dc.delete_time IS NULL`，暂停分支 `STRAIGHT_JOIN` `dataset_collections`），零跨批集合 ID 内存留存；
  * - 同一来源的可互转状态（失败 / 暂停 / 重建失败）通过单条 `UNION` 在同一语句 MVCC 快照内完成计数、分组与选页，消除并发重复占槽与双计；
  * - 分块回表经单条 `LEFT JOIN dataset_data_indexes` 在同一快照还原正文与索引，并复用 `sqlIndexedBinaryEq` / `sqlIndexedBinaryIn` NO-PAD 谓词。
  */
@@ -1126,7 +1127,8 @@ export class OceanBaseDatasetTrainingErrorRepository
   }
 
   /**
-   * 按摘要 ID 回表并在 SQL 中联查 `dataset_collections` 复核软删与实时暂停状态：
+   * 按摘要 ID 回表并在 SQL 中 `LEFT JOIN` 同范围 `dataset_collections` 复核软删与实时暂停状态：
+   * - 已软删父行通过 `WHERE dc.delete_time IS NULL` 排除，缺失父行的显式失败历史残留仍保留（暂停分支要求父行存在）；
    * - 已在摘要与回表之间恢复正常的记录会被自然过滤，避免产出无错误无暂停原因或 `mode=unknown` 的幽灵项；
    * - 分块与回退子索引经单条 `LEFT JOIN dataset_data_indexes` 在同一快照读取并按 `seq` 还原。
    */
@@ -1219,12 +1221,11 @@ export class OceanBaseDatasetTrainingErrorRepository
       if (idChunk === undefined || idChunk.length === 0) continue;
       const rows = await executor
         .selectFrom(`${DATASET_QA_TRAININGS_TABLE} as qa`)
-        .innerJoin(`${DATASET_COLLECTIONS_TABLE} as dc`, (join) =>
+        .leftJoin(`${DATASET_COLLECTIONS_TABLE} as dc`, (join) =>
           join
             .onRef('dc._id', '=', 'qa.collection_id')
             .on('dc.team_id', '=', scope.teamId)
             .on('dc.dataset_id', '=', scope.datasetId)
-            .on('dc.delete_time', 'is', null)
         )
         .select([
           'qa._id',
@@ -1244,6 +1245,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         ])
         .where('qa.team_id', '=', scope.teamId)
         .where('qa.dataset_id', '=', scope.datasetId)
+        .where('dc.delete_time', 'is', null)
         .where('qa._id', 'in', idChunk)
         .where((eb) =>
           eb.or([
@@ -1296,12 +1298,11 @@ export class OceanBaseDatasetTrainingErrorRepository
       if (idChunk === undefined || idChunk.length === 0) continue;
       const joinedRows = await executor
         .selectFrom(`${DATASET_DATAS_TABLE} as d`)
-        .innerJoin(`${DATASET_COLLECTIONS_TABLE} as dc`, (join) =>
+        .leftJoin(`${DATASET_COLLECTIONS_TABLE} as dc`, (join) =>
           join
             .onRef('dc._id', '=', 'd.collection_id')
             .on('dc.team_id', '=', scope.teamId)
             .on('dc.dataset_id', '=', scope.datasetId)
-            .on('dc.delete_time', 'is', null)
         )
         .leftJoin(`${DATASET_DATA_INDEXES_TABLE} as idx`, (join) =>
           join
@@ -1347,6 +1348,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         ])
         .where('d.team_id', '=', scope.teamId)
         .where('d.dataset_id', '=', scope.datasetId)
+        .where('dc.delete_time', 'is', null)
         .where('d._id', 'in', idChunk)
         .where((eb) =>
           eb.or([
