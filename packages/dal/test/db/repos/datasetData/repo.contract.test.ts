@@ -7,7 +7,10 @@ import {
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import {
+  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  MAX_MONGO_INSERT_CHUNK_SIZE
+} from '@fastgpt/dal/db/mongo/query';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
 import { getDbRuntime } from '../../../../db/runtime';
@@ -907,6 +910,186 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
     expect(synonyms).toHaveLength(total);
   }, 60_000);
+
+  it('deduplicates chunks matched across findRecallItemsByVectorIds batches and normalizes listDeletionBatch datasetId to lowercase', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const lowercaseDatasetId = 'abcdef0123456789abcdef01';
+    const uppercaseDatasetId = lowercaseDatasetId.toUpperCase();
+    const collectionId = createEntityId();
+
+    const [multiVectorDoc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId: lowercaseDatasetId,
+          collectionId,
+          q: 'cross-batch chunk',
+          indexes: [
+            { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-cross-a', text: 'a' },
+            { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-cross-b', text: 'b' }
+          ]
+        }
+      ]
+    });
+
+    const crossBatchVectorIds = Array.from(
+      { length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 },
+      (_, index) => `vec-padding-${index}`
+    );
+    crossBatchVectorIds[0] = 'vec-cross-a';
+    crossBatchVectorIds[DEFAULT_MONGO_INSERT_CHUNK_SIZE] = 'vec-cross-b';
+
+    const recalled = await repo.findRecallItemsByVectorIds({
+      teamId,
+      datasetIds: [lowercaseDatasetId],
+      collectionIds: [collectionId],
+      vectorIds: crossBatchVectorIds
+    });
+    expect(recalled).toHaveLength(1);
+    expect(recalled[0]?._id).toBe(multiVectorDoc._id);
+
+    for (const collectionIds of [[collectionId.toUpperCase()], 'all'] as const) {
+      const rows = await repo.listDeletionBatch({
+        teamId,
+        datasetId: uppercaseDatasetId,
+        collectionIds
+      });
+      expect(rows).toHaveLength(1);
+      expect('invalidCollectionId' in rows[0]!).toBe(false);
+      if (!('invalidCollectionId' in rows[0]!)) {
+        expect(rows[0]!.datasetId).toBe(lowercaseDatasetId);
+        expect(rows[0]!.collectionId).toBe(collectionId);
+      }
+    }
+  });
+
+  it('returns matched semantics (1 on same-ms idempotent replay, 0 on mismatch) across save methods', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const sameTime = new Date('2026-08-01T00:00:00.123Z');
+    const staleTime = new Date('2026-08-01T00:00:00.124Z');
+    const missingId = createEntityId();
+
+    const systemIndex = {
+      type: DatasetDataIndexTypeEnum.default,
+      dataId: 'vec-sys-same-ms',
+      text: 'sys'
+    };
+    const customIndex = {
+      type: DatasetDataIndexTypeEnum.custom,
+      dataId: 'vec-custom-same-ms',
+      text: 'custom'
+    };
+
+    const [doc] = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          q: 'same-ms q',
+          a: 'same-ms a',
+          indexes: [customIndex, systemIndex],
+          updateTime: sameTime
+        }
+      ]
+    });
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(
+        await repo.updateContentAndIndexes({
+          id: doc._id,
+          q: 'same-ms q',
+          a: 'same-ms a',
+          indexes: [customIndex, systemIndex],
+          expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
+          expectedUpdateTime: sameTime,
+          updateTime: sameTime
+        })
+      ).toBe(1);
+      expect(
+        await repo.updateSystemIndexesAndContent({
+          id: doc._id,
+          q: 'same-ms q',
+          a: 'same-ms a',
+          replaceAllIndexes: false,
+          nextIndexes: [systemIndex],
+          expectedVectorIds: ['vec-sys-same-ms'],
+          expectedUpdateTime: sameTime,
+          updateTime: sameTime
+        })
+      ).toBe(1);
+      expect(
+        await repo.updateSystemIndexesAndContent({
+          id: doc._id,
+          q: 'same-ms q',
+          a: 'same-ms a',
+          replaceAllIndexes: true,
+          nextIndexes: [customIndex, systemIndex],
+          expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
+          expectedUpdateTime: sameTime,
+          updateTime: sameTime
+        })
+      ).toBe(1);
+      expect(
+        await repo.replaceCustomIndex({
+          id: doc._id,
+          oldVectorId: 'vec-custom-same-ms',
+          newIndex: customIndex,
+          expectedUpdateTime: sameTime,
+          updateTime: sameTime
+        })
+      ).toBe(1);
+    }
+
+    // 错版本、错向量快照及缺失记录均返回 0。
+    expect(
+      await repo.updateContentAndIndexes({
+        id: doc._id,
+        q: 'same-ms q',
+        a: 'same-ms a',
+        indexes: [customIndex, systemIndex],
+        expectedVectorIds: ['vec-custom-same-ms', 'vec-sys-same-ms'],
+        expectedUpdateTime: staleTime,
+        updateTime: sameTime
+      })
+    ).toBe(0);
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: doc._id,
+        q: 'same-ms q',
+        a: 'same-ms a',
+        replaceAllIndexes: false,
+        nextIndexes: [systemIndex],
+        expectedVectorIds: ['vec-wrong'],
+        expectedUpdateTime: sameTime,
+        updateTime: sameTime
+      })
+    ).toBe(0);
+    expect(
+      await repo.replaceCustomIndex({
+        id: doc._id,
+        oldVectorId: 'vec-missing',
+        newIndex: customIndex,
+        expectedUpdateTime: sameTime,
+        updateTime: sameTime
+      })
+    ).toBe(0);
+    expect(
+      await repo.replaceCustomIndex({
+        id: missingId,
+        oldVectorId: 'vec-custom-same-ms',
+        newIndex: customIndex,
+        expectedUpdateTime: sameTime,
+        updateTime: sameTime
+      })
+    ).toBe(0);
+  });
 
   it('supports quote window pagination, listPage search, and AbortSignal cursor cancellation', async () => {
     const teamId = createEntityId();

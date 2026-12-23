@@ -672,6 +672,7 @@ export type DatasetDataRepository = {
     params: { id: string } & DbReadOptions
   ) => Promise<DatasetDataRebuildSnapshotDTO | null>;
 
+  /** 按向量 ID 批查召回分块；同一分块跨批命中时按 `_id` 去重，仅返回一次（保留首次出现顺序）。 */
   findRecallItemsByVectorIds: (
     params: {
       teamId: string;
@@ -801,6 +802,7 @@ export type DatasetDataRepository = {
     collectionId: string;
     vectorIds: string[];
   }) => Promise<string[]>;
+  /** 按批次读取待删分块及关联向量 ID；返回 DTO 的 `datasetId` 统一归一化为小写 24-hex `EntityId`。 */
   listDeletionBatch: (
     params: {
       teamId: string;
@@ -1068,6 +1070,7 @@ export type DatasetDataRepository = {
     params: { items: readonly CreateDatasetDataWriteInput[] } & DbWriteOptions
   ) => Promise<DatasetDataDTO[]>;
 
+  /** 更新正文与索引；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），失配或记录不存在返回 `0`。 */
   updateContentAndIndexes: (
     params: {
       id: string;
@@ -1099,6 +1102,7 @@ export type DatasetDataRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /** 更新系统索引与正文；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），失配或记录不存在返回 `0`。 */
   updateSystemIndexesAndContent: (
     params: {
       id: string;
@@ -1117,6 +1121,7 @@ export type DatasetDataRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /** 替换指定自定义索引；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），失配、目标向量缺失或记录不存在返回 `0`。 */
   replaceCustomIndex: (
     params: {
       id: string;
