@@ -63,9 +63,7 @@ export type DatasetParamsModalFormType = Omit<
   'collectionFilterMatch'
 > & {
   collectionFilterMatch?:
-    | AppDatasetSearchParamsType['collectionFilterMatch']
-    | ReferenceItemValueType
-    | [];
+    AppDatasetSearchParamsType['collectionFilterMatch'] | ReferenceItemValueType | [];
 };
 
 /** 提交前移除旧模型标识并归一化候选数，兼容清空或隐藏的数字字段。 */
@@ -164,7 +162,12 @@ const DatasetParamsModal = ({
   const rerankWeightWatch = watch('rerankWeight');
   const rerankCandidateNumWatch = watch('rerankCandidateNum');
   const collectionFilterMatchWatch = watch('collectionFilterMatch');
-  const isTagFilterOpen = isDatasetTagFilterOpen(collectionFilterMatchWatch);
+  const isAutoTagFilter =
+    Boolean(collectionFilterMatchWatch) &&
+    typeof collectionFilterMatchWatch === 'object' &&
+    !Array.isArray(collectionFilterMatchWatch) &&
+    (collectionFilterMatchWatch as { mode?: unknown }).mode === 'auto';
+  const isTagFilterOpen = isDatasetTagFilterOpen(collectionFilterMatchWatch) || isAutoTagFilter;
   const isTagFilterReference = canSwitchTagFilterMode && Array.isArray(collectionFilterMatchWatch);
   const stringTagFilterReferenceList = useMemo(
     () => filterTagFilterReferenceList(tagFilterReferenceList, [WorkflowIOValueTypeEnum.string]),
@@ -526,11 +529,13 @@ const DatasetParamsModal = ({
                       onChange={(event) => {
                         setValue(
                           'collectionFilterMatch',
-                          getNextDatasetTagFilterValue({
-                            value: getValues('collectionFilterMatch'),
-                            isReference: isTagFilterReference,
-                            open: event.target.checked
-                          }),
+                          event.target.checked
+                            ? getNextDatasetTagFilterValue({
+                                value: getValues('collectionFilterMatch'),
+                                isReference: isTagFilterReference,
+                                open: true
+                              })
+                            : undefined,
                           { shouldDirty: true }
                         );
                       }}
@@ -546,22 +551,30 @@ const DatasetParamsModal = ({
                         )}
                         <NodeInputSelect
                           renderTypeList={[
+                            FlowNodeInputTypeEnum.off,
+                            FlowNodeInputTypeEnum.datasetTagFilterAuto,
                             FlowNodeInputTypeEnum.datasetTagFilter,
                             FlowNodeInputTypeEnum.reference
                           ]}
                           selectedType={
-                            isTagFilterReference
-                              ? FlowNodeInputTypeEnum.reference
-                              : FlowNodeInputTypeEnum.datasetTagFilter
+                            isAutoTagFilter
+                              ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+                              : isTagFilterReference
+                                ? FlowNodeInputTypeEnum.reference
+                                : FlowNodeInputTypeEnum.datasetTagFilter
                           }
                           onChange={(nextType) => {
                             setValue(
                               'collectionFilterMatch',
-                              getNextDatasetTagFilterValue({
-                                value: getValues('collectionFilterMatch'),
-                                isReference: nextType === FlowNodeInputTypeEnum.reference,
-                                open: true
-                              }),
+                              nextType === FlowNodeInputTypeEnum.off
+                                ? undefined
+                                : nextType === FlowNodeInputTypeEnum.datasetTagFilterAuto
+                                  ? { logic: 'AND', mode: 'auto', conditions: [] }
+                                  : getNextDatasetTagFilterValue({
+                                      value: getValues('collectionFilterMatch'),
+                                      isReference: nextType === FlowNodeInputTypeEnum.reference,
+                                      open: true
+                                    }),
                               { shouldDirty: true }
                             );
                           }}

@@ -98,6 +98,11 @@ const RenderList: Record<
       import('./templates/DatasetTagFilter').then((mod) => mod.DatasetTagFilterLogic)
     )
   },
+  [FlowNodeInputTypeEnum.datasetTagFilterAuto]: {
+    Component: dynamic(() =>
+      import('./templates/DatasetTagFilter').then((mod) => mod.DatasetTagFilterAutoTip)
+    )
+  },
 
   [FlowNodeInputTypeEnum.agentGenerated]: undefined,
   [FlowNodeInputTypeEnum.customVariable]: undefined,
@@ -181,6 +186,14 @@ const RenderInput = ({
   }, [feConfigs?.isPlus, flowInputList]);
 
   const filterInputs = useMemoEnhance(() => {
+    const collectionFilter = flowInputList.find(
+      (input) => input.key === NodeInputKeyEnum.collectionFilterMatch
+    );
+    const isAutoCollectionFilter =
+      collectionFilter?.value &&
+      typeof collectionFilter.value === 'object' &&
+      !Array.isArray(collectionFilter.value) &&
+      (collectionFilter.value as { mode?: unknown }).mode === 'auto';
     return filterProInputs.filter((input) => {
       const renderType = getSelectedInputRenderType(input);
       const isDynamic = !!input.canEdit;
@@ -191,6 +204,10 @@ const RenderInput = ({
         input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden)
       )
         return false;
+
+      if (input.key === NodeInputKeyEnum.collectionFilterModelId && !isAutoCollectionFilter) {
+        return false;
+      }
 
       if (
         input.key === NodeInputKeyEnum.skills &&
@@ -208,7 +225,7 @@ const RenderInput = ({
 
       return true;
     });
-  }, [canUseSandbox, filterProInputs]);
+  }, [canUseSandbox, filterProInputs, flowInputList]);
 
   return (
     <>
@@ -260,7 +277,11 @@ const RenderInput = ({
           const isFilterOpen =
             !isCollectionFilter ||
             datasetSearchUsesLegacyFilter(filterProInputs) ||
-            isDatasetTagFilterOpen(renderInput.value);
+            isDatasetTagFilterOpen(renderInput.value) ||
+            (renderInput.value &&
+              typeof renderInput.value === 'object' &&
+              !Array.isArray(renderInput.value) &&
+              (renderInput.value as { mode?: unknown }).mode === 'auto');
           const LableRightComponent = isCollectionFilter
             ? RenderList[FlowNodeInputTypeEnum.datasetTagFilter]?.LableRightComponent
             : isDatasetSelect

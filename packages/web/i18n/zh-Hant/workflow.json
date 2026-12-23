@@ -417,5 +417,8 @@
   "workflow_builder_preview_cancel": "取消本次搭建",
   "workflow_builder_preview_revise_placeholder": "請說明需要調整的節點或流程",
   "workflow_builder_preview_pending": "待確認",
-  "workflow_builder_preview_flow": "流程預覽"
-}
+  "workflow_builder_preview_flow": "流程預覽",
+  "collection_filter_model": "標籤模型",
+  "collection_filter_model_tip": "根據用戶問題自動生成標籤過濾條件的模型",
+  "tag_filter_auto_tip": "根據用戶問題自動生成標籤過濾條件"
+}\n

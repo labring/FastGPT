@@ -417,5 +417,8 @@
   "workflow_builder_preview_cancel": "Cancel this build",
   "workflow_builder_preview_revise_placeholder": "Describe the nodes or logic to change",
   "workflow_builder_preview_pending": "Awaiting confirmation",
-  "workflow_builder_preview_flow": "Workflow preview"
-}
+  "workflow_builder_preview_flow": "Workflow preview",
+  "collection_filter_model": "Tag model",
+  "collection_filter_model_tip": "Model used to generate tag filter conditions from the user question",
+  "tag_filter_auto_tip": "Generate tag filter conditions from the user question"
+}\n

@@ -21,6 +21,7 @@ import { resolveReadableCollectionIds } from '../../../../../../../support/permi
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
+import { extractMetadataFilter } from '../../../../../../ai/functions/metadataFilter';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
@@ -322,6 +323,46 @@ export const dispatchAgentDatasetSearch = async ({
       vlmModel: vlmModelData
     });
 
+    let effectiveCollectionFilterMatch = formatCollectionFilterMatchParam({
+      value: datasetParams.collectionFilterMatch
+    });
+    let autoCollectionFilterMatch:
+      | {
+          logic: 'AND' | 'OR';
+          mode: 'auto';
+          conditions: unknown[];
+          filterTime?: number;
+        }
+      | undefined;
+    if (
+      datasetParams.collectionFilterMatch &&
+      typeof datasetParams.collectionFilterMatch === 'object' &&
+      !Array.isArray(datasetParams.collectionFilterMatch) &&
+      (datasetParams.collectionFilterMatch as { mode?: unknown }).mode === 'auto'
+    ) {
+      try {
+        const extracted = await extractMetadataFilter({
+          query: query || userQuery || '',
+          datasetIds: resolvedDatasetIds,
+          model: llmModel,
+          teamId,
+          userKey,
+          signal: stopSignal
+        });
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted) {
+          autoCollectionFilterMatch = {
+            ...extracted.value,
+            mode: 'auto',
+            filterTime: extracted.seconds
+          };
+        }
+      } catch (error) {
+        logger.warn('Automatic collection filter failed open', { error });
+        effectiveCollectionFilterMatch = undefined;
+      }
+    }
+
     const searchData: DefaultSearchDatasetDataProps = {
       histories: [],
       teamId,
@@ -354,6 +395,7 @@ export const dispatchAgentDatasetSearch = async ({
       collectionFilterMatch: formatCollectionFilterMatchParam({
         value: datasetParams.collectionFilterMatch
       }),
+      collectionFilterMatch: effectiveCollectionFilterMatch,
       readableCollectionIdList,
       metadataFilterEnabled: isProVersion(),
       userKey,
@@ -504,7 +546,8 @@ export const dispatchAgentDatasetSearch = async ({
       quoteList: searchResults,
       // 融合候选集快照：检索层仅在重排开启且 RETRIEVAL_RESULTS_LIMIT > 0 时产出。
       // Agent 原样透出，与原生检索节点保持同一份「召回 vs 重排」对比语义。
-      ...(retrievalResults?.length ? { retrievalResults } : {})
+      ...(retrievalResults?.length ? { retrievalResults } : {}),
+      ...(autoCollectionFilterMatch ? { collectionFilterMatch: autoCollectionFilterMatch } : {})
     };
 
     return {

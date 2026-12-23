@@ -133,6 +133,16 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
   );
 };
 
+/** Automatic mode stores only a marker and lets the engine generate conditions at runtime. */
+export const DatasetTagFilterAutoTip = () => {
+  const { t } = useTranslation();
+  return (
+    <Button variant={'link'} size={'sm'} pointerEvents={'none'}>
+      {t('workflow:tag_filter_auto_tip')}
+    </Button>
+  );
+};
+
 /** 标题右侧组件：旧版显示升级按钮；新版显示开启/关闭按钮 */
 export const DatasetTagFilterLogic = React.memo(function DatasetTagFilterLogic({
   item,

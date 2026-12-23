@@ -211,6 +211,7 @@ export enum NodeInputKeyEnum {
   datasetSearchInput = 'datasetSearchInput',
   collectionFilterVersion = 'collectionFilterVersion',
   collectionFilterMatch = 'collectionFilterMatch',
+  collectionFilterModelId = 'collectionFilterModelId',
   authTmbId = 'authTmbId',
 
   // concat dataset

@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "该第三方知识库不支持查看分块内容",
   "external_chunk_not_found": "该分块在第三方知识库中已不存在",
   "external_chunk_unavailable": "外部知识库插件或配置不可用，无法读取分块",
-  "external_chunk_load_failed": "分块加载失败，请稍后重试"
-}
+  "external_chunk_load_failed": "分块加载失败，请稍后重试",
+  "auto_generated_tag_filter": "自动生成标签过滤"
+}\n

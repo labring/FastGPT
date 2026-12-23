@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "該第三方知識庫不支援檢視分塊內容",
   "external_chunk_not_found": "該分塊在第三方知識庫中已不存在",
   "external_chunk_unavailable": "外部知識庫外掛或設定不可用，無法讀取分塊",
-  "external_chunk_load_failed": "分塊載入失敗，請稍後重試"
-}
+  "external_chunk_load_failed": "分塊載入失敗，請稍後重試",
+  "auto_generated_tag_filter": "自動生成標籤過濾"
+}\n

@@ -15,6 +15,9 @@ import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
+import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
+import { getTeamModelHandle } from '../../../ai/model/catalog/service';
+import { extractMetadataFilter } from '../../../ai/functions/metadataFilter';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import {
   filterExternalSearchDatasets,
@@ -23,7 +26,11 @@ import {
 import { createDatasetSearchUsageCollector } from '../../../dataset/search/usage';
 import { filterDatasetsByTmbId } from '../../../dataset/utils';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
-import { isWorkflowResourceError, loadWorkflowDatasetResources } from '../../resource/service';
+import {
+  isWorkflowResourceError,
+  loadWorkflowDatasetResources,
+  loadWorkflowModelResource
+} from '../../resource/service';
 import { getNodeErrResponse } from '../utils';
 import { resolveWorkflowDatasetSearchModels } from './models';
 import {
@@ -50,7 +57,8 @@ type DatasetSearchProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.datasetSearchRerankWeight]?: number;
   [NodeInputKeyEnum.datasetSearchRerankCandidateNum]?: number;
 
-  [NodeInputKeyEnum.collectionFilterMatch]: string;
+  [NodeInputKeyEnum.collectionFilterMatch]: unknown;
+  [NodeInputKeyEnum.collectionFilterModelId]?: string;
   [NodeInputKeyEnum.authTmbId]?: boolean;
 
   [NodeInputKeyEnum.datasetSearchUsingExtensionQuery]: boolean;
@@ -98,6 +106,7 @@ export const dispatchDatasetSearch = async (
       datasetSearchInput = [],
       authTmbId = false,
       collectionFilterMatch,
+      collectionFilterModelId,
       searchMode,
       embeddingWeight,
       usingReRank,
@@ -217,6 +226,50 @@ export const dispatchDatasetSearch = async (
       vlmModel
     });
 
+    let effectiveCollectionFilterMatch: string | undefined =
+      typeof collectionFilterMatch === 'string' ? collectionFilterMatch : undefined;
+    let autoCollectionFilterMatch:
+      | {
+          logic: 'AND' | 'OR';
+          mode: 'auto';
+          conditions: unknown[];
+          filterTime?: number;
+        }
+      | undefined;
+    if (
+      collectionFilterMatch &&
+      typeof collectionFilterMatch === 'object' &&
+      (collectionFilterMatch as { mode?: unknown }).mode === 'auto'
+    ) {
+      try {
+        const modelHandle = await getTeamModelHandle({ teamId });
+        const filterModel = await loadWorkflowModelResource({
+          appTeamId: teamId,
+          userInfo,
+          modelId: collectionFilterModelId,
+          modelHandle
+        });
+        const extracted = await extractMetadataFilter({
+          query: textQueries.join('\n'),
+          datasetIds: resolvedDatasetIds,
+          model: filterModel,
+          teamId,
+          userKey: externalProvider.openaiAccount,
+          signal: WorkflowContext.getStore()?.stopSignal
+        });
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted) {
+          autoCollectionFilterMatch = {
+            ...extracted.value,
+            mode: 'auto',
+            filterTime: extracted.seconds
+          };
+        }
+      } catch (error) {
+        logger.warn('Automatic collection filter failed open', { error });
+        effectiveCollectionFilterMatch = undefined;
+      }
+    }
     // start search（原生单/多 Embedding、单/多外部库及原生+外部混合库走统一多源召回管道）
     const {
       searchRes,
@@ -260,7 +313,7 @@ export const dispatchDatasetSearch = async (
       rerankModel: rerankModelData,
       rerankWeight: effectiveRerankWeight,
       rerankCandidateNum: effectiveRerankCandidateNum,
-      collectionFilterMatch,
+      collectionFilterMatch: effectiveCollectionFilterMatch,
       metadataFilterEnabled: isProVersion(),
       readableCollectionIdList,
       stopSignal: WorkflowContext.getStore()?.stopSignal,
@@ -370,6 +423,7 @@ export const dispatchDatasetSearch = async (
           reRankInputTokens
         }),
         searchUsingReRank,
+        ...(autoCollectionFilterMatch ? { collectionFilterMatch: autoCollectionFilterMatch } : {}),
         ...(childrenResponses.length > 0 ? { childrenResponses } : {}),
         // Results
         quoteList: searchRes,
