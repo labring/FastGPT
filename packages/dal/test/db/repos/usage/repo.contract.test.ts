@@ -1608,6 +1608,57 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(ownerByUsageId.get(idsA[idsA.length - 1])).toBe(teamA);
   });
 
+  it('keeps list and detail reads on the same snapshot during concurrent settlement', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const time = new Date();
+    const { _id: usageId } = await repo.create({
+      data: {
+        teamId,
+        appId: createEntityId(),
+        source: UsageSourceEnum.fastgpt,
+        time,
+        usageCategory: 'appRun',
+        usageSubcategory: 'online',
+        totalPoints: 1,
+        totalTokens: 5
+      }
+    });
+    await runInTransaction(
+      async (tx) => {
+        const page = await repo.findTeamPage({
+          teamId,
+          scope: { kind: 'all' },
+          dateStart: new Date(time.getTime() - 1000),
+          dateEnd: new Date(time.getTime() + 1000),
+          limit: 10,
+          offset: 0,
+          tx
+        });
+        expect(page.list[0]).toMatchObject({ _id: usageId, totalTokens: 5 });
+        await runInTransaction(
+          (writer) =>
+            repo.bulkIncrementPoints({
+              items: [
+                { teamId, usageId, totalPointsDelta: 1, totalTokensDelta: 5, touchTime: false }
+              ],
+              tx: writer
+            }),
+          { repos: [UsageRepoToken] }
+        );
+        expect(await repo.findTeamUsage({ teamId, usageId, tx })).toMatchObject({
+          totalPoints: 1,
+          totalTokens: 5
+        });
+      },
+      { repos: [UsageRepoToken], readConsistency: 'snapshot' }
+    );
+    expect(await repo.findTeamUsage({ teamId, usageId })).toMatchObject({
+      totalPoints: 2,
+      totalTokens: 10
+    });
+  });
+
   it('intersects categories and legacy sources across team list, count, export and dashboard', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId(),
