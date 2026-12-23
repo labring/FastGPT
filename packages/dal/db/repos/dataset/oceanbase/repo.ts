@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   sql,
   type Expression,
@@ -180,6 +181,7 @@ const FULL_SELECT_COLUMNS = [
   'collection_permission_task_enable',
   'vector_data_json',
   'api_dataset_server_json',
+  'external_dataset_config_json',
   'delete_time',
   'auto_sync',
   'sync_all',
@@ -209,7 +211,8 @@ const LIST_ITEM_COLUMNS = [
   'inherit_permission',
   'create_time',
   'update_time',
-  'api_dataset_server_json'
+  'api_dataset_server_json',
+  'external_dataset_config_json'
 ] as const;
 
 const MODEL_ISSUE_CANDIDATE_COLUMNS = [
@@ -238,7 +241,8 @@ const PERMISSION_UPDATE_LOCK_COLUMNS = [
   'chunk_settings_json',
   'collection_permission_enabled',
   'collection_permission_task_enable',
-  'api_dataset_server_json'
+  'api_dataset_server_json',
+  'external_dataset_config_json'
 ] as const;
 
 const COLLECTION_PERMISSION_STATE_COLUMNS = [
@@ -257,7 +261,8 @@ const SEARCH_TARGET_COLUMNS = [
   'vector_model_id',
   'vector_model',
   'vlm_model_id',
-  'vlm_model'
+  'vlm_model',
+  'external_dataset_config_json'
 ] as const;
 
 const EMBEDDING_SWITCH_WITH_LEGACY_COLUMNS = [
@@ -269,7 +274,8 @@ const EMBEDDING_SWITCH_WITH_LEGACY_COLUMNS = [
   'vector_model_id',
   'vector_model',
   'vlm_model_id',
-  'vlm_model'
+  'vlm_model',
+  'external_dataset_config_json'
 ] as const;
 
 const EMBEDDING_SWITCH_BATCH_COLUMNS = [
@@ -286,6 +292,23 @@ const parseOptionalJson = (raw: unknown): unknown => {
   const parsed = parseOceanBaseJsonColumn(raw);
   return parsed === null || parsed === undefined ? undefined : parsed;
 };
+
+/** 列表投影仅提取 pluginId，不透出加密密钥或其他配置字段（与 Mongo `'externalDatasetConfig.pluginId': 1` 1:1 对齐）。 */
+const extractExternalPluginIdOnly = (raw: unknown): Record<string, unknown> | undefined => {
+  const parsed = parseOptionalJson(raw);
+  if (parsed === undefined) {
+    return undefined;
+  }
+  if (!isPlainRecord(parsed)) {
+    return undefined;
+  }
+  return 'pluginId' in parsed ? { pluginId: parsed.pluginId } : {};
+};
+
+const computeExternalPluginIdHash = (pluginId: string | undefined): string | null =>
+  typeof pluginId === 'string' && pluginId.length > 0
+    ? createHash('sha256').update(pluginId, 'utf8').digest('hex')
+    : null;
 
 const parseRebuildTaskObject = (raw: unknown): Record<string, unknown> => {
   const parsed = parseOptionalJson(raw);
@@ -537,6 +560,7 @@ export class OceanBaseDatasetRepository
     collection_permission_task_enable: number | null;
     vector_data_json: unknown;
     api_dataset_server_json: unknown;
+    external_dataset_config_json: unknown;
     delete_time: Date | null;
     auto_sync: number | null;
     sync_all: number | null;
@@ -577,6 +601,7 @@ export class OceanBaseDatasetRepository
       ),
       vectorData: mapVectorDataColumn(row.vector_data_json),
       apiDatasetServer: parseOptionalJson(row.api_dataset_server_json),
+      externalDatasetConfig: parseOptionalJson(row.external_dataset_config_json),
       deleteTime: row.delete_time,
       autoSync: parseOceanBaseTinyIntBoolean(row.auto_sync),
       syncAll: parseOceanBaseTinyIntBoolean(row.sync_all),
@@ -608,6 +633,7 @@ export class OceanBaseDatasetRepository
     create_time: Date | null;
     update_time: Date | null;
     api_dataset_server_json: unknown;
+    external_dataset_config_json: unknown;
   }) {
     return {
       _id: row._id,
@@ -627,7 +653,8 @@ export class OceanBaseDatasetRepository
       inheritPermission: parseOceanBaseTinyIntBoolean(row.inherit_permission),
       createTime: row.create_time,
       updateTime: row.update_time,
-      apiDatasetServer: parseOptionalJson(row.api_dataset_server_json)
+      apiDatasetServer: parseOptionalJson(row.api_dataset_server_json),
+      externalDatasetConfig: extractExternalPluginIdOnly(row.external_dataset_config_json)
     };
   }
 
@@ -1498,7 +1525,7 @@ export class OceanBaseDatasetRepository
 
     let query = executor
       .selectFrom(DatasetTableName)
-      .select(['_id', 'avatar', 'name', 'vector_model_id', 'vector_model'])
+      .select(['_id', 'avatar', 'name', 'type', 'vector_model_id', 'vector_model'])
       .where('_id', '=', normalizedId)
       .where('delete_time', 'is', null);
     if (normalizedTeamId !== undefined) {
@@ -1511,6 +1538,7 @@ export class OceanBaseDatasetRepository
             _id: row._id,
             avatar: row.avatar,
             name: row.name,
+            type: row.type,
             vectorModelId: row.vector_model_id,
             vectorModel: row.vector_model
           },
@@ -1553,7 +1581,8 @@ export class OceanBaseDatasetRepository
             vectorModelId: row.vector_model_id,
             vectorModel: row.vector_model,
             vlmModelId: row.vlm_model_id,
-            vlmModel: row.vlm_model
+            vlmModel: row.vlm_model,
+            externalDatasetConfig: parseOptionalJson(row.external_dataset_config_json)
           },
           DatasetSearchTargetReadSchema
         )
@@ -2773,6 +2802,29 @@ export class OceanBaseDatasetRepository
     return Number(row?.cnt ?? 0);
   }
 
+  async countActiveByExternalPluginId({
+    pluginId,
+    tx,
+    useReadReplica
+  }: { pluginId: string } & DbReadOptions): Promise<number> {
+    const executor = this.readDb({ tx, useReadReplica });
+    if (!pluginId) {
+      return 0;
+    }
+    const pluginIdHash = createHash('sha256').update(pluginId, 'utf8').digest('hex');
+    const row = await executor
+      .selectFrom(DatasetTableName)
+      .select(sql<string>`COUNT(*)`.as('cnt'))
+      .where('type', '=', DatasetTypeEnum.externalDataset)
+      .where('external_plugin_id_hash', '=', pluginIdHash)
+      .where('delete_time', 'is', null)
+      .where(
+        sql<SqlBool>`JSON_TYPE(JSON_EXTRACT(${sql.ref('external_dataset_config_json')}, '$.pluginId')) = 'STRING' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(${sql.ref('external_dataset_config_json')}, '$.pluginId')) AS BINARY) = ${sqlOceanBaseBinary(pluginId)}`
+      )
+      .executeTakeFirst();
+    return Number(row?.cnt ?? 0);
+  }
+
   async findPermissionSyncContext({
     datasetId,
     teamId,
@@ -3222,7 +3274,8 @@ export class OceanBaseDatasetRepository
                 collectionPermissionTask: mapCollectionPermissionTaskDirection(
                   row.collection_permission_task_enable
                 ),
-                apiDatasetServer: parseOptionalJson(row.api_dataset_server_json)
+                apiDatasetServer: parseOptionalJson(row.api_dataset_server_json),
+                externalDatasetConfig: parseOptionalJson(row.external_dataset_config_json)
               },
               DatasetPermissionUpdateLockReadSchema
             )
@@ -3707,7 +3760,7 @@ export class OceanBaseDatasetRepository
     for (const chunk of this.chunkBatch(validIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       const rows = await executor
         .selectFrom(DatasetTableName)
-        .select(['_id', 'vector_model_id', 'vector_model'])
+        .select(['_id', 'type', 'vector_model_id', 'vector_model'])
         .where('_id', 'in', chunk)
         .where('team_id', '=', normalizedTeamId)
         .where('delete_time', 'is', null)
@@ -3716,6 +3769,7 @@ export class OceanBaseDatasetRepository
         ...this.parseList(
           rows.map((row) => ({
             _id: row._id,
+            type: row.type,
             vectorModelId: row.vector_model_id,
             vectorModel: row.vector_model
           })),
@@ -4601,6 +4655,8 @@ export class OceanBaseDatasetRepository
       sync_scope_version: 0,
       vector_data_json: null,
       api_dataset_server_json: parsed.apiDatasetServer ?? null,
+      external_dataset_config_json: parsed.externalDatasetConfig ?? null,
+      external_plugin_id_hash: computeExternalPluginIdHash(parsed.externalDatasetConfig?.pluginId),
       delete_time: parsed.deleteTime ?? null,
       auto_sync: parsed.autoSync === undefined ? null : parsed.autoSync ? 1 : 0,
       next_sync_at: nextSyncAt,
@@ -4632,6 +4688,7 @@ export class OceanBaseDatasetRepository
       chunk_settings_json: serializeJsonOrNull(parsed.chunkSettings),
       sangfor_file_parse_config_json: serializeJsonOrNull(parsed.sangforFileParseConfig),
       api_dataset_server_json: serializeJsonOrNull(parsed.apiDatasetServer),
+      external_dataset_config_json: serializeJsonOrNull(parsed.externalDatasetConfig),
       external_read_url: sqlOceanBaseNullableUtf8Bin(returnRow.external_read_url)
     };
 
@@ -4747,6 +4804,12 @@ export class OceanBaseDatasetRepository
         const base = isPlainRecord(parsedCurrent) ? parsedCurrent : {};
         const merged = applyNestedServerPatch(base, parsed.apiDatasetServerPatch);
         updateSet.api_dataset_server_json = sqlOceanBaseJson(merged);
+      }
+      if (parsed.externalDatasetConfig !== undefined) {
+        updateSet.external_dataset_config_json = sqlOceanBaseJson(parsed.externalDatasetConfig);
+        updateSet.external_plugin_id_hash = computeExternalPluginIdHash(
+          parsed.externalDatasetConfig.pluginId
+        );
       }
       return updateSet;
     };

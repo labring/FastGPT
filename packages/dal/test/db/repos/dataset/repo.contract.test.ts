@@ -1066,6 +1066,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(chunkedIndexRefs.find((row) => row._id === chunkDocId)).toEqual({
       _id: chunkDocId,
+      type: DatasetTypeEnum.dataset,
       vectorModelId: chunkModelId
     });
   });
@@ -1164,6 +1165,124 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(scanExistingSlash.map((r) => r._id)).toEqual([slashDs._id]);
     expect(scanExistingPlain.map((r) => r._id)).toEqual([plainDs._id]);
     expect(scanExistingPlainSpace).toEqual([]);
+  });
+
+  it('supports externalDatasetConfig persistence, narrow projections, exact countActiveByExternalPluginId, and foreign-tx guard', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const backslashPluginId = 'official/dify\\v1';
+    const created = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.externalDataset,
+        name: 'External Dify KB',
+        externalDatasetConfig: {
+          pluginId: backslashPluginId,
+          source: 'system',
+          remoteDatasetId: 'remote-ds-1',
+          remoteDatasetName: 'Remote Docs',
+          secrets: {
+            baseUrl: 'https://api.dify.ai/v1',
+            apiKey: { secret: 'enc\\cipher+1' }
+          }
+        }
+      }
+    });
+    const deletedExt = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.externalDataset,
+        name: 'External Dify Deleted',
+        externalDatasetConfig: {
+          pluginId: backslashPluginId,
+          source: 'system',
+          remoteDatasetId: 'remote-ds-2'
+        }
+      }
+    });
+    await repo.markDeleted({ teamId, datasetIds: [deletedExt._id] });
+
+    // Full read & narrow projections
+    const foundFull = await repo.findById({ id: created._id, teamId });
+    expect(foundFull?.externalDatasetConfig).toEqual({
+      pluginId: backslashPluginId,
+      source: 'system',
+      remoteDatasetId: 'remote-ds-1',
+      remoteDatasetName: 'Remote Docs',
+      secrets: {
+        baseUrl: 'https://api.dify.ai/v1',
+        apiKey: { secret: 'enc\\cipher+1' }
+      }
+    });
+
+    const detailRef = await repo.findActiveDetailRefById({ id: created._id, teamId });
+    expect(detailRef?.type).toBe(DatasetTypeEnum.externalDataset);
+
+    const searchTarget = await repo.findActiveSearchTargetById({
+      datasetId: created._id,
+      teamId
+    });
+    expect(searchTarget?.externalDatasetConfig?.pluginId).toBe(backslashPluginId);
+    expect(searchTarget?.externalDatasetConfig?.remoteDatasetId).toBe('remote-ds-1');
+
+    const indexRefs = await repo.listActiveIndexModelRefsByIds({
+      teamId,
+      datasetIds: [created._id]
+    });
+    expect(indexRefs).toEqual([{ _id: created._id, type: DatasetTypeEnum.externalDataset }]);
+
+    // List item projection exposes pluginId only (no secrets)
+    const listPage = await repo.findActivePageForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' },
+      offset: 0,
+      limit: 10
+    });
+    const listedExt = listPage.list.find((item) => item._id === created._id);
+    expect(listedExt?.externalDatasetConfig).toEqual({ pluginId: backslashPluginId });
+
+    // Lock for permission update returns externalDatasetConfig
+    const locked = await repo.lockPermissionUpdateState({ teamId, datasetId: created._id });
+    expect(locked?.externalDatasetConfig?.remoteDatasetId).toBe('remote-ds-1');
+
+    // Exact match countActiveByExternalPluginId (excludes soft-deleted, trailing-space, empty)
+    expect(await repo.countActiveByExternalPluginId({ pluginId: backslashPluginId })).toBe(1);
+    expect(await repo.countActiveByExternalPluginId({ pluginId: `${backslashPluginId} ` })).toBe(0);
+    expect(await repo.countActiveByExternalPluginId({ pluginId: '' })).toBe(0);
+
+    // updateConfigById syncs both externalDatasetConfig JSON and plugin index hash
+    const updatedPluginId = 'official/ragflow';
+    expect(
+      await repo.updateConfigById({
+        id: created._id,
+        data: {
+          externalDatasetConfig: {
+            pluginId: updatedPluginId,
+            source: 'system',
+            remoteDatasetId: 'remote-rf-1',
+            remoteDatasetName: 'RAGFlow Docs',
+            secrets: { baseUrl: 'https://ragflow.example.com', apiKey: { secret: 'enc-2' } }
+          }
+        }
+      })
+    ).toBe(true);
+    expect(await repo.countActiveByExternalPluginId({ pluginId: backslashPluginId })).toBe(0);
+    expect(await repo.countActiveByExternalPluginId({ pluginId: updatedPluginId })).toBe(1);
+    const updated = await repo.findById({ id: created._id, teamId });
+    expect(updated?.externalDatasetConfig?.remoteDatasetId).toBe('remote-rf-1');
+
+    // Line-1 foreign-tx guard even when pluginId is empty
+    const foreignTx = createManagedDbSession({
+      dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    await expect(
+      repo.countActiveByExternalPluginId({ pluginId: '', tx: foreignTx })
+    ).rejects.toThrow(DbConfigurationError);
   });
 });
 
@@ -2634,6 +2753,20 @@ describe.each(obBackends)(
         }
       });
 
+      await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.externalDataset,
+          name: 'OB External Plugin Sample',
+          externalDatasetConfig: {
+            pluginId: 'official/dify',
+            source: 'system',
+            remoteDatasetId: 'ob-remote-1'
+          }
+        }
+      });
+
       await sql.raw(`ANALYZE TABLE \`${DatasetTableName}\``).execute(executor);
       await sql.raw(`ANALYZE TABLE \`${DatasetAncestorTableName}\``).execute(executor);
 
@@ -2789,6 +2922,13 @@ describe.each(obBackends)(
               parentIds: [rootFolder._id]
             });
             expect(result.map((row) => row._id)).toContain(childFolder._id);
+          }
+        },
+        {
+          name: 'countActiveByExternalPluginId',
+          expectedIndex: /fg_ds_ext_plugin_active/,
+          run: async () => {
+            expect(await repo.countActiveByExternalPluginId({ pluginId: 'official/dify' })).toBe(1);
           }
         }
       ];

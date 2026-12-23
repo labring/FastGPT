@@ -46,6 +46,8 @@ export type DatasetOceanBaseRow = {
   sync_scope_version: number;
   vector_data_json: ColumnType<unknown, string | null, string | null>;
   api_dataset_server_json: ColumnType<unknown, string | null, string | null>;
+  external_dataset_config_json: ColumnType<unknown, string | null, string | null>;
+  external_plugin_id_hash: string | null;
   delete_time: Date | null;
   is_deleted: Generated<number>;
   auto_sync: number | null;
@@ -126,6 +128,8 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   \`rebuild_task_updated_at\` DATETIME(3) NULL,
   \`vector_data_json\` JSON NULL,
   \`api_dataset_server_json\` JSON NULL,
+  \`external_dataset_config_json\` JSON NULL,
+  \`external_plugin_id_hash\` CHAR(64) NULL,
   \`delete_time\` DATETIME(3) NULL,
   \`is_deleted\` TINYINT(1) GENERATED ALWAYS AS (IF(\`delete_time\` IS NOT NULL, 1, 0)) STORED,
   \`auto_sync\` TINYINT(1) NULL,
@@ -150,7 +154,8 @@ export const DATASET_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`datasets\` (
   KEY \`fg_ds_autosync\` (\`auto_sync\`, \`delete_time\`, \`_id\`),
   KEY \`fg_ds_vec_model_l\` (\`vector_model_id_lower\`, \`_id\`),
   KEY \`fg_ds_agent_model_l\` (\`agent_model_id_lower\`, \`_id\`),
-  KEY \`fg_ds_vlm_model_l\` (\`vlm_model_id_lower\`, \`_id\`)
+  KEY \`fg_ds_vlm_model_l\` (\`vlm_model_id_lower\`, \`_id\`),
+  KEY \`fg_ds_ext_plugin_active\` (\`type\`, \`external_plugin_id_hash\`, \`delete_time\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
 
 /**
