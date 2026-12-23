@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { EntityIdStringSchema, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
-import { OceanBaseRepositoryBase, sqlOceanBaseBinary } from '../../../oceanbase/base';
+import { OceanBaseRepositoryBase, sqlBinaryEq } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import { EvaluationReadSchema } from '../../evaluation/repo.type';
 import type { EvaluationRecoveryCandidate, EvaluationRecoveryRepository } from '../repo.type';
@@ -104,9 +104,7 @@ export class OceanBaseEvaluationRecoveryRepository
           query = query.where('_id', '>', cursorId);
         }
         evalRows = await query
-          .where(
-            sql<boolean>`CAST(${sql.ref('error_message')} AS BINARY) = ${sqlOceanBaseBinary(params!.pausedError)}`
-          )
+          .where(sqlBinaryEq('error_message', params!.pausedError))
           .orderBy('_id', 'asc')
           .limit(RECOVERY_BATCH_SIZE)
           .execute();
@@ -153,12 +151,19 @@ export class OceanBaseEvaluationRecoveryRepository
             indexRows.map((row) => row._id)
           );
         if (params !== undefined) {
-          hydrateQuery = hydrateQuery.where(
-            sql<boolean>`(${sql.ref('error_message')} IS NULL OR OCTET_LENGTH(${sql.ref('error_message')}) = 0 OR CAST(${sql.ref('error_message')} AS BINARY) = ${sqlOceanBaseBinary(params.pausedError)})`
+          hydrateQuery = hydrateQuery.where((eb) =>
+            eb.or([
+              eb('error_message', 'is', null),
+              sql<boolean>`OCTET_LENGTH(${sql.ref('error_message')}) = 0`,
+              sqlBinaryEq('error_message', params.pausedError)
+            ])
           );
         } else {
-          hydrateQuery = hydrateQuery.where(
-            sql<boolean>`(${sql.ref('error_message')} IS NULL OR OCTET_LENGTH(${sql.ref('error_message')}) = 0)`
+          hydrateQuery = hydrateQuery.where((eb) =>
+            eb.or([
+              eb('error_message', 'is', null),
+              sql<boolean>`OCTET_LENGTH(${sql.ref('error_message')}) = 0`
+            ])
           );
         }
         const hydratedRows = await hydrateQuery.execute();

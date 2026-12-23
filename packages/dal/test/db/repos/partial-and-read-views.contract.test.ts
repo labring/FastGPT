@@ -357,6 +357,7 @@ describe.each(datasetErrorBackends)(
       const colChunkErr = createEntityId();
       const colDeleting = createEntityId();
       const colFolder = createEntityId();
+      const colTrailingFolder = createEntityId();
       const colTrailingSpace = createEntityId();
 
       // 0. 解析显式错误（含反斜杠、引号与 LIKE 通配符字符，验证 NO_BACKSLASH_ESCAPES 下无损读取）
@@ -439,7 +440,7 @@ describe.each(datasetErrorBackends)(
         indexErrorMsg: 'should be ignored'
       });
 
-      // 3. 分块最终失败项（draftIndexes 为 null 时回退 indexes，errorMsg 为 null 时归一化为空串）
+      // 3. 分块最终失败项（SQL NULL draft_indexes 回退 dataset_data_indexes，errorMsg 为 null 时归一化为空串）
       await insertCollection({
         _id: colChunkErr,
         teamId,
@@ -457,11 +458,10 @@ describe.each(datasetErrorBackends)(
         indexErrorMsg: null,
         q: 'chunk failed text',
         chunkIndex: 2,
-        draftIndexes: null,
         indexes: [{ type: 'custom', text: 'fallback child index text' }]
       });
 
-      // 4. 文件夹解析错误：total 计入，但 getCollectionPage.list 排除 folder
+      // 4. 文件夹解析错误：total 计入，但 getCollectionPage.list 排除 folder（尾空格 'folder ' 不得误排除）
       await insertCollection({
         _id: colFolder,
         teamId,
@@ -472,6 +472,17 @@ describe.each(datasetErrorBackends)(
         trainingStatus: 'active',
         trainingParseStatus: 'error',
         trainingParseErrorMsg: 'folder parse error'
+      });
+      await insertCollection({
+        _id: colTrailingFolder,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Trailing Space Folder',
+        type: `${DatasetCollectionTypeEnum.folder} `,
+        trainingStatus: 'active',
+        trainingParseStatus: 'error',
+        trainingParseErrorMsg: 'trailing space folder parse error'
       });
 
       // 5. 尾空格脏状态（PAD SPACE 防护：'error ' / 'paused_unpaid ' 不得误命中）
@@ -514,7 +525,7 @@ describe.each(datasetErrorBackends)(
         offset: 0,
         limit: 10
       });
-      expect(itemPage.total).toBe(6);
+      expect(itemPage.total).toBe(7);
 
       const parseErrItem = itemPage.items.find((item) => item.collectionId === colParseErr);
       expect(parseErrItem).toMatchObject({
@@ -555,7 +566,7 @@ describe.each(datasetErrorBackends)(
           offset: 999_999,
           limit: 10
         })
-      ).toEqual({ items: [], total: 6 });
+      ).toEqual({ items: [], total: 7 });
 
       const colPage = await repo.getCollectionPage({
         scope: { teamId, datasetId },
@@ -563,9 +574,9 @@ describe.each(datasetErrorBackends)(
         limit: 10,
         itemLimit: 5
       });
-      expect(colPage.total).toBe(6);
+      expect(colPage.total).toBe(7);
       expect(colPage.list.map((entry) => entry.collection._id).sort()).toEqual(
-        [colParseErr, colPaused, colPausedCapacity, colQaErr, colChunkErr].sort()
+        [colParseErr, colPaused, colPausedCapacity, colQaErr, colChunkErr, colTrailingFolder].sort()
       );
 
       // 显式直连主库读取路径同样工作
@@ -778,7 +789,10 @@ describe.each(datasetErrorBackends)(
       const collectionId = createEntityId();
       const unknownIndexChunkId = createEntityId();
       const scalarMetadataChunkId = createEntityId();
+      const dateMetadataChunkId = createEntityId();
+      const oidMetadataChunkId = createEntityId();
       const mixedImageDescChunkId = createEntityId();
+      const jsonNullStrDraftChunkId = createEntityId();
       const nestedDate = new Date('2026-01-02T00:00:00.000Z');
 
       await insertCollection({
@@ -789,7 +803,7 @@ describe.each(datasetErrorBackends)(
         name: 'Legacy Dirty Chunks.txt'
       });
 
-      await Promise.all([
+      const inserts: Promise<unknown>[] = [
         insertChunk({
           _id: unknownIndexChunkId,
           teamId,
@@ -832,13 +846,62 @@ describe.each(datasetErrorBackends)(
           indexError: true,
           indexErrorMsg: 'mixed imageDescMap err',
           q: 'chunk-mixed-image-desc',
-          chunkIndex: 3,
+          chunkIndex: 5,
           imageDescMap: { img1: 'ok', img2: 123, img3: null },
           draftIndexes: 'legacy-scalar-indexes',
           indexes: [{ type: 'custom', text: 'should not fall back when draftIndexes is scalar' }]
+        }),
+        // JSON 字符串 "null" 仍为非 null 标量，不得被二次 JSON.parse 后误触发回退。
+        insertChunk({
+          _id: jsonNullStrDraftChunkId,
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'json string null draftIndexes err',
+          q: 'chunk-json-null-str',
+          chunkIndex: 6,
+          draftIndexes: 'null',
+          indexes: [{ type: 'custom', text: 'must not fallback from string null' }]
         })
-      ]);
+      ];
+      if (ctx.dialect === 'mongo') {
+        inserts.push(
+          insertChunk({
+            _id: dateMetadataChunkId,
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            indexErrorMsg: 'bson date metadata err',
+            q: 'chunk-date-metadata',
+            chunkIndex: 3,
+            metadata: new Date('2026-01-01T00:00:00.000Z'),
+            indexes: []
+          }),
+          insertChunk({
+            _id: oidMetadataChunkId,
+            teamId,
+            tmbId,
+            datasetId,
+            collectionId,
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            indexErrorMsg: 'bson objectId metadata err',
+            q: 'chunk-oid-metadata',
+            chunkIndex: 4,
+            metadata: new Types.ObjectId(),
+            indexes: []
+          })
+        );
+      }
+      await Promise.all(inserts);
 
+      const expectedCount = ctx.dialect === 'mongo' ? 6 : 4;
       expect(await repo.hasErrors({ teamId, datasetId })).toBe(true);
 
       const itemPage = await repo.getItemPage({
@@ -846,8 +909,8 @@ describe.each(datasetErrorBackends)(
         offset: 0,
         limit: 10
       });
-      expect(itemPage.total).toBe(3);
-      expect(itemPage.items).toHaveLength(3);
+      expect(itemPage.total).toBe(expectedCount);
+      expect(itemPage.items).toHaveLength(expectedCount);
 
       const unknownIndexItem = itemPage.items.find((item) => item._id === unknownIndexChunkId);
       expect(unknownIndexItem?.indexes).toEqual([
@@ -858,13 +921,34 @@ describe.each(datasetErrorBackends)(
         createdAt: ctx.dialect === 'mongo' ? nestedDate : nestedDate.toISOString()
       });
 
-      const badMetaItem = itemPage.items.find((item) => item._id === scalarMetadataChunkId);
-      expect(badMetaItem?.dataMetadata).toBeUndefined();
-      expect(badMetaItem?.indexes).toEqual([]);
+      const badMetaIds =
+        ctx.dialect === 'mongo'
+          ? [scalarMetadataChunkId, dateMetadataChunkId, oidMetadataChunkId]
+          : [scalarMetadataChunkId];
+      for (const badId of badMetaIds) {
+        const badMetaItem = itemPage.items.find((item) => item._id === badId);
+        expect(badMetaItem?.dataMetadata).toBeUndefined();
+      }
+      const scalarMetaItem = itemPage.items.find((item) => item._id === scalarMetadataChunkId);
+      expect(scalarMetaItem?.indexes).toEqual([]);
 
       const mixedImageDescItem = itemPage.items.find((item) => item._id === mixedImageDescChunkId);
       expect(mixedImageDescItem?.imageDescMap).toEqual({ img1: 'ok' });
       expect(mixedImageDescItem?.indexes).toEqual([]);
+
+      const jsonNullStrItem = itemPage.items.find((item) => item._id === jsonNullStrDraftChunkId);
+      expect(jsonNullStrItem?.indexes).toEqual([]);
+
+      const colPage = await repo.getCollectionPage({
+        scope: { teamId, datasetId },
+        offset: 0,
+        limit: 10,
+        itemLimit: 10
+      });
+      expect(colPage.total).toBe(1);
+      expect(colPage.list).toHaveLength(1);
+      expect(colPage.list[0].errorCount).toBe(expectedCount);
+      expect(colPage.list[0].items).toHaveLength(expectedCount);
 
       // 验证 DAL 归一化结果直接通过对外 OpenAPI 响应契约校验
       expect(
@@ -872,7 +956,23 @@ describe.each(datasetErrorBackends)(
           total: itemPage.total,
           list: itemPage.items
         }).list
-      ).toHaveLength(3);
+      ).toHaveLength(expectedCount);
+      expect(
+        GetDatasetTrainingErrorResponseSchema.parse({
+          total: colPage.total,
+          list: colPage.list.map(({ collection, items, errorCount }) => ({
+            collection: {
+              _id: collection._id,
+              collectionId: collection._id,
+              name: collection.name,
+              type: collection.type
+            },
+            items,
+            errorCount,
+            hasMoreItems: items.length < errorCount
+          }))
+        }).list[0].items
+      ).toHaveLength(expectedCount);
     });
 
     it('degrades unknown persisted collection.type, item.mode, and pausedStatus instead of dropping or corrupting error views', async () => {
@@ -971,7 +1071,7 @@ describe.each(datasetErrorBackends)(
       const noiseTeamId = createEntityId();
       const noiseDatasetId = createEntityId();
 
-      // 1. NO_BACKSLASH_ESCAPES 会话全链路闭环（写入含 \、"、%_! 的记录并读取）
+      // 1. NO_BACKSLASH_ESCAPES 会话全链路闭环（覆盖 parse/qa/chunk/getCollectionPage + folder 尾空格）
       const originalSqlModeRes = await sql<{
         mode: string;
       }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
@@ -981,6 +1081,9 @@ describe.each(datasetErrorBackends)(
           .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
           .execute(obDb);
         const colNsId = createEntityId();
+        const colNsQaId = createEntityId();
+        const colNsChunkId = createEntityId();
+        const colNsFolderSpaceId = createEntityId();
         await insertCollection({
           _id: colNsId,
           teamId: targetTeamId,
@@ -991,13 +1094,89 @@ describe.each(datasetErrorBackends)(
           trainingParseStatus: 'error',
           trainingParseErrorMsg: 'bs\\msg "ok" %_!'
         });
+        await insertCollection({
+          _id: colNsQaId,
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          name: 'NS\\Qa%_!'
+        });
+        await insertQa({
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          collectionId: colNsQaId,
+          q: 'qa\\q "1" %_!',
+          status: 'error',
+          errorMsg: 'qa\\err "2" %_!',
+          dataMetadata: { path: 'a\\b\\c' }
+        });
+        await insertCollection({
+          _id: colNsChunkId,
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          name: 'NS\\Chunk%_!'
+        });
+        await insertChunk({
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          collectionId: colNsChunkId,
+          q: 'ch\\q "1" %_!',
+          a: 'ch\\a "2" %_!',
+          indexStatus: DatasetDataIndexStageEnum.index,
+          indexError: true,
+          indexErrorMsg: 'ch\\err "3" %_!',
+          metadata: { key: 'm\\v' },
+          imageDescMap: { img: 'd\\v' },
+          draftIndexes: [{ type: 'custom', text: 'idx\\v "ok"' }]
+        });
+        await insertCollection({
+          _id: colNsFolderSpaceId,
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          name: 'NS\\FolderSpace',
+          type: `${DatasetCollectionTypeEnum.folder} `,
+          trainingStatus: 'active',
+          trainingParseStatus: 'error',
+          trainingParseErrorMsg: 'fs\\err'
+        });
         const page = await repo.getItemPage({
-          scope: { teamId: targetTeamId, datasetId: targetDatasetId, collectionId: colNsId },
+          scope: { teamId: targetTeamId, datasetId: targetDatasetId },
           offset: 0,
           limit: 10
         });
-        expect(page.total).toBe(1);
-        expect(page.items[0]?.errorMsg).toBe('bs\\msg "ok" %_!');
+        expect(page.total).toBe(4);
+        expect(page.items.find((i) => i.collectionId === colNsId)?.errorMsg).toBe(
+          'bs\\msg "ok" %_!'
+        );
+        expect(page.items.find((i) => i.collectionId === colNsQaId)).toMatchObject({
+          q: 'qa\\q "1" %_!',
+          errorMsg: 'qa\\err "2" %_!',
+          dataMetadata: { path: 'a\\b\\c' }
+        });
+        expect(page.items.find((i) => i.collectionId === colNsChunkId)).toMatchObject({
+          q: 'ch\\q "1" %_!',
+          a: 'ch\\a "2" %_!',
+          errorMsg: 'ch\\err "3" %_!',
+          dataMetadata: { key: 'm\\v' },
+          imageDescMap: { img: 'd\\v' },
+          indexes: [{ type: 'custom', text: 'idx\\v "ok"' }]
+        });
+        const colPageNs = await repo.getCollectionPage({
+          scope: { teamId: targetTeamId, datasetId: targetDatasetId },
+          offset: 0,
+          limit: 10,
+          itemLimit: 5
+        });
+        expect(colPageNs.total).toBe(4);
+        expect(colPageNs.list.map((e) => e.collection._id)).toContain(colNsFolderSpaceId);
+        const verifyMode = await sql<{
+          mode: string;
+        }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+        expect(verifyMode.rows[0]?.mode).toContain('NO_BACKSLASH_ESCAPES');
       } finally {
         await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(obDb);
       }
@@ -1160,15 +1339,274 @@ describe.each(datasetErrorBackends)(
       await obDb.insertInto(DatasetDataTableName).values(noiseChunks).execute();
       await obDb.insertInto(DatasetDataIndexTableName).values(noiseIdxs).execute();
 
+      // 2b. 隔离作用域（覆盖 hasErrors 第 2–7 条 LIMIT 1 与 deletingIds > 400 的 needsScan 第 1/2 页）
+      const dsParsePaused = createEntityId();
+      const dsQaError = createEntityId();
+      const dsQaPaused = createEntityId();
+      const dsChunkError = createEntityId();
+      const dsRebuildFailed = createEntityId();
+      const dsChunkPaused = createEntityId();
+      const dsManyDeleting = createEntityId();
+
+      const colPP = createEntityId();
+      const colQE = createEntityId();
+      const colQP = createEntityId();
+      const colCE = createEntityId();
+      const colRF = createEntityId();
+      const colCP = createEntityId();
+      const colLiveAfterDeleting = 'ffffffffffffffffffffff99';
+
+      await obDb
+        .insertInto(DatasetCollectionTableName)
+        .values([
+          {
+            _id: colPP,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsParsePaused,
+            name: 'PP',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'active'
+          },
+          {
+            _id: colQE,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsQaError,
+            name: 'QE',
+            type: DatasetCollectionTypeEnum.file
+          },
+          {
+            _id: colQP,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsQaPaused,
+            name: 'QP',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          },
+          {
+            _id: colCE,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsChunkError,
+            name: 'CE',
+            type: DatasetCollectionTypeEnum.file
+          },
+          {
+            _id: colRF,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsRebuildFailed,
+            name: 'RF',
+            type: DatasetCollectionTypeEnum.file
+          },
+          {
+            _id: colCP,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsChunkPaused,
+            name: 'CP',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          },
+          {
+            _id: colLiveAfterDeleting,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsManyDeleting,
+            name: 'Live After 401 Deleting',
+            type: DatasetCollectionTypeEnum.file
+          }
+        ])
+        .execute();
+
+      const delColIds: string[] = [];
+      const delColRows: Record<string, unknown>[] = [];
+      const delQaRows: Record<string, unknown>[] = [];
+      const delChunkRows: Record<string, unknown>[] = [];
+      for (let i = 0; i < 401; i += 1) {
+        const dcId = `000000000000000000000${String(i).padStart(3, '0')}`;
+        delColIds.push(dcId);
+        delColRows.push({
+          _id: dcId,
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: dsManyDeleting,
+          name: `Del ${i}`,
+          type: DatasetCollectionTypeEnum.file,
+          delete_time: noiseNow
+        });
+      }
+      // 前 105 条严格小于存活集合 collection_id，迫使 hasMatchExcludingDeleting 执行第 1 页与第 2 页游标扫描
+      for (let i = 0; i < 105; i += 1) {
+        const prefix = `000000000000000000000${String(i).padStart(3, '0')}`;
+        delQaRows.push({
+          _id: prefix,
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: dsManyDeleting,
+          collection_id: delColIds[i]!,
+          q: '',
+          chunk_index: i,
+          status: 'error',
+          create_time: noiseNow,
+          update_time: noiseNow
+        });
+        delChunkRows.push({
+          _id: prefix,
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: dsManyDeleting,
+          collection_id: delColIds[i]!,
+          q: '',
+          chunk_index: i,
+          index_status: DatasetDataIndexStageEnum.index,
+          index_error: 1,
+          indexes_state: DATASET_DATA_INDEXES_STATE.array
+        });
+      }
+      const liveQaId = 'ffffffffffffffffffffff01';
+      const liveChunkId = 'ffffffffffffffffffffff02';
+      delQaRows.push({
+        _id: liveQaId,
+        team_id: targetTeamId,
+        tmb_id: targetTmbId,
+        dataset_id: dsManyDeleting,
+        collection_id: colLiveAfterDeleting,
+        q: 'live qa',
+        chunk_index: 1,
+        status: 'error',
+        error_msg: 'live qa err',
+        create_time: noiseNow,
+        update_time: noiseNow
+      });
+      delChunkRows.push({
+        _id: liveChunkId,
+        team_id: targetTeamId,
+        tmb_id: targetTmbId,
+        dataset_id: dsManyDeleting,
+        collection_id: colLiveAfterDeleting,
+        q: 'live chunk',
+        chunk_index: 2,
+        index_status: DatasetDataIndexStageEnum.index,
+        index_error: 1,
+        index_error_msg: 'live chunk err',
+        indexes_state: DATASET_DATA_INDEXES_STATE.array
+      });
+      await obDb.insertInto(DatasetCollectionTableName).values(delColRows).execute();
+      await obDb
+        .insertInto(DatasetQaTrainingTableName)
+        .values([
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsQaError,
+            collection_id: colQE,
+            q: '',
+            status: 'error',
+            create_time: noiseNow,
+            update_time: noiseNow
+          },
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsQaPaused,
+            collection_id: colQP,
+            q: '',
+            status: 'active',
+            create_time: noiseNow,
+            update_time: noiseNow
+          },
+          ...delQaRows
+        ])
+        .execute();
+      await obDb
+        .insertInto(DatasetDataTableName)
+        .values([
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsChunkError,
+            collection_id: colCE,
+            q: '',
+            index_status: DatasetDataIndexStageEnum.index,
+            index_error: 1,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          },
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsRebuildFailed,
+            collection_id: colRF,
+            q: '',
+            index_status: DatasetDataIndexStatusEnum.rebuildIndexFailed,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          },
+          {
+            _id: createEntityId(),
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsChunkPaused,
+            collection_id: colCP,
+            q: '',
+            index_status: DatasetDataIndexStageEnum.index,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          },
+          ...delChunkRows
+        ])
+        .execute();
+
       await sql
         .raw(
           `ANALYZE TABLE \`${DatasetCollectionTableName}\`, \`${DatasetQaTrainingTableName}\`, \`${DatasetDataTableName}\`, \`${DatasetDataIndexTableName}\``
         )
         .execute(obDb);
 
-      // 3. 参数预算压测：> 1600 collectionIds
+      // 3. 参数预算压测：> 1600 collectionIds 叠加 400 个软删集合（hasErrors / getItemPage / getCollectionPage 均须 <= 1500）
+      const dsBudget400 = createEntityId();
+      const budgetDelCols: Record<string, unknown>[] = [];
+      for (let i = 0; i < 400; i += 1) {
+        budgetDelCols.push({
+          _id: createEntityId(),
+          team_id: targetTeamId,
+          tmb_id: targetTmbId,
+          dataset_id: dsBudget400,
+          name: `BudgetDel ${i}`,
+          type: DatasetCollectionTypeEnum.file,
+          delete_time: noiseNow
+        });
+      }
+      const budgetLiveColId = createEntityId();
+      budgetDelCols.push({
+        _id: budgetLiveColId,
+        team_id: targetTeamId,
+        tmb_id: targetTmbId,
+        dataset_id: dsBudget400,
+        name: 'Budget Live',
+        type: DatasetCollectionTypeEnum.file
+      });
+      await obDb.insertInto(DatasetCollectionTableName).values(budgetDelCols).execute();
+      await insertChunk({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: dsBudget400,
+        collectionId: budgetLiveColId,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'budget chunk',
+        indexes: []
+      });
+
       const manyCollectionIds = [
-        targetColChunk,
+        budgetLiveColId,
         ...Array.from({ length: 1650 }, () => createEntityId())
       ];
       let maxParams = 0;
@@ -1178,21 +1616,39 @@ describe.each(datasetErrorBackends)(
           return execute();
         },
         run: async () => {
-          const res = await repo.getItemPage({
+          expect(
+            await repo.hasErrors({
+              teamId: targetTeamId,
+              datasetId: dsBudget400,
+              collectionIds: manyCollectionIds
+            })
+          ).toBe(true);
+          const itemRes = await repo.getItemPage({
             scope: {
               teamId: targetTeamId,
-              datasetId: targetDatasetId,
+              datasetId: dsBudget400,
               collectionIds: manyCollectionIds
             },
             offset: 0,
             limit: 10
           });
-          expect(res.total).toBe(2);
+          expect(itemRes.total).toBe(1);
+          const colRes = await repo.getCollectionPage({
+            scope: {
+              teamId: targetTeamId,
+              datasetId: dsBudget400,
+              collectionIds: manyCollectionIds
+            },
+            offset: 0,
+            limit: 10,
+            itemLimit: 5
+          });
+          expect(colRes.total).toBe(1);
         }
       });
-      expect(maxParams).toBeLessThanOrEqual(2000);
+      expect(maxParams).toBeLessThanOrEqual(1500);
 
-      // 4. 全路径 EXPLAIN 核验（零 TABLE FULL SCAN，显式命中 fg_* / PRIMARY）
+      // 4. 全路径 EXPLAIN 核验（覆盖 hasErrors 第 1–7 条 SQL、deletingIds > 400 双页游标、collectionIds IN、分页与子表回查）
       const explainCapture = createOceanBaseExplainCapture({
         executor: obDb,
         repoToken: DatasetTrainingErrorRepoToken
@@ -1201,6 +1657,45 @@ describe.each(datasetErrorBackends)(
         expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: targetDatasetId })).toBe(
           true
         );
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsParsePaused })).toBe(true);
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsQaError })).toBe(true);
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsQaPaused })).toBe(true);
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsChunkError })).toBe(true);
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsRebuildFailed })).toBe(
+          true
+        );
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsChunkPaused })).toBe(true);
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: dsManyDeleting })).toBe(
+          true
+        );
+        const manyDelItems = await repo.getItemPage({
+          scope: { teamId: targetTeamId, datasetId: dsManyDeleting },
+          offset: 0,
+          limit: 10
+        });
+        expect(manyDelItems.items.map((item) => item._id).sort()).toEqual(
+          [liveQaId, liveChunkId].sort()
+        );
+        const manyDelCols = await repo.getCollectionPage({
+          scope: { teamId: targetTeamId, datasetId: dsManyDeleting },
+          offset: 0,
+          limit: 10,
+          itemLimit: 5
+        });
+        expect(manyDelCols.total).toBe(1);
+        expect(manyDelCols.list[0]?.errorCount).toBe(2);
+
+        const scopedItems = await repo.getItemPage({
+          scope: {
+            teamId: targetTeamId,
+            datasetId: targetDatasetId,
+            collectionIds: [targetColChunk]
+          },
+          offset: 0,
+          limit: 10
+        });
+        expect(scopedItems.total).toBe(2);
+
         const itemPage = await repo.getItemPage({
           scope: { teamId: targetTeamId, datasetId: targetDatasetId },
           offset: 0,
@@ -1218,7 +1713,7 @@ describe.each(datasetErrorBackends)(
       });
 
       const plans = await explainCapture.explainQueries(captured);
-      expect(plans.length).toBeGreaterThanOrEqual(10);
+      expect(plans.length).toBeGreaterThanOrEqual(25);
       const expectedIndexRe =
         /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
       for (const entry of plans) {
@@ -1441,7 +1936,7 @@ describe.each(evaluationRecoveryBackends)(
       const targetAppId = createEntityId();
       const pausedError = 'paused\\bs "q" %_!';
 
-      // 1. NO_BACKSLASH_ESCAPES 会话读写闭环
+      // 1. NO_BACKSLASH_ESCAPES 会话读写闭环（同时覆盖 teamId 分支与无 teamId 全局 hydrateQuery 分支）
       const originalSqlModeRes = await sql<{
         mode: string;
       }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
@@ -1458,10 +1953,20 @@ describe.each(evaluationRecoveryBackends)(
           appId: targetAppId,
           errorMessage: pausedError
         });
-        const rows = await Array.fromAsync(
+        const teamRows = await Array.fromAsync(
           repo.iterateRecoveryCandidates({ pausedError, teamId: targetTeamId })
         );
-        expect(rows).toEqual([{ _id: nsEvalId, teamId: targetTeamId, errorMessage: pausedError }]);
+        expect(teamRows).toEqual([
+          { _id: nsEvalId, teamId: targetTeamId, errorMessage: pausedError }
+        ]);
+        const globalRows = await Array.fromAsync(repo.iterateRecoveryCandidates({ pausedError }));
+        expect(globalRows).toEqual([
+          { _id: nsEvalId, teamId: targetTeamId, errorMessage: pausedError }
+        ]);
+        const verifyMode = await sql<{
+          mode: string;
+        }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+        expect(verifyMode.rows[0]?.mode).toContain('NO_BACKSLASH_ESCAPES');
       } finally {
         await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(obDb);
       }
@@ -1510,6 +2015,7 @@ describe.each(evaluationRecoveryBackends)(
       for (let i = 0; i < 110; i += 1) {
         const otherTeam = createEntityId();
         const otherApp = createEntityId();
+        const otherEvalId = createEntityId();
         evalApps.push({
           _id: otherApp,
           team_id: otherTeam,
@@ -1518,16 +2024,26 @@ describe.each(evaluationRecoveryBackends)(
           delete_time: null
         });
         evalRows.push({
-          _id: createEntityId(),
+          _id: otherEvalId,
           team_id: otherTeam,
           tmb_id: noiseTmbId,
           app_id: otherApp,
           usage_id: createEntityId(),
           name: `other-eval-${i}`,
           create_time: evalCreateTime,
-          finish_time: null,
+          finish_time: i === 0 ? evalCreateTime : null,
           error_message: i < 105 ? null : 'other-err'
         });
+        if (i === 0) {
+          evalItemRows.push({
+            _id: createEntityId(),
+            eval_id: otherEvalId,
+            question: 'q',
+            expected_response: 'a',
+            status: EvaluationStatusEnum.queuing,
+            retry: 1
+          });
+        }
       }
       await obDb.insertInto(AppTableName).values(evalApps).execute();
       await obDb.insertInto(EvaluationTableName).values(evalRows).execute();

@@ -1,4 +1,4 @@
-import { sql, type RawBuilder, type SqlBool } from 'kysely';
+import { sql } from 'kysely';
 import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum,
@@ -20,8 +20,9 @@ import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
-  sqlBinaryNotEquals,
-  sqlOceanBaseBinary
+  sqlBinaryEq,
+  sqlBinaryIn,
+  sqlBinaryNotEquals
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -151,12 +152,6 @@ type TrainingErrorSummaryItem = {
   modeRank: number;
   chunkIndex: number;
 };
-
-const sqlExactBinaryEq = (column: string, value: string): RawBuilder<SqlBool> =>
-  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) = ${sqlOceanBaseBinary(value)}`;
-
-const sqlExactBinaryIn = (column: string, values: readonly string[]): RawBuilder<SqlBool> =>
-  sql<SqlBool>`CAST(${sql.ref(column)} AS BINARY) IN (${sql.join(values.map(sqlOceanBaseBinary))})`;
 
 const resolveDataMode = (indexStatus: string | null): string | null => {
   if (indexStatus === null) {
@@ -290,7 +285,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', scope.datasetId)
         .where('delete_time', 'is', null)
         .where('training_status', 'in', PAUSED_TRAINING_STATUSES)
-        .where(sqlExactBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
+        .where(sqlBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
         .$if(colChunk !== undefined, (qb) => qb.where('_id', 'in', colChunk!))
         .execute();
       for (const row of pausedRows) {
@@ -308,7 +303,7 @@ export class OceanBaseDatasetTrainingErrorRepository
     fetchBatch,
     deletingIdSet
   }: {
-    fetchBatch: (afterId?: string) => Promise<Array<{ _id: string; collection_id: string }>>;
+    fetchBatch: (afterCollectionId?: string) => Promise<Array<{ collection_id: string }>>;
     deletingIdSet: ReadonlySet<string>;
   }): Promise<boolean> {
     if (deletingIdSet.size <= INLINE_DELETING_ID_THRESHOLD) {
@@ -328,7 +323,7 @@ export class OceanBaseDatasetTrainingErrorRepository
       if (rows.length < HAS_ERRORS_SCAN_BATCH_SIZE) {
         return false;
       }
-      cursor = rows[rows.length - 1]!._id;
+      cursor = rows[rows.length - 1]!.collection_id;
     }
   }
 
@@ -347,7 +342,7 @@ export class OceanBaseDatasetTrainingErrorRepository
       paused.deletingIds.length > 0 && paused.deletingIds.length <= INLINE_DELETING_ID_THRESHOLD
         ? paused.deletingIds
         : undefined;
-    const baseFixedParams = 16 + (inlineDeletingIds?.length ?? 0);
+    const baseFixedParams = 24 + (inlineDeletingIds?.length ?? 0);
     const scopeChunks = chunkIdsForBudget(resolved.collectionIds, baseFixedParams);
 
     // 1. 解析错误与暂停阻塞的活跃解析任务。
@@ -359,7 +354,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', resolved.datasetId)
         .where('delete_time', 'is', null)
         .where('training_parse_status', '=', 'error')
-        .where(sqlExactBinaryEq('training_parse_status', 'error'))
+        .where(sqlBinaryEq('training_parse_status', 'error'))
         .$if(colChunk !== undefined, (qb) => qb.where('_id', 'in', colChunk!))
         .limit(1)
         .executeTakeFirst();
@@ -375,9 +370,9 @@ export class OceanBaseDatasetTrainingErrorRepository
           .where('dataset_id', '=', resolved.datasetId)
           .where('delete_time', 'is', null)
           .where('training_status', 'in', PAUSED_TRAINING_STATUSES)
-          .where(sqlExactBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
+          .where(sqlBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
           .where('training_parse_status', '=', 'active')
-          .where(sqlExactBinaryEq('training_parse_status', 'active'))
+          .where(sqlBinaryEq('training_parse_status', 'active'))
           .$if(colChunk !== undefined, (qb) => qb.where('_id', 'in', colChunk!))
           .limit(1)
           .executeTakeFirst();
@@ -391,21 +386,25 @@ export class OceanBaseDatasetTrainingErrorRepository
     for (const colChunk of scopeChunks) {
       const qaErrorFound = await this.hasMatchExcludingDeleting({
         deletingIdSet: paused.deletingIdSet,
-        fetchBatch: (afterId) => {
+        fetchBatch: (afterCollectionId) => {
           const needsScan = paused.deletingIdSet.size > INLINE_DELETING_ID_THRESHOLD;
+          // 按 (team_id, dataset_id, collection_id) 键集去重扫描，命中 fg_dqt_scope_status_chunk_id 避免跨租户扫 PRIMARY。
           return executor
             .selectFrom(DATASET_QA_TRAININGS_TABLE)
-            .select(['_id', 'collection_id'])
+            .select(['collection_id'])
+            .$if(needsScan, (qb) => qb.distinct())
             .where('team_id', '=', resolved.teamId)
             .where('dataset_id', '=', resolved.datasetId)
             .where('status', '=', 'error')
-            .where(sqlExactBinaryEq('status', 'error'))
+            .where(sqlBinaryEq('status', 'error'))
             .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
             .$if(inlineDeletingIds !== undefined, (qb) =>
               qb.where('collection_id', 'not in', inlineDeletingIds!)
             )
-            .$if(afterId !== undefined, (qb) => qb.where('_id', '>', afterId!))
-            .$if(needsScan, (qb) => qb.orderBy('_id', 'asc'))
+            .$if(afterCollectionId !== undefined, (qb) =>
+              qb.where('collection_id', '>', afterCollectionId!)
+            )
+            .$if(needsScan, (qb) => qb.orderBy('collection_id', 'asc'))
             .limit(needsScan ? HAS_ERRORS_SCAN_BATCH_SIZE : 1)
             .execute();
         }
@@ -425,7 +424,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', resolved.datasetId)
         .where('collection_id', 'in', pausedChunk)
         .where('status', '=', 'active')
-        .where(sqlExactBinaryEq('status', 'active'))
+        .where(sqlBinaryEq('status', 'active'))
         .limit(1)
         .executeTakeFirst();
       if (qaPaused !== undefined) {
@@ -437,22 +436,26 @@ export class OceanBaseDatasetTrainingErrorRepository
     for (const colChunk of scopeChunks) {
       const chunkErrorFound = await this.hasMatchExcludingDeleting({
         deletingIdSet: paused.deletingIdSet,
-        fetchBatch: (afterId) => {
+        fetchBatch: (afterCollectionId) => {
           const needsScan = paused.deletingIdSet.size > INLINE_DELETING_ID_THRESHOLD;
+          // 按 collection_id 键集去重扫描，命中 fg_dd_team_ds_status_col 避免跨租户扫 PRIMARY。
           return executor
             .selectFrom(DATASET_DATAS_TABLE)
-            .select(['_id', 'collection_id'])
+            .select(['collection_id'])
+            .$if(needsScan, (qb) => qb.distinct())
             .where('team_id', '=', resolved.teamId)
             .where('dataset_id', '=', resolved.datasetId)
             .where('index_status', 'in', DATA_TRAINING_STATUSES)
-            .where(sqlExactBinaryIn('index_status', DATA_TRAINING_STATUSES))
+            .where(sqlBinaryIn('index_status', DATA_TRAINING_STATUSES))
             .where('index_error', '=', 1)
             .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
             .$if(inlineDeletingIds !== undefined, (qb) =>
               qb.where('collection_id', 'not in', inlineDeletingIds!)
             )
-            .$if(afterId !== undefined, (qb) => qb.where('_id', '>', afterId!))
-            .$if(needsScan, (qb) => qb.orderBy('_id', 'asc'))
+            .$if(afterCollectionId !== undefined, (qb) =>
+              qb.where('collection_id', '>', afterCollectionId!)
+            )
+            .$if(needsScan, (qb) => qb.orderBy('collection_id', 'asc'))
             .limit(needsScan ? HAS_ERRORS_SCAN_BATCH_SIZE : 1)
             .execute();
         }
@@ -463,21 +466,24 @@ export class OceanBaseDatasetTrainingErrorRepository
 
       const rebuildFailedFound = await this.hasMatchExcludingDeleting({
         deletingIdSet: paused.deletingIdSet,
-        fetchBatch: (afterId) => {
+        fetchBatch: (afterCollectionId) => {
           const needsScan = paused.deletingIdSet.size > INLINE_DELETING_ID_THRESHOLD;
           return executor
             .selectFrom(DATASET_DATAS_TABLE)
-            .select(['_id', 'collection_id'])
+            .select(['collection_id'])
+            .$if(needsScan, (qb) => qb.distinct())
             .where('team_id', '=', resolved.teamId)
             .where('dataset_id', '=', resolved.datasetId)
             .where('index_status', 'in', DATA_REBUILD_FAILED_STATUSES)
-            .where(sqlExactBinaryIn('index_status', DATA_REBUILD_FAILED_STATUSES))
+            .where(sqlBinaryIn('index_status', DATA_REBUILD_FAILED_STATUSES))
             .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
             .$if(inlineDeletingIds !== undefined, (qb) =>
               qb.where('collection_id', 'not in', inlineDeletingIds!)
             )
-            .$if(afterId !== undefined, (qb) => qb.where('_id', '>', afterId!))
-            .$if(needsScan, (qb) => qb.orderBy('_id', 'asc'))
+            .$if(afterCollectionId !== undefined, (qb) =>
+              qb.where('collection_id', '>', afterCollectionId!)
+            )
+            .$if(needsScan, (qb) => qb.orderBy('collection_id', 'asc'))
             .limit(needsScan ? HAS_ERRORS_SCAN_BATCH_SIZE : 1)
             .execute();
         }
@@ -496,7 +502,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', resolved.datasetId)
         .where('collection_id', 'in', pausedChunk)
         .where('index_status', 'in', DATA_TRAINING_STATUSES)
-        .where(sqlExactBinaryIn('index_status', DATA_TRAINING_STATUSES))
+        .where(sqlBinaryIn('index_status', DATA_TRAINING_STATUSES))
         .limit(1)
         .executeTakeFirst();
       if (chunkPaused !== undefined) {
@@ -538,7 +544,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', scope.datasetId)
         .where('delete_time', 'is', null)
         .where('training_parse_status', '=', 'error')
-        .where(sqlExactBinaryEq('training_parse_status', 'error'))
+        .where(sqlBinaryEq('training_parse_status', 'error'))
         .$if(colChunk !== undefined, (qb) => qb.where('_id', 'in', colChunk!))
         .execute();
       for (const row of parseErrorRows) {
@@ -560,9 +566,9 @@ export class OceanBaseDatasetTrainingErrorRepository
           .where('dataset_id', '=', scope.datasetId)
           .where('delete_time', 'is', null)
           .where('training_status', 'in', PAUSED_TRAINING_STATUSES)
-          .where(sqlExactBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
+          .where(sqlBinaryIn('training_status', PAUSED_TRAINING_STATUSES))
           .where('training_parse_status', '=', 'active')
-          .where(sqlExactBinaryEq('training_parse_status', 'active'))
+          .where(sqlBinaryEq('training_parse_status', 'active'))
           .$if(colChunk !== undefined, (qb) => qb.where('_id', 'in', colChunk!))
           .execute();
         for (const row of parsePausedRows) {
@@ -583,7 +589,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('team_id', '=', scope.teamId)
         .where('dataset_id', '=', scope.datasetId)
         .where('status', '=', 'error')
-        .where(sqlExactBinaryEq('status', 'error'))
+        .where(sqlBinaryEq('status', 'error'))
         .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
         .$if(inlineDeletingIds !== undefined, (qb) =>
           qb.where('collection_id', 'not in', inlineDeletingIds!)
@@ -607,7 +613,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('team_id', '=', scope.teamId)
         .where('dataset_id', '=', scope.datasetId)
         .where('index_status', 'in', DATA_TRAINING_STATUSES)
-        .where(sqlExactBinaryIn('index_status', DATA_TRAINING_STATUSES))
+        .where(sqlBinaryIn('index_status', DATA_TRAINING_STATUSES))
         .where('index_error', '=', 1)
         .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
         .$if(inlineDeletingIds !== undefined, (qb) =>
@@ -633,7 +639,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('team_id', '=', scope.teamId)
         .where('dataset_id', '=', scope.datasetId)
         .where('index_status', 'in', DATA_REBUILD_FAILED_STATUSES)
-        .where(sqlExactBinaryIn('index_status', DATA_REBUILD_FAILED_STATUSES))
+        .where(sqlBinaryIn('index_status', DATA_REBUILD_FAILED_STATUSES))
         .$if(colChunk !== undefined, (qb) => qb.where('collection_id', 'in', colChunk!))
         .$if(inlineDeletingIds !== undefined, (qb) =>
           qb.where('collection_id', 'not in', inlineDeletingIds!)
@@ -663,7 +669,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', scope.datasetId)
         .where('collection_id', 'in', pausedChunk)
         .where('status', '=', 'active')
-        .where(sqlExactBinaryEq('status', 'active'))
+        .where(sqlBinaryEq('status', 'active'))
         .execute();
       for (const row of qaPausedRows) {
         addSummary({
@@ -683,7 +689,7 @@ export class OceanBaseDatasetTrainingErrorRepository
         .where('dataset_id', '=', scope.datasetId)
         .where('collection_id', 'in', pausedChunk)
         .where('index_status', 'in', DATA_TRAINING_STATUSES)
-        .where(sqlExactBinaryIn('index_status', DATA_TRAINING_STATUSES))
+        .where(sqlBinaryIn('index_status', DATA_TRAINING_STATUSES))
         .execute();
       for (const row of chunkPausedRows) {
         const mode = resolveDataMode(row.index_status);
@@ -935,15 +941,23 @@ export class OceanBaseDatasetTrainingErrorRepository
       });
     }
 
-    const hydratedByKey = new Map<string, DatasetTrainingErrorItemDTO>();
+    const orderedRawItems: Record<string, unknown>[] = [];
     for (const item of items) {
-      const key = `${item.source}:${item._id}`;
-      const raw = rawByKey.get(key);
-      if (raw === undefined) continue;
-      const parsed = this.parseList([raw]);
-      if (parsed[0] !== undefined) {
-        hydratedByKey.set(key, parsed[0]);
+      const raw = rawByKey.get(`${item.source}:${item._id}`);
+      if (raw !== undefined) {
+        orderedRawItems.push(raw);
       }
+    }
+    const hydratedByKey = new Map<string, DatasetTrainingErrorItemDTO>();
+    // 批量解析保留输入顺序并沿用 parseList Warn & Skip，避免逐条调用开销。
+    for (const parsedItem of this.parseList(orderedRawItems)) {
+      const source: ErrorSource =
+        parsedItem.dataId !== undefined
+          ? 'chunk'
+          : parsedItem.mode === TrainingModeEnum.parse
+            ? 'parse'
+            : 'qa';
+      hydratedByKey.set(`${source}:${parsedItem._id}`, parsedItem);
     }
     return hydratedByKey;
   }
@@ -1063,17 +1077,6 @@ export class OceanBaseDatasetTrainingErrorRepository
       collectionRows.push(...rows);
     }
 
-    const previewSummariesByCollection = new Map<string, TrainingErrorSummaryItem[]>();
-    const allPreviewSummaries: TrainingErrorSummaryItem[] = [];
-    for (const colId of pageCollectionIds) {
-      const group = byCollectionId.get(colId) ?? [];
-      group.sort(compareSummaryItems);
-      const previews = group.slice(0, safeItemLimit);
-      previewSummariesByCollection.set(colId, previews);
-      allPreviewSummaries.push(...previews);
-    }
-
-    const hydratedByKey = await this.hydrateSummaryItems(executor, allPreviewSummaries, paused);
     const collectionMap = new Map(
       this.parseList(
         collectionRows.map((row) => ({
@@ -1089,6 +1092,24 @@ export class OceanBaseDatasetTrainingErrorRepository
         DatasetTrainingErrorCollectionReadSchema
       ).map((collection) => [collection._id, collection])
     );
+
+    const previewSummariesByCollection = new Map<string, TrainingErrorSummaryItem[]>();
+    const allPreviewSummaries: TrainingErrorSummaryItem[] = [];
+    for (const colId of pageCollectionIds) {
+      if (!collectionMap.has(colId)) {
+        continue;
+      }
+      const group = byCollectionId.get(colId) ?? [];
+      group.sort(compareSummaryItems);
+      const previews = group.slice(0, safeItemLimit);
+      previewSummariesByCollection.set(colId, previews);
+      allPreviewSummaries.push(...previews);
+    }
+
+    const hydratedByKey =
+      allPreviewSummaries.length > 0
+        ? await this.hydrateSummaryItems(executor, allPreviewSummaries, paused)
+        : new Map<string, DatasetTrainingErrorItemDTO>();
 
     const list = pageCollectionIds.flatMap((colId) => {
       const collection = collectionMap.get(colId);
