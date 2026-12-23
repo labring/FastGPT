@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHybridS3TtlRuntime } from '#fastgpt/app/test/utils/hybridS3TtlRuntime';
 import appCreateHandler, { onCreateApp } from '@/pages/api/core/app/create';
 import appUpdateHandler from '@/pages/api/core/app/update';
@@ -36,9 +36,11 @@ import {
   TeamAppCreatePermissionVal,
   TeamDatasetCreatePermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { findPendingS3TTLKeys, registerS3TTL } from '@fastgpt/service/common/s3/utils';
 import * as resourcePerm from '@fastgpt/service/support/permission/app/resource';
+import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import * as inlineImageEntity from '@fastgpt/service/core/dataset/data/inlineImages/entity';
@@ -67,6 +69,18 @@ const hybridRuntime = createHybridS3TtlRuntime({
 
 describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
   beforeAll(() => hybridRuntime.setup(), 60_000);
+
+  beforeEach(() => {
+    // 套餐读取与 S3-TTL 事务边界无关；隔离套餐仓储 OB 读取，避免无表/无实库时提前打断目标事务断言。
+    vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
+      [SubTypeEnum.standard]: undefined
+    });
+    vi.spyOn(walletSubUtils, 'getTeamPlanStatus').mockResolvedValue({
+      totalPoints: null,
+      usedPoints: null,
+      datasetMaxSize: null
+    });
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -100,6 +114,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
 
     await hybridRuntime.withHybridOceanBaseMongoRuntime(
       async () => {
+        const staticFailStart = txCalls.length;
         const staticFail = await Call(datasetCreateHandler, {
           auth: owner,
           body: {
@@ -110,10 +125,14 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           }
         });
         expect(staticFail.code).toBe(500);
-        expect(txCalls.at(-1)?.callbackRan).toBe(false);
-        expect(txCalls.at(-1)?.error).toBeInstanceOf(DbConfigurationError);
-        expect(txCalls.at(-1)?.repos).toContain(ResourcePermissionRepoToken);
-        expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+        const staticFailTx = txCalls
+          .slice(staticFailStart)
+          .find((c) => c.repos.includes(DatasetRepoToken));
+        expect(staticFailTx).toBeDefined();
+        expect(staticFailTx!.callbackRan).toBe(false);
+        expect(staticFailTx!.error).toBeInstanceOf(DbConfigurationError);
+        expect(staticFailTx!.repos).toContain(ResourcePermissionRepoToken);
+        expect(staticFailTx!.repos).not.toContain(S3TtlRepoToken);
         expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
       },
       {
@@ -156,6 +175,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           .find((c) => c.repos.includes(S3TtlRepoToken));
         expect(s3CreateTx).toBeDefined();
         expect(s3CreateTx!.callbackRan).toBe(false);
+        expect(s3CreateTx!.error).toBeInstanceOf(DbConfigurationError);
         expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
 
         const updateFailCallIndex = txCalls.length;
@@ -173,6 +193,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           S3TtlRepoToken
         ]);
         expect(updateTx[0]?.callbackRan).toBe(false);
+        expect(updateTx[0]?.error).toBeInstanceOf(DbConfigurationError);
         expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
           'static-dataset'
         );

@@ -31,6 +31,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
@@ -54,6 +55,7 @@ import {
   resolveAppendDatasetIndexTrainingTxRepos
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import { serviceEnv } from '@fastgpt/service/env';
+import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { getFakeUsers } from '@test/datas/users';
 import { createDefaultTestModelHandle, getModelTestDefaults } from '@test/modelCache';
 import { insertAppDoc } from '@test/utils/appFixture';
@@ -149,10 +151,18 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
   }, 60_000);
 
   beforeEach(() => {
-    // 模型目录读取与本文件的 S3-TTL 事务边界无关，固定返回内存测试目录，避免独立模型仓储切换 OceanBase 后干扰断言。
+    // 模型目录与套餐读取均与本文件的 S3-TTL 事务边界无关，固定隔离返回，避免独立 OB 仓储切换后提前打断目标事务断言。
     vi.spyOn(modelCatalogService, 'getTeamModelHandle').mockResolvedValue(
       createDefaultTestModelHandle()
     );
+    vi.spyOn(walletSubUtils, 'getTeamPlanStatus').mockResolvedValue({
+      totalPoints: null,
+      usedPoints: null,
+      datasetMaxSize: null
+    });
+    vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
+      [SubTypeEnum.standard]: undefined
+    });
   });
 
   afterEach(async () => {

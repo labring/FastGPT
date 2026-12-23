@@ -44,12 +44,6 @@ const PENDING_OCEANBASE_REPOS = new Set([
   'datasetQaTraining',
   'datasetTrainingError',
   'evaluationRecovery',
-  'teamDiscountCoupon',
-  'teamSubCoupon',
-  'teamSubscription',
-  'usage',
-  'usageItem',
-  'usageTask',
   'vectorTask'
 ]);
 

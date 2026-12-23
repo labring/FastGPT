@@ -1134,6 +1134,11 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       '\\\\\\^\\$\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|'
     );
 
+    // 可空 UTF-8 字节写入透传 null，非空值走原始字节绑定
+    expect(sqlOceanBaseNullableUtf8Bin(null)).toBeNull();
+    expect(sqlOceanBaseNullableUtf8Bin('x\\y')).toBeDefined();
+    expect(sqlOceanBaseNullableUtf8Bin('')).toBeDefined();
+
     // NO-PAD UTF-8 字节序：U+FFFF (EF BF BF) < U+1F600 😀 (F0 9F 98 80)，且区分尾空格 ('a' < 'a ')
     expect('\uFFFF' < '😀').toBe(false);
     expect(compareOceanBaseUtf8('\uFFFF', '😀')).toBeLessThan(0);

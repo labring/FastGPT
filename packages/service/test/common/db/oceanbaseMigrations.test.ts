@@ -65,6 +65,7 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261215_0702_telemetry_log',
         '20261215_0800_dataset_tags_synonyms',
         '20261215_1100_eval_sandbox',
+        '20261215_1200_usage_coupon_sub',
         '20261215_1300_cancel_group_org',
         '20261215_1400_resource_permissions',
         '20261215_1500_identity_team_core',
@@ -150,5 +151,15 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     expect(executedSql.some((s) => s.includes('`ai_default_models`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`ai_default_model_pending_scans`'))).toBe(true);
     expect(executedSql.some((s) => s.includes('`ai_models`'))).toBe(true);
+    for (const tableName of [
+      'team_discount_coupons',
+      'team_sub_coupons',
+      'team_subscriptions',
+      'usages',
+      'usage_items',
+      'usage_tasks'
+    ]) {
+      expect(executedSql.some((s) => s.includes(`\`${tableName}\``))).toBe(true);
+    }
   });
 });
