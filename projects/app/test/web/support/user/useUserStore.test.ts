@@ -120,26 +120,59 @@ describe('useUserStore', () => {
     }
   );
 
-  it.each([false, true])(
-    'rolls back profile updates only for the same identity (denied=%s)',
-    async (denied) => {
-      const { setUserInfo, updateUserInfo, loadUserInfo } = useUserStore.getState();
+  const startTimezoneEdit = (timezone: string) => {
+    const pending = Promise.withResolvers<void>();
+    userMocks.putUserInfo.mockReturnValueOnce(pending.promise);
+    const update = useUserStore.getState().updateUserInfo({ timezone });
+    expect(useUserStore.getState().userInfo?.timezone).toBe(timezone);
+    return async () => {
+      const error = new Error('timezone update failed');
+      pending.reject(error);
+      await expect(update).rejects.toBe(error);
+    };
+  };
+
+  it('does not restore a rejected identity or overwrite a reloaded profile', async () => {
+    const { setUserInfo, loadUserInfo } = useUserStore.getState();
+    setUserInfo(buildUser('en'));
+    const failBeforeDenial = startTimezoneEdit('Asia/Tokyo');
+    userMocks.getTokenLogin.mockRejectedValueOnce(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
+    await expect(loadUserInfo()).rejects.toBe(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
+    await failBeforeDenial();
+    expect(useUserStore.getState().userInfo).toBeNull();
+
+    setUserInfo(buildUser('en'));
+    const failBeforeReload = startTimezoneEdit('Asia/Tokyo');
+    const reloaded = { ...buildUser('zh-CN'), timezone: 'Asia/Tokyo' };
+    setUserInfo(reloaded);
+    await failBeforeReload();
+    expect(useUserStore.getState().userInfo).toEqual(reloaded);
+  });
+
+  it.each([
+    { saved: { language: 'zh-CN' }, timezone: 'Asia/Shanghai', language: 'zh-CN' },
+    { saved: { timezone: 'UTC' }, timezone: 'UTC', language: 'en' }
+  ] as const)(
+    'preserves a later successful edit ($saved) on rollback',
+    async ({ saved, timezone, language }) => {
+      const { setUserInfo, updateUserInfo } = useUserStore.getState();
       setUserInfo(buildUser('en'));
-      const pending = Promise.withResolvers<void>();
-      userMocks.putUserInfo.mockReturnValueOnce(pending.promise);
-      const update = updateUserInfo({ language: 'zh-CN' });
-      expect(useUserStore.getState().userInfo?.language).toBe('zh-CN');
-      if (denied) {
-        userMocks.getTokenLogin.mockRejectedValueOnce(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
-        await expect(loadUserInfo()).rejects.toBe(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
-      }
-      const failure = new Error('update failed');
-      pending.reject(failure);
-      await expect(update).rejects.toBe(failure);
-      if (denied) expect(useUserStore.getState().userInfo).toBeNull();
-      else expect(useUserStore.getState().userInfo?.language).toBe('en');
+      const fail = startTimezoneEdit('Asia/Tokyo');
+      await updateUserInfo(saved);
+      await fail();
+      expect(useUserStore.getState().userInfo).toMatchObject({ timezone, language });
     }
   );
+
+  it('does not restore a failed edit when two overlapping timezone saves fail', async () => {
+    useUserStore.getState().setUserInfo(buildUser('en'));
+    const failFirst = startTimezoneEdit('Asia/Tokyo');
+    const failSecond = startTimezoneEdit('UTC');
+    await failFirst();
+    expect(useUserStore.getState().userInfo?.timezone).toBe('UTC');
+    await failSecond();
+    expect(useUserStore.getState().userInfo?.timezone).toBe('Asia/Shanghai');
+  });
 
   it('does not persist backend language when setting user info', () => {
     useUserStore.getState().setUserInfo(buildUser('en'));
