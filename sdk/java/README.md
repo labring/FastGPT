@@ -1,5 +1,10 @@
 # FastGPT Java SDK
 
+> [!WARNING]
+> **Version compatibility (`main` = upcoming `0.2.0`)**: Documentation and APIs on `main` target **`0.2.0`**, which ships alongside **FastGPT `>= v4.19.0`** (`0.1.0` is frozen / EOL and targets **FastGPT `v4.18.x`** only).
+> The currently published Maven Central artifact is still **`0.1.0`** — if your FastGPT server is on **`v4.18.x`**, keep `0.1.0` pinned and follow the [`0.1.0` Java SDK docs](https://doc.fastgpt.io/openapi/sdk/java) instead of copying `0.2.0` `prompt.isPending()` / `interruptId` snippets below (which do not compile against `0.1.0`).
+> Full compatibility matrix & `0.1.0 -> 0.2.0` migration guide: [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration) ([中文](https://doc.fastgpt.cn/openapi/sdk/migration) | AI agent Markdown: `https://doc.fastgpt.io/openapi/sdk/migration.md` / `https://doc.fastgpt.cn/openapi/sdk/migration.md`).
+
 Official **FastGPT System OpenAPI Java 17 SDK** (`io.github.fastgpt-apps:fastgpt-sdk`), generated from FastGPT's OpenAPI Intermediate Representation (IR) with idiomatic synchronous (`FastGPTClient`) and asynchronous (`FastGPTAsyncClient`) APIs built directly on JDK `java.net.http.HttpClient`.
 
 ## Requirements
@@ -9,10 +14,13 @@ Official **FastGPT System OpenAPI Java 17 SDK** (`io.github.fastgpt-apps:fastgpt
 
 ## Installation
 
+> The snippets below reference **`0.1.0`** (the current published artifact on Maven Central for **FastGPT `v4.18.x`**). Switch to **`0.2.0`** once it ships alongside **FastGPT `v4.19.0` GA**; see [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration).
+
 ### Gradle (Kotlin DSL)
 
 ```kotlin
 dependencies {
+  // FastGPT v4.18.x (current published GA); upgrade to 0.2.0 alongside FastGPT >= v4.19.0
   implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0")
 }
 ```
@@ -23,6 +31,7 @@ dependencies {
 <dependency>
   <groupId>io.github.fastgpt-apps</groupId>
   <artifactId>fastgpt-sdk</artifactId>
+  <!-- FastGPT v4.18.x (current published GA); upgrade to 0.2.0 alongside FastGPT >= v4.19.0 -->
   <version>0.1.0</version>
 </dependency>
 ```
@@ -87,6 +96,8 @@ The same `.baseUrl(serviceUrl)` and `.apiKey(apiKey)` options are available on t
 - `FASTGPT_API_KEY` is used only if no key is supplied by the request, an API key provider, or the client builder.
 
 ### SSE Streaming & Interactive Workflow Resumption
+
+> The example below targets upcoming **`0.2.0`** (`FastGPT >= v4.19.0`). In published **`0.1.0`** (`FastGPT v4.18.x`), `prompt.isPending()`, `prompt.interruptId()`, and `.interruptId(...)` do not exist; see the [`0.1.0` guide](https://doc.fastgpt.io/openapi/sdk/java).
 
 ```java
 import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;

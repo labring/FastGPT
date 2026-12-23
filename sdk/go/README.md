@@ -1,5 +1,10 @@
 # `github.com/fastgpt-apps/fastgpt-go`
 
+> [!WARNING]
+> **Version compatibility (`main` = upcoming `v0.2.0`)**: This `main` branch (including the mirrored `fastgpt-apps/fastgpt-go` repository homepage) tracks upcoming **`v0.2.0`**, which ships alongside **FastGPT `>= v4.19.0`** (`v0.1.0` is frozen / EOL and targets **FastGPT `v4.18.x`** only).
+> The latest published Go module tag is still **`v0.1.0`** — `go get github.com/fastgpt-apps/fastgpt-go` currently installs `v0.1.0`, where `prompt.InterruptID` and `ReplyUserSelectParams.InterruptID` below do not compile; pin `@v0.1.0` and follow the [`v0.1.0` Go SDK docs](https://doc.fastgpt.io/openapi/sdk/go) on FastGPT `v4.18.x`.
+> Full compatibility matrix & `0.1.0 -> 0.2.0` migration guide: [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration) ([中文](https://doc.fastgpt.cn/openapi/sdk/migration) | AI agent Markdown: `https://doc.fastgpt.io/openapi/sdk/migration.md` / `https://doc.fastgpt.cn/openapi/sdk/migration.md`).
+
 Official Go SDK (`package fastgpt`) for the FastGPT System OpenAPI.
 
 - **Zero third-party dependencies** — built exclusively on the Go 1.24 standard library (`net/http`, `encoding/json`, `iter.Seq2`, `context.AfterFunc`, `log/slog`).
@@ -14,8 +19,11 @@ Official Go SDK (`package fastgpt`) for the FastGPT System OpenAPI.
 Requires **Go 1.24+**.
 
 ```bash
-go get github.com/fastgpt-apps/fastgpt-go
+# FastGPT v4.18.x (current published GA tag)
+go get github.com/fastgpt-apps/fastgpt-go@v0.1.0
 ```
+
+> **Upgrading to FastGPT `>= v4.19.0`?** Run `go get github.com/fastgpt-apps/fastgpt-go@v0.2.0` once `v0.2.0` ships alongside `FastGPT v4.19.0` GA. See [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration).
 
 ---
 
@@ -129,6 +137,8 @@ fmt.Printf("Title=%q Quotes=%d\n", summary.ChatTitle, len(summary.Quotes))
 ```
 
 ### Workflow Interactive Pause & Resume (`client.Chat.Interactive`)
+
+> The example below targets upcoming **`v0.2.0`** (`FastGPT >= v4.19.0`). In published **`v0.1.0`** (`FastGPT v4.18.x`), `InterruptID` does not exist on `InteractivePayload` or `ReplyUser*Params`; see the [`v0.1.0` guide](https://doc.fastgpt.io/openapi/sdk/go).
 
 ```go
 prompt := userClient.Chat.Interactive.ExtractInteractive(completion)

@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice language="en" />
 
+<Alert context="info">
+
+The current GA release **`0.1.0`** targets FastGPT `v4.18.x`. For the **`0.2.0`** breaking changes and migration guide accompanying FastGPT `v4.19.0`, see [Releases & Migration](/en/openapi/sdk/migration).
+
+</Alert>
+
 **Compatibility: Node.js 20.0.0 or later (also supports Bun, Deno, and Edge Runtimes) for FastGPT System OpenAPI.**
 
 `@fastgpt/sdk` is the official TypeScript / JavaScript SDK for FastGPT System OpenAPI. Built with **zero runtime dependencies** on standard Web `fetch`, `FormData`, `Blob`, and `ReadableStream`, it ships dual ESM/CJS bundles with full `.d.mts` / `.d.cts` type declarations. All resource methods and contracts are deterministically generated from the System OpenAPI IR across 47 endpoints covering chat completions, SSE streaming, interactive Workflow resumption, Datasets, App logs, and model catalogs.

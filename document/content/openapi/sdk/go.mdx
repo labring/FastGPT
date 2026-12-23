@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice />
 
+<Alert context="info">
+
+当前已发布正式版 **`0.1.0`** 适用于 FastGPT `v4.18.x`；配套 FastGPT `v4.19.0` 的 **`0.2.0`** 破坏性更新说明与迁移指南请见 [版本说明与升级迁移](/openapi/sdk/migration)。
+
+</Alert>
+
 **版本适配：Go 1.24 及以上，对应 FastGPT System OpenAPI。**
 
 `github.com/fastgpt-apps/fastgpt-go`（导入包名 `fastgpt`）是 FastGPT 官方维护的 Go SDK，**零第三方依赖**，完全基于 Go 1.24 标准库（`net/http`、`encoding/json`、`iter.Seq2`、`context.AfterFunc`、`log/slog`）构建。模型与服务树由 System OpenAPI IR 确定性生成，覆盖 47 个 System OpenAPI 接口及双模态流式对话。

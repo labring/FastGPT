@@ -1,0 +1,599 @@
+---
+title: Releases & Migration
+description: Release notes, FastGPT server compatibility matrix, and interactive 0.1.0 to 0.2.0 migration guide for the TypeScript, Python, Go, and Java SDKs.
+sidebarTag: v0.2
+---
+
+import { Alert } from '@/components/docs/Alert';
+import { Steps, Step } from 'fumadocs-ui/components/steps';
+
+This page maintains the release notes, FastGPT server compatibility matrix, and breaking-change migration guides for all four official FastGPT SDKs: TypeScript (`@fastgpt/sdk`), Python (`fastgpt-sdk`), Go (`github.com/fastgpt-apps/fastgpt-go`), and Java (`io.github.fastgpt-apps:fastgpt-sdk`).
+
+<Alert context="info">
+
+**Release timing**: SDK **`0.2.0` will be released alongside FastGPT `v4.19.0` GA**. Until then, the latest published release on npm, PyPI, Go module mirrors, and Maven Central remains **`0.1.0`** (for FastGPT `v4.18.x`). Keep `0.1.0` pinned while your server is on `v4.18.x`, and upgrade to `0.2.0` when you move to `v4.19.0`.
+
+</Alert>
+
+## 10-second impact check
+
+<Alert context="warning">
+
+**Check these 4 conditions before upgrading from `0.1.0` to `0.2.0`**:
+
+1. **Your FastGPT server is still on `v4.18.x`** → **Pin SDK `0.1.0` and do not upgrade to `0.2.0` yet**.
+2. **You use the Python SDK to call `chat.records.list_by_anchor` on chats containing interactive cards** → **You must upgrade to `0.2.0` at the same time you upgrade the server to `v4.19.0`**; cross-version combinations fail immediately with a Pydantic `ValidationError`.
+3. **You read generated `listByAnchor` (`list_by_anchor`) history interactive model fields directly in any language** (including internal runtime fields or removed `userInput.params.inputForm[]` fields `valueType`, `listInputType`, `listReference`, `customPdfParse`) → **Follow Step 4 to remove those fields** and render forms from public fields such as `type` and `list`.
+4. **Your code calls `unwrap*`, references nested interactive types, checks `isPending`, or reads `paymentPause.continue`** → **Follow the 4-step diff guide below**.
+
+If none of these apply and your server is already on `v4.19.0+`, a standard package-manager upgrade to `0.2.0` (once published with `v4.19.0`) is sufficient.
+
+</Alert>
+
+## FastGPT server and SDK compatibility matrix
+
+| Server Version   | SDK Version | Status & Rule                             |
+| ---------------- | ----------- | ----------------------------------------- |
+| **`v4.18.x`**    | **`0.1.0`** | Frozen (EOL); pin `0.1.0`                 |
+| **`>= v4.19.0`** | **`0.2.0`** | Ships with `v4.19.0`; upgrade in lockstep |
+
+**Consequences of mixing versions**:
+
+- **Do not use `0.2.0` against a `v4.18.x` server**: Python `0.2.0` calls to `chat.records.list_by_anchor` with interactive cards raise Pydantic `ValidationError` (missing required `interrupt_id` / `status`); all four `0.2.0` SDKs degrade `v4.18.x` nested interactive cards to `unknown` and no longer provide `unwrap*`.
+- **Do not stay on `0.1.0` against a `>= v4.19.0` server**: Python `0.1.0` calls to `chat.records.list_by_anchor` with interactive cards raise Pydantic `ValidationError` (`v4.19.0` strips legacy required `entry_node_ids` / `memory_edges` / `node_outputs` and adds enum values); `0.1.0` `isPending` misclassifies historical `submitted` / `expired` cards as pending and cannot recognize `agentAsk` / `workflowBuilderPreview` or pass `interruptId`.
+
+<Alert context="warning">
+
+**Rolling-upgrade routing constraint**: Because `v4.18.x` and `v4.19.0` have a two-way validation boundary on historical interactive cards, `0.1.0` is frozen (EOL—no `0.1.x` maintenance branch and no backports). During production rolling upgrades, route each SDK version to matching server instances, or finish server canary cutover before upgrading SDK callers.
+
+</Alert>
+
+## One-click migration with AI coding agents
+
+This page is served as clean Markdown for AI coding assistants:
+
+- English Markdown: `https://doc.fastgpt.io/openapi/sdk/migration.md` (multi-locale preview path: `/en/openapi/sdk/migration.md`)
+
+Copy and paste the prompt below into **Cursor**, **Claude Code**, or **Codex** to scan your codebase and migrate all four SDK languages automatically:
+
+```text
+Read the full FastGPT SDK 0.1.0 -> 0.2.0 migration guide first:
+https://doc.fastgpt.io/openapi/sdk/migration.md
+
+Then inspect and migrate this repository step by step:
+1. Scan the codebase for all usages of `@fastgpt/sdk`, `fastgpt-sdk` (`fastgpt_sdk`), `github.com/fastgpt-apps/fastgpt-go`, and `io.github.fastgpt-apps:fastgpt-sdk` (`cn.fastgpt.sdk.*`).
+2. Confirm our target FastGPT server version first: if the server remains on v4.18.x, pin SDK 0.1.0 and stop; if targeting >= v4.19.0, proceed with the 0.2.0 migration.
+3. Update every affected call site following the 4-step diff guide:
+   - Remove `unwrapInteractive` / `unwrap_interactive` / `UnwrapInteractive` / `unwrap` and nested interactive wrapper branches; consume flat cards directly (and handle `agentAsk` / `workflowBuilderPreview` if applicable).
+   - Align `isPending` checks with fail-closed top-level `status` semantics, migrate deprecated `userInput.params.submitted` checks to top-level `status`, and forward `interruptId` in `replyUserSelect*` / `replyUserForm*` / `completionsV2` (omit empty strings `""` yourself when calling `completionsV2` directly).
+   - Remove `paymentPause.params.continue` (and update Java `PaymentPauseParams` to its single-argument constructor).
+   - Remove reads of deleted internal runtime fields, nested variants, and removed `userInput.params.inputForm[]` fields (`valueType`, `listInputType`, `listReference`, `customPdfParse`) on `ChatRecordsListByAnchorRes` (render forms from public fields such as `type` and `list`; in Python, account for `Variant3..6` removal and `Variant7/8/9` renumbering to `Variant3/4/5`, and prefer `extract_interactive`).
+4. Upgrade SDK dependencies to 0.2.0 (once published alongside FastGPT v4.19.0) and run type checks and unit tests to verify.
+```
+
+## Migrating from `0.1.0` to `0.2.0`
+
+Language tabs across all four steps are synchronized and persisted in your browser: selecting your language in any step switches every step automatically. Red (`-`) lines show legacy code to remove and green (`+`) lines show the `0.2.0` replacement—if you copy a full block, delete the red lines (or let the AI prompt above migrate the files automatically).
+
+<Steps>
+
+<Step>
+
+### Step 1: Upgrade the SDK dependency to `0.2.0` (on FastGPT `>= v4.19.0`)
+
+Confirm your FastGPT server is upgraded to `v4.19.0` or later before upgrading the SDK (**`0.2.0` will ship alongside FastGPT `v4.19.0` GA**). If your server stays on `v4.18.x`, keep `0.1.0` pinned as shown in the comments.
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```bash
+# FastGPT >= v4.19.0 (run once 0.2.0 ships with v4.19.0)
+npm install @fastgpt/sdk@0.1.0 # [!code --]
+npm install @fastgpt/sdk@0.2.0 # [!code ++]
+# Or with pnpm: pnpm add @fastgpt/sdk@0.2.0
+
+# Keep 0.1.0 pinned while your server is on v4.18.x:
+# npm install --save-exact @fastgpt/sdk@0.1.0
+```
+
+</Tab>
+<Tab value="Python">
+
+```bash
+# FastGPT >= v4.19.0 (run once 0.2.0 ships with v4.19.0)
+pip install "fastgpt-sdk==0.1.0" # [!code --]
+pip install "fastgpt-sdk>=0.2.0,<0.3.0" # [!code ++]
+# Or with uv: uv add "fastgpt-sdk>=0.2.0,<0.3.0"
+
+# Keep 0.1.0 pinned while your server is on v4.18.x:
+# pip install "fastgpt-sdk==0.1.0"
+```
+
+</Tab>
+<Tab value="Go">
+
+```bash
+# FastGPT >= v4.19.0 (run once 0.2.0 ships with v4.19.0)
+go get github.com/fastgpt-apps/fastgpt-go@v0.1.0 # [!code --]
+go get github.com/fastgpt-apps/fastgpt-go@v0.2.0 # [!code ++]
+
+# Keep v0.1.0 pinned while your server is on v4.18.x:
+# go get github.com/fastgpt-apps/fastgpt-go@v0.1.0
+```
+
+</Tab>
+<Tab value="Java">
+
+```kotlin
+// build.gradle.kts (FastGPT >= v4.19.0; upgrade once 0.2.0 ships with v4.19.0)
+dependencies {
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0") // [!code --]
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.2.0") // [!code ++]
+}
+// Keep 0.1.0 pinned while your server is on v4.18.x
+```
+
+```html
+<!-- pom.xml (FastGPT >= v4.19.0; keep 0.1.0 on v4.18.x) -->
+<dependency>
+  <groupId>io.github.fastgpt-apps</groupId>
+  <artifactId>fastgpt-sdk</artifactId>
+  <!-- [!code --:1] -->
+  <version>0.1.0</version>
+  <!-- [!code ++:1] -->
+  <version>0.2.0</version>
+</dependency>
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step>
+
+### Step 2: Remove `unwrap*` and nested wrapper checks, consume flat cards directly
+
+Starting in FastGPT `v4.19.0`, interactive pauses inside nested workflows, loops, and tool calls are flattened by the server into five flat card types (`userSelect`, `userInput`, `paymentPause`, `agentAsk`, `workflowBuilderPreview`). Nested wrappers such as `childrenInteractive` are no longer emitted. Remove `unwrap*` calls and nested branches, consume the payload returned by `extract` directly, and handle `agentAsk` / `workflowBuilderPreview` where needed.
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+import {
+  extractInteractive,
+  unwrapInteractive, // [!code --]
+  type NestedInteractivePayload, // [!code --]
+  isUserSelectInteractive, // [!code ++]
+  isAgentAskInteractive, // [!code ++]
+  isWorkflowBuilderPreviewInteractive // [!code ++]
+} from '@fastgpt/sdk/interactive';
+
+const raw = userClient.chat.interactive.extract(completion); // [!code --]
+const prompt = raw ? userClient.chat.interactive.unwrap(raw) : null; // [!code --]
+const prompt = extractInteractive(completion); // [!code ++]
+
+if (isUserSelectInteractive(prompt)) {
+  console.log(prompt.params.userSelectOptions);
+}
+// [!code ++:6]
+if (isAgentAskInteractive(prompt)) {
+  console.log('Agent ask:', prompt.params.toolCallId, prompt.params.arguments);
+}
+if (isWorkflowBuilderPreviewInteractive(prompt)) {
+  console.log('Workflow preview:', prompt.params.toolCallId, prompt.params.arguments);
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+from fastgpt_sdk.interactive import (
+    extract_interactive,
+    unwrap_interactive,  # [!code --]
+    NestedInteractivePayload,  # [!code --]
+    is_user_select_interactive,  # [!code ++]
+    is_agent_ask_interactive,  # [!code ++]
+    is_workflow_builder_preview_interactive,  # [!code ++]
+)
+
+raw = user_client.chat.interactive.extract(completion)  # [!code --]
+prompt = user_client.chat.interactive.unwrap(raw) if raw else None  # [!code --]
+prompt = extract_interactive(completion)  # [!code ++]
+
+if is_user_select_interactive(prompt):
+    print(prompt.params.user_select_options)
+elif is_agent_ask_interactive(prompt):  # [!code ++]
+    print("Agent ask:", prompt.params.tool_call_id, prompt.params.arguments)  # [!code ++]
+elif is_workflow_builder_preview_interactive(prompt):  # [!code ++]
+    print("Workflow preview:", prompt.params.tool_call_id, prompt.params.arguments)  # [!code ++]
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+raw := userClient.Chat.Interactive.ExtractInteractive(completion) // [!code --]
+prompt := userClient.Chat.Interactive.UnwrapInteractive(raw) // [!code --]
+prompt := userClient.Chat.Interactive.ExtractInteractive(completion) // [!code ++]
+
+switch {
+case prompt == nil:
+	return
+case prompt.Type == fastgpt.InteractiveTypeChildrenInteractive: // [!code --]
+	// Removed: nested interactions are flattened by the server // [!code --]
+case fastgpt.IsUserSelectInteractive(prompt):
+	fmt.Println(prompt.UserSelect.UserSelectOptions)
+case fastgpt.IsAgentAskInteractive(prompt): // [!code ++]
+	fmt.Println("Agent ask:", prompt.AgentAsk.ToolCallID, prompt.AgentAsk.Arguments) // [!code ++]
+case fastgpt.IsWorkflowBuilderPreviewInteractive(prompt): // [!code ++]
+	fmt.Println("Workflow preview:", prompt.WorkflowBuilderPreview.ToolCallID) // [!code ++]
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.InteractivePayload;
+
+InteractivePayload raw = client.chat().interactive().extractInteractive(summary); // [!code --]
+if (raw != null && raw.type().isNestedWrapper()) { // [!code --]
+  raw = client.chat().interactive().unwrapInteractive(raw); // [!code --]
+} // [!code --]
+InteractivePayload prompt = client.chat().interactive().extractInteractive(summary); // [!code ++]
+
+if (prompt == null) {
+  return;
+}
+if (prompt.isUserSelect()) {
+  System.out.println(prompt.userSelect().userSelectOptions());
+} else if (prompt.isAgentAsk()) { // [!code ++]
+  System.out.println(prompt.agentAsk().toolCallId() + ": " + prompt.agentAsk().arguments()); // [!code ++]
+} else if (prompt.isWorkflowBuilderPreview()) { // [!code ++]
+  System.out.println(prompt.workflowBuilderPreview().toolCallId()); // [!code ++]
+} // [!code ++]
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step>
+
+### Step 3: Check top-level `status` (`isPending`) and forward `interruptId` on replies
+
+In `0.2.0`, `isPending` becomes **fail-closed**: it returns `true` only when top-level `status` is absent (non-streaming completions) or equals `pending`, and returns `false` for `submitted`, `expired`, or any unknown explicit status. `userInput.params.submitted` is now `@deprecated` (kept as a read-only compatibility field); migrate status checks to top-level `status` and forward `interruptId` when resuming to guard against stale or concurrent checkpoints. The interactive reply helpers (`replyUserSelect*` / `replyUserForm*`) automatically omit blank `interruptId` strings, whereas **calling `chat.completionsV2` / `completionsV2Stream` directly sends `""` verbatim and fails server validation**, so direct callers must omit empty/blank values themselves.
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+const prompt = userClient.chat.interactive.extract(summary);
+
+// 0.1.0 returned true whenever any card existed; 0.2.0 requires status undefined or 'pending'
+if (prompt && userClient.chat.interactive.isPending(prompt)) {
+  if (prompt.type === 'userSelect') {
+    await userClient.chat.interactive.replyUserSelect({
+      chatId: 'chat_001',
+      value: prompt.params.userSelectOptions[0]!.value,
+      interruptId: prompt.interruptId // [!code ++]
+    });
+  } else if (prompt.type === 'userInput') {
+    const alreadySubmitted = prompt.params.submitted === true; // [!code --]
+    const alreadySubmitted = prompt.status === 'submitted'; // [!code ++]
+    if (!alreadySubmitted) {
+      await userClient.chat.interactive.replyUserForm({
+        chatId: 'chat_001',
+        values: { project: 'FastGPT' },
+        interruptId: prompt.interruptId // [!code ++]
+      });
+    }
+  }
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+prompt = user_client.chat.interactive.extract(summary)
+
+# 0.1.0 returned True whenever a card existed; 0.2.0 requires status None or "pending"
+if prompt is not None and user_client.chat.interactive.is_pending(prompt):
+    if prompt.type == "userSelect":
+        user_client.chat.interactive.reply_user_select(
+            chat_id="chat_001",
+            value=prompt.params.user_select_options[0].value,
+            interrupt_id=prompt.interrupt_id,  # [!code ++]
+        )
+    elif prompt.type == "userInput":
+        already_submitted = prompt.params.submitted is True  # [!code --]
+        already_submitted = prompt.status == "submitted"  # [!code ++]
+        if not already_submitted:
+            user_client.chat.interactive.reply_user_form(
+                chat_id="chat_001",
+                values={"project": "FastGPT"},
+                interrupt_id=prompt.interrupt_id,  # [!code ++]
+            )
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+prompt := userClient.Chat.Interactive.ExtractInteractive(summary)
+
+// 0.1.0 returned true for any non-nil card; 0.2.0 requires Status == "" or Pending
+if userClient.Chat.Interactive.IsInteractivePending(prompt) {
+	switch {
+	case fastgpt.IsUserSelectInteractive(prompt):
+		_, err = userClient.Chat.Interactive.ReplyUserSelect(ctx, fastgpt.ReplyUserSelectParams{
+			ChatID:      "chat_001",
+			Value:       prompt.UserSelect.UserSelectOptions[0].Value,
+			InterruptID: prompt.InterruptID, // [!code ++]
+		})
+	case fastgpt.IsUserInputInteractive(prompt):
+		alreadySubmitted := prompt.UserInput.Submitted != nil && *prompt.UserInput.Submitted // [!code --]
+		alreadySubmitted := prompt.Status == fastgpt.InteractiveCardStatusSubmitted // [!code ++]
+		if !alreadySubmitted {
+			_, err = userClient.Chat.Interactive.ReplyUserForm(ctx, fastgpt.ReplyUserFormParams{
+				ChatID:      "chat_001",
+				Values:      map[string]any{"project": "FastGPT"},
+				InterruptID: prompt.InterruptID, // [!code ++]
+			})
+		}
+	}
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.InteractiveCardStatus;
+import cn.fastgpt.sdk.interactive.ReplyUserFormParams;
+import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;
+import java.util.Map;
+
+var prompt = client.chat().interactive().extractInteractive(summary);
+
+// 0.1.0 only checked non-null; 0.2.0 returns true only when status is null or PENDING
+if (prompt != null && prompt.isPending()) {
+  if (prompt.isUserSelect()) {
+    client.chat().interactive().replyUserSelect(
+        ReplyUserSelectParams.builder()
+            .chatId("chat_001")
+            .value(prompt.userSelect().userSelectOptions().get(0).value())
+            .interruptId(prompt.interruptId()) // [!code ++]
+            .build());
+  } else if (prompt.isUserInput()) {
+    boolean alreadySubmitted = Boolean.TRUE.equals(prompt.userInput().submitted()); // [!code --]
+    boolean alreadySubmitted = prompt.status() == InteractiveCardStatus.SUBMITTED; // [!code ++]
+    if (!alreadySubmitted) {
+      client.chat().interactive().replyUserForm(
+          ReplyUserFormParams.builder()
+              .chatId("chat_001")
+              .values(Map.of("project", "FastGPT"))
+              .interruptId(prompt.interruptId()) // [!code ++]
+              .build());
+    }
+  }
+}
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step>
+
+### Step 4: Remove `paymentPause.continue` and internal history runtime fields
+
+`paymentPause.params.continue` is removed across all four SDKs (in Java, the `InteractivePayload.PaymentPauseParams` record constructor narrows from two arguments to one). `ChatRecordsListByAnchorRes` also removes internal server runtime fields (`entryNodeIds`, `interactiveId`, `nodeResponseId`, `memoryEdges`, `nodeOutputs`, `skipNodeQueue`, `usageId`), the four nested wrapper variants, and removed `userInput.params.inputForm[]` fields (`valueType`, `listInputType`, `listReference`, `customPdfParse`; render forms using public fields such as `type`, `list`, `label`, and `required`). Prefer the `extract` helper when reading interactive cards from chat history.
+
+<Tabs groupId="sdk-lang" persist items={['TypeScript', 'Python', 'Go', 'Java']}>
+<Tab value="TypeScript">
+
+```ts
+import { extractInteractive, isPaymentPauseInteractive } from '@fastgpt/sdk/interactive';
+
+// 1. Remove paymentPause.params.continue
+if (isPaymentPauseInteractive(prompt)) {
+  const canContinue = prompt.params.continue; // [!code --]
+  const canContinue = prompt.status === undefined || prompt.status === 'pending'; // [!code ++]
+  console.log(prompt.params.description, canContinue);
+}
+
+// 2. Stop reading removed internal runtime fields on chat history records
+const page = await userClient.chat.records.listByAnchor({ chatId: 'chat_001' });
+for (const item of page.list) {
+  if (item.obj !== 'AI') continue;
+  for (const part of item.value) {
+    if (!('interactive' in part) || !part.interactive) continue;
+    console.log(part.interactive.interactiveId, part.interactive.entryNodeIds); // [!code --]
+    const card = extractInteractive(part.interactive); // [!code ++]
+    console.log(card?.interruptId, card?.status); // [!code ++]
+  }
+}
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+# [!code --:3]
+from fastgpt_sdk.generated.models import (
+    ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant8,
+)
+# [!code ++:5]
+from fastgpt_sdk.interactive import (
+    extract_interactive,
+    is_agent_ask_interactive,
+    is_payment_pause_interactive,
+)
+
+# 1. Remove paymentPause.params.continue_
+if is_payment_pause_interactive(prompt):
+    can_continue = prompt.params.continue_  # [!code --]
+    can_continue = prompt.status in (None, "pending")  # [!code ++]
+    print(prompt.params.description, can_continue)
+
+# 2. Generated history interactive variants removed Variant3..6 and renumbered Variant7/8/9
+# to Variant3/4/5 (paymentPause -> Variant3, agentAsk -> Variant4, workflowBuilderPreview -> Variant5).
+# Prefer extract_interactive + type guards and remove reads of entry_node_ids / memory_edges.
+page = user_client.chat.records.list_by_anchor(chat_id="chat_001")
+for item in page.list:
+    for part in getattr(item, "value", []):
+        raw_card = getattr(part, "interactive", None)
+        if raw_card is None:
+            continue
+        if isinstance(raw_card, ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant8):  # [!code --]
+            print(raw_card.interactive_id, raw_card.entry_node_ids)  # [!code --]
+        card = extract_interactive(raw_card)  # [!code ++]
+        if is_agent_ask_interactive(card):  # [!code ++]
+            print(card.interrupt_id, card.status, card.params.tool_call_id)  # [!code ++]
+```
+
+</Tab>
+<Tab value="Go">
+
+```go
+// 1. Remove PaymentPauseInteractiveParams.Continue
+if fastgpt.IsPaymentPauseInteractive(prompt) {
+	canContinue := prompt.PaymentPause.Continue != nil && *prompt.PaymentPause.Continue // [!code --]
+	canContinue := prompt.Status == "" || prompt.Status == fastgpt.InteractiveCardStatusPending // [!code ++]
+	fmt.Println(prompt.PaymentPause.Description, canContinue)
+}
+
+// 2. Remove nested variant helpers and internal runtime fields on chat history records
+page, err := userClient.Chat.Records.ListByAnchor(ctx, fastgpt.ChatRecordsListByAnchorParams{
+	ChatID: fastgpt.String("chat_001"),
+})
+if err == nil {
+	for _, item := range page.List {
+		ai, ok := item.AsAI()
+		if !ok {
+			continue
+		}
+		for _, part := range ai.Value {
+			if part.Interactive == nil {
+				continue
+			}
+			_, _ = part.Interactive.AsChildrenInteractive() // [!code --]
+			fmt.Println(part.Interactive.InteractiveID) // [!code --]
+			fmt.Println(part.Interactive.InterruptID, part.Interactive.Status) // [!code ++]
+		}
+	}
+}
+```
+
+</Tab>
+<Tab value="Java">
+
+```java
+import cn.fastgpt.sdk.interactive.ChatInteractiveHelper;
+import cn.fastgpt.sdk.interactive.InteractiveCardStatus;
+import cn.fastgpt.sdk.interactive.InteractivePayload;
+
+// 1. PaymentPauseParams constructor changes from (String, Boolean) to (String), removing continueRun()
+var pause = new InteractivePayload.PaymentPauseParams("Insufficient balance", true); // [!code --]
+Boolean canContinue = pause.continueRun(); // [!code --]
+var pause = new InteractivePayload.PaymentPauseParams("Insufficient balance"); // [!code ++]
+boolean canContinue = prompt.status() == null || prompt.status() == InteractiveCardStatus.PENDING; // [!code ++]
+
+// 2. History interactive cards no longer carry internal runtime fields or nested variant classes
+var card = ChatInteractiveHelper.extract(historyInteractive.rawJson()); // [!code ++]
+if (card != null) { // [!code ++]
+  System.out.println(card.interruptId() + " / " + card.status()); // [!code ++]
+} // [!code ++]
+```
+
+</Tab>
+</Tabs>
+
+</Step>
+
+</Steps>
+
+---
+
+## v0.2.0
+
+<Alert context="info">
+
+**Compatible FastGPT Server**: `>= v4.19.0` | **Release status**: Ships alongside `FastGPT v4.19.0` GA across all four SDKs.
+
+</Alert>
+
+### Breaking changes
+
+1. **Removed four nested interactive wrapper variants and all `unwrap*` helpers** (starting in `v4.19.0`, the server always emits five flat card types: `userSelect`, `userInput`, `paymentPause`, `agentAsk`, `workflowBuilderPreview`):
+   - **TypeScript**: removed `unwrapInteractive`, `ChatInteractiveHelper.unwrap()`, `NestedInteractiveWrapperType`, and `NestedInteractivePayload`; removed the nested branch from `InteractivePayload`.
+   - **Python**: removed `unwrap_interactive`, `ChatInteractiveHelper.unwrap()`, `AsyncChatInteractiveHelper.unwrap()`, `NestedInteractiveWrapperType`, `NestedInteractiveParams`, and `NestedInteractivePayload`; removed `max_depth` from internal `_parse_interactive_payload`.
+   - **Go**: removed `UnwrapInteractive`, `(*InteractiveService).UnwrapInteractive`, `InteractiveTypeChildrenInteractive`, `InteractiveTypeToolChildrenInteractive`, `InteractiveTypeLoopInteractive`, `InteractiveTypeLoopRunInteractive`, `NestedInteractiveParams`, and `InteractivePayload.Nested`.
+   - **Java**: removed `ChatInteractiveHelper.unwrapInteractive()`, `AsyncChatInteractiveHelper.unwrapInteractive()`, `InteractivePayload.unwrap()`, `InteractiveType.isNestedWrapper()`, `InteractiveType.{CHILDREN,TOOL_CHILDREN,LOOP,LOOP_RUN}_INTERACTIVE`, `InteractivePayload.NestedParams`, and `InteractivePayload.nested()`.
+2. **Removed `paymentPause.params.continue`**:
+   - TypeScript removed `PaymentPauseInteractivePayload.params.continue`;
+   - Python removed `PaymentPauseInteractiveParams.continue_`;
+   - Go removed `PaymentPauseInteractiveParams.Continue`;
+   - Java narrowed `InteractivePayload.PaymentPauseParams` from `(String description, Boolean continueRun)` to `(String description)`.
+3. **Fail-closed `isPending` semantics (behavioral breaking change)**:
+   - Previously (`0.1.0`), `isPending` returned `true` whenever any interactive card was extracted. In `0.2.0`, it returns `true` **only when top-level `status` is absent (non-streaming responses) or equals `pending`**, returning `false` for `submitted`, `expired`, and any unknown explicit status.
+   - Affected entry points: TypeScript `isInteractivePending` / `chat.interactive.isPending`; Python `is_interactive_pending` / `is_pending`; Go `IsInteractivePending`; Java `ChatInteractiveHelper.isPending` / `isInteractivePending` and the new `InteractivePayload.isPending()`.
+4. **Refactored `ChatRecordsListByAnchorRes` interactive models**:
+   - All four generated model suites removed internal runtime fields (`entryNodeIds`, `interactiveId`, `nodeResponseId`, `memoryEdges`, `nodeOutputs`, `skipNodeQueue`, `usageId`), the four nested wrapper variants, and internal `userInput.params.inputForm[]` fields (`valueType`, `listInputType`, `listReference`, `customPdfParse`; render forms from public fields such as `type` and `list`), and now require top-level `interruptId` and `status` (`pending` / `submitted` / `expired`) on all five flat card variants.
+   - **Python note**: generated union classes were reduced from `ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant1..9` to `Variant1..5` (removing nested `Variant3..6` and renumbering `paymentPause` / `agentAsk` / `workflowBuilderPreview` from `Variant7` / `Variant8` / `Variant9` to `Variant3` / `Variant4` / `Variant5`). Update code that references those generated class names directly, or switch to `fastgpt_sdk.interactive.extract_interactive`.
+5. **Two-way incompatibility with `FastGPT v4.18.x`**:
+   - See the [FastGPT server and SDK compatibility matrix](#fastgpt-server-and-sdk-compatibility-matrix) above. Keep `0.1.0` pinned for `v4.18.x` deployments.
+
+<Alert context="info">
+
+**Preserved backward compatibility**:
+
+- `userInput.params.submitted` remains available as a `@deprecated` read-only compatibility field (derived as `true` by the server whenever `status !== 'pending'`), allowing incremental migration to top-level `status`.
+- Go `InteractivePayload.Params` and Java `InteractivePayload.params()` raw parameter views remain readable on flat cards.
+- Java `ReplyUserSelectParams` and `ReplyUserFormParams` builders and public getters remain source-compatible, adding only optional `.interruptId(String)`.
+- TypeScript `quote.score` preserves array-normalized compatibility.
+
+</Alert>
+
+<Alert context="info">
+
+**Note for consumers of unreleased `main` snapshots**: If you integrated an unreleased `main` snapshot between PR `#8902` and `#8839^`, note that the transient `interruptAction` request field on `ChatCompletionsV2` was removed (`0.1.0` GA never included `interruptAction`).
+
+</Alert>
+
+### Deprecated
+
+- `userInput.params.submitted`: marked `@deprecated` across all four SDKs; migrate to top-level `status`.
+- `messages[].interactive` on `ChatCompletionsV2` requests: marked `@deprecated` and ignored unconditionally by the server.
+- `censor` fields on `DatasetsDetailRes` and `ModelsCatalogRes`: marked `@deprecated`.
+
+### New features
+
+- Added flat interactive card types `agentAsk` and `workflowBuilderPreview` with typed guards across all four SDKs (`isAgentAskInteractive` / `isWorkflowBuilderPreviewInteractive`, `is_agent_ask_interactive` / `is_workflow_builder_preview_interactive`, `IsAgentAskInteractive` / `IsWorkflowBuilderPreviewInteractive`, `isAgentAsk()` / `isWorkflowBuilderPreview()`).
+- Added optional `interruptId` forwarding on `replyUserSelect*`, `replyUserForm*`, and `completionsV2`: the interactive reply helpers (`replyUserSelect*` / `replyUserForm*`) normalize and omit blank strings automatically, while direct `chat.completionsV2` / `completionsV2Stream` callers must omit empty/blank values themselves.
+- Added `InteractiveCardStatus` lifecycle status type (`pending`, `submitted`, `expired`, plus `UNKNOWN` fallback and `rawStatus()` in Java).
+- Synced OpenAPI models with `subAgentRef`, `mcp_publish`, `autoRerankStatus`, `parseIncomplete`, and forward-compatible `'unknown'` read-side enum values.
+
+### Fixes
+
+- Fixed a potential integer-overflow warning when computing map capacity in the Go SDK transport layer.
+
+---
+
+## v0.1.0
+
+<Alert context="info">
+
+**Compatible FastGPT Server**: `FastGPT v4.18.x` | **Status**: Frozen (EOL, pin-only for `v4.18.x`; no backports).
+
+</Alert>
+
+- Initial GA release of the four official FastGPT SDKs: TypeScript (`@fastgpt/sdk`), Python (`fastgpt-sdk`), Go (`github.com/fastgpt-apps/fastgpt-go`), and Java (`io.github.fastgpt-apps:fastgpt-sdk`).
+- Covers 47 System OpenAPI operations with sync/async clients, SSE streaming, interactive workflow helpers, auto-pagination (offset, pageNum, cursor), structured errors, and secret redaction hooks.
+- Targets the `v4.18.x` nested interactive contract with `unwrap*` helpers.

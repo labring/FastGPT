@@ -45,7 +45,7 @@
 - `services/` 继承生成资源类并扩展：
   - `AppsLogsService.searchAutoPaging`（Cursor 自动分页）
   - `AppsLogsService.listUsersAutoPaging`、`ChatHistoriesService.listAutoPaging`、`ChatRecordsService.listAutoPaging`、`DatasetsService.listAutoPaging`、`DatasetsCollectionsService.listAutoPaging`、`DatasetsDataService.listAutoPaging`（Offset 自动分页，遵循 `offset` 优先于 `pageNum` 的服务端归一化规则）
-  - `ChatService.interactive()` / `AsyncChatService.interactive()`（`extractInteractive`、`unwrapInteractive`、`replyUserSelect`、`replyUserForm`）
+  - `ChatService.interactive()` / `AsyncChatService.interactive()`（`isInteractivePending`、`extractInteractive`、`replyUserSelect`、`replyUserForm`）
 
 ## 5. Gradle 构建与 Maven Central 发布指南
 

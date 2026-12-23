@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice />
 
+<Alert context="info">
+
+当前已发布正式版 **`0.1.0`** 适用于 FastGPT `v4.18.x`；配套 FastGPT `v4.19.0` 的 **`0.2.0`** 破坏性更新说明与迁移指南请见 [版本说明与升级迁移](/openapi/sdk/migration)。
+
+</Alert>
+
 **版本适配：Python >= 3.10，对应 FastGPT System OpenAPI。**
 
 `fastgpt-sdk`（导入包名 `fastgpt_sdk`）是 FastGPT 官方维护的 Python SDK，基于 `httpx` 和 Pydantic v2 构建，同时提供同步客户端 `FastGPT` 与异步客户端 `AsyncFastGPT`。全套接口由 System OpenAPI IR 确定性生成，覆盖**对话补全、SSE 流式响应、工作流交互续跑、知识库与集合管理、应用日志及模型目录**共 47 个接口。
