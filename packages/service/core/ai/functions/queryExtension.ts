@@ -143,6 +143,7 @@ export const queryExtension = async ({
   cacheCreationTokens?: number;
   usedUserOpenAIKey: boolean;
   embeddingTokens: number;
+  embeddingCalled?: boolean;
 }> =>
   trackQueryExtensionPerf({ teamId, model: llmModel }, async () => {
     const startTime = Date.now();
@@ -269,7 +270,11 @@ export const queryExtension = async ({
         embeddingModel
       });
 
-      const { selectedData: selectedQueries, embeddingTokens } = await lazyGreedyQuerySelection({
+      const {
+        selectedData: selectedQueries,
+        embeddingTokens,
+        embeddingCalled
+      } = await lazyGreedyQuerySelection({
         originalText: query,
         candidates: queries,
         k: Math.min(3, queries.length), // 至多 3 个
@@ -288,6 +293,7 @@ export const queryExtension = async ({
         cacheReadTokens,
         cacheCreationTokens,
         usedUserOpenAIKey,
+        embeddingCalled,
         embeddingTokens
       };
     } catch (error) {

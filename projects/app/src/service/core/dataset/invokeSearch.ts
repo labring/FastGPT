@@ -327,9 +327,11 @@ export const searchDatasetForInvoke = ({
             toolId: session.toolId
           });
 
-          const usageId = session.usageId?.trim() ?? '';
+          const evaluation = session.evaluation;
+          const usageId = evaluation?.usageId ?? session.usageId?.trim() ?? '';
           if (usageId !== '') {
             await pushChatItemUsage({
+              ...(evaluation ? { evaluation } : {}),
               teamId: session.teamId,
               usageId,
               nodeUsages: list.map((item) => ({
@@ -338,6 +340,7 @@ export const searchDatasetForInvoke = ({
                 datasetId,
                 moduleName: toolName,
                 modelId: item.modelId,
+                totalTokens: item.totalTokens,
                 inputTokens: item.inputTokens,
                 outputTokens: item.outputTokens,
                 cacheReadTokens: item.cacheReadTokens,

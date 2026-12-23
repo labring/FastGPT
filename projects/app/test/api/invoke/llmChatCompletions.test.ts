@@ -172,12 +172,14 @@ const buildCatalogHandleForTeam1 = () => {
 const createInvokeToken = ({
   teamId = 'team-1',
   permissions = [PluginPermissionEnum['model:invoke']],
+  evaluation,
   usageId = '67f000000000000000000099',
   toolId = 'systemTool-webSearch',
   authorizedModelIds
 }: {
   teamId?: string;
   permissions?: InvokeProcessor['session']['permissions'];
+  evaluation?: InvokeProcessor['session']['evaluation'];
   usageId?: string;
   toolId?: string;
   authorizedModelIds?: string[];
@@ -189,6 +191,7 @@ const createInvokeToken = ({
     teamId,
     tmbId: 'member-1',
     permissions,
+    evaluation,
     usageId,
     toolId,
     ...(authorizedModelIds ? { authorizedModelIds } : {})
@@ -871,6 +874,42 @@ describe('POST /api/invoke/llm/chat/completions', () => {
   });
 
   describe('Real-time model usage billing (Task 6)', () => {
+    it('routes an evaluation tool call using the signed lease and skips the standalone plugin order', async () => {
+      const evaluation = {
+        usageId: '67f000000000000000000101',
+        id: '67f000000000000000000102',
+        claimToken: 'lease',
+        leaseMs: 60000
+      };
+      const token = createInvokeToken({ usageId: '', evaluation });
+      mocks.createChatCompletion.mockResolvedValueOnce({
+        response: {
+          id: 'chatcmpl-eval',
+          object: 'chat.completion',
+          created: 1700000101,
+          model: 'gpt-4o-2024-11-20',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }
+        },
+        isStreamResponse: false,
+        requestMeta: { usedUserOpenAIKey: false }
+      });
+      const ctx = createMockHttpContext({
+        authorization: `Bearer ${token}`,
+        body: { model: ACTIVE_SYSTEM_LLM_ID, messages: [{ role: 'user', content: 'Analyze this' }] }
+      });
+      await completionsRoute(ctx.req as any, ctx.res as any);
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          evaluation,
+          usageId: evaluation.usageId,
+          nodeUsages: [expect.objectContaining({ inputTokens: 100, outputTokens: 50 })]
+        })
+      );
+      expect(mocks.createUsage).not.toHaveBeenCalled();
+    });
     it('pushes usage item via pushChatItemUsage for non-streaming calls with resolved tool name and computed points', async () => {
       const usageId = '67f000000000000000000101';
       const token = createInvokeToken({

@@ -1,3 +1,4 @@
+import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import z from 'zod';
 import { UploadFileByBodySchema } from '../../common/s3/contracts/type';
@@ -11,6 +12,15 @@ export const InvokeSessionSchema = z.object({
   tmbId: z.string().nonempty(),
   /** Current chat usage record; injected for backend-side plugin usage push. */
   usageId: z.string().optional(),
+  // 仅供服务端签发的反向调用使用，不能从工具请求体读取。
+  evaluation: z
+    .object({
+      usageId: EntityIdStringSchema,
+      id: EntityIdStringSchema,
+      claimToken: z.string().min(1),
+      leaseMs: z.number().int().positive()
+    })
+    .optional(),
   toolId: z.string().optional(),
   isRoot: z.boolean().optional(),
   /** True when the workflow was triggered by an authenticated team member. */

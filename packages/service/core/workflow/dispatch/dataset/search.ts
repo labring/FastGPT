@@ -1,3 +1,4 @@
+import { modelCallCharges, expandUsageCalls } from '@fastgpt/global/support/wallet/usage/tools';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isProVersion } from '../../../../common/system/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -263,9 +264,8 @@ export const dispatchDatasetSearch = async (
     {
       // 1. Search vector（多 Embedding 模型按模型精确分账）
       const resolvedEmbeddingUsages =
-        embeddingUsages && embeddingUsages.length > 0
-          ? embeddingUsages
-          : [{ model: vectorModel, inputTokens: embeddingTokens }];
+        embeddingUsages ??
+        (embeddingTokens > 0 ? [{ model: vectorModel, inputTokens: embeddingTokens }] : []);
       for (const usage of resolvedEmbeddingUsages) {
         const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
           model: usage.model,
@@ -333,15 +333,15 @@ export const dispatchDatasetSearch = async (
           model: vectorModel,
           inputTokens: queryExtensionResult.embeddingTokens
         });
-        nodeUsages.push({
-          itemType: UsageItemTypeEnum.queryExtensionEmbedding,
-          datasetId: usageDatasetId,
-          totalPoints: embeddingPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: vectorModel.modelId,
-          inputTokens: queryExtensionResult.embeddingTokens,
-          outputTokens: 0
-        });
+        if (queryExtensionResult.embeddingCalled || queryExtensionResult.embeddingTokens > 0)
+          nodeUsages.push({
+            itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+            datasetId: usageDatasetId,
+            totalPoints: embeddingPoints,
+            moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
+            modelId: vectorModel.modelId,
+            inputTokens: queryExtensionResult.embeddingTokens
+          });
       }
       // 4. Image caption
       if (imageCaptionResult) {
@@ -364,7 +364,12 @@ export const dispatchDatasetSearch = async (
           cacheReadTokens: imageCaptionResult.cacheReadTokens,
           cacheCreationTokens: imageCaptionResult.cacheCreationTokens
         };
-        nodeUsages.push(imageCaptionUsage);
+        nodeUsages.push(
+          ...expandUsageCalls({
+            ...imageCaptionUsage,
+            calls: modelCallCharges(imageCaptionResult, imageCaptionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += imageCaptionUsage.totalPoints;
         childrenResponses.push(
           createImageCaptionChildNodeResponse({
@@ -380,7 +385,10 @@ export const dispatchDatasetSearch = async (
     if (isStoppingAfterSearch) {
       const billableUsages = nodeUsages.filter(
         (item) =>
-          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+          item.inputTokens !== undefined ||
+          item.outputTokens !== undefined ||
+          item.totalTokens !== undefined ||
+          item.totalPoints > 0
       );
       if (billableUsages.length > 0) {
         props.usagePush(billableUsages);

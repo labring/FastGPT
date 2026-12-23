@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import { createLLMResponse } from '../../../ai/llm/request';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { normalizeImageToBase64 } from '../utils';
@@ -8,6 +9,7 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
 type ImageCaptionQueries = {
+  calls: ModelCallUsage[];
   model?: string;
   queries: string[];
   requestIds: string[];
@@ -20,6 +22,7 @@ type ImageCaptionQueries = {
 };
 
 const emptyImageCaptionQueries = (): ImageCaptionQueries => ({
+  calls: [],
   queries: [],
   requestIds: [],
   inputTokens: 0,
@@ -73,6 +76,7 @@ export const getImageCaptionQueries = async ({
           answerText,
           requestId,
           usage: {
+            calls,
             inputTokens,
             outputTokens,
             cacheReadTokens,
@@ -109,6 +113,7 @@ export const getImageCaptionQueries = async ({
         });
 
         return {
+          calls: calls ?? [{ inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }],
           query: answerText.trim(),
           requestId,
           inputTokens,
@@ -143,6 +148,7 @@ export const getImageCaptionQueries = async ({
 
   return {
     model: vlmModelData.model,
+    calls: results.flatMap((row) => row.calls ?? []),
     queries: validResults.map((item) => item.query),
     requestIds: results.map((item) => item.requestId).filter(Boolean),
     inputTokens: results.reduce((sum, item) => sum + item.inputTokens, 0),

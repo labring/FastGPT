@@ -180,17 +180,12 @@ export const search = async ({
   // 4. 仅上报实际用量事实；按模型精确拆分 Embedding 消耗，扩展产生的 embedding 独立统计，避免重复计费。
   const items: DatasetSearchUsage['items'] = [];
   const recordUsage = ({
-    phase,
-    model,
-    inputTokens,
-    outputTokens = 0,
     usedUserOpenAIKey = false,
-    ...cacheUsage
-  }: Omit<DatasetSearchUsage['items'][number], 'outputTokens' | 'usedUserOpenAIKey'> &
-    Partial<Pick<DatasetSearchUsage['items'][number], 'outputTokens' | 'usedUserOpenAIKey'>>) => {
-    if (inputTokens > 0 || outputTokens > 0) {
-      items.push({ phase, model, inputTokens, outputTokens, usedUserOpenAIKey, ...cacheUsage });
-    }
+    ...usage
+  }: Omit<DatasetSearchUsage['items'][number], 'usedUserOpenAIKey'> & {
+    usedUserOpenAIKey?: boolean;
+  }) => {
+    items.push({ ...usage, usedUserOpenAIKey });
   };
   const embeddingUsages =
     result.embeddingUsages ??
@@ -200,7 +195,7 @@ export const search = async ({
   for (const usage of embeddingUsages) {
     recordUsage({ phase: 'embedding', model: usage.model, inputTokens: usage.inputTokens });
   }
-  if (rerankModel)
+  if (rerankModel && result.usingReRank)
     recordUsage({ phase: 'rerank', model: rerankModel, inputTokens: result.reRankInputTokens });
   if (result.queryExtensionResult && extensionModel) {
     const usage = result.queryExtensionResult;
@@ -213,16 +208,18 @@ export const search = async ({
       cacheCreationTokens: usage.cacheCreationTokens,
       usedUserOpenAIKey: usage.usedUserOpenAIKey
     });
-    recordUsage({
-      phase: 'queryExtensionEmbedding',
-      model: vectorModel,
-      inputTokens: usage.embeddingTokens
-    });
+    if (usage.embeddingCalled || usage.embeddingTokens > 0)
+      recordUsage({
+        phase: 'queryExtensionEmbedding',
+        model: vectorModel,
+        inputTokens: usage.embeddingTokens
+      });
   }
   if (result.imageCaptionResult && vlmModel) {
     const usage = result.imageCaptionResult;
     recordUsage({
       phase: 'imageCaption',
+      calls: usage.calls,
       model: vlmModel,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,

@@ -1,3 +1,6 @@
+import type { InvokeSessionType } from '../../invoke/type';
+import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { getAudioTokens } from '../../../core/ai/audio/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
@@ -206,15 +209,59 @@ export const getChatUsageOrigin = ({
   });
 };
 
-export const pushChatItemUsage = async ({
-  teamId,
-  usageId,
-  nodeUsages
-}: {
-  teamId: string;
-  usageId: string;
-  nodeUsages: ChatNodeUsageType[];
-}) => {
+/** 工作流回调和工具反向调用共用生成明细，成功次数仅由评测执行器登记。 */
+export const toEvaluationGenerationItem = ({
+  modelId,
+  totalPoints,
+  inputTokens,
+  outputTokens,
+  totalTokens,
+  cacheReadTokens,
+  cacheCreationTokens
+}: ChatNodeUsageType) => {
+  if (!modelId) throw new Error('Missing evaluation model');
+  return {
+    itemType: UsageItemTypeEnum.evaluation_generateAnswer as const,
+    modelId,
+    amount: totalPoints,
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens === undefined && outputTokens === undefined ? totalTokens : undefined,
+    cacheReadTokens,
+    cacheCreationTokens
+  };
+};
+export const pushChatItemUsage = async (
+  {
+    teamId,
+    usageId,
+    nodeUsages,
+    evaluation
+  }: {
+    teamId: string;
+    usageId: string;
+    nodeUsages: ChatNodeUsageType[];
+    evaluation?: InvokeSessionType['evaluation'];
+  },
+  event = newUsageEvent()
+) => {
+  if (evaluation) {
+    // 反向调用在工具服务返回前独立上报，只有仍持有该样本租约的执行可登记。成功数由生成提交负责。
+    const { usageId: orderId, ...lease } = evaluation;
+    if (usageId !== orderId) throw new Error('Evaluation usage mismatch');
+    const [first, ...rest] = nodeUsages.map(toEvaluationGenerationItem);
+    if (!first) return;
+    return runInTransaction(
+      async (tx) => {
+        if (!(await injectRepo(EvalItemRepoToken).renewItemLease({ ...lease, tx }))) return;
+        await submitUsage(
+          { ...event, teamId, usageId, detailMode: 'aggregate', items: [first, ...rest] },
+          { tx }
+        );
+      },
+      { repos: [EvalItemRepoToken, UsageTaskRepoToken] }
+    );
+  }
   const items = nodeUsages.map((item) => ({
     itemType: item.itemType,
     toolId: item.toolId,
@@ -235,7 +282,7 @@ export const pushChatItemUsage = async ({
   const [first, ...rest] = items;
   if (first)
     await submitUsage({
-      ...newUsageEvent(),
+      ...event,
       detailMode: 'append',
       teamId,
       usageId,
@@ -305,7 +352,6 @@ export const pushSTTUsage = async ({
   appId?: string;
   skillId?: string;
   debug?: boolean;
-  isWorkflowTool?: boolean;
   upstream?: Parameters<typeof getAudioTokens>[0];
 }) => {
   const pricing = resolveSTTPricing(model.pricing);

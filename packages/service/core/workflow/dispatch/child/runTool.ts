@@ -329,6 +329,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         usageId: props.usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
+        evaluation: workflowContext.evaluationUsage,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
         rawToolInput,

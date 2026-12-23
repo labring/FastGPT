@@ -79,6 +79,15 @@ describe('multiQueryRecall collection filter routing', () => {
     });
   });
 
+  it('distinguishes an explicit embedding zero from no call', async () => {
+    filterCollectionByMetadataMock.mockResolvedValue(undefined);
+    const result = await multiQueryRecall({ ...baseParams });
+    expect(embeddingRecallMock).toHaveBeenCalledOnce();
+    expect(result.embeddingUsages).toEqual([{ model: defaultModel, inputTokens: 0 }]);
+    expect((await multiQueryRecall({ ...baseParams, embeddingLimit: 0 })).embeddingUsages).toEqual(
+      []
+    );
+  });
   it('calls filterCollectionByMetadata with provided collectionFilterMatch', async () => {
     await multiQueryRecall({ ...baseParams });
     expect(filterCollectionByMetadataMock).toHaveBeenCalledExactlyOnceWith({

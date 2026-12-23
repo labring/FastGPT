@@ -1,3 +1,4 @@
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import type {
@@ -37,21 +38,21 @@ export const buildDatasetSearchUsageItems = (
     queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
     imageCaption: i18nT('account_usage:image_parse')
   };
-  const list = items.map(
-    (item) =>
-      ({
-        itemType: UsageItemTypeEnum[item.phase],
-        datasetId,
-        toolId,
-        moduleName: moduleNames[item.phase],
-        modelId: item.model.modelId,
-        inputTokens: item.inputTokens,
-        outputTokens: item.outputTokens,
-        cacheReadTokens: item.cacheReadTokens,
-        cacheCreationTokens: item.cacheCreationTokens,
-        amount: item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints
-      }) as const
-  );
+  const list = items.flatMap((item) => {
+    const points = item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints;
+    return modelCallCharges(item, points).map(
+      ({ totalPoints, ...meter }) =>
+        ({
+          itemType: UsageItemTypeEnum[item.phase],
+          datasetId,
+          toolId,
+          moduleName: moduleNames[item.phase],
+          modelId: item.model.modelId,
+          ...meter,
+          amount: totalPoints
+        }) as const
+    );
+  });
   const totalPoints = list.reduce((sum, item) => sum + item.amount, 0);
 
   return { list, totalPoints };

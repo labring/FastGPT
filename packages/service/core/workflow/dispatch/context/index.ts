@@ -1,3 +1,4 @@
+import type { InvokeSessionType } from '../../../../support/invoke/type';
 import { workflowScheduleMessages } from '../schedule/messages';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { MCPClient } from '../../../app/mcp';
@@ -159,6 +160,7 @@ type WorkflowContextData = {
   /** 当前作用域的扁平断点运行期上下文（严禁携带数据库事务句柄）。 */
   checkpointContext?: WorkflowCheckpointContext;
   resourceContext?: WorkflowResourceContext;
+  evaluationUsage?: InvokeSessionType['evaluation'];
   sandboxContext?: WorkflowSandboxContext;
 };
 
@@ -271,6 +273,7 @@ export const runWithDerivedWorkflowFileContext = async <T>({
   histories?: ChatItemMiniType[];
   files: WorkflowFileInput[];
   resourceContext?: WorkflowResourceContext;
+  evaluationUsage?: InvokeSessionType['evaluation'];
   fn: (
     scope: Omit<Awaited<ReturnType<typeof prepareDerivedWorkflowFileContext>>, 'fileContext'>
   ) => Promise<T>;

@@ -1,3 +1,4 @@
+import { modelCallCharges, expandUsageCalls } from '@fastgpt/global/support/wallet/usage/tools';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isProVersion } from '../../../../../../../common/system/constants';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
@@ -396,15 +397,15 @@ export const dispatchAgentDatasetSearch = async ({
           model: vectorModel,
           inputTokens: queryExtensionResult.embeddingTokens
         });
-        usages.push({
-          itemType: UsageItemTypeEnum.queryExtensionEmbedding,
-          datasetId: usageDatasetId,
-          totalPoints: embeddingPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: vectorModel.modelId,
-          inputTokens: queryExtensionResult.embeddingTokens,
-          outputTokens: 0
-        });
+        if (queryExtensionResult.embeddingCalled || queryExtensionResult.embeddingTokens > 0)
+          usages.push({
+            itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+            datasetId: usageDatasetId,
+            totalPoints: embeddingPoints,
+            moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
+            modelId: vectorModel.modelId,
+            inputTokens: queryExtensionResult.embeddingTokens
+          });
       }
 
       if (imageCaptionResult) {
@@ -426,7 +427,12 @@ export const dispatchAgentDatasetSearch = async ({
           cacheReadTokens: imageCaptionResult.cacheReadTokens,
           cacheCreationTokens: imageCaptionResult.cacheCreationTokens
         };
-        usages.push(imageCaptionUsage);
+        usages.push(
+          ...expandUsageCalls({
+            ...imageCaptionUsage,
+            calls: modelCallCharges(imageCaptionResult, imageCaptionUsage.totalPoints)
+          })
+        );
         childrenResponsePoints += imageCaptionUsage.totalPoints;
         childrenResponses.push(
           createImageCaptionChildNodeResponse({
@@ -443,9 +449,8 @@ export const dispatchAgentDatasetSearch = async ({
     {
       // 2. Search vector（多 Embedding 模型按模型精确分账）
       const resolvedEmbeddingUsages =
-        embeddingUsages && embeddingUsages.length > 0
-          ? embeddingUsages
-          : [{ model: vectorModel, inputTokens: embeddingTokens }];
+        embeddingUsages ??
+        (embeddingTokens > 0 ? [{ model: vectorModel, inputTokens: embeddingTokens }] : []);
       for (const usage of resolvedEmbeddingUsages) {
         const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
           model: usage.model,
@@ -480,7 +485,10 @@ export const dispatchAgentDatasetSearch = async ({
     const buildStoppedDatasetResult = () => {
       const billableUsages = usages.filter(
         (item) =>
-          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+          item.inputTokens !== undefined ||
+          item.outputTokens !== undefined ||
+          item.totalTokens !== undefined ||
+          item.totalPoints > 0
       );
       return {
         response: STOPPED_TOOL_RESPONSE_TEXT,

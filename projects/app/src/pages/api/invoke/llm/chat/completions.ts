@@ -250,9 +250,11 @@ export const settleInvokeModelUsage = async (
     const tool = context.session.toolId
       ? { toolId: context.session.toolId, itemType: UsageItemTypeEnum.toolModel as const }
       : {};
-    const usageId = context.session.usageId?.trim() ?? '';
+    const evaluation = context.session.evaluation;
+    const usageId = evaluation?.usageId ?? context.session.usageId?.trim() ?? '';
     if (usageId !== '') {
       await pushChatItemUsage({
+        ...(evaluation ? { evaluation } : {}),
         teamId: context.session.teamId,
         usageId,
         nodeUsages: [

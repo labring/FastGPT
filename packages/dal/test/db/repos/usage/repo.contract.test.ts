@@ -1678,6 +1678,27 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       (await repo.findTeamPage({ ...filter, scope: { kind: 'self', tmbId }, limit: 10, offset: 0 }))
         .total
     ).toBe(1);
+    const usageId = page.list.find((row) => row.usageCategory === 'appRun')!._id;
+    expect(await repo.findTeamUsage({ teamId, usageId })).toMatchObject({
+      appId,
+      usageCategory: 'appRun',
+      totalTokens: 0
+    });
+    expect(await repo.findTeamUsage({ teamId: createEntityId(), usageId })).toBeNull();
+    expect(await repo.findTeamUsage({ teamId, usageId: 'invalid' })).toBeNull();
+    expect(await repo.findTeamUsage({ teamId: 'bad', usageId })).toBeNull();
+    const foreign = createManagedDbSession({
+      dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(repo.findTeamUsage({ teamId, usageId, tx: foreign.session })).rejects.toThrow(
+        DbConfigurationError
+      );
+    } finally {
+      foreign.dispose('aborted');
+    }
     expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
     expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
   });
@@ -1997,12 +2018,53 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             teamId,
             scope: { kind: 'self', tmbId: tmbA },
             sources: [UsageSourceEnum.api],
+            categoryFilter: {
+              category: 'appRun',
+              subcategories: ['api'],
+              legacySources: [UsageSourceEnum.api]
+            },
             dateStart: dayStart,
             dateEnd: dayEnd
           })
       });
       expect(explain.hasCollscan).toBe(false);
       expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      const categorized = {
+        teamId,
+        scope: { kind: 'self' as const, tmbId: tmbA },
+        dateStart: dayStart,
+        dateEnd: dayEnd,
+        sources: [UsageSourceEnum.api],
+        categoryFilter: {
+          category: 'appRun',
+          subcategories: ['api'],
+          legacySources: [UsageSourceEnum.api]
+        }
+      };
+      for (const cursor of [undefined, exportPage1.nextCursor]) {
+        const pagePlan = await captureAndExplainMongoQuery({
+          model: getUsageModel(),
+          method: 'find',
+          run: () => repo.findTeamExportPage({ ...categorized, cursor, limit: 2 })
+        });
+        expect(pagePlan.explain.hasCollscan).toBe(false);
+      }
+      const spy = vi.spyOn(getUsageModel(), 'aggregate');
+      try {
+        await repo.aggregateTeamDashboardPoints({
+          ...categorized,
+          timezone: 'UTC',
+          granularity: 'day'
+        });
+        const pipeline = spy.mock.calls[0]![0]!;
+        const plan = inspectMongoExplainResult(
+          await getUsageModel().aggregate(pipeline).explain('executionStats')
+        );
+        expect(plan.hasCollscan).toBe(false);
+        expect(plan.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
     } else {
       const obDb = getOceanBaseDb();
       const otherTeamId = createEntityId();
@@ -2064,6 +2126,11 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
           sources: [UsageSourceEnum.api],
+          categoryFilter: {
+            category: 'appRun',
+            subcategories: ['api'],
+            legacySources: [UsageSourceEnum.api]
+          },
           dateStart: dayStart,
           dateEnd: dayEnd
         })
@@ -2080,6 +2147,11 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
           sources: [UsageSourceEnum.api],
+          categoryFilter: {
+            category: 'appRun',
+            subcategories: ['api'],
+            legacySources: [UsageSourceEnum.api]
+          },
           dateStart: dayStart,
           dateEnd: dayEnd,
           limit: 10
@@ -2097,6 +2169,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       const exportPage2Captured = await captureNonTx(() =>
         repo.findTeamExportPage({
           ...filter,
+          sources: [UsageSourceEnum.api],
+          categoryFilter: {
+            category: 'appRun',
+            subcategories: ['api'],
+            legacySources: [UsageSourceEnum.api]
+          },
           cursor: exportPage1.nextCursor,
           limit: 2
         })
@@ -2138,6 +2216,11 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
           sources: [UsageSourceEnum.api],
+          categoryFilter: {
+            category: 'appRun',
+            subcategories: ['api'],
+            legacySources: [UsageSourceEnum.api]
+          },
           dateStart: dayStart,
           dateEnd: dayEnd,
           timezone: 'UTC',

@@ -62,7 +62,8 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
     outputTokens,
     cacheReadTokens,
     cacheCreationTokens,
-    embeddingTokens
+    embeddingTokens,
+    embeddingCalled
   } = await queryExtension({
     chatBg: systemPrompt,
     query: userChatInput,
@@ -102,14 +103,17 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
       cacheReadTokens,
       cacheCreationTokens
     },
-    {
-      itemType: UsageItemTypeEnum.queryExtensionEmbedding,
-      moduleName: `${node.name} - Embedding`,
-      totalPoints: embeddingPoints,
-      modelId: embeddingModelId,
-      inputTokens: embeddingTokens,
-      outputTokens: 0
-    }
+    ...(embeddingCalled || embeddingTokens > 0
+      ? [
+          {
+            itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+            moduleName: `${node.name} - Embedding`,
+            totalPoints: embeddingPoints,
+            modelId: embeddingModelId,
+            inputTokens: embeddingTokens
+          }
+        ]
+      : [])
   ]);
 
   const set = new Set<string>();

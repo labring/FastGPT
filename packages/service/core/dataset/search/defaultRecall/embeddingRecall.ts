@@ -60,12 +60,12 @@ const buildVectorRecallTasks = async ({
   stopSignal?: AbortSignal;
 }): Promise<{
   tasks: VectorRecallTask[];
-  tokens: number;
+  tokens?: number;
 }> => {
   if (stopSignal?.aborted) {
     return {
       tasks: [],
-      tokens: 0
+      tokens: undefined
     };
   }
 
@@ -127,7 +127,7 @@ const buildVectorRecallTasks = async ({
   if (vectorInputs.length === 0 || stopSignal?.aborted) {
     return {
       tasks: [],
-      tokens: 0
+      tokens: undefined
     };
   }
 
@@ -151,7 +151,7 @@ const buildVectorRecallTasks = async ({
     if (stopSignal?.aborted) {
       return {
         tasks: [],
-        tokens: 0
+        tokens: undefined
       };
     }
     throw error;
@@ -188,13 +188,13 @@ export const embeddingRecall = async ({
   stopSignal?: AbortSignal;
 }): Promise<
   ReturnType<typeof emptyEmbeddingRecallResult> & {
-    tokens: number;
+    tokens?: number;
   }
 > => {
   if (limit === 0 || stopSignal?.aborted) {
     return {
       ...emptyEmbeddingRecallResult(),
-      tokens: 0
+      tokens: undefined
     };
   }
 

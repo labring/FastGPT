@@ -98,6 +98,10 @@ describe('search API business adapter', () => {
     usage.items.push({
       phase: 'imageCaption',
       model: imageCaptionModel,
+      calls: [
+        { inputTokens: 0, outputTokens: 0 },
+        { inputTokens: 10, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 3 }
+      ],
       inputTokens: 10,
       outputTokens: 20,
       cacheReadTokens: 0,
@@ -121,6 +125,12 @@ describe('search API business adapter', () => {
         totalPoints: 40,
         list: [
           expect.objectContaining({ modelId: 'model', inputTokens: 10, amount: 10 }),
+          expect.objectContaining({
+            modelId: 'caption',
+            inputTokens: 0,
+            outputTokens: 0,
+            amount: 0
+          }),
           expect.objectContaining({
             modelId: 'caption',
             cacheReadTokens: 0,

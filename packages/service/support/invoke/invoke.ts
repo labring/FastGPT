@@ -267,6 +267,7 @@ export const prepareSystemToolInvoke = async ({
   hasVerifiedMember,
   isAnonymousVisitor,
   usageId,
+  evaluation,
   toolId,
   permissions,
   resourceContext,
@@ -282,6 +283,7 @@ export const prepareSystemToolInvoke = async ({
   hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   usageId?: string;
+  evaluation?: InvokeSessionType['evaluation'];
   toolId: string;
   permissions?: PluginPermissionEnumType[];
   resourceContext?: {
@@ -361,6 +363,7 @@ export const prepareSystemToolInvoke = async ({
         teamId,
         tmbId,
         usageId,
+        evaluation,
         toolId,
         ...(hasVerifiedMember && !isAnonymousVisitor ? { hasVerifiedMember: true } : {}),
         ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),

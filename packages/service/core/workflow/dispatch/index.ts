@@ -1,3 +1,4 @@
+import type { InvokeSessionType } from '../../../support/invoke/type';
 import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { workflowScheduleMessages } from './schedule/messages';
@@ -127,16 +128,19 @@ type WorkflowUsageProps =
       usageSource: UsageSourceEnum;
       usageId?: string;
       concatUsage?: never;
+      evaluationUsage?: never;
     }
   | {
       usageSource?: never;
       usageId: string;
       concatUsage?: never;
+      evaluationUsage?: never;
     }
   | {
       usageSource?: never;
       usageId?: never;
       concatUsage: (items: ChatNodeUsageType[]) => void;
+      evaluationUsage?: InvokeSessionType['evaluation'];
     };
 
 /**
@@ -164,6 +168,7 @@ export async function dispatchWorkFlow({
   debugResumeNodeIds,
   usageSource,
   isWorkflowTool,
+  evaluationUsage,
   usageId,
   concatUsage,
   entryModerationChecked,
@@ -412,6 +417,7 @@ export async function dispatchWorkFlow({
         mcpClientMemory: {},
         fileContext,
         resourceContext,
+        evaluationUsage,
         sandboxContext: {
           sourceType: runningAppInfo.sourceType,
           sourceId: runningAppInfo.sourceId,

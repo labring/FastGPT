@@ -100,6 +100,7 @@ export const defaultSearchDatasetData = async ({
               cacheCreationTokens: aiExtensionResult.cacheCreationTokens,
               usedUserOpenAIKey: aiExtensionResult.usedUserOpenAIKey,
               embeddingModel: aiExtensionResult.embeddingModel,
+              embeddingCalled: aiExtensionResult.embeddingCalled,
               embeddingTokens: aiExtensionResult.embeddingTokens,
               query: searchQueries.join('\n')
             }

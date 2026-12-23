@@ -233,6 +233,7 @@ export const dispatchTool = async ({
         usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
+        evaluation: workflowContext.evaluationUsage,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
         rawToolInput: Object.fromEntries(Object.entries(params)),
