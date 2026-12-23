@@ -951,7 +951,7 @@ describe('agent sub app dispatchApp', () => {
         tmbId: 'member'
       },
       customAppVariables: {
-        code: '09',
+        code: '123456',
         internal: 'external value'
       },
       userChatInput: 'hello',
@@ -965,10 +965,10 @@ describe('agent sub app dispatchApp', () => {
       workflowDispatchDeep: 0
     } as any);
 
-    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '***', userChatInput: 'hello' });
+    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '1***6', userChatInput: 'hello' });
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get('code')
-    ).toBe('09');
+    ).toBe('123456');
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get(
         'internal'

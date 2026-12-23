@@ -3,13 +3,17 @@ import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { EntryPointItemsTypeSchema } from '@fastgpt/global/core/app/type';
 import { ENTRY_POINT_VARIABLE_KEY } from '@fastgpt/global/core/app/constants';
 import type { ChatFileStoreValue } from '@fastgpt/global/core/chat/type';
-import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import type { WorkflowDispatchProps } from '../../types/runtime';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getSystemTime } from '@fastgpt/global/common/time/timezone';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { encryptSecret } from '../../../../common/secret/aes256gcm';
-import { anyValueDecrypt } from '../../../../common/secret/utils';
+import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
+import { decryptSecretValue } from '../../../../common/secret/utils';
 import { createChatFilePreviewUrlGetter } from '../../../../common/s3/sources/chat';
 import {
   type ChatFileRuntimeValue,
@@ -109,6 +113,19 @@ export type WorkflowVariableStateCreateProps = {
   maxFileAmount?: number;
   // 只在入口初始化全局文件变量时登记可信文件，节点运行时 set 不得扩展文件 Context。
   resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>;
+};
+
+/** 密码统一按文本使用和加密，未填写、显式清空和结构化引用保留原语义。 */
+const formatPasswordVariable = (value: unknown) => {
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'object' && getSecretReferenceValue(value))
+  ) {
+    return { runtimeValue: value, storeValue: value };
+  }
+  const runtimeValue = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });
+  return { runtimeValue, storeValue: { secret: encryptSecret(runtimeValue) } };
 };
 
 /** 交互恢复优先读取 canonical store 值；其余场景兼容 API label 入参与前端 key 入参。 */
@@ -386,24 +403,16 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
       return runtimeValue;
     }
 
-    if (config?.type === VariableInputEnum.password && typeof value === 'string') {
-      const storeValue = {
-        secret: encryptSecret(value)
-      };
-      this.state.set(key, {
-        key,
-        config,
-        storeValue,
-        runtimeValue: value
-      });
-      return value;
+    if (config?.type === VariableInputEnum.password) {
+      // 引用或容器回写的运行时字符串已是明文，不能把长得像凭据的密码再解一次。
+      const formatted = formatPasswordVariable(
+        typeof value === 'string' ? value : decryptSecretValue(value)
+      );
+      this.state.set(key, { key, config, ...formatted });
+      return formatted.runtimeValue;
     }
 
-    const runtimeValue = valueTypeFormat({
-      value,
-      valueType: config?.valueType,
-      isSecretInput: config?.type === VariableInputEnum.password
-    });
+    const runtimeValue = valueTypeFormat({ value, valueType: config?.valueType });
     this.state.set(key, {
       key,
       config,
@@ -458,14 +467,7 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     }
 
     if (config.type === VariableInputEnum.password) {
-      const runtimeValue = anyValueDecrypt(value);
-      const storeValue =
-        typeof runtimeValue === 'string'
-          ? {
-              secret: encryptSecret(runtimeValue)
-            }
-          : value;
-      return { storeValue, runtimeValue };
+      return formatPasswordVariable(decryptSecretValue(value));
     }
 
     const runtimeValue = valueTypeFormat({ value, valueType: config.valueType });

@@ -37,7 +37,7 @@ import {
   hasAIChatSemanticValue,
   mergeResumedAssistantValues
 } from '@fastgpt/global/core/chat/adapt';
-import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
+import { encryptSecretValue, decryptSecretValue } from '../../common/secret/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { normalizeChatFileStoreValues } from './fileStoreValue';
 import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
@@ -793,7 +793,7 @@ export const updateInteractiveChat = async ({
 
                 // 如果是密码类型，加密后存储
                 if (item.type === FlowNodeInputTypeEnum.password) {
-                  const decryptedVal = anyValueDecrypt(itemValue);
+                  const decryptedVal = decryptSecretValue(itemValue);
                   if (typeof decryptedVal === 'string') {
                     return {
                       ...item,

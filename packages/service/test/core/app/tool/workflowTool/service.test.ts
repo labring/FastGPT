@@ -126,6 +126,11 @@ describe('workflow tool internal inputs', () => {
             renderTypeList: [FlowNodeInputTypeEnum.input]
           },
           {
+            key: 'pin',
+            label: 'PIN',
+            renderTypeList: [FlowNodeInputTypeEnum.password]
+          },
+          {
             key: 'legacyJson',
             label: 'Legacy JSON',
             valueType: WorkflowIOValueTypeEnum.any,
@@ -149,6 +154,7 @@ describe('workflow tool internal inputs', () => {
       variables: {
         internal: 'external value',
         query: 'new query',
+        pin: '123456',
         legacyJson: 'false',
         legacyNull: 'null'
       },
@@ -159,6 +165,7 @@ describe('workflow tool internal inputs', () => {
     expect(runtimeInput).toEqual([
       expect.objectContaining({ key: 'internal', value: 'internal default' }),
       expect.objectContaining({ key: 'query', value: 'new query' }),
+      expect.objectContaining({ key: 'pin', value: '123456' }),
       expect.objectContaining({ key: 'legacyJson', value: false }),
       expect.objectContaining({ key: 'legacyNull', value: 'configured default' })
     ]);
