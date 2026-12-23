@@ -206,15 +206,44 @@ describe('SSO password policy', () => {
     global.getSsoConfiguredHandler = originalSsoHandler;
   });
 
-  it('only disables password for dynamically classified SSO users when the policy is enabled', async () => {
+  it('only disables password for bound SSO users (including dynamic types) when the policy is enabled', async () => {
     setSsoPasswordPolicy(true);
+    const userAccountRepo = injectRepo(UserAccountRepoToken);
+    const ssoUserId = createEntityId();
+    const feishuUserId = createEntityId();
+    await userAccountRepo.bulkBind({
+      items: [
+        { userId: ssoUserId, type: 'sso', externalId: 'plain-sso', rawUsername: 'plain-sso' },
+        {
+          userId: feishuUserId,
+          type: 'feishu',
+          externalId: 'feishu-u1',
+          rawUsername: 'feishu-u1'
+        }
+      ]
+    });
 
-    await expect(isSsoPasswordDisabled()).resolves.toBe(true);
-    await expect(isSsoUserByUsername('tenant-user')).resolves.toBe(true);
-    await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(false);
-    await expect(assertUserPasswordAvailable('tenant-user')).rejects.toThrow(
-      UserErrEnum.ssoPasswordUnavailable
-    );
+    try {
+      await expect(isSsoPasswordDisabled()).resolves.toBe(true);
+      await expect(isSsoUserByUsername('tenant-user')).resolves.toBe(false);
+      await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(true);
+
+      await expect(isSsoUserByUsername('plain-sso', { userId: ssoUserId })).resolves.toBe(true);
+      await expect(getUserPasswordAvailability('plain-sso', { userId: ssoUserId })).resolves.toBe(
+        false
+      );
+      await expect(assertUserPasswordAvailable('plain-sso', { userId: ssoUserId })).rejects.toThrow(
+        UserErrEnum.ssoPasswordUnavailable
+      );
+
+      await expect(isSsoUserByUsername('feishu-u1', { userId: feishuUserId })).resolves.toBe(true);
+      await expect(
+        assertUserPasswordAvailable('feishu-u1', { userId: feishuUserId })
+      ).rejects.toThrow(UserErrEnum.ssoPasswordUnavailable);
+    } finally {
+      await userAccountRepo.deleteByUserId({ userId: ssoUserId });
+      await userAccountRepo.deleteByUserId({ userId: feishuUserId });
+    }
   });
 
   it.each([
@@ -223,40 +252,39 @@ describe('SSO password policy', () => {
     'wechat-openid',
     'git-octocat',
     'google-sub',
-    'microsoft-id'
-  ])('keeps password available for non-SSO, non-WeCom account %s', async (username) => {
+    'microsoft-id',
+    'wecom-id',
+    'tenant-user'
+  ])('keeps password available for unbound account %s regardless of prefix', async (username) => {
     setSsoPasswordPolicy(true);
     await expect(getUserPasswordAvailability(username)).resolves.toBe(true);
   });
 
-  it('disables password for SaaS WeCom accounts regardless of disablePasswordForSsoUsers while respecting SSO bindings', async () => {
+  it('disables password for bound wecom-saas accounts regardless of disablePasswordForSsoUsers while controlling self-hosted wecom SSO by policy', async () => {
     setSsoPasswordPolicy(false);
     const userAccountRepo = injectRepo(UserAccountRepoToken);
 
-    // Unmigrated wecom- username is treated as SaaS WeCom and cannot use password
-    await expect(resolveUserPasswordAvailability('wecom-id')).resolves.toBe('wecom');
-    await expect(getUserPasswordAvailability('wecom-id')).resolves.toBe(false);
-    await expect(assertUserPasswordAvailable('wecom-id')).rejects.toThrow(
-      'Wecom user can not login with password'
-    );
+    // Unbound wecom- username is NOT treated as WeCom without a binding record
+    await expect(resolveUserPasswordAvailability('wecom-id')).resolves.toBe('available');
+    await expect(getUserPasswordAvailability('wecom-id')).resolves.toBe(true);
 
     // Bound SaaS WeCom user (even with non-wecom username) cannot use password
     const saasWecomUserId = createEntityId();
     await userAccountRepo.bind({
       data: {
         userId: saasWecomUserId,
-        type: 'wecom',
+        type: 'wecom-saas',
         externalId: 'saas-open-1',
         rawUsername: 'custom-name'
       }
     });
 
-    // Self-hosted WeCom SSO user (wecom- username bound to type='sso') CAN use password when SSO disable switch is off
+    // Self-hosted WeCom SSO user (type='wecom') CAN use password when SSO disable switch is off
     const ssoWecomUserId = createEntityId();
     await userAccountRepo.bind({
       data: {
         userId: ssoWecomUserId,
-        type: 'sso',
+        type: 'wecom',
         externalId: 'wecom-selfhosted-1',
         rawUsername: 'wecom-selfhosted-1'
       }
@@ -295,32 +323,67 @@ describe('SSO password policy', () => {
   });
 
   it('restores password availability when the switch is disabled or SSO is not configured', async () => {
-    await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(true);
+    const userAccountRepo = injectRepo(UserAccountRepoToken);
+    const ssoUserId = createEntityId();
+    await userAccountRepo.bind({
+      data: {
+        userId: ssoUserId,
+        type: 'sso',
+        externalId: 'tenant-user',
+        rawUsername: 'tenant-user'
+      }
+    });
+    try {
+      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
+        true
+      );
 
-    getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
-    global.getSsoConfiguredHandler = () => false;
-    await expect(isSsoPasswordDisabled()).resolves.toBe(false);
-    await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(true);
+      getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
+      global.getSsoConfiguredHandler = () => false;
+      await expect(isSsoPasswordDisabled()).resolves.toBe(false);
+      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
+        true
+      );
+    } finally {
+      await userAccountRepo.deleteByUserId({ userId: ssoUserId });
+    }
   });
 
-  it('fails closed only for accounts affected by a policy when SSO status is unavailable', async () => {
+  it('fails closed only for bound SSO accounts when SSO status is unavailable', async () => {
     setSsoPasswordPolicy(true);
+    const userAccountRepo = injectRepo(UserAccountRepoToken);
+    const ssoUserId = createEntityId();
+    await userAccountRepo.bind({
+      data: {
+        userId: ssoUserId,
+        type: 'sso',
+        externalId: 'tenant-user',
+        rawUsername: 'tenant-user'
+      }
+    });
     const resolver = vi.fn(() => {
       throw new Error('synthetic-private-token');
     });
     global.getSsoConfiguredHandler = resolver;
 
-    await expect(getUserPasswordAvailability('root')).resolves.toBe(true);
-    expect(resolver).not.toHaveBeenCalled();
-    await expect(getUserPasswordAvailability('tenant-user')).rejects.toThrow(
-      'SSO configuration is unavailable'
-    );
-    getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
-    await expect(getUserPasswordAvailability('tenant-user')).resolves.toBe(true);
-    expect(resolver).toHaveBeenCalledTimes(1);
+    try {
+      await expect(getUserPasswordAvailability('root')).resolves.toBe(true);
+      await expect(getUserPasswordAvailability('unbound-hyphen')).resolves.toBe(true);
+      expect(resolver).not.toHaveBeenCalled();
+      await expect(
+        getUserPasswordAvailability('tenant-user', { userId: ssoUserId })
+      ).rejects.toThrow('SSO configuration is unavailable');
+      getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = false;
+      await expect(getUserPasswordAvailability('tenant-user', { userId: ssoUserId })).resolves.toBe(
+        true
+      );
+      expect(resolver).toHaveBeenCalledTimes(1);
+    } finally {
+      await userAccountRepo.deleteByUserId({ userId: ssoUserId });
+    }
   });
 
-  it('prefers user_external_accounts bindings over username prefix rules when userId is provided', async () => {
+  it('uses user_external_accounts bindings exclusively without falling back to username prefixes', async () => {
     setSsoPasswordPolicy(true);
     const userAccountRepo = injectRepo(UserAccountRepoToken);
 
@@ -346,8 +409,8 @@ describe('SSO password policy', () => {
       }
     });
 
-    // An unmigrated user with no binding falls back to legacy username classification
-    const unmigratedSsoUserId = createEntityId();
+    // An unbound user with hyphenated username is treated as available (no prefix inference)
+    const unboundHyphenUserId = createEntityId();
 
     try {
       await expect(isSsoUserByUsername('wecom-sso-u1', { userId: ssoWecomUserId })).resolves.toBe(
@@ -371,7 +434,7 @@ describe('SSO password policy', () => {
       await userAccountRepo.bind({
         data: {
           userId: saasWecomUserId,
-          type: 'wecom',
+          type: 'wecom-saas',
           externalId: 'saas-wecom-u1',
           rawUsername: 'custom-wecom'
         }
@@ -381,7 +444,7 @@ describe('SSO password policy', () => {
           { _id: new Types.ObjectId(ssoWecomUserId), username: 'wecom-sso-u1' },
           { _id: new Types.ObjectId(githubUserId), username: 'tenant-hyphens' },
           { _id: new Types.ObjectId(saasWecomUserId), username: 'custom-wecom' },
-          { _id: new Types.ObjectId(unmigratedSsoUserId), username: 'legacy-sso-user' }
+          { _id: new Types.ObjectId(unboundHyphenUserId), username: 'legacy-sso-user' }
         ]);
         expect(policyMap.get(ssoWecomUserId)).toEqual({
           isSsoUser: true,
@@ -395,9 +458,9 @@ describe('SSO password policy', () => {
           isSsoUser: false,
           passwordAvailability: 'wecom'
         });
-        expect(policyMap.get(unmigratedSsoUserId)).toEqual({
-          isSsoUser: true,
-          passwordAvailability: 'sso'
+        expect(policyMap.get(unboundHyphenUserId)).toEqual({
+          isSsoUser: false,
+          passwordAvailability: 'available'
         });
       } finally {
         await userAccountRepo.deleteByUserId({ userId: saasWecomUserId });

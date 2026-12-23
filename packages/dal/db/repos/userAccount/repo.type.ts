@@ -1,13 +1,17 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import {
+  EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH,
+  WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE
+} from '@fastgpt/global/support/user/account/externalAccount';
 import { PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-/** 本期内置外部认证源类型常量；Schema 放开为非空字符串以便未来扩展多源 SSO / Plugin 类型。 */
+/** 本期内置外部认证源类型常量；Schema 放开为非空字符串以便支持 sso-service 动态 type 与多源 SSO。 */
 export const EXTERNAL_ACCOUNT_TYPES = [
   'sso',
-  'wecom',
+  WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE,
   'wechat',
   'github',
   'google',
@@ -16,7 +20,11 @@ export const EXTERNAL_ACCOUNT_TYPES = [
 export type BuiltInExternalAccountType = (typeof EXTERNAL_ACCOUNT_TYPES)[number];
 
 /** 外部认证源标识 Schema（与未来 OceanBase VARCHAR(64) 对齐）。 */
-export const ExternalAccountTypeSchema = z.string().trim().min(1).max(64);
+export const ExternalAccountTypeSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(EXTERNAL_ACCOUNT_TYPE_MAX_LENGTH);
 /** 外部主体唯一标识 Schema（非空字符串，区分大小写）。 */
 export const ExternalAccountIdSchema = z.string().trim().min(1);
 

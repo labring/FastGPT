@@ -408,7 +408,7 @@ describe('loginByPassword API', () => {
     });
 
     expect(res.code).toBe(200);
-    expect(res.data.user.team.teamName).toBe('orphan-use Team');
+    expect(res.data.user.team.teamName).toBe('multi-orph Team');
     expect(res.data.user.team.role).toBe('owner');
     await expect(
       connectionMongo.connection

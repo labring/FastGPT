@@ -54,7 +54,7 @@ describe('resolveAccountCancellationByUsername', () => {
     });
   });
 
-  it('does not expose a provider that is unavailable', () => {
+  it('treats unbound prefixed usernames as local instead of inferring providers', () => {
     expect(
       resolveAccountCancellationByUsername({
         username: 'git-octocat',
@@ -65,29 +65,40 @@ describe('resolveAccountCancellationByUsername', () => {
       })
     ).toMatchObject({
       status: 'unsupported',
-      accountKind: 'github',
+      accountKind: 'local',
       unsupportedReason: 'password_verification_not_allowed'
     });
   });
 });
 
 describe('resolveAccountCancellationByBindings', () => {
-  it('resolves wecom OAuth binding strictly to oauth/wecom even when SSO is enabled', () => {
+  it('routes wecom-saas strictly to oauth/wecom and wecom SSO strictly to oauth/sso', () => {
+    expect(
+      resolveAccountCancellationByBindings({
+        externalAccountTypes: ['wecom-saas'],
+        username: 'wecom-u1',
+        capabilities
+      })
+    ).toEqual({ status: 'supported', accountKind: 'wecom', method: 'oauth/wecom' });
+
     expect(
       resolveAccountCancellationByBindings({
         externalAccountTypes: ['wecom'],
         username: 'wecom-u1',
         capabilities
       })
-    ).toEqual({ status: 'supported', accountKind: 'wecom', method: 'oauth/wecom' });
+    ).toEqual({ status: 'supported', accountKind: 'sso', method: 'oauth/sso' });
   });
 
   it('rejects password fallback when bound provider is disabled', () => {
     expect(
       resolveAccountCancellationByBindings({
-        externalAccountTypes: ['wecom'],
+        externalAccountTypes: ['wecom-saas'],
         username: 'wecom-u1',
-        capabilities: { ...capabilities, oauth: { ...capabilities.oauth, wecom: false } }
+        capabilities: {
+          ...capabilities,
+          oauth: { ...capabilities.oauth, wecom: false }
+        }
       })
     ).toEqual({
       status: 'unsupported',

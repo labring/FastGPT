@@ -100,7 +100,7 @@
   "migrations.20261209_cleanup_mongo_indexes.validation": "Validate index cleanup",
   "migrations.20261209_cleanup_mongo_indexes.result": "Checked {{totalCount}} deprecated indexes: dropped {{droppedCount}}, already absent {{missingCount}}, safely skipped {{skippedCount}}.",
   "migrations.20261203_backfill_user_external_accounts.name": "Backfill external account identity bindings",
-  "migrations.20261203_backfill_user_external_accounts.description": "Runs independently in the background after startup to scan existing external-auth users (WeChat, GitHub, Google, Microsoft, WeCom, and SSO) in batches and backfill user_external_accounts bindings from legacy username prefixes and instance settings without modifying usernames. Ambiguous wecom- accounts are skipped for lazy backfill on next login, followed by full binding validation.",
+  "migrations.20261203_backfill_user_external_accounts.description": "Runs independently in the background after startup to scan existing external-auth users (WeChat, GitHub, Google, Microsoft, and definitively identified SaaS WeCom) in batches and backfill user_external_accounts bindings without modifying usernames. Generic SSO and ambiguous wecom- accounts are skipped for automatic backfill on login or sync, followed by full binding validation.",
   "migrations.20261203_backfill_user_external_accounts.users": "Backfill external identity bindings",
   "migrations.20261203_backfill_user_external_accounts.validation": "Validate external identity bindings",
   "migrations.20261203_backfill_user_external_accounts.result": "Scanned {{scannedCount}} users, backfilled {{backfilledCount}} external identity bindings, and skipped {{skippedAmbiguousWecomCount}} ambiguous wecom- accounts pending login."

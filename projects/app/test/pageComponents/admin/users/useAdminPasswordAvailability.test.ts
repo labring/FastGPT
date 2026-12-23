@@ -53,7 +53,7 @@ describe('resolveAdminEditPasswordAvailability', () => {
     ).toBe('wecom');
   });
 
-  it('re-checks target username when admin renames an otherwise available user into a restricted namespace', () => {
+  it('does not re-classify usernames by prefix when admin renames a user', () => {
     expect(
       resolveAdminEditPasswordAvailability({
         existingUsername: 'localuser',
@@ -62,7 +62,7 @@ describe('resolveAdminEditPasswordAvailability', () => {
         passwordAvailability: 'available',
         sso: ssoPolicyOn
       })
-    ).toBe('sso');
+    ).toBe('available');
 
     expect(
       resolveAdminEditPasswordAvailability({
@@ -72,10 +72,10 @@ describe('resolveAdminEditPasswordAvailability', () => {
         passwordAvailability: 'available',
         sso: undefined
       })
-    ).toBe('wecom');
+    ).toBe('available');
   });
 
-  it('falls back cleanly to isSsoUser and wecom- prefix during rolling upgrade when passwordAvailability is omitted', () => {
+  it('falls back only to isSsoUser during rolling upgrade when passwordAvailability is omitted', () => {
     expect(
       resolveAdminEditPasswordAvailability({
         existingUsername: 'wecom-sso-legacy',
@@ -92,7 +92,7 @@ describe('resolveAdminEditPasswordAvailability', () => {
         isSsoUser: false,
         sso: undefined
       })
-    ).toBe('wecom');
+    ).toBe('available');
 
     expect(
       resolveAdminEditPasswordAvailability({

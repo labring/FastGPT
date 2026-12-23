@@ -813,8 +813,10 @@ Return type:
 type UserListResponseListType = {
   message?: string; // Error message
   success: boolean;
+  type?: string; // Optional: external account source type (e.g., feishu / dingtalk / wecom / ldap); defaults to sso
   userList: {
-    username: string; // Unique ID. username must match the username returned by the SSO interface. Must include a prefix, e.g., sync-aaaaa, consistent with the SSO interface prefix
+    type?: string; // Optional: per-user external account source type, overrides top-level type
+    username: string; // Unique external user ID matching the username returned by the SSO interface (prefix is no longer required)
     memberName?: string; // Name, used as tmbname
     avatar?: string;
     contact?: string; // email or phone number

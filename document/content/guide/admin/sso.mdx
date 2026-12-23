@@ -825,8 +825,10 @@ curl -X GET "https://example.com/user/list" \
 type UserListResponseListType = {
   message?: string; // 报错信息
   success: boolean;
+  type?: string; // 可选：外部认证源类型（如 feishu / dingtalk / wecom / ldap）；未传时缺省为 sso
   userList: {
-    username: string; // 唯一 id username 必须与 SSO 接口返回的用户 username 相同。并且必须携带一个前缀，例如: sync-aaaaa，和 sso 接口返回的前缀一致
+    type?: string; // 可选：单条用户外部认证源类型，优先于顶层 type
+    username: string; // 外部用户唯一 ID，与 SSO 接口返回的 username 对应（不再要求携带前缀）
     memberName?: string; // 名字，作为 tmbname
     avatar?: string;
     contact?: string; // email or phone number

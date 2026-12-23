@@ -1,3 +1,4 @@
+import { isSsoExternalAccountType, WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE } from '../externalAccount';
 import {
   AccountEmailUsernameSchema,
   AccountPhoneUsernameSchema,
@@ -11,17 +12,29 @@ import {
 
 type ExternalVerificationMethod = Exclude<AccountVerificationMethod, 'oldPassword'>;
 
-const EXTERNAL_ACCOUNT_TYPE_TO_VERIFICATION: ReadonlyMap<
-  string,
-  { accountKind: RecognizedAccountKind; method: ExternalVerificationMethod }
-> = new Map([
-  ['wechat', { accountKind: 'wechat', method: 'wechat' }],
-  ['github', { accountKind: 'github', method: 'oauth/github' }],
-  ['google', { accountKind: 'google', method: 'oauth/google' }],
-  ['microsoft', { accountKind: 'microsoft', method: 'oauth/microsoft' }],
-  ['wecom', { accountKind: 'wecom', method: 'oauth/wecom' }],
-  ['sso', { accountKind: 'sso', method: 'oauth/sso' }]
-]);
+type VerificationCandidate = {
+  accountKind: RecognizedAccountKind;
+  methods: readonly ExternalVerificationMethod[];
+};
+
+const BUILT_IN_EXTERNAL_ACCOUNT_VERIFICATION_MAP: ReadonlyMap<string, VerificationCandidate> =
+  new Map([
+    ['wechat', { accountKind: 'wechat', methods: ['wechat'] }],
+    ['github', { accountKind: 'github', methods: ['oauth/github'] }],
+    ['google', { accountKind: 'google', methods: ['oauth/google'] }],
+    ['microsoft', { accountKind: 'microsoft', methods: ['oauth/microsoft'] }],
+    // SaaS 企业微信使用独立 type='wecom-saas' 严格走 oauth/wecom；私有化企微 SSO 的 type='wecom' 走 oauth/sso。
+    [WECOM_SAAS_EXTERNAL_ACCOUNT_TYPE, { accountKind: 'wecom', methods: ['oauth/wecom'] }]
+  ]);
+
+const resolveVerificationCandidateByType = (type: string): VerificationCandidate | undefined => {
+  const builtIn = BUILT_IN_EXTERNAL_ACCOUNT_VERIFICATION_MAP.get(type);
+  if (builtIn) return builtIn;
+  if (isSsoExternalAccountType(type)) {
+    return { accountKind: 'sso', methods: ['oauth/sso'] };
+  }
+  return undefined;
+};
 
 const isExternalVerificationMethodAvailable = ({
   method,
@@ -55,40 +68,21 @@ const isExternalVerificationMethodAvailable = ({
 };
 
 /**
- * 根据持久化 username 和 SSO 配置状态识别账号类型。
- * 邮箱、手机号和已知第三方前缀优先于通用 SSO 连字符规则。
+ * 根据持久化 username 识别本地账号类型（仅区分邮箱、手机号与普通本地账号）。
+ * 外部身份来源（WeChat / GitHub / Google / Microsoft / WeCom / SSO）统一以 `user_external_accounts` 为准，不再解析 username 前缀。
  */
-export const resolveAccountKindByUsername = ({
-  username,
-  ssoConfigured
-}: {
-  username: string;
-  ssoConfigured: boolean;
-}): AccountKind => {
+export const resolveAccountKindByUsername = ({ username }: { username: string }): AccountKind => {
   const normalizedUsername = username.trim();
   if (!normalizedUsername) return 'invalid';
 
-  const firstSeparatorIndex = normalizedUsername.indexOf('-');
-  const prefix =
-    firstSeparatorIndex > 0 && firstSeparatorIndex < normalizedUsername.length - 1
-      ? normalizedUsername.slice(0, firstSeparatorIndex)
-      : undefined;
-
   if (AccountEmailUsernameSchema.safeParse(normalizedUsername).success) return 'email';
   if (AccountPhoneUsernameSchema.safeParse(normalizedUsername).success) return 'phone';
-  if (prefix === 'wechat') return 'wechat';
-  if (prefix === 'git') return 'github';
-  if (prefix === 'google') return 'google';
-  if (prefix === 'microsoft') return 'microsoft';
-  if (prefix === 'wecom') return 'wecom';
-  if (ssoConfigured && prefix) return 'sso';
   return 'local';
 };
 
 /**
- * 根据持久化 username 和部署能力推导唯一验证方式。
- * 该纯函数只做分类和降级，不读取运行环境，也不改写传入的 username。
- * 只有调用方显式允许且数据库确认存在密码时，才降级为旧密码验证。
+ * 根据持久化 username 和部署能力推导本地账号（邮箱 / 手机号 / 本地）的唯一验证方式。
+ * 外部身份账号必须通过 `resolveAccountVerificationByBindings` 基于绑定表解析，不回退前缀猜测。
  */
 export const resolveAccountVerificationByUsername = ({
   username,
@@ -99,10 +93,7 @@ export const resolveAccountVerificationByUsername = ({
   username: string;
   capabilities: AccountVerificationCapabilities;
 } & AccountVerificationPasswordPolicy): AccountVerificationResolution => {
-  const accountKind = resolveAccountKindByUsername({
-    username,
-    ssoConfigured: capabilities.oauth.sso
-  });
+  const accountKind = resolveAccountKindByUsername({ username });
   if (accountKind === 'invalid') {
     return {
       status: 'unsupported',
@@ -111,31 +102,8 @@ export const resolveAccountVerificationByUsername = ({
     };
   }
 
-  const candidateMethods: readonly ExternalVerificationMethod[] = (() => {
-    switch (accountKind) {
-      case 'email':
-      case 'phone':
-        return ['code'];
-      case 'wechat':
-        return ['wechat'];
-      case 'github':
-        return ['oauth/github'];
-      case 'google':
-        return ['oauth/google'];
-      case 'microsoft':
-        return ['oauth/microsoft'];
-      case 'wecom':
-        return ['oauth/sso', 'oauth/wecom'];
-      case 'sso':
-        return ['oauth/sso'];
-      case 'local':
-        return [];
-      default: {
-        const exhaustiveAccountKind: never = accountKind;
-        return exhaustiveAccountKind;
-      }
-    }
-  })();
+  const candidateMethods: readonly ExternalVerificationMethod[] =
+    accountKind === 'email' || accountKind === 'phone' ? ['code'] : [];
 
   const method = candidateMethods.find((candidate) =>
     isExternalVerificationMethodAvailable({
@@ -168,10 +136,9 @@ export const resolveAccountVerificationByUsername = ({
 };
 
 /**
- * 优先依据外部身份绑定表（user_external_accounts）中的 type 列表推导唯一验证方式：
- * - 存在绑定记录时，严格按绑定类型映射（wecom 只走 oauth/wecom、sso 只走 oauth/sso，彻底消除 wecom- 前缀歧义），
- *   不回退 username 前缀推断；
- * - 尚无绑定记录（本地邮箱/手机号账号或存量未迁移外部账号）时，平滑回退至 resolveAccountVerificationByUsername。
+ * 依据外部身份绑定表（user_external_accounts）中的 type 列表推导唯一验证方式：
+ * - 存在绑定记录时，严格按绑定类型映射：内置第三方源（含 `wecom-saas` → `oauth/wecom`）走对应方式，其余 SSO type（含私有化 `wecom` / `feishu` / `dingtalk` / `sso`）统一走 `oauth/sso`；
+ * - 无绑定记录时视为本地账号（邮箱 / 手机号 / 普通本地账号），不做 username 前缀推断。
  */
 export const resolveAccountVerificationByBindings = ({
   externalAccountTypes,
@@ -202,22 +169,24 @@ export const resolveAccountVerificationByBindings = ({
   }
 
   const candidates = externalAccountTypes
-    .map((type) => EXTERNAL_ACCOUNT_TYPE_TO_VERIFICATION.get(type))
-    .filter((item): item is NonNullable<typeof item> => item !== undefined);
+    .map((type) => resolveVerificationCandidateByType(type))
+    .filter((item): item is VerificationCandidate => item !== undefined);
 
-  const matched = candidates.find((candidate) =>
-    isExternalVerificationMethodAvailable({
-      method: candidate.method,
-      accountKind: candidate.accountKind,
-      capabilities
-    })
-  );
-  if (matched) {
-    return {
-      status: 'supported',
-      accountKind: matched.accountKind,
-      method: matched.method
-    };
+  for (const candidate of candidates) {
+    const matchedMethod = candidate.methods.find((method) =>
+      isExternalVerificationMethodAvailable({
+        method,
+        accountKind: candidate.accountKind,
+        capabilities
+      })
+    );
+    if (matchedMethod) {
+      return {
+        status: 'supported',
+        accountKind: candidate.accountKind,
+        method: matchedMethod
+      };
+    }
   }
 
   const accountKind: RecognizedAccountKind = candidates[0]?.accountKind ?? 'sso';
