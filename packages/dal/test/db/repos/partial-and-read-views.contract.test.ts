@@ -1711,18 +1711,24 @@ describe.each(datasetErrorBackends)(
       const manyCollectionIds = [...sortedBudgetDelIds, ...fillerIds, budgetLiveColLastId];
       const deletedOnlyCollectionIds = [...sortedBudgetDelIds, ...fillerIds];
       const notIn400Re = /`collection_id`\s+not\s+in\s*\((?:\s*\?\s*,){399}\s*\?\s*\)/i;
+      const collectionJoinDeleteRe =
+        /`dataset_collections`\s+as\s+`dc`[\s\S]*?`delete_time`\s+is\s+null/i;
       let maxParams = 0;
-      let notIn400Queries = 0;
+      let joinDeleteQueries = 0;
+      let sawNotIn400 = false;
       await withOceanBaseQueryInterceptor({
         onQuery: async ({ query, execute }) => {
           maxParams = Math.max(maxParams, query.parameters.length);
           if (notIn400Re.test(query.sql)) {
-            notIn400Queries += 1;
+            sawNotIn400 = true;
+          }
+          if (collectionJoinDeleteRe.test(query.sql)) {
+            joinDeleteQueries += 1;
           }
           return execute();
         },
         run: async () => {
-          const hasErrorsDeletedBefore = notIn400Queries;
+          const hasErrorsDeletedBefore = joinDeleteQueries;
           expect(
             await repo.hasErrors({
               teamId: targetTeamId,
@@ -1730,9 +1736,9 @@ describe.each(datasetErrorBackends)(
               collectionIds: deletedOnlyCollectionIds
             })
           ).toBe(false);
-          expect(notIn400Queries - hasErrorsDeletedBefore).toBeGreaterThanOrEqual(1);
+          expect(joinDeleteQueries - hasErrorsDeletedBefore).toBeGreaterThanOrEqual(1);
 
-          const hasErrorsBefore = notIn400Queries;
+          const hasErrorsBefore = joinDeleteQueries;
           expect(
             await repo.hasErrors({
               teamId: targetTeamId,
@@ -1740,9 +1746,9 @@ describe.each(datasetErrorBackends)(
               collectionIds: manyCollectionIds
             })
           ).toBe(true);
-          expect(notIn400Queries - hasErrorsBefore).toBeGreaterThanOrEqual(1);
+          expect(joinDeleteQueries - hasErrorsBefore).toBeGreaterThanOrEqual(1);
 
-          const itemPageBefore = notIn400Queries;
+          const itemPageBefore = joinDeleteQueries;
           const itemRes = await repo.getItemPage({
             scope: {
               teamId: targetTeamId,
@@ -1754,9 +1760,9 @@ describe.each(datasetErrorBackends)(
           });
           expect(itemRes.total).toBe(1);
           expect(itemRes.items[0]?.collectionId).toBe(budgetLiveColLastId);
-          expect(notIn400Queries - itemPageBefore).toBeGreaterThanOrEqual(1);
+          expect(joinDeleteQueries - itemPageBefore).toBeGreaterThanOrEqual(1);
 
-          const colPageBefore = notIn400Queries;
+          const colPageBefore = joinDeleteQueries;
           const colRes = await repo.getCollectionPage({
             scope: {
               teamId: targetTeamId,
@@ -1769,12 +1775,187 @@ describe.each(datasetErrorBackends)(
           });
           expect(colRes.total).toBe(1);
           expect(colRes.list[0]?.collection._id).toBe(budgetLiveColLastId);
-          expect(notIn400Queries - colPageBefore).toBeGreaterThanOrEqual(1);
+          expect(joinDeleteQueries - colPageBefore).toBeGreaterThanOrEqual(1);
         }
       });
+      expect(sawNotIn400).toBe(false);
       expect(maxParams).toBeLessThanOrEqual(1500);
 
-      // 3b. 补充 > 500 软删/暂停集合及 > 200 有错集合数据集，确保 findPausedCollections / GROUP BY 第 2 页与 rank 5 多分片游标全覆盖
+      // 3b. 构造跨 2 个互斥 colChunk 分片的 QA（140+140）与分块（140+140）交错样本，覆盖归并第 2 批复合游标 SQL 与 EXPLAIN
+      const dsMergeQa = createEntityId();
+      const mergeQaColA = '0000000000000000000000aa';
+      const mergeQaColB = 'feffffffffffffffffffffaa';
+      const qaFillerIds = Array.from(
+        { length: 720 },
+        (_, i) => `10000000000000000000${String(i).padStart(4, '0')}`
+      );
+      const mergeQaScopeIds = [mergeQaColA, ...qaFillerIds, mergeQaColB];
+      const mergeQaRows: Record<string, unknown>[] = [];
+      const expectedQaOrder: string[] = [];
+      await obDb
+        .insertInto(DatasetCollectionTableName)
+        .values([
+          {
+            _id: mergeQaColA,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeQa,
+            name: 'MergeQaA',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          },
+          {
+            _id: mergeQaColB,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeQa,
+            name: 'MergeQaB',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          }
+        ])
+        .execute();
+      for (let i = 0; i < 140; i += 1) {
+        const idA = `a0000000000000000000${String(i).padStart(4, '0')}`;
+        const idB = `b0000000000000000000${String(i).padStart(4, '0')}`;
+        mergeQaRows.push(
+          {
+            _id: idA,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeQa,
+            collection_id: mergeQaColA,
+            q: `qa-a-${i}`,
+            chunk_index: i * 2,
+            status: i % 2 === 0 ? 'error' : 'active',
+            error_msg: i % 2 === 0 ? `qa-err-${i}` : null,
+            create_time: noiseNow,
+            update_time: noiseNow
+          },
+          {
+            _id: idB,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeQa,
+            collection_id: mergeQaColB,
+            q: `qa-b-${i}`,
+            chunk_index: i * 2 + 1,
+            status: i % 2 === 0 ? 'active' : 'error',
+            error_msg: i % 2 === 0 ? null : `qa-err-${i}`,
+            create_time: noiseNow,
+            update_time: noiseNow
+          }
+        );
+        expectedQaOrder.push(idA, idB);
+      }
+      await obDb.insertInto(DatasetQaTrainingTableName).values(mergeQaRows).execute();
+
+      const dsMergeChunk = createEntityId();
+      const mergeChunkColA = '0000000000000000000000cc';
+      const mergeChunkColB = 'feffffffffffffffffffffcc';
+      const chunkFillerIds = Array.from(
+        { length: 480 },
+        (_, i) => `20000000000000000000${String(i).padStart(4, '0')}`
+      );
+      const mergeChunkScopeIds = [mergeChunkColA, ...chunkFillerIds, mergeChunkColB];
+      const mergeChunkRows: Record<string, unknown>[] = [];
+      const expectedChunkOrder: string[] = [];
+      await obDb
+        .insertInto(DatasetCollectionTableName)
+        .values([
+          {
+            _id: mergeChunkColA,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeChunk,
+            name: 'MergeChunkA',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          },
+          {
+            _id: mergeChunkColB,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeChunk,
+            name: 'MergeChunkB',
+            type: DatasetCollectionTypeEnum.file,
+            training_status: 'paused_unpaid',
+            training_parse_status: 'completed'
+          }
+        ])
+        .execute();
+      const expectedChunkEntries: Array<{ id: string; rank: number; chunkIndex: number }> = [];
+      for (let i = 0; i < 140; i += 1) {
+        const idA = `c0000000000000000000${String(i).padStart(4, '0')}`;
+        const idB = `d0000000000000000000${String(i).padStart(4, '0')}`;
+        // 让 colA 首批 64 条落在 imageParse(rank 1)、colB 首批 64 条落在 auto(rank 4)，并掺入真实 rebuildIndexFailed，
+        // 迫使 offset=136 同时触发 cursor.modeRank=1 和 cursor.modeRank=4 的顶层 OR 续页 SQL 与 Branch 2 无游标路径。
+        const statusA =
+          i < 70
+            ? DatasetDataIndexStageEnum.imageParse
+            : i === 139
+              ? DatasetDataIndexStatusEnum.rebuildIndexFailed
+              : DatasetDataIndexStageEnum.index;
+        const rankA = i < 70 ? 1 : 5;
+        const statusB =
+          i < 64
+            ? DatasetDataIndexStageEnum.auto
+            : i === 139
+              ? DatasetDataIndexStatusEnum.rebuildIndexFailed
+              : DatasetDataIndexStageEnum.index;
+        const rankB = i < 64 ? 4 : 5;
+        const errA = i === 139 ? null : i % 2 === 0 ? 1 : null;
+        const errB = i === 139 ? null : i % 2 === 0 ? null : 1;
+        mergeChunkRows.push(
+          {
+            _id: idA,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeChunk,
+            collection_id: mergeChunkColA,
+            q: `chunk-a-${i}`,
+            chunk_index: i * 2,
+            index_status: statusA,
+            index_error: errA,
+            index_error_msg: errA === 1 ? `chunk-err-${i}` : null,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          },
+          {
+            _id: idB,
+            team_id: targetTeamId,
+            tmb_id: targetTmbId,
+            dataset_id: dsMergeChunk,
+            collection_id: mergeChunkColB,
+            q: `chunk-b-${i}`,
+            chunk_index: i * 2 + 1,
+            index_status: statusB,
+            index_error: errB,
+            index_error_msg: errB === 1 ? `chunk-err-${i}` : null,
+            indexes_state: DATASET_DATA_INDEXES_STATE.array
+          }
+        );
+        expectedChunkEntries.push(
+          { id: idA, rank: rankA, chunkIndex: i * 2 },
+          { id: idB, rank: rankB, chunkIndex: i * 2 + 1 }
+        );
+      }
+      expectedChunkOrder.push(
+        ...expectedChunkEntries
+          .sort((l, r) =>
+            l.rank !== r.rank
+              ? l.rank - r.rank
+              : l.chunkIndex !== r.chunkIndex
+                ? l.chunkIndex - r.chunkIndex
+                : l.id.localeCompare(r.id)
+          )
+          .map((e) => e.id)
+      );
+      await obDb.insertInto(DatasetDataTableName).values(mergeChunkRows).execute();
+
+      // 3c. 补充 > 500 软删/暂停集合及 > 200 有错集合数据集，确保 GROUP BY 第 2 页与大范围零留存覆盖
       const dsManyPaused = createEntityId();
       const manyPausedRows: Record<string, unknown>[] = [];
       for (let i = 0; i < 505; i += 1) {
@@ -1834,7 +2015,7 @@ describe.each(datasetErrorBackends)(
         )
         .execute(obDb);
 
-      // 4. 全路径 EXPLAIN 核验（覆盖 hasErrors 第 1–7 条 SQL、findPausedCollections 第 2 页、NOT EXISTS、GROUP BY 第 2 页、rank 5 多分片归并与 LEFT JOIN 回表）
+      // 4. 全路径 EXPLAIN 核验（覆盖 hasErrors、单语句 UNION、GROUP BY 第 2 页、QA/分块跨分片归并第 2 批复合游标与 LEFT JOIN 回表）
       const explainCapture = createOceanBaseExplainCapture({
         executor: obDb,
         repoToken: DatasetTrainingErrorRepoToken
@@ -1884,6 +2065,15 @@ describe.each(datasetErrorBackends)(
         });
         expect(manyPausedPage.total).toBe(505);
 
+        const manyPausedColPage = await repo.getCollectionPage({
+          scope: { teamId: targetTeamId, datasetId: dsManyPaused },
+          offset: 0,
+          limit: 2,
+          itemLimit: 1
+        });
+        expect(manyPausedColPage.total).toBe(505);
+        expect(manyPausedColPage.list).toHaveLength(2);
+
         const manyErrColsPage = await repo.getCollectionPage({
           scope: { teamId: targetTeamId, datasetId: dsManyErrorCols },
           offset: 0,
@@ -1893,17 +2083,29 @@ describe.each(datasetErrorBackends)(
         expect(manyErrColsPage.total).toBe(205);
         expect(manyErrColsPage.list).toHaveLength(2);
 
-        const scopedItems = await repo.getItemPage({
+        const qaMergePage = await repo.getItemPage({
           scope: {
             teamId: targetTeamId,
-            datasetId: targetDatasetId,
-            collectionIds: [targetColChunk]
+            datasetId: dsMergeQa,
+            collectionIds: mergeQaScopeIds
           },
-          offset: 1,
+          offset: 130,
           limit: 1
         });
-        expect(scopedItems.total).toBe(2);
-        expect(scopedItems.items).toHaveLength(1);
+        expect(qaMergePage.total).toBe(280);
+        expect(qaMergePage.items.map((item) => item._id)).toEqual([expectedQaOrder[130]]);
+
+        const chunkMergePage = await repo.getItemPage({
+          scope: {
+            teamId: targetTeamId,
+            datasetId: dsMergeChunk,
+            collectionIds: mergeChunkScopeIds
+          },
+          offset: 136,
+          limit: 1
+        });
+        expect(chunkMergePage.total).toBe(280);
+        expect(chunkMergePage.items.map((item) => item._id)).toEqual([expectedChunkOrder[136]]);
 
         const itemPage = await repo.getItemPage({
           scope: { teamId: targetTeamId, datasetId: targetDatasetId },
@@ -1922,62 +2124,361 @@ describe.each(datasetErrorBackends)(
       });
 
       const plans = await explainCapture.explainQueries(captured);
-      expect(plans.length).toBeGreaterThanOrEqual(40);
+      expect(plans.length).toBeGreaterThanOrEqual(30);
       // 显式确认关键分支 SQL 均被真实 SeekDB 执行与 EXPLAIN 覆盖
       expect(
         captured.some((entry) => /left\s+join\s+`dataset_data_indexes`/i.test(entry.sql))
       ).toBe(true);
-      expect(captured.some((entry) => /not\s+exists/i.test(entry.sql))).toBe(true);
       expect(
         captured.some(
           (entry) =>
-            /group\s+by\s+`collection_id`/i.test(entry.sql) &&
-            /`collection_id`\s*>\s*/i.test(entry.sql)
+            /union/i.test(entry.sql) && /straight_join\s+`dataset_qa_trainings`/i.test(entry.sql)
+        )
+      ).toBe(true);
+      expect(
+        captured.some(
+          (entry) => /union/i.test(entry.sql) && /straight_join\s+`dataset_datas`/i.test(entry.sql)
         )
       ).toBe(true);
       expect(
         captured.some(
           (entry) =>
-            /from\s+`dataset_collections`/i.test(entry.sql) &&
-            /`_id`\s*>\s*/i.test(entry.sql) &&
-            /limit\s+\?/i.test(entry.sql)
+            /group\s+by\s+`t`\.`collection_id`/i.test(entry.sql) &&
+            /`(?:dd|dc)`\.`(?:collection_id|_id)`\s*>\s*/i.test(entry.sql)
         )
       ).toBe(true);
-      // 显式确认 dataset_datas 两条 needsScan = true 游标扫描（chunkErrorFound / rebuildFailedFound）第 1/2 页均已实际执行。
-      const chunkErrScanQueries = captured.filter(
-        (entry) =>
-          /select\s+distinct\s+`collection_id`\s+from\s+`dataset_datas`/i.test(entry.sql) &&
-          /`index_error`\s*=\s*/i.test(entry.sql)
+      // 显式确认 QA 与分块归并均触发第 2 批复合游标 SQL（含 cursor.modeRank ∈ {1,4} 顶层 OR 续页与 parse 第 2 页 afterId）。
+      const qaCursorRe =
+        /COALESCE\(`qa`\.`chunk_index`,\s*0\)\s*>\s*\?\s*OR\s*\(COALESCE\(`qa`\.`chunk_index`,\s*0\)\s*=\s*\?\s*AND\s*`qa`\.`_id`\s*>\s*\?\)/i;
+      const chunkCursorRe =
+        /COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*>\s*\?\s*OR\s*\(COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*=\s*\?\s*AND\s*`dd`\.`_id`\s*>\s*\?\)/i;
+      const chunkRankOrCursorRe =
+        /`dd`\.`index_status`\s+IN\s*\([\s\S]*?CAST\(`dd`\.`index_status`\s+AS\s+BINARY\)\s+IN\s*\([\s\S]*?\)\s*\)\s+OR\s+\(\(`dd`\.`index_status`\s+IN\s*\([\s\S]*?COALESCE\(`dd`\.`chunk_index`,\s*0\)\s*>\s*\?/i;
+      const parsePage2Re =
+        /from\s+`dataset_collections`[\s\S]*?`_id`\s*>\s*\?[\s\S]*?order\s+by\s+`_id`\s+asc\s+limit\s+\?/i;
+      expect(captured.some((entry) => qaCursorRe.test(entry.sql))).toBe(true);
+      expect(captured.some((entry) => chunkCursorRe.test(entry.sql))).toBe(true);
+      expect(
+        captured.filter((entry) => chunkRankOrCursorRe.test(entry.sql)).length
+      ).toBeGreaterThanOrEqual(2);
+      expect(captured.some((entry) => parsePage2Re.test(entry.sql))).toBe(true);
+      expect(Math.max(...captured.map((entry) => entry.parameters.length))).toBeLessThanOrEqual(
+        1500
       );
-      const rebuildScanQueries = captured.filter(
-        (entry) =>
-          /select\s+distinct\s+`collection_id`\s+from\s+`dataset_datas`/i.test(entry.sql) &&
-          !/`index_error`\s*=\s*/i.test(entry.sql)
-      );
-      expect(chunkErrScanQueries.length).toBeGreaterThanOrEqual(2);
-      expect(chunkErrScanQueries.some((entry) => /`collection_id`\s*>\s*/i.test(entry.sql))).toBe(
-        true
-      );
-      expect(rebuildScanQueries.length).toBeGreaterThanOrEqual(2);
-      expect(rebuildScanQueries.some((entry) => /`collection_id`\s*>\s*/i.test(entry.sql))).toBe(
-        true
-      );
+
       const expectedIndexRe =
         /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_scope_chunk_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
-      expect(
-        plans.some(
-          (entry) =>
-            /from\s+`dataset_collections`\s+use\s+index\s+\(`fg_dc_pending_delete`\)/i.test(
-              entry.sql
-            ) && /fg_dc_pending_delete/i.test(entry.plan)
-        )
-      ).toBe(true);
       for (const entry of plans) {
         expect(entry.plan, `${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
         expect(
           expectedIndexRe.test(entry.plan),
           `Query should hit expected index:\n${entry.sql}\n${entry.plan}`
         ).toBe(true);
+      }
+    }, 120_000);
+
+    it('keeps per-query rows and params bounded across 1,501 deleting and 1,501 paused collections without unbounded IN lists', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const obDb = getOceanBaseExecutor();
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const now = new Date('2026-12-01T10:00:00.000Z');
+
+      for (let batchStart = 0; batchStart < 1501; batchStart += 500) {
+        const batchEnd = Math.min(1501, batchStart + 500);
+        const rows: Record<string, unknown>[] = [];
+        for (let i = batchStart; i < batchEnd; i += 1) {
+          rows.push(
+            {
+              _id: `30000000000000000000${String(i).padStart(4, '0')}`,
+              team_id: teamId,
+              tmb_id: tmbId,
+              dataset_id: datasetId,
+              name: `Del1501-${i}`,
+              type: DatasetCollectionTypeEnum.file,
+              delete_time: now
+            },
+            {
+              _id: `40000000000000000000${String(i).padStart(4, '0')}`,
+              team_id: teamId,
+              tmb_id: tmbId,
+              dataset_id: datasetId,
+              name: `Paused1501-${i}`,
+              type: DatasetCollectionTypeEnum.file,
+              training_status: 'paused_unpaid',
+              training_parse_status: 'active'
+            }
+          );
+        }
+        await obDb.insertInto(DatasetCollectionTableName).values(rows).execute();
+      }
+
+      let maxParams = 0;
+      let maxRowsReturned = 0;
+      await withOceanBaseQueryInterceptor({
+        onQuery: async ({ query, execute }) => {
+          maxParams = Math.max(maxParams, query.parameters.length);
+          const result = await execute();
+          maxRowsReturned = Math.max(maxRowsReturned, result.rows.length);
+          return result;
+        },
+        run: async () => {
+          expect(await repo.hasErrors({ teamId, datasetId })).toBe(true);
+          const itemPage = await repo.getItemPage({
+            scope: { teamId, datasetId },
+            offset: 0,
+            limit: 1
+          });
+          expect(itemPage.total).toBe(1501);
+          expect(itemPage.items).toHaveLength(1);
+          const colPage = await repo.getCollectionPage({
+            scope: { teamId, datasetId },
+            offset: 0,
+            limit: 1,
+            itemLimit: 1
+          });
+          expect(colPage.total).toBe(1501);
+          expect(colPage.list).toHaveLength(1);
+        }
+      });
+      // 无 collectionIds 时绝不累积或下发 1,501 个删除/暂停集合 ID 列表；单次返回受批大小严格有界。
+      expect(maxParams).toBeLessThanOrEqual(80);
+      expect(maxRowsReturned).toBeLessThanOrEqual(200);
+    }, 120_000);
+
+    it('never duplicates or double-counts a paused task edited from error to pending mid-read', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const obDb = getOceanBaseExecutor();
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+
+      const cases = [
+        {
+          name: 'QA paused A(error)->active alongside B(active)',
+          setup: async () => {
+            const colId = createEntityId();
+            const idA = '500000000000000000000001';
+            const idB = '500000000000000000000002';
+            await insertCollection({
+              _id: colId,
+              teamId,
+              tmbId,
+              datasetId,
+              name: 'PausedQaConcurrent.md',
+              trainingStatus: 'paused_unpaid',
+              trainingParseStatus: 'completed'
+            });
+            await insertQa({
+              _id: idA,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 0,
+              status: 'error',
+              errorMsg: 'qa err A'
+            });
+            await insertQa({
+              _id: idB,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 1,
+              status: 'active'
+            });
+            return { colId, idA, idB };
+          },
+          isCountOrGroupQuery: (s: string) =>
+            /union/i.test(s) && /`dataset_qa_trainings`/i.test(s) && /count\(\*\)/i.test(s),
+          isSummaryQuery: (s: string) =>
+            /union/i.test(s) &&
+            /`dataset_qa_trainings`/i.test(s) &&
+            /order\s+by\s+coalesce\(`t`\.`chunk_index`/i.test(s),
+          clearError: async (idA: string) => {
+            await obDb
+              .updateTable(DatasetQaTrainingTableName)
+              .set({ status: 'active', error_msg: null })
+              .where('_id', '=', idA)
+              .execute();
+          }
+        },
+        {
+          name: 'Chunk paused A(error)->pending alongside B(pending)',
+          setup: async () => {
+            const colId = createEntityId();
+            const idA = '600000000000000000000001';
+            const idB = '600000000000000000000002';
+            await insertCollection({
+              _id: colId,
+              teamId,
+              tmbId,
+              datasetId,
+              name: 'PausedChunkConcurrent.txt',
+              trainingStatus: 'paused_unpaid',
+              trainingParseStatus: 'completed'
+            });
+            await insertChunk({
+              _id: idA,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 0,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexError: true,
+              indexErrorMsg: 'chunk err A',
+              indexes: []
+            });
+            await insertChunk({
+              _id: idB,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 1,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexes: []
+            });
+            return { colId, idA, idB };
+          },
+          isCountOrGroupQuery: (s: string) =>
+            /union/i.test(s) && /`dataset_datas`/i.test(s) && /sum\(case|count\(\*\)/i.test(s),
+          isSummaryQuery: (s: string) =>
+            /union/i.test(s) &&
+            /`dataset_datas`/i.test(s) &&
+            /order\s+by\s+`t`\.`mode_rank`/i.test(s),
+          clearError: async (idA: string) => {
+            await obDb
+              .updateTable(DatasetDataTableName)
+              .set({ index_error: 0, index_error_msg: null })
+              .where('_id', '=', idA)
+              .execute();
+          }
+        },
+        {
+          name: 'Chunk paused cross-rank A(imageParse error)->auto/index alongside B(index pending)',
+          setup: async () => {
+            const colId = createEntityId();
+            const idA = '700000000000000000000001';
+            const idB = '700000000000000000000002';
+            await insertCollection({
+              _id: colId,
+              teamId,
+              tmbId,
+              datasetId,
+              name: 'PausedChunkCrossRank.txt',
+              trainingStatus: 'paused_unpaid',
+              trainingParseStatus: 'completed'
+            });
+            await insertChunk({
+              _id: idA,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 0,
+              indexStatus: DatasetDataIndexStageEnum.imageParse,
+              indexError: true,
+              indexErrorMsg: 'imageParse err A',
+              indexes: []
+            });
+            await insertChunk({
+              _id: idB,
+              teamId,
+              tmbId,
+              datasetId,
+              collectionId: colId,
+              chunkIndex: 1,
+              indexStatus: DatasetDataIndexStageEnum.index,
+              indexes: []
+            });
+            return { colId, idA, idB };
+          },
+          isCountOrGroupQuery: (s: string) =>
+            /union/i.test(s) && /`dataset_datas`/i.test(s) && /sum\(case|count\(\*\)/i.test(s),
+          isSummaryQuery: (s: string) =>
+            /union/i.test(s) &&
+            /`dataset_datas`/i.test(s) &&
+            /order\s+by\s+`t`\.`mode_rank`/i.test(s),
+          clearError: async (idA: string) => {
+            await obDb
+              .updateTable(DatasetDataTableName)
+              .set({
+                index_status: DatasetDataIndexStageEnum.auto,
+                index_error: 0,
+                index_error_msg: null
+              })
+              .where('_id', '=', idA)
+              .execute();
+          }
+        }
+      ];
+
+      for (const testCase of cases) {
+        // 1. 计数/分组后、摘要前清错；2. 摘要后、回表前清错：均须严格返回 [A, B]，total/errorCount=2。
+        for (const phase of ['after_count', 'after_summary'] as const) {
+          for (const entry of ['item', 'collection'] as const) {
+            if (phase === 'after_count' && entry === 'collection') continue;
+            await ctx.clearAll();
+            const { idA, idB } = await testCase.setup();
+            let injected = false;
+            await withOceanBaseQueryInterceptor({
+              onQuery: async ({ query, execute }) => {
+                const res = await execute();
+                const hit =
+                  phase === 'after_count'
+                    ? testCase.isCountOrGroupQuery(query.sql)
+                    : testCase.isSummaryQuery(query.sql);
+                if (!injected && hit) {
+                  injected = true;
+                  await testCase.clearError(idA);
+                }
+                return res;
+              },
+              run: async () => {
+                if (entry === 'item') {
+                  const res = await repo.getItemPage({
+                    scope: { teamId, datasetId },
+                    offset: 0,
+                    limit: 2
+                  });
+                  expect(res.total, `${testCase.name} (${phase}/${entry})`).toBe(2);
+                  expect(
+                    res.items.map((item) => item._id),
+                    `${testCase.name} (${phase}/${entry})`
+                  ).toEqual([idA, idB]);
+                  if (phase === 'after_summary') {
+                    expect(res.items[0]?.pausedStatus).toBe('paused_unpaid');
+                    expect(res.items[0]?.errorMsg).toBeUndefined();
+                  }
+                } else {
+                  const res = await repo.getCollectionPage({
+                    scope: { teamId, datasetId },
+                    offset: 0,
+                    limit: 10,
+                    itemLimit: 2
+                  });
+                  expect(res.total, `${testCase.name} (${phase}/${entry})`).toBe(1);
+                  expect(res.list[0]?.errorCount, `${testCase.name} (${phase}/${entry})`).toBe(2);
+                  expect(
+                    res.list[0]?.items.map((item) => item._id),
+                    `${testCase.name} (${phase}/${entry})`
+                  ).toEqual([idA, idB]);
+                  expect(res.list[0]?.items[0]?.pausedStatus).toBe('paused_unpaid');
+                  expect(res.list[0]?.items[0]?.errorMsg).toBeUndefined();
+                }
+              }
+            });
+            expect(injected, `${testCase.name} (${phase}/${entry})`).toBe(true);
+          }
+        }
       }
     }, 120_000);
 
@@ -2301,9 +2802,9 @@ describe.each(datasetErrorBackends)(
             return { colId, itemId };
           },
           isSummaryQuery: (s) =>
-            /select\s+`_id`,\s*`collection_id`,\s*`chunk_index`\s+from\s+`dataset_qa_trainings`/i.test(
-              s
-            ),
+            /union/i.test(s) &&
+            /`dataset_qa_trainings`/i.test(s) &&
+            /order\s+by\s+coalesce\(`t`\.`chunk_index`/i.test(s),
           recover: async ({ itemId }) => {
             await obDb
               .updateTable(DatasetQaTrainingTableName)
@@ -2337,9 +2838,9 @@ describe.each(datasetErrorBackends)(
             return { colId, itemId };
           },
           isSummaryQuery: (s) =>
-            /select\s+`_id`,\s*`collection_id`,\s*`index_status`,\s*`chunk_index`\s+from\s+`dataset_datas`/i.test(
-              s
-            ),
+            /union/i.test(s) &&
+            /`dataset_datas`/i.test(s) &&
+            /order\s+by\s+`t`\.`mode_rank`/i.test(s),
           recover: async ({ itemId }) => {
             await obDb
               .updateTable(DatasetDataTableName)
@@ -2373,9 +2874,9 @@ describe.each(datasetErrorBackends)(
             return { colId, itemId };
           },
           isSummaryQuery: (s) =>
-            /select\s+`_id`,\s*`collection_id`,\s*`index_status`,\s*`chunk_index`\s+from\s+`dataset_datas`/i.test(
-              s
-            ),
+            /union/i.test(s) &&
+            /`dataset_datas`/i.test(s) &&
+            /order\s+by\s+`t`\.`mode_rank`/i.test(s),
           recover: async ({ itemId }) => {
             await obDb
               .updateTable(DatasetDataTableName)
@@ -2411,9 +2912,9 @@ describe.each(datasetErrorBackends)(
             return { colId, itemId };
           },
           isSummaryQuery: (s) =>
-            /select\s+`_id`,\s*`collection_id`,\s*`index_status`,\s*`chunk_index`\s+from\s+`dataset_datas`/i.test(
-              s
-            ),
+            /union/i.test(s) &&
+            /`dataset_datas`/i.test(s) &&
+            /order\s+by\s+`t`\.`mode_rank`/i.test(s),
           recover: async ({ itemId }) => {
             await obDb
               .updateTable(DatasetDataTableName)
