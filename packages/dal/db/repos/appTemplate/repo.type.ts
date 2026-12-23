@@ -163,6 +163,25 @@ export type UpdateQuickAppTemplatesInput = z.input<typeof UpdateQuickAppTemplate
   tx?: DbSession;
 };
 
+/**
+ * 按标签级联删除模板的入参。
+ * 传入 `maxRows` 时限定为「调用方已在同一活跃 `tx` 内完成 `countByTag` 预检后的删除约束上限」，
+ * 必须同时传入该活跃 `tx`；这不是独立于预检的仓储侧计数校验契约：
+ * - OceanBase 仓储在锁定待删父行后按父子行累计复核，超限时抛 `DbBoundedDeleteBudgetError` 交由外层事务整体回滚；
+ * - Mongo 仓储保持直接按标签删除，不追加二次计数。
+ */
+export type DeleteAppTemplateByTagParams =
+  | {
+      tag: string;
+      maxRows?: undefined;
+      tx?: DbSession;
+    }
+  | {
+      tag: string;
+      maxRows: number;
+      tx: DbSession;
+    };
+
 export type AppTemplateRepository = {
   /**
    * 按 `order` 升序、`_id` 升序分批游标读取全量应用模板（单批上限 `MAX_APP_TEMPLATE_LIST_LIMIT`，
@@ -223,6 +242,14 @@ export type AppTemplateRepository = {
     tx?: DbSession;
   }): Promise<AppTemplateMetaRecord | null>;
 
-  /** 级联删除包含指定分类标签 `tag` 的模板记录，返回删除条数。 */
-  deleteByTag(input: { tag: string; tx?: DbSession }): Promise<number>;
+  /**
+   * 级联删除包含指定分类标签 `tag` 的模板记录，返回删除的模板父行数。
+   * 调用方（Service）负责在同一事务内先以 `countByTag` 完成写前限额预检，再调用本方法；
+   * 传入正安全整数 `maxRows` 时限定为「同一事务已完成预检后的删除约束上限」，必须同时传入该活跃 `tx`：
+   * - OceanBase 仓储在锁定待删父行后按父子行累计复核受影响行数（跨页累计），超限时抛 `DbBoundedDeleteBudgetError`
+   *   交由外层事务整体回滚（零部分提交），防止预检后并发追加标签绕过限额；
+   * - Mongo 仓储保持按标签直接删除语义，不重复执行聚合计数；
+   * 未传 `maxRows` 时保留按页分批清理语义（无 `tx` 时每批独立提交）。
+   */
+  deleteByTag(input: DeleteAppTemplateByTagParams): Promise<number>;
 };

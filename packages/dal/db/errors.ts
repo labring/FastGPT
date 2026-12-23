@@ -110,21 +110,25 @@ export class DbTransactionOutcomeUnknownError extends DbError {
 export class DbBoundedDeleteBudgetError extends DbError {
   readonly table: string;
   readonly maxRows: number;
+  readonly actualRows?: number;
 
   constructor({
     table,
     maxRows,
+    actualRows,
     message = `Bounded delete on "${table}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`,
     cause
   }: {
     table: string;
     maxRows: number;
+    actualRows?: number;
     message?: string;
     cause?: unknown;
   }) {
     super({ message, code: 'DB_OPERATION_FAILED', cause });
     this.table = table;
     this.maxRows = maxRows;
+    this.actualRows = actualRows;
   }
 }
 

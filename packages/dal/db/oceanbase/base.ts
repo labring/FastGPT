@@ -54,10 +54,18 @@ const OCEANBASE_DUP_KEY_TRAILING_RE =
 
 /**
  * 将 UTF-8 字符串按字节绑定（`mysql2` 文本协议输出十六进制字面量 `X'...'`）并显式转为 `utf8mb4_bin`，
- * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时字符串参数反斜杠翻倍导致的漏匹配，同时兼容前缀索引范围扫描。
+ * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时字符串参数反斜杠翻倍导致的漏匹配或写入改值，同时兼容前缀索引范围扫描。
  */
 export const sqlOceanBaseUtf8Bin = (value: string): RawBuilder<string> =>
   sql<string>`CONVERT(${Buffer.from(value, 'utf8')} USING utf8mb4) COLLATE utf8mb4_bin`;
+
+/**
+ * 可空 UTF-8 字符串的无损字节绑定辅助：传入 `null` 或 `undefined` 时返回 SQL `NULL`，其余经 `sqlOceanBaseUtf8Bin` 绑定。
+ */
+export const sqlOceanBaseNullableUtf8Bin = (
+  value: string | null | undefined
+): RawBuilder<string> | null =>
+  value === null || value === undefined ? null : sqlOceanBaseUtf8Bin(value);
 
 /**
  * 将 UTF-8 字符串按字节绑定并转为 `BINARY`，用于逐字节精确比较（区分尾部空格且免疫 `NO_BACKSLASH_ESCAPES` 反斜杠翻倍）。
@@ -165,6 +173,21 @@ export const decodeOceanBaseThreeStateJson = (rawValue: unknown, rawJsonType: un
     return rawValue;
   }
   return parseOceanBaseJsonColumn(rawValue);
+};
+
+/**
+ * 可空 JSON 值的无损字节绑定辅助：传入 `null` 或 `undefined` 时返回 SQL `NULL`，其余经 `sqlOceanBaseJson` 绑定。
+ */
+export const sqlOceanBaseNullableJson = (value: unknown): RawBuilder<string> | null =>
+  value === null || value === undefined ? null : sqlOceanBaseJson(value);
+
+/**
+ * 构造基于 `CAST(col AS BINARY)` 的逐字节不等谓词（区分大小写、反斜杠与尾部空格，免疫 `NO_BACKSLASH_ESCAPES`），
+ * 与主干 `sqlBinaryEq` 对称绑定 UTF-8 `Buffer`。
+ */
+export const sqlBinaryNotEquals = (column: string, value: string): RawBuilder<SqlBool> => {
+  const colRef = sql.ref(assertOceanBaseIdentifier(column, 'BINARY inequality column'));
+  return sql<SqlBool>`CAST(${colRef} AS BINARY) != ${Buffer.from(value, 'utf8')}`;
 };
 
 export const assertValidOceanBaseChunkSize = (chunkSize: number): void => {
@@ -1014,6 +1037,67 @@ export const queryOceanBaseServerTime = async (
     code: 'DB_OPERATION_FAILED',
     message: `OceanBase UTC_TIMESTAMP(3) returned invalid server time${contextLabel ? ` ${contextLabel}` : ''}: ${String(raw)}`
   });
+};
+
+/** 严格判断普通对象（仅匹配 `Object.prototype` 或 `null` 原型，排除数组及 `Date`/`RegExp`/`Buffer` 等内建对象）。 */
+export const isOceanBasePlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/**
+ * 对齐 Mongoose `minimize: true` 创建语义：递归省略对象属性中的 `undefined` 与空纯对象，
+ * 并递归遍历数组（保留数组顺序、长度、空数组 `[]` 与直接作为数组元素的空纯对象 `{}`，
+ * 仅裁剪元素对象内部属性），同时完整保留 `Date`/`RegExp`/`Buffer` 等非纯对象叶子值。
+ */
+export const minimizeOceanBasePlainObjectForCreate = (
+  value: unknown
+): Record<string, unknown> | undefined => {
+  if (!isOceanBasePlainObject(value)) {
+    return undefined;
+  }
+  const minimizeArray = (items: unknown[]): unknown[] =>
+    items.map((item) => {
+      if (Array.isArray(item)) {
+        return minimizeArray(item);
+      }
+      if (isOceanBasePlainObject(item)) {
+        // Mongoose minimize 保留直接位于数组内的空纯对象元素（如 `[{}]`），仅递归省略其内部的空对象属性。
+        return minimizeOceanBasePlainObjectForCreate(item) ?? {};
+      }
+      return item;
+    });
+  const result: Record<string, unknown> = {};
+  // 使用 defineProperty 写入自有可枚举属性，防止 '__proto__' 键篡改结果对象原型并完整保留该键。
+  const setOwnProperty = (key: string, entry: unknown): void => {
+    Object.defineProperty(result, key, {
+      value: entry,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  };
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) {
+      continue;
+    }
+    if (Array.isArray(entry)) {
+      setOwnProperty(key, minimizeArray(entry));
+      continue;
+    }
+    if (isOceanBasePlainObject(entry)) {
+      const nested = minimizeOceanBasePlainObjectForCreate(entry);
+      if (nested !== undefined) {
+        setOwnProperty(key, nested);
+      }
+      continue;
+    }
+    setOwnProperty(key, entry);
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 };
 
 /** 解析 OceanBase `JSON` 列返回值（兼容 mysql2 返回字符串或已解析对象的双态）。 */

@@ -478,6 +478,85 @@ export const createOceanBaseTestHarness = async ({
   }
 };
 
+export type OceanBaseQueryInterceptor = <R>(params: {
+  query: CompiledQuery<R>;
+  execute: () => Promise<QueryResult<R>>;
+}) => Promise<QueryResult<R>>;
+
+/**
+ * 为指定的 `Kysely` 执行器临时挂载类型安全的 `executeQuery<R>` 拦截器，
+ * 完整保留泛型 `<R>` 与 `options` 透传，并在回调返回还原描述符。
+ */
+const patchOceanBaseExecutor = (
+  executor: ReturnType<Kysely<any>['getExecutor']>,
+  interceptor: OceanBaseQueryInterceptor
+): (() => void) => {
+  const ownDescriptor = Object.getOwnPropertyDescriptor(executor, 'executeQuery');
+  const originalExecuteQuery = executor.executeQuery.bind(executor);
+  const patched: typeof executor.executeQuery = <R>(
+    compiledQuery: CompiledQuery<R>,
+    options?: Parameters<typeof executor.executeQuery>[1]
+  ): Promise<QueryResult<R>> =>
+    interceptor({
+      query: compiledQuery,
+      execute: () => originalExecuteQuery(compiledQuery, options)
+    });
+
+  executor.executeQuery = patched;
+  return () => {
+    if (ownDescriptor !== undefined) {
+      Object.defineProperty(executor, 'executeQuery', ownDescriptor);
+    } else {
+      Reflect.deleteProperty(executor, 'executeQuery');
+    }
+  };
+};
+
+/**
+ * 拦截当前 `DbRuntime` 解析出的 OceanBase 查询执行器（覆盖隐式/显式事务连接与普通连接），
+ * 保留 `executeQuery<R>` 泛型与 `options` 透传，并在 `finally` 中恢复所有已修改执行器及 resolver。
+ */
+export const withOceanBaseQueryInterceptor = async <TResult>({
+  runtime = getDbRuntime('oceanbase'),
+  txOnly = false,
+  onQuery,
+  run
+}: {
+  runtime?: DbRuntime;
+  txOnly?: boolean;
+  onQuery: OceanBaseQueryInterceptor;
+  run: () => Promise<TResult>;
+}): Promise<TResult> => {
+  const originalGetResolver = runtime.getOceanBaseExecutorResolver;
+  const boundGetResolver = originalGetResolver.bind(runtime);
+  const restorers: Array<() => void> = [];
+  const wrappedExecutors = new WeakSet<object>();
+
+  runtime.getOceanBaseExecutorResolver = () => {
+    const realResolver = boundGetResolver();
+    return (args) => {
+      const db = realResolver(args) as Kysely<any>;
+      if (!txOnly || args.nativeTx !== undefined) {
+        const executor = db.getExecutor();
+        if (!wrappedExecutors.has(executor)) {
+          wrappedExecutors.add(executor);
+          restorers.push(patchOceanBaseExecutor(executor, onQuery));
+        }
+      }
+      return db;
+    };
+  };
+
+  try {
+    return await run();
+  } finally {
+    runtime.getOceanBaseExecutorResolver = originalGetResolver;
+    for (let index = restorers.length - 1; index >= 0; index -= 1) {
+      restorers[index]?.();
+    }
+  }
+};
+
 /**
  * 轻量内存级 OceanBase Kysely 桩执行器（供无 Docker 本地 L0 单测验证编译 SQL、参数绑定与迁移流程）。
  */
