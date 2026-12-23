@@ -1,7 +1,6 @@
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
@@ -322,6 +321,7 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
   });
 
   it('fails closed before callback in hybrid mode with default adapters', async () => {
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const service = new PasswordVerificationService();
     const handler = vi.fn(async () => 'unreachable');
     await withHybridOceanBaseMongoRuntime(
@@ -334,13 +334,14 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
             purpose: 'login'
           },
           handler,
-          // UserRepoToken / UserAccountRepoToken / TmpDataRepoToken 均已支持 OceanBase；混入 Mongo 专属仓储验证混合模式回调前拒绝。
-          { repos: [DatasetRepoToken] }
+          // UserRepoToken / UserAccountRepoToken / TmpDataRepoToken 均已支持 OceanBase；混入专用 Mongo-only 测试仓储验证混合模式回调前拒绝。
+          { repos: [mongoOnlyTestRepoToken] }
         );
         await expect(attempt).rejects.toThrow(DbConfigurationError);
         await expect(attempt).rejects.toThrow(
           'Cannot mix oceanbase-capable and mongo-only repositories'
         );
+        await expect(attempt).rejects.toThrow(/TestMongoOnlyRepo/);
         expect(hasCallbackExecuted()).toBe(false);
         expect(handler).not.toHaveBeenCalled();
         expect(oceanBaseTxSpy).not.toHaveBeenCalled();

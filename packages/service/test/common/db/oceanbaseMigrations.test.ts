@@ -71,7 +71,8 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
         '20261215_1500_identity_team_core',
         '20261215_1600_chat_checkpoints',
         '20261215_1700_app_core',
-        '20261215_1800_agent_skills'
+        '20261215_1800_agent_skills',
+        '20261215_1900_dataset_collections'
       ])
     );
     expect(report).toEqual({
@@ -161,5 +162,9 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     ]) {
       expect(executedSql.some((s) => s.includes(`\`${tableName}\``))).toBe(true);
     }
+    expect(executedSql.some((s) => s.includes('`datasets`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_ancestors`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_collections`'))).toBe(true);
+    expect(executedSql.some((s) => s.includes('`dataset_collection_tag_values`'))).toBe(true);
   });
 });

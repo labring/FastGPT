@@ -25,7 +25,7 @@ import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/w
 import type { RunWorkflowProps, WorkflowRuntimeSummaryType } from '../type';
 import { dispatchRunTool } from '../child/runTool';
 import type { AppToolRuntimeType } from '@fastgpt/global/core/app/tool/type';
-import { anyValueDecrypt } from '../../../../common/secret/utils';
+import { decryptSecretValue } from '../../../../common/secret/utils';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { getWorkflowFileInputsFromValue } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
@@ -253,7 +253,7 @@ export const runPluginWorkflow = async ({
           let val = hasExternalValue ? workflowToolVariables[input.key] : input.value;
           val ??= input.defaultValue;
           if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-            val = anyValueDecrypt(val);
+            val = decryptSecretValue(val);
             if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
           } else if (
             input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&

@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
@@ -148,7 +148,8 @@ describe('EvalItemRepository OceanBase DDL, L0 SQL & dialect registration', () =
     expect(await repo.getCompletedAverageScore({ evalId })).toBe(0.85);
   });
 
-  it('allows mixing EvalItem, Evaluation, and UsageTask (all dual-engine) and rejects DatasetCollection (mongo-only) in hybrid mode', () => {
+  it('allows mixing EvalItem, Evaluation, UsageTask, and DatasetCollection (all dual-engine) and rejects a mongo-only repo token in hybrid mode', () => {
+    const mongoOnlyTestRepoToken = defineRepoToken('TestMongoOnlyRepo', { mongo: () => ({}) });
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
     configureDbRuntime({
       dialect: 'oceanbase',
@@ -165,9 +166,15 @@ describe('EvalItemRepository OceanBase DDL, L0 SQL & dialect registration', () =
     expect(
       resolveTransactionDialect([EvalItemRepoToken, EvaluationRepoToken, UsageTaskRepoToken])
     ).toBe('oceanbase');
-    expect(() =>
-      resolveTransactionDialect([EvalItemRepoToken, DatasetCollectionRepoToken])
-    ).toThrow(DbConfigurationError);
+    expect(resolveTransactionDialect([EvalItemRepoToken, DatasetCollectionRepoToken])).toBe(
+      'oceanbase'
+    );
+    expect(() => resolveTransactionDialect([EvalItemRepoToken, mongoOnlyTestRepoToken])).toThrow(
+      DbConfigurationError
+    );
+    expect(() => resolveTransactionDialect([EvalItemRepoToken, mongoOnlyTestRepoToken])).toThrow(
+      /Cannot mix oceanbase-capable and mongo-only/
+    );
   });
 
   it('registers both mongo and oceanbase backends when oceanBaseTables and oceanBaseDdls are configured', () => {

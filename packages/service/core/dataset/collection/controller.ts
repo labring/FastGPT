@@ -20,7 +20,7 @@ import { predictDataLimitLength } from '../../../../global/core/dataset/utils';
 import { createEntityId, type EntityId } from '@fastgpt/global/common/string/entityId';
 import { delImgByRelatedId } from '../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { scheduleBatchVectorDeletion } from '../vectorTask/service';
@@ -233,10 +233,8 @@ export const bulkInsertFolderCollections = async ({
       if (externalTx) {
         await insertBatch(externalTx);
       } else {
-        await runInTransaction(insertBatch, {
-          repos: resolveCreateCollectionsTxRepos(batchCollections),
-          timeoutScope: 'commit'
-        });
+        const repos = resolveCreateCollectionsTxRepos(batchCollections);
+        await runInTransaction(insertBatch, withMongoCommitTimeout(repos));
       }
       successApiFileIds.push(...batch.map((doc) => doc.apiFileId));
     } catch (error) {
@@ -798,15 +796,14 @@ export const createCollectionAndInsertData = async ({
           );
           return createdId;
         },
-        {
-          repos: resolveCreateCollectionAndInsertTxRepos({
+        withMongoCommitTimeout(
+          resolveCreateCollectionAndInsertTxRepos({
             datasetId,
             fileId: formatCreateCollectionParams.fileId,
             tags: requestedTags,
             hasDataS3Ttl: true
-          }),
-          timeoutScope: 'commit'
-        }
+          })
+        )
       );
     } catch (error) {
       if (!isDbTransactionOutcomeUnknownError(error)) {
@@ -936,16 +933,18 @@ export const createCollectionAndInsertData = async ({
       formattedData.some(
         (item) => Boolean(item.imageId) && isS3ObjectKey(item.imageId, 'dataset')
       ));
-  const result = await runInTransaction(create, {
-    repos: resolveCreateCollectionAndInsertTxRepos({
-      datasetId: String(dataset._id),
-      fileId: formatCreateCollectionParams.fileId,
-      tags: requestedTags,
-      hasDataS3Ttl,
-      ...(needsParse ? {} : { trainingMode })
-    }),
-    timeoutScope: 'commit'
-  });
+  const result = await runInTransaction(
+    create,
+    withMongoCommitTimeout(
+      resolveCreateCollectionAndInsertTxRepos({
+        datasetId: String(dataset._id),
+        fileId: formatCreateCollectionParams.fileId,
+        tags: requestedTags,
+        hasDataS3Ttl,
+        ...(needsParse ? {} : { trainingMode })
+      })
+    )
+  );
   if (needsParse || result.results.insertLen > 0) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [result.collectionId] });
   }
@@ -1218,12 +1217,11 @@ export async function createCollections({
     return created;
   };
 
-  return tx
-    ? fn(tx)
-    : runInTransaction(fn, {
-        repos: resolveCreateCollectionsTxRepos(snapshottedCollections),
-        timeoutScope: 'commit'
-      });
+  if (tx) {
+    return fn(tx);
+  }
+  const repos = resolveCreateCollectionsTxRepos(snapshottedCollections);
+  return runInTransaction(fn, withMongoCommitTimeout(repos));
 }
 
 /** 单条创建复用批量持久化，返回原有集合文档；外部传入的 _id 不得用于普通创建。 */
@@ -1349,20 +1347,22 @@ export const createApiFileCollectionsBatch = async ({
   };
   if (tx) return create(tx);
 
-  const result = await runInTransaction(create, {
-    repos: dedupeTxRepos([
-      ...resolveCreateCollectionsTxRepos(
-        files.map(() => ({
-          datasetId: String(dataset._id),
-          fileId: formatCreateCollectionParams.fileId,
-          tags: requestedTags
-        }))
-      ),
-      UsageRepoToken,
-      UsageItemRepoToken
-    ]),
-    timeoutScope: 'commit'
-  });
+  const result = await runInTransaction(
+    create,
+    withMongoCommitTimeout(
+      dedupeTxRepos([
+        ...resolveCreateCollectionsTxRepos(
+          files.map(() => ({
+            datasetId: String(dataset._id),
+            fileId: formatCreateCollectionParams.fileId,
+            tags: requestedTags
+          }))
+        ),
+        UsageRepoToken,
+        UsageItemRepoToken
+      ])
+    )
+  );
   await enqueueDatasetTrainingBatch({
     teamId,
     collectionIds: result.collectionIds
@@ -1435,10 +1435,10 @@ export async function markCollectionsForDeletion(input: {
 }): Promise<void> {
   const { teamId, datasetId, tx } = input;
   if (!tx) {
-    return runInTransaction((tx) => markCollectionsForDeletion({ ...input, tx }), {
-      repos: [DatasetCollectionRepoToken, S3TtlRepoToken],
-      timeoutScope: 'commit'
-    });
+    return runInTransaction(
+      (tx) => markCollectionsForDeletion({ ...input, tx }),
+      withMongoCommitTimeout([DatasetCollectionRepoToken, S3TtlRepoToken])
+    );
   }
 
   const repo = injectRepo(DatasetCollectionRepoToken);
@@ -1575,20 +1575,17 @@ export async function cleanupDeletedCollections({ teamId, datasetId }: DatasetDe
         await repo.deleteByIds({ teamId, collectionIds, markedOnly: true, tx });
         return false;
       },
-      {
-        repos: [
-          DatasetCollectionRepoToken,
-          DatasetDataRepoToken,
-          VectorTaskRepoToken,
-          DatasetQaTrainingRepoToken,
-          DatasetParseChunkRepoToken,
-          ImageRepoToken,
-          DatasetRepoToken,
-          ResourcePermissionRepoToken,
-          S3TtlRepoToken
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        VectorTaskRepoToken,
+        DatasetQaTrainingRepoToken,
+        DatasetParseChunkRepoToken,
+        ImageRepoToken,
+        DatasetRepoToken,
+        ResourcePermissionRepoToken,
+        S3TtlRepoToken
+      ])
     );
     if (done) return;
   }

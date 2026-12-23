@@ -61,6 +61,8 @@ export const sqlOceanBaseUtf8Bin = (value: string): RawBuilder<string> =>
 
 /**
  * 可空 UTF-8 字符串的无损字节绑定辅助：传入 `null` 或 `undefined` 时返回 SQL `NULL`，其余经 `sqlOceanBaseUtf8Bin` 绑定。
+ * 注意：本函数仅用于写路径参数绑定（与列解码原语透传 `undefined -> undefined` 的规则不同），
+ * 规避会话开启 `NO_BACKSLASH_ESCAPES` 时字符串参数反斜杠翻倍。
  */
 export const sqlOceanBaseNullableUtf8Bin = (
   value: string | null | undefined
@@ -955,6 +957,59 @@ export const chunkOceanBaseByParamBudget = <T>({
     batches.push(currentBatch);
   }
   return batches;
+};
+
+/**
+ * 维护容量为 `limit` 的有界最大堆（堆顶为当前 top-K 中最差项），保证跨分片归并内存严格有界。
+ * `compare(a, b) < 0` 表示 `a` 优于 `b`；`limit` 须为非负整数，否则 fail-closed 抛 `RangeError`。
+ */
+export const pushBoundedTopK = <T>({
+  heap,
+  item,
+  limit,
+  compare
+}: {
+  heap: T[];
+  item: T;
+  limit: number;
+  compare: (a: T, b: T) => number;
+}): void => {
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new RangeError(`pushBoundedTopK limit must be a non-negative integer, got ${limit}`);
+  }
+  if (limit === 0) return;
+  if (heap.length < limit) {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (compare(heap[idx]!, heap[parent]!) <= 0) break;
+      const tmp = heap[idx]!;
+      heap[idx] = heap[parent]!;
+      heap[parent] = tmp;
+      idx = parent;
+    }
+    return;
+  }
+  if (compare(item, heap[0]!) >= 0) return;
+  heap[0] = item;
+  let idx = 0;
+  while (true) {
+    const left = idx * 2 + 1;
+    const right = left + 1;
+    let worst = idx;
+    if (left < heap.length && compare(heap[left]!, heap[worst]!) > 0) {
+      worst = left;
+    }
+    if (right < heap.length && compare(heap[right]!, heap[worst]!) > 0) {
+      worst = right;
+    }
+    if (worst === idx) break;
+    const tmp = heap[idx]!;
+    heap[idx] = heap[worst]!;
+    heap[worst] = tmp;
+    idx = worst;
+  }
 };
 
 const OCEANBASE_UTC_DATETIME_RE =

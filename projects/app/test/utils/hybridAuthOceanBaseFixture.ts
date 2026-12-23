@@ -67,6 +67,16 @@ export type SeededPermissionRow = {
   permission: number;
 };
 
+export type HybridReadOnlyQueryResponse = {
+  /** 仅匹配归一化后 SQL 包含指定片段的 SELECT（大小写不敏感）。 */
+  sqlIncludes?: string;
+  /** 进一步用正则限定 SQL 形态（如 count 查询）。 */
+  sqlMatches?: RegExp;
+  /** 绑定参数必须全部包含这些值，避免无关租户/资源误命中。 */
+  parametersInclude?: readonly unknown[];
+  rows: Record<string, unknown>[];
+};
+
 /** 从 `coreOceanBaseDdls` 按精确表名筛选测试所需的 OceanBase 建表 DDL，缺失任意目标表时立即抛错。 */
 export const selectCoreOceanBaseDdls = (tables: readonly string[]): string[] => {
   const tableSet = new Set(tables);
@@ -94,12 +104,14 @@ export const createHybridAuthMockExecutor = ({
   seededPermissionRows = [],
   owner,
   ownerOptions,
+  readOnlyQueryResponses = [],
   mockObHandler
 }: {
   defaultGroup?: HybridAuthDefaultGroupSeed;
   seededPermissionRows?: SeededPermissionRow[];
   owner?: HybridAuthOwnerIdentity;
   ownerOptions?: HybridAuthOwnerSeedOptions;
+  readOnlyQueryResponses?: readonly HybridReadOnlyQueryResponse[];
   mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
 }) =>
   createMockOceanBaseKysely((query) => {
@@ -189,6 +201,24 @@ export const createHybridAuthMockExecutor = ({
           }
         ]
       };
+    }
+    for (const response of readOnlyQueryResponses) {
+      if (
+        response.sqlIncludes !== undefined &&
+        !normalizedSql.includes(response.sqlIncludes.toLowerCase())
+      ) {
+        continue;
+      }
+      if (response.sqlMatches !== undefined && !response.sqlMatches.test(query.sql)) {
+        continue;
+      }
+      if (
+        response.parametersInclude !== undefined &&
+        !response.parametersInclude.every((value) => query.parameters.includes(value))
+      ) {
+        continue;
+      }
+      return { rows: response.rows };
     }
     if (mockObHandler) {
       return mockObHandler(query);
@@ -305,6 +335,7 @@ export const withHybridOceanBaseMongoRuntime = async (
     ownerOptions?: HybridAuthOwnerSeedOptions;
     defaultGroup?: HybridAuthDefaultGroupSeed;
     transactionRunner?: DbTransactionRunner;
+    readOnlyQueryResponses?: readonly HybridReadOnlyQueryResponse[];
     mockObHandler?: Parameters<typeof createMockOceanBaseKysely>[0];
   }
 ): Promise<void> => {
@@ -337,6 +368,7 @@ export const withHybridOceanBaseMongoRuntime = async (
         seededPermissionRows: options?.seededPermissionRows ?? [],
         owner: options?.owner,
         ownerOptions: options?.ownerOptions,
+        readOnlyQueryResponses: options?.readOnlyQueryResponses,
         mockObHandler: options?.mockObHandler
       });
       const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });

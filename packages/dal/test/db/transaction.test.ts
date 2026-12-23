@@ -18,7 +18,8 @@ import {
   onDbSessionDispose,
   resolveValidatedTransactionRuntime,
   runInTransaction,
-  unwrapNativeDbSession
+  unwrapNativeDbSession,
+  withMongoCommitTimeout
 } from '@fastgpt/dal/db/transaction';
 
 describe('@fastgpt/dal/db transaction & afterCommit', () => {
@@ -532,6 +533,57 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     ).toThrow(/commit-only timeoutScope/);
     expect(obRunner).not.toHaveBeenCalled();
     expect(mongoRunner).not.toHaveBeenCalled();
+
+    // 4. withMongoCommitTimeout：按 repos 推导并仅在 Mongo 保留 commit-only 预算，OceanBase 省略，混库提前拒绝
+    expect(withMongoCommitTimeout([mongoRepoToken])).toEqual({
+      repos: [mongoRepoToken],
+      timeoutScope: 'commit'
+    });
+    expect(withMongoCommitTimeout([dualRepoToken])).toEqual({ repos: [dualRepoToken] });
+    expect('timeoutScope' in withMongoCommitTimeout([dualRepoToken])).toBe(false);
+    expect(withMongoCommitTimeout([])).toEqual({ repos: [] });
+    expect(() => withMongoCommitTimeout([mongoRepoToken, dualRepoToken])).toThrow(
+      DbConfigurationError
+    );
+    obRunner.mockClear();
+    mongoRunner.mockClear();
+    await expect(
+      runInTransaction(
+        async () => 'ob-commit-scope-derived',
+        withMongoCommitTimeout([dualRepoToken])
+      )
+    ).resolves.toBe('ob-commit-scope-derived');
+    expect(obRunner).toHaveBeenCalledTimes(1);
+    expect(obRunner.mock.calls[0]?.[0]).not.toHaveProperty('timeoutScope');
+    await expect(
+      runInTransaction(
+        async () => 'mongo-commit-scope-derived',
+        withMongoCommitTimeout([mongoRepoToken])
+      )
+    ).resolves.toBe('mongo-commit-scope-derived');
+    expect(mongoRunner).toHaveBeenCalledWith(expect.objectContaining({ timeoutScope: 'commit' }));
+    // DAL 自身仍拒绝显式传入的非法 OceanBase commit-only 选项
+    await expect(
+      runInTransaction(async () => 'explicit-ob-commit', {
+        repos: [dualRepoToken],
+        timeoutScope: 'commit'
+      })
+    ).rejects.toThrow(DbConfigurationError);
+
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'mongo',
+      mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+      transactionRunner: mongoRunner
+    });
+    expect(withMongoCommitTimeout([dualRepoToken])).toEqual({
+      repos: [dualRepoToken],
+      timeoutScope: 'commit'
+    });
+    expect(withMongoCommitTimeout([])).toEqual({
+      repos: [],
+      timeoutScope: 'commit'
+    });
   });
 
   it('enforces Mongo transaction timeoutMs across pre-commit operations and aborts slow writes on a real replica set', async () => {

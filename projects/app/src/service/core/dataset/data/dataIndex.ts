@@ -23,7 +23,7 @@ import type {
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { countPromptTokens } from '@fastgpt/service/common/string/tiktoken';
 import { text2Chunks } from '@fastgpt/service/worker/function';
@@ -851,18 +851,15 @@ export class DatasetDataIndexOperation {
         });
         await recordUsage?.(tokens, tx);
       },
-      {
-        repos: [
-          VectorTaskRepoToken,
-          DatasetDataRepoToken,
-          DatasetRepoToken,
-          DatasetCollectionRepoToken,
-          ...(recordUsage ? [UsageTaskRepoToken] : []),
-          ...(synonymContext ? [DatasetSynonymRepoToken] : []),
-          ...(hasIndexS3Ttl ? [S3TtlRepoToken] : [])
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        VectorTaskRepoToken,
+        DatasetDataRepoToken,
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        ...(recordUsage ? [UsageTaskRepoToken] : []),
+        ...(synonymContext ? [DatasetSynonymRepoToken] : []),
+        ...(hasIndexS3Ttl ? [S3TtlRepoToken] : [])
+      ])
     );
 
     notifyDatasetCollectionUpdate({
@@ -914,15 +911,12 @@ export class DatasetDataIndexOperation {
         if (!removed) return;
         await publishVectorChange({ scope: data, retired: [indexDataId], tx });
       },
-      {
-        repos: [
-          VectorTaskRepoToken,
-          DatasetDataRepoToken,
-          DatasetRepoToken,
-          DatasetCollectionRepoToken
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        VectorTaskRepoToken,
+        DatasetDataRepoToken,
+        DatasetRepoToken,
+        DatasetCollectionRepoToken
+      ])
     );
 
     notifyDatasetCollectionUpdate({

@@ -12,7 +12,7 @@ import type {
 } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { markCollectionsForDeletion } from './collection/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -152,16 +152,16 @@ export async function beginWebsiteRebuild(input: {
   tx?: DbSession;
 }): Promise<boolean> {
   if (!input.tx) {
-    return runInTransaction((tx) => beginWebsiteRebuild({ ...input, tx }), {
-      repos: [
+    return runInTransaction(
+      (tx) => beginWebsiteRebuild({ ...input, tx }),
+      withMongoCommitTimeout([
         DatasetRepoToken,
         DatasetCollectionRepoToken,
         DatasetSynonymRepoToken,
         DatasetSynonymMappingRepoToken,
         S3TtlRepoToken
-      ],
-      timeoutScope: 'commit'
-    });
+      ])
+    );
   }
 
   const claimed = await injectRepo(DatasetRepoToken).consumeWebsiteRebuild(input);

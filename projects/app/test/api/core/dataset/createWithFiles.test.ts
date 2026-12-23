@@ -11,15 +11,14 @@ import {
   onTestFinished,
   vi
 } from 'vitest';
-import handler from '@/pages/api/core/dataset/createWithFiles';
 import { createHybridS3TtlRuntime } from '#fastgpt/app/test/utils/hybridS3TtlRuntime';
+import handler from '@/pages/api/core/dataset/createWithFiles';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
-import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -38,7 +37,7 @@ import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { getFakeUsers } from '@test/datas/users';
-import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
+import { spyOnRunInTransaction, spyOnWithMongoCommitTimeout } from '@test/utils/dalTransactionSpy';
 import { seedOceanBaseTeamPermissionRow } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
 import { Call } from '@test/utils/request';
 
@@ -385,10 +384,19 @@ it('rejects a non-folder parent before creating a dataset with files', async () 
   ).toBe(0);
 });
 
-const hybridRuntime = createHybridS3TtlRuntime();
+const hybridRuntime = createHybridS3TtlRuntime({
+  extraTables: [
+    'datasets',
+    'dataset_ancestors',
+    'dataset_collections',
+    'dataset_collection_tag_values',
+    'usages',
+    'usage_items'
+  ]
+});
 
 describe('createWithFiles S3-TTL hybrid mode boundary', () => {
-  beforeAll(() => hybridRuntime.setup(), 60_000);
+  beforeAll(() => hybridRuntime.setup(), 120_000);
 
   beforeEach(() => {
     // 套餐读取与 S3-TTL 事务边界无关；隔离套餐仓储 OB 读取，避免无表/无实库时提前打断目标事务断言。
@@ -409,7 +417,7 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
 
   afterAll(() => hybridRuntime.teardown(), 60_000);
 
-  it('rejects hybrid mixed-repo createWithFiles before callback when files is empty and avatar is static (500, zero writes)', async () => {
+  it('omits S3TtlRepoToken and routes empty-files static-avatar createWithFiles to OceanBase after OB-14 and OB-19', async () => {
     const {
       members: [owner]
     } = await getFakeUsers(1);
@@ -438,16 +446,33 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
           }
         });
 
-        expect(res.code).toBe(500);
         const createDatasetTx = txCalls
           .slice(callStart)
           .find((call) => call.repos.includes(DatasetRepoToken));
         expect(createDatasetTx).toBeDefined();
-        expect(createDatasetTx!.callbackRan).toBe(false);
-        expect(createDatasetTx!.error).toBeInstanceOf(DbConfigurationError);
         expect(createDatasetTx!.repos).toContain(ResourcePermissionRepoToken);
         expect(txCalls.every((call) => !call.repos.includes(S3TtlRepoToken))).toBe(true);
-        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
+        if (hybridRuntime.hasRealOceanBase()) {
+          expect(res.code).toBe(200);
+          expect(createDatasetTx!.callbackRan).toBe(true);
+          expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(
+            1
+          );
+          expect(
+            await connectionMongo.connection
+              .collection('datasets')
+              .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+          ).toBe(0);
+        } else {
+          expect(res.code).toBe(500);
+          expect(createDatasetTx!.callbackRan).toBe(true);
+          expect(createDatasetTx!.error).toBeInstanceOf(Error);
+          expect(
+            await connectionMongo.connection
+              .collection('datasets')
+              .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+          ).toBe(0);
+        }
       },
       {
         seededPermissionRows: [permissionRow],
@@ -455,12 +480,20 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
           userId: String(owner.userId),
           teamId: String(owner.teamId),
           tmbId: String(owner.tmbId)
-        }
+        },
+        readOnlyQueryResponses: [
+          {
+            sqlIncludes: '`datasets`',
+            sqlMatches: /\bcount\s*\(\s*\*\s*\)\s+as\s+[`"]?cnt[`"]?/i,
+            parametersInclude: [String(owner.teamId)],
+            rows: [{ cnt: '0' }]
+          }
+        ]
       }
     );
   });
 
-  it('fails closed before callback in hybrid mode with files or S3 avatar (zero Mongo writes), then succeeds in pure Mongo mode', async () => {
+  it('routes files or S3 avatar createWithFiles to OceanBase in hybrid mode (zero Mongo writes), then succeeds in pure Mongo mode', async () => {
     const {
       members: [owner]
     } = await getFakeUsers(1);
@@ -481,22 +514,22 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
     });
 
     const { calls: txCalls } = spyOnRunInTransaction();
+    const { calls: resolveCalls } = spyOnWithMongoCommitTimeout();
 
     await hybridRuntime.withHybridOceanBaseMongoRuntime(
       async () => {
-        const copySpy = hybridRuntime.hasRealOceanBase()
-          ? undefined
-          : vi
-              .spyOn(S3PrivateBucket.prototype, 'copy')
-              .mockImplementation(async ({ from, to }) => ({
-                bucket: 'fastgpt-private',
-                sourceKey: from,
-                targetKey: to
-              }));
+        const copySpy = vi
+          .spyOn(S3PrivateBucket.prototype, 'copy')
+          .mockImplementation(async ({ from, to }) => ({
+            bucket: 'fastgpt-private',
+            sourceKey: from,
+            targetKey: to
+          }));
 
         try {
           const failStart = txCalls.length;
-          const failed = await Call<
+          const resolveStart = resolveCalls.length;
+          const res = await Call<
             CreateDatasetWithFilesBody,
             Record<string, never>,
             CreateDatasetWithFilesResponse
@@ -508,19 +541,62 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
             }
           });
 
-          expect(failed.code).toBe(500);
+          expect(copySpy).toHaveBeenCalledTimes(1);
+          const s3Resolve = resolveCalls
+            .slice(resolveStart)
+            .find((call) => call.repos.includes(S3TtlRepoToken));
+          expect(s3Resolve).toBeDefined();
+          expect(s3Resolve!.error).toBeUndefined();
+          expect(s3Resolve!.result).toMatchObject({
+            repos: expect.arrayContaining([
+              DatasetRepoToken,
+              DatasetCollectionRepoToken,
+              ResourcePermissionRepoToken,
+              S3TtlRepoToken
+            ])
+          });
           const s3Tx = txCalls.slice(failStart).find((call) => call.repos.includes(S3TtlRepoToken));
           expect(s3Tx).toBeDefined();
-          expect(s3Tx!.callbackRan).toBe(false);
-          expect(s3Tx!.error).toBeInstanceOf(DbConfigurationError);
-          expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(
-            0
+          expect(s3Tx!.repos).toEqual(
+            expect.arrayContaining([
+              DatasetRepoToken,
+              DatasetCollectionRepoToken,
+              ResourcePermissionRepoToken,
+              S3TtlRepoToken
+            ])
           );
-          expect(
-            await connectionMongo.connection
-              .collection('dataset_collections')
-              .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
-          ).toBe(0);
+          if (hybridRuntime.hasRealOceanBase()) {
+            expect(res.code, JSON.stringify(res)).toBe(200);
+            expect(s3Tx!.callbackRan).toBe(true);
+            expect(s3Tx!.error).toBeUndefined();
+            expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(
+              1
+            );
+            expect(
+              await connectionMongo.connection
+                .collection('datasets')
+                .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+            ).toBe(0);
+            expect(
+              await connectionMongo.connection
+                .collection('dataset_collections')
+                .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+            ).toBe(0);
+          } else {
+            expect(res.code).toBe(500);
+            expect(s3Tx!.callbackRan).toBe(true);
+            expect(s3Tx!.error).toBeInstanceOf(Error);
+            expect(
+              await connectionMongo.connection
+                .collection('datasets')
+                .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+            ).toBe(0);
+            expect(
+              await connectionMongo.connection
+                .collection('dataset_collections')
+                .countDocuments({ teamId: new Types.ObjectId(owner.teamId) })
+            ).toBe(0);
+          }
         } finally {
           copySpy?.mockRestore();
         }
@@ -531,7 +607,15 @@ describe('createWithFiles S3-TTL hybrid mode boundary', () => {
           userId: String(owner.userId),
           teamId: String(owner.teamId),
           tmbId: String(owner.tmbId)
-        }
+        },
+        readOnlyQueryResponses: [
+          {
+            sqlIncludes: '`datasets`',
+            sqlMatches: /\bcount\s*\(\s*\*\s*\)\s+as\s+[`"]?cnt[`"]?/i,
+            parametersInclude: [String(owner.teamId)],
+            rows: [{ cnt: '0' }]
+          }
+        ]
       }
     );
 

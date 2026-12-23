@@ -9,7 +9,7 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import {
@@ -102,10 +102,7 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
           lease.assertValid();
           return dataset;
         },
-        {
-          repos: [DatasetRepoToken, ResourcePermissionRepoToken],
-          timeoutScope: 'commit'
-        }
+        withMongoCommitTimeout([DatasetRepoToken, ResourcePermissionRepoToken])
       );
     }
   );

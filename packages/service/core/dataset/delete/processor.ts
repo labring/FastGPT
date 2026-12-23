@@ -16,7 +16,7 @@ import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { datasetCollectionTagService } from '../tag/service';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { markDatasetsForDeletion } from './mongo/mark';
@@ -53,7 +53,7 @@ export const deleteTeamAllDatasets = async (teamId: string) => {
         });
       }
     },
-    { repos: [DatasetRepoToken, DatasetCollectionRepoToken], timeoutScope: 'commit' }
+    withMongoCommitTimeout([DatasetRepoToken, DatasetCollectionRepoToken])
   );
 };
 
@@ -93,18 +93,15 @@ async function deleteDatasetContents(scope: { teamId: string; datasetId: string 
         await collections.deleteByIds({ teamId, collectionIds, includeDeleting: true, tx });
         return false;
       },
-      {
-        repos: [
-          DatasetDataRepoToken,
-          VectorTaskRepoToken,
-          DatasetCollectionRepoToken,
-          DatasetQaTrainingRepoToken,
-          ImageRepoToken,
-          S3TtlRepoToken,
-          ResourcePermissionRepoToken
-        ],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetDataRepoToken,
+        VectorTaskRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetQaTrainingRepoToken,
+        ImageRepoToken,
+        S3TtlRepoToken,
+        ResourcePermissionRepoToken
+      ])
     );
     if (done) return;
   }
@@ -165,10 +162,12 @@ const deleteDatasets = async ({
           scheduleDatasetParseChunksCleanup({ teamId, datasetIds: [datasetId] })
         );
       },
-      {
-        repos: [DatasetRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken, ImageRepoToken],
-        timeoutScope: 'commit'
-      }
+      withMongoCommitTimeout([
+        DatasetRepoToken,
+        ResourcePermissionRepoToken,
+        S3TtlRepoToken,
+        ImageRepoToken
+      ])
     );
   }
 };

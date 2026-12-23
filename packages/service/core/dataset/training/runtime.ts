@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -80,7 +81,9 @@ export const settleDatasetTrainingRoundAfterWrite = async (
           (await settleDatasetTrainingRoundAfterWrite(scope, tx))
         );
       },
-      { dialect: 'mongo' }
+      {
+        repos: [DatasetCollectionRepoToken, DatasetDataRepoToken, DatasetQaTrainingRepoToken]
+      }
     );
   }
   if (
@@ -131,7 +134,9 @@ export const pauseTeamDatasetTrainingRuns = async (
   if (!tx) {
     return runInTransaction(
       (sessionTx) => pauseTeamDatasetTrainingRuns({ teamId, run, status }, sessionTx),
-      { dialect: 'mongo' }
+      {
+        repos: [DatasetCollectionRepoToken, DatasetDataRepoToken, DatasetQaTrainingRepoToken]
+      }
     );
   }
   const pausedAt = new Date();

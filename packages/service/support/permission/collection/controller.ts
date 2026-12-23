@@ -29,7 +29,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type {
@@ -221,8 +221,11 @@ export async function resumeCollectionInheritPermission({
   return tx
     ? fn(tx)
     : runInTransaction(fn, {
-        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
-        timeoutScope: 'commit'
+        ...withMongoCommitTimeout([
+          DatasetRepoToken,
+          DatasetCollectionRepoToken,
+          ResourcePermissionRepoToken
+        ])
       });
 }
 

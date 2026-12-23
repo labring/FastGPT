@@ -43,6 +43,7 @@ import {
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtcDate,
   parseOceanBaseUtf8Binary,
+  pushBoundedTopK,
   queryOceanBaseServerTime,
   sqlBitmaskClear,
   sqlBitmaskHasAll,
@@ -482,6 +483,16 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
     expect(utf8BinCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
     expect(utf8BinCompiled.parameters).toEqual([Buffer.from('a\\b', 'utf8')]);
 
+    // 写路径可空字节绑定原语：null/undefined 统一写 SQL NULL，空串与反斜杠走 Buffer 字节绑定。
+    expect(sqlOceanBaseNullableUtf8Bin(null)).toBeNull();
+    expect(sqlOceanBaseNullableUtf8Bin(undefined)).toBeNull();
+    const nullableEmptyCompiled = sqlOceanBaseNullableUtf8Bin('')!.compile(codecMock.db);
+    expect(nullableEmptyCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(nullableEmptyCompiled.parameters).toEqual([Buffer.from('', 'utf8')]);
+    const nullableSlashCompiled = sqlOceanBaseNullableUtf8Bin('a\\b')!.compile(codecMock.db);
+    expect(nullableSlashCompiled.sql).toBe('CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin');
+    expect(nullableSlashCompiled.parameters).toEqual([Buffer.from('a\\b', 'utf8')]);
+
     const binaryCompiled = sqlOceanBaseBinary('a\\b ').compile(codecMock.db);
     expect(binaryCompiled.sql).toBe('CAST(? AS BINARY)');
     expect(binaryCompiled.parameters).toEqual([Buffer.from('a\\b ', 'utf8')]);
@@ -560,6 +571,42 @@ describe('@fastgpt/dal/db/oceanbase/base Kysely primitives (L0)', () => {
       expect(() => utcTimestampOffsetExpr(invalidOffset, 'add')).toThrow(RangeError);
       expect(() => utcTimestampOffsetExpr(invalidOffset, 'sub')).toThrow(RangeError);
     }
+
+    // pushBoundedTopK 容量、替换、同值与非法 limit 边界
+    const cmpAsc = (a: { score: number; id: string }, b: { score: number; id: string }) =>
+      a.score !== b.score ? a.score - b.score : compareOceanBaseUtf8(a.id, b.id);
+    for (const invalidLimit of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        pushBoundedTopK({
+          heap: [],
+          item: { score: 1, id: 'a' },
+          limit: invalidLimit,
+          compare: cmpAsc
+        })
+      ).toThrow(RangeError);
+    }
+    const zeroHeap: Array<{ score: number; id: string }> = [];
+    pushBoundedTopK({ heap: zeroHeap, item: { score: 1, id: 'a' }, limit: 0, compare: cmpAsc });
+    expect(zeroHeap).toEqual([]);
+
+    const topHeap: Array<{ score: number; id: string }> = [];
+    for (const item of [
+      { score: 5, id: 'e' },
+      { score: 2, id: 'b' },
+      { score: 4, id: 'd' },
+      { score: 2, id: 'a' },
+      { score: 3, id: 'c' },
+      { score: 2, id: 'a' }, // 与当前边界同值，不应替换
+      { score: 1, id: 'z' } // 优于堆顶，应替换最差项 (score=2, id='b')
+    ]) {
+      pushBoundedTopK({ heap: topHeap, item, limit: 3, compare: cmpAsc });
+    }
+    expect(topHeap).toHaveLength(3);
+    expect([...topHeap].sort(cmpAsc)).toEqual([
+      { score: 1, id: 'z' },
+      { score: 2, id: 'a' },
+      { score: 2, id: 'a' }
+    ]);
 
     expect(hashStr('QA')).not.toBe(hashStr('QA '));
     expect(hashStr('QA ')).toBe('e590ad2e320564119e576d02c630c4d0722eb96b507f906c9349e97067be8bb4');

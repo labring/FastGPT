@@ -8,7 +8,7 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/api';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
@@ -391,15 +391,15 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     return { pending, shouldEnqueueFullSync };
   };
 
-  const { pending, shouldEnqueueFullSync } = await runInTransaction((tx) => onUpdate(tx), {
-    repos: [
+  const { pending, shouldEnqueueFullSync } = await runInTransaction(
+    (tx) => onUpdate(tx),
+    withMongoCommitTimeout([
       DatasetRepoToken,
       DatasetCollectionRepoToken,
       ResourcePermissionRepoToken,
       S3TtlRepoToken
-    ],
-    timeoutScope: 'commit'
-  });
+    ])
+  );
 
   if (pending?.task)
     await runPermissionSwitch(

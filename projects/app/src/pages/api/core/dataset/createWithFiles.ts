@@ -23,7 +23,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
@@ -132,27 +132,39 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   // 目标副本带 24h temporary TTL，由事务内 createCollectionAndInsertData 原子移除转永久；
   // 原临时文件自带上传 TTL 兜底，不提前删除，避免超额或事务回滚导致原文件丢失无法重试。
   const datasetId = createEntityId();
-  const preparedFiles: Array<{ name: string; newKey: string }> = [];
+  const preparedFiles = files.map((file) => ({
+    fileId: file.fileId,
+    name: file.name,
+    newKey: getFileS3Key.dataset({
+      datasetId: String(datasetId),
+      filename: file.name
+    }).fileKey
+  }));
+  const repos: DialectAwareRepoToken[] = [
+    ...new Set<DialectAwareRepoToken>([
+      DatasetRepoToken,
+      ResourcePermissionRepoToken,
+      ...preparedFiles.flatMap((file) =>
+        resolveCreateCollectionAndInsertTxRepos({
+          datasetId,
+          fileId: file.newKey
+        })
+      ),
+      ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
+    ])
+  ];
+  // 在 S3 copy 外部副作用之前完成方言预检，防止混合模式拒绝事务前泄漏副本。
+  const txOptions = withMongoCommitTimeout(repos);
 
-  if (files.length > 0) {
+  if (preparedFiles.length > 0) {
     // 锁外乐观预检：已达上限时快速拒绝，避免先做无效 S3 拷贝。
     await checkTeamDatasetLimit(teamId);
     const bucket = new S3PrivateBucket();
-    for (const file of files) {
-      const { fileKey: newKey } = getFileS3Key.dataset({
-        datasetId: String(datasetId),
-        filename: file.name
-      });
-
+    for (const file of preparedFiles) {
       await bucket.copy({
         from: file.fileId,
-        to: newKey,
+        to: file.newKey,
         options: { temporary: true }
-      });
-
-      preparedFiles.push({
-        name: file.name,
-        newKey
       });
     }
   }
@@ -162,102 +174,85 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     async (lease) => {
       await checkTeamDatasetLimit(teamId);
 
-      const repos: DialectAwareRepoToken[] = [
-        ...new Set<DialectAwareRepoToken>([
-          DatasetRepoToken,
-          ResourcePermissionRepoToken,
-          ...preparedFiles.flatMap((file) =>
-            resolveCreateCollectionAndInsertTxRepos({
-              datasetId,
-              fileId: file.newKey
-            })
-          ),
-          ...(S3AvatarSource.extractManagedKey(avatar) ? [S3TtlRepoToken] : [])
-        ])
-      ];
+      return runInTransaction(async (tx) => {
+        // 1. Create dataset
+        const dataset = await datasetRepo.create({
+          data: {
+            _id: datasetId,
+            parentId: parentId ? String(parentId) : null,
+            name,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            ...buildDatasetModelFields({
+              agent: agentModelData,
+              embedding: vectorModelData,
+              vlm: vlmModelData
+            }),
+            avatar,
+            intro: '',
+            type: DatasetTypeEnum.dataset,
+            ...(sangforFileParseConfig && { sangforFileParseConfig })
+          },
+          tx
+        });
 
-      return runInTransaction(
-        async (tx) => {
-          // 1. Create dataset
-          const dataset = await datasetRepo.create({
-            data: {
-              _id: datasetId,
-              parentId: parentId ? String(parentId) : null,
-              name,
-              teamId: String(teamId),
-              tmbId: String(tmbId),
-              ...buildDatasetModelFields({
-                agent: agentModelData,
-                embedding: vectorModelData,
-                vlm: vlmModelData
-              }),
-              avatar,
-              intro: '',
-              type: DatasetTypeEnum.dataset,
-              ...(sangforFileParseConfig && { sangforFileParseConfig })
-            },
-            tx
-          });
+        // 2. Create permission
+        await createResourceDefaultCollaborators({
+          resource: dataset,
+          resourceType: PerResourceTypeEnum.dataset,
+          tmbId,
+          tx
+        });
 
-          // 2. Create permission
-          await createResourceDefaultCollaborators({
-            resource: dataset,
-            resourceType: PerResourceTypeEnum.dataset,
-            tmbId,
-            tx
-          });
+        // 3. Refresh avatar (remove temporary TTL in the same transaction)
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
 
-          // 3. Refresh avatar (remove temporary TTL in the same transaction)
-          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+        // 4. Create collections and atomically remove temporary TTL of copied dataset files
+        const collections: Array<{ _id: string; name: string }> = [];
 
-          // 4. Create collections and atomically remove temporary TTL of copied dataset files
-          const collections: Array<{ _id: string; name: string }> = [];
-
-          for (const file of preparedFiles) {
-            const { collectionId } = await createCollectionAndInsertData({
-              dataset,
-              modelAuthContext: { modelHandle, authorizedIds },
-              createCollectionParams: {
-                datasetId: dataset._id,
-                teamId,
-                tmbId,
-                type: DatasetCollectionTypeEnum.file,
-                name: file.name,
-                fileId: file.newKey,
-                metadata: {
-                  relatedImgId: file.newKey
-                },
-                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-                chunkTriggerMinSize: 1000,
-                chunkSettingMode: ChunkSettingModeEnum.auto,
-                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-                chunkSize: 1024,
-                indexSize: 512,
-                customPdfParse: false
+        for (const file of preparedFiles) {
+          const { collectionId } = await createCollectionAndInsertData({
+            dataset,
+            modelAuthContext: { modelHandle, authorizedIds },
+            createCollectionParams: {
+              datasetId: dataset._id,
+              teamId,
+              tmbId,
+              type: DatasetCollectionTypeEnum.file,
+              name: file.name,
+              fileId: file.newKey,
+              metadata: {
+                relatedImgId: file.newKey
               },
-              tx
-            });
-            collections.push({ _id: collectionId, name: file.name });
-          }
-
-          lease.assertValid();
-
-          return {
-            response: {
-              datasetId: String(dataset._id),
-              name: dataset.name,
-              avatar: dataset.avatar,
-              vectorModel: {
-                modelId: vectorModelData.modelId,
-                model: vectorModelData.model
-              }
+              trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+              chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+              chunkTriggerMinSize: 1000,
+              chunkSettingMode: ChunkSettingModeEnum.auto,
+              chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+              chunkSize: 1024,
+              indexSize: 512,
+              customPdfParse: false
             },
-            createdCollections: collections
-          };
-        },
-        { repos, timeoutScope: 'commit' }
-      );
+            tx
+          });
+          collections.push({ _id: collectionId, name: file.name });
+        }
+
+        lease.assertValid();
+
+        return {
+          response: {
+            datasetId: String(dataset._id),
+            name: dataset.name,
+            avatar: dataset.avatar,
+            vectorModel: {
+              modelId: vectorModelData.modelId,
+              model: vectorModelData.model
+            }
+          },
+          createdCollections: collections
+        };
+      }, txOptions);
     }
   );
 
