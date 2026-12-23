@@ -3,7 +3,6 @@ import type {
   APIFileReadResponseType,
   ApiDatasetDetailResponse,
   ApiDatasetResult,
-  APIFileItemType,
   APIFileServerType
 } from '@fastgpt/global/core/dataset/apiDataset/type';
 import {
@@ -26,6 +25,13 @@ type ResponseDataType = {
   success: boolean;
   message: string;
   data: any;
+};
+
+/** 只保留可判等的原始时间值；无效或缺失时间省略字段，由同步侧退回正文哈希 */
+const normalizeApiFileRemoteTime = (value: unknown): string | number | undefined => {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return undefined;
 };
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
@@ -149,13 +155,20 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       return Promise.reject('Invalid file data format');
     }
 
-    const formattedFiles = files.map((file) => ({
-      ...file,
-      rawId: file.id,
-      // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
-      // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
-      hasChild: file.hasChild ?? file.type === 'folder'
-    }));
+    const formattedFiles = files.map((file) => {
+      const { updateTime, createTime, ...rest } = file;
+      const normalizedUpdateTime = normalizeApiFileRemoteTime(updateTime);
+      const normalizedCreateTime = normalizeApiFileRemoteTime(createTime);
+      return {
+        ...rest,
+        rawId: file.id,
+        // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
+        // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
+        hasChild: file.hasChild ?? file.type === 'folder',
+        ...(normalizedUpdateTime !== undefined ? { updateTime: normalizedUpdateTime } : {}),
+        ...(normalizedCreateTime !== undefined ? { createTime: normalizedCreateTime } : {})
+      };
+    });
 
     return formattedFiles;
   };
@@ -275,6 +288,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       );
 
       if (fileData) {
+        const updateTime = normalizeApiFileRemoteTime(fileData.updateTime);
+        const createTime = normalizeApiFileRemoteTime(fileData.createTime);
         return toApiDatasetSuccess({
           id: fileData.id,
           rawId: apiFileId,
@@ -284,8 +299,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           // 与 listFiles 同一口径。同步拿它当根种子：漏了 hasChild 会退化为 false，
           // 子树不再被遍历 → 后代全部落入删除集，整棵删掉
           hasChild: fileData.hasChild ?? fileData.type === 'folder',
-          updateTime: fileData.updateTime,
-          createTime: fileData.createTime,
+          ...(updateTime !== undefined ? { updateTime } : {}),
+          ...(createTime !== undefined ? { createTime } : {}),
           // 原样透出，由权限同步层做逐项校验；缺失即外部未提供权限
           ...(Array.isArray(fileData.permissions) ? { permissions: fileData.permissions } : {})
         });

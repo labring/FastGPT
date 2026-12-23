@@ -300,6 +300,27 @@ describe('buildApiFileTree', () => {
     });
     expect(records.find((record) => record.type === 'folder')).not.toHaveProperty('updateTime');
   });
+  it('原始数字时间规整为字符串，非法或缺失时间省略字段', async () => {
+    listFiles.mockResolvedValueOnce([
+      { ...file('numeric', 'file'), updateTime: 1735689600 },
+      { ...file('invalid', 'file'), updateTime: {} },
+      file('missing', 'file')
+    ]);
+
+    const records = buildApiFileRecords(
+      await buildApiFileTree({ request, seeds: [file('root', 'folder', true)] })
+    );
+
+    expect(records.find((record) => record.apiFileId === 'numeric')?.updateTime).toBe(
+      '1735689600'
+    );
+    expect(records.find((record) => record.apiFileId === 'invalid')).not.toHaveProperty(
+      'updateTime'
+    );
+    expect(records.find((record) => record.apiFileId === 'missing')).not.toHaveProperty(
+      'updateTime'
+    );
+  });
   it('自动祖先占位被显式种子升级后补齐远端时间', async () => {
     const updateTime = '2024-11-26T03:05:24.759Z';
     listFiles.mockResolvedValue([]);

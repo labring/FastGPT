@@ -16,14 +16,21 @@ const ApiFileItemTypeWriteSchema = strictEnum(['file', 'folder'] as const, {
 /** API 知识库远端目录/文件列表节点类型读契约：未知节点类型降级为 unknown。 */
 export const ApiFileItemTypeReadSchema = requiredFallbackEnum(['file', 'folder'] as const);
 
+/** 远端节点时间：保留原始非空字符串或有限数字，Date 仅供内部 provider 使用；缺失或非法视为未提供 */
+export const ApiFileRemoteTimeSchema = z.union([
+  z.string().min(1),
+  z.number().finite(),
+  z.date()
+]);
+
 export const APIFileItemSchema = z.object({
   id: z.string(),
   rawId: z.string(),
   parentId: z.string().nullish(),
   name: z.string(),
   type: ApiFileItemTypeWriteSchema,
-  updateTime: z.coerce.date(),
-  createTime: z.coerce.date(),
+  updateTime: ApiFileRemoteTimeSchema.optional(),
+  createTime: ApiFileRemoteTimeSchema.optional(),
   hasChild: z.boolean().optional()
 });
 export type APIFileItemType = z.infer<typeof APIFileItemSchema>;

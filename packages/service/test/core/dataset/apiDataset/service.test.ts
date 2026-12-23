@@ -325,6 +325,26 @@ describe('createApiDatasetCollection', () => {
     expect(createdFileParams()[0].apiFileParentId).toBeUndefined();
   });
 
+  it.each([
+    ['原始字符串', 'v2', 'v2'],
+    ['有限数字', 1735689600, '1735689600']
+  ])('自定义 API 导入将列表远端时间（%s）规整后落库', async (_, remoteTime, expected) => {
+    mockListFiles.mockImplementation(async ({ parentId }: any) =>
+      parentId === undefined ? [{ ...apiFile('f1', 'file'), updateTime: remoteTime }] : []
+    );
+
+    await call({
+      apiFiles: [apiFile('f1', 'file')],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'f1',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: expected,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
+    });
+  });
+
   it('自定义 API 导入的正文时间取服务端根列表，客户端时间不落库', async () => {
     const serverTime = '2026-01-02T03:04:05.000Z';
     const clientTime = '2020-01-01T00:00:00.000Z';

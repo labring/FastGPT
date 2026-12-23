@@ -470,6 +470,28 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
       clearApiFileUpdateTime: true
     });
     expect((await repo.findById({ id: target._id }))?.metadata).toEqual({ other: 'keep' });
+
+    // 事务内写入可回滚
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          await repo.updateApiFileSyncStateById({
+            teamId,
+            datasetId,
+            collectionId: target._id,
+            name: 'RolledBack',
+            nameSortKey: '0:r:1:rolledback',
+            apiFileUpdateTime: { updateTime: 'tx-time', sourceKey: 'https://tx|' },
+            tx
+          });
+          throw new Error('rollback sync state');
+        },
+        { repos: [DatasetCollectionRepoToken] }
+      )
+    ).rejects.toThrow('rollback sync state');
+    const rolledBack = await repo.findById({ id: target._id, teamId, datasetId });
+    expect(rolledBack?.name).toBe('Renamed');
+    expect(rolledBack?.metadata).toEqual({ other: 'keep' });
   });
 
   it('supports training lifecycle state machine, runningItems Map normalization, pause/resume CAS, and archive cursor streaming', async () => {
@@ -3628,6 +3650,22 @@ describe.each(obBackends)(
               tx
             }),
           assertResult: (result) => expect(result).toBeUndefined()
+        },
+        {
+          name: 'updateApiFileSyncStateById',
+          expectedIndex: dcPkPattern,
+          requiredSqlOps: [/^\s*update\b/i],
+          run: (tx) =>
+            repo.updateApiFileSyncStateById({
+              teamId: batchTeamId,
+              datasetId: batchDatasetId,
+              collectionId: expResetDoc._id,
+              name: 'ExplainSync',
+              nameSortKey: '0:explainsync',
+              apiFileUpdateTime: { updateTime: '2024-11-26T03:05:24.759Z', sourceKey: 'https://a|' },
+              tx
+            }),
+          assertResult: (result) => expect(result).toBeUndefined()
         }
       ];
       for (const target of writeTargets) {
@@ -3659,6 +3697,15 @@ describe.each(obBackends)(
         })
       );
       expect(emptyResetCaptured).toEqual([]);
+      const emptySyncStateCaptured = await captureRolledBackTx((tx) =>
+        repo.updateApiFileSyncStateById({
+          teamId: batchTeamId,
+          datasetId: batchDatasetId,
+          collectionId: expResetDoc._id,
+          tx
+        })
+      );
+      expect(emptySyncStateCaptured).toEqual([]);
 
       // 回归 Fix 2：700 requiredAllTagIds / 700 anyTagIds + 700 numeric OR 分支 / 单标签 700 OR 分支均不超过参数预算且结果精确。
       const budgetTeam = createEntityId();

@@ -3262,6 +3262,59 @@ export class OceanBaseDatasetCollectionRepository
     });
   }
 
+  async updateApiFileSyncStateById(
+    params: Parameters<DatasetCollectionRepository['updateApiFileSyncStateById']>[0]
+  ): Promise<void> {
+    const writeTx = this.prepareWriteTx(params.tx);
+    const normalizedTeamId = this.tryNormalizeId(params.teamId);
+    const normalizedDatasetId = this.tryNormalizeId(params.datasetId);
+    const normalizedColId = this.tryNormalizeId(params.collectionId);
+    if (
+      normalizedTeamId === null ||
+      normalizedDatasetId === null ||
+      normalizedColId === null
+    ) {
+      return;
+    }
+
+    const updateSet: Record<string, unknown> = {};
+    if (params.name !== undefined) {
+      updateSet.name = sqlOceanBaseUtf8Bin(params.name);
+      updateSet.name_sort_key = encodeUtf8Buffer(params.nameSortKey);
+    }
+    if (params.clearApiFileUpdateTime) {
+      // 成对移除旧标记，仅保留 metadata 中其他键及缺失状态
+      updateSet.metadata_json = sql<string>`IF(
+        ${sql.ref('metadata_json')} IS NULL OR JSON_TYPE(${sql.ref('metadata_json')}) != 'OBJECT',
+        ${sql.ref('metadata_json')},
+        JSON_REMOVE(${sql.ref('metadata_json')}, '$.apiFileUpdateTime', '$.apiFileUpdateTimeSource')
+      )`;
+    } else if (params.apiFileUpdateTime !== undefined) {
+      // 键名在仓储内固化，时间与来源必须成对写入；直接 JSON_SET 避免读改写丢失并发写入的其他键
+      updateSet.metadata_json = sql<string>`JSON_SET(
+        CASE
+          WHEN ${sql.ref('metadata_json')} IS NULL OR JSON_TYPE(${sql.ref('metadata_json')}) != 'OBJECT'
+            THEN JSON_OBJECT()
+          ELSE ${sql.ref('metadata_json')}
+        END,
+        '$.apiFileUpdateTime', ${sqlOceanBaseJson(params.apiFileUpdateTime.updateTime)},
+        '$.apiFileUpdateTimeSource', ${sqlOceanBaseJson(params.apiFileUpdateTime.sourceKey)}
+      )`;
+    }
+    if (Object.keys(updateSet).length === 0) {
+      return;
+    }
+
+    await writeTx.executor
+      .updateTable(DatasetCollectionTableName)
+      .set(updateSet)
+      .where('_id', '=', normalizedColId)
+      .where('team_id', '=', normalizedTeamId)
+      .where('dataset_id', '=', normalizedDatasetId)
+      .limit(1)
+      .executeTakeFirst();
+  }
+
   async bulkRename({
     teamId,
     datasetId,

@@ -46,8 +46,8 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime?: Date; // Optional remote modification time; when missing or unrecognized, sync falls back to per-file content comparison
-  createTime?: Date; // Optional
+  updateTime?: string | number; // Optional remote modification time; when missing or unrecognized, sync falls back to per-file content comparison
+  createTime?: string | number; // Optional
   hasChild?: boolean; // Optional, whether it has child nodes, defaults to true for folder type
 };
 ```

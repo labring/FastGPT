@@ -10,6 +10,7 @@ import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDatas
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionTrainingDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
@@ -113,7 +114,11 @@ const makeCollection = (
 });
 
 const seedCollection = async (
-  overrides: { metadata?: Record<string, unknown>; hashRawText?: string } = {}
+  overrides: {
+    metadata?: Record<string, unknown>;
+    hashRawText?: string;
+    training?: DatasetCollectionTrainingDTO;
+  } = {}
 ) => {
   await injectRepo(DatasetCollectionRepoToken).createMany({
     items: [
@@ -406,5 +411,64 @@ describe('syncCollection 手动同步时间来源', () => {
       DatasetCollectionSyncResultEnum.sameRaw
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('syncCollection 预筛命中前校验重训状态', () => {
+  const pendingTraining: DatasetCollectionTrainingDTO = {
+    status: 'active',
+    usageId: ids.tmb,
+    revision: 1,
+    parse: { status: 'active', retrainSettings: { chunkSize: 500 } }
+  };
+
+  it('同名命中时间预筛但存在待执行重训策略时返回 409 且不写入', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata, training: pendingTraining });
+
+    await expect(
+      syncCollection(makeCollection({ metadata }), { apiFileUpdateTime: remoteTime })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(mocks.read).not.toHaveBeenCalled();
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata).toEqual(metadata);
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
+  it('改名命中时间预筛但存在待执行重训策略时返回 409 且不写入', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata, training: pendingTraining });
+    const getFileDetail = vi.fn().mockResolvedValue({
+      success: true,
+      data: { updateTime: remoteTime, name: 'Renamed' }
+    });
+    mocks.getApiRequest.mockResolvedValue({ getFileDetail });
+
+    await expect(syncCollection(makeCollection({ metadata }))).rejects.toMatchObject({
+      statusCode: 409
+    });
+
+    expect(mocks.read).not.toHaveBeenCalled();
+    const stored = await readStored();
+    expect(stored?.name).toBe('Doc');
+    expect(stored?.metadata).toEqual(metadata);
+    expect(stored?.training?.parse?.retrainSettings).toEqual({ chunkSize: 500 });
+  });
+
+  it('调用方传入 retrainPending=true 时预筛直接返回 409，不额外回查', async () => {
+    const metadata = pairedMetadata();
+    await seedCollection({ metadata });
+
+    await expect(
+      syncCollection(makeCollection({ metadata }), {
+        apiFileUpdateTime: remoteTime,
+        retrainPending: true
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect((await readStored())?.metadata).toEqual(metadata);
   });
 });

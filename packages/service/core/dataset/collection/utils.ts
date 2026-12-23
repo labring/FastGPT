@@ -445,7 +445,7 @@ export const collectionTagsToTagLabel = async ({
 /**
  * 重新拉取正文并与本地 hash 比对；正文变化时提交异步重解析，否则只做改名/时间回填。
  * 自定义 API 文件库先用远端 updateTime 预筛，命中时完全不拉正文；
- * 未命中或时间不可信时才读正文（强制绕过缓存），由 MD5 决定是否重建。
+ * 未命中或时间不可信时才读正文（强制绕过缓存），由正文哈希决定是否重建。
  */
 export const syncCollection = async (
   collection: CollectionWithDatasetEntityType,
@@ -459,6 +459,8 @@ export const syncCollection = async (
     apiFileUpdateTime?: string;
     /** 每日同步逐文件关闭详情请求；手动单集合同步默认允许 best-effort 补查 */
     useRemoteDetail?: boolean;
+    /** 调用方已从最新快照批量读取重训状态时传入，避免预筛命中后逐文件回查；未传则回查最新记录 */
+    retrainPending?: boolean;
   }
 ) => {
   const dataset = collection.dataset;
@@ -467,7 +469,25 @@ export const syncCollection = async (
     return Promise.reject(DatasetErrEnum.notSupportSync);
   }
 
-  // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文 MD5
+  const teamId = String(collection.teamId);
+  const datasetId = String(collection.datasetId);
+  const collectionId = String(collection._id);
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  // 预筛命中会跳过正文和后续 readSyncTarget；先确认最新记录不存在待执行重训策略
+  const assertApiFilePrefilterCanWrite = async () => {
+    if (options?.retrainPending === true) {
+      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
+    }
+    if (options?.retrainPending === false) return;
+    const latest = await collectionRepo.findById({ id: collectionId, teamId });
+    if (!latest) throw DatasetErrEnum.unExistCollection;
+    if (latest.training?.parse?.retrainSettings) {
+      throw new ApiHttpError(409, i18nT('dataset:retrain_pending_sync'));
+    }
+  };
+
+  // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文哈希
   const apiFileDetail = await (async (): Promise<
     { updateTime?: string; name?: string } | undefined
   > => {
@@ -501,6 +521,7 @@ export const syncCollection = async (
       remoteUpdateTime: apiFileUpdateTime
     })
   ) {
+    await assertApiFilePrefilterCanWrite();
     // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
     const renameTo =
       apiFileDetail?.name && collection.name !== apiFileDetail.name
@@ -567,10 +588,6 @@ export const syncCollection = async (
     return DatasetCollectionSyncResultEnum.failed;
   }
 
-  const teamId = String(collection.teamId);
-  const datasetId = String(collection.datasetId);
-  const collectionId = String(collection._id);
-  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
   const hashRawText = hashStr(rawText);
 
   // 只有正文已成功索引（有 hashRawText）且与本次正文一致时才推进远端时间，

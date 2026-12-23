@@ -46,8 +46,8 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime?: Date; // 可选，远端修改时间；缺失或无法识别时同步退回逐文件正文比对
-  createTime?: Date; // 可选
+  updateTime?: string | number; // 可选，远端修改时间；缺失或无法识别时同步退回逐文件正文比对
+  createTime?: string | number; // 可选
   hasChild?: boolean; // 可选，是否有子节点，默认 folder 类型为 true
 }
 ```
