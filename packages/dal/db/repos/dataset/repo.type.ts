@@ -42,6 +42,9 @@ const DatasetTypeWriteSchema = strictEnum(DatasetTypeEnum, {
   reason: '知识库类型决定目录树结构、权限继承与同步分发分支，不可静默降级'
 });
 
+/** 知识库类型可选读枚举（供窄引用视图兼容缺失、null 与历史未知类型值，未知值降级为 undefined 而非阻断整条记录读取）。 */
+const DatasetTypeOptionalReadSchema = optionalFallbackEnum(DatasetTypeEnum);
+
 /** 向量索引提供商名称严格枚举（写路径定位字段，不可静默降级）。 */
 export const DatasetVectorIndexFieldSchema = strictEnum(['pgIndex', 'openGaussIndex'] as const, {
   reason: '向量局部索引状态字段决定写回列，不可静默降级'
@@ -312,7 +315,7 @@ export const DatasetDetailRefReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   vectorModel: true
 }).extend({
-  type: optionalNullToUndefined(DatasetTypeWriteSchema)
+  type: DatasetTypeOptionalReadSchema
 });
 export type DatasetDetailRefDTO = z.infer<typeof DatasetDetailRefReadSchema>;
 
@@ -520,7 +523,7 @@ export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
   vectorModelId: true,
   vectorModel: true
 }).extend({
-  type: optionalNullToUndefined(DatasetTypeWriteSchema)
+  type: DatasetTypeOptionalReadSchema
 });
 export type DatasetIndexModelRefDTO = z.infer<typeof DatasetIndexModelRefReadSchema>;
 

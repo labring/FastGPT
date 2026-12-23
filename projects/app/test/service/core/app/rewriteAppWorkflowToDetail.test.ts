@@ -22,6 +22,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { OpenAPIStoreNodeItemTypeSchema } from '@fastgpt/global/openapi/core/workflow/node';
 import { getUser } from '@test/datas/users';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const toStoreNode = (
   node: Partial<Omit<StoreNodeItemType, 'inputs' | 'outputs'>> & {
@@ -2508,6 +2509,156 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
           model: 'text-embedding-3-small'
         },
         error: 'resource_missing'
+      }
+    ]);
+  });
+
+  it('已存在知识库在窄引用视图遇到未知/缺省/null 类型时仍返回实时名称与模型，不误标为 resource_missing', async () => {
+    const user = await getUser(`legacy-type-dataset-detail-${getNanoid(6)}`);
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const nativeDataset = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'Native Live',
+        avatar: '/icon/native.svg',
+        vectorModel: 'v1'
+      }
+    });
+    const externalDataset = await datasetRepo.create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.externalDataset,
+        name: 'External Live',
+        avatar: '/icon/external.svg',
+        externalDatasetConfig: {
+          pluginId: 'dify',
+          source: 'system',
+          remoteDatasetId: 'remote-1'
+        }
+      }
+    });
+    const legacyUnknownId = new Types.ObjectId();
+    const missingTypeId = new Types.ObjectId();
+    const nullTypeId = new Types.ObjectId();
+    await connectionMongo.connection.collection('datasets').insertMany([
+      {
+        _id: legacyUnknownId,
+        teamId: new Types.ObjectId(String(user.teamId)),
+        tmbId: new Types.ObjectId(String(user.tmbId)),
+        type: 'legacy-unknown',
+        name: 'Legacy Unknown Live',
+        avatar: '/icon/legacy-live.svg',
+        vectorModel: 'v1',
+        deleteTime: null
+      },
+      {
+        _id: missingTypeId,
+        teamId: new Types.ObjectId(String(user.teamId)),
+        tmbId: new Types.ObjectId(String(user.tmbId)),
+        name: 'Missing Type Live',
+        avatar: '/icon/missing-live.svg',
+        vectorModel: 'v2',
+        deleteTime: null
+      },
+      {
+        _id: nullTypeId,
+        teamId: new Types.ObjectId(String(user.teamId)),
+        tmbId: new Types.ObjectId(String(user.tmbId)),
+        type: null,
+        name: 'Null Type Live',
+        avatar: '/icon/null-live.svg',
+        vectorModel: 'v3',
+        deleteTime: null
+      }
+    ]);
+
+    const nodes = [
+      toStoreNode({
+        nodeId: 'dataset-search',
+        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.datasetSelectList,
+            value: [
+              {
+                datasetId: String(nativeDataset._id),
+                name: 'Stale Native',
+                vectorModel: { model: 'old' }
+              },
+              {
+                datasetId: String(externalDataset._id),
+                name: 'Stale External',
+                vectorModel: { model: '' }
+              },
+              {
+                datasetId: String(legacyUnknownId),
+                name: 'Stale Legacy Unknown',
+                vectorModel: { model: 'old' }
+              },
+              {
+                datasetId: String(missingTypeId),
+                name: 'Stale Missing Type',
+                vectorModel: { model: 'old' }
+              },
+              {
+                datasetId: String(nullTypeId),
+                name: 'Stale Null Type',
+                vectorModel: { model: 'old' }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      })
+    ];
+
+    await rewriteAppWorkflowToDetail({
+      nodes,
+      teamId: user.teamId,
+      ownerTmbId: user.tmbId,
+      isRoot: false
+    });
+
+    expect(
+      nodes[0].inputs.find((input) => input.key === NodeInputKeyEnum.datasetSelectList)?.value
+    ).toEqual([
+      {
+        datasetId: String(nativeDataset._id),
+        name: 'Native Live',
+        avatar: '/icon/native.svg',
+        type: DatasetTypeEnum.dataset,
+        vectorModel: { modelId: undefined, model: 'v1' }
+      },
+      {
+        datasetId: String(externalDataset._id),
+        name: 'External Live',
+        avatar: '/icon/external.svg',
+        type: DatasetTypeEnum.externalDataset,
+        vectorModel: { modelId: undefined, model: '' }
+      },
+      {
+        datasetId: String(legacyUnknownId),
+        name: 'Legacy Unknown Live',
+        avatar: '/icon/legacy-live.svg',
+        type: undefined,
+        vectorModel: { modelId: undefined, model: 'v1' }
+      },
+      {
+        datasetId: String(missingTypeId),
+        name: 'Missing Type Live',
+        avatar: '/icon/missing-live.svg',
+        type: undefined,
+        vectorModel: { modelId: undefined, model: 'v2' }
+      },
+      {
+        datasetId: String(nullTypeId),
+        name: 'Null Type Live',
+        avatar: '/icon/null-live.svg',
+        type: undefined,
+        vectorModel: { modelId: undefined, model: 'v3' }
       }
     ]);
   });

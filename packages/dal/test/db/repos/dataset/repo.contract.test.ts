@@ -2130,6 +2130,106 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
       ).toBe(true);
       expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify' })).toBe(0);
       expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'ragflow' })).toBe(1);
+
+      // DAL I1 读兼容回归：窄引用视图对未知/缺省/null type 降级为 undefined，不阻断已有知识库读取
+      const nativeRefTarget = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'Native Ref Live',
+          vectorModel: 'text-embedding-v1'
+        }
+      });
+      const legacyUnknownId = createEntityId();
+      const missingTypeId = createEntityId();
+      const nullTypeId = createEntityId();
+      await model.collection.insertMany([
+        {
+          _id: new Types.ObjectId(legacyUnknownId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: 'legacy-unknown',
+          name: 'Legacy Unknown Live',
+          vectorModel: 'text-embedding-legacy',
+          deleteTime: null
+        },
+        {
+          _id: new Types.ObjectId(missingTypeId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          name: 'Missing Type Live',
+          vectorModel: 'text-embedding-missing',
+          deleteTime: null
+        },
+        {
+          _id: new Types.ObjectId(nullTypeId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: null,
+          name: 'Null Type Live',
+          vectorModel: 'text-embedding-null',
+          deleteTime: null
+        }
+      ]);
+
+      expect(await repo.findActiveDetailRefById({ id: nativeRefTarget._id, teamId })).toEqual({
+        _id: nativeRefTarget._id,
+        name: 'Native Ref Live',
+        vectorModel: 'text-embedding-v1',
+        type: DatasetTypeEnum.dataset
+      });
+      expect(await repo.findActiveDetailRefById({ id: extActive._id, teamId })).toMatchObject({
+        _id: extActive._id,
+        name: 'External Dify Active',
+        type: DatasetTypeEnum.externalDataset
+      });
+      expect(await repo.findActiveDetailRefById({ id: legacyUnknownId, teamId })).toEqual({
+        _id: legacyUnknownId,
+        name: 'Legacy Unknown Live',
+        vectorModel: 'text-embedding-legacy'
+      });
+      expect(await repo.findActiveDetailRefById({ id: missingTypeId, teamId })).toEqual({
+        _id: missingTypeId,
+        name: 'Missing Type Live',
+        vectorModel: 'text-embedding-missing'
+      });
+      expect(await repo.findActiveDetailRefById({ id: nullTypeId, teamId })).toEqual({
+        _id: nullTypeId,
+        name: 'Null Type Live',
+        vectorModel: 'text-embedding-null'
+      });
+
+      const narrowModelRefs = await repo.listActiveIndexModelRefsByIds({
+        teamId,
+        datasetIds: [nativeRefTarget._id, extActive._id, legacyUnknownId, missingTypeId, nullTypeId]
+      });
+      expect(narrowModelRefs).toHaveLength(5);
+      expect(narrowModelRefs).toEqual(
+        expect.arrayContaining([
+          {
+            _id: nativeRefTarget._id,
+            vectorModel: 'text-embedding-v1',
+            type: DatasetTypeEnum.dataset
+          },
+          {
+            _id: extActive._id,
+            type: DatasetTypeEnum.externalDataset
+          },
+          {
+            _id: legacyUnknownId,
+            vectorModel: 'text-embedding-legacy'
+          },
+          {
+            _id: missingTypeId,
+            vectorModel: 'text-embedding-missing'
+          },
+          {
+            _id: nullTypeId,
+            vectorModel: 'text-embedding-null'
+          }
+        ])
+      );
     } finally {
       await harness.close();
     }
