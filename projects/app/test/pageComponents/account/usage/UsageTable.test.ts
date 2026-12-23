@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   getUserUsages: vi.fn(),
   getDashboardData: vi.fn(),
   getUsageFilterOptions: vi.fn(),
+  downloadFetch: vi.fn(),
   toast: vi.fn(),
   userInfo: {
     team: {
@@ -54,7 +55,9 @@ vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
+  useSafeTranslation: () => ({
+    t: (key: string) => (key === 'common:support.wallet.usage.Optimize Prompt' ? '提示词优化' : key)
+  })
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({
   useToast: () => ({ toast: mocks.toast })
@@ -77,8 +80,10 @@ vi.mock('@/pageComponents/account/AccountContainer', () => ({
   default: ({ children }: { children: React.ReactNode }) =>
     React.createElement('div', { 'data-testid': 'account-container' }, children)
 }));
-vi.mock('@/pageComponents/account/usage/UsageExportButton', () => ({
-  default: () => null
+vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.downloadFetch }));
+vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
+  default: ({ onConfirm }: { onConfirm: () => void }) =>
+    React.createElement('button', { onClick: onConfirm }, 'confirm export')
 }));
 vi.mock('@/pageComponents/account/usage/UsageRechargeModal', () => ({
   default: () => null
@@ -201,6 +206,7 @@ describe('UsageTableList empty state', () => {
     mocks.latestSourceChange = undefined;
     mocks.latestSourceValue = undefined;
     mocks.latestDateSuccess = undefined;
+    mocks.downloadFetch.mockReset();
     mocks.toast.mockReset();
     mocks.getUserUsages.mockReset().mockImplementation(async (body: GetUsageBodyType) => ({
       list: [],
@@ -216,6 +222,27 @@ describe('UsageTableList empty state', () => {
     vi.useRealTimers();
     dom.window.close();
     vi.unstubAllGlobals();
+  });
+
+  it('exports translated project names for current and legacy usage records', async () => {
+    await renderPage();
+    mocks.getUsageFilterOptions.mockResolvedValueOnce({ context: contextFor(undefined, true) });
+    const confirm = Array.from(dom.window.document.querySelectorAll('button')).find(
+      (button) => button.textContent === 'confirm export'
+    );
+    await act(async () => confirm?.click());
+
+    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadFetch.mock.calls[0][0].body.appNameMap).toMatchObject({
+      'common:support.wallet.usage.Optimize Prompt': '提示词优化',
+      'common:support.wallet.usage.Code Copilot': 'common:support.wallet.usage.Code Copilot',
+      'account_usage:pdf_enhanced_parse': 'account_usage:pdf_enhanced_parse',
+      'common:core.app.Question Guide': 'common:core.app.Question Guide',
+      'core.app.Question Guide': 'common:core.app.Question Guide',
+      'common:support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
+      'support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
+      'core.dataset.training.Auto mode': 'common:core.dataset.training.Auto mode'
+    });
   });
 
   it('renders generic no_usage_records without clear button for unfiltered admin states', async () => {
