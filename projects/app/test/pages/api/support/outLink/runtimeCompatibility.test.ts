@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type {
@@ -32,6 +33,34 @@ const { ObjectId } = connectionMongo.Types;
 describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('serializes creates per app and channel even when the app ID casing differs', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'Quota',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const appId = String(app._id);
+    const resource = global.systemInstanceConfig!.resource;
+    const previous = resource.outLinkMaxCount;
+    resource.outLinkMaxCount = 1;
+    try {
+      const create = (id: string, type: PublishChannelEnum) =>
+        Call(createApi.default, { auth, body: { appId: id, name: 'test', type } });
+      const results = await Promise.all([
+        create(appId, PublishChannelEnum.share),
+        create(appId.toUpperCase(), PublishChannelEnum.share)
+      ]);
+      expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+      expect(results.find((res) => res.code !== 200)?.error).toBe('outlinkExceedLimit');
+      expect((await create(appId, PublishChannelEnum.feishu)).code).toBe(200);
+    } finally {
+      resource.outLinkMaxCount = previous;
+      await deleteOneAppDoc({ _id: app._id });
+    }
   });
 
   it('accepts explicit app: null on create/update APIs and distinguishes omitted app from explicit clear', async () => {
@@ -140,7 +169,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     expect(rawFeishu?.app).toBeNull();
   });
 
-  it('preserves baseline cross-team ownership and query scopes across create, list, and count when managed by root', async () => {
+  it('preserves cross-team share management for root and scopes MCP creation to the app team', async () => {
     const rootUser = await getRootUser();
     const otherOwner = await getUser('outlink-cross-team-list-owner');
     const foreignApp = await insertAppDoc({
@@ -256,6 +285,23 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       expect(ownerCountRes.code).toBe(200);
       expect(rootCountRes.data?.share).toBe(1);
       expect(ownerCountRes.data?.share).toBe(1);
+
+      const createMcpByRoot = await Call(createApi.default, {
+        auth: rootUser,
+        body: {
+          appId: String(foreignApp._id),
+          name: 'Root Added MCP',
+          type: PublishChannelEnum.mcp,
+          app: { toolName: 'foreign_app', description: 'Foreign team tool' }
+        }
+      });
+      expect(createMcpByRoot.error).toBe(CommonErrEnum.invalidResource);
+      expect(
+        await injectRepo(OutLinkRepoToken).listByAppAndType({
+          appId: String(foreignApp._id),
+          type: PublishChannelEnum.mcp
+        })
+      ).toEqual([]);
     } finally {
       await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
         teamId: String(otherOwner.teamId),
@@ -266,6 +312,58 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
         appIds: [String(foreignApp._id)]
       });
       await deleteOneAppDoc({ _id: foreignApp._id });
+    }
+  });
+
+  it('preserves stored zero QPM until explicitly edited and patches limits independently', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'Legacy QPM',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const links = connectionMongo.connection.db!.collection('outlinks');
+    const _id = new ObjectId();
+    const expiredTime = new Date('2035-01-01');
+    const hookUrl = 'https://example.com/hook';
+    try {
+      await links.insertOne({
+        _id,
+        shareId: String(_id),
+        teamId: new ObjectId(auth.teamId),
+        tmbId: new ObjectId(auth.tmbId),
+        appId: app._id,
+        type: PublishChannelEnum.share,
+        name: 'Legacy',
+        usagePoints: 0,
+        limit: { QPM: 0, maxUsagePoints: 10, expiredTime, hookUrl }
+      });
+      const edit = async (patch: Record<string, unknown>) => {
+        const result = await Call(updateApi.default, {
+          auth,
+          body: { _id: String(_id), ...patch }
+        });
+        expect(result.code).toBe(200);
+        return links.findOne({ _id });
+      };
+      expect(await edit({ name: '$name' })).toMatchObject({ name: '$name', limit: { QPM: 0 } });
+      expect((await edit({ limit: { maxUsagePoints: 0 } }))?.limit).toEqual({
+        QPM: 0,
+        maxUsagePoints: 0,
+        expiredTime,
+        hookUrl
+      });
+      expect((await edit({ limit: { QPM: 12, expiredTime: null } }))?.limit).toEqual({
+        QPM: 12,
+        maxUsagePoints: 0,
+        hookUrl
+      });
+      await links.updateOne({ _id }, { $set: { limit: null } });
+      expect((await edit({ limit: { maxUsagePoints: 3 } }))?.limit).toEqual({ maxUsagePoints: 3 });
+    } finally {
+      await links.deleteOne({ _id });
+      await deleteOneAppDoc({ _id: app._id });
     }
   });
 

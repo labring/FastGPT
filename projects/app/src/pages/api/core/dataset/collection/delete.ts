@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { findCollectionAndChild } from '@fastgpt/service/core/dataset/collection/utils';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -128,13 +130,8 @@ async function handler(req: ApiRequestProps) {
       });
     })
   ).then((res) => {
-    const flattened = res.flat();
-    // Remove duplicates based on _id
-    const uniqueCollections = flattened.filter(
-      (collection, index, arr) =>
-        arr.findIndex((item) => item._id.toString() === collection._id.toString()) === index
-    );
-    return uniqueCollections;
+    // 大目录中不同入口可能覆盖同一个后代，按规范 ID 线性去重。
+    return [...new Map(res.flat().map((item) => [String(item._id), item])).values()];
   });
 
   // 针对本次主动删除的边界 API 节点收口同步范围：
@@ -207,8 +204,6 @@ async function handler(req: ApiRequestProps) {
 
       await delCollection({
         collections,
-        delImg: true,
-        delFile: true,
         tx
       });
 
@@ -233,7 +228,10 @@ async function handler(req: ApiRequestProps) {
         }
       }
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [DatasetCollectionRepoToken, DatasetRepoToken, S3TtlRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   // 仅记录实际删除的显式选中项；隐式删除的后代不展开，避免大型目录生成过大的日志。

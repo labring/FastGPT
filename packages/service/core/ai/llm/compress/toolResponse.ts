@@ -38,15 +38,13 @@ const truncateFieldValueForPreview = ({
     return String(value);
   }
   if (Array.isArray(value)) {
-    const previewItems = value
-      .slice(0, 3)
-      .map((item) =>
-        truncateFieldValueForPreview({
-          value: item,
-          maxStringChars: Math.floor(maxStringChars / 2),
-          depth: depth + 1
-        })
-      );
+    const previewItems = value.slice(0, 3).map((item) =>
+      truncateFieldValueForPreview({
+        value: item,
+        maxStringChars: Math.floor(maxStringChars / 2),
+        depth: depth + 1
+      })
+    );
     return value.length > 3
       ? [...previewItems, `... (${value.length - 3} more items)`]
       : previewItems;

@@ -58,7 +58,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       per: TeamManagePermissionVal
     });
 
-    const result = await multer.resolveMultipleFormData<Record<string, never>>({
+    const result = await multer.resolveMultipleFormData({
       request: req,
       maxFileSize: getSystemInstanceConfig().resource.uploadFileMaxSize,
       allowedExtensions: ['.pkg', '.zip']

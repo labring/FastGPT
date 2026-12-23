@@ -1,4 +1,4 @@
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { NextApiResponse } from 'next';
@@ -30,10 +30,9 @@ import {
   SANDBOX_IDE_AGENT_HTTP_PORT,
   SANDBOX_IDE_AGENT_WS_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
-  resolveSandboxPreviewSession,
-  SandboxPreviewSessionInvalidError
+  isSandboxPreviewSessionInvalidError,
+  resolveSandboxPreviewSession
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
 
 const SANDBOX_PREVIEW_SESSION_HEADER = 'x-sandbox-preview-session';
@@ -49,7 +48,7 @@ const SandboxTicketClaimsSchema = z.object({
   teamId: z.string(),
   channel: SandboxChannelSchema,
   permission: SandboxTicketPermissionSchema,
-  sourceType: z.enum(ChatSourceTypeEnum),
+  sourceType: ChatSourceTypeSchema,
   sourceId: z.string()
 });
 
@@ -83,12 +82,16 @@ async function handler(
           forceRefresh
         };
       } catch (error) {
-        // 仅在确认 preview session 无效/过期时附带错误页跳转头，避免将 Redis/沙盒故障误报为链接过期。
-        if (error instanceof SandboxPreviewSessionInvalidError && res) {
-          const errorUrl = getLinkErrorPageUrl(true);
-          if (errorUrl) {
-            res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+        // 仅在确认 preview session 无效/过期时附带错误页跳转头并映射为 401，
+        // 避免将正常过期打成 500 System unexpected error；Redis/沙盒故障继续按 500 告警。
+        if (isSandboxPreviewSessionInvalidError(error)) {
+          if (res) {
+            const errorUrl = getLinkErrorPageUrl(true);
+            if (errorUrl) {
+              res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+            }
           }
+          throw new ApiHttpError(401, error.message);
         }
         throw error;
       }

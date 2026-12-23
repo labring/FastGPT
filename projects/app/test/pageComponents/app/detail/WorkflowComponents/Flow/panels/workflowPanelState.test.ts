@@ -12,7 +12,8 @@ vi.mock('@/pageComponents/app/detail/context', async () => {
   const { createContext } = await import('use-context-selector');
   return {
     AppContext: createContext({ currentTab: 'appEdit' }),
-    TabEnum: { appEdit: 'appEdit', logs: 'logs', publish: 'publish' }
+    TabEnum: { appEdit: 'appEdit', logs: 'logs', publish: 'publish' },
+    usePublishedVersionToast: vi.fn()
   };
 });
 vi.mock('@/web/core/chat/context/useChatStore', () => ({

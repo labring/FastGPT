@@ -292,5 +292,15 @@ describe('strictEnum', () => {
     expect(numStrict.parse(1)).toBe(SampleNumEnum.running);
     expect(numStrict.safeParse('running').success).toBe(false);
     expectTypeOf<z.infer<typeof numStrict>>().toEqualTypeOf<SampleNumEnum>();
+
+    const customErrorSchema = strictEnum(['redis:', 'rediss:'], {
+      reason: '连接协议强校验',
+      error: 'protocol must be redis or rediss'
+    });
+    const invalidResult = customErrorSchema.safeParse('http:');
+    expect(invalidResult.success).toBe(false);
+    if (!invalidResult.success) {
+      expect(invalidResult.error.issues[0]?.message).toBe('protocol must be redis or rediss');
+    }
   });
 });

@@ -21,6 +21,10 @@ const { flushS3TtlRecords } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
 >('@fastgpt/service/common/s3/lifecycle/dispatcher');
 
+const { executeS3DeleteJob } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/queue/delete')
+>('@fastgpt/service/common/s3/queue/delete');
+
 const bucketName = 'fastgpt-private';
 const fileKey = 'dataset/team-1/expired-file.bin';
 
@@ -47,7 +51,7 @@ describe('S3 TTL cleanup', () => {
 
   afterEach(async () => {
     global.s3BucketMap = originalS3BucketMap;
-    await clearSystemInstanceConfigCollection({ domain: 'site' });
+    await clearSystemInstanceConfigCollection();
     vi.restoreAllMocks();
   });
 
@@ -108,20 +112,33 @@ describe('S3 TTL cleanup', () => {
     }
   );
 
-  it('submits normal expired objects for deletion and then removes their TTL record', async () => {
+  it('requeues a lost job and keeps the claim through partial S3 failure until worker success', async () => {
     const storage = createVitestStorageMock({ vi, bucketName });
-    const bucket = new S3BaseBucket(storage, undefined);
-    const addDeleteJob = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
-    await createExpiredTtl();
-    global.s3BucketMap = { [bucketName]: bucket };
+    global.s3BucketMap = { [bucketName]: new S3BaseBucket(storage, undefined) };
+    const enqueue = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
+    const record = await createExpiredTtl();
+    const job = { bucketName, key: fileKey, ttlId: record._id };
 
     await clearExpiredMinioFiles();
+    expect(await findTtlById(record._id)).toMatchObject({ deleting: true });
+    expect(enqueue).toHaveBeenCalledWith(job);
 
-    expect(addDeleteJob).toHaveBeenCalledWith({ bucketName, key: fileKey });
-    expect(await findTtlByKey({ minioKey: fileKey, bucketName })).toHaveLength(0);
+    // Redis 丢失第一次投递，下一轮扫描仍能找到同一登记。
+    enqueue.mockClear();
+    await clearExpiredMinioFiles();
+    expect(enqueue).toHaveBeenCalledWith(job);
+    vi.spyOn(storage, 'deleteObjectsByMultiKeys').mockResolvedValueOnce({
+      bucket: bucketName,
+      keys: [fileKey]
+    });
+    await expect(executeS3DeleteJob(job)).rejects.toThrow('Failed to delete 1 S3 object');
+    expect(await findTtlById(record._id)).toMatchObject({ deleting: true });
+
+    await executeS3DeleteJob(job);
+    expect(await findTtlById(record._id)).toBeNull();
   });
 
-  it('dispatches expired batch keys and prefixKey outbox records and removes them after enqueue', async () => {
+  it('keeps batch and prefix records until their respective workers finish', async () => {
     const storage = createVitestStorageMock({ vi, bucketName });
     const bucket = new S3BaseBucket(storage, undefined);
     const addDeleteJob = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
@@ -145,12 +162,16 @@ describe('S3 TTL cleanup', () => {
     expect(addDeleteJob).toHaveBeenCalledWith({
       bucketName,
       keys: ['dataset/ds1/a.txt', 'dataset/ds1/b.txt'],
-      dedupeId: batchRecord._id
+      ttlId: batchRecord._id
     });
     expect(addDeleteJob).toHaveBeenCalledWith({
       bucketName,
+      ttlId: prefixRecord._id,
       prefix: 'dataset/ds1/'
     });
+    expect(await findTtlById(batchRecord._id)).toBeTruthy();
+    expect(await findTtlById(prefixRecord._id)).toBeTruthy();
+    for (const [job] of addDeleteJob.mock.calls) await executeS3DeleteJob(job);
     expect(await findTtlById(batchRecord._id)).toBeNull();
     expect(await findTtlById(prefixRecord._id)).toBeNull();
   });
@@ -184,14 +205,15 @@ describe('S3 TTL cleanup', () => {
     expect(await findTtlById(targetPrefix._id)).toBeTruthy();
     expect(await findTtlById(unrelated._id)).toBeTruthy();
 
-    // 再次冲刷成功：精准投递并删除该记录，仍不触碰无关记录
+    // 再次冲刷成功：精准投递并等待 Worker 确认，仍不触碰无关记录
     await flushS3TtlRecords([targetPrefix]);
     expect(addDeleteJob).toHaveBeenCalledTimes(2);
     expect(addDeleteJob).toHaveBeenLastCalledWith({
       bucketName,
+      ttlId: targetPrefix._id,
       prefix: 'chat/app/a1/u1/c1/'
     });
-    expect(await findTtlById(targetPrefix._id)).toBeNull();
+    expect(await findTtlById(targetPrefix._id)).toBeTruthy();
     expect(await findTtlById(unrelated._id)).toBeTruthy();
   });
 
@@ -243,10 +265,14 @@ describe('S3 TTL cleanup', () => {
 
     await clearExpiredMinioFiles();
 
-    expect(addDeleteJob).toHaveBeenCalledWith({ bucketName: S3Buckets.public, key: avatarKey });
+    expect(addDeleteJob).toHaveBeenCalledWith({
+      bucketName: S3Buckets.public,
+      key: avatarKey,
+      ttlId: expect.any(String)
+    });
   });
 
-  it('retains TTL until the queue accepts the deletion, and retries a failed submission', async () => {
+  it('retains TTL after retrying a failed submission', async () => {
     const storage = createVitestStorageMock({ vi, bucketName });
     const bucket = new S3BaseBucket(storage, undefined);
     const record = await createExpiredTtl();
@@ -262,7 +288,7 @@ describe('S3 TTL cleanup', () => {
     });
     await clearExpiredMinioFiles();
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(await findTtlById(record._id)).toBeNull();
+    expect(await findTtlById(record._id)).toMatchObject({ deleting: true });
     expect(storage.deleteObjectsByMultiKeys).not.toHaveBeenCalled();
   });
 
@@ -294,8 +320,8 @@ describe('S3 TTL cleanup', () => {
 
     await clearExpiredMinioFiles();
 
-    expect(addDeleteJob).toHaveBeenCalledWith({ bucketName, key: fileKey });
-    expect(await findTtlById(validRecord._id)).toBeNull();
+    expect(addDeleteJob).toHaveBeenCalledWith({ bucketName, key: fileKey, ttlId: validRecord._id });
+    expect(await findTtlById(validRecord._id)).toMatchObject({ deleting: true });
     expect(await findTtlById(String(corruptId))).toBeTruthy();
   });
 
@@ -325,8 +351,9 @@ describe('S3 TTL cleanup', () => {
 
     expect(addDeleteJob).toHaveBeenCalledWith({
       bucketName,
+      ttlId: validAfterCorruptPage._id,
       key: 'dataset/team-1/after-corrupt-page.bin'
     });
-    expect(await findTtlById(validAfterCorruptPage._id)).toBeNull();
+    expect(await findTtlById(validAfterCorruptPage._id)).toMatchObject({ deleting: true });
   });
 });

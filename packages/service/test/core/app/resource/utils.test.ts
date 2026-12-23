@@ -8,6 +8,12 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import {
+  inspectAppResourcesWithToolModels,
+  resolveAppResourcesByPermission
+} from '@fastgpt/service/core/app/resource/service';
 import {
   extractAppResources,
   mergeAppResources,
@@ -427,6 +433,41 @@ describe('mergeAppResources', () => {
       { type: 'tool', id: 'empty-names' },
       { type: 'tool', id: 'toolset' }
     ]);
+
+    const toolHexId = '6b277e6c0c4d0f7bff04abcd';
+    expect(
+      mergeAppResources([
+        { type: 'tool', id: toolHexId, data: { toolNames: ['a'] } },
+        { type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['b'] } }
+      ])
+    ).toEqual([{ type: 'tool', id: toolHexId, data: { toolNames: ['a', 'b'] } }]);
+    expect(
+      mergeAppResources([
+        { type: 'tool', id: toolHexId, data: { toolNames: ['a'] } },
+        { type: 'tool', id: toolHexId.toUpperCase() }
+      ])
+    ).toEqual([{ type: 'tool', id: toolHexId }]);
+
+    // 单条 uppercase tool 与不同顺序的 24-hex 非 tool 资源都应稳定输出规范小写 ID
+    const datasetHexId = '6b277e6c0c4d0f7bff04def0';
+    expect(
+      mergeAppResources([{ type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['a'] } }])
+    ).toEqual([{ type: 'tool', id: toolHexId, data: { toolNames: ['a'] } }]);
+    expect(
+      mergeAppResources([
+        { type: 'dataset', id: datasetHexId.toUpperCase() },
+        { type: 'dataset', id: datasetHexId }
+      ])
+    ).toEqual([{ type: 'dataset', id: datasetHexId }]);
+    expect(
+      mergeAppResources([
+        { type: 'dataset', id: datasetHexId },
+        { type: 'dataset', id: datasetHexId.toUpperCase() }
+      ])
+    ).toEqual([{ type: 'dataset', id: datasetHexId }]);
+    expect(mergeAppResources([{ type: 'model', id: 'GPT-4o' }])).toEqual([
+      { type: 'model', id: 'GPT-4o' }
+    ]);
   });
 });
 
@@ -476,6 +517,25 @@ describe('resolveStoredAppResources', () => {
         resources: [{ type: 'model', id: 'model-1', data: { modelType: 'llm' } }]
       })
     ).toEqual([{ type: 'model', id: 'model-1' }]);
+  });
+
+  it('normalizes uppercase 24-hex IDs in stored snapshots across all resource types', () => {
+    const datasetHexId = '6b277e6c0c4d0f7bff04aa01';
+    const toolHexId = '6b277e6c0c4d0f7bff04aa02';
+    const modelHexId = '6b277e6c0c4d0f7bff04aa03';
+    expect(
+      resolveStoredAppResources({
+        resources: [
+          { type: 'dataset', id: datasetHexId.toUpperCase() },
+          { type: 'tool', id: toolHexId.toUpperCase(), data: { toolNames: ['search'] } },
+          { type: 'model', id: modelHexId.toUpperCase() }
+        ]
+      })
+    ).toEqual([
+      { type: 'dataset', id: datasetHexId },
+      { type: 'model', id: modelHexId },
+      { type: 'tool', id: toolHexId, data: { toolNames: ['search'] } }
+    ]);
   });
 
   it('extracts BSON ObjectId model references and ignores whitespace-only model IDs', () => {
@@ -559,5 +619,75 @@ describe('splitExtractedAppResources', () => {
       { type: 'skill', id: 'new-skill' },
       { type: 'model', id: 'gpt' }
     ]);
+  });
+
+  it('preserves verified baseline model bindings during degraded debug draft save when baseline model IDs are uppercase', async () => {
+    const teamId = new Types.ObjectId().toString();
+    const tmbId = new Types.ObjectId().toString();
+    const modelId = '507f1f77bcf86cd799439022';
+    const handle = createModelHandle({
+      models: [
+        AIModelDataSchema.parse({
+          scope: 'system',
+          modelId,
+          model: 'system-summary-llm',
+          name: 'System Summary LLM',
+          provider: 'OpenAI',
+          type: ModelTypeEnum.llm,
+          isActive: true,
+          config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+        })
+      ],
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'degraded-model-baseline-case'
+    });
+
+    const debugModelNodes = [
+      createNode({
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          createInput(
+            NodeInputKeyEnum.selectedTools,
+            [
+              {
+                id: 'systemTool-kbSearch',
+                name: 'KB Search',
+                source: 'debug:tmbId:tmb-owner',
+                config: {
+                  summaryModel: modelId
+                }
+              }
+            ],
+            false,
+            { renderTypeList: [FlowNodeInputTypeEnum.selectTool] }
+          )
+        ]
+      })
+    ];
+
+    const foreignExtraction = await inspectAppResourcesWithToolModels({
+      nodes: debugModelNodes,
+      teamId,
+      tmbId: 'tmb-attacker',
+      modelHandle: handle
+    });
+    expect(foreignExtraction.unresolvedToolCandidates).toHaveLength(1);
+
+    const preserved = await resolveAppResourcesByPermission({
+      appId: 'app-degraded-model-baseline',
+      extracted: foreignExtraction.resources,
+      unresolvedToolCandidates: foreignExtraction.unresolvedToolCandidates,
+      tmbId,
+      teamId,
+      modelHandle: handle,
+      blockOnUnauthorized: false,
+      draftVersion: {
+        appId: 'app-degraded-model-baseline',
+        nodes: debugModelNodes,
+        resources: [{ type: 'model', id: modelId.toUpperCase() }]
+      }
+    });
+    expect(preserved).toEqual([{ type: 'model', id: modelId }]);
   });
 });

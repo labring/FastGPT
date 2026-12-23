@@ -1,6 +1,7 @@
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
@@ -9,7 +10,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import type { DatasetDataRepository } from '@fastgpt/dal/db/repos/datasetData/repo.type';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { getDbRuntime } from '../../../../db/runtime';
+import { runInTransaction } from '../../../../db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
@@ -20,7 +22,10 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { datasetDataMongoCollection } from '../../../../db/repos/datasetData/mongo/schema';
+import {
+  datasetDataMongoCollection,
+  type DatasetDataMongoDoc
+} from '../../../../db/repos/datasetData/mongo/schema';
 
 const backends = createContractBackends({
   mongoCollections: [datasetDataMongoCollection]
@@ -41,6 +46,32 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
 
   beforeEach(async () => {
     await ctx.clearAll();
+  });
+
+  it('collects usable vector IDs despite unrelated dirty fields and deletes only the scoped batch', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const collectionId = createEntityId();
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id,
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        imageId: 42,
+        indexes: [{ dataId: 'vec' }, { dataId: 42 }, null]
+      }
+    });
+    const scope = { teamId, datasetId };
+    const ids = [String(_id)];
+    expect(await repo.deleteBatch({ ...scope, ids: [] })).toBe(0);
+    expect(await repo.deleteBatch({ teamId, datasetId: createEntityId(), ids })).toBe(0);
+    expect(await repo.listDeletionBatch({ ...scope, collectionIds: 'all' })).toMatchObject([
+      { _id: String(_id), collectionId, vectorIds: ['vec'] }
+    ]);
+    expect(await repo.deleteBatch({ ...scope, ids })).toBe(1);
   });
 
   it('creates (including chunked > MAX_MONGO_INSERT_CHUNK_SIZE), reads full/narrow DTOs, and normalizes legacy .lean() dirty rows', async () => {
@@ -199,11 +230,38 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       { q: 'kept-h', updateTime: new Date('2025-02-02T00:00:00.000Z') }
     ]);
     expect(dirtyFull?.indexes).toHaveLength(1);
-    expect(dirtyFull?.indexes[0]?.type).toBe(DatasetDataIndexTypeEnum.custom);
-    expect(dirtyFull?.draftIndexes).toEqual([
-      { type: DatasetDataIndexTypeEnum.custom, text: 'kept-draft' }
+    expect(dirtyFull?.indexes[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(dirtyFull?.draftIndexes).toEqual([{ type: UNKNOWN_ENUM_VALUE, text: 'kept-draft' }]);
+    expect(dirtyFull?.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+
+    // 区分历史缺省/null（分别回退 custom 与 undefined）与显式未知高版本枚举（回退 unknown）
+    const legacyMissingId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: legacyMissingId,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'legacy-missing',
+        indexes: [
+          { text: 'missing-type', dataId: 'vec-missing-type' },
+          { type: null, text: 'null-type', dataId: 'vec-null-type' }
+        ],
+        draftIndexes: [{ text: 'missing-draft-type' }],
+        indexStatus: null
+      }
+    });
+    const legacyMissingFull = await repo.findById({ id: legacyMissingId.toHexString() });
+    expect(legacyMissingFull?.indexes.map((item) => item.type)).toEqual([
+      DatasetDataIndexTypeEnum.custom,
+      DatasetDataIndexTypeEnum.custom
     ]);
-    expect(dirtyFull?.indexStatus).toBeUndefined();
+    expect(legacyMissingFull?.draftIndexes).toEqual([
+      { type: DatasetDataIndexTypeEnum.custom, text: 'missing-draft-type' }
+    ]);
+    expect(legacyMissingFull?.indexStatus).toBeUndefined();
 
     // 窄读批查询（recall/quote/synonym）面对嵌套脏字段不整行崩溃丢弃，archive 游标不因脏 chunkIndex 丢行
     const dirtyRecall = await repo.findRecallItemsByVectorIds({
@@ -599,6 +657,101 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       })
     ).toBe(0);
 
+    // 2b. 历史损坏标量 indexes（非数组）下 updateSystemIndexesAndContent 与 getBackupExportSchema 均不报 Mongo 28651
+    const scalarIndexesId = createEntityId();
+    const scalarCollectionId = createEntityId();
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(scalarIndexesId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(scalarCollectionId),
+        q: 'legacy scalar indexes',
+        a: '',
+        indexes: 'bad_non_array',
+        updateTime: new Date('2025-02-01T00:00:00.000Z')
+      }
+    });
+    expect(
+      await repo.getBackupExportSchema({
+        teamId,
+        datasetId,
+        collectionIds: [scalarCollectionId]
+      })
+    ).toEqual({
+      maxIndexCount: 0,
+      hasMetadata: false
+    });
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: scalarIndexesId,
+        q: 'repaired scalar q',
+        a: 'repaired scalar a',
+        replaceAllIndexes: false,
+        expectedVectorIds: [],
+        nextIndexes: [
+          { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-scalar-fixed', text: 'fixed' }
+        ],
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(1);
+    const repairedScalarDoc = await repo.findById({ id: scalarIndexesId });
+    expect(repairedScalarDoc?.indexes).toEqual([
+      { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-scalar-fixed', text: 'fixed' }
+    ]);
+
+    // 2c. 历史损坏单对象 indexes（非数组 BSON object，可能持有手工索引）下 updateSystemIndexesAndContent 必须拒绝覆盖
+    const objectIndexesId = createEntityId();
+    const objectCollectionId = createEntityId();
+    const legacyObjectIndex = {
+      type: DatasetDataIndexTypeEnum.custom,
+      dataId: 'v1',
+      text: 'keep this'
+    };
+    await ctx.insertRawRow({
+      table: datasetDataMongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(objectIndexesId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: new Types.ObjectId(objectCollectionId),
+        q: 'legacy single object indexes',
+        a: '',
+        indexes: legacyObjectIndex,
+        updateTime: new Date('2025-02-01T00:00:00.000Z')
+      }
+    });
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: objectIndexesId,
+        q: 'updated body only',
+        a: 'updated a',
+        replaceAllIndexes: false,
+        expectedVectorIds: [],
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'v2', text: 'sys' }],
+        expectedUpdateTime: new Date('2025-02-01T00:00:00.000Z'),
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(0);
+    expect(
+      await repo.updateSystemIndexesAndContent({
+        id: objectIndexesId,
+        q: 'updated body without expectedVectorIds',
+        a: 'updated a',
+        replaceAllIndexes: false,
+        nextIndexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'v2', text: 'sys' }],
+        updateTime: new Date('2025-03-02T00:00:00.000Z')
+      })
+    ).toBe(0);
+    const untouchedObjectDoc = await getDbRuntime('mongo')
+      .bindMongoModel<DatasetDataMongoDoc, Model<DatasetDataMongoDoc>>(datasetDataMongoCollection)
+      .collection.findOne({ _id: new Types.ObjectId(objectIndexesId) });
+    expect(untouchedObjectDoc?.indexes).toEqual(legacyObjectIndex);
+    expect(untouchedObjectDoc?.q).toBe('legacy single object indexes');
+
     // 3. replaceCustomIndex: null CAS 成功，并发写成 BSON Date 后拒绝
     const replaceOkId = await insertDocWithUpdateTimeState({ suffix: 'replace-ok' });
     const replaceOkSnap = await repo.findById({ id: replaceOkId });
@@ -730,7 +883,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         datasetId,
         collectionId: colId,
         q: `Chunked read ${idx}`,
-        imageId: `img-${idx}`,
         indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: `chunk-vec-${idx}`, text: 't' }]
       }))
     });
@@ -754,14 +906,6 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       ids
     });
     expect(synonyms).toHaveLength(total);
-
-    const imageRefs = await repo.listImageRefsByCollections({
-      teamId,
-      datasetIds: [datasetId],
-      collectionIds,
-      requireImageIdExists: true
-    });
-    expect(imageRefs).toHaveLength(total);
   }, 60_000);
 
   it('supports quote window pagination, listPage search, and AbortSignal cursor cancellation', async () => {
@@ -948,6 +1092,54 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     });
   });
 
+  it('按规范化断点续读，只标记本页仍可重建的分块，重复标记不计数', async () => {
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
+    const collectionId = '507f1f77bcf86cd799439021';
+    const common = { ...scope, collectionId, tmbId: createEntityId() };
+    const [first, second, busy] = await repo.createMany({
+      items: [
+        { ...common, q: 'first' },
+        { ...common, q: 'second' },
+        { ...common, q: 'busy', indexStatus: DatasetDataIndexStageEnum.index }
+      ]
+    });
+    const page = { ...scope, collectionIds: [collectionId], limit: 1 };
+    const after = { collectionId, dataId: first._id };
+    const expected = [{ _id: second._id, collectionId }];
+    expect(
+      await repo.listRebuildPage({ ...page, collectionIds: [collectionId.toUpperCase()], after })
+    ).toEqual(expected);
+    expect(
+      await repo.listRebuildPage({
+        ...page,
+        after: { ...after, collectionId: collectionId.toUpperCase() }
+      })
+    ).toEqual(expected);
+    for (const cursor of [
+      { ...after, collectionId: 'zz' },
+      { ...after, dataId: '' }
+    ]) {
+      await expect(repo.listRebuildPage({ ...page, after: cursor })).rejects.toMatchObject({
+        name: 'ZodError'
+      });
+    }
+    const mark = () =>
+      repo.markCollectionsRebuildPending({
+        ...scope,
+        dataIds: [second._id, busy._id],
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+      });
+    expect(await mark()).toBe(1);
+    expect(await mark()).toBe(0);
+    expect(await repo.listRebuildPage(page)).toEqual([{ _id: first._id, collectionId }]);
+    expect((await repo.findById({ id: second._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.rebuildIndexPending
+    );
+    expect((await repo.findById({ id: busy._id }))?.indexStatus).toBe(
+      DatasetDataIndexStageEnum.index
+    );
+  });
+
   it('handles training state machine, $literal pipeline safety, $pull guard on null indexes, and CAS conflicts', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1060,6 +1252,121 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect(
       await repo.removeCustomIndex({ id: nullIndexesId.toHexString(), vectorId: 'vec-missing' })
     ).toBe(0);
+  });
+
+  it('supports bounded listBatchForClearing (including rows without vectors) and scoped deleteByIds', async () => {
+    const repo = injectRepo(DatasetDataRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const colA = createEntityId();
+    const colB = createEntityId();
+
+    const created = await repo.createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'indexed-1',
+          indexes: [
+            { type: DatasetDataIndexTypeEnum.default, dataId: 'vec-1', text: 'indexed-1' },
+            { type: DatasetDataIndexTypeEnum.custom, dataId: 'vec-2', text: 'custom-1' }
+          ]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'pending-without-vectors',
+          indexStatus: DatasetDataIndexStageEnum.index
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colA,
+          q: 'indexed-3',
+          indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-3', text: 'indexed-3' }]
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId: colB,
+          q: 'other-collection',
+          indexes: [{ type: DatasetDataIndexTypeEnum.default, dataId: 'vec-b', text: 'other' }]
+        }
+      ]
+    });
+    expect(created).toHaveLength(4);
+
+    const clearedIds: string[] = [];
+    const clearedVectors: string[] = [];
+    await runInTransaction(
+      async (tx) => {
+        const batch1 = await repo.listBatchForClearing({
+          teamId,
+          datasetId,
+          collectionId: colA,
+          limit: 2,
+          tx
+        });
+        expect(batch1).toHaveLength(2);
+        clearedIds.push(...batch1.map((item) => item._id));
+        clearedVectors.push(...batch1.flatMap((item) => item.vectorIds));
+        expect(
+          await repo.deleteByIds({
+            teamId,
+            datasetId,
+            collectionId: colA,
+            ids: batch1.map((item) => item._id),
+            tx
+          })
+        ).toBe(2);
+
+        const batch2 = await repo.listBatchForClearing({
+          teamId,
+          datasetId,
+          collectionId: colA,
+          limit: 2,
+          tx
+        });
+        expect(batch2).toHaveLength(1);
+        clearedIds.push(...batch2.map((item) => item._id));
+        clearedVectors.push(...batch2.flatMap((item) => item.vectorIds));
+        expect(
+          await repo.deleteByIds({
+            teamId,
+            datasetId,
+            collectionId: colA,
+            ids: [...batch2.map((item) => item._id), created[3]._id],
+            tx
+          })
+        ).toBe(1);
+
+        expect(
+          await repo.listBatchForClearing({ teamId, datasetId, collectionId: colA, limit: 10, tx })
+        ).toEqual([]);
+      },
+      { repos: [DatasetDataRepoToken] }
+    );
+
+    expect(clearedIds.sort()).toEqual(
+      created
+        .slice(0, 3)
+        .map((item) => item._id)
+        .sort()
+    );
+    expect(clearedVectors.sort()).toEqual(['vec-1', 'vec-2', 'vec-3']);
+    const remainingCounts = await repo.countByCollections({
+      teamId,
+      datasetId,
+      collectionIds: [colA, colB]
+    });
+    expect(remainingCounts).toEqual([{ collectionId: colB, count: 1 }]);
   });
 
   it('verifies hot query indexes, readPreference/readConcern, and legacy in-place index upgrades', async () => {
@@ -1218,11 +1525,24 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
             collectionIds: [collectionId],
             synonymEnabled: false
           })
-        ),
-        await captureAndExplainAggregate(() =>
-          repoInstance.findCollectionIdsWithRebuildableData({ teamId, datasetId })
         )
       ];
+      for (const after of [undefined, { collectionId, dataId: createdIndexed._id }]) {
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: () =>
+            repoInstance.listRebuildPage({
+              teamId,
+              datasetId,
+              collectionIds: [collectionId],
+              limit: 1001,
+              after
+            })
+        });
+        expect(explain.usesIndex('fg_dataset_data_rebuild_page')).toBe(true);
+        expect(explain.hasStage('SORT')).toBe(false);
+      }
       for (const aggExplain of aggExplains) {
         expect(aggExplain.hasCollscan).toBe(false);
       }
@@ -1339,11 +1659,20 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
         );
         expect(created.q).toBe('Hybrid chunk');
 
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listDeletionBatch({ teamId: 'invalid', datasetId, collectionIds: 'all', tx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.deleteBatch({ teamId: 'invalid', datasetId, ids: [], tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.findById({ id: 'invalid', tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repoInstance.countByDatasets({ scopes: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((tx) =>
+          repoInstance.listRebuildPage({ teamId, datasetId, collectionIds: [], limit: 1, tx })
         );
         await assertRejectsOceanBaseTx((obTx) => repoInstance.createMany({ items: [], tx: obTx }));
         await assertRejectsOceanBaseTx((obTx) =>

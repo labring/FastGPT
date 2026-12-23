@@ -9,11 +9,7 @@ import {
   AdminAuditEventEnum,
   TeamSystemAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
-import {
-  isCollectionAuditResource,
-  type AuditResourceType,
-  type TeamAuditScope
-} from '@fastgpt/global/support/user/audit/type';
+import { type TeamAuditScope } from '@fastgpt/global/support/user/audit/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   applyKeysetCursor,
@@ -23,6 +19,7 @@ import {
 import { clampQueryLimit, dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
+import { mapCollectionAuditResourceIds } from '../../_shared/teamAudit';
 import {
   AdminAuditLogReadSchema,
   CreateTeamAuditWriteSchema,
@@ -137,22 +134,6 @@ export class MongoTeamAuditRepository
     });
   }
 
-  private mapResourcesForWrite(
-    resources: readonly AuditResourceType[]
-  ): TeamAuditMongoResourceDoc[] {
-    return resources.map((item) => {
-      if (!isCollectionAuditResource(item)) {
-        return item;
-      }
-      const { datasetId, parentId, ...rest } = item;
-      return {
-        ...rest,
-        ...(datasetId !== undefined ? { datasetId: this.oid(datasetId) } : {}),
-        ...(parentId !== undefined ? { parentId: this.oid(parentId) } : {})
-      };
-    });
-  }
-
   private buildInsertDoc(parsed: ValidatedCreateTeamAuditInput): TeamAuditInsertDoc {
     const id = parsed._id ?? createEntityId();
     return {
@@ -167,7 +148,9 @@ export class MongoTeamAuditRepository
       timestamp: parsed.timestamp ?? new Date(),
       event: parsed.event,
       ...(parsed.resources !== undefined
-        ? { resources: this.mapResourcesForWrite(parsed.resources) }
+        ? {
+            resources: mapCollectionAuditResourceIds(parsed.resources, (itemId) => this.oid(itemId))
+          }
         : {}),
       ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {})
     };

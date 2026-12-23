@@ -23,6 +23,7 @@
     "@fastgpt-sdk/storage": "workspace:*",
     "@fastgpt/dal": "workspace:*",
     "@fastgpt/global": "workspace:*",
+    "@goliapkg/tiktoken-wasm": "5.9.2",
     "@langfuse/otel": "5.11.1",
     "@llamaindex/liteparse-wasm": "catalog:",
     "@maxmind/geoip2-node": "^6.3.4",
@@ -78,7 +79,7 @@
     "sharp": "0.35.5",
     "socks-proxy-agent": "^8.0.5",
     "tar-stream": "catalog:",
-    "turndown": "^7.1.2",
+    "turndown": "catalog:",
     "undici": "catalog:",
     "winston": "^3.17.0",
     "xlsx": "catalog:",
@@ -99,6 +100,8 @@
     "@types/proxy-from-env": "^1.0.4",
     "@types/tunnel": "^0.0.4",
     "@types/turndown": "^5.0.4",
-    "@types/yauzl": "^2.10.3"
+    "@types/yauzl": "^2.10.3",
+    "openai": "6.34.0",
+    "ws": "8.23.1"
   }
 }

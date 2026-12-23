@@ -168,6 +168,7 @@ const executeSystemUserCreation = async (): Promise<void> => {
       };
     },
     {
+      // User、Team、TeamMember、MemberGroup、ResourcePermission 与 Org 均已支持 OceanBase，移除 Phase 1A commit-only timeoutScope 防止 OB 事务报错。
       repos: [
         UserRepoToken,
         TeamRepoToken,
@@ -175,8 +176,7 @@ const executeSystemUserCreation = async (): Promise<void> => {
         MemberGroupRepoToken,
         ResourcePermissionRepoToken,
         OrgRepoToken
-      ],
-      timeoutScope: 'commit'
+      ]
     }
   );
 

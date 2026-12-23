@@ -12,6 +12,7 @@ const OTEL_SDK_DIR = path.join(ROOT_DIR, 'sdk/otel/src');
 const require = createRequire(import.meta.url);
 
 const workerRuntimePackages = [
+  '@goliapkg/tiktoken-wasm',
   '@llamaindex/liteparse-wasm',
   '@fastgpt-sdk/anydoc',
   // jschardet 3.1.1 含有依赖 sloppy mode 的未声明局部变量；bundle 进入严格模式后会在 worker 启动时报错。
@@ -63,7 +64,7 @@ const copyInstalledOptionalDependencies = (packageDir: string) => {
 /**
  * 复制 worker external 依赖到 worker 目录下。
  *
- * LiteParse WASM 需要以真实文件形式保留 wasm 资源。Docker runner 已经复制整个 worker
+ * LiteParse 和 tokenizer WASM 需要以真实文件形式保留 wasm 资源。Docker runner 已经复制整个 worker
  * 目录，因此把 runtime node_modules 放在 worker 旁边即可让 Node worker 线程就近读取
  * 并初始化独立 WASM 实例。
  */
@@ -74,7 +75,8 @@ const copyWorkerRuntimePackages = () => {
     const sourceDir = resolvePackageDir(packageName, [
       __dirname,
       ROOT_DIR,
-      path.join(ROOT_DIR, 'packages/global')
+      path.join(ROOT_DIR, 'packages/global'),
+      path.join(ROOT_DIR, 'packages/service')
     ]);
     if (!sourceDir) {
       throw new Error(`Worker runtime dependency "${packageName}" is not installed.`);

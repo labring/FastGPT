@@ -47,6 +47,29 @@ export class MongoVectorTaskRepository
     if (result.matchedCount !== 1) throw new Error('Vector write registration missing');
   }
 
+  private deletionTasks(filterScope: VectorScope, vectorIds: string[], writingId?: string) {
+    const chunks = this.chunkBatch([...new Set(vectorIds)], VECTOR_TASK_BATCH_SIZE);
+    return chunks.map((ids, i) =>
+      VectorTaskSchema.parse({
+        ...filterScope,
+        _id: i === 0 && writingId ? writingId : createEntityId(),
+        type: 'deleting',
+        vectorIds: ids,
+        expiredTime: new Date(0)
+      })
+    );
+  }
+
+  /** 按集合隔离向量 ID，但整页合并写入，避免每个小文档单独一次 Mongo 往返。 */
+  async registerDeletions({
+    groups,
+    tx
+  }: Parameters<VectorTaskRepository['registerDeletions']>[0]) {
+    const docs = groups.flatMap(({ scope, vectorIds }) => this.deletionTasks(scope, vectorIds));
+    if (docs.length) await this.insertChunked({ docs, txOpts: this.txOpts(tx) });
+    return docs[0]?._id;
+  }
+
   /** 命中本次未被认领的登记才可提交。第一批复用登记 ID，空差集则直接移除。 */
   async publish({
     scope,
@@ -56,16 +79,7 @@ export class MongoVectorTaskRepository
   }: Parameters<VectorTaskRepository['publish']>[0]) {
     const opts = this.txOpts(tx);
     const filterScope = VectorScopeSchema.parse(scope);
-    const chunks = this.chunkBatch([...new Set(vectorIds)], VECTOR_TASK_BATCH_SIZE);
-    const tasks = chunks.map((ids, i) =>
-      VectorTaskSchema.parse({
-        ...filterScope,
-        _id: i === 0 && writingId ? writingId : createEntityId(),
-        type: 'deleting',
-        vectorIds: ids,
-        expiredTime: new Date(0)
-      })
-    );
+    const tasks = this.deletionTasks(filterScope, vectorIds, writingId);
     if (writingId) {
       const filter = {
         ...filterScope,

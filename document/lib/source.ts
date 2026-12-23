@@ -15,10 +15,12 @@ const contentSource = loader({
   source: docs.toFumadocsSource(),
   pageTree: {
     attachFile(node, file) {
+      const filePath = file?.path ?? '';
       return {
         ...node,
         draft: file?.data.draft === true,
-        deprecated: file?.data.deprecated,
+        // 历史 API 参数归档章节保留 deprecated 元数据用于 noindex 与检索过滤，不在侧边栏显示删除线。
+        deprecated: Boolean(file?.data.deprecated) && !filePath.startsWith('openapi/legacy/'),
         sidebarTag: file?.data.sidebarTag,
         upgradeTags: file?.data.upgradeTags
       };

@@ -1,4 +1,10 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
+import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  normalizeDatasetDataIndexResponse,
+  normalizeDatasetDataItem,
+  normalizeDatasetDataListItem
+} from '@/web/core/dataset/readBoundary';
 import type { DatasetDataItemType } from '@fastgpt/global/core/dataset/type';
 import type {
   GetDatasetDataListBody as GetDatasetDataListProps,
@@ -16,11 +22,18 @@ import type {
   UpdateDatasetDataResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 
-export const getDatasetDataList = (data: GetDatasetDataListProps) =>
-  POST<GetDatasetDataListRes>({ url: `/core/dataset/data/v2/list`, data });
+export const getDatasetDataList = async (
+  data: GetDatasetDataListProps
+): Promise<GetDatasetDataListRes> =>
+  normalizeListResponse(
+    await POST<GetDatasetDataListRes>({ url: `/core/dataset/data/v2/list`, data }),
+    normalizeDatasetDataListItem
+  );
 
-export const getDatasetDataItemById = (id: string) =>
-  GET<DatasetDataItemType>({ url: `/core/dataset/data/detail`, params: { id } });
+export const getDatasetDataItemById = async (id: string): Promise<DatasetDataItemType> =>
+  normalizeDatasetDataItem(
+    await GET<DatasetDataItemType>({ url: `/core/dataset/data/detail`, params: { id } })
+  );
 
 /**
  * insert one data to dataset (immediately insert)
@@ -34,11 +47,19 @@ export const postInsertData2Dataset = (data: InsertDataBody) =>
 export const putDatasetDataById = (data: UpdateDatasetDataBody) =>
   PUT<UpdateDatasetDataResponse>({ url: '/core/dataset/data/update', data });
 
-export const createDatasetDataIndex = (data: CreateDatasetDataIndexBody) =>
-  POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/create', data });
+export const createDatasetDataIndex = async (
+  data: CreateDatasetDataIndexBody
+): Promise<DatasetDataIndexResponse> =>
+  normalizeDatasetDataIndexResponse(
+    await POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/create', data })
+  );
 
-export const updateDatasetDataIndex = (data: UpdateDatasetDataIndexBody) =>
-  POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/update', data });
+export const updateDatasetDataIndex = async (
+  data: UpdateDatasetDataIndexBody
+): Promise<DatasetDataIndexResponse> =>
+  normalizeDatasetDataIndexResponse(
+    await POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/update', data })
+  );
 
 /**
  * 删除一条知识库数据

@@ -22,12 +22,16 @@ import {
   type InsertImagesResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
 import { parseAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadConstraints';
 import { validateUploadFile } from '@fastgpt/service/common/s3/validation/upload';
-import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  appendDatasetIndexTraining,
+  assertDatasetCollectionWritableDuringSync
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
@@ -44,7 +48,10 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       allowedExtensions: parseAllowedExtensions(datasetImageCollectionFileType)
     });
     filepaths.push(...result.fileMetadata.map((item) => item.path));
-    const { collectionId } = InsertImagesBodySchema.parse(result.data);
+    const { collectionId } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: InsertImagesBodySchema
+    }).body;
 
     const { collection, teamId, tmbId, isRoot } = await authDatasetCollection({
       collectionId,
@@ -52,6 +59,11 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       req,
       authToken: true,
       authApiKey: true
+    });
+    await assertDatasetCollectionWritableDuringSync({
+      teamId,
+      datasetId: String(collection.datasetId),
+      collectionId
     });
     const dataset = collection.dataset;
     const modelHandle = await getTeamModelHandle({ teamId });

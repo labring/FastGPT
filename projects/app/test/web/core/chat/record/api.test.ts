@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DELETE, GET, POST } from '@/web/common/api/request';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   delChatRecordById,
   getChatRecords,
@@ -48,8 +50,23 @@ describe('delChatRecordById', () => {
 });
 
 describe('getChatResData', () => {
-  it('serializes outlink auth only for Query and parses it back to an object', async () => {
-    await getChatResData({ chatId, dataId: 'answer', outLinkAuthData });
+  it('serializes outlink auth only for Query, normalizes unknown response enums, and rejects malformed payloads', async () => {
+    vi.mocked(GET).mockResolvedValueOnce([
+      {
+        id: 'res-1',
+        nodeId: 'node-1',
+        moduleName: 'Search',
+        moduleType: 'futureNodeType',
+        agentPlanStatus: 'future_plan_status',
+        searchMode: 'futureSearchMode',
+        historyPreview: [
+          { obj: ChatRoleEnum.Human, value: 'hi' },
+          { obj: 'Tool', value: 'tool output' }
+        ]
+      }
+    ]);
+
+    const res = await getChatResData({ chatId, dataId: 'answer', outLinkAuthData });
 
     expect(GET).toHaveBeenCalledWith({
       url: '/core/chat/record/getResData',
@@ -61,6 +78,25 @@ describe('getChatResData', () => {
     });
     const sentQuery = vi.mocked(GET).mock.calls[0][0].params;
     expect(GetResDataQuerySchema.parse(sentQuery).outLinkAuthData).toEqual(outLinkAuthData);
+    expect(res).toEqual([
+      {
+        id: 'res-1',
+        nodeId: 'node-1',
+        moduleName: 'Search',
+        moduleType: FlowNodeTypeEnum.emptyNode,
+        searchMode: UNKNOWN_ENUM_VALUE,
+        historyPreview: [
+          { obj: ChatRoleEnum.Human, value: 'hi' },
+          { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
+        ]
+      }
+    ]);
+    expect(Object.hasOwn(res[0]!, 'agentPlanStatus')).toBe(false);
+
+    vi.mocked(GET).mockResolvedValueOnce(null);
+    await expect(getChatResData({ chatId, dataId: 'answer', outLinkAuthData })).rejects.toThrow(
+      TypeError
+    );
   });
 });
 

@@ -65,29 +65,6 @@ export const hasCollectionChunkImagePrefix = async ({
     chunkImagePrefixId,
     tx
   });
-
-/** 重建前从删除事务读取最新目录；鉴权或远端拉取期间可能刚发生首次上传，不能沿用旧快照。 */
-export const readChunkImagePrefixIdForRebuild = async ({
-  teamId,
-  datasetId,
-  collectionId,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  collectionId: string;
-  tx?: DbSession;
-}) => {
-  const res = await injectRepo(DatasetCollectionRepoToken).findChunkImagePrefixId({
-    teamId: String(teamId),
-    datasetId: String(datasetId),
-    collectionId: String(collectionId),
-    tx
-  });
-  if (!res.exists) throw new UserError('Collection no longer exists');
-  return res.chunkImagePrefixId;
-};
-
 /**
  * 同步收敛时更新单个 collection 的名称与已确认的远端标记。
  * 走专用仓储方法（同 metadata.apiFileSourceId 的写入通道），条件固定 `_id + teamId + datasetId`，
@@ -99,6 +76,7 @@ export const updateApiFileCollectionSyncMetadata = async ({
   datasetId,
   name,
   apiFileUpdateTime,
+  clearApiFileUpdateTime,
   tx
 }: {
   collectionId: string;
@@ -107,16 +85,24 @@ export const updateApiFileCollectionSyncMetadata = async ({
   name?: string;
   /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
   apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
+  /** 成对移除已确认的远端时间标记（正文变化待重解析时用）。 */
+  clearApiFileUpdateTime?: boolean;
   /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
   tx?: DbSession;
 }) => {
-  if (name === undefined && apiFileUpdateTime === undefined) return;
+  if (
+    name === undefined &&
+    apiFileUpdateTime === undefined &&
+    !clearApiFileUpdateTime
+  )
+    return;
 
   const state = {
     teamId: String(teamId),
     datasetId: String(datasetId),
     collectionId: String(collectionId),
     apiFileUpdateTime,
+    clearApiFileUpdateTime,
     tx
   };
   await injectRepo(DatasetCollectionRepoToken).updateApiFileSyncStateById(

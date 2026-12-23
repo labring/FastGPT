@@ -39,7 +39,7 @@ const TemplateImportModal = ({
         onFinish();
         onClose();
       },
-      successToast: t('common:import_success')
+      successToast: t('common:core.dataset.import.import_success')
     }
   );
 

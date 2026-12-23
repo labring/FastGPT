@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getDescendantFolderIds } from '@fastgpt/global/common/parentFolder/subtree';
+import { ParentIdSchema } from '@fastgpt/global/common/parentFolder/type';
 
 const id = (n: number) => n.toString(16).padStart(24, '0');
 
@@ -124,5 +125,36 @@ describe('getDescendantFolderIds', () => {
     });
 
     expect(result).toEqual({ ids: [], truncated: false });
+  });
+
+  it('大写 24-hex 起点与子级应统一规范化去重并防环', async () => {
+    const rootLower = '65f00000000000000000000a';
+    const childLower = '65f00000000000000000000b';
+    const { findChildFolders, calls } = stubChildFolders({
+      [rootLower]: [childLower.toUpperCase()],
+      [childLower]: [rootLower]
+    });
+
+    const result = await getDescendantFolderIds({
+      rootIds: [rootLower.toUpperCase(), rootLower],
+      findChildFolders
+    });
+
+    expect(calls).toEqual([[rootLower], [childLower]]);
+    expect(result).toEqual({ ids: [childLower], truncated: false });
+  });
+});
+
+describe('ParentIdSchema', () => {
+  it('规范化大写 24-hex 与 ObjectId 对象并保留空串/空值语义', () => {
+    const upper = '65F0000000000000000000AB';
+    const lower = upper.toLowerCase();
+
+    expect(ParentIdSchema.parse(upper)).toBe(lower);
+    expect(ParentIdSchema.parse({ toString: () => upper })).toBe(lower);
+    expect(ParentIdSchema.parse('')).toBe('');
+    expect(ParentIdSchema.parse(null)).toBeNull();
+    expect(ParentIdSchema.parse(undefined)).toBeUndefined();
+    expect(ParentIdSchema.safeParse('not-an-id').success).toBe(false);
   });
 });

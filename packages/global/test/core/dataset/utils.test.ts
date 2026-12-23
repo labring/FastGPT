@@ -1,13 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import {
   getCollectionIcon,
+  getDatasetCollectionSyncResultLabel,
+  getDatasetCollectionTagTypeLabel,
+  getDatasetCollectionTypeName,
+  getDatasetTypeMeta,
   getSourceNameIcon,
+  isApiDatasetType,
+  isKnownDatasetCollectionTagType,
+  isKnownDatasetCollectionType,
+  isKnownDatasetType,
+  isKnownTrainingMode,
   predictDataLimitLength
 } from '@fastgpt/global/core/dataset/utils';
 import {
+  DatasetCollectionTagTypeEnum,
   DatasetCollectionTypeEnum,
+  DatasetTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 describe('getCollectionIcon', () => {
   it('should return folder icon when type is folder', () => {
@@ -76,6 +88,48 @@ describe('getCollectionIcon', () => {
       sourceId: 'https://example.com/file'
     });
     expect(result).toBe('common/linkBlue');
+  });
+
+  it('should return neutral file icon for unknown collection type without guessing link', () => {
+    expect(
+      getCollectionIcon({
+        type: UNKNOWN_ENUM_VALUE,
+        name: 'future',
+        sourceId: 'https://example.com/file'
+      })
+    ).toBe('file/fill/file');
+  });
+});
+
+describe('dataset read-enum helpers', () => {
+  it('returns neutral fallback metadata and labels for unknown enum values', () => {
+    expect(getDatasetTypeMeta(UNKNOWN_ENUM_VALUE)).toEqual({
+      icon: 'common/info',
+      avatar: 'common/info',
+      label: 'common:UnKnow',
+      collectionLabel: 'common:UnKnow'
+    });
+    expect(isApiDatasetType(DatasetTypeEnum.apiDataset)).toBe(true);
+    expect(isApiDatasetType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(getDatasetCollectionTypeName(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+    expect(getDatasetCollectionSyncResultLabel(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+    expect(getDatasetCollectionTagTypeLabel(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
+
+    expect(isKnownDatasetType(DatasetTypeEnum.dataset)).toBe(true);
+    expect(isKnownDatasetType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownDatasetType('futureDatasetType')).toBe(false);
+
+    expect(isKnownDatasetCollectionType(DatasetCollectionTypeEnum.file)).toBe(true);
+    expect(isKnownDatasetCollectionType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownDatasetCollectionType('futureCollectionType')).toBe(false);
+
+    expect(isKnownDatasetCollectionTagType(DatasetCollectionTagTypeEnum.string)).toBe(true);
+    expect(isKnownDatasetCollectionTagType(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownDatasetCollectionTagType('futureTagType')).toBe(false);
+
+    expect(isKnownTrainingMode(TrainingModeEnum.index)).toBe(true);
+    expect(isKnownTrainingMode(UNKNOWN_ENUM_VALUE)).toBe(false);
+    expect(isKnownTrainingMode('future_mode')).toBe(false);
   });
 });
 

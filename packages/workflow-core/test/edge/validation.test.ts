@@ -1,10 +1,10 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { WorkflowDocumentSchema } from '@fastgpt/global/core/workflow/type/document';
+import { assertExecutionEdge } from './assertion';
 import { applyWorkflowCommand } from '../../src/command/apply';
 import {
   assertExecutionConnection,
   checkExecutionConnection,
-  assertExecutionEdge,
   getDefaultExecutionSourcePort,
   getExecutionBranchKeys
 } from '../../src/edge/validation';

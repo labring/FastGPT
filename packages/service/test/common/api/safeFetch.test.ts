@@ -2,11 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
-import {
-  installSafeLegacyFetchShim,
-  runWithSafeLegacyFetch,
-  safeLegacyFetch
-} from '@fastgpt/service/common/api/safeFetch';
+import { safeLegacyFetch } from '@fastgpt/service/common/api/safeFetch';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const lanAddress = Object.values(os.networkInterfaces())
@@ -35,14 +31,12 @@ describe('safeLegacyFetch', () => {
     );
   });
 
-  it('rejects loopback addresses and only intercepts inside the matching endpoint scope', async () => {
-    installSafeLegacyFetchShim();
+  it('rejects loopback addresses without affecting global fetch', async () => {
     const server = await startHttpServer((_req, res) => res.end('ok'));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/models`;
 
     await expect(safeLegacyFetch(url)).rejects.toThrow(PRIVATE_URL_TEXT);
     await expect(fetch(url)).resolves.toBeDefined();
-    await expect(runWithSafeLegacyFetch(url, () => fetch(url))).rejects.toThrow(PRIVATE_URL_TEXT);
   });
 
   it.skipIf(!lanAddress)(

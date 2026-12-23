@@ -78,23 +78,34 @@ export const toUniqueEntityIds = (ids: ReadonlyArray<string | null | undefined>)
   return Array.from(unique);
 };
 
+/** 过滤空值并将合法 24 位十六进制 ID 规范为小写后去重，非 24-hex 字符串保持原样大小写与首次出现顺序。 */
+export const toUniqueNormalizedIds = (ids: ReadonlyArray<string | null | undefined>): string[] => {
+  const unique = new Set<string>();
+  for (const id of ids) {
+    if (typeof id === 'string' && id.length > 0) {
+      unique.add(normalizeEntityId(id));
+    }
+  }
+  return Array.from(unique);
+};
+
 /**
- * 构建支持自动归一化 BSON ObjectId 类对象与可选十六进制大小写的实体 ID Zod Schema。
- *
- * 供 Repository 出口校验、领域模型与 OpenAPI 入参契约统一复用；历史 `ObjectIdSchema` 可关闭
- * `normalizeCase` 以保持大小写透传兼容。
+ * 混合标识 Schema（允许 24-hex 实体 ID 与非 hex 名称共存，如 modelId / AppResource.id）。
+ * 仅将合法 24-hex 归一为小写，其余非空字符串原样保留，并兼容 OpenAPI JSON Schema 导出。
  */
-export const createEntityIdSchema = (meta?: {
-  example?: string;
-  description?: string;
-  normalizeCase?: boolean;
-}) => {
-  const normalizeCase = meta?.normalizeCase ?? true;
+export const NormalizedIdSchema = z.string().min(1).overwrite(normalizeEntityId);
+
+/**
+ * 构建支持自动归一化 BSON ObjectId 类对象与十六进制大小写的实体 ID Zod Schema。
+ *
+ * 供 Repository 出口校验、领域模型与 OpenAPI 入参契约统一复用，统一输出规范小写 24-hex。
+ */
+export const createEntityIdSchema = (meta?: { example?: string; description?: string }) => {
   return z.preprocess(
     (value) => {
       const raw =
         value !== null && value !== undefined && typeof value === 'object' ? String(value) : value;
-      return normalizeCase && typeof raw === 'string' ? normalizeEntityId(raw) : raw;
+      return typeof raw === 'string' ? normalizeEntityId(raw) : raw;
     },
     z
       .string()

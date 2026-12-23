@@ -1,10 +1,13 @@
 import type { Model } from 'mongoose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as entityIdModule from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
-  DbRuntimeNotConfiguredError
+  DbRuntimeNotConfiguredError,
+  DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import {
@@ -12,20 +15,28 @@ import {
   systemMigrationFailedRecordMongoCollection,
   type SystemMigrationFailedRecordMongoDoc
 } from '../../../../db/repos/systemMigrationFailedRecord/mongo/schema';
+import {
+  SystemMigrationFailedRecordTableName,
+  SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL,
+  type SystemMigrationFailedRecordDatabase
+} from '../../../../db/repos/systemMigrationFailedRecord/oceanbase/table';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import { type SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
+  collectTestErrorCodes,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 
-describe('SystemMigrationFailedRecordRepository Phase 1A runtime boundaries', () => {
+describe('SystemMigrationFailedRecordRepository runtime boundaries & OceanBase L0 contracts', () => {
   it('fails closed on closed runtime even for empty-array inputs', async () => {
     await closeDbRuntime();
     const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
@@ -53,80 +64,63 @@ describe('SystemMigrationFailedRecordRepository Phase 1A runtime boundaries', ()
     }
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
-    const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
-    const managed = createManagedDbSession({
+  it('declares binary exact-width migration and stage key DDL', () => {
+    expect(SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL).toContain(
+      '`migration_id` VARBINARY(764) NOT NULL'
+    );
+    expect(SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL).toContain(
+      '`stage_key` VARBINARY(764) NOT NULL'
+    );
+  });
+
+  it('short-circuits empty inputs and rejects foreign tx under oceanbase dialect', async () => {
+    const executedSql: string[] = [];
+    const { db } = createMockOceanBaseKysely((compiled) => {
+      executedSql.push(compiled.sql);
+      return { rows: [] };
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const foreignMongoTx = createManagedDbSession({
       dialect: 'mongo',
       datasource: 'main',
       nativeTx: {}
     });
     try {
-      await assertPhase1APureOceanBaseFailClosed({
-        invocations: [
-          () => repo.findByMigrationId({ migrationId: 'mig-1' }),
-          () => repo.countByMigrationIdsAndStage({ migrationIds: [] }),
-          () =>
-            repo.replaceByMigrationId({
-              migrationId: 'mig-1',
-              runId: 'run-1',
-              failedRecords: [],
-              tx: managed.session
-            }),
-          () => repo.deleteByMigrationId({ migrationId: 'mig-1' })
-        ],
-        expectedMessagePattern: /SystemMigrationFailedRecordRepository/
-      });
+      const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
+      expect(await repo.countByMigrationIdsAndStage({ migrationIds: [] })).toEqual([]);
+      expect(executedSql).toHaveLength(0);
+
+      await expect(
+        repo.findByMigrationId({ migrationId: 'mig-1', tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.replaceByMigrationId({
+          migrationId: 'mig-1',
+          runId: 'run-1',
+          failedRecords: [],
+          tx: foreignMongoTx.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      await expect(
+        repo.deleteByMigrationId({ migrationId: 'mig-1', tx: foreignMongoTx.session })
+      ).rejects.toThrow(DbConfigurationError);
     } finally {
-      managed.dispose();
+      foreignMongoTx.dispose();
+      await closeDbRuntime();
     }
-  });
-
-  it('routes through fallbackMongo in Phase 1A hybrid oceanbase mode and rejects foreign OceanBase tx', async () => {
-    await runPhase1AHybridVerification({
-      collections: [systemMigrationFailedRecordMongoCollection],
-      verify: async ({ assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
-        await runInTransaction(
-          (tx) =>
-            repo.replaceByMigrationId({
-              migrationId: 'hybrid_failed',
-              runId: 'run-hybrid',
-              failedRecords: [{ stageKey: 'scan', data: { id: '1' }, reason: { message: 'bad' } }],
-              tx
-            }),
-          { repos: [SystemMigrationFailedRecordRepoToken] }
-        );
-        expect(await repo.findByMigrationId({ migrationId: 'hybrid_failed' })).toHaveLength(1);
-        expect(await repo.countByMigrationIdsAndStage({ migrationIds: ['hybrid_failed'] })).toEqual(
-          [{ migrationId: 'hybrid_failed', stageKey: 'scan', count: 1 }]
-        );
-        expect(await repo.deleteByMigrationId({ migrationId: 'hybrid_failed' })).toBe(1);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findByMigrationId({ migrationId: 'hybrid_failed', tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.countByMigrationIdsAndStage({ migrationIds: [], tx: obTx })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.replaceByMigrationId({
-            migrationId: 'hybrid_failed',
-            runId: 'r-ob',
-            failedRecords: [],
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.deleteByMigrationId({ migrationId: 'hybrid_failed', tx: obTx })
-        );
-      }
-    });
   });
 });
 
-describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)', () => {
+describe('SystemMigrationFailedRecordRepository live contract (dual-engine MongoDB & OceanBase)', () => {
   const backends = createContractBackends({
-    mongoCollections: [systemMigrationFailedRecordMongoCollection]
+    mongoCollections: [systemMigrationFailedRecordMongoCollection],
+    oceanBaseTables: [SystemMigrationFailedRecordTableName],
+    oceanBaseDdls: [SYSTEM_MIGRATION_FAILED_RECORD_OCEANBASE_DDL]
   });
 
   for (const backendEntry of backends) {
@@ -136,7 +130,7 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
 
       beforeAll(async () => {
         ctx = await backendEntry.setup();
-      });
+      }, 90_000);
 
       afterAll(async () => {
         await backendEntry.teardown();
@@ -146,7 +140,7 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
         await ctx.clearAll();
       });
 
-      it('hits IXSCAN on find & aggregate explain via migrationId_1_stageKey_1', async () => {
+      it('hits composite index on find & aggregate queries', async () => {
         await runInTransaction(
           async (tx) => {
             await repo.replaceByMigrationId({
@@ -169,34 +163,69 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           { repos: [SystemMigrationFailedRecordRepoToken] }
         );
 
-        const collection = getDbRuntime('mongo').bindMongoModel<
-          SystemMigrationFailedRecordMongoDoc,
-          Model<SystemMigrationFailedRecordMongoDoc>
-        >(systemMigrationFailedRecordMongoCollection).collection;
-        const findExplain = inspectMongoExplainResult(
-          await collection
-            .find({ migrationId: 'explain_mig', stageKey: 'scan' })
-            .sort({ _id: 1 })
-            .explain('executionStats')
-        );
-        expect(findExplain.hasCollscan).toBe(false);
-        expect(findExplain.usesIndex('migrationId_1_stageKey_1')).toBe(true);
+        if (ctx.dialect === 'mongo') {
+          const collection = getDbRuntime('mongo').bindMongoModel<
+            SystemMigrationFailedRecordMongoDoc,
+            Model<SystemMigrationFailedRecordMongoDoc>
+          >(systemMigrationFailedRecordMongoCollection).collection;
+          const findExplain = inspectMongoExplainResult(
+            await collection
+              .find({ migrationId: 'explain_mig', stageKey: 'scan' })
+              .sort({ _id: 1 })
+              .explain('executionStats')
+          );
+          expect(findExplain.hasCollscan).toBe(false);
+          expect(findExplain.usesIndex('migrationId_1_stageKey_1')).toBe(true);
 
-        const aggExplain = inspectMongoExplainResult(
-          await collection
-            .aggregate([
-              { $match: { migrationId: { $in: ['explain_mig'] } } },
-              {
-                $group: {
-                  _id: { migrationId: '$migrationId', stageKey: '$stageKey' },
-                  count: { $sum: 1 }
+          const aggExplain = inspectMongoExplainResult(
+            await collection
+              .aggregate([
+                { $match: { migrationId: { $in: ['explain_mig'] } } },
+                {
+                  $group: {
+                    _id: { migrationId: '$migrationId', stageKey: '$stageKey' },
+                    count: { $sum: 1 }
+                  }
                 }
-              }
-            ])
-            .explain('executionStats')
-        );
-        expect(aggExplain.hasCollscan).toBe(false);
-        expect(aggExplain.usesIndex('migrationId_1_stageKey_1')).toBe(true);
+              ])
+              .explain('executionStats')
+          );
+          expect(aggExplain.hasCollscan).toBe(false);
+          expect(aggExplain.usesIndex('migrationId_1_stageKey_1')).toBe(true);
+        } else {
+          const obDb = getOceanBaseExecutor<SystemMigrationFailedRecordDatabase>();
+          await sql`ANALYZE TABLE system_migration_failed_records`.execute(obDb);
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: SystemMigrationFailedRecordRepoToken
+          });
+          const nonTxCaptured = await capture.captureNonTx(async () => {
+            expect(await repo.findByMigrationId({ migrationId: 'explain_mig' })).toHaveLength(1);
+            expect(
+              await repo.findByMigrationId({ migrationId: 'explain_mig', stageKey: 'scan' })
+            ).toHaveLength(1);
+            expect(
+              await repo.countByMigrationIdsAndStage({
+                migrationIds: ['noise_mig', 'explain_mig']
+              })
+            ).toEqual(
+              expect.arrayContaining([
+                { migrationId: 'noise_mig', stageKey: 'scan', count: 30 },
+                { migrationId: 'explain_mig', stageKey: 'scan', count: 1 }
+              ])
+            );
+            expect(await repo.findByMigrationId({ migrationId: 'missing_mig' })).toEqual([]);
+          });
+          const txCaptured = await capture.captureRolledBackTx(async (tx) => {
+            expect(await repo.deleteByMigrationId({ migrationId: 'explain_mig', tx })).toBe(1);
+          });
+          const plans = await capture.explainQueries([...nonTxCaptured, ...txCaptured]);
+          expect(plans.length).toBeGreaterThanOrEqual(4);
+          for (const { sql: querySql, plan } of plans) {
+            expect(plan, querySql).not.toMatch(/TABLE FULL SCAN/i);
+            expect(plan, querySql).toMatch(/fg_sys_mig_failed_mig_stage/i);
+          }
+        }
       });
 
       it('handles >500 (500 + 1) chunked replace, preserves insertion order on unbounded find, aggregates counts, and honors tx rollback', async () => {
@@ -251,19 +280,30 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
         expect(await repo.countByMigrationIdsAndStage({ migrationIds: [''] })).toEqual([]);
 
         // 权威失败记录读取遇损坏文档必须 Fail-Fast 暴露而非静默跳过
-        const rawCollection = getDbRuntime('mongo')
-          .bindMongoModel<
-            SystemMigrationFailedRecordMongoDoc,
-            Model<SystemMigrationFailedRecordMongoDoc>
-          >(systemMigrationFailedRecordMongoCollection)
-          .db.collection<Record<string, unknown>>(SystemMigrationFailedRecordCollectionName);
-        await rawCollection.insertOne({
-          migrationId: 'corrupt_failed_mig',
-          runId: 'run-corrupt',
-          stageKey: 123,
-          data: { bad: true },
-          reason: { message: 'missing-created-at-or-invalid-stage' }
-        });
+        if (ctx.dialect === 'mongo') {
+          await ctx.insertRawRow({
+            table: SystemMigrationFailedRecordCollectionName,
+            row: {
+              migrationId: 'corrupt_failed_mig',
+              runId: 'run-corrupt',
+              stageKey: 123,
+              data: { bad: true },
+              reason: { message: 'missing-created-at-or-invalid-stage' }
+            }
+          });
+        } else {
+          await ctx.insertRawRow({
+            table: SystemMigrationFailedRecordTableName,
+            row: {
+              _id: entityIdModule.createEntityId(),
+              migration_id: 'corrupt_failed_mig',
+              run_id: 'run-corrupt',
+              stage_key: 'scan',
+              data: JSON.stringify({ bad: true }),
+              reason: JSON.stringify({ invalidReason: true })
+            }
+          });
+        }
         await expect(repo.findByMigrationId({ migrationId: 'corrupt_failed_mig' })).rejects.toThrow(
           DbRecordCorruptedError
         );
@@ -284,6 +324,172 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
         expect(await repo.findByMigrationId({ migrationId: 'batch_mig' })).toEqual([]);
       });
 
+      it('matches trailing-space and backslash identifiers exactly under session NO_BACKSLASH_ESCAPES', async () => {
+        const spacedMig = 'mig\\a"b ';
+        const plainMig = 'mig\\a"b';
+        const spacedStage = 'stage\\x ';
+        const plainStage = 'stage\\x';
+
+        const runFlow = async (tx: DbSession) => {
+          await repo.replaceByMigrationId({
+            migrationId: spacedMig,
+            runId: 'run-spaced',
+            failedRecords: [
+              { stageKey: spacedStage, data: { kind: 'spaced' }, reason: { message: 'space' } }
+            ],
+            tx
+          });
+          await repo.replaceByMigrationId({
+            migrationId: plainMig,
+            runId: 'run-plain',
+            failedRecords: [
+              { stageKey: plainStage, data: { kind: 'plain' }, reason: { message: 'plain' } }
+            ],
+            tx
+          });
+
+          const spaced = await repo.findByMigrationId({ migrationId: spacedMig, tx });
+          expect(spaced).toHaveLength(1);
+          expect(spaced[0]).toMatchObject({ migrationId: spacedMig, stageKey: spacedStage });
+          expect(
+            await repo.findByMigrationId({ migrationId: spacedMig, stageKey: plainStage, tx })
+          ).toEqual([]);
+          expect(
+            await repo.findByMigrationId({ migrationId: plainMig, stageKey: spacedStage, tx })
+          ).toEqual([]);
+          expect(await repo.countByMigrationIdsAndStage({ migrationIds: [spacedMig], tx })).toEqual(
+            [{ migrationId: spacedMig, stageKey: spacedStage, count: 1 }]
+          );
+          expect(
+            await repo.countByMigrationIdsAndStage({ migrationIds: [spacedMig, plainMig], tx })
+          ).toEqual(
+            expect.arrayContaining([
+              { migrationId: spacedMig, stageKey: spacedStage, count: 1 },
+              { migrationId: plainMig, stageKey: plainStage, count: 1 }
+            ])
+          );
+          expect(await repo.deleteByMigrationId({ migrationId: plainMig, tx })).toBe(1);
+          expect(await repo.findByMigrationId({ migrationId: spacedMig, tx })).toHaveLength(1);
+          expect(await repo.findByMigrationId({ migrationId: plainMig, tx })).toEqual([]);
+        };
+
+        if (ctx.dialect === 'mongo') {
+          await runInTransaction((tx) => runFlow(tx), {
+            repos: [SystemMigrationFailedRecordRepoToken]
+          });
+        } else {
+          await runInTransaction(
+            async (tx) => {
+              const obDb = getOceanBaseExecutor<SystemMigrationFailedRecordDatabase>({ tx });
+              const modeRow = await sql<{
+                mode: string;
+              }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              const nextMode = originalMode
+                ? `${originalMode},NO_BACKSLASH_ESCAPES`
+                : 'NO_BACKSLASH_ESCAPES';
+              await sql`SET SESSION sql_mode = ${nextMode}`.execute(obDb);
+              try {
+                await runFlow(tx);
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(obDb);
+              }
+            },
+            { repos: [SystemMigrationFailedRecordRepoToken] }
+          );
+        }
+
+        const persisted = await repo.findByMigrationId({ migrationId: spacedMig });
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]).toMatchObject({ migrationId: spacedMig, stageKey: spacedStage });
+        expect(await repo.findByMigrationId({ migrationId: plainMig })).toEqual([]);
+      });
+
+      it('groups and reads migration and stage keys that differ only by trailing spaces independently', async () => {
+        const plainMig = 'mig-identity';
+        const spacedMig = `${plainMig} `;
+        const plainStage = 'scan';
+        const spacedStage = `${plainStage} `;
+
+        await runInTransaction(
+          async (tx) => {
+            await repo.replaceByMigrationId({
+              migrationId: plainMig,
+              runId: 'run-plain-mig',
+              failedRecords: [
+                {
+                  stageKey: plainStage,
+                  data: { variant: 'plain-plain' },
+                  reason: { message: 'a' }
+                },
+                {
+                  stageKey: spacedStage,
+                  data: { variant: 'plain-spaced' },
+                  reason: { message: 'b' }
+                }
+              ],
+              tx
+            });
+            await repo.replaceByMigrationId({
+              migrationId: spacedMig,
+              runId: 'run-spaced-mig',
+              failedRecords: [
+                {
+                  stageKey: plainStage,
+                  data: { variant: 'spaced-plain' },
+                  reason: { message: 'c' }
+                },
+                {
+                  stageKey: spacedStage,
+                  data: { variant: 'spaced-spaced' },
+                  reason: { message: 'd' }
+                }
+              ],
+              tx
+            });
+          },
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
+
+        await expect(
+          repo.findByMigrationId({ migrationId: plainMig, stageKey: plainStage })
+        ).resolves.toMatchObject([
+          { migrationId: plainMig, stageKey: plainStage, data: { variant: 'plain-plain' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: plainMig, stageKey: spacedStage })
+        ).resolves.toMatchObject([
+          { migrationId: plainMig, stageKey: spacedStage, data: { variant: 'plain-spaced' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: spacedMig, stageKey: plainStage })
+        ).resolves.toMatchObject([
+          { migrationId: spacedMig, stageKey: plainStage, data: { variant: 'spaced-plain' } }
+        ]);
+        await expect(
+          repo.findByMigrationId({ migrationId: spacedMig, stageKey: spacedStage })
+        ).resolves.toMatchObject([
+          { migrationId: spacedMig, stageKey: spacedStage, data: { variant: 'spaced-spaced' } }
+        ]);
+
+        const counts = await repo.countByMigrationIdsAndStage({
+          migrationIds: [plainMig, spacedMig]
+        });
+        expect(counts).toHaveLength(4);
+        expect(counts).toEqual(
+          expect.arrayContaining([
+            { migrationId: plainMig, stageKey: plainStage, count: 1 },
+            { migrationId: plainMig, stageKey: spacedStage, count: 1 },
+            { migrationId: spacedMig, stageKey: plainStage, count: 1 },
+            { migrationId: spacedMig, stageKey: spacedStage, count: 1 }
+          ])
+        );
+
+        expect(await repo.deleteByMigrationId({ migrationId: plainMig })).toBe(2);
+        await expect(repo.findByMigrationId({ migrationId: plainMig })).resolves.toEqual([]);
+        await expect(repo.findByMigrationId({ migrationId: spacedMig })).resolves.toHaveLength(2);
+      });
+
       it('requires an active transaction before deleting and rolls back entire snapshot when second insert batch fails', async () => {
         await runInTransaction(
           (tx) =>
@@ -302,16 +508,22 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           { repos: [SystemMigrationFailedRecordRepoToken] }
         );
 
-        const model = getDbRuntime('mongo').bindMongoModel<
-          SystemMigrationFailedRecordMongoDoc,
-          Model<SystemMigrationFailedRecordMongoDoc>
-        >(systemMigrationFailedRecordMongoCollection);
-        const clientSession = await model.db.startSession();
+        const mongoModel =
+          ctx.dialect === 'mongo'
+            ? getDbRuntime('mongo').bindMongoModel<
+                SystemMigrationFailedRecordMongoDoc,
+                Model<SystemMigrationFailedRecordMongoDoc>
+              >(systemMigrationFailedRecordMongoCollection)
+            : undefined;
+        const clientSession = mongoModel ? await mongoModel.db.startSession() : undefined;
         const inactiveTx = createManagedDbSession({
-          dialect: 'mongo',
+          dialect: ctx.dialect,
           datasource: 'main',
-          nativeTx: clientSession
+          nativeTx: clientSession ?? {}
         });
+        if (ctx.dialect === 'oceanbase') {
+          inactiveTx.dispose('aborted');
+        }
         try {
           await expect(
             repo.replaceByMigrationId({
@@ -323,7 +535,7 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           ).rejects.toThrow(DbConfigurationError);
         } finally {
           inactiveTx.dispose();
-          await clientSession.endSession();
+          await clientSession?.endSession();
         }
         expect(await repo.findByMigrationId({ migrationId: 'atomic_replace_mig' })).toEqual([
           expect.objectContaining({
@@ -333,39 +545,99 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           })
         ]);
 
-        // 模拟第 501 条（第二批）插入被 MongoDB 集合校验器拒绝：整批替换必须回滚，旧快照完整保留
-        const db = model.db.db;
-        expect(db).toBeDefined();
-        await db!.command({
-          collMod: SystemMigrationFailedRecordCollectionName,
-          validator: { $nor: [{ 'data.poison': true }] }
-        });
-        try {
+        if (mongoModel !== undefined) {
+          // 模拟第 501 条（第二批）插入被 MongoDB 集合校验器拒绝：整批替换必须回滚，旧快照完整保留
+          const db = mongoModel.db.db;
+          expect(db).toBeDefined();
+          await db!.command({
+            collMod: SystemMigrationFailedRecordCollectionName,
+            validator: { $nor: [{ 'data.poison': true }] }
+          });
+          try {
+            const replacement: SystemMigrationFailedRecord[] = Array.from(
+              { length: 501 },
+              (_, index): SystemMigrationFailedRecord => ({
+                stageKey: 'new_stage',
+                data: index === 500 ? { index, poison: true } : { index },
+                reason: { message: `new-${index}` }
+              })
+            );
+            let thrown: unknown;
+            try {
+              await runInTransaction(
+                (tx) =>
+                  repo.replaceByMigrationId({
+                    migrationId: 'atomic_replace_mig',
+                    runId: 'run-new',
+                    failedRecords: replacement,
+                    tx
+                  }),
+                { repos: [SystemMigrationFailedRecordRepoToken] }
+              );
+            } catch (error) {
+              thrown = error;
+            }
+            expect(thrown).toBeInstanceOf(Error);
+            expect(collectTestErrorCodes(thrown)).toEqual(expect.arrayContaining([121]));
+          } finally {
+            await db!.command({
+              collMod: SystemMigrationFailedRecordCollectionName,
+              validator: {}
+            });
+          }
+        } else {
+          // OceanBase 下控制第 501 条（第二批）主键与已存在记录冲突，验证第二批失败且整批替换回滚
+          const dupId = entityIdModule.createEntityId();
+          await ctx.insertRawRow({
+            table: SystemMigrationFailedRecordTableName,
+            row: {
+              _id: dupId,
+              migration_id: 'dup_sentinel',
+              run_id: 'run-sentinel',
+              stage_key: 'sentinel',
+              data: JSON.stringify({}),
+              reason: JSON.stringify({ message: 'sentinel' })
+            }
+          });
           const replacement: SystemMigrationFailedRecord[] = Array.from(
             { length: 501 },
             (_, index): SystemMigrationFailedRecord => ({
               stageKey: 'new_stage',
-              data: index === 500 ? { index, poison: true } : { index },
+              data: { index },
               reason: { message: `new-${index}` }
             })
           );
-          await expect(
-            runInTransaction(
-              (tx) =>
-                repo.replaceByMigrationId({
-                  migrationId: 'atomic_replace_mig',
-                  runId: 'run-new',
-                  failedRecords: replacement,
-                  tx
-                }),
+          const originalCreateEntityId = entityIdModule.createEntityId;
+          let thrown: unknown;
+          try {
+            await runInTransaction(
+              async (tx) => {
+                let generated = 0;
+                const idSpy = vi.spyOn(entityIdModule, 'createEntityId').mockImplementation(() => {
+                  generated += 1;
+                  return generated === 501 ? dupId : originalCreateEntityId();
+                });
+                try {
+                  await repo.replaceByMigrationId({
+                    migrationId: 'atomic_replace_mig',
+                    runId: 'run-new',
+                    failedRecords: replacement,
+                    tx
+                  });
+                } finally {
+                  idSpy.mockRestore();
+                }
+              },
               { repos: [SystemMigrationFailedRecordRepoToken] }
-            )
-          ).rejects.toThrow();
-        } finally {
-          await db!.command({
-            collMod: SystemMigrationFailedRecordCollectionName,
-            validator: {}
-          });
+            );
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toBeInstanceOf(DbUniqueConflictError);
+          expect(thrown).toMatchObject({ constraint: 'PRIMARY' });
+          expect(collectTestErrorCodes(thrown)).toEqual(
+            expect.arrayContaining(['ER_DUP_ENTRY', 1062])
+          );
         }
 
         expect(await repo.findByMigrationId({ migrationId: 'atomic_replace_mig' })).toEqual([

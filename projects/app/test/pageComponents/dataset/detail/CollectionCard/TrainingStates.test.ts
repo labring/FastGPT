@@ -3,23 +3,31 @@ import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { DATASET_STATUS_POLLING_INTERVAL } from '@/web/core/dataset/hooks/useDatasetStatusPolling';
 import { createTrainingDetail as createDetail } from './fixtures';
 import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { Permission } from '@fastgpt/global/support/permission/controller';
 
 const mocks = vi.hoisted(() => ({
   trainingDetail: undefined as unknown,
-  onSuccess: undefined as ((data: unknown) => void) | undefined
+  onSuccess: undefined as ((data: unknown) => void) | undefined,
+  pollingInterval: undefined as number | undefined
 }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: (_request: unknown, options: { onSuccess?: (data: unknown) => void }) => {
+  useRequest: (
+    _request: unknown,
+    options: { onSuccess?: (data: unknown) => void; pollingInterval?: number }
+  ) => {
     mocks.onSuccess = options.onSuccess;
+    mocks.pollingInterval = options.pollingInterval;
     return { data: mocks.trainingDetail, loading: false, run: vi.fn() };
   }
 }));
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { count?: number }) => {
+      if (key === 'common:UnKnow') return '未知';
       if (key === 'dataset:process.Index_Rebuild') return '索引重建';
       if (key === 'dataset:process.Synonym_Rebuild') return '同义词重建';
       if (key === 'dataset:process.Is_Ready') return '已就绪';
@@ -229,5 +237,26 @@ describe('TrainingStates rebuild stage', () => {
       '索引重建2 条处理中',
       '已就绪dataset:training_ready'
     ]);
+    expect(mocks.pollingInterval).toBe(DATASET_STATUS_POLLING_INTERVAL);
   });
+
+  it.each([
+    { bucket: 'queuedCounts' as const, expectedRow: '未知需等待 3 组数据' },
+    { bucket: 'trainingCounts' as const, expectedRow: '未知3 条处理中' },
+    { bucket: 'errorCounts' as const, expectedRow: '未知3 组异常' }
+  ])(
+    'presents folded unknown $bucket tasks without reporting Ready and stops polling when no known tasks remain',
+    async ({ bucket, expectedRow }) => {
+      const detail = createDetail();
+      detail[bucket][UNKNOWN_ENUM_VALUE] = 3;
+      await render(detail);
+
+      const rows = Array.from(container.querySelectorAll('[data-bg]'))
+        .map((row) => row.textContent)
+        .filter(Boolean);
+      expect(rows).toEqual([expectedRow, '已就绪dataset:training_ready']);
+      expect(container.querySelector('[data-icon="common/check"]')).toBeNull();
+      expect(mocks.pollingInterval).toBe(0);
+    }
+  );
 });

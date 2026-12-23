@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,7 +77,7 @@ func newBinaryStream(
 		spec:          spec,
 		startedAt:     startedAt,
 		attempt:       attempt,
-		extraSecrets:  cloneStringSlice(extraSecrets),
+		extraSecrets:  slices.Clone(extraSecrets),
 		client:        client,
 		cancelReq:     cancelReq,
 	}

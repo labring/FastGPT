@@ -16,9 +16,6 @@ type RunCodeResponse = DispatchNodeResultType<
   {
     [NodeOutputKeyEnum.rawResponse]?: unknown;
     [key: string]: any;
-
-    /** @deprecated */
-    [NodeOutputKeyEnum.error]?: any;
   },
   {
     [NodeOutputKeyEnum.error]: string;

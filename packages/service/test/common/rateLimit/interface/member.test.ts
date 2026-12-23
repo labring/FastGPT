@@ -1,3 +1,4 @@
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   createRedisLogicalKey,
   getRedisRuntime,
@@ -8,7 +9,7 @@ import {
   assertMemberRateLimit,
   MemberRateLimitPolicy
 } from '@fastgpt/service/common/rateLimit/interface/member';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getMemberRateLimitKey = (policy: string, memberId: string) =>
   toPhysicalRedisKey(
@@ -30,7 +31,11 @@ describe('assertMemberRateLimit', () => {
       getMemberRateLimitKey(MemberRateLimitPolicy.RedeemCoupon, memberId),
       getMemberRateLimitKey(MemberRateLimitPolicy.CheckPayResult, memberId),
       getMemberRateLimitKey(MemberRateLimitPolicy.ExportDataset, memberId),
-      getMemberRateLimitKey(MemberRateLimitPolicy.DownloadDatasetArchive, memberId)
+      getMemberRateLimitKey(MemberRateLimitPolicy.DownloadDatasetArchive, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageMutate, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageMutate, '68ee0bd23d17260b7829b137'),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelManageQuery, memberId),
+      getMemberRateLimitKey(MemberRateLimitPolicy.ModelTest, memberId)
     );
   });
 
@@ -85,5 +90,88 @@ describe('assertMemberRateLimit', () => {
     await expect(
       assertMemberRateLimit({ policy: MemberRateLimitPolicy.ExportDataset, memberId })
     ).resolves.toBeUndefined();
+  });
+
+  it('enforces QPS=2 on model manage policies, QPS=5 on model test, normalizes 24-hex memberId, and recovers after 1s', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const hexMemberId = '68ee0bd23d17260b7829b137';
+
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageMutate,
+          memberId: hexMemberId
+        })
+      ).resolves.toBeUndefined();
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageMutate,
+          memberId: hexMemberId.toUpperCase()
+        })
+      ).resolves.toBeUndefined();
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageMutate,
+          memberId: hexMemberId
+        })
+      ).rejects.toBe(ERROR_ENUM.tooManyRequest);
+
+      for (let index = 0; index < 2; index++) {
+        await assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageQuery,
+          memberId
+        });
+      }
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageQuery,
+          memberId
+        })
+      ).rejects.toBe(ERROR_ENUM.tooManyRequest);
+
+      for (let index = 0; index < 5; index++) {
+        await assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelTest,
+          memberId
+        });
+      }
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelTest,
+          memberId
+        })
+      ).rejects.toBe(ERROR_ENUM.tooManyRequest);
+
+      // 仍在同一 1 秒窗口内时继续拒绝，跨过 1 秒窗口后三类策略均恢复放行。
+      vi.advanceTimersByTime(999);
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageMutate,
+          memberId: hexMemberId
+        })
+      ).rejects.toBe(ERROR_ENUM.tooManyRequest);
+
+      vi.advanceTimersByTime(2);
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageMutate,
+          memberId: hexMemberId
+        })
+      ).resolves.toBeUndefined();
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelManageQuery,
+          memberId
+        })
+      ).resolves.toBeUndefined();
+      await expect(
+        assertMemberRateLimit({
+          policy: MemberRateLimitPolicy.ModelTest,
+          memberId
+        })
+      ).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

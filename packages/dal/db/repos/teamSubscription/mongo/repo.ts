@@ -22,6 +22,7 @@ import {
   CreateTeamSubscriptionWriteSchema,
   DEFAULT_TEAM_SUBSCRIPTION_PAGE_LIMIT,
   MAX_TEAM_SUBSCRIPTION_PAGE_LIMIT,
+  TEAM_SUBSCRIPTION_NUMERIC_FIELDS,
   TeamSubscriptionExpiredTrackReadSchema,
   TeamSubscriptionExpireSoonReadSchema,
   TeamSubscriptionFreeExpireReadSchema,
@@ -49,25 +50,6 @@ import {
   type UpdateTeamSubscriptionWriteInput
 } from '../repo.type';
 import { teamSubscriptionMongoCollection, type TeamSubscriptionMongoDoc } from './schema';
-
-const TEAM_SUBSCRIPTION_NUMERIC_FIELDS = [
-  'maxTeamMember',
-  'maxApp',
-  'maxDataset',
-  'requestsPerMinute',
-  'chatHistoryStoreDuration',
-  'maxDatasetSize',
-  'websiteSyncPerDataset',
-  'appRegistrationCount',
-  'auditLogStoreDuration',
-  'ticketResponseTime',
-  'customDomain',
-  'maxUploadFileSize',
-  'maxUploadFileCount',
-  'totalPoints',
-  'surplusPoints',
-  'currentExtraDatasetSize'
-] as const;
 
 const TEAM_SUBSCRIPTION_FULL_PROJECTION: ProjectionType<TeamSubscriptionMongoDoc> = {
   _id: 1,
@@ -309,30 +291,6 @@ export class MongoTeamSubscriptionRepository
         },
         { _id: 1 },
         readOpts
-      )
-      .lean();
-    return doc !== null;
-  }
-
-  async hasExtraPlan({
-    teamId,
-    tx,
-    useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<boolean> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: useReadReplica === false });
-    const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
-      return false;
-    }
-
-    const doc = await this.model
-      .findOne(
-        {
-          teamId: teamOid,
-          type: { $ne: SubTypeEnum.standard }
-        },
-        { _id: 1 },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
       )
       .lean();
     return doc !== null;

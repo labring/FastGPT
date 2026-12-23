@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Readable } from 'node:stream';
 import { addHours } from 'date-fns';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -41,11 +42,9 @@ const [
   stringTools,
   {
     encodeS3ObjectKey,
-    getFormatedFilename,
-    truncateFilename,
-    S3_FILENAME_MAX_LENGTH,
     isS3ObjectKey,
     getFileS3Key,
+    readStreamToBuffer,
     uploadImage2S3Bucket
   }
 ] = await Promise.all([
@@ -108,369 +107,6 @@ describe('uploadImage2S3Bucket', () => {
       })
     ).rejects.toThrow('mongo unavailable');
     expect(mockPrivateUploadObject).not.toHaveBeenCalled();
-  });
-});
-
-describe('truncateFilename', () => {
-  it('should return filename as-is if within max length', () => {
-    const filename = 'short.pdf';
-    expect(truncateFilename(filename)).toBe('short.pdf');
-  });
-
-  it('should return filename as-is if exactly at max length', () => {
-    const filename = 'a'.repeat(46) + '.pdf'; // 46 + 4 = 50
-    expect(truncateFilename(filename, 50)).toBe(filename);
-  });
-
-  it('should truncate long filename while preserving extension', () => {
-    const filename = 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBe(50);
-    expect(result.endsWith('.pdf')).toBe(true);
-    expect(result).toBe('a'.repeat(46) + '.pdf');
-  });
-
-  it('should handle filename with very long extension', () => {
-    const filename = 'test.' + 'x'.repeat(100);
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBeLessThanOrEqual(50);
-    expect(result.startsWith('.')).toBe(true);
-  });
-
-  it('should handle filename without extension', () => {
-    const filename = 'a'.repeat(100);
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBe(50);
-    expect(result).toBe('a'.repeat(50));
-  });
-
-  it('should handle empty filename', () => {
-    expect(truncateFilename('')).toBe('');
-  });
-
-  it('should use default max length if not specified', () => {
-    const filename = 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename);
-
-    expect(result.length).toBe(S3_FILENAME_MAX_LENGTH);
-  });
-
-  it('should handle filename with multiple dots', () => {
-    const filename = 'my.file.name.with.dots.' + 'a'.repeat(100) + '.pdf';
-    const result = truncateFilename(filename, 30);
-
-    expect(result.length).toBe(30);
-    expect(result.endsWith('.pdf')).toBe(true);
-  });
-
-  it('should handle Chinese characters in filename', () => {
-    const filename = '这是一个很长的中文文件名'.repeat(10) + '.pdf';
-    const result = truncateFilename(filename, 50);
-
-    expect(result.length).toBeLessThanOrEqual(50);
-    expect(result.endsWith('.pdf')).toBe(true);
-  });
-});
-
-describe('getFormatedFilename', () => {
-  let mockNanoid: ReturnType<typeof vi.fn>;
-
-  beforeEach(() => {
-    // Mock getNanoid to return predictable values
-    mockNanoid = vi.fn();
-    vi.spyOn(stringTools, 'getNanoid').mockImplementation((length) => {
-      if (length === 12) return 'random12char';
-      if (length === 6) return 'abc123';
-      return 'nanoid';
-    });
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  describe('empty or undefined filename', () => {
-    it('should return 12-char random ID with empty extension when no filename provided', () => {
-      const result = getFormatedFilename();
-
-      expect(result).toEqual({
-        formatedFilename: 'random12char',
-        extension: ''
-      });
-    });
-
-    it('should return 12-char random ID with empty extension when undefined passed', () => {
-      const result = getFormatedFilename(undefined);
-
-      expect(result).toEqual({
-        formatedFilename: 'random12char',
-        extension: ''
-      });
-    });
-
-    it('should return 12-char random ID with empty extension when empty string passed', () => {
-      const result = getFormatedFilename('');
-
-      expect(result).toEqual({
-        formatedFilename: 'random12char',
-        extension: ''
-      });
-    });
-  });
-
-  describe('basic filename formatting', () => {
-    it('should format simple filename with extension', () => {
-      const result = getFormatedFilename('document.pdf');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should format filename without extension', () => {
-      const result = getFormatedFilename('document');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('');
-    });
-
-    it('should handle filename with multiple dots', () => {
-      const result = getFormatedFilename('my.file.name.pdf');
-
-      expect(result.formatedFilename).toBe('my.file.name_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename with spaces', () => {
-      const result = getFormatedFilename('my document.pdf');
-
-      expect(result.formatedFilename).toBe('my document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-  });
-
-  describe('parentheses encoding', () => {
-    it('should preserve opening parenthesis as encodeURIComponent does', () => {
-      const result = getFormatedFilename('file(name).pdf');
-
-      expect(result.formatedFilename).toBe('file(name)_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should preserve closing parenthesis as encodeURIComponent does', () => {
-      const result = getFormatedFilename('file(test).pdf');
-
-      expect(result.formatedFilename).toBe('file(test)_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should preserve multiple parentheses as encodeURIComponent does', () => {
-      const result = getFormatedFilename('(file)(name)(test).pdf');
-
-      expect(result.formatedFilename).toBe('(file)(name)(test)_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-  });
-
-  describe('existing random suffix removal', () => {
-    it('should remove existing 6-character suffix', () => {
-      const result = getFormatedFilename('document_xyz789.pdf');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should not remove suffix if not 6 characters', () => {
-      const result = getFormatedFilename('document_xyz78.pdf');
-
-      expect(result.formatedFilename).toBe('document_xyz78_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should not remove suffix if more than 6 characters', () => {
-      const result = getFormatedFilename('document_xyz7890.pdf');
-
-      expect(result.formatedFilename).toBe('document_xyz7890_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle multiple underscores and only remove last 6-char suffix', () => {
-      const result = getFormatedFilename('my_document_name_abc456.pdf');
-
-      expect(result.formatedFilename).toBe('my_document_name_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should not remove underscore if no suffix follows', () => {
-      const result = getFormatedFilename('document_.pdf');
-
-      expect(result.formatedFilename).toBe('document__abc123');
-      expect(result.extension).toBe('pdf');
-    });
-  });
-
-  describe('long filename truncation', () => {
-    it('should truncate very long filename before formatting', () => {
-      const longName = 'a'.repeat(100);
-      const result = getFormatedFilename(`${longName}.pdf`);
-
-      // Should be truncated to max length first
-      expect(result.formatedFilename.length).toBeLessThanOrEqual(S3_FILENAME_MAX_LENGTH + 7); // +7 for _abc123
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle long filename with existing suffix', () => {
-      const longName = 'a'.repeat(100);
-      const result = getFormatedFilename(`${longName}_xyz789.pdf`);
-
-      expect(result.extension).toBe('pdf');
-      expect(result.formatedFilename).toContain('_abc123');
-    });
-  });
-
-  describe('special characters and edge cases', () => {
-    it('should handle Chinese characters', () => {
-      const result = getFormatedFilename('文档.pdf');
-
-      expect(result.formatedFilename).toBe('文档_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle mixed Chinese and English', () => {
-      const result = getFormatedFilename('my文档document.pdf');
-
-      expect(result.formatedFilename).toBe('my文档document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename with special characters', () => {
-      const result = getFormatedFilename('file-name_test.pdf');
-
-      expect(result.formatedFilename).toBe('file-name_test_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename starting with dot (treated as hidden file)', () => {
-      // Files like .hidden have no extension in Node.js path.extname()
-      const result = getFormatedFilename('.hidden');
-
-      expect(result.formatedFilename).toBe('.hidden_abc123');
-      expect(result.extension).toBe('');
-    });
-
-    it('should handle filename starting with dot and common extension', () => {
-      // Files like .pdf are treated as hidden files, not as extensions
-      const result = getFormatedFilename('.pdf');
-
-      expect(result.formatedFilename).toBe('.pdf_abc123');
-      expect(result.extension).toBe('');
-    });
-  });
-
-  describe('common file extensions', () => {
-    const extensions = [
-      'pdf',
-      'doc',
-      'docx',
-      'xls',
-      'xlsx',
-      'ppt',
-      'pptx',
-      'jpg',
-      'jpeg',
-      'png',
-      'gif',
-      'svg',
-      'webp',
-      'txt',
-      'csv',
-      'json',
-      'xml',
-      'html',
-      'css',
-      'js',
-      'ts'
-    ];
-
-    extensions.forEach((ext) => {
-      it(`should correctly handle .${ext} extension`, () => {
-        const result = getFormatedFilename(`document.${ext}`);
-
-        expect(result.formatedFilename).toBe('document_abc123');
-        expect(result.extension).toBe(ext);
-      });
-    });
-  });
-
-  describe('real-world scenarios', () => {
-    it('should handle typical user upload filename', () => {
-      const result = getFormatedFilename('My Document (Final Version).pdf');
-
-      expect(result.formatedFilename).toBe('My Document (Final Version)_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename from different OS', () => {
-      const result = getFormatedFilename('file:name.pdf'); // colon in Windows
-
-      expect(result.formatedFilename).toBe('file:name_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename with timestamp', () => {
-      const result = getFormatedFilename('report_2024-01-07_15-30-00.pdf');
-
-      expect(result.formatedFilename).toBe('report_2024-01-07_15-30-00_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle re-uploaded file with existing format', () => {
-      const result = getFormatedFilename('document_xyz789.pdf');
-
-      // Should remove old suffix and add new one
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should handle filename with version number (6 chars treated as suffix)', () => {
-      // Note: v1.2.3 is exactly 6 characters, so it's treated as a random suffix and removed
-      const result = getFormatedFilename('document_v1.2.3.pdf');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-
-    it('should keep version number if not exactly 6 characters', () => {
-      const result = getFormatedFilename('document_v1.2.10.pdf');
-
-      expect(result.formatedFilename).toBe('document_v1.2.10_abc123');
-      expect(result.extension).toBe('pdf');
-    });
-  });
-
-  describe('extension handling', () => {
-    it('should remove leading dot from extension', () => {
-      const result = getFormatedFilename('file.PDF');
-
-      expect(result.extension).toBe('PDF');
-      expect(result.extension.startsWith('.')).toBe(false);
-    });
-
-    it('should handle uppercase extensions', () => {
-      const result = getFormatedFilename('document.PDF');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('PDF');
-    });
-
-    it('should handle mixed case extensions', () => {
-      const result = getFormatedFilename('document.PdF');
-
-      expect(result.formatedFilename).toBe('document_abc123');
-      expect(result.extension).toBe('PdF');
-    });
   });
 });
 
@@ -965,6 +601,77 @@ describe('getFileS3Key', () => {
       assertOpaqueFileKey(result, 'chat/app123/user789/chat456', 'jpg');
       expect(result.fileKey).not.toContain('image_old123');
     });
+  });
+});
+
+describe('readStreamToBuffer', () => {
+  it('preallocates an exact exclusive ArrayBuffer when expectedSize is known', async () => {
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([Buffer.from('he'), Buffer.from('llo')]),
+      expectedSize: 5
+    });
+
+    expect(buffer.toString()).toBe('hello');
+    expect(buffer.byteOffset).toBe(0);
+    expect(buffer.byteLength).toBe(5);
+    expect(buffer.buffer).toBeInstanceOf(ArrayBuffer);
+    expect(buffer.buffer.byteLength).toBe(5);
+  });
+
+  it('supports an empty stream when expectedSize is zero', async () => {
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([]),
+      expectedSize: 0
+    });
+
+    expect(buffer.length).toBe(0);
+    expect(buffer.byteOffset).toBe(0);
+    expect(buffer.buffer.byteLength).toBe(0);
+  });
+
+  it('reports cumulative read bytes and enforces maxBytes in the preallocated path', async () => {
+    const onReadBytes = vi.fn();
+    const buffer = await readStreamToBuffer({
+      stream: Readable.from([Buffer.from('he'), Buffer.from('llo')]),
+      expectedSize: 5,
+      maxBytes: 5,
+      onReadBytes
+    });
+
+    expect(buffer.toString()).toBe('hello');
+    expect(onReadBytes.mock.calls).toEqual([[2], [5]]);
+
+    const oversized = Readable.from([Buffer.from('hello'), Buffer.from('!')]);
+    await expect(
+      readStreamToBuffer({
+        stream: oversized,
+        expectedSize: 5,
+        maxBytes: 4,
+        exceededMessage: 'too large'
+      })
+    ).rejects.toThrow('too large');
+    expect(oversized.destroyed).toBe(true);
+  });
+
+  it('rejects and destroys the stream when bytes exceed expectedSize', async () => {
+    const stream = Readable.from([Buffer.from('hello'), Buffer.from('!')]);
+
+    await expect(
+      readStreamToBuffer({
+        stream,
+        expectedSize: 5
+      })
+    ).rejects.toThrow('File stream exceeded expected size (6 > 5 bytes)');
+    expect(stream.destroyed).toBe(true);
+  });
+
+  it('rejects when the stream ends before expectedSize', async () => {
+    await expect(
+      readStreamToBuffer({
+        stream: Readable.from([Buffer.from('hel')]),
+        expectedSize: 5
+      })
+    ).rejects.toThrow('File stream ended before expected size (3 < 5 bytes)');
   });
 });
 

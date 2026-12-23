@@ -1,6 +1,37 @@
-import { Types, type FilterQuery } from 'mongoose';
+import { Types, type FilterQuery, type PipelineStage } from 'mongoose';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+
+/** 只投递同团队中待删子树的根。父级已被清理的孤立子资源自动成为新的根。 */
+export const markedDeletionRoots = (
+  collection: string,
+  scope: Record<string, unknown> = {}
+): PipelineStage[] => [
+  // 默认过滤 teamId 非空；放在 ...scope 之前以允许按单一 teamId 收敛匹配并命中团队前缀索引。
+  { $match: { teamId: { $ne: null }, ...scope, deleteTime: { $type: 'date' } } },
+  { $project: { teamId: 1, parentId: 1 } },
+  {
+    $lookup: {
+      from: collection,
+      let: { parent: { $ifNull: ['$parentId', null] }, team: '$teamId' },
+      pipeline: [
+        {
+          $match: {
+            ...scope,
+            deleteTime: { $type: 'date' },
+            $expr: {
+              $and: [{ $eq: ['$_id', '$$parent'] }, { $eq: ['$teamId', '$$team'] }]
+            }
+          }
+        },
+        { $project: { _id: 1 } }
+      ],
+      as: 'markedParent'
+    }
+  },
+  { $match: { 'markedParent.0': { $exists: false } } },
+  { $project: { teamId: 1, parentId: 1 } }
+];
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
@@ -161,6 +192,15 @@ export const extractMongoProjectedNow = (doc: unknown): Date => {
   }
   throw new Error('MongoDB projection did not return a valid Date for server $$NOW');
 };
+
+/**
+ * 基于单次查询投影的 `__dbNow` 判定文档是否已到达或超过服务端过期时间；
+ * 缺省或 `undefined` 过期时间视为永不过期。
+ */
+export const isMongoDocExpiredByProjectedNow = (
+  rawDoc: unknown,
+  expiredAt: Date | undefined
+): boolean => expiredAt !== undefined && expiredAt <= extractMongoProjectedNow(rawDoc);
 
 /** 将 MongoDB `.lean()` 返回的 BSON `Binary` 实例转为标准 Node.js `Buffer`（仅在 Mongo 仓储内部消解驱动类型）。 */
 export const extractMongoBsonBinary = (value: unknown): unknown => {

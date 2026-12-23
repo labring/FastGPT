@@ -1,5 +1,6 @@
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { describe, expect, it } from 'vitest';
 import {
   assertDatasetDataWritable,
@@ -41,11 +42,17 @@ describe('assertDatasetDataWritable', () => {
     DatasetDataIndexStatusEnum.rebuildIndexPending,
     DatasetDataIndexStatusEnum.rebuildIndexRunning,
     DatasetDataIndexStatusEnum.rebuildSynonymPending,
-    DatasetDataIndexStatusEnum.rebuildSynonymRunning
-  ])('protects in-progress status %s', async (status) => {
+    DatasetDataIndexStatusEnum.rebuildSynonymRunning,
+    UNKNOWN_ENUM_VALUE
+  ])('protects in-progress or unknown status %s', async (status) => {
     await expect(assertDatasetDataWritable({ indexStatus: status })).rejects.toBe(
       DatasetErrEnum.dataNotIndexed
     );
+  });
+  it('keeps unknown status write-protected even when indexError is true', async () => {
+    await expect(
+      assertDatasetDataWritable({ indexStatus: UNKNOWN_ENUM_VALUE, indexError: true })
+    ).rejects.toBe(DatasetErrEnum.dataNotIndexed);
   });
   it.each([
     undefined,

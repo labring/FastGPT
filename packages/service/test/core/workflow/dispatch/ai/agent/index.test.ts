@@ -1,4 +1,8 @@
+import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
+import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
+import type { AgentLoopEvent } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -14,8 +18,14 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import {
+  DispatchNodeResponseKeyEnum,
+  SseResponseEventEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
@@ -26,6 +36,7 @@ import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/i
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import {
+  createTestWorkflowDispatch,
   createTestWorkflowFileContext,
   runTestWorkflowDispatch,
   runWithTestWorkflowContext as runWithWorkflowContext
@@ -33,7 +44,16 @@ import {
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
+import { createWorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import {
+  createWorkflowEntryNodeResponseSink,
+  type WorkflowNodeResponseInput
+} from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
+import { runWorkflow as runWorkflowWithoutContext } from '@fastgpt/service/core/workflow/dispatch/index';
 import { dispatchRunAgent as dispatchRunAgentWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent';
+import * as Tracing from '@fastgpt/service/common/tracing';
+import * as modelInputModeration from '@fastgpt/service/core/plugin/moderation/modelInput';
+import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -136,9 +156,16 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal)
   })
 }));
 
-vi.mock('@fastgpt/service/env', () => ({
-  serviceEnv: serviceEnvMock
-}));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...actual,
+    serviceEnv: new Proxy(serviceEnvMock, {
+      get: (target, prop, receiver) =>
+        prop in target ? Reflect.get(target, prop, receiver) : Reflect.get(actual.serviceEnv, prop)
+    })
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/llm/agentLoop/interface', async (importOriginal) => {
   const original =
@@ -183,7 +210,8 @@ vi.mock(
 );
 
 vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
-  checkTeamSandboxPermission: checkTeamSandboxPermissionMock
+  checkTeamSandboxPermission: checkTeamSandboxPermissionMock,
+  checkTeamAIPoints: vi.fn(async () => undefined)
 }));
 
 vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
@@ -395,7 +423,8 @@ describe('dispatchRunAgent user context', () => {
       },
       exec: sandboxClientExecMock,
       runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) => fn()),
-      getSandboxId: () => 'sandbox_prepared'
+      getSandboxId: () => 'sandbox_prepared',
+      getEventContext: () => ({ sandboxId: 'sandbox_prepared' })
     });
     getAgentSkillInfosMock.mockResolvedValue([
       {
@@ -1141,7 +1170,7 @@ describe('dispatchRunAgent user context', () => {
       });
       const parsedQuery = GPTMessages2Chats({ messages: wireMessages })[0].value;
       const prepared = await prepareWorkflowFileContext({
-        query: parsedQuery,
+        query: parsedQuery as Parameters<typeof prepareWorkflowFileContext>[0]['query'],
         histories: [],
         scope: {
           sourceType: ChatSourceTypeEnum.skillEdit,
@@ -2240,6 +2269,224 @@ describe('dispatchRunAgent user context', () => {
     expect(toolNames).toEqual(allowed);
     expect(messages.filter((msg) => msg.role === 'tool').map((msg) => msg.tool_call_id)).toEqual(
       allowed
+    );
+  });
+
+  describe('WorkflowQueue error response deduplication & OTel span status', () => {
+    type LoopRt = { emitEvent: (event: AgentLoopEvent) => void };
+    type RunOpts = Partial<
+      Pick<Parameters<typeof runWf>[0], 'nodeResponseSink' | 'workflowStreamResponse'>
+    > & { catchError?: boolean; withStart?: boolean };
+    const runWf = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
+    const teamId = '654a4107c32f3bf5f998452f';
+    const sourceId = '67e0d5535c02d1d5cdede721';
+    const master = 'chat:master_agent_call';
+    const app = { teamId, sourceType: ChatSourceTypeEnum.app, sourceId };
+    const user = { username: 'u', teamName: 't', memberName: 'm', contact: '', teamId, tmbId: 't' };
+    const baseNode = { name: 'Agent', avatar: '', isEntry: true, inputs: [], outputs: [] };
+    const hid = [FlowNodeInputTypeEnum.hidden];
+    const mkIn = (k: string, value: unknown) => ({ key: k, label: k, renderTypeList: hid, value });
+    const meta = { usages: [], seconds: 0.1 };
+    const emitLlm = (rt: LoopRt, fr: 'stop' | 'tool_calls' | 'error', error?: unknown, i = 1) =>
+      rt.emitEvent({
+        type: 'llm_request_end',
+        requestIndex: i,
+        modelName: 'gpt-5',
+        requestId: `r${i}`,
+        finishReason: fr,
+        ...meta,
+        ...(error ? { error } : {})
+      });
+    const emitTool = (rt: LoopRt, id: string, err?: string) =>
+      rt.emitEvent({
+        type: 'tool_run_end',
+        call: { id, type: 'function', function: { name: 'search', arguments: '{}' } },
+        response: err ?? 'ok',
+        ...(err ? { errorMessage: err } : {}),
+        ...meta
+      });
+    const loopRes = (error?: unknown, text?: string) => ({
+      status: error ? 'error' : 'done',
+      ...(error ? { error } : {}),
+      completeMessages: [],
+      assistantMessages: text ? [{ role: 'assistant', content: text }] : [],
+      requestIds: ['r1']
+    });
+    const runAgentInQueue = async (flat: boolean, opts: RunOpts = {}) => {
+      const pub = vi.fn(async (r: WorkflowNodeResponseInput[]) => r.map((x) => x.response));
+      const inputs = [
+        mkIn(NodeInputKeyEnum.userChatInput, 'q'),
+        mkIn(NodeInputKeyEnum.aiModelId, 'gpt-5'),
+        ...(flat ? [mkIn(NodeInputKeyEnum.datasetParams, { datasets: [] })] : [])
+      ];
+      const agent = {
+        ...baseNode,
+        nodeId: 'a',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        isEntry: !opts.withStart,
+        catchError: Boolean(opts.catchError),
+        inputs
+      };
+      const start = { ...baseNode, nodeId: 's', flowNodeType: FlowNodeTypeEnum.workflowStart };
+      const st = 'waiting' as const;
+      const edge = { source: 's', target: 'a', sourceHandle: 's', targetHandle: 'a', status: st };
+      const result = await runWf({
+        apiVersion: 'v2',
+        mode: 'chat',
+        timezone: 'Asia/Shanghai',
+        uid: 'u',
+        chatId: 'c',
+        responseChatItemId: 'i',
+        stream: false,
+        runningAppInfo: { ...app, tmbId: 't', name: 'App' },
+        runningUserInfo: user,
+        externalProvider: {},
+        histories: [],
+        query: runtimePrompt2ChatsValue({ text: 'q' }),
+        runtimeNodes: opts.withStart ? [start, agent] : [agent],
+        runtimeEdges: opts.withStart ? [edge] : [],
+        workflowStreamResponse: opts.workflowStreamResponse,
+        nodeResponseSink: opts.nodeResponseSink ?? { hasOutput: true, publish: pub }
+      });
+      return { pub: pub.mock.calls.flatMap(([r]) => r.map((x) => x.response)), result };
+    };
+
+    it.each([
+      ['ok', undefined, false, 'ok'],
+      ['system error', new Error('upstream 500'), false, 'error'],
+      ['UserConfigError', new UserConfigError('Invalid key'), false, 'unset'],
+      ['mid-loop throw after LLM error', new Error('stream aborted'), true, 'error']
+    ] as const)(
+      'flat chatAgent %s publishes master_agent_call once with 3-way OTel span status',
+      async (_label, error, throws, span) => {
+        const t = trace.getTracer('test');
+        const [step, run] = [t.startSpan('workflow.step'), t.startSpan('workflow.run')];
+        const attr = vi.spyOn(step, 'setAttribute');
+        const status = vi.spyOn(step, 'setStatus');
+        const spanSpy = vi
+          .spyOn(Tracing, 'withActiveSpan')
+          .mockImplementation(async (o, fn) => fn(o.name === 'workflow.step' ? step : run));
+        runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
+          emitLlm(runtime, error ? 'error' : 'stop', error);
+          if (throws) throw new Error('post-llm crash');
+          return loopRes(error);
+        });
+        try {
+          const { pub, result } = await runAgentInQueue(true);
+          const errOpt = error ? { errorText: error.message } : {};
+          const want = { moduleName: master, moduleType: FlowNodeTypeEnum.agent, ...errOpt };
+          expect(pub).toMatchObject([want]);
+          const sum = result.workflowRuntimeSummary;
+          expect([pub[0].parentId, sum.errorCount]).toEqual([undefined, error ? 1 : 0]);
+          const errAttr = span === 'error' ? [['fastgpt.workflow.step.error', true]] : [];
+          const msg = throws ? 'post-llm crash' : error?.message;
+          const stMap = {
+            ok: [{ code: SpanStatusCode.OK }],
+            error: [{ code: SpanStatusCode.ERROR, message: msg }],
+            unset: []
+          };
+          expect([attr.mock.calls, status.mock.calls.flat()]).toEqual([errAttr, stMap[span]]);
+        } finally {
+          step.end();
+          run.end();
+          spanSpy.mockRestore();
+        }
+      }
+    );
+
+    it.each([
+      ['pre-LLM moderation', 1, MODERATION_BLOCKED_ERROR_MESSAGE],
+      ['pre-LLM throw', 1, 'pre-loop crash'],
+      ['post-step-1 tool error + non-LLM abort', 3, 'max steps']
+    ] as const)('flat chatAgent synthesizes fallback Agent row on %s', async (kind, count, err) => {
+      const mod = { isBlocked: true, aborted: false, blockErrorMessage: err };
+      const spy =
+        kind === 'pre-LLM moderation'
+          ? vi.spyOn(modelInputModeration, 'checkModelContextModeration').mockResolvedValueOnce(mod)
+          : undefined;
+      if (kind === 'pre-LLM throw') runAgentLoopMock.mockRejectedValueOnce(new Error(err));
+      if (kind === 'post-step-1 tool error + non-LLM abort') {
+        runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
+          emitLlm(runtime, 'tool_calls');
+          emitTool(runtime, 'c1', 'tool failed');
+          return loopRes(new Error(err));
+        });
+      }
+      try {
+        const { pub, result } = await runAgentInQueue(true);
+        expect(pub).toHaveLength(count);
+        expect(pub.at(-1)).toMatchObject({ nodeId: 'a', moduleName: 'Agent', errorText: err });
+        expect(result.workflowRuntimeSummary).toMatchObject({ errorCount: 1, errorText: err });
+      } finally {
+        spy?.mockRestore();
+      }
+    });
+
+    it.each(['item5-llm-error', 'item5-tool-then-done', 'item5-tool-then-error'] as const)(
+      'flat chatAgent workflowStart->Agent handles batch=5 DbTransactionOutcomeUnknownError (%s)',
+      async (scenario) => {
+        const batches: string[][] = [];
+        const createMany = async ({ items }: { items: readonly { data: { id: string } }[] }) => {
+          batches.push(items.map((x) => x.data.id));
+          if (batches.length === 1) throw new DbTransactionOutcomeUnknownError(new Error('ack'));
+          return items.length;
+        };
+        const flow: Record<string, unknown>[] = [];
+        const sse: WorkflowResponseType = (e) => {
+          const isFlow = e.event === SseResponseEventEnum.flowNodeResponse;
+          if (isFlow && typeof e.data === 'object' && e.data) flow.push(e.data);
+        };
+        const wBase = { ...app, chatId: 'c', chatItemDataId: 'i' };
+        const writer = createWorkflowNodeResponseWriter({ ...wBase, repo: { createMany } });
+        const sink = createWorkflowEntryNodeResponseSink({ writer, apiVersion: 'v2' });
+        const err = new Error('upstream 500');
+        const isDone = scenario === 'item5-tool-then-done';
+        runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
+          emitLlm(runtime, 'tool_calls', undefined, 1);
+          emitTool(runtime, 'c1');
+          emitLlm(runtime, 'tool_calls', undefined, 2);
+          if (scenario !== 'item5-llm-error') emitTool(runtime, 'c2');
+          emitLlm(runtime, isDone ? 'stop' : 'error', isDone ? undefined : err, 3);
+          return isDone ? loopRes(undefined, 'done') : loopRes(err);
+        });
+        const runOpts = { withStart: true, nodeResponseSink: sink, workflowStreamResponse: sse };
+        const { result } = await runAgentInQueue(true, runOpts);
+        await sink.close();
+
+        expect(batches.map((b) => b.length)).toEqual(scenario === 'item5-llm-error' ? [5] : [5, 1]);
+        if (batches.length === 2) {
+          expect(batches[0]).not.toContain(batches[1][0]);
+          expect(flow.at(-1)).toMatchObject({ id: batches[1][0], moduleName: master });
+        }
+        expect(result.workflowRuntimeSummary.errorCount).toBe(isDone ? 0 : 1);
+        const wantErr = isDone ? [] : [{ moduleName: master, errorText: err.message }];
+        expect(flow.filter((d) => d.errorText)).toMatchObject(wantErr);
+        const ans = result.assistantResponses.at(-1);
+        if (isDone) expect(ans).toMatchObject({ text: { content: 'done' } });
+      }
+    );
+
+    it.each([false, true])(
+      'workflow canvas Agent keeps wrapped hierarchy and counts errorCount once (catchError=%s)',
+      async (catchError) => {
+        const err = new Error('canvas LLM failed');
+        runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
+          emitLlm(runtime, 'error', err);
+          return loopRes(err);
+        });
+        const { pub, result } = await runAgentInQueue(false, { catchError });
+        const base = { errorText: err.message, ...(catchError ? { errorCaptured: true } : {}) };
+        const child = { ...base, moduleName: master, parentId: pub[1]?.id };
+        const r = {
+          ...base,
+          nodeId: 'a',
+          moduleName: 'Agent',
+          model: 'gpt-5',
+          childResponseCount: 1
+        };
+        expect(pub).toMatchObject([child, r]);
+        expect(result.workflowRuntimeSummary.errorCount).toBe(catchError ? 0 : 1);
+      }
     );
   });
 });

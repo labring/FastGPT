@@ -4,6 +4,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { resetWorkflowShutdownStop } from '@fastgpt/service/common/system/abort';
+import { createProcessMock } from '@test/utils/processMock';
 
 const mocks = vi.hoisted(() => ({
   isProfiling: vi.fn(() => false),
@@ -31,6 +34,11 @@ vi.mock('@fastgpt/service/common/logger', () => ({
     INFRA: {
       MONGO: ['infra', 'mongo'],
       OCEANBASE: ['infra', 'oceanbase']
+    },
+    MODULE: {
+      WORKFLOW: {
+        STATUS: ['module', 'workflow', 'status']
+      }
     }
   }
 }));
@@ -45,32 +53,6 @@ const loadDalRuntime = async () => {
     import('@fastgpt/dal/db/runtime')
   ]);
   return { ...dalRuntimeMod, ...errorsMod, ...runtimeMod };
-};
-
-type SignalListener = (signal: NodeJS.Signals) => void;
-
-/** 最小进程替身：记录信号监听器并以 `vi.fn` 捕获 `exit`，供退出编排单测复用。 */
-const createProcessMock = () => {
-  const listeners = new Map<NodeJS.Signals, Set<SignalListener>>();
-  const processRef = {
-    on: vi.fn((signal: NodeJS.Signals, listener: SignalListener) => {
-      const set = listeners.get(signal) ?? new Set<SignalListener>();
-      set.add(listener);
-      listeners.set(signal, set);
-    }),
-    removeListener: vi.fn((signal: NodeJS.Signals, listener: SignalListener) => {
-      listeners.get(signal)?.delete(listener);
-    }),
-    listeners: vi.fn((signal: NodeJS.Signals) => [...(listeners.get(signal) ?? [])]),
-    exit: vi.fn()
-  };
-  return {
-    processRef,
-    emit: (signal: NodeJS.Signals) => {
-      for (const listener of [...(listeners.get(signal) ?? [])]) listener(signal);
-    },
-    listenerCount: (signal: NodeJS.Signals) => listeners.get(signal)?.size ?? 0
-  };
 };
 
 const flushAsync = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -95,6 +77,8 @@ describe('@fastgpt/service/common/db/dalRuntime', () => {
 
   afterEach(async () => {
     await closeDbRuntime();
+    resetWorkflowShutdownStop();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 
@@ -495,5 +479,534 @@ server.listen(0, '127.0.0.1', () => {
     expect(runtime.dialect).toBe('oceanbase');
     expect(getConfiguredDbRuntime('oceanbase')).toBe(runtime);
     expect(getConfiguredDbRuntime('mongo')).toBeUndefined();
+  });
+
+  it('flips isProcessDraining synchronously on SIGTERM before host listeners run and resets on re-registration', async () => {
+    const { registerDalRuntimeShutdown, isProcessDraining } = await loadDalRuntime();
+    const { processRef, emit } = createProcessMock();
+
+    const drainingInsidePriorHostListener: boolean[] = [];
+    const drainingInsideLateHostListener: boolean[] = [];
+    processRef.on('SIGTERM', () => {
+      drainingInsidePriorHostListener.push(isProcessDraining());
+      processRef.exit(143);
+    });
+
+    const unregisterFirst = registerDalRuntimeShutdown({
+      processRef,
+      signals: ['SIGTERM'],
+      closeResources: [vi.fn(async () => undefined)]
+    });
+    expect(isProcessDraining()).toBe(false);
+
+    // 注册参数变化时（如新增不同回调）不能误判幂等复用，必须替换为新注册。
+    const drainSpy = vi.fn(async () => undefined);
+    const unregisterSecond = registerDalRuntimeShutdown({
+      processRef,
+      signals: ['SIGTERM'],
+      drainWorkflowWorkers: drainSpy,
+      closeResources: [vi.fn(async () => undefined)]
+    });
+    expect(unregisterSecond).not.toBe(unregisterFirst);
+
+    processRef.on('SIGTERM', () => {
+      drainingInsideLateHostListener.push(isProcessDraining());
+    });
+
+    emit('SIGTERM');
+    // 收到信号同一 tick 内即同步置位，不等待任何微任务。
+    expect(isProcessDraining()).toBe(true);
+    expect(drainingInsideLateHostListener).toEqual([true]);
+    expect(drainSpy).toHaveBeenCalledTimes(1);
+
+    await flushAsync();
+    expect(drainingInsidePriorHostListener).toEqual([true]);
+    expect(processRef.exit).toHaveBeenCalledWith(143);
+
+    // 重新注册时重置 draining 状态。
+    const secondMock = createProcessMock();
+    registerDalRuntimeShutdown({
+      processRef: secondMock.processRef,
+      signals: ['SIGTERM'],
+      closeResources: [vi.fn(async () => undefined)]
+    });
+    expect(isProcessDraining()).toBe(false);
+  });
+
+  it('enforces two-stage serial shutdown: drains workflow workers and host HTTP in parallel before closing non-workflow BullMQ then DB/Redis', async () => {
+    const { registerDalRuntimeShutdown } = await loadDalRuntime();
+    const { processRef, emit } = createProcessMock();
+    const originalExitSpy = processRef.exit;
+
+    const events: string[] = [];
+    const workflowDrainGate = Promise.withResolvers<void>();
+    const hostDrainGate = Promise.withResolvers<void>();
+    const bullmqCloseGate = Promise.withResolvers<void>();
+    let dbOpen = true;
+    let redisOpen = true;
+
+    processRef.on('SIGTERM', () => {
+      events.push('host_drain_start');
+      void hostDrainGate.promise.then(() => {
+        expect(dbOpen).toBe(true);
+        expect(redisOpen).toBe(true);
+        events.push('host_drain_done');
+        processRef.exit(143);
+      });
+    });
+
+    const drainWorkflowWorkers = vi.fn(() => {
+      events.push('workflow_drain_start');
+      return workflowDrainGate.promise.then(() => {
+        expect(dbOpen).toBe(true);
+        expect(redisOpen).toBe(true);
+        events.push('workflow_drain_done');
+      });
+    });
+    const closeBullMQRuntime = vi.fn(() => {
+      expect(dbOpen).toBe(true);
+      expect(redisOpen).toBe(true);
+      events.push('bullmq_close_start');
+      return bullmqCloseGate.promise.then(() => {
+        events.push('bullmq_close_done');
+      });
+    });
+    const closeRedis = vi.fn(async () => {
+      events.push('redis_close');
+      redisOpen = false;
+    });
+    const closeDb = vi.fn(async () => {
+      events.push('db_close');
+      dbOpen = false;
+    });
+
+    registerDalRuntimeShutdown({
+      processRef,
+      signals: ['SIGTERM'],
+      drainWorkflowWorkers,
+      closeBullMQRuntime,
+      closeResources: [closeRedis, closeDb]
+    });
+
+    emit('SIGTERM');
+    // 同步触发 workflow worker 停拉新与排空。
+    expect(drainWorkflowWorkers).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['workflow_drain_start']);
+
+    await flushAsync();
+    // 阶段 A 并行推进：宿主排空与工作流排空均已启动，此时 B1/B2 绝不执行。
+    expect(events).toEqual(['workflow_drain_start', 'host_drain_start']);
+    expect(closeBullMQRuntime).not.toHaveBeenCalled();
+    expect(closeRedis).not.toHaveBeenCalled();
+    expect(closeDb).not.toHaveBeenCalled();
+
+    // 即使宿主 HTTP 先排空完成并调用 process.exit(143)，工作流 Worker 未退出前仍不能进入阶段 B。
+    hostDrainGate.resolve();
+    await flushAsync();
+    expect(events).toEqual(['workflow_drain_start', 'host_drain_start', 'host_drain_done']);
+    expect(closeBullMQRuntime).not.toHaveBeenCalled();
+    expect(closeRedis).not.toHaveBeenCalled();
+    expect(closeDb).not.toHaveBeenCalled();
+    expect(originalExitSpy).not.toHaveBeenCalled();
+
+    // 工作流排空完成后进入阶段 B1（关闭其余非工作流 BullMQ Worker/Queue），期间 DB/Redis 仍未关闭。
+    workflowDrainGate.resolve();
+    await flushAsync();
+    expect(closeBullMQRuntime).toHaveBeenCalledTimes(1);
+    expect(closeRedis).not.toHaveBeenCalled();
+    expect(closeDb).not.toHaveBeenCalled();
+    expect(originalExitSpy).not.toHaveBeenCalled();
+
+    // 阶段 B1 完成后才进入阶段 B2 并发关闭 Redis 与 DB/Mongo，最终按宿主退出码退出。
+    bullmqCloseGate.resolve();
+    await flushAsync();
+    expect(closeRedis).toHaveBeenCalledTimes(1);
+    expect(closeDb).toHaveBeenCalledTimes(1);
+    expect(originalExitSpy).toHaveBeenCalledWith(143);
+    expect(processRef.exit).toBe(originalExitSpy);
+    expect(events.indexOf('workflow_drain_done')).toBeLessThan(
+      events.indexOf('bullmq_close_start')
+    );
+    expect(events.indexOf('host_drain_done')).toBeLessThan(events.indexOf('bullmq_close_start'));
+    expect(events.indexOf('bullmq_close_done')).toBeLessThan(events.indexOf('redis_close'));
+    expect(events.indexOf('bullmq_close_done')).toBeLessThan(events.indexOf('db_close'));
+  });
+
+  it('continues closing DB/Redis, enforces cumulative Phase B budget, and exits with code 1 when stage B1/B2 fails or times out', async () => {
+    const { registerDalRuntimeShutdown } = await loadDalRuntime();
+
+    // 1. B1 抛错：记日志、继续执行 B2、退出码为 1。
+    const failMock = createProcessMock();
+    const failLogger = { info: vi.fn(), error: vi.fn() };
+    const bullmqError = new Error('bullmq close failed');
+    const dbCloseOnFail = vi.fn(async () => undefined);
+    registerDalRuntimeShutdown({
+      processRef: failMock.processRef,
+      logger: failLogger,
+      signals: ['SIGTERM'],
+      closeBullMQRuntime: vi.fn(async () => Promise.reject(bullmqError)),
+      closeResources: [dbCloseOnFail]
+    });
+    failMock.emit('SIGTERM');
+    await expect(failMock.exited).resolves.toBe(1);
+
+    expect(failLogger.error).toHaveBeenCalledWith(
+      'BullMQ runtime close failed after process shutdown signal',
+      { signal: 'SIGTERM', error: bullmqError }
+    );
+    expect(dbCloseOnFail).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      // 2. B1 卡死：最多占用 closeTimeoutMs 一半，剩余预算仍留给 B2 释放连接并退出 1。
+      const hungB1 = createProcessMock();
+      const hungB1Log = { info: vi.fn(), error: vi.fn() };
+      const dbClosed = vi.fn(() => new Promise<void>((r) => setTimeout(r, 30)));
+      registerDalRuntimeShutdown({
+        processRef: hungB1.processRef,
+        logger: hungB1Log,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: () => new Promise<void>(() => {}),
+        closeResources: [dbClosed],
+        closeTimeoutMs: 100
+      });
+      hungB1.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(dbClosed).toHaveBeenCalledTimes(1);
+      expect(hungB1.processRef.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30);
+      await expect(hungB1.exited).resolves.toBe(1);
+      expect(hungB1Log.error).toHaveBeenCalledWith(
+        'Timed out closing BullMQ runtime after process shutdown signal',
+        { signal: 'SIGTERM', closeTimeoutMs: 100, bullmqCloseBudgetMs: 50 }
+      );
+
+      // 3. B1 + B2 累计超 closeTimeoutMs（40ms + 70ms > 100ms）：在 100ms 准时超时退出 1。
+      const cumulative = createProcessMock();
+      const cumulativeLog = { info: vi.fn(), error: vi.fn() };
+      registerDalRuntimeShutdown({
+        processRef: cumulative.processRef,
+        logger: cumulativeLog,
+        signals: ['SIGTERM'],
+        closeBullMQRuntime: () => new Promise<void>((r) => setTimeout(r, 40)),
+        closeResources: [() => new Promise<void>((r) => setTimeout(r, 70))],
+        closeTimeoutMs: 100
+      });
+      cumulative.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(99);
+      expect(cumulative.processRef.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(cumulative.exited).resolves.toBe(1);
+      expect(cumulativeLog.error).toHaveBeenCalledWith(
+        'Timed out closing DAL runtimes after process shutdown signal',
+        { signal: 'SIGTERM', closeTimeoutMs: 100, remainingCloseBudgetMs: 60 }
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('catches sync/async workflow drain errors without skipping stage B close', async () => {
+    const { registerDalRuntimeShutdown } = await loadDalRuntime();
+
+    // 同步抛错
+    const syncMock = createProcessMock();
+    const syncLogger = { info: vi.fn(), error: vi.fn() };
+    const syncError = new Error('sync drain boom');
+    const syncCloseBullMQ = vi.fn(async () => undefined);
+    const syncCloseDb = vi.fn(async () => undefined);
+    registerDalRuntimeShutdown({
+      processRef: syncMock.processRef,
+      logger: syncLogger,
+      signals: ['SIGTERM'],
+      drainWorkflowWorkers: () => {
+        throw syncError;
+      },
+      closeBullMQRuntime: syncCloseBullMQ,
+      closeResources: [syncCloseDb]
+    });
+    syncMock.emit('SIGTERM');
+    await flushAsync();
+
+    expect(syncLogger.error).toHaveBeenCalledWith(
+      'Workflow worker drain failed after process shutdown signal',
+      { signal: 'SIGTERM', error: syncError }
+    );
+    expect(syncCloseBullMQ).toHaveBeenCalledTimes(1);
+    expect(syncCloseDb).toHaveBeenCalledTimes(1);
+    expect(syncMock.processRef.exit).toHaveBeenCalledWith(0);
+
+    // 异步拒绝
+    const asyncMock = createProcessMock();
+    const asyncLogger = { info: vi.fn(), error: vi.fn() };
+    const asyncError = new Error('async drain boom');
+    const asyncCloseBullMQ = vi.fn(async () => undefined);
+    const asyncCloseDb = vi.fn(async () => undefined);
+    registerDalRuntimeShutdown({
+      processRef: asyncMock.processRef,
+      logger: asyncLogger,
+      signals: ['SIGTERM'],
+      drainWorkflowWorkers: async () => Promise.reject(asyncError),
+      closeBullMQRuntime: asyncCloseBullMQ,
+      closeResources: [asyncCloseDb]
+    });
+    asyncMock.emit('SIGTERM');
+    await flushAsync();
+
+    expect(asyncLogger.error).toHaveBeenCalledWith(
+      'Workflow worker drain failed after process shutdown signal',
+      { signal: 'SIGTERM', error: asyncError }
+    );
+    expect(asyncCloseBullMQ).toHaveBeenCalledTimes(1);
+    expect(asyncCloseDb).toHaveBeenCalledTimes(1);
+    expect(asyncMock.processRef.exit).toHaveBeenCalledWith(0);
+  });
+
+  it('triggers local shutdown stop signal on workflow drain timeout so createChatStopController converges and persists before DB/Redis close', async () => {
+    const dalRuntimeMod = await loadDalRuntime();
+    const [abortMod, stopMod, stopCacheMod] = await Promise.all([
+      import('@fastgpt/service/common/system/abort'),
+      import('@fastgpt/service/core/chat/stop'),
+      import('@fastgpt/dal/redis/caches/workflowStopSignal')
+    ]);
+    vi.spyOn(stopCacheMod.WorkflowStopSignalCache.prototype, 'isStopping').mockResolvedValue(false);
+    const redisSetStopSpy = vi
+      .spyOn(stopCacheMod.WorkflowStopSignalCache.prototype, 'set')
+      .mockResolvedValue(undefined);
+    vi.spyOn(stopCacheMod.WorkflowStopSignalCache.prototype, 'clear').mockResolvedValue(undefined);
+
+    const { registerDalRuntimeShutdown } = dalRuntimeMod;
+    const { getWorkflowShutdownSignal, raceWithAbortSignal } = abortMod;
+    const { createChatStopController } = stopMod;
+
+    const { processRef, emit, exited } = createProcessMock();
+    const timeline: string[] = [];
+    let dbOpen = true;
+    let redisOpen = true;
+    let persistedWhileDbOpen = false;
+    let observedStopReason: unknown;
+
+    vi.useFakeTimers();
+    try {
+      registerDalRuntimeShutdown({
+        processRef,
+        signals: ['SIGTERM'],
+        workflowDrainTimeoutMs: 25,
+        workflowShutdownGraceMs: 200,
+        drainWorkflowWorkers: async ({ timeoutMs, onTimeout, shutdownGraceMs }) => {
+          expect(timeoutMs).toBe(25);
+          expect(shutdownGraceMs).toBe(200);
+
+          const stopController = await createChatStopController({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'app-shutdown-test',
+            chatId: 'chat-shutdown-test'
+          });
+
+          // 模拟一条长工作流通过 stop.md 的 stopSignal + raceWithAbortSignal 运行并在中断后落库收尾。
+          const inFlightRun = (async () => {
+            try {
+              const outcome = await raceWithAbortSignal(
+                new Promise<string>(() => {}),
+                stopController.stopSignal
+              );
+              expect(outcome).toEqual({ aborted: true });
+              expect(stopController.checkIsStopping()).toBe(true);
+              observedStopReason = stopController.stopSignal.reason;
+              timeline.push('workflow_stop_received');
+
+              // 宽限期内模拟落库收尾：此时 DB 与 Redis 必须仍然连通。
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              persistedWhileDbOpen = dbOpen && redisOpen;
+              timeline.push('workflow_persisted_interrupted');
+            } finally {
+              await stopController.cleanup();
+            }
+          })();
+
+          // 模拟排空预算到期，触发默认 onWorkflowDrainTimeout（即 triggerWorkflowShutdownStop）。
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+          timeline.push('drain_timeout_trigger');
+          await onTimeout();
+
+          await inFlightRun;
+          timeline.push('workflow_drain_finished');
+        },
+        closeBullMQRuntime: async () => {
+          expect(dbOpen).toBe(true);
+          expect(redisOpen).toBe(true);
+          timeline.push('bullmq_closed');
+        },
+        closeResources: [
+          async () => {
+            redisOpen = false;
+            timeline.push('redis_closed');
+          },
+          async () => {
+            dbOpen = false;
+            timeline.push('db_closed');
+          }
+        ]
+      });
+
+      emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(25);
+      await vi.advanceTimersByTimeAsync(15);
+      await expect(exited).resolves.toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(getWorkflowShutdownSignal().aborted).toBe(true);
+    expect(getWorkflowShutdownSignal().reason).toBe('shutdown');
+    expect(observedStopReason).toBe('shutdown');
+    // 本地 shutdown 停止信号绝不向 Redis 写入用户 Stop 标记。
+    expect(redisSetStopSpy).not.toHaveBeenCalled();
+    expect(persistedWhileDbOpen).toBe(true);
+    expect(timeline.slice(0, 5)).toEqual([
+      'drain_timeout_trigger',
+      'workflow_stop_received',
+      'workflow_persisted_interrupted',
+      'workflow_drain_finished',
+      'bullmq_closed'
+    ]);
+    expect(new Set(timeline.slice(5))).toEqual(new Set(['redis_closed', 'db_closed']));
+  });
+
+  it('auto-configures STREAM_REDIS_URL via registerDalRuntimeShutdown and closes streamRedisRuntime in Stage B2', async () => {
+    const dalRuntimeMod = await loadDalRuntime();
+    const [redisRuntimeMod, streamConnectionMod, mongoMod] = await Promise.all([
+      import('@fastgpt/dal/redis/runtime'),
+      import('@fastgpt/dal/redis/runtime/connection'),
+      import('@fastgpt/service/common/mongo')
+    ]);
+    const { configureRedisRuntime, getConfiguredRedisRuntime } = redisRuntimeMod;
+    const {
+      configureStreamRedisRuntime,
+      getConfiguredStreamRedisRuntime,
+      closeStreamRedisRuntime
+    } = streamConnectionMod;
+
+    // 防止默认停机回调断开共享测试 Mongo 连接池，确保不影响 suite 级 afterAll 清理。
+    vi.spyOn(mongoMod.connectionMongo, 'disconnect').mockResolvedValue(undefined);
+    vi.spyOn(mongoMod.connectionLogMongo, 'disconnect').mockResolvedValue(undefined);
+
+    const quit = vi.fn(async () => 'OK' as const);
+    const disconnect = vi.fn();
+    const fakeClient: Pick<
+      import('@fastgpt/dal/redis/runtime').RedisClient,
+      'status' | 'options' | 'on' | 'quit' | 'disconnect'
+    > = {
+      status: 'ready',
+      options: {},
+      on: vi.fn(),
+      quit,
+      disconnect
+    };
+
+    try {
+      // 1. 商业版/未显式调用 configureStreamRedisRuntime 的进程在配置 STREAM_REDIS_URL 后可经共享入口自动对齐独立流式库
+      if (!getConfiguredRedisRuntime()) {
+        configureRedisRuntime({
+          redisUrl: 'redis://default-shutdown-test:6379/0',
+          clientFactory: () => fakeClient as import('@fastgpt/dal/redis/runtime').RedisClient
+        });
+      }
+      expect(
+        dalRuntimeMod.ensureStreamRedisRuntimeConfigured({
+          streamRedisUrl: 'redis://stream-auto-test:6379/2',
+          defaultRedisUrl: 'redis://default-shutdown-test:6379/0'
+        })
+      ).toBe(true);
+      expect(getConfiguredStreamRedisRuntime()).toBeDefined();
+      await closeStreamRedisRuntime();
+
+      // 2. 停机 Stage B2 正确关闭 streamRedisRuntime
+      const streamRuntime = configureStreamRedisRuntime({
+        redisUrl: 'redis://stream-shutdown-test:6379/2',
+        clientFactory: () => fakeClient as import('@fastgpt/dal/redis/runtime').RedisClient
+      });
+      streamRuntime.getCommandConnection();
+      expect(getConfiguredStreamRedisRuntime()).toBe(streamRuntime);
+
+      const { processRef, emit, exited } = createProcessMock();
+      dalRuntimeMod.registerDalRuntimeShutdown({
+        processRef,
+        signals: ['SIGTERM'],
+        drainWorkflowWorkers: async () => undefined,
+        closeBullMQRuntime: async () => undefined
+      });
+
+      emit('SIGTERM');
+      await expect(exited).resolves.toBe(0);
+
+      expect(getConfiguredStreamRedisRuntime()).toBeUndefined();
+      expect(quit).toHaveBeenCalledTimes(1);
+    } finally {
+      await closeStreamRedisRuntime();
+    }
+  });
+
+  it('invokes pre-shutdown hooks in Stage A before Stage B, logs hook errors without blocking, and supports idempotent unregister', async () => {
+    const { registerBeforeDalShutdownHook, registerDalRuntimeShutdown } = await loadDalRuntime();
+    const { processRef, emit, exited } = createProcessMock();
+    const logger = { info: vi.fn(), error: vi.fn() };
+    const events: string[] = [];
+    const hookGate = Promise.withResolvers<void>();
+    const hookError = new Error('hook failed');
+
+    const unregisterAsync = registerBeforeDalShutdownHook(async () => {
+      events.push('hook_async_start');
+      await hookGate.promise;
+      events.push('hook_async_done');
+    });
+    const unregisterFail = registerBeforeDalShutdownHook(() => {
+      events.push('hook_sync_throw');
+      throw hookError;
+    });
+    const unregisterRemoved = registerBeforeDalShutdownHook(() => {
+      events.push('hook_removed');
+    });
+    unregisterRemoved();
+    unregisterRemoved();
+
+    registerDalRuntimeShutdown({
+      processRef,
+      logger,
+      signals: ['SIGTERM'],
+      closeBullMQRuntime: async () => {
+        events.push('bullmq_close');
+      },
+      closeResources: [
+        async () => {
+          events.push('db_redis_close');
+        }
+      ]
+    });
+
+    try {
+      emit('SIGTERM');
+      expect(events).toEqual(['hook_async_start', 'hook_sync_throw']);
+      await flushAsync();
+      // Stage B must not start while async pre-shutdown hook is still running.
+      expect(events).toEqual(['hook_async_start', 'hook_sync_throw']);
+
+      hookGate.resolve();
+      await expect(exited).resolves.toBe(0);
+      expect(events).toEqual([
+        'hook_async_start',
+        'hook_sync_throw',
+        'hook_async_done',
+        'bullmq_close',
+        'db_redis_close'
+      ]);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Pre-shutdown hook failed after process shutdown signal',
+        { signal: 'SIGTERM', error: hookError }
+      );
+    } finally {
+      unregisterAsync();
+      unregisterFail();
+    }
   });
 });

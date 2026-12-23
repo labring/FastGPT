@@ -1,0 +1,942 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHybridS3TtlRuntime } from '#fastgpt/app/test/utils/hybridS3TtlRuntime';
+import appCreateHandler, { onCreateApp } from '@/pages/api/core/app/create';
+import appUpdateHandler from '@/pages/api/core/app/update';
+import datasetCreateHandler from '@/pages/api/core/dataset/create';
+import datasetUpdateHandler from '@/pages/api/core/dataset/update';
+import { updateDatasetDataSystemIndexes } from '@/service/core/dataset/data/data';
+import { createDatasetDataIndex } from '@/service/core/dataset/data/dataIndex';
+import {
+  cancelDocumentTrainingTask,
+  retryDocumentTrainingWork
+} from '@/service/core/dataset/training/documentActions';
+import * as dalContainer from '@fastgpt/dal/db/container';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import * as appController from '@fastgpt/service/core/app/controller';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { EmbeddingModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
+import {
+  TeamAppCreatePermissionVal,
+  TeamDatasetCreatePermissionVal
+} from '@fastgpt/global/support/permission/user/constant';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { getS3AvatarSource, S3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { findPendingS3TTLKeys, registerS3TTL } from '@fastgpt/service/common/s3/utils';
+import * as resourcePerm from '@fastgpt/service/support/permission/app/resource';
+import * as walletSubUtils from '@fastgpt/service/support/wallet/sub/utils';
+import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
+import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import * as inlineImageEntity from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { getFakeUsers } from '@test/datas/users';
+import { countAppDocs, findAppById } from '@test/utils/appFixture';
+import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
+import { findDatasetDataDocById, insertDatasetDataDocs } from '@test/utils/datasetDataFixture';
+import { seedOceanBaseTeamPermissionRow } from '#fastgpt/app/test/utils/hybridAuthOceanBaseFixture';
+import { Call } from '@test/utils/request';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
+
+vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
+  countPromptTokens: vi.fn().mockResolvedValue(10)
+}));
+
+const hybridRuntime = createHybridS3TtlRuntime({
+  extraTables: [
+    'apps',
+    'app_ancestors',
+    'app_model_issues',
+    'app_versions',
+    'app_version_resources',
+    'ai_models'
+  ]
+});
+
+describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
+  beforeAll(() => hybridRuntime.setup(), 60_000);
+
+  beforeEach(() => {
+    // 套餐读取与 S3-TTL 事务边界无关；隔离套餐仓储 OB 读取，避免无表/无实库时提前打断目标事务断言。
+    vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
+      [SubTypeEnum.standard]: undefined
+    });
+    vi.spyOn(walletSubUtils, 'getTeamPlanStatus').mockResolvedValue({
+      totalPoints: null,
+      usedPoints: null,
+      datasetMaxSize: null
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await hybridRuntime.resetAfterEach();
+  });
+
+  afterAll(() => hybridRuntime.teardown(), 60_000);
+
+  it('dataset/create omits S3TtlRepoToken on non-S3 avatars and dataset/update statically declares Dataset/Collection/Permission/S3Ttl repos', async () => {
+    const {
+      members: [owner]
+    } = await getFakeUsers(1);
+    await insertResourcePermissionDoc({
+      resourceType: 'team',
+      teamId: owner.teamId,
+      resourceId: null,
+      tmbId: owner.tmbId,
+      permission: TeamDatasetCreatePermissionVal
+    });
+    const teamPermissionRow = await seedOceanBaseTeamPermissionRow({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      permission: TeamDatasetCreatePermissionVal,
+      oceanBaseUrl: hybridRuntime.getOceanBaseUrl()
+    });
+
+    const { calls: txCalls } = spyOnRunInTransaction();
+
+    const managedAvatarKey = `avatar/${owner.teamId}/ds-icon.png`;
+    const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
+
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(
+      async () => {
+        const staticFailStart = txCalls.length;
+        const staticFail = await Call(datasetCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'static-dataset-hybrid-fail',
+            type: DatasetTypeEnum.dataset,
+            avatar: '/icon/logo.svg',
+            intro: ''
+          }
+        });
+        expect(staticFail.code).toBe(500);
+        const staticFailTx = txCalls
+          .slice(staticFailStart)
+          .find((c) => c.repos.includes(DatasetRepoToken));
+        expect(staticFailTx).toBeDefined();
+        expect(staticFailTx!.callbackRan).toBe(false);
+        expect(staticFailTx!.error).toBeInstanceOf(DbConfigurationError);
+        expect(staticFailTx!.repos).toContain(ResourcePermissionRepoToken);
+        expect(staticFailTx!.repos).not.toContain(S3TtlRepoToken);
+        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(0);
+      },
+      {
+        seededPermissionRows: [teamPermissionRow],
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
+      }
+    );
+
+    const staticMongoOk = await Call(datasetCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'static-dataset',
+        type: DatasetTypeEnum.dataset,
+        avatar: '/icon/logo.svg',
+        intro: ''
+      }
+    });
+    expect(staticMongoOk.code).toBe(200);
+    const createdDatasetId = String(staticMongoOk.data);
+
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(
+      async () => {
+        const failCallIndex = txCalls.length;
+        const s3CreateFail = await Call(datasetCreateHandler, {
+          auth: owner,
+          body: {
+            name: 's3-avatar-dataset',
+            type: DatasetTypeEnum.dataset,
+            avatar: managedAvatarUrl,
+            intro: ''
+          }
+        });
+        expect(s3CreateFail.code).toBe(500);
+        const s3CreateTx = txCalls
+          .slice(failCallIndex)
+          .find((c) => c.repos.includes(S3TtlRepoToken));
+        expect(s3CreateTx).toBeDefined();
+        expect(s3CreateTx!.callbackRan).toBe(false);
+        expect(s3CreateTx!.error).toBeInstanceOf(DbConfigurationError);
+        expect(await injectRepo(DatasetRepoToken).count({ teamId: String(owner.teamId) })).toBe(1);
+
+        const updateFailCallIndex = txCalls.length;
+        const updateFail = await Call(datasetUpdateHandler, {
+          auth: owner,
+          body: { id: createdDatasetId, name: 'should-not-write' }
+        });
+        expect(updateFail.code).toBe(500);
+        const updateTx = txCalls.slice(updateFailCallIndex);
+        expect(updateTx).toHaveLength(1);
+        expect(updateTx[0]?.repos).toEqual([
+          DatasetRepoToken,
+          DatasetCollectionRepoToken,
+          ResourcePermissionRepoToken,
+          S3TtlRepoToken
+        ]);
+        expect(updateTx[0]?.callbackRan).toBe(false);
+        expect(updateTx[0]?.error).toBeInstanceOf(DbConfigurationError);
+        expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.name).toBe(
+          'static-dataset'
+        );
+      },
+      {
+        seededPermissionRows: [teamPermissionRow],
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
+      }
+    );
+
+    const baseAvatarSource = getS3AvatarSource();
+    const avatarSourceMock = vi.mocked(getS3AvatarSource);
+    const origAvatarSourceImpl = avatarSourceMock.getMockImplementation();
+    const refreshAvatarSpy = vi
+      .spyOn(baseAvatarSource, 'refreshAvatar')
+      .mockResolvedValue(undefined);
+    avatarSourceMock.mockImplementation(() => baseAvatarSource);
+    try {
+      const mongoUpdateOk = await Call(datasetUpdateHandler, {
+        auth: owner,
+        body: { id: createdDatasetId, avatar: managedAvatarUrl }
+      });
+      expect(mongoUpdateOk.code).toBe(200);
+      expect((await injectRepo(DatasetRepoToken).findById({ id: createdDatasetId }))?.avatar).toBe(
+        managedAvatarUrl
+      );
+      expect(refreshAvatarSpy).toHaveBeenCalledWith(
+        managedAvatarUrl,
+        '/icon/logo.svg',
+        expect.anything()
+      );
+    } finally {
+      refreshAvatarSpy.mockRestore();
+      if (origAvatarSourceImpl) {
+        avatarSourceMock.mockImplementation(origAvatarSourceImpl);
+      }
+    }
+  });
+
+  it('app/create separates static/S3 avatars and app/update statically declares AppRepoToken and S3TtlRepoToken', async () => {
+    const {
+      members: [owner]
+    } = await getFakeUsers(1);
+    await insertResourcePermissionDoc({
+      resourceType: 'team',
+      teamId: owner.teamId,
+      resourceId: null,
+      tmbId: owner.tmbId,
+      permission: TeamAppCreatePermissionVal
+    });
+    const teamPermissionRow = await seedOceanBaseTeamPermissionRow({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      permission: TeamAppCreatePermissionVal,
+      oceanBaseUrl: hybridRuntime.getOceanBaseUrl()
+    });
+
+    const { calls: txCalls } = spyOnRunInTransaction();
+    // 阻断 fire-and-forget 的父目录刷新与审计写入，避免异步任务在混合/Mongo 运行时切换后泄漏到已关闭的 runtime。
+    vi.spyOn(appController, 'updateParentFoldersUpdateTime').mockImplementation(() => undefined);
+    vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+
+    const managedAvatarKey = `avatar/${owner.teamId}/app-icon.png`;
+    const managedAvatarUrl = `/api/system/img/${managedAvatarKey}`;
+
+    const mongoCreateOk = await Call(appCreateHandler, {
+      auth: owner,
+      body: {
+        name: 'hybrid-static-app',
+        type: AppTypeEnum.simple,
+        avatar: '/icon/logo.svg',
+        nodes: []
+      }
+    });
+    expect(mongoCreateOk.code).toBe(200);
+    const createdAppId = String(mongoCreateOk.data);
+    expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+
+    let hybridObAppId = createEntityId();
+    const now = new Date();
+    const mockObAppRow = {
+      _id: hybridObAppId,
+      parent_id: null,
+      ancestor_ids: null,
+      team_id: String(owner.teamId),
+      tmb_id: String(owner.tmbId),
+      name: 'hybrid-ob-app',
+      type: AppTypeEnum.simple,
+      version: 'v2',
+      avatar: '/icon/logo.svg',
+      intro: '',
+      intro_is_null: 0,
+      template_id: null,
+      update_time: now,
+      update_time_is_null: 0,
+      create_time: now,
+      modules_json: [],
+      edges_json: [],
+      chat_config_json: {},
+      resource_refs_json: null,
+      plugin_data_json: null,
+      scheduled_trigger_config_json: null,
+      scheduled_trigger_next_time: null,
+      published_version_id: null,
+      inherit_permission: 1,
+      favourite: 0,
+      quick: 0,
+      is_pinned: 0,
+      pinned_at: null,
+      default_permission: null,
+      inited: 1,
+      delete_time: null
+    };
+    const mockObAppUpdates: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObAppInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObVersionInserts: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObS3TtlQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+    const mockObAiModelQueries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(
+      async () => {
+        // AppRepoToken、ResourcePermissionRepoToken 与 AppVersionRepoToken 均已支持 OceanBase，
+        // 静态头像空白应用创建应在混合模式下直接走 OB 事务成功提交，不依赖 S3TtlRepoToken。
+        const staticOkCallIndex = txCalls.length;
+        const staticOk = await Call(appCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'hybrid-static-app-ok',
+            type: AppTypeEnum.simple,
+            avatar: '/icon/logo.svg',
+            nodes: []
+          }
+        });
+        expect(staticOk.code, JSON.stringify(staticOk)).toBe(200);
+        const staticOkAppId = String(staticOk.data);
+        const staticOkTx = txCalls
+          .slice(staticOkCallIndex)
+          .find((c) => c.repos.includes(AppRepoToken));
+        expect(staticOkTx).toBeDefined();
+        expect(staticOkTx!.callbackRan).toBe(true);
+        expect(staticOkTx!.repos).toEqual([
+          AppRepoToken,
+          ResourcePermissionRepoToken,
+          AppVersionRepoToken
+        ]);
+        expect(staticOkTx!.repos).not.toContain(S3TtlRepoToken);
+        expect(await countAppDocs({ name: 'hybrid-static-app-ok' })).toBe(0);
+        if (hybridRuntime.hasRealOceanBase()) {
+          const createdStaticApp = await injectRepo(AppRepoToken).findById({ id: staticOkAppId });
+          expect(createdStaticApp?.name).toBe('hybrid-static-app-ok');
+          expect(createdStaticApp?.avatar).toBe('/icon/logo.svg');
+          const createdStaticVersion = await injectRepo(AppVersionRepoToken).findLatestByAppId({
+            appId: staticOkAppId
+          });
+          expect(createdStaticVersion?.appId).toBe(staticOkAppId);
+        } else {
+          expect(mockObAppInserts).toHaveLength(1);
+          expect(mockObVersionInserts).toHaveLength(1);
+        }
+
+        // 受管 S3 头像空白应用创建声明 [AppRepoToken, ResourcePermissionRepoToken, AppVersionRepoToken, S3TtlRepoToken]，
+        // 四个仓储均已支持 OceanBase，应在混合模式下直接走 OB 事务成功提交并带 S3TtlRepoToken 参与刷新。
+        // 仅在本子用例内挂载 S3AvatarSource 原型上的真实 TTL 方法，避免全局 mock 的 no-op refreshAvatar 跳过 s3_ttls 写入。
+        const baseAvatarSource = getS3AvatarSource();
+        const avatarSourceMock = vi.mocked(getS3AvatarSource);
+        const origAvatarSourceImpl = avatarSourceMock.getMockImplementation();
+        const wrappedAvatarSource: S3AvatarSource = Object.assign(Object.create(baseAvatarSource), {
+          removeAvatarTTL: S3AvatarSource.prototype.removeAvatarTTL,
+          scheduleAvatarDeletion: S3AvatarSource.prototype.scheduleAvatarDeletion,
+          deleteAvatar: S3AvatarSource.prototype.deleteAvatar,
+          refreshAvatar: S3AvatarSource.prototype.refreshAvatar
+        });
+        const refreshAvatarSpy = vi.spyOn(wrappedAvatarSource, 'refreshAvatar');
+        avatarSourceMock.mockImplementation(() => wrappedAvatarSource);
+        try {
+          if (hybridRuntime.hasRealOceanBase()) {
+            await registerS3TTL({
+              key: managedAvatarKey,
+              bucketName: 'public',
+              expiredTime: new Date(Date.now() + 60_000)
+            });
+            expect(
+              await findPendingS3TTLKeys({ keys: [managedAvatarKey], bucketName: 'public' })
+            ).toEqual([managedAvatarKey]);
+          }
+          const s3OkCallIndex = txCalls.length;
+          const s3TtlCountBefore = mockObS3TtlQueries.length;
+          const appInsertCountBefore = mockObAppInserts.length;
+          const versionInsertCountBefore = mockObVersionInserts.length;
+          const s3CreateOk = await Call(appCreateHandler, {
+            auth: owner,
+            body: {
+              name: 'hybrid-s3-app',
+              type: AppTypeEnum.simple,
+              avatar: managedAvatarUrl,
+              nodes: []
+            }
+          });
+          expect(s3CreateOk.code, JSON.stringify(s3CreateOk)).toBe(200);
+          const s3CreateAppId = String(s3CreateOk.data);
+          const s3CreateTx = txCalls
+            .slice(s3OkCallIndex)
+            .find((c) => c.repos.includes(S3TtlRepoToken));
+          expect(s3CreateTx).toBeDefined();
+          expect(s3CreateTx!.callbackRan).toBe(true);
+          expect(s3CreateTx!.repos).toEqual([
+            AppRepoToken,
+            ResourcePermissionRepoToken,
+            AppVersionRepoToken,
+            S3TtlRepoToken
+          ]);
+          expect(refreshAvatarSpy).toHaveBeenCalledWith(
+            managedAvatarUrl,
+            undefined,
+            expect.anything()
+          );
+          expect(await countAppDocs({ name: 'hybrid-s3-app' })).toBe(0);
+          if (hybridRuntime.hasRealOceanBase()) {
+            const createdS3App = await injectRepo(AppRepoToken).findById({ id: s3CreateAppId });
+            expect(createdS3App?.name).toBe('hybrid-s3-app');
+            expect(createdS3App?.avatar).toBe(managedAvatarUrl);
+            const createdS3Version = await injectRepo(AppVersionRepoToken).findLatestByAppId({
+              appId: s3CreateAppId
+            });
+            expect(createdS3Version?.appId).toBe(s3CreateAppId);
+            expect(
+              await findPendingS3TTLKeys({ keys: [managedAvatarKey], bucketName: 'public' })
+            ).toEqual([]);
+          } else {
+            expect(mockObAppInserts).toHaveLength(appInsertCountBefore + 1);
+            expect(mockObVersionInserts).toHaveLength(versionInsertCountBefore + 1);
+            const s3TtlQueriesForCreate = mockObS3TtlQueries.slice(s3TtlCountBefore);
+            expect(s3TtlQueriesForCreate.length).toBeGreaterThan(0);
+            expect(
+              s3TtlQueriesForCreate.some((q) =>
+                q.sql.trim().toLowerCase().startsWith('delete from `s3_ttls`')
+              )
+            ).toBe(true);
+          }
+        } finally {
+          refreshAvatarSpy.mockRestore();
+          if (origAvatarSourceImpl) {
+            avatarSourceMock.mockImplementation(origAvatarSourceImpl);
+          }
+        }
+
+        // 未命中目录的模型引用需声明 AIModelRepoToken；五领域均支持 OceanBase 后，混合模式应随主事务路由至 OceanBase 完成已删模型点查并提交。
+        const missingModelId = createEntityId();
+        const filterResourcesSpy = vi
+          .spyOn(resourcePerm, 'filterAuthorizedAppResources')
+          .mockResolvedValueOnce([{ type: 'model', id: missingModelId }]);
+        const missingModelCallIndex = txCalls.length;
+        const appInsertCountBeforeMissing = mockObAppInserts.length;
+        const aiModelQueryCountBefore = mockObAiModelQueries.length;
+        try {
+          const missingModelAppId = await onCreateApp({
+            teamId: owner.teamId,
+            tmbId: owner.tmbId,
+            name: 'hybrid-missing-model-ok',
+            type: AppTypeEnum.simple,
+            avatar: managedAvatarUrl,
+            copyAvatar: true,
+            nodes: []
+          });
+          expect(typeof missingModelAppId).toBe('string');
+          const missingModelTx = txCalls
+            .slice(missingModelCallIndex)
+            .find((c) => c.repos.includes(AIModelRepoToken));
+          expect(missingModelTx).toBeDefined();
+          expect(missingModelTx!.callbackRan).toBe(true);
+          expect(missingModelTx!.repos).toEqual([
+            AppRepoToken,
+            ResourcePermissionRepoToken,
+            AppVersionRepoToken,
+            AIModelRepoToken,
+            S3TtlRepoToken
+          ]);
+          expect(await countAppDocs({ name: 'hybrid-missing-model-ok' })).toBe(0);
+          if (hybridRuntime.hasRealOceanBase()) {
+            expect(
+              (await injectRepo(AppRepoToken).findById({ id: String(missingModelAppId) }))?.name
+            ).toBe('hybrid-missing-model-ok');
+          } else {
+            expect(mockObAppInserts).toHaveLength(appInsertCountBeforeMissing + 1);
+            expect(mockObAiModelQueries.length).toBeGreaterThan(aiModelQueryCountBefore);
+          }
+        } finally {
+          filterResourcesSpy.mockRestore();
+        }
+
+        if (hybridRuntime.hasRealOceanBase()) {
+          const obApp = await injectRepo(AppRepoToken).create({
+            data: {
+              teamId: String(owner.teamId),
+              tmbId: String(owner.tmbId),
+              name: 'hybrid-ob-app',
+              type: AppTypeEnum.simple,
+              avatar: '/icon/logo.svg',
+              version: 'v2',
+              inheritPermission: true
+            }
+          });
+          hybridObAppId = String(obApp._id);
+          mockObAppRow._id = hybridObAppId;
+        }
+
+        // app/update 仅声明 [AppRepoToken, S3TtlRepoToken]，两者均已支持 OceanBase，应在混合模式下直接走 OB 事务成功提交。
+        const updateCallIndex = txCalls.length;
+        const updateOk = await Call(appUpdateHandler, {
+          auth: owner,
+          query: { appId: hybridObAppId },
+          body: { name: 'hybrid-ob-updated', avatar: '' }
+        });
+        expect(updateOk.code).toBe(200);
+        const updateTx = txCalls.slice(updateCallIndex);
+        expect(updateTx).toHaveLength(1);
+        expect(updateTx[0]?.repos).toEqual([AppRepoToken, S3TtlRepoToken]);
+        expect(updateTx[0]?.callbackRan).toBe(true);
+        if (hybridRuntime.hasRealOceanBase()) {
+          expect((await injectRepo(AppRepoToken).findById({ id: hybridObAppId }))?.name).toBe(
+            'hybrid-ob-updated'
+          );
+        } else {
+          expect(mockObAppUpdates).toHaveLength(1);
+          expect(mockObAppUpdates[0]?.parameters).toContainEqual(
+            Buffer.from('hybrid-ob-updated', 'utf8')
+          );
+          expect(mockObAppUpdates[0]?.parameters).toContain(hybridObAppId);
+        }
+        expect((await findAppById(createdAppId))?.name).toBe('hybrid-static-app');
+
+        // app/create 文件夹分支（无旧头像复制）仅依赖 [AppRepoToken, ResourcePermissionRepoToken]，移除 timeoutScope: 'commit' 后必须在 OB 事务中成功提交。
+        const folderCallIndex = txCalls.length;
+        const folderCreateOk = await Call(appCreateHandler, {
+          auth: owner,
+          body: {
+            name: 'hybrid-ob-folder',
+            type: AppTypeEnum.folder,
+            nodes: []
+          }
+        });
+        expect(folderCreateOk.code).toBe(200);
+        const folderTx = txCalls.slice(folderCallIndex);
+        expect(folderTx).toHaveLength(1);
+        expect(folderTx[0]?.repos).toEqual([AppRepoToken, ResourcePermissionRepoToken]);
+        expect(folderTx[0]?.callbackRan).toBe(true);
+        if (hybridRuntime.hasRealOceanBase()) {
+          const createdFolder = await injectRepo(AppRepoToken).findById({
+            id: String(folderCreateOk.data)
+          });
+          expect(createdFolder?.name).toBe('hybrid-ob-folder');
+        }
+      },
+      {
+        seededPermissionRows: [teamPermissionRow],
+        owner: {
+          userId: String(owner.userId),
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        },
+        mockObHandler: (query) => {
+          const lowerSql = query.sql.trim().toLowerCase();
+          if (lowerSql.startsWith('select')) {
+            if (lowerSql.includes('`ai_models`')) {
+              mockObAiModelQueries.push({ sql: query.sql, parameters: query.parameters });
+              return { rows: [] };
+            }
+            if (lowerSql.includes('count(*)')) {
+              return { rows: [{ total: '0' }] };
+            }
+            const whereClause = lowerSql.split(' where ')[1] ?? '';
+            if (whereClause.includes('`_id`') && query.parameters.includes(hybridObAppId)) {
+              return { rows: [mockObAppRow] };
+            }
+            return { rows: [] };
+          }
+          if (lowerSql.startsWith('insert into `apps`')) {
+            mockObAppInserts.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.startsWith('insert into `app_versions`')) {
+            mockObVersionInserts.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.includes('`s3_ttls`')) {
+            mockObS3TtlQueries.push({ sql: query.sql, parameters: query.parameters });
+          } else if (lowerSql.startsWith('update `apps`')) {
+            mockObAppUpdates.push({ sql: query.sql, parameters: query.parameters });
+          }
+          return { rows: [], numAffectedRows: BigInt(1) };
+        }
+      }
+    );
+
+    const baseAvatarSource = getS3AvatarSource();
+    const avatarSourceMock = vi.mocked(getS3AvatarSource);
+    const origAvatarSourceImpl = avatarSourceMock.getMockImplementation();
+    const refreshAvatarSpy = vi
+      .spyOn(baseAvatarSource, 'refreshAvatar')
+      .mockResolvedValue(undefined);
+    avatarSourceMock.mockImplementation(() => baseAvatarSource);
+    try {
+      const mongoOk = await Call(appUpdateHandler, {
+        auth: owner,
+        query: { appId: createdAppId },
+        body: { avatar: managedAvatarUrl }
+      });
+      expect(mongoOk.code).toBe(200);
+      expect((await findAppById(createdAppId))?.avatar).toBe(managedAvatarUrl);
+      expect(refreshAvatarSpy).toHaveBeenCalledWith(
+        managedAvatarUrl,
+        '/icon/logo.svg',
+        expect.anything()
+      );
+    } finally {
+      refreshAvatarSpy.mockRestore();
+      if (origAvatarSourceImpl) {
+        avatarSourceMock.mockImplementation(origAvatarSourceImpl);
+      }
+    }
+  });
+
+  it('retryDocumentTrainingWork and cancelDocumentTrainingTask statically declare S3TtlRepoToken and fail closed in hybrid mode', async () => {
+    const {
+      members: [owner]
+    } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: { teamId, tmbId, name: 'doc-actions-boundary' }
+    });
+    const datasetId = String(dataset._id);
+    const chunkImagePrefixId = createEntityId();
+    const rawTextS3Key = `dataset/${datasetId}/parse-raw.txt`;
+
+    const [collectionNoRaw, collectionWithRaw] = await injectRepo(
+      DatasetCollectionRepoToken
+    ).createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'retry-and-cancel-no-raw',
+          nameSortKey: buildDatasetCollectionNameSortKey('retry-and-cancel-no-raw'),
+          type: DatasetCollectionTypeEnum.file,
+          chunkImagePrefixId,
+          training: {
+            status: 'active',
+            usageId: createEntityId(),
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        },
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'cancel-with-raw',
+          nameSortKey: buildDatasetCollectionNameSortKey('cancel-with-raw'),
+          type: DatasetCollectionTypeEnum.link,
+          training: {
+            status: 'active',
+            usageId: createEntityId(),
+            revision: 1,
+            parse: { status: 'active', rawTextS3Key }
+          }
+        }
+      ]
+    });
+
+    const colIdNoRaw = String(collectionNoRaw._id);
+    const colIdWithRaw = String(collectionWithRaw._id);
+    const [failedData] = await insertDatasetDataDocs([
+      {
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colIdNoRaw,
+        q: 'failed text',
+        chunkIndex: 0,
+        indexes: [],
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'boom'
+      }
+    ]);
+    const taskId = String(failedData._id);
+
+    const { calls: txCalls } = spyOnRunInTransaction();
+
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(async () => {
+      const retryStart = txCalls.length;
+      await expect(
+        retryDocumentTrainingWork({
+          scope: { teamId, datasetId, collectionId: colIdNoRaw },
+          taskId,
+          edit: { q: 'updated plain text' }
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(retryStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+      expect((await findDatasetDataDocById(taskId))?.q).toBe('failed text');
+
+      const cancelNoRawStart = txCalls.length;
+      await expect(
+        cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId: colIdNoRaw },
+          taskId: colIdNoRaw
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(cancelNoRawStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+
+      const cancelWithRawStart = txCalls.length;
+      await expect(
+        cancelDocumentTrainingTask({
+          scope: { teamId, datasetId, collectionId: colIdWithRaw },
+          taskId: colIdWithRaw
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(cancelWithRawStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+    });
+
+    const mongoCancelled = await cancelDocumentTrainingTask({
+      scope: { teamId, datasetId, collectionId: colIdWithRaw },
+      taskId: colIdWithRaw
+    });
+    expect(mongoCancelled).toBe(true);
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).findTrainingAdmissionById({
+        id: colIdWithRaw,
+        teamId,
+        datasetId
+      })
+    ).toBeTruthy();
+  });
+
+  it('writeDatasetDataIndex and updateDatasetDataSystemIndexes enforce conditional S3TtlRepoToken and concurrent image guard', async () => {
+    const {
+      members: [owner]
+    } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: { teamId, tmbId, name: 'data-index-boundary' }
+    });
+    const datasetId = String(dataset._id);
+    const chunkImagePrefixId = createEntityId();
+    const chunkImageKey = `dataset/${datasetId}/chunk-images/${chunkImagePrefixId}/file/${'c'.repeat(32)}.png`;
+
+    const [collection] = await injectRepo(DatasetCollectionRepoToken).createMany({
+      items: [
+        {
+          teamId,
+          tmbId,
+          datasetId,
+          name: 'data-index-collection',
+          nameSortKey: buildDatasetCollectionNameSortKey('data-index-collection'),
+          type: DatasetCollectionTypeEnum.virtual,
+          chunkImagePrefixId
+        }
+      ]
+    });
+    const collectionId = String(collection._id);
+
+    const [chunkDoc] = await insertDatasetDataDocs([
+      {
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId,
+        q: 'plain initial q',
+        a: '',
+        chunkIndex: 0,
+        indexes: [
+          {
+            type: DatasetDataIndexTypeEnum.default,
+            dataId: 'sys-vec-1',
+            text: 'plain initial q'
+          }
+        ],
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      }
+    ]);
+    const dataId = String(chunkDoc._id);
+
+    const embeddingModel = EmbeddingModelDataSchema.parse({
+      modelId: '68ad85a7463006c963799a05',
+      type: ModelTypeEnum.embedding,
+      provider: 'openai',
+      model: 'text-embedding-3-small',
+      name: 'text-embedding-3-small',
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 512, weight: 100 }
+    });
+
+    vi.spyOn(vectorController, 'insertDatasetDataVector').mockImplementation(
+      async ({ beforeInsert, inputs }) => {
+        await beforeInsert?.();
+        return {
+          tokens: 10,
+          insertIds: inputs.map((_, i) => `mock-vec-${createEntityId()}-${i}`)
+        };
+      }
+    );
+
+    const { calls: txCalls } = spyOnRunInTransaction();
+
+    const baseDataItem = {
+      id: dataId,
+      teamId,
+      tmbId,
+      datasetId,
+      collectionId,
+      sourceName: 'data-index-collection',
+      isOwner: true,
+      q: 'plain initial q',
+      a: '',
+      chunkIndex: 0,
+      updateTime: chunkDoc.updateTime,
+      indexes: [
+        {
+          type: DatasetDataIndexTypeEnum.default,
+          dataId: 'sys-vec-1',
+          text: 'plain initial q'
+        }
+      ],
+      rebuilding: false
+    };
+
+    await hybridRuntime.withHybridOceanBaseMongoRuntime(async () => {
+      // 1. 纯文本自定义索引必须省略 S3TtlRepoToken 并在混合模式下成功写入。
+      const plainIndexRes = await createDatasetDataIndex({
+        data: baseDataItem,
+        type: DatasetDataIndexTypeEnum.custom,
+        text: 'plain custom index',
+        model: embeddingModel
+      });
+      expect(plainIndexRes.index.text).toBe('plain custom index');
+      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      const afterPlainDoc = await findDatasetDataDocById(dataId);
+      expect(afterPlainDoc?.indexes.some((item) => item.text === 'plain custom index')).toBe(true);
+
+      // 2. 含 chunk image 的自定义索引必须声明 S3TtlRepoToken 并在混合模式回调前 fail-closed 拒绝。
+      const customImgStart = txCalls.length;
+      await expect(
+        createDatasetDataIndex({
+          data: {
+            ...baseDataItem,
+            updateTime: afterPlainDoc?.updateTime ?? baseDataItem.updateTime,
+            indexes: afterPlainDoc?.indexes ?? baseDataItem.indexes
+          },
+          type: DatasetDataIndexTypeEnum.custom,
+          text: `custom img ![img](${chunkImageKey})`,
+          model: embeddingModel
+        })
+      ).rejects.toThrow(DbConfigurationError);
+      expect(txCalls.slice(customImgStart)).toHaveLength(1);
+      expect(txCalls.at(-1)?.callbackRan).toBe(false);
+      expect(txCalls.at(-1)?.repos).toContain(S3TtlRepoToken);
+
+      // 3. updateSystemIndexes 合并窗口内并发前插了含 chunk image 的自定义索引时，必须在落库前抛出可重试冲突而非回调内 S3Ttl 失配。
+      const origInjectRepo = dalContainer.injectRepo;
+      const persistSpy = vi.spyOn(inlineImageEntity, 'persistChunkImageReferences');
+      const updateSysSpy = vi.fn();
+      let injectedConcurrentAddition = false;
+      const injectDataRepoSpy = vi.spyOn(dalContainer, 'injectRepo').mockImplementation(((
+        token: typeof DatasetDataRepoToken
+      ) => {
+        const repo = origInjectRepo(token);
+        if (token !== DatasetDataRepoToken) return repo;
+        return new Proxy(repo, {
+          get(target, prop, receiver) {
+            if (prop === 'updateSystemIndexesAndContent') {
+              return (...args: Parameters<typeof target.updateSystemIndexesAndContent>) => {
+                updateSysSpy(...args);
+                return target.updateSystemIndexesAndContent(...args);
+              };
+            }
+            if (prop === 'findEditSnapshotById') {
+              return async (args: Parameters<typeof target.findEditSnapshotById>[0]) => {
+                const snapshot = await target.findEditSnapshotById(args);
+                // 在事务外预读快照后、开启事务快照前并发前插自定义图片索引，命中事务内 canMerge 分支。
+                if (!args.tx && !injectedConcurrentAddition) {
+                  injectedConcurrentAddition = true;
+                  await target.prependCustomIndex({
+                    id: dataId,
+                    newIndex: {
+                      type: DatasetDataIndexTypeEnum.custom,
+                      dataId: 'concurrent-chunk-img-vec',
+                      text: `concurrent ![img](${chunkImageKey})`
+                    },
+                    expectedUpdateTime: snapshot?.updateTime ?? null,
+                    updateTime: new Date('2026-01-01T00:01:00.000Z')
+                  });
+                }
+                return snapshot;
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          }
+        });
+      }) as typeof dalContainer.injectRepo);
+
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId,
+          q: 'updated plain q',
+          a: '',
+          model: embeddingModel
+        })
+      ).rejects.toThrow('数据已变化，请重试索引更新');
+      expect(txCalls.at(-1)?.repos).not.toContain(S3TtlRepoToken);
+      expect(updateSysSpy).not.toHaveBeenCalled();
+      expect(persistSpy).not.toHaveBeenCalled();
+      expect((await findDatasetDataDocById(dataId))?.q).toBe('plain initial q');
+
+      persistSpy.mockRestore();
+      injectDataRepoSpy.mockRestore();
+    });
+
+    // 4. 纯 Mongo 模式下，含 chunk image 的自定义索引可正常写入（ensure registerVectorWrite covered cleanly）。
+    const latestDoc = await findDatasetDataDocById(dataId);
+    const mongoIndexRes = await createDatasetDataIndex({
+      data: {
+        ...baseDataItem,
+        updateTime: latestDoc?.updateTime ?? baseDataItem.updateTime,
+        indexes: latestDoc?.indexes ?? baseDataItem.indexes
+      },
+      type: DatasetDataIndexTypeEnum.custom,
+      text: `custom img ![img](${chunkImageKey})`,
+      model: embeddingModel
+    });
+    expect(mongoIndexRes.index.text).toBe(`custom img ![img](${chunkImageKey})`);
+    expect(
+      (await findDatasetDataDocById(dataId))?.indexes.some((item) =>
+        item.text.includes(chunkImageKey)
+      )
+    ).toBe(true);
+  });
+});

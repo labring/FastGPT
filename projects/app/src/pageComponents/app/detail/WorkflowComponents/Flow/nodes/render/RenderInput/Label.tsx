@@ -26,7 +26,7 @@ import {
   getNextDatasetTagFilterValue,
   isDatasetTagFilterOpen
 } from '@fastgpt/global/core/dataset/search/tagFilter';
-import { datasetSearchUsesLegacyFilter } from '@/web/core/workflow/datasetSearchNodeUpgrade';
+import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 import type { WorkflowCommand, WorkflowNodeData } from '@fastgpt/global/core/workflow/editor/types';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowRuntime } from '@/web/core/workflow/editor/session/workflowSession';

@@ -1,3 +1,4 @@
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum
@@ -9,14 +10,17 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
+import * as systemConstants from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { serviceEnv } from '@fastgpt/service/env';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import { countPromptTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 import { getRootUser } from '@test/datas/users';
 import { mockVectorInsert, resetVectorMocks } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -48,8 +52,6 @@ vi.mock('@fastgpt/service/support/wallet/usage/controller', async (importOrigina
 }));
 
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
 
 let embeddingModel: NonNullable<ReturnType<typeof getModelTestDefaults>['embedding']>;
@@ -117,7 +119,7 @@ const insertCollection = async ({
 
 describe('backup / template pre-created data', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = false;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
     resetVectorMocks();
     mockCountPromptTokens.mockReset();
     mockCountPromptTokens.mockImplementation(async (text: string) =>
@@ -134,7 +136,10 @@ describe('backup / template pre-created data', () => {
     mockGetVectors.mockImplementation(async ({ inputs }) =>
       createMockVectorsResponse(inputs.map((input) => input.input))
     );
-    mockVectorInsert.mockResolvedValue({ insertIds: ['backup_vector_1'] });
+    let vectorSeq = 0;
+    mockVectorInsert.mockImplementation(async ({ vectors }) => ({
+      insertIds: vectors.map(() => `backup_vector_${++vectorSeq}`)
+    }));
   });
 
   /** 备份导入的内容在请求内已切好，应先落库再更新索引。 */
@@ -211,6 +216,101 @@ describe('backup / template pre-created data', () => {
     ).toHaveProperty('training.usageId');
   });
 
+  /** 旧同步模板/备份接口通过 maxChunks 限制单事务上限，超出直接拒绝且不建集合。 */
+  it('enforces maxChunks limit on legacy sync import and leaves no collection when exceeded', async () => {
+    const { dataset } = await createDataset();
+    const okResult = await createCollectionAndInsertData({
+      dataset,
+      rawText: buildBackupCsv([{ q: '问题1' }, { q: '问题2' }]),
+      backupParse: true,
+      maxChunks: 2,
+      createCollectionParams: {
+        teamId: String(dataset.teamId),
+        tmbId: String(dataset.tmbId),
+        datasetId: String(dataset._id),
+        name: 'within-limit.csv',
+        type: DatasetCollectionTypeEnum.file,
+        trainingType: DatasetCollectionDataProcessModeEnum.template
+      }
+    });
+    expect(okResult.results.insertLen).toBe(2);
+
+    const { dataset: dataset2 } = await createDataset();
+    await expect(
+      createCollectionAndInsertData({
+        dataset: dataset2,
+        rawText: buildBackupCsv([{ q: '问题1' }, { q: '问题2' }, { q: '问题3' }]),
+        backupParse: true,
+        maxChunks: 2,
+        createCollectionParams: {
+          teamId: String(dataset2.teamId),
+          tmbId: String(dataset2.tmbId),
+          datasetId: String(dataset2._id),
+          name: 'over-limit.csv',
+          type: DatasetCollectionTypeEnum.file,
+          trainingType: DatasetCollectionDataProcessModeEnum.backup
+        }
+      })
+    ).rejects.toThrow(UserConfigError);
+
+    expect(
+      await injectRepo(DatasetCollectionRepoToken).countByDataset({
+        teamId: String(dataset2.teamId),
+        datasetId: String(dataset2._id)
+      })
+    ).toBe(0);
+  });
+
+  /** V2 异步精确行数按 100% 与 V1 口径对齐，并复用解析后的 trainingMode（避免非 Pro 下按 auto 5x 误拒）。 */
+  it('computes estimatedChunkCount capacity limit at 100% consistently with Pro mode for template autoIndexes', async () => {
+    const { dataset } = await createDataset();
+    const limitSpy = vi.mocked(teamLimit.checkDatasetIndexLimit);
+    const proSpy = vi.spyOn(systemConstants, 'isProVersion');
+    try {
+      limitSpy.mockClear();
+      proSpy.mockReturnValue(false);
+      await createCollectionAndInsertData({
+        dataset,
+        estimatedChunkCount: 100,
+        createCollectionParams: {
+          teamId: String(dataset.teamId),
+          tmbId: String(dataset.tmbId),
+          datasetId: String(dataset._id),
+          name: 'template-non-pro.csv',
+          type: DatasetCollectionTypeEnum.file,
+          trainingType: DatasetCollectionDataProcessModeEnum.template,
+          autoIndexes: true
+        }
+      });
+      expect(limitSpy).toHaveBeenCalledWith({
+        teamId: String(dataset.teamId),
+        insertLen: 100
+      });
+
+      limitSpy.mockClear();
+      proSpy.mockReturnValue(true);
+      await createCollectionAndInsertData({
+        dataset,
+        estimatedChunkCount: 100,
+        createCollectionParams: {
+          teamId: String(dataset.teamId),
+          tmbId: String(dataset.tmbId),
+          datasetId: String(dataset._id),
+          name: 'template-pro.csv',
+          type: DatasetCollectionTypeEnum.file,
+          trainingType: DatasetCollectionDataProcessModeEnum.template,
+          autoIndexes: true
+        }
+      });
+      expect(limitSpy).toHaveBeenCalledWith({
+        teamId: String(dataset.teamId),
+        insertLen: 500
+      });
+    } finally {
+      proSpy.mockRestore();
+    }
+  });
+
   /** 普通 rawText 分块同样统一先落库再更新索引。 */
   it('pre-creates data for plain rawText chunk collections as well', async () => {
     const { collectionId } = await insertCollection({
@@ -231,11 +331,7 @@ describe('backup / template pre-created data', () => {
   /** 备份携带的自定义索引必须活到索引完成，一条不少。 */
   const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
   it.skipIf(!redisUrl)('preserves backup custom indexes through the vector stage', async () => {
-    if (!redisUrl) throw new Error('Dedicated Redis is required');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    vi.mocked(bullMQ.getQueue).mockRestore();
-    vi.mocked(bullMQ.getWorker).mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
     try {
       const { collectionId } = await insertCollection({
         trainingType: DatasetCollectionDataProcessModeEnum.backup,
@@ -258,7 +354,7 @@ describe('backup / template pre-created data', () => {
         { timeout: 10_000 }
       );
     } finally {
-      await closeRedisRuntime();
+      await redis.close();
     }
   });
 });

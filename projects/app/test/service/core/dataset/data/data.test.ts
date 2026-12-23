@@ -53,6 +53,7 @@ import {
 } from '@test/utils/datasetDataFixture';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import {
@@ -75,6 +76,7 @@ import {
   rebuildDatasetDataIndexes,
   updateDatasetDataSystemIndexes
 } from '@/service/core/dataset/data/data';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { serviceEnv } from '@fastgpt/service/env';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -446,6 +448,35 @@ describe('Dataset data service', () => {
   });
 
   describe('createDatasetData', () => {
+    it('rejects an in-flight insert when deletion commits after embedding', async () => {
+      const { root, dataset, collection } = await createDatasetContext();
+      const teamId = String(root.teamId);
+      const datasetId = String(dataset._id);
+      const collectionId = String(collection._id);
+      await expect(
+        createDatasetData({
+          teamId,
+          tmbId: String(root.tmbId),
+          datasetId,
+          collectionId,
+          q: 'in flight',
+          embeddingModel,
+          commit: async (write) => {
+            await runInTransaction((tx) =>
+              injectRepo(DatasetCollectionRepoToken).markForDeletion({
+                teamId,
+                datasetId,
+                collectionIds: [collectionId],
+                tx
+              })
+            );
+            await runInTransaction(write);
+          }
+        })
+      ).rejects.toBe(DatasetErrEnum.unExistCollection);
+      expect(await countDatasetDataDocs({ collectionId })).toBe(0);
+    });
+
     it('does not persist synonym state when the feature is disabled', async () => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
       const { root, dataset, collection } = await createDatasetContext();
@@ -2659,5 +2690,224 @@ describe('Dataset data service', () => {
       // 外库 key 不得登记删除 TTL 或触发物理删除
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
+  });
+
+  describe('unknown persisted indexes and draftIndexes protection', () => {
+    it('rejects full index replacement (empty or overwrite by dataId) when chunk has unknown index while keeping content-only edit safe', async () => {
+      const { data } = await createMongoData({
+        q: 'original q',
+        indexes: [
+          { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+        ]
+      });
+      await connectionMongo.connection.collection('dataset_datas').updateOne(
+        { _id: data._id },
+        {
+          $set: {
+            indexes: [
+              { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+              { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+            ]
+          }
+        }
+      );
+
+      // 1. 显式传空 indexes 数组（旧版整组替换）必须拒绝，原未知索引不被删除
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'attempt empty',
+          indexes: [],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      // 2. 按原 dataId 提交 type: custom 企图覆盖未知索引必须拒绝
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'attempt overwrite',
+          indexes: [
+            {
+              dataId: 'future-1',
+              type: DatasetDataIndexTypeEnum.custom,
+              text: 'overwrite-as-custom'
+            }
+          ],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      expect(mockVectorInsert).not.toHaveBeenCalled();
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      const rawAfterReject = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterReject?.indexes).toEqual([
+        { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+        { type: DatasetDataIndexTypeEnum.default, dataId: 'default-1', text: 'original q' }
+      ]);
+
+      // 3. 省略 indexes 仅改正文：安全路径只更新系统索引，原未知索引必须原样保留在库中
+      await updateDatasetDataSystemIndexes({
+        dataId: String(data._id),
+        q: 'updated q only',
+        model: embeddingModel
+      });
+      const rawAfterContentEdit = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterContentEdit?.q).toBe('updated q only');
+      expect(rawAfterContentEdit?.indexes).toEqual(
+        expect.arrayContaining([
+          { type: 'futureIndex', dataId: 'future-1', text: 'future-text' },
+          expect.objectContaining({
+            type: DatasetDataIndexTypeEnum.default,
+            text: 'updated q only'
+          })
+        ])
+      );
+    });
+
+    it('rejects both content-only and explicit-indexes recovery when failed initial training chunk has unknown draftIndexes', async () => {
+      const { data } = await createMongoData({
+        q: 'failed draft chunk',
+        indexes: []
+      });
+      await connectionMongo.connection.collection('dataset_datas').updateOne(
+        { _id: data._id },
+        {
+          $set: {
+            indexStatus: DatasetDataIndexStageEnum.index,
+            indexError: true,
+            indexErrorMsg: 'embedding failed',
+            draftIndexes: [{ type: 'futureDraft', text: 'future-draft-text' }]
+          }
+        }
+      );
+
+      // 1. 省略 indexes 仅改正文恢复失败分块：禁止清除未知草稿和失败状态
+      await expect(
+        updateDatasetDataSystemIndexes({
+          dataId: String(data._id),
+          q: 'edited q',
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      // 2. 显式传空 indexes 数组恢复失败分块：同样禁止清除未知草稿和失败状态
+      await expect(
+        updateDatasetDataByIndexes({
+          dataId: String(data._id),
+          q: 'edited q',
+          indexes: [],
+          model: embeddingModel
+        })
+      ).rejects.toBe('Unsupported dataset data index type cannot be updated');
+
+      expect(mockVectorInsert).not.toHaveBeenCalled();
+      expect(mockVectorDelete).not.toHaveBeenCalled();
+      const rawAfterReject = await connectionMongo.connection
+        .collection('dataset_datas')
+        .findOne({ _id: data._id });
+      expect(rawAfterReject?.draftIndexes).toEqual([
+        { type: 'futureDraft', text: 'future-draft-text' }
+      ]);
+      expect(rawAfterReject?.indexStatus).toBe(DatasetDataIndexStageEnum.index);
+      expect(rawAfterReject?.indexError).toBe(true);
+    });
+  });
+
+  describe('synonym transaction repo declarations', () => {
+    it.each([true, false])(
+      'declares DatasetSynonymRepoToken iff DATASET_SYNONYM_ENABLED is %s across all four write entrypoints',
+      async (enabled) => {
+        const { root, dataset, collection, data } = await createMongoData({
+          q: 'repo declaration q',
+          a: 'repo declaration a'
+        });
+        const capturedRepos: unknown[][] = [];
+        const origRunInTransaction = dalTransaction.runInTransaction;
+        const txSpy = vi
+          .spyOn(dalTransaction, 'runInTransaction')
+          .mockImplementation((fn, opts) => {
+            capturedRepos.push([...((opts?.repos as unknown[]) ?? [])]);
+            return origRunInTransaction(fn, opts);
+          });
+
+        const prevEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: enabled });
+        try {
+          // 1. insertData (createDatasetData)
+          capturedRepos.length = 0;
+          await createDatasetData({
+            teamId: root.teamId,
+            tmbId: root.tmbId,
+            datasetId: String(dataset._id),
+            collectionId: String(collection._id),
+            q: 'inserted synonym chunk',
+            a: 'inserted answer',
+            embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 2. updateData (updateDatasetDataByIndexes)
+          capturedRepos.length = 0;
+          await updateDatasetDataByIndexes({
+            dataId: String(data._id),
+            q: 'updated synonym chunk',
+            a: 'updated answer',
+            indexes: [
+              {
+                type: DatasetDataIndexTypeEnum.custom,
+                text: 'custom index v2'
+              }
+            ],
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 3. rebuildIndexes (rebuildDatasetDataIndexes)
+          capturedRepos.length = 0;
+          await rebuildDatasetDataIndexes({
+            dataId: String(data._id),
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+
+          // 4. updateSystemIndexes (updateDatasetDataSystemIndexes)
+          capturedRepos.length = 0;
+          await updateDatasetDataSystemIndexes({
+            dataId: String(data._id),
+            q: 'system updated synonym chunk',
+            model: embeddingModel
+          });
+          expect(capturedRepos).toHaveLength(1);
+          if (enabled) {
+            expect(capturedRepos[0]).toContain(DatasetSynonymRepoToken);
+          } else {
+            expect(capturedRepos[0]).not.toContain(DatasetSynonymRepoToken);
+          }
+        } finally {
+          txSpy.mockRestore();
+          Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: prevEnabled });
+        }
+      }
+    );
   });
 });

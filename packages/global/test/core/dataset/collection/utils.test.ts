@@ -5,6 +5,7 @@ import {
   collectionCanSync
 } from '@fastgpt/global/core/dataset/collection/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 
 /**
@@ -176,6 +177,10 @@ describe('checkCollectionIsFolder', () => {
 
       expect(result).toBe(false);
     });
+
+    it('should return false for unknown type', () => {
+      expect(checkCollectionIsFolder(UNKNOWN_ENUM_VALUE)).toBe(false);
+    });
   });
 });
 
@@ -223,6 +228,10 @@ describe('collectionCanSync', () => {
       const result = collectionCanSync(DatasetCollectionTypeEnum.images);
 
       expect(result).toBe(false);
+    });
+
+    it('should return false for unknown type', () => {
+      expect(collectionCanSync(UNKNOWN_ENUM_VALUE)).toBe(false);
     });
   });
 });

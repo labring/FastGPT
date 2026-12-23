@@ -1,6 +1,6 @@
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { DatasetTagFilterValueModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { isDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import { parseDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   NodeInputKeyEnum,
   VARIABLE_NODE_ID,
@@ -87,8 +87,9 @@ const collectCollectionFilterMatches = ({
       expectedValueType: expectedWholeValueType
     });
   }
-  if (isDatasetTagFilterValue(value)) {
-    return value.conditions.flatMap((condition) =>
+  const parsedTagFilter = parseDatasetTagFilterValue(value);
+  if (parsedTagFilter) {
+    return parsedTagFilter.conditions.flatMap((condition) =>
       condition.valueMode === DatasetTagFilterValueModeEnum.reference &&
       isWorkflowReferenceValue(condition.value)
         ? collectTupleMatches({

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getErrorMessage,
   getErrText,
+  isExpectedBusinessError,
   isServerConfigError,
   isUserConfigError,
   ServerConfigError,
@@ -10,8 +11,11 @@ import {
   UserConfigError
 } from '@fastgpt/global/common/error/utils';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 
 describe('getErrText', () => {
   it('maps the moderation uninstall refusal string to the admin i18n key', () => {
@@ -207,6 +211,42 @@ describe('ServerConfigError & isServerConfigError', () => {
     expect(
       isServerConfigError(Object.assign(new Error('boom'), { name: 'ServerConfigError' }))
     ).toBe(false);
+  });
+});
+
+describe('isExpectedBusinessError', () => {
+  it.each([
+    new UserError('链接超出使用限制'),
+    new UserError('每个团队，每 30 分钟仅可导出一次。'),
+    new UserError('The current file extension is "xml".'),
+    new UserError(TeamErrEnum.aiPointsNotEnough),
+    new UserConfigError('invalid key'),
+    new UserConfigError(CommonErrEnum.pdfParseFailed),
+    { name: 'UserError', message: 'cross-bundle error' },
+    TeamErrEnum.aiPointsNotEnough,
+    TeamErrEnum.datasetSizeNotEnough,
+    new Error(TeamErrEnum.aiPointsNotEnough),
+    {
+      statusText: TeamErrEnum.aiPointsNotEnough,
+      code: ERROR_RESPONSE[TeamErrEnum.aiPointsNotEnough].code
+    }
+  ])('classifies expected business/user errors as true: %j', (error) => {
+    expect(isExpectedBusinessError(error)).toBe(true);
+  });
+
+  it.each([
+    new ServerConfigError(ModelErrEnum.unExist, 'Model is disabled'),
+    new UserError(CommonErrEnum.pdfParseFailed),
+    { name: 'UserError', message: CommonErrEnum.pdfParseFailed },
+    new UserError(OutLinkErrEnum.mcpWorkflowFailed),
+    new Error('unexpected runtime failure'),
+    OutLinkErrEnum.mcpWorkflowFailed,
+    new Error(OutLinkErrEnum.mcpWorkflowFailed),
+    'unregistered plain error',
+    null,
+    undefined
+  ])('keeps server config and unexpected/5xx errors as false: %j', (error) => {
+    expect(isExpectedBusinessError(error)).toBe(false);
   });
 });
 

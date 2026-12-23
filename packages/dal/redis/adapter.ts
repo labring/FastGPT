@@ -8,14 +8,14 @@ import {
 import { RedisOperationExecutor } from './runtime/operation';
 import { parseRedisInfoNumber, parseStreamEntries } from './runtime/parse';
 import { parseOptionalTtlMs, parsePositiveInteger } from './runtime/validation';
-import { getRedisRuntime } from './runtime/connection';
+import { getRedisRuntime, getStreamRedisRuntime } from './runtime/connection';
 import {
   FiniteNumberSchema,
   NonNegativeSafeIntegerSchema,
   PositiveSafeIntegerSchema
 } from './runtime/schema';
 import { z } from 'zod';
-import type { RedisCacheLogger, RedisClient, RedisMemoryInfo } from './types';
+import type { RedisCacheLogger, RedisClient, RedisMemoryInfo, RedisStreamEntry } from './types';
 
 export type { RedisMemoryInfo, RedisStreamEntry } from './types';
 
@@ -31,6 +31,12 @@ type RedisSubscriberClient = Pick<RedisClient, 'on' | 'subscribe'> &
 
 export type RedisChannelSubscription = {
   ready: Promise<void>;
+  close: () => Promise<void>;
+};
+
+export type RedisDynamicChannelSubscription = {
+  subscribe: (channel: RedisLogicalKey) => Promise<void>;
+  unsubscribe: (channel: RedisLogicalKey) => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -991,6 +997,329 @@ export class RedisCacheAdapter {
     });
   };
 
+  /** 非阻塞批量 XREAD 多个 Stream；遇到 Redis Cluster CROSSSLOT 时自动降级为单 key 并发 XREAD。 */
+  readStreamsNonBlocking = ({
+    streams,
+    count
+  }: {
+    streams: ReadonlyArray<{ key: RedisLogicalKey; cursor: string }>;
+    count: number;
+  }) => {
+    const operation = 'stream.readBatch';
+    const parsedCount = parsePositiveInteger({ value: count, operation, field: 'count' });
+    if (streams.length === 0) {
+      return Promise.resolve(new Map<RedisLogicalKey, RedisStreamEntry[]>());
+    }
+
+    const physicalEntries: Array<{
+      logicalKey: RedisLogicalKey;
+      physicalKey: string;
+      cursor: string;
+    }> = [];
+    const seenPhysical = new Set<string>();
+    const physicalToLogical = new Map<string, RedisLogicalKey>();
+
+    for (const item of streams) {
+      if (typeof item.cursor !== 'string' || item.cursor.length === 0) {
+        throw new RedisInvalidArgumentError({
+          operation,
+          message: 'stream cursor must be a non-empty string'
+        });
+      }
+      const physicalKey = toPhysicalRedisKey(item.key);
+      if (seenPhysical.has(physicalKey)) {
+        continue;
+      }
+      seenPhysical.add(physicalKey);
+      physicalToLogical.set(physicalKey, item.key);
+      physicalEntries.push({
+        logicalKey: item.key,
+        physicalKey,
+        cursor: item.cursor
+      });
+    }
+
+    const parseBatchResult = (rawResult: unknown) => {
+      const output = new Map<RedisLogicalKey, RedisStreamEntry[]>();
+      if (rawResult === null) return output;
+      if (!Array.isArray(rawResult)) {
+        throw new RedisInvalidResponseError({
+          operation,
+          message: 'Redis XREAD returned an unsupported response'
+        });
+      }
+
+      for (const streamResult of rawResult) {
+        if (
+          !Array.isArray(streamResult) ||
+          streamResult.length !== 2 ||
+          typeof streamResult[0] !== 'string'
+        ) {
+          throw new RedisInvalidResponseError({
+            operation,
+            message: 'Redis XREAD stream entry returned an unsupported response'
+          });
+        }
+        const logicalKey = physicalToLogical.get(streamResult[0]);
+        if (logicalKey === undefined) {
+          throw new RedisInvalidResponseError({
+            operation,
+            message: 'Redis XREAD returned an unexpected stream key'
+          });
+        }
+        output.set(logicalKey, parseStreamEntries({ operation, rawEntries: streamResult[1] }));
+      }
+      return output;
+    };
+
+    const readSubset = async (
+      subset: ReadonlyArray<{
+        logicalKey: RedisLogicalKey;
+        physicalKey: string;
+        cursor: string;
+      }>
+    ) => {
+      const keys = subset.map((item) => item.physicalKey);
+      const cursors = subset.map((item) => item.cursor);
+      const rawResult = await this.getCommandClient().call(
+        'XREAD',
+        'COUNT',
+        parsedCount,
+        'STREAMS',
+        ...keys,
+        ...cursors
+      );
+      return parseBatchResult(rawResult);
+    };
+
+    return this.operationExecutor.read({
+      operation,
+      execute: async () => {
+        try {
+          return await readSubset(physicalEntries);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // Redis Cluster 下多 Stream 跨槽位时降级为单 key 并行 XREAD，保证业务侧无感兼容。
+          if (physicalEntries.length > 1 && message.toUpperCase().includes('CROSSSLOT')) {
+            const perStreamResults = await Promise.all(
+              physicalEntries.map((entry) => readSubset([entry]))
+            );
+            const merged = new Map<RedisLogicalKey, RedisStreamEntry[]>();
+            for (const part of perStreamResults) {
+              for (const [key, entries] of part) {
+                merged.set(key, entries);
+              }
+            }
+            return merged;
+          }
+          throw error;
+        }
+      }
+    });
+  };
+
+  /**
+   * 创建支持动态增删频道的单连接 Pub/Sub 订阅器（供进程级 WorkflowStreamMux 按活跃 runId 精确订阅）。
+   *
+   * 对同一频道的 subscribe/unsubscribe 串行排队，确保 `await subscribe(ch)` 返回时
+   * Redis 侧已完成 SUBSCRIBE 确认，从而与后续 XRANGE 追平构成无丢失窗口。
+   */
+  createDynamicChannelSubscriber = ({
+    onMessage,
+    onReconnect,
+    logger
+  }: {
+    onMessage: (event: { channel: RedisLogicalKey; message: string }) => Promise<void> | void;
+    onReconnect?: () => Promise<void> | void;
+    logger?: RedisCacheLogger<'warn' | 'error'>;
+  }): RedisDynamicChannelSubscription => {
+    const createSubscriber =
+      this.createSubscriberConnection ?? (() => getRedisRuntime().createSubscriberConnection());
+    const releaseSubscriber =
+      this.releaseConnection ??
+      ((subscriber: RedisSubscriberClient) =>
+        getRedisRuntime().releaseConnection(subscriber as RedisClient));
+    const client = createSubscriber();
+
+    const desiredChannels = new Map<string, RedisLogicalKey>();
+    const subscribedChannels = new Set<string>();
+    const channelQueues = new Map<string, Promise<void>>();
+
+    let stopped = false;
+    let hasEverSubscribed = false;
+    let sawDisconnect = false;
+    let closePromise: Promise<void> | undefined;
+
+    const invokeSafe = (label: string, callback: () => Promise<void> | void) => {
+      try {
+        void Promise.resolve(callback()).catch((error) => {
+          logger?.error(`Redis dynamic pubsub ${label} failed`, { error });
+        });
+      } catch (error) {
+        logger?.error(`Redis dynamic pubsub ${label} failed`, { error });
+      }
+    };
+
+    const detachListener = (event: string, listener: (...args: any[]) => void) => {
+      if (typeof client.off === 'function') {
+        client.off(event, listener);
+      } else {
+        client.removeListener?.(event, listener);
+      }
+    };
+
+    const handleMessage = (rawChannel: unknown, rawMessage: unknown) => {
+      if (stopped || typeof rawChannel !== 'string' || typeof rawMessage !== 'string') {
+        return;
+      }
+      const logicalChannel = desiredChannels.get(rawChannel);
+      if (logicalChannel === undefined) {
+        return;
+      }
+      invokeSafe('message handler', () =>
+        onMessage({ channel: logicalChannel, message: rawMessage })
+      );
+    };
+
+    const handleDisconnect = () => {
+      if (!stopped && hasEverSubscribed) {
+        sawDisconnect = true;
+      }
+    };
+
+    const handleReady = () => {
+      if (stopped || !hasEverSubscribed || !sawDisconnect) {
+        return;
+      }
+      sawDisconnect = false;
+      if (onReconnect !== undefined) {
+        invokeSafe('reconnect handler', onReconnect);
+      }
+    };
+
+    client.on('message', handleMessage);
+    client.on('close', handleDisconnect);
+    client.on('reconnecting', handleDisconnect);
+    client.on('ready', handleReady);
+
+    const enqueueChannelOp = (physicalKey: string, task: () => Promise<void>) => {
+      const previous = channelQueues.get(physicalKey) ?? Promise.resolve();
+      const next = previous.catch(() => undefined).then(task);
+      const cleanup = next.finally(() => {
+        if (channelQueues.get(physicalKey) === cleanup) {
+          channelQueues.delete(physicalKey);
+        }
+      });
+      // 防止 next 拒绝时 cleanup 派生 Promise 触发 UnhandledRejection；真实错误继续通过 return next 向上抛出。
+      cleanup.catch(() => undefined);
+      channelQueues.set(physicalKey, cleanup);
+      return next;
+    };
+
+    const DYNAMIC_SUBSCRIBE_TIMEOUT_MS = 5_000;
+
+    return {
+      subscribe: (channel) => {
+        if (stopped) {
+          return Promise.reject(new Error('Redis dynamic channel subscriber is closed'));
+        }
+        const physicalKey = toPhysicalRedisKey(channel);
+        desiredChannels.set(physicalKey, channel);
+        return enqueueChannelOp(physicalKey, async () => {
+          if (stopped || !desiredChannels.has(physicalKey) || subscribedChannels.has(physicalKey)) {
+            return;
+          }
+          let timedOut = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const subscribeTask = Promise.resolve(client.subscribe(physicalKey));
+          try {
+            await Promise.race([
+              subscribeTask,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  timedOut = true;
+                  reject(
+                    new Error(
+                      `Redis dynamic SUBSCRIBE timed out after ${DYNAMIC_SUBSCRIBE_TIMEOUT_MS}ms`
+                    )
+                  );
+                }, DYNAMIC_SUBSCRIBE_TIMEOUT_MS);
+                timer.unref?.();
+              })
+            ]);
+          } catch (error) {
+            if (timedOut) {
+              // 若超时的 SUBSCRIBE 稍后在网络恢复时落地，而该频道已被取消或订阅器已关闭，立即补发 UNSUBSCRIBE 防频道泄漏。
+              desiredChannels.delete(physicalKey);
+              void subscribeTask
+                .then(() => {
+                  if (stopped || !desiredChannels.has(physicalKey)) {
+                    return client.unsubscribe?.(physicalKey);
+                  }
+                  subscribedChannels.add(physicalKey);
+                  hasEverSubscribed = true;
+                  return undefined;
+                })
+                .catch(() => undefined);
+            }
+            throw error;
+          } finally {
+            if (timer !== undefined) {
+              clearTimeout(timer);
+            }
+          }
+
+          if (stopped || !desiredChannels.has(physicalKey)) {
+            await client.unsubscribe?.(physicalKey).catch(() => undefined);
+            return;
+          }
+          subscribedChannels.add(physicalKey);
+          hasEverSubscribed = true;
+        });
+      },
+      unsubscribe: (channel) => {
+        const physicalKey = toPhysicalRedisKey(channel);
+        desiredChannels.delete(physicalKey);
+        if (stopped) {
+          return Promise.resolve();
+        }
+        return enqueueChannelOp(physicalKey, async () => {
+          if (stopped || desiredChannels.has(physicalKey) || !subscribedChannels.has(physicalKey)) {
+            return;
+          }
+          try {
+            await client.unsubscribe?.(physicalKey);
+          } finally {
+            subscribedChannels.delete(physicalKey);
+          }
+        });
+      },
+      close: () => {
+        closePromise ??= (async () => {
+          stopped = true;
+          detachListener('message', handleMessage);
+          detachListener('close', handleDisconnect);
+          detachListener('reconnecting', handleDisconnect);
+          detachListener('ready', handleReady);
+
+          const activeChannels = Array.from(subscribedChannels);
+          desiredChannels.clear();
+          subscribedChannels.clear();
+
+          if (activeChannels.length > 0) {
+            try {
+              await client.unsubscribe?.(...activeChannels);
+            } catch {
+              // 连接释放期间忽略取消订阅失败，由 releaseSubscriber 统一回收连接。
+            }
+          }
+          await releaseSubscriber(client);
+        })();
+        return closePromise;
+      }
+    };
+  };
+
   /**
    * 创建请求级 blocking reader。连接只在 reader 生命周期内存在，close 幂等且由调用方
    * 的 finally 触发；reader 不向上层暴露 raw ioredis client。
@@ -1280,6 +1609,18 @@ export const redisCacheAdapter = new RedisCacheAdapter({
   createBlockingConnection: () => getRedisRuntime().createBlockingConnection(),
   createSubscriberConnection: () => getRedisRuntime().createSubscriberConnection(),
   releaseConnection: (client) => getRedisRuntime().releaseConnection(client as RedisClient)
+});
+
+/**
+ * 工作流流式通道专用 Cache adapter。
+ *
+ * 配置了独立 `STREAM_REDIS_URL` 时路由至独立流式 Redis；未配置时自动复用默认 Redis Runtime。
+ */
+export const streamRedisCacheAdapter = new RedisCacheAdapter({
+  getCommandClient: () => getStreamRedisRuntime().getCommandConnection(),
+  createBlockingConnection: () => getStreamRedisRuntime().createBlockingConnection(),
+  createSubscriberConnection: () => getStreamRedisRuntime().createSubscriberConnection(),
+  releaseConnection: (client) => getStreamRedisRuntime().releaseConnection(client as RedisClient)
 });
 
 export {

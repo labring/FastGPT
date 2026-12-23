@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createSchema } from 'zod-openapi';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { openApiDocumentOptions } from '@fastgpt/global/openapi/generation';
+import { WorkflowBuilderVersionLoadResponseSchema } from '@fastgpt/global/openapi/core/workflow/builder/api';
+import { WORKFLOW_DOCUMENT_SCHEMA_VERSION } from '@fastgpt/global/core/workflow/type/document';
 import {
   getWorkflowBuilderErrorLog,
   getWorkflowBuilderVersionDisplayState,
@@ -11,9 +16,10 @@ import {
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import type {
-  WorkflowBuilderVersion,
-  WorkflowBuilderPreviewInteractive
+import {
+  WorkflowBuilderPreviewActionSchema,
+  type WorkflowBuilderVersion,
+  type WorkflowBuilderPreviewInteractive
 } from '@fastgpt/global/core/workflow/builder/type';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 
@@ -332,5 +338,70 @@ describe('getWorkflowBuilderVersionDisplayState', () => {
         now: new Date('2026-08-13T10:00:00.000Z').getTime()
       })
     ).toBe('expired');
+  });
+});
+
+describe('Workflow Builder enum boundaries', () => {
+  const validLoadPayload = {
+    versionNo: 1,
+    document: {
+      schemaVersion: WORKFLOW_DOCUMENT_SCHEMA_VERSION,
+      app: {},
+      nodes: [],
+      executionEdges: [],
+      chatConfig: {}
+    },
+    checksum: `sha256:${'a'.repeat(64)}`,
+    source: 'sandbox'
+  };
+
+  it('keeps WorkflowBuilderPreviewActionSchema strict for interactive decisions', () => {
+    for (const action of ['confirm', 'revise', 'cancel'] as const) {
+      expect(WorkflowBuilderPreviewActionSchema.parse(action)).toBe(action);
+    }
+    for (const invalid of ['approve', UNKNOWN_ENUM_VALUE, '', null, undefined, 123]) {
+      expect(WorkflowBuilderPreviewActionSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('degrades unknown non-empty version load source to unknown, strips extra fields, and rejects missing/empty source', () => {
+    expect(WorkflowBuilderVersionLoadResponseSchema.parse(validLoadPayload).source).toBe('sandbox');
+    expect(
+      WorkflowBuilderVersionLoadResponseSchema.parse({ ...validLoadPayload, source: 's3' }).source
+    ).toBe('s3');
+
+    const futurePayload = WorkflowBuilderVersionLoadResponseSchema.parse({
+      ...validLoadPayload,
+      source: 'oss',
+      extraServerField: 'ignored-without-strict'
+    });
+    expect(futurePayload.source).toBe(UNKNOWN_ENUM_VALUE);
+    expect(futurePayload).not.toHaveProperty('extraServerField');
+
+    for (const badSource of [undefined, null, '', 123, {}]) {
+      const parsed = WorkflowBuilderVersionLoadResponseSchema.safeParse({
+        ...validLoadPayload,
+        source: badSource
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues[0]?.path).toEqual(['source']);
+      }
+    }
+
+    const { schema: outputSchema } = createSchema(WorkflowBuilderVersionLoadResponseSchema, {
+      io: 'output',
+      opts: openApiDocumentOptions
+    });
+    if ('$ref' in outputSchema) {
+      throw new Error('Expected inline response schema');
+    }
+    expect(outputSchema.required).toEqual(
+      expect.arrayContaining(['versionNo', 'document', 'checksum', 'source'])
+    );
+    expect(outputSchema.properties?.source).toMatchObject({
+      type: 'string',
+      enum: ['sandbox', 's3', UNKNOWN_ENUM_VALUE]
+    });
   });
 });

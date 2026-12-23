@@ -8,6 +8,7 @@ import {
   PublishChannelReadSchema,
   WechatAppSchema,
   WechatConnectionErrorReadSchema,
+  type OutLinkEditType,
   type OutLinkSchemaType as CoreOutLinkSchemaType,
   type OutlinkAppType,
   type PlaygroundVisibilityConfigType
@@ -31,6 +32,8 @@ import { normalizeArrayResponse } from '@/web/common/api/readBoundary';
 
 type OutLinkCreateRequestBodyType = z.input<typeof OutLinkCreateBodySchema>;
 type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
+type TypedOutLinkListItem<T extends OutlinkAppType> = CoreOutLinkSchemaType<T> &
+  Pick<OutLinkListResponseType[number], 'sourceMember'>;
 
 type LegacyOutLinkCreateBodyType =
   | Omit<
@@ -44,7 +47,7 @@ export function createShareChat(data: LegacyOutLinkCreateBodyType) {
     url: `/support/outLink/create`,
     data: {
       ...data,
-      allowAnonymous: true
+      ...(data.type === PublishChannelEnum.share ? { allowAnonymous: true } : {})
     }
   });
 }
@@ -65,10 +68,10 @@ export function getShareChatList(
 ): Promise<OutLinkListResponseType>;
 export function getShareChatList<T extends OutlinkAppType>(
   data: OutLinkListRequestQueryType
-): Promise<CoreOutLinkSchemaType<T>[]>;
+): Promise<TypedOutLinkListItem<T>[]>;
 export async function getShareChatList(
   data: OutLinkListRequestQueryType
-): Promise<OutLinkListResponseType | CoreOutLinkSchemaType<OutlinkAppType>[]> {
+): Promise<OutLinkListResponseType | TypedOutLinkListItem<OutlinkAppType>[]> {
   const list = await GET<OutLinkListResponseType>({ url: `/support/outLink/list`, params: data });
 
   const normalizeWechatListApp = (app: unknown): WechatOutLinkListItemType['app'] => {
@@ -114,9 +117,28 @@ export function delShareChatById(id: OutLinkDeleteQueryType['id']) {
   return DELETE<OutLinkDeleteResponseType>({ url: `/support/outLink/delete?id=${id}` });
 }
 
-// update a shareChat
-export function updateShareChat(data: OutLinkUpdateRequestBodyType) {
-  return PUT<OutLinkUpdateResponseType>({ url: `/support/outLink/update`, data });
+/** 对比编辑前的展示值，避免仅改名称或积分时把历史 QPM 的展示兜底写回数据库。 */
+export function updateShareChat(
+  { limit, ...data }: Omit<OutLinkUpdateRequestBodyType, 'limit'> & Pick<OutLinkEditType, 'limit'>,
+  initial: OutLinkEditType['limit']
+) {
+  const changes: NonNullable<OutLinkUpdateRequestBodyType['limit']> = {};
+  if (limit?.QPM !== undefined && limit.QPM !== initial?.QPM) changes.QPM = limit.QPM;
+  if (limit?.maxUsagePoints !== undefined && limit.maxUsagePoints !== initial?.maxUsagePoints) {
+    changes.maxUsagePoints = limit.maxUsagePoints;
+  }
+  if (limit?.hookUrl !== undefined && limit.hookUrl !== (initial?.hookUrl ?? '')) {
+    changes.hookUrl = limit.hookUrl;
+  }
+  if (limit?.expiredTime !== undefined) {
+    // 日期控件清空时返回无效日期，toJSON 将它转为更新契约中的 null。
+    const current = new Date(limit.expiredTime).toJSON();
+    const previous =
+      initial?.expiredTime === undefined ? null : new Date(initial.expiredTime).toJSON();
+    if (current !== previous) changes.expiredTime = current;
+  }
+
+  return putShareChat(Object.keys(changes).length ? { ...data, limit: changes } : data);
 }
 
 export function getPlaygroundVisibilityConfig(data: GetPlaygroundVisibilityConfigParamsType) {

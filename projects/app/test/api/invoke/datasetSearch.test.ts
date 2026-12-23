@@ -101,10 +101,10 @@ describe('POST /api/invoke/dataset/search', () => {
       scope: { datasetIds: [DATASET_ID] },
       query: { text: 'FastGPT plugin', imageKeys: [] },
       retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-      rerank: { enabled: false },
       queryExtension: { enabled: false },
       result: { topk: 20, similarity: 0 }
     });
+    expect(call.params.rerank).toBeUndefined();
     expect(call.session).toMatchObject({
       teamId: 'team-1',
       tmbId: 'member-1',
@@ -124,6 +124,24 @@ describe('POST /api/invoke/dataset/search', () => {
         usingSimilarityFilter: true,
         usingReRank: false
       }
+    });
+  });
+
+  it('passes explicit rerank: { enabled: false } through to the invoke search service', async () => {
+    const token = createToken();
+
+    await callApi({
+      token,
+      body: {
+        scope: { datasetIds: [DATASET_ID] },
+        query: { text: 'FastGPT plugin' },
+        rerank: { enabled: false }
+      }
+    });
+
+    expect(mocks.searchDatasetForInvoke).toHaveBeenCalledTimes(1);
+    expect(mocks.searchDatasetForInvoke.mock.calls[0][0].params).toMatchObject({
+      rerank: { enabled: false }
     });
   });
 

@@ -1,23 +1,19 @@
-import { strictEnum } from '../../../../common/zod/enum';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { BoolSchema, IntSchema, NumSchema, optionalEmptyToUndefined } from '../../../../common/zod';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import {
   StandardSubLevelReadSchema,
+  StandardSubLevelWriteSchema,
   PlanLevelFormatSchema,
-  SubscriptionTypeSchema
+  SubTypeWriteSchema
 } from '../../../../support/wallet/sub/type';
-import { SubTypeEnum, StandardSubLevelEnum } from '../../../../support/wallet/sub/constants';
-
-const StandardSubLevelWriteSchema = strictEnum(StandardSubLevelEnum, {
-  reason: '管理端新增和编辑必须指定可签发的套餐等级'
-});
+import { SubTypeEnum } from '../../../../support/wallet/sub/constants';
 
 export const PlanItemSchema = z.object({
   id: ObjectIdSchema.meta({ description: '订阅ID' }),
   teamId: ObjectIdSchema.meta({ description: '团队ID' }),
-  type: SubscriptionTypeSchema.meta({ description: '套餐类型' }),
+  type: SubTypeWriteSchema.meta({ description: '套餐类型' }),
   level: StandardSubLevelReadSchema.optional().meta({ description: '套餐等级' }),
   totalPoints: z.number().optional().meta({ description: '总积分' }),
   surplusPoints: z.number().optional().meta({ description: '剩余积分' }),

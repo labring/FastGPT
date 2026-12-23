@@ -22,6 +22,7 @@ import { MilvusCtrl } from './milvus';
 import { MongoVectorCtrl } from './mongo';
 import { getFullTextAdapter } from './fullText/controller';
 import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../logger';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 
@@ -84,11 +85,35 @@ export const initVectorStore = async (hooks: VectorStoreHooks = {}) => {
       });
   }
 };
+const normalizeRecallScope = <
+  T extends {
+    teamId: string;
+    datasetIds: string[];
+    forbidCollectionIdList: string[];
+    filterCollectionIdList?: string[];
+  }
+>(
+  props: T
+): T => ({
+  ...props,
+  teamId: normalizeEntityId(String(props.teamId)),
+  datasetIds: props.datasetIds.map((id) => normalizeEntityId(String(id))),
+  forbidCollectionIdList: props.forbidCollectionIdList.map((id) => normalizeEntityId(String(id))),
+  ...(props.filterCollectionIdList !== undefined
+    ? {
+        filterCollectionIdList: props.filterCollectionIdList.map((id) =>
+          normalizeEntityId(String(id))
+        )
+      }
+    : {})
+});
+
 /**
  * 所有向量库召回共用跨实例并发额度；每次数据库重试都重新获取额度并读取最新配置。
  * 未配置并发上限时直接召回；lease 协调错误直接上抛，避免重复排队加重过载。
  */
 export const recallFromVectorStore: VectorControllerType['embRecall'] = async (props) => {
+  const normalizedProps = normalizeRecallScope(props);
   const result = await retryFn(() =>
     trackVectorRecallLease({
       runWithLease: (fn) =>
@@ -100,7 +125,7 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
           renewIntervalMs: 10_000,
           fn
         }),
-      runRecall: () => Vector.embRecall(props)
+      runRecall: () => Vector.embRecall(normalizedProps)
     })
   );
 
@@ -109,8 +134,10 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
 };
 
 /** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，重试由控制层统一包装。 */
-export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) =>
-  retryFn(() => getVectorController().fullTextRecall(props));
+export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) => {
+  const normalizedProps = normalizeRecallScope(props);
+  return retryFn(() => getVectorController().fullTextRecall(normalizedProps));
+};
 
 type DatasetVectorInput = string | GetVectorsProps['inputs'][number];
 
@@ -122,13 +149,21 @@ const invalidateVectorCounts = async ({
   teamId: string;
   datasetIds: string[];
 }) => {
+  const normalizedTeamId = normalizeEntityId(String(teamId));
   await Promise.all([
-    vectorCountCache.invalidate({ teamId: String(teamId) }),
-    ...[...new Set(datasetIds.map(String))].map((datasetId) =>
-      vectorCountCache.invalidate({ teamId: String(teamId), datasetId })
+    vectorCountCache.invalidate({ teamId: normalizedTeamId }),
+    ...[...new Set(datasetIds.map((id) => normalizeEntityId(String(id))))].map((datasetId) =>
+      vectorCountCache.invalidate({ teamId: normalizedTeamId, datasetId })
     )
   ]);
 };
+
+const normalizeCollectionScope = <T extends VectorCollectionScope>(props: T): T => ({
+  ...props,
+  teamId: normalizeEntityId(String(props.teamId)),
+  datasetId: normalizeEntityId(String(props.datasetId)),
+  collectionId: normalizeEntityId(String(props.collectionId))
+});
 
 /**
  * 统一写入知识库索引向量。
@@ -171,8 +206,9 @@ export const insertDatasetDataVector = async ({
   // 适配器先校验、分词和准备写入。只有完成登记后的错误才可能涉及已落盘的向量。
   let registered = false;
   let insertIds: string[];
+  const normalizedProps = normalizeCollectionScope(props);
   try {
-    ({ insertIds } = await Vector.insert({ ...props, vectors }, async () => {
+    ({ insertIds } = await Vector.insert({ ...normalizedProps, vectors }, async () => {
       await beforeInsert();
       registered = true;
     }));
@@ -188,7 +224,10 @@ export const insertDatasetDataVector = async ({
     throw new VectorInsertOutcomeUnknownError(cause);
   }
 
-  await invalidateVectorCounts({ teamId: props.teamId, datasetIds: [props.datasetId] });
+  await invalidateVectorCounts({
+    teamId: normalizedProps.teamId,
+    datasetIds: [normalizedProps.datasetId]
+  });
 
   return {
     tokens,
@@ -200,13 +239,17 @@ export const listVectorRows: VectorControllerType['listVectorRows'] = (props) =>
   Vector.listVectorRows(props);
 
 export const listVectorIds: VectorControllerType['listVectorIds'] = (props) =>
-  Vector.listVectorIds(props);
+  Vector.listVectorIds(normalizeCollectionScope(props));
 
 /** 精确回收任务必须把全部归属条件传给物理存储。 */
 export const deleteScopedVectors = async (props: VectorCollectionScope & { idList: string[] }) => {
   if (!props.idList.length) throw new Error('Vector deletion requires IDs');
-  await Vector.delete(props);
-  await invalidateVectorCounts({ teamId: props.teamId, datasetIds: [props.datasetId] });
+  const normalizedProps = normalizeCollectionScope(props);
+  await Vector.delete(normalizedProps);
+  await invalidateVectorCounts({
+    teamId: normalizedProps.teamId,
+    datasetIds: [normalizedProps.datasetId]
+  });
 };
 
 const pendingVectorCounts = new Map<string, Promise<number>>();
@@ -261,7 +304,7 @@ const getCachedVectorCount = async (
 
 /** 团队总数沿用原有缓存优先策略。 */
 export const getVectorCountByTeamId = (teamId: string) =>
-  getCachedVectorCount({ teamId: String(teamId) });
+  getCachedVectorCount({ teamId: normalizeEntityId(String(teamId)) });
 
 /**
  * 团队及知识库总数共用缓存；集合级和全局统计直接查询。
@@ -271,11 +314,21 @@ export const getVectorCount = (
   props: GetVectorCountPropsType,
   options: { refresh?: boolean; notifyDatasetCounted?: boolean } = {}
 ) => {
-  if (!props.teamId || props.collectionId) return Vector.getVectorCount(props);
+  const normalizedProps: GetVectorCountPropsType = {
+    ...(props.teamId !== undefined ? { teamId: normalizeEntityId(String(props.teamId)) } : {}),
+    ...(props.datasetId !== undefined
+      ? { datasetId: normalizeEntityId(String(props.datasetId)) }
+      : {}),
+    ...(props.collectionId !== undefined
+      ? { collectionId: normalizeEntityId(String(props.collectionId)) }
+      : {})
+  };
+  if (!normalizedProps.teamId || normalizedProps.collectionId)
+    return Vector.getVectorCount(normalizedProps);
   return getCachedVectorCount(
     {
-      teamId: String(props.teamId),
-      ...(props.datasetId ? { datasetId: String(props.datasetId) } : {})
+      teamId: normalizedProps.teamId,
+      ...(normalizedProps.datasetId ? { datasetId: normalizedProps.datasetId } : {})
     },
     options
   );

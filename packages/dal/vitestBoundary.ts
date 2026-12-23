@@ -31,6 +31,17 @@ export const blockPrivateDalRepoImports = () => ({
     }
   }),
   resolveId: (source: string, importer?: string) => {
+    // 放行 Vitest / V8 Coverage 通过虚拟入口（undefined 或 <root>/index.html）对仓库内绝对路径文件的重映射解析，
+    // 避免 coverage 误报数百条 RollupError 并丢失私有实现文件覆盖率。
+    const isSyntheticEntryImporter = importer === undefined || importer.endsWith('/index.html');
+    if (
+      isSyntheticEntryImporter &&
+      !source.startsWith(BLOCKED_PRIVATE_DAL_REPO_PREFIX) &&
+      (source.startsWith('/') || source.startsWith('file://'))
+    ) {
+      return null;
+    }
+
     const blockedSpecifier = source.startsWith(BLOCKED_PRIVATE_DAL_REPO_PREFIX)
       ? source.slice(BLOCKED_PRIVATE_DAL_REPO_PREFIX.length)
       : isBlockedPrivateDalRepoImport({ source, importer })

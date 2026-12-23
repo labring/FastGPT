@@ -1,18 +1,39 @@
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import { IntSchema, NumSchema } from '../../../../common/zod';
+import {
+  IntSchema,
+  NumSchema,
+  optionalEmptyToUndefined,
+  optionalNullToUndefined
+} from '../../../../common/zod';
 import {
   BillTypeEnum,
   BillStatusEnum,
   BillPayWayEnum
 } from '../../../../support/wallet/bill/constants';
 import {
+  BillPayWayReadSchema,
+  BillPayWayWriteSchema,
+  BillStatusReadSchema,
+  BillTypeReadSchema,
+  BillTypeWriteSchema
+} from '../../../../support/wallet/bill/type';
+import {
   StandardSubLevelEnum,
   SubModeEnum,
   SubTypeEnum
 } from '../../../../support/wallet/sub/constants';
+import {
+  OptionalStandardSubLevelReadSchema,
+  StandardSubLevelReadSchema,
+  StandardSubLevelWriteSchema,
+  SubModeReadSchema,
+  SubModeWriteSchema,
+  SubTypeReadSchema
+} from '../../../../support/wallet/sub/type';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
+import { CouponTypeReadSchema } from '../../../../support/wallet/sub/coupon/type';
 
 /* ============================================================================
  * API: 钱包订单相关接口
@@ -24,16 +45,22 @@ import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants'
 
 const BillMetadataSchema = z
   .object({
-    payWay: z.enum(BillPayWayEnum).meta({ example: BillPayWayEnum.wx, description: '支付方式' }),
-    subMode: z
-      .enum(SubModeEnum)
-      .optional()
-      .meta({ example: SubModeEnum.month, description: '订阅周期' }),
-    standSubLevel: z.enum(StandardSubLevelEnum).optional().meta({
+    payWay: BillPayWayReadSchema.optional().meta({
+      example: BillPayWayEnum.wx,
+      description: '支付方式'
+    }),
+    subMode: SubModeReadSchema.optional().meta({
+      example: SubModeEnum.month,
+      description: '订阅周期'
+    }),
+    standSubLevel: StandardSubLevelReadSchema.optional().meta({
       example: StandardSubLevelEnum.basic,
       description: '标准套餐等级'
     }),
-    month: NumSchema.nonnegative().optional().meta({ example: 1, description: '订阅月数' }),
+    month: optionalEmptyToUndefined(NumSchema.nonnegative()).meta({
+      example: 1,
+      description: '订阅月数'
+    }),
     datasetSize: IntSchema.optional().meta({ example: 10, description: '数据集容量' }),
     extraPoints: NumSchema.nonnegative()
       .optional()
@@ -50,6 +77,7 @@ const BillMetadataSchema = z
     grantedPlanCount: IntSchema.optional().meta({ example: 1, description: '赠送套餐数' })
   })
   .catchall(z.unknown())
+  .transform(({ wecomLicense: _internalWecomLicense, ...rest }) => rest)
   .meta({
     example: { payWay: BillPayWayEnum.wx, month: 1 },
     description: '订单业务元数据'
@@ -69,12 +97,11 @@ export const BillItemSchema = z
       description: '订单创建时间'
     }),
     orderId: z.string().meta({ example: 'a1b2c3d4e5f6g7h8i9j0', description: '订单号' }),
-    status: z
-      .enum(BillStatusEnum)
-      .meta({ example: BillStatusEnum.SUCCESS, description: '订单状态' }),
-    type: z
-      .enum(BillTypeEnum)
-      .meta({ example: BillTypeEnum.standSubPlan, description: '订单类型' }),
+    status: BillStatusReadSchema.meta({ example: BillStatusEnum.SUCCESS, description: '订单状态' }),
+    type: BillTypeReadSchema.meta({
+      example: BillTypeEnum.standSubPlan,
+      description: '订单类型'
+    }),
     price: NumSchema.meta({ example: 9900, description: '订单金额，单位为系统内部金额单位' }),
     couponId: ObjectIdSchema.optional().meta({
       example: '68ee0bd23d17260b7829b138',
@@ -82,8 +109,11 @@ export const BillItemSchema = z
     }),
     hasInvoice: z.boolean().optional().meta({ example: false, description: '是否已开具发票' }),
     metadata: BillMetadataSchema,
-    paidAmount: NumSchema.optional().meta({ example: 99, description: '实际支付金额' }),
-    refundData: z.record(z.string(), z.unknown()).optional().meta({
+    paidAmount: optionalEmptyToUndefined(NumSchema).meta({
+      example: 99,
+      description: '实际支付金额'
+    }),
+    refundData: optionalNullToUndefined(z.record(z.string(), z.unknown())).meta({
       description: '退款信息'
     })
   })
@@ -93,7 +123,7 @@ export type BillItemType = z.infer<typeof BillItemSchema>;
 // Bill list
 export const BillListQuerySchema = createPaginationSchema({
   type: z
-    .union([z.enum(BillTypeEnum), z.literal('other')])
+    .union([BillTypeWriteSchema, z.literal('other')])
     .optional()
     .meta({
       example: BillTypeEnum.standSubPlan,
@@ -122,21 +152,23 @@ export const BillDetailResponseSchema = BillItemSchema.extend({
   couponDetail: z
     .object({
       key: z.string().meta({ example: 'coupon-key', description: '兑换码' }),
-      type: z
-        .enum(CouponTypeEnum)
-        .meta({ example: CouponTypeEnum.activity, description: '兑换码类型' }),
+      type: CouponTypeReadSchema.meta({
+        example: CouponTypeEnum.activity,
+        description: '兑换码类型'
+      }),
       subscriptions: z
         .array(
           z
             .object({
-              type: z
-                .enum(SubTypeEnum)
-                .meta({ example: SubTypeEnum.standard, description: '权益类型' }),
+              type: SubTypeReadSchema.meta({
+                example: SubTypeEnum.standard,
+                description: '权益类型'
+              }),
               durationDay: IntSchema.meta({ example: 30, description: '权益时长，单位天' }),
               totalPoints: NumSchema.nonnegative()
                 .optional()
                 .meta({ example: 10000.5, description: '赠送积分数，支持小数' }),
-              level: z.enum(StandardSubLevelEnum).optional().meta({
+              level: OptionalStandardSubLevelReadSchema.meta({
                 example: StandardSubLevelEnum.basic,
                 description: '标准套餐等级'
               }),
@@ -164,11 +196,11 @@ export const CreateStandPlanBillSchema = z
       example: BillTypeEnum.standSubPlan,
       description: '订单类型：标准订阅套餐'
     }),
-    level: z.enum(StandardSubLevelEnum).meta({
+    level: StandardSubLevelWriteSchema.meta({
       example: StandardSubLevelEnum.basic,
       description: '标准订阅等级'
     }),
-    subMode: z.enum(SubModeEnum).meta({ example: SubModeEnum.month, description: '订阅周期' }),
+    subMode: SubModeWriteSchema.meta({ example: SubModeEnum.month, description: '订阅周期' }),
     discountCouponId: ObjectIdSchema.optional().meta({
       example: '68ee0bd23d17260b7829b138',
       description: '优惠券 ID'
@@ -213,7 +245,7 @@ export type CreateBillPropsType = z.infer<typeof CreateBillPropsSchema>;
 
 export const UpdatePaymentPropsSchema = z.object({
   billId: ObjectIdSchema.meta({ example: '68ee0bd23d17260b7829b137', description: '订单 ID' }),
-  payWay: z.enum(BillPayWayEnum).meta({ example: BillPayWayEnum.wx, description: '支付方式' })
+  payWay: BillPayWayWriteSchema.meta({ example: BillPayWayEnum.wx, description: '支付方式' })
 });
 export type UpdatePaymentPropsType = z.infer<typeof UpdatePaymentPropsSchema>;
 
@@ -242,13 +274,13 @@ export const CreateBillResponseSchema = UpdateBillResponseSchema.safeExtend({
     description: '订单 ID，企微支付时为空'
   }),
   readPrice: NumSchema.min(0).meta({ example: 99, description: '实际支付价格' }),
-  payment: z.enum(BillPayWayEnum).meta({ example: BillPayWayEnum.wx, description: '支付方式' })
+  payment: BillPayWayReadSchema.meta({ example: BillPayWayEnum.wx, description: '支付方式' })
 }).meta({ description: '创建订单响应' });
 export type CreateBillResponseType = z.infer<typeof CreateBillResponseSchema>;
 
 // Check pay result
 export const CheckPayResultResponseSchema = z.object({
-  status: z.enum(BillStatusEnum).meta({ example: BillStatusEnum.NOTPAY, description: '支付状态' }),
+  status: BillStatusReadSchema.meta({ example: BillStatusEnum.NOTPAY, description: '支付状态' }),
   description: z.string().optional().meta({ description: '支付状态说明' })
 });
 export type CheckPayResultResponseType = z.infer<typeof CheckPayResultResponseSchema>;

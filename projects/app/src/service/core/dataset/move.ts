@@ -9,6 +9,8 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
@@ -227,7 +229,10 @@ export const moveDataset = async ({
       });
       await rewriteDescendantPaths();
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+      timeoutScope: 'commit'
+    }
   );
 
   logDatasetMove({ tmbId, teamId, dataset, targetName });

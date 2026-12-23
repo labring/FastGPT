@@ -48,8 +48,10 @@ export type DatasetSearchRuntime = {
   resolveModels: (props: {
     actor: DatasetSearchActor;
     datasets: DatasetSearchDataset[];
-    rerank: DatasetSearchParams['rerank'];
+    rerank: NonNullable<DatasetSearchParams['rerank']>;
     queryExtension: DatasetSearchParams['queryExtension'];
+    /** 跨模型检索且未显式关闭重排时，允许尝试解析可选系统默认重排模型（不可用时优雅降级为 undefined）。 */
+    allowAutoRerank?: boolean;
   }) => Promise<DatasetSearchModels>;
   images: {
     isAuthorizedKey: (props: { key: string; teamId: string }) => boolean;
@@ -92,6 +94,18 @@ export type DatasetSearchProps = {
   };
 };
 
+/** 目标知识库与其已校验 Embedding 模型的对应项，用于按向量模型分组并行召回。 */
+export type DatasetSearchModelTarget = {
+  datasetId: string;
+  model: EmbeddingModelDataType;
+};
+
+/** 单个 Embedding 模型的实际检索消耗，用于多模型联合检索精确分账。 */
+export type DatasetSearchEmbeddingUsage = {
+  model: EmbeddingModelDataType;
+  inputTokens: number;
+};
+
 export type SearchDatasetDataProps = {
   histories: ChatItemMiniType[];
   teamId: string;
@@ -100,6 +114,8 @@ export type SearchDatasetDataProps = {
   model: EmbeddingModelDataType;
   vlmModel?: LLMModelDataType;
   datasetIds: string[];
+  /** 多 Embedding 模型联合检索时，按知识库指定各自的已校验 Embedding 模型；缺省时全部沿用 `model`。 */
+  datasetModels?: DatasetSearchModelTarget[];
   reRankQuery: string;
   // 工作流入口归一化后的文本 query。
   textQueries: string[];
@@ -123,6 +139,8 @@ export type SearchDatasetDataProps = {
   [NodeInputKeyEnum.datasetSearchEmbeddingWeight]?: number;
 
   [NodeInputKeyEnum.datasetSearchUsingReRank]?: boolean;
+  /** 标识本次重排是由跨 Embedding 检索自动触发（而非用户显式开启）；自动重排一律跳过原向量余弦 similarity 阈值过滤。 */
+  isAutoReRank?: boolean;
   [NodeInputKeyEnum.datasetSearchRerankModel]?: RerankModelDataType;
   [NodeInputKeyEnum.datasetSearchRerankWeight]?: number;
   [NodeInputKeyEnum.datasetSearchRerankCandidateNum]?: number;
@@ -154,6 +172,8 @@ export type SearchDatasetDataProps = {
 export type SearchDatasetDataResponse = {
   searchRes: SearchDataResponseItemType[];
   embeddingTokens: number;
+  /** 按 Embedding 模型维度的精确用量拆分；兼容保留 `embeddingTokens` 作为所有模型用量总和。 */
+  embeddingUsages?: DatasetSearchEmbeddingUsage[];
   reRankInputTokens: number;
   searchMode: `${DatasetSearchModeEnum}`;
   limit: number;

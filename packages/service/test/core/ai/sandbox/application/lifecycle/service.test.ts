@@ -1,9 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
-import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import type {
+  SandboxInstanceDTO,
+  SandboxInstanceRepository
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import type { SandboxProviderType } from '@fastgpt/global/core/ai/sandbox/type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   ensureSandboxInstanceTestIndexes,
   findSandboxInstanceBySandboxId,
@@ -11,6 +16,8 @@ import {
 } from '@test/utils/sandboxInstanceFixture';
 import { checkSandboxQuota } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
+import { archiveSandboxResourceWithinLease } from '@fastgpt/service/core/ai/sandbox/application/archive';
+import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
 import {
   recoverArchivingSandboxWithinLease,
   recoverSandboxActivation,
@@ -23,18 +30,37 @@ import {
   isSandboxActivationRollback
 } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/utils';
 
+const dalMockState = vi.hoisted(() => ({
+  overrides: {} as Partial<SandboxInstanceRepository>,
+  actualInjectRepo: undefined as typeof injectRepo | undefined
+}));
+
 const mocks = vi.hoisted(() => ({
   stop: vi.fn(),
   delete: vi.fn(),
   getInfo: vi.fn(),
   disconnectSandbox: vi.fn(),
   createOpenSandboxResourceClient: vi.fn(),
+  createRuntimeOpenSandboxClient: vi.fn(),
   deleteSessionVolume: vi.fn(),
   withSandboxLease: vi.fn(),
   isAgentSandboxOpenSandboxConfigured: vi.fn(),
   s3: vi.fn(),
   error: vi.fn()
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  dalMockState.actualInjectRepo = actual.injectRepo;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: dalMockState.overrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
@@ -46,6 +72,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox', () => ({
   createOpenSandboxResourceClient: mocks.createOpenSandboxResourceClient,
+  createRuntimeOpenSandboxClient: mocks.createRuntimeOpenSandboxClient,
   disconnectSandbox: mocks.disconnectSandbox
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/config', () => ({
@@ -61,10 +88,13 @@ vi.mock(
   })
 );
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({ getS3SandboxSource: mocks.s3 }));
-vi.mock('@fastgpt/service/common/logger', () => ({
-  getLogger: () => ({ error: mocks.error, debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
-  LogCategories: { MODULE: { AI: { SANDBOX: 'sandbox' } } }
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => ({ error: mocks.error, debug: vi.fn(), info: vi.fn(), warn: vi.fn() })
+  };
+});
 
 const sandboxId = 'activation-recovery-test';
 const teamId = 'activation-recovery-team';
@@ -84,6 +114,7 @@ const createResource = async (
   params: {
     status?: 'provisioning' | 'restoring' | 'archiving';
     phase?: string;
+    previousStatus?: 'stopped' | 'archived' | null;
     provider?: SandboxProviderType;
     instanceId?: string;
     heartbeatAt?: Date;
@@ -92,6 +123,10 @@ const createResource = async (
 ): Promise<SandboxInstanceDTO> => {
   const status = params.status ?? 'restoring';
   const defaultStorage = status === 'restoring' ? { ...storage, archive } : storage;
+  const previousStatus =
+    params.previousStatus === null
+      ? undefined
+      : (params.previousStatus ?? (status === 'restoring' ? 'archived' : 'stopped'));
   await getSandboxInstanceCollection().insertOne({
     sandboxId,
     teamId,
@@ -110,7 +145,7 @@ const createResource = async (
       id: 'original-operation',
       type: status === 'restoring' ? 'restore' : status === 'archiving' ? 'archive' : 'provision',
       phase: params.phase ?? 'claimed',
-      previousStatus: status === 'restoring' ? 'archived' : 'stopped',
+      ...(previousStatus ? { previousStatus } : {}),
       startedAt: new Date(0),
       heartbeatAt: params.heartbeatAt ?? new Date(0),
       error: 'request failed'
@@ -158,6 +193,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  resetDalRepoOverrides(dalMockState.overrides);
   await getSandboxInstanceCollection().deleteMany({ teamId });
   lease.assertValid.mockReset();
   remoteState = 'Running';
@@ -219,8 +255,12 @@ describe('isSandboxActivationRecoverable / isSandboxActivationRollback', () => {
 });
 
 describe('recoverSandboxActivationWithinLease', () => {
-  it('deletes failed opensandbox provisioning container while preserving PVC and metadata', async () => {
-    const resource = await createResource({ status: 'provisioning', provider: 'opensandbox' });
+  it('deletes failed opensandbox warm-wakeup provisioning container while preserving PVC and metadata', async () => {
+    const resource = await createResource({
+      status: 'provisioning',
+      previousStatus: 'stopped',
+      provider: 'opensandbox'
+    });
     const result = await recoverSandboxActivationWithinLease({ resource, lease, now });
 
     expect(result).toMatchObject({
@@ -230,11 +270,140 @@ describe('recoverSandboxActivationWithinLease', () => {
       versionId: 'preserved-version',
       image: resource.image
     });
-    expect(result.operation).toBeUndefined();
-    expect(result.instanceId).toBeUndefined();
+    expect(result?.operation).toBeUndefined();
+    expect(result?.instanceId).toBeUndefined();
     expect(mocks.delete).toHaveBeenCalledOnce();
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
     expect(mocks.s3).not.toHaveBeenCalled();
+  });
+
+  it('deletes container, empty PVC with lease signal, and placeholder record on initial provisioning rollback', async () => {
+    const resource = await createResource({
+      status: 'provisioning',
+      previousStatus: null,
+      provider: 'opensandbox'
+    });
+    const callOrder: string[] = [];
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
+    const deleteClaimedSpy = vi.fn<SandboxInstanceRepository['deleteClaimed']>(async (args) => {
+      callOrder.push(`deleteClaimed:${args.status}`);
+      return realRepo.deleteClaimed(args);
+    });
+    dalMockState.overrides.deleteClaimed = deleteClaimedSpy;
+    mocks.delete.mockImplementation(async () => {
+      callOrder.push('deleteContainer');
+      expect((await read())?.operation?.phase).toBe('rollbackClaimed');
+      remoteState = null;
+    });
+    mocks.getInfo.mockImplementation(async () => {
+      callOrder.push('getInfo');
+      return remoteState ? { id: 'remote-instance-1', status: { state: remoteState } } : null;
+    });
+    mocks.deleteSessionVolume.mockImplementation(async (claimName, options) => {
+      callOrder.push('deleteVolume');
+      expect(claimName).toBe('test-target-generation');
+      expect(options).toEqual({ signal: lease.signal });
+      expect((await read())?.operation?.phase).toBe('rollbackProviderReleased');
+    });
+
+    const result = await recoverSandboxActivationWithinLease({ resource, lease, now });
+
+    expect(result).toBeNull();
+    expect(await read()).toBeNull();
+    expect(await realRepo.countActive({ teamId })).toBe(0);
+    expect(mocks.delete).toHaveBeenCalledOnce();
+    expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('test-target-generation', {
+      signal: lease.signal
+    });
+    expect(deleteClaimedSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'provisioning' })
+    );
+    expect(callOrder).toEqual([
+      'deleteContainer',
+      'getInfo',
+      'deleteVolume',
+      'getInfo',
+      'deleteClaimed:provisioning'
+    ]);
+    expect(mocks.s3).not.toHaveBeenCalled();
+  });
+
+  it('aborts initial provisioning placeholder deletion when lease is lost during beforeDelete probe', async () => {
+    const resource = await createResource({
+      status: 'provisioning',
+      previousStatus: null,
+      phase: 'rollbackVolumeReleased'
+    });
+    remoteState = null;
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
+    const deleteClaimedSpy = vi.fn<SandboxInstanceRepository['deleteClaimed']>((args) =>
+      realRepo.deleteClaimed(args)
+    );
+    dalMockState.overrides.deleteClaimed = deleteClaimedSpy;
+    let getInfoCalls = 0;
+    mocks.getInfo.mockImplementation(async () => {
+      getInfoCalls++;
+      // 第 1 次为 replayContainerCleanup 探测，第 2 次为 finish.beforeDelete(assertContainerReleased) 探测。
+      if (getInfoCalls === 2) {
+        lease.assertValid
+          .mockImplementationOnce(() => undefined)
+          .mockImplementation(() => {
+            throw new Error('lease lost after beforeDelete');
+          });
+      }
+      return null;
+    });
+
+    await expect(recoverSandboxActivationWithinLease({ resource, lease, now })).rejects.toThrow(
+      'lease lost after beforeDelete'
+    );
+    expect(deleteClaimedSpy).not.toHaveBeenCalled();
+    expect((await read())?.status).toBe('provisioning');
+  });
+
+  it('resumes initial provisioning rollback after volume deletion failure and deletes placeholder once cleaned', async () => {
+    const resource = await createResource({
+      status: 'provisioning',
+      previousStatus: null
+    });
+    mocks.deleteSessionVolume.mockRejectedValueOnce(new Error('volume-manager 503'));
+
+    await expect(recoverSandboxActivationWithinLease({ resource, lease, now })).rejects.toThrow(
+      'volume-manager 503'
+    );
+    const failed = await read();
+    expect(failed?.status).toBe('provisioning');
+    expect(failed?.operation?.phase).toBe('rollbackProviderReleased');
+    expect(failed?.operation?.previousStatus).toBeUndefined();
+    expect(await injectRepo(SandboxInstanceRepoToken).countActive({ teamId })).toBe(1);
+
+    const resumed = await recoverSandboxActivationWithinLease({
+      resource: failed!,
+      lease,
+      now: failed?.operation?.retryAfter ?? now
+    });
+    expect(resumed).toBeNull();
+    expect(await read()).toBeNull();
+    expect(await injectRepo(SandboxInstanceRepoToken).countActive({ teamId })).toBe(0);
+    expect(mocks.delete).toHaveBeenCalledOnce();
+    expect(mocks.deleteSessionVolume).toHaveBeenLastCalledWith('test-target-generation', {
+      signal: lease.signal
+    });
+  });
+
+  it('keeps PVC and rolls back to stopped when provisioning without previousStatus already holds archive metadata', async () => {
+    const resource = await createResource({
+      status: 'provisioning',
+      previousStatus: null,
+      storage: { ...storage, archive }
+    });
+
+    const result = await recoverSandboxActivationWithinLease({ resource, lease, now });
+
+    expect(result?.status).toBe('stopped');
+    expect(result?.storage?.archive).toEqual(archive);
+    expect(mocks.delete).toHaveBeenCalledOnce();
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
   });
 
   it('rolls back restore with durable intent, deletes temp container/PVC, and keeps S3 archive', async () => {
@@ -243,8 +412,9 @@ describe('recoverSandboxActivationWithinLease', () => {
       expect((await read())?.operation?.phase).toBe('rollbackClaimed');
       remoteState = null;
     });
-    mocks.deleteSessionVolume.mockImplementation(async (claimName) => {
+    mocks.deleteSessionVolume.mockImplementation(async (claimName, options) => {
       expect(claimName).toBe('test-target-generation');
+      expect(options).toEqual({ signal: lease.signal });
       expect((await read())?.operation?.phase).toBe('rollbackProviderReleased');
     });
 
@@ -255,9 +425,9 @@ describe('recoverSandboxActivationWithinLease', () => {
     });
 
     expect(result).toMatchObject({ status: 'archived', teamId });
-    expect(result.storage?.archive).toEqual(archive);
-    expect(result.storage?.volumes).toBeUndefined();
-    expect(result.storage?.mountPath).toBeUndefined();
+    expect(result?.storage?.archive).toEqual(archive);
+    expect(result?.storage?.volumes).toBeUndefined();
+    expect(result?.storage?.mountPath).toBeUndefined();
     expect(mocks.s3).not.toHaveBeenCalled();
   });
 
@@ -269,7 +439,7 @@ describe('recoverSandboxActivationWithinLease', () => {
         status: phase === 'providerEnsured' ? 'provisioning' : 'restoring'
       });
       remoteState = null;
-      expect((await recoverSandboxActivationWithinLease({ resource, lease, now })).status).toBe(
+      expect((await recoverSandboxActivationWithinLease({ resource, lease, now }))?.status).toBe(
         phase === 'providerEnsured' ? 'stopped' : 'archived'
       );
     }
@@ -285,8 +455,8 @@ describe('recoverSandboxActivationWithinLease', () => {
 
     const result = await recoverSandboxActivationWithinLease({ resource, lease, now });
 
-    expect(result.status).toBe('running');
-    expect(result.instanceId).toBe('remote-instance-1');
+    expect(result?.status).toBe('running');
+    expect(result?.instanceId).toBe('remote-instance-1');
     expect(mocks.delete).not.toHaveBeenCalled();
   });
 
@@ -305,8 +475,8 @@ describe('recoverSandboxActivationWithinLease', () => {
   it('skips volume deletion when restore rolls back before volumeAssigned (no storage volumes)', async () => {
     const resource = await createResource({ phase: 'claimed', storage: { archive } });
     const result = await recoverSandboxActivationWithinLease({ resource, lease, now });
-    expect(result.status).toBe('archived');
-    expect(result.storage?.archive).toEqual(archive);
+    expect(result?.status).toBe('archived');
+    expect(result?.storage?.archive).toEqual(archive);
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
   });
 
@@ -335,7 +505,7 @@ describe('recoverSandboxActivationWithinLease', () => {
         lease,
         now: beforeRetry
       });
-      expect(skipped.status).toBe('restoring');
+      expect(skipped?.status).toBe('restoring');
     }
     await recoverSandboxActivationWithinLease({
       resource: current!,
@@ -447,8 +617,12 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     mocks.delete.mockRejectedValueOnce(new Error('provider unavailable'));
     await retryStaleSandboxActivations(now);
     expect(mocks.error).toHaveBeenCalledWith(
-      'Failed to recover sandbox activation',
-      expect.objectContaining({ sandboxId })
+      'Sandbox lifecycle recovery failed',
+      expect.objectContaining({
+        operation: 'recover',
+        sandboxId,
+        error: 'provider unavailable'
+      })
     );
     expect((await read())?.status).toBe('restoring');
     await retryStaleSandboxActivations((await read())?.operation?.retryAfter ?? now);
@@ -525,7 +699,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
       lease,
       now: at180s
     });
-    expect(untouched.status).toBe('provisioning');
+    expect(untouched?.status).toBe('provisioning');
     expect(mocks.delete).not.toHaveBeenCalled();
 
     // t = 190s（240s 窗口内）：在途 POST /sandboxes 迟到返回 202 落库变为可见，240s 窗口结束前仍不抢跑。
@@ -593,9 +767,20 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
       now
     });
 
-    expect(recovered.status).toBe('stopped');
-    expect(recovered.instanceId).toBeUndefined();
+    expect(recovered?.status).toBe('stopped');
+    expect(recovered?.instanceId).toBeUndefined();
     expect(mocks.delete).toHaveBeenCalledOnce();
+  });
+
+  it('cleans up stale initial provisioning PVC and placeholder document via cron without leaving stopped shell', async () => {
+    await createResource({ status: 'provisioning', previousStatus: null });
+    await retryStaleSandboxActivations(now);
+
+    expect(mocks.delete).toHaveBeenCalledOnce();
+    expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('test-target-generation', {
+      signal: lease.signal
+    });
+    expect(await read()).toBeNull();
   });
 
   it('replays container deletion when archiving recovery at rollbackProviderReleased sees a late-appearing container', async () => {
@@ -613,5 +798,129 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     expect(mocks.delete).toHaveBeenCalledOnce();
     expect(recovered?.status).toBe('stopped');
     expect(recovered?.operation).toBeUndefined();
+  });
+
+  it('fails closed on single-field unknown operation.type, sourceType, or previousStatus during provisioning recovery without deleting container, PVC, or Mongo doc', async () => {
+    for (const scenario of [
+      {
+        label: 'operation.type',
+        previousStatus: null as 'stopped' | null,
+        patch: { 'operation.type': 'future_op' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.operation?.type).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.previousStatus).toBeUndefined();
+          expect(doc.sourceType).toBe(ChatSourceTypeEnum.app);
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.operation?.type).toBe('future_op');
+        }
+      },
+      {
+        label: 'sourceType',
+        previousStatus: null as 'stopped' | null,
+        patch: { sourceType: 'future_source' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.type).toBe('provision');
+          expect(doc.operation?.previousStatus).toBeUndefined();
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.sourceType).toBe('future_source');
+        }
+      },
+      {
+        label: 'operation.previousStatus',
+        previousStatus: 'stopped' as 'stopped' | null,
+        patch: { 'operation.previousStatus': 'future_stable' },
+        assertRead: (doc: SandboxInstanceDTO) => {
+          expect(doc.operation?.previousStatus).toBe(UNKNOWN_ENUM_VALUE);
+          expect(doc.operation?.type).toBe('provision');
+          expect(doc.sourceType).toBe(ChatSourceTypeEnum.app);
+        },
+        assertRaw: (raw: Record<string, any> | null) => {
+          expect(raw?.operation?.previousStatus).toBe('future_stable');
+        }
+      }
+    ]) {
+      vi.clearAllMocks();
+      await getSandboxInstanceCollection().deleteMany({ sandboxId });
+      await createResource({
+        status: 'provisioning',
+        previousStatus: scenario.previousStatus,
+        storage
+      });
+      await getSandboxInstanceCollection().updateOne({ sandboxId }, { $set: scenario.patch });
+      const doc = (await read())!;
+      scenario.assertRead(doc);
+
+      await expect(
+        recoverSandboxActivationWithinLease({
+          resource: doc,
+          lease,
+          now
+        })
+      ).rejects.toBeInstanceOf(SandboxLifecycleStateError);
+
+      expect(mocks.deleteSessionVolume, scenario.label).not.toHaveBeenCalled();
+      expect(mocks.delete, scenario.label).not.toHaveBeenCalled();
+      expect(mocks.createOpenSandboxResourceClient, scenario.label).not.toHaveBeenCalled();
+
+      const rawAfter = (await getSandboxInstanceCollection().findOne({ sandboxId })) as Record<
+        string,
+        any
+      > | null;
+      expect(rawAfter, scenario.label).not.toBeNull();
+      expect(rawAfter?.status, scenario.label).toBe('provisioning');
+      expect(rawAfter?.operation?.id, scenario.label).toBe('original-operation');
+      scenario.assertRaw(rawAfter);
+    }
+  });
+
+  it('fails closed BEFORE claiming when archiving a running instance whose sourceType mutated to an unknown future value', async () => {
+    await getSandboxInstanceCollection().deleteMany({ sandboxId });
+    await getSandboxInstanceCollection().insertOne({
+      sandboxId,
+      teamId,
+      sourceType: 'future_source',
+      sourceId: 'archive-future-app',
+      userId: 'user',
+      provider: 'opensandbox',
+      instanceId: 'remote-running-1',
+      status: 'running',
+      storage,
+      createdAt: new Date(0),
+      lastActiveAt: new Date(0)
+    });
+
+    const doc = (await read())!;
+    expect(doc.status).toBe('running');
+    expect(doc.sourceType).toBe(UNKNOWN_ENUM_VALUE);
+    expect(doc.operation).toBeUndefined();
+
+    const archiveResult = await archiveSandboxResourceWithinLease({
+      resource: doc,
+      lease
+    });
+    expect(archiveResult).toMatchObject({
+      status: 'failed',
+      cause: expect.any(SandboxLifecycleStateError)
+    });
+    expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+    expect(mocks.delete).not.toHaveBeenCalled();
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+
+    // 抢占前已拒绝，Mongo 记录保持 running 且未写入 archiving / operation
+    const rawAfterArchive = await getSandboxInstanceCollection().findOne({ sandboxId });
+    expect(rawAfterArchive?.status).toBe('running');
+    expect(rawAfterArchive?.sourceType).toBe('future_source');
+    expect(rawAfterArchive?.instanceId).toBe('remote-running-1');
+    expect(rawAfterArchive?.operation).toBeUndefined();
+
+    // 后续后台归档恢复扫描也不会误删容器或将其改为 stopped
+    await retryStaleArchivingSandboxes(new Date(Date.now() + 10 * 60 * 1000));
+    expect(mocks.delete).not.toHaveBeenCalled();
+    const rawAfterRetry = await getSandboxInstanceCollection().findOne({ sandboxId });
+    expect(rawAfterRetry?.status).toBe('running');
+    expect(rawAfterRetry?.operation).toBeUndefined();
   });
 });

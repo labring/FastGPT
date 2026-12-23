@@ -22,7 +22,9 @@ import type {
   generatingMessageProps,
   StartChatFnProps
 } from '@/components/core/chat/ChatContainer/type';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
+  normalizeChatHistoryItemRes,
   normalizeChatRecordFileTypes,
   toChatAuthQueryTarget,
   type ChatAuthTargetInput
@@ -257,7 +259,10 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
       }
 
       case SseResponseEventEnum.flowNodeResponse: {
-        onmessage({ event, nodeResponse: obj });
+        onmessage({
+          event,
+          nodeResponse: isPlainRecord(obj) ? normalizeChatHistoryItemRes(obj) : obj
+        });
         break;
       }
 

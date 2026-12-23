@@ -1,15 +1,13 @@
 import z from 'zod';
-import {
-  DatasetIndexScaleValues,
-  DatasetSearchModeFilterValues,
-  isSafeOpsPerfPathKey,
-  SearchEngineMetricValues
-} from '@fastgpt/global/common/opsPerf/constants';
+import { isSafeOpsPerfPathKey } from '@fastgpt/global/common/opsPerf/constants';
 import {
   DatasetEmbeddingDimsSchema,
+  DatasetIndexScaleWriteSchema,
   DatasetQueryExtensionDimsSchema,
   DatasetRerankDimsSchema,
-  DatasetSearchDimsSchema
+  DatasetSearchDimsSchema,
+  DatasetSearchModeWriteSchema,
+  SearchEngineMetricWriteSchema
 } from '@fastgpt/global/common/opsPerf/type';
 import { nullishToDefault } from '../../parse';
 
@@ -215,11 +213,11 @@ export const DatasetQueryExtensionDimsReadSchema = nullishEmptyObject(
 
 export const DatasetSearchDimsWriteSchema = withStrictSafeWriteObject(
   z.object({
-    searchMode: z.enum(DatasetSearchModeFilterValues),
-    indexScale: z.enum(DatasetIndexScaleValues),
+    searchMode: DatasetSearchModeWriteSchema,
+    indexScale: DatasetIndexScaleWriteSchema,
     usingReRank: z.boolean(),
     usingExtension: z.boolean(),
-    searchEngine: z.enum(SearchEngineMetricValues)
+    searchEngine: SearchEngineMetricWriteSchema
   })
 );
 

@@ -172,6 +172,7 @@ describe('MemberGroupService (L0 unit)', () => {
     const foreignGroupId = createEntityId();
 
     const reassignOwnerForGroups = vi.fn().mockResolvedValue(1);
+    const invalidateMemberModelsCache = vi.fn().mockResolvedValue(undefined);
     const service = new MemberGroupService({
       memberGroupRepo: createStubMemberGroupRepo({
         listSummariesByIds: vi.fn().mockResolvedValue([groupA])
@@ -186,7 +187,8 @@ describe('MemberGroupService (L0 unit)', () => {
           })
         ]),
         reassignOwnerForGroups
-      })
+      }),
+      invalidateMemberModelsCache
     });
 
     const transferred = await withFakeTx(async (tx) => {
@@ -202,6 +204,7 @@ describe('MemberGroupService (L0 unit)', () => {
         toTmbId,
         tx
       });
+      expect(invalidateMemberModelsCache).toHaveBeenCalledWith({ teamId, tx });
       return items;
     });
     expect(transferred).toEqual([{ kind: 'group', name: 'Group A' }]);

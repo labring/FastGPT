@@ -1,12 +1,12 @@
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
-import { Box, Flex, ModalBody } from '@chakra-ui/react';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import { Box, Flex } from '@chakra-ui/react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useTranslation } from 'next-i18next';
 import MyImage from '@fastgpt/web/components/common/Image/MyImage';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { listCustomDomain } from '@/web/support/customDomain/api';
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 
 export type ShowShareLinkModalProps = {
@@ -30,7 +30,7 @@ export const ShareLinkContainer = ({
 }) => {
   const { copyData } = useCopyData();
   const { t } = useTranslation();
-  const [customDomain, setCustomDomain] = useState<string | undefined>(undefined);
+  const [selectedDomain, setSelectedDomain] = useState<string | undefined>(undefined);
 
   const { data: customDomainList = [] } = useRequest(listCustomDomain, {
     manual: !showCustomDomainSelector
@@ -45,14 +45,6 @@ export const ShareLinkContainer = ({
       return '';
     }
   }, [shareLink]);
-
-  // 计算显示的分享链接（使用自定义域名替换原始域名）
-  const displayShareLink = useMemo(() => {
-    if (!customDomain || !originalDomain) {
-      return shareLink;
-    }
-    return shareLink.replace(originalDomain, `https://${customDomain}`);
-  }, [shareLink, customDomain, originalDomain]);
 
   // 处理域名选择选项
   const domainOptions = useMemo(() => {
@@ -76,14 +68,15 @@ export const ShareLinkContainer = ({
       : [...(defaultDomain ? defaultOption : []), ...activeDomains];
   }, [customDomainList, defaultDomain, t]);
 
-  // 当 defaultDomain=false 时，自动选择第一个自定义域名
-  useEffect(() => {
-    if (!defaultDomain && domainOptions.length > 0 && customDomain === undefined) {
-      // 异步域名列表首个值作为默认选择，属于对外部加载数据的同步。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setCustomDomain(domainOptions[0].value || undefined);
+  const customDomain = selectedDomain ?? (defaultDomain ? undefined : domainOptions[0]?.value);
+
+  // 计算显示的分享链接（使用自定义域名替换原始域名）
+  const displayShareLink = useMemo(() => {
+    if (!customDomain || !originalDomain) {
+      return shareLink;
     }
-  }, [defaultDomain, domainOptions, customDomain]);
+    return shareLink.replace(originalDomain, `https://${customDomain}`);
+  }, [shareLink, customDomain, originalDomain]);
 
   return (
     <>
@@ -93,7 +86,7 @@ export const ShareLinkContainer = ({
           <MySelect
             value={customDomain || ''}
             list={domainOptions}
-            onChange={(value) => setCustomDomain(value || undefined)}
+            onChange={(value) => setSelectedDomain(value || undefined)}
           />
         </Box>
       )}
@@ -138,15 +131,13 @@ function ShowShareLinkModal({
   const { t } = useTranslation();
 
   return (
-    <MyModal onClose={onClose} title={t('publish:show_share_link_modal_title')}>
-      <ModalBody>
-        <ShareLinkContainer
-          shareLink={shareLink}
-          img={img}
-          defaultDomain={defaultDomain}
-          showCustomDomainSelector={showCustomDomainSelector}
-        />
-      </ModalBody>
+    <MyModal size="md" onClose={onClose} title={t('publish:show_share_link_modal_title')}>
+      <ShareLinkContainer
+        shareLink={shareLink}
+        img={img}
+        defaultDomain={defaultDomain}
+        showCustomDomainSelector={showCustomDomainSelector}
+      />
     </MyModal>
   );
 }

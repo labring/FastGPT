@@ -471,7 +471,7 @@ describe('system migration runner', () => {
       expect(state).toMatchObject({ status: SystemMigrationStatusEnum.failed });
       expect(state?.lastError?.message).toContain(error);
       expect(state?.result).toBeUndefined();
-      expect(await getMigrationFailedRecords(migration.id)).toEqual([]);
+      expect(await getMigrationFailedRecords({ migration })).toEqual([]);
     } finally {
       runner.stop();
       await runner.tick();
@@ -1290,7 +1290,7 @@ describe('system migration runner', () => {
         });
         expect(state?.lastError).not.toHaveProperty('key');
         expect(state?.lastError).not.toHaveProperty('params');
-        await expect(getMigrationFailedRecords(migration.id)).resolves.toEqual(failedRecords);
+        await expect(getMigrationFailedRecords({ migration })).resolves.toEqual(failedRecords);
 
         await runner.tick();
         expect(executions).toBe(1);
@@ -1309,7 +1309,7 @@ describe('system migration runner', () => {
         await retryRunner.tick();
         expect((await findState(migration.id))?.status).toBe(SystemMigrationStatusEnum.succeeded);
         expect(executions).toBe(2);
-        await expect(getMigrationFailedRecords(migration.id)).resolves.toEqual([]);
+        await expect(getMigrationFailedRecords({ migration })).resolves.toEqual([]);
       } finally {
         runner.stop();
         retryRunner?.stop();

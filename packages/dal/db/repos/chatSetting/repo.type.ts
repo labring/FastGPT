@@ -58,6 +58,21 @@ export const ChatSettingSelectedToolsReadSchema = ChatSettingReadSchema.pick({
 });
 export type ChatSettingSelectedToolsDTO = z.infer<typeof ChatSettingSelectedToolsReadSchema>;
 
+/** 按团队与多个应用 ID 统计快捷应用清理量（受影响设置父行与快捷应用子行）。 */
+/**
+ * 按团队与多个应用 ID 统计快捷应用清理影响。
+ * - `settingCount`：按 chunk 累加的父设置修改触达次数，与 `removeQuickAppsFromTeam` 返回值口径一致；
+ *   同一设置同时命中同一 chunk 内多个应用只计 1，跨 chunk 命中会按 chunk 分别累计（非跨片唯一父行数）。
+ * - `quickAppCount`：实际命中的快捷应用引用子行总数（重复应用按实际引用条数累计，每行至多命中一个 chunk）。
+ */
+export const ChatSettingQuickAppDeleteImpactReadSchema = z.object({
+  settingCount: z.number().int().nonnegative(),
+  quickAppCount: z.number().int().nonnegative()
+});
+export type ChatSettingQuickAppDeleteImpactDTO = z.output<
+  typeof ChatSettingQuickAppDeleteImpactReadSchema
+>;
+
 /** 创建团队聊天首页配置写契约。 */
 export const CreateChatSettingWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
@@ -90,7 +105,14 @@ export const UpdateChatSettingWriteSchema = z.object({
 export type UpdateChatSettingWriteInput = z.input<typeof UpdateChatSettingWriteSchema>;
 
 export type ChatSettingRepository = {
-  findByTeam: (params: { teamId: string } & DbReadOptions) => Promise<ChatSettingDTO | null>;
+  /**
+   * 按团队查询聊天首页配置。
+   * `forUpdate` 仅在 OceanBase 事务内生效（默认 `false`），仅读-改-写路径显式传 `true` 加排他行锁，
+   * 避免只读事务查询串行化同团队并发访问。
+   */
+  findByTeam: (
+    params: { teamId: string; forUpdate?: boolean } & DbReadOptions
+  ) => Promise<ChatSettingDTO | null>;
   findSelectedToolsByTeamAndApp: (
     params: { teamId: string; appId: string } & DbReadOptions
   ) => Promise<ChatSettingSelectedToolsDTO | null>;
@@ -106,5 +128,13 @@ export type ChatSettingRepository = {
   removeQuickAppsFromTeam: (
     params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
+  /**
+   * 统计指定团队下多个应用命中的快捷应用清理影响（由同步删前限额校验使用）。
+   * `settingCount` 为按 chunk 累加的修改触达次数（与 `removeQuickAppsFromTeam` 返回值口径一致，非跨片唯一父行数），
+   * `quickAppCount` 为实际匹配的引用子行总数。
+   */
+  countQuickAppsByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<ChatSettingQuickAppDeleteImpactDTO>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 };

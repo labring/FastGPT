@@ -35,6 +35,7 @@ const {
   runToolStreamMock,
   getSystemToolRuntimeMock,
   getSystemToolDetailMock,
+  resolveSystemToolInputConfigMock,
   workflowContextMock,
   mockLogger
 } = vi.hoisted(() => ({
@@ -47,6 +48,7 @@ const {
   runToolStreamMock: vi.fn(),
   getSystemToolRuntimeMock: vi.fn(),
   getSystemToolDetailMock: vi.fn(),
+  resolveSystemToolInputConfigMock: vi.fn(),
   workflowContextMock: { mcpClientMemory: {} as Record<string, unknown> },
   mockLogger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
@@ -107,6 +109,16 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
     }))
   }
 }));
+
+vi.mock('@fastgpt/service/core/plugin/secret/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/plugin/secret/service')>();
+  resolveSystemToolInputConfigMock.mockImplementation(actual.resolveSystemToolInputConfig);
+  return {
+    ...actual,
+    resolveSystemToolInputConfig: resolveSystemToolInputConfigMock
+  };
+});
 
 const createRunToolProps = (
   toolConfig: Record<string, any>,
@@ -296,55 +308,63 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
   it.each([
     {
-      keyType: SystemToolSecretInputTypeEnum.system,
+      systemInputConfig: { type: SystemToolSecretInputTypeEnum.system, value: {} },
       expectedPoints: 5,
       title: 'system key'
     },
     {
-      keyType: SystemToolSecretInputTypeEnum.manual,
+      systemInputConfig: { type: SystemToolSecretInputTypeEnum.manual, value: {} },
       expectedPoints: 2,
       title: 'manual key'
-    }
-  ])('charges call cost and key-dependent cost for $title', async ({ keyType, expectedPoints }) => {
-    getSystemToolRuntimeMock.mockResolvedValueOnce({
-      id: 'search',
-      version: '1.0.0',
-      currentCost: 2,
-      systemKeyCost: 3,
-      secretsVal: {}
-    });
-    const props = createRunToolProps(
-      {
-        systemTool: {
-          toolId: 'systemTool-search'
-        }
+    },
+    {
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.manual,
+        value: {}
       },
-      {
-        keyword: 'fastgpt',
-        system_input_config: {
-          type: keyType,
-          value: {}
+      expectedPoints: 2,
+      title: 'explicitly unconfigured key (no system key billing)'
+    }
+  ])(
+    'charges call cost and key-dependent cost for $title',
+    async ({ systemInputConfig, expectedPoints }) => {
+      getSystemToolRuntimeMock.mockResolvedValueOnce({
+        id: 'search',
+        version: '1.0.0',
+        currentCost: 2,
+        systemKeyCost: 3,
+        secretsVal: {}
+      });
+      const props = createRunToolProps(
+        {
+          systemTool: {
+            toolId: 'systemTool-search'
+          }
+        },
+        {
+          keyword: 'fastgpt',
+          system_input_config: systemInputConfig
         }
-      }
-    );
+      );
 
-    await dispatchRunTool(props);
+      await dispatchRunTool(props);
 
-    expect(props.usagePush).toHaveBeenCalledWith([
-      {
-        moduleName: 'Tool node',
-        totalPoints: expectedPoints
-      }
-    ]);
-    expect(pushTrack.runSystemTool).toHaveBeenCalledWith({
-      teamId: props.runningUserInfo.teamId,
-      tmbId: props.runningUserInfo.tmbId,
-      toolId: 'search',
-      result: 1,
-      usagePoint: expectedPoints,
-      msg: ''
-    });
-  });
+      expect(props.usagePush).toHaveBeenCalledWith([
+        {
+          moduleName: 'Tool node',
+          totalPoints: expectedPoints
+        }
+      ]);
+      expect(pushTrack.runSystemTool).toHaveBeenCalledWith({
+        teamId: props.runningUserInfo.teamId,
+        tmbId: props.runningUserInfo.tmbId,
+        toolId: 'search',
+        result: 1,
+        usagePoint: expectedPoints,
+        msg: ''
+      });
+    }
+  );
 
   it('returns value to workflow and ordered content to the agent', async () => {
     getSystemToolDetailMock.mockResolvedValueOnce({
@@ -1025,7 +1045,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchRunToolWithoutContext(propsA);
         await dispatchRunToolWithoutContext(propsB);
@@ -1107,7 +1127,7 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
-      { checkIsStopping: () => false, fileContext, resourceContext },
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext, resourceContext },
       async () => {
         await dispatchRunToolWithoutContext(props);
       }
@@ -1387,5 +1407,179 @@ describe('parseToolId', () => {
       expect(res).toEqual({});
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
+  });
+
+  it('resolves team tool secret under runningAppInfo.teamId when caller team differs', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 5,
+      secretsVal: { apiKey: 'system-key' }
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({
+      secretSchema: {
+        type: 'object',
+        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        required: ['apiKey']
+      }
+    });
+    resolveSystemToolInputConfigMock.mockResolvedValueOnce({
+      inputConfigParams: { apiKey: 'app-team-secret' },
+      useSystemKey: false
+    });
+    runToolStreamMock.mockResolvedValueOnce({ output: { result: 'ok' } });
+
+    const props = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      {
+        keyword: 'fastgpt',
+        system_input_config: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10'
+        }
+      }
+    );
+    props.runningAppInfo = { ...props.runningAppInfo, teamId: 'app-owner-team' };
+    props.runningUserInfo = { ...props.runningUserInfo, teamId: 'caller-other-team' };
+
+    await dispatchRunTool(props);
+
+    expect(resolveSystemToolInputConfigMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'app-owner-team',
+        toolId: 'systemTool-search',
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10'
+        }
+      })
+    );
+    expect(runToolStreamMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        secrets: { apiKey: 'app-team-secret' }
+      })
+    );
+  });
+
+  it('rejects explicitly unconfigured required-secret tool while preserving legacy undefined fallback billing', async () => {
+    const toolRuntime = {
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 1,
+      systemKeyCost: 5,
+      secretsVal: { apiKey: 'platform-key' }
+    };
+    const toolDetail = {
+      secretSchema: {
+        type: 'object',
+        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        required: ['apiKey']
+      }
+    };
+
+    // 1. 显式未激活态（复制/导入/导出清除后）：不启用平台密钥，直接返回错误、不计系统密钥费
+    runToolStreamMock.mockClear();
+    getSystemToolRuntimeMock.mockResolvedValueOnce(toolRuntime);
+    getSystemToolDetailMock.mockResolvedValueOnce(toolDetail);
+    const unconfiguredProps = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      {
+        keyword: 'fastgpt',
+        system_input_config: {
+          type: SystemToolSecretInputTypeEnum.manual,
+          value: {}
+        }
+      }
+    );
+    const unconfiguredRes = await dispatchRunTool(unconfiguredProps);
+    expect(unconfiguredRes.error).toBeDefined();
+    expect(runToolStreamMock).not.toHaveBeenCalled();
+    expect(unconfiguredProps.usagePush).not.toHaveBeenCalled();
+
+    // 2. 真正的历史缺省（undefined）：保留 v4.18.0 回退，使用平台密钥并计费 1 + 5 = 6
+    getSystemToolRuntimeMock.mockResolvedValueOnce(toolRuntime);
+    getSystemToolDetailMock.mockResolvedValueOnce(toolDetail);
+    runToolStreamMock.mockResolvedValueOnce({ output: { result: 'ok' } });
+    const legacyProps = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      { keyword: 'fastgpt' }
+    );
+    await dispatchRunTool(legacyProps);
+    expect(runToolStreamMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        secrets: { apiKey: 'platform-key' }
+      })
+    );
+    expect(legacyProps.usagePush).toHaveBeenCalledWith([
+      {
+        moduleName: 'Tool node',
+        totalPoints: 6
+      }
+    ]);
+  });
+
+  it('blocks foreign debug:tmbId:* system tools while allowing the debug owner', async () => {
+    getSystemToolRuntimeMock.mockClear();
+    runToolStreamMock.mockClear();
+
+    const foreignRes = await dispatchRunTool(
+      createRunToolProps({
+        systemTool: {
+          toolId: 'systemTool-debugSearch',
+          source: 'debug:tmbId:victim-tmb'
+        }
+      })
+    );
+    expect(foreignRes.error).toBeDefined();
+    expect(getSystemToolRuntimeMock).not.toHaveBeenCalled();
+    expect(runToolStreamMock).not.toHaveBeenCalled();
+
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'debugSearch',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: { ok: true } });
+
+    const ownerProps = createRunToolProps({
+      systemTool: {
+        toolId: 'systemTool-debugSearch',
+        source: 'debug:tmbId:caller-without-toolset-permission'
+      }
+    });
+    const ownerRes = await dispatchRunTool(ownerProps);
+    expect(ownerRes.error).toBeUndefined();
+    expect(getSystemToolRuntimeMock).toHaveBeenCalledWith({
+      pluginId: 'systemTool-debugSearch',
+      source: 'debug:tmbId:caller-without-toolset-permission',
+      version: undefined
+    });
+    expect(runToolStreamMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits empty toolInput from nodeResponse while preserving empty toolRes object', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {}
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ outputSchema: undefined });
+    runToolStreamMock.mockResolvedValueOnce({ output: {} });
+
+    const res = await dispatchRunTool(
+      createRunToolProps({ systemTool: { toolId: 'systemTool-search' } }, {})
+    );
+
+    expect(res.error).toBeUndefined();
+    const nodeResponse = res[DispatchNodeResponseKeyEnum.nodeResponse];
+    expect(nodeResponse).toBeDefined();
+    expect('toolInput' in (nodeResponse ?? {})).toBe(false);
+    expect(nodeResponse?.toolRes).toEqual({});
   });
 });

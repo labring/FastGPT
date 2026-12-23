@@ -10,6 +10,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { Agent } from 'undici';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { OPEN_SANDBOX_DEFAULT_HOME_PATH } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   SANDBOX_WORKSPACE_VOLUME_NAME,
@@ -49,6 +50,24 @@ export type VolumeManagerResult = {
   storage: SandboxStorageType;
 };
 
+/** Volume Manager HTTP 非 2xx 或底层传输/超时异常，携带可选状态码与原始 cause 供诊断精确归类为 `volume_error`。 */
+export class VolumeManagerError extends Error {
+  readonly statusCode?: number;
+
+  constructor(
+    message: string,
+    options?: {
+      statusCode?: number;
+      cause?: unknown;
+    }
+  ) {
+    super(message, { cause: options?.cause });
+    this.name = 'VolumeManagerError';
+    this.statusCode = options?.statusCode;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
 const requestVolumeManager = async ({
   path,
   method,
@@ -73,13 +92,26 @@ const requestVolumeManager = async ({
   if (vmConfig.token) headers['Authorization'] = `Bearer ${vmConfig.token}`;
   const effectiveSignal = withTimeoutSignal(signal, timeoutMs);
 
-  const res = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers,
-    signal: effectiveSignal,
-    dispatcher: volumeManagerDispatcher,
-    ...(jsonBody ? { body: JSON.stringify(jsonBody) } : {})
-  } as RequestInit);
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      signal: effectiveSignal,
+      dispatcher: volumeManagerDispatcher,
+      ...(jsonBody ? { body: JSON.stringify(jsonBody) } : {})
+    } as RequestInit);
+  } catch (error) {
+    // 调用方主动取消（如租约失效）原样透传，其余传输断连/超时统一归类为 VolumeManagerError。
+    if (signal?.aborted) {
+      throw error;
+    }
+    const detail = getErrText(error).trim();
+    throw new VolumeManagerError(
+      detail ? `${errorPrefix}: ${detail}` : `${errorPrefix}: request failed`,
+      { cause: error }
+    );
+  }
   if (!res.ok && !(allowNotFound && res.status === 404)) {
     const raw = await res.text().catch(() => '');
     let detail = '';
@@ -98,8 +130,9 @@ const requestVolumeManager = async ({
         // 非 volume-manager JSON 错误信封（如上游网关 502 HTML/文本）不回显原文，防止泄露内部信息。
       }
     }
-    throw new Error(
-      detail ? `${errorPrefix}: ${res.status} ${detail}` : `${errorPrefix}: ${res.status}`
+    throw new VolumeManagerError(
+      detail ? `${errorPrefix}: ${res.status} ${detail}` : `${errorPrefix}: ${res.status}`,
+      { statusCode: res.status }
     );
   }
   return { res, volumeNamePrefix: vmConfig.volumeNamePrefix };
@@ -116,7 +149,7 @@ const parseVolumeResponse = async <T extends { claimName: string }>({
 }): Promise<T> => {
   const result = schema.parse(await res.json());
   if (result.claimName !== expectedClaimName) {
-    throw new Error(
+    throw new VolumeManagerError(
       `volume-manager returned unexpected claimName: expected ${expectedClaimName}, received ${result.claimName}`
     );
   }
@@ -232,7 +265,9 @@ export const inspectSessionVolume = async (
 ): Promise<SandboxVolumeInspectResponse> => {
   const result = await requestInspectSessionVolume(claimName, options);
   if (!result) {
-    throw new Error(`volume-manager inspect error: 404 ${claimName}`);
+    throw new VolumeManagerError(`volume-manager inspect error: 404 ${claimName}`, {
+      statusCode: 404
+    });
   }
   return result;
 };

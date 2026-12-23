@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { NormalizedIdSchema } from '@fastgpt/global/common/string/entityId';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import {
   asRedisLogicalKey,
@@ -54,9 +55,9 @@ return 1
 `;
 
 export const StreamResumeParamsSchema = z.object({
-  teamId: z.string().min(1),
+  teamId: NormalizedIdSchema,
   sourceType: z.string().min(1),
-  sourceId: z.string().min(1),
+  sourceId: NormalizedIdSchema,
   chatId: ChatIdSchema.min(1)
 });
 export type StreamResumeParams = z.infer<typeof StreamResumeParamsSchema>;
@@ -194,6 +195,11 @@ export class StreamResumeCache {
       value: JSON.stringify(parsedState),
       ttlMs: this.parsedStreamTtlSeconds * 1000
     });
+  }
+
+  /** 健康建流后清理同会话残留的不可用标记，避免上一轮降级污染后续轮次。 */
+  async clearUnavailable(params: StreamResumeParams) {
+    await this.redis.delete(this.getKeys(params).keyOfUnavailable);
   }
 
   /** 读取 unavailable 状态；miss 由调用方解释为可继续读取 Stream。 */

@@ -19,13 +19,15 @@ export default defineConfig({
       '@fastgpt-sdk/otel/metrics': resolve('../../sdk/otel/src/metrics-entry.ts'),
       '@fastgpt-sdk/otel/tracing': resolve('../../sdk/otel/src/tracing-entry.ts'),
       '@fastgpt-sdk/otel': resolve('../../sdk/otel/src/index.ts'),
-      '@fastgpt': resolve('..')
+      '@fastgpt': resolve('..'),
+      '@test': resolve('../../test')
     }
   },
   test: {
     env: {
       NODE_ENV: 'test'
     },
+    setupFiles: ['../../test/setup.unit.ts'],
     coverage: {
       enabled: false
     },

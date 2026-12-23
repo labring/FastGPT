@@ -38,16 +38,25 @@ const AppCard = ({ showSaveStatus, isSaved }: { showSaveStatus: boolean; isSaved
   const failedWorkflow = useContextSelector(AppContext, ({ appDetail }) =>
     initialLoadFailed && appDetail.permission.hasWritePer ? appDetail : undefined
   );
-  const getWorkflowForExport = useCallback(() => {
-    if (!failedWorkflow) return flowData2StoreData();
-    // 允许导出后离线修正唯一的坏版本；恢复导出始终剥离节点凭据。
-    return {
-      nodes: filterSensitiveNodesData(failedWorkflow.nodes ?? []),
-      edges: failedWorkflow.edges ?? [],
-      chatConfig: failedWorkflow.chatConfig,
-      referenceSnapshots: failedWorkflow.referenceSnapshots
-    };
-  }, [failedWorkflow, flowData2StoreData]);
+  const getWorkflowForExport = useCallback(
+    (filterSensitiveInfo: boolean) => {
+      const workflow = failedWorkflow
+        ? {
+            nodes: failedWorkflow.nodes ?? [],
+            edges: failedWorkflow.edges ?? [],
+            chatConfig: failedWorkflow.chatConfig,
+            referenceSnapshots: failedWorkflow.referenceSnapshots
+          }
+        : flowData2StoreData();
+      if (!workflow) return;
+
+      // 恢复导出始终剥离节点凭据，方便离线修正坏版本。
+      return filterSensitiveInfo || failedWorkflow
+        ? { ...workflow, nodes: filterSensitiveNodesData(workflow.nodes) }
+        : workflow;
+    },
+    [failedWorkflow, flowData2StoreData]
+  );
 
   const { isOpen: isOpenImport, onOpen: onOpenImport, onClose: onCloseImport } = useDisclosure();
 

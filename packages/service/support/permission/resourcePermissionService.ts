@@ -1,18 +1,21 @@
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DbBoundedDeleteBudgetError, DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import type {
-  ResourcePermissionPatchWriteInput,
-  ResourcePermissionRepository,
-  ResourcePermissionRowMutationWriteInput
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import {
+  resolveResourceTypeScopeFilter,
+  resourceTypeScopeMatches,
+  type ResourcePermissionPatchWriteInput,
+  type ResourcePermissionRepository,
+  type ResourcePermissionRowMutationWriteInput
 } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import {
   resolveTransactionDialect,
   runInTransaction,
   unwrapNativeDbSession
 } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
@@ -28,6 +31,7 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { calculatePermissionByRole } from '@fastgpt/global/support/permission/controller';
+import { ToolSecretRolePerMap } from '@fastgpt/global/support/permission/toolSecret/constant';
 import type { PermissionValueType, RolePerMapType } from '@fastgpt/global/support/permission/type';
 import { TeamRolePerMap } from '@fastgpt/global/support/permission/user/constant';
 import {
@@ -36,6 +40,12 @@ import {
   sumPer
 } from '@fastgpt/global/support/permission/utils';
 import type { SyncChildrenPermissionResourceType } from './inheritPermission';
+import {
+  clearMemberModelsCache,
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError,
+  runWithMemberModelsCacheBudgetRecovery
+} from './model/cache';
 import {
   calculateInheritedResourceCollaborators,
   createInheritedResourceCollaboratorCalculator,
@@ -67,6 +77,8 @@ export type ResourceTreePermissionDescendant = Pick<
 
 /** 资源树权限同步端口（DB 无关）：由已迁移领域仓储注入，替代裸 Mongoose `Model`。 */
 export type ResourceTreePermissionAdapter = {
+  /** 适配器回调访问的仓储 Token，供自开事务与会话校验合并推导方言。 */
+  txRepos?: readonly DialectAwareRepoToken[];
   /** 按层读取指定父节点列表的直接子节点（最小树字段）。 */
   findDirectChildren: (params: {
     teamId: string;
@@ -103,6 +115,31 @@ export type WritableResourceTreePermissionSource = {
   resourceTreeAdapter: WritableResourceTreePermissionAdapter;
 };
 
+const RESOURCE_PERMISSION_BASE_REPOS = [ResourcePermissionRepoToken] as const;
+// 同方言下涉及模型权限的写入会由 clearMemberModelsCache 在同一事务内注入并写入 TmpDataRepoToken；
+// TmpDataRepoToken 已适配双引擎，仅在触及模型缓存的路径中显式声明以对齐 DAL §4.2 且不影响非模型路径。
+const RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS = [
+  ResourcePermissionRepoToken,
+  TmpDataRepoToken
+] as const;
+
+const resolvePermissionTxRepos = (
+  includeModelCacheInvalidation = false
+): readonly DialectAwareRepoToken[] =>
+  includeModelCacheInvalidation
+    ? RESOURCE_PERMISSION_WITH_MODEL_CACHE_REPOS
+    : RESOURCE_PERMISSION_BASE_REPOS;
+
+const mergePermissionTxRepos = (
+  baseRepos: readonly DialectAwareRepoToken[],
+  extraRepos?: readonly DialectAwareRepoToken[]
+): readonly DialectAwareRepoToken[] => {
+  if (!extraRepos || extraRepos.length === 0) {
+    return baseRepos;
+  }
+  return Array.from(new Set([...baseRepos, ...extraRepos]));
+};
+
 /**
  * 权限域事务会话校验单一入口（同步断言，`fastgpt/no-parallel-tx-session` 已识别 `assertDbSession`）：
  * - 传入 `operationName` 时为必填模式：缺省 `tx` 抛出 `${operationName} requires tx`，并校验方言与数据源；
@@ -110,10 +147,12 @@ export type WritableResourceTreePermissionSource = {
  */
 export const assertDbSession = ({
   tx,
-  operationName
+  operationName,
+  repos = RESOURCE_PERMISSION_BASE_REPOS
 }: {
   tx?: DbSession;
   operationName?: string;
+  repos?: readonly DialectAwareRepoToken[];
 }): void => {
   if (operationName !== undefined) {
     if (!tx) {
@@ -124,34 +163,47 @@ export const assertDbSession = ({
   }
 
   unwrapNativeDbSession(tx, {
-    dialect: resolveTransactionDialect([ResourcePermissionRepoToken]),
+    dialect: resolveTransactionDialect(repos),
     datasource: 'main'
   });
 };
 
 const runWithValidatedPermissionTx = <T>({
   tx,
+  includeModelCacheInvalidation = false,
+  extraRepos,
   fn
 }: {
   tx?: DbSession;
+  includeModelCacheInvalidation?: boolean;
+  extraRepos?: readonly DialectAwareRepoToken[];
   fn: (activeTx: DbSession) => Promise<T>;
 }): Promise<T> => {
   if (tx !== undefined) {
     return fn(tx);
   }
-  return runInTransaction(fn, { repos: [ResourcePermissionRepoToken] });
+  const runTx = () =>
+    runInTransaction(fn, {
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(includeModelCacheInvalidation),
+        extraRepos
+      )
+    });
+  return includeModelCacheInvalidation ? runWithMemberModelsCacheBudgetRecovery(runTx) : runTx();
 };
 
-/** 若外层已传入有效 `tx` 则校验后直接复用，否则按 `ResourcePermissionRepoToken` 自动推导方言开启事务。 */
+/** 若外层已传入有效 `tx` 则校验后直接复用，否则按涉及仓储自动推导方言开启事务。 */
 export const runWithResourcePermissionTx = <T>({
   tx,
+  includeModelCacheInvalidation = false,
   fn
 }: {
   tx?: DbSession;
+  includeModelCacheInvalidation?: boolean;
   fn: (activeTx: DbSession) => Promise<T>;
 }): Promise<T> => {
-  assertDbSession({ tx });
-  return runWithValidatedPermissionTx({ tx, fn });
+  assertDbSession({ tx, repos: resolvePermissionTxRepos(includeModelCacheInvalidation) });
+  return runWithValidatedPermissionTx({ tx, includeModelCacheInvalidation, fn });
 };
 
 const resolveResourceTreeAdapter = ({
@@ -198,7 +250,9 @@ const getRolePerMapForType = (type: PerResourceTypeEnum): RolePerMapType =>
     ? AppRolePerMap
     : type === PerResourceTypeEnum.team
       ? TeamRolePerMap
-      : CommonRolePerMap;
+      : type === PerResourceTypeEnum.toolSecret
+        ? ToolSecretRolePerMap
+        : CommonRolePerMap;
 
 const getUnknownRoleBits = (
   roleValue: PermissionValueType,
@@ -236,8 +290,37 @@ const normalizeCollaboratorItem = (item: CollaboratorItemType): CollaboratorItem
   permission: item.permission
 });
 
+/** 判断本次 ACL 写操作作用域是否包含模型权限（与仓储 `deleteCollaborator` 共用同一优先级判定）。 */
+const affectsModelResourcePermission = (params: {
+  resourceType?: PerResourceTypeEnum | readonly PerResourceTypeEnum[];
+  excludeResourceType?: PerResourceTypeEnum | readonly PerResourceTypeEnum[];
+}): boolean =>
+  resourceTypeScopeMatches(resolveResourceTypeScopeFilter(params), PerResourceTypeEnum.model);
+
+export type InvalidateMemberModelsCacheFn = (params: {
+  teamId: string;
+  tx?: DbSession;
+  maxRows?: number;
+}) => Promise<unknown>;
+
+const defaultInvalidateMemberModelsCache: InvalidateMemberModelsCacheFn = async ({
+  teamId,
+  tx,
+  maxRows
+}) => {
+  if (tx !== undefined) {
+    return clearMemberModelsCache({
+      teamId,
+      tx,
+      ...(maxRows !== undefined ? { maxRows } : {})
+    });
+  }
+  return clearMemberModelsCache({ teamId });
+};
+
 export type ResourcePermissionServiceDeps = {
   resourcePermissionRepo?: ResourcePermissionRepository;
+  invalidateMemberModelsCache?: InvalidateMemberModelsCacheFn;
 };
 
 /**
@@ -247,13 +330,31 @@ export type ResourcePermissionServiceDeps = {
  */
 export class ResourcePermissionService {
   private readonly injectedRepo?: ResourcePermissionRepository;
+  private readonly invalidateMemberModelsCache: InvalidateMemberModelsCacheFn;
 
   constructor(deps: ResourcePermissionServiceDeps = {}) {
     this.injectedRepo = deps.resourcePermissionRepo;
+    this.invalidateMemberModelsCache =
+      deps.invalidateMemberModelsCache ?? defaultInvalidateMemberModelsCache;
   }
 
   private get resourcePermissionRepo(): ResourcePermissionRepository {
     return this.injectedRepo ?? injectRepo(ResourcePermissionRepoToken);
+  }
+
+  private async invalidateModelAuthCacheIfNeeded({
+    teamId,
+    resourceType,
+    excludeResourceType,
+    tx
+  }: {
+    teamId: string;
+    resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+    excludeResourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+    tx?: DbSession;
+  }): Promise<void> {
+    if (!affectsModelResourcePermission({ resourceType, excludeResourceType })) return;
+    await this.invalidateMemberModelsCache({ teamId, tx });
   }
 
   /**
@@ -286,7 +387,8 @@ export class ResourcePermissionService {
         PerResourceTypeEnum.dataset,
         PerResourceTypeEnum.agentSkill,
         // 模型权限已切换到稳定 ID；4163 前旧 resourceName 暂时失效是已接受的迁移窗口语义。
-        PerResourceTypeEnum.model
+        PerResourceTypeEnum.model,
+        PerResourceTypeEnum.toolSecret
       ].includes(resourceType)
     ) {
       throw new Error(`Resource type ${resourceType} does not support resource list queries`);
@@ -305,7 +407,12 @@ export class ResourcePermissionService {
     }
 
     const effectiveRolePerMap =
-      rolePerMap ?? (resourceType === PerResourceTypeEnum.app ? AppRolePerMap : CommonRolePerMap);
+      rolePerMap ??
+      (resourceType === PerResourceTypeEnum.app
+        ? AppRolePerMap
+        : resourceType === PerResourceTypeEnum.toolSecret
+          ? ToolSecretRolePerMap
+          : CommonRolePerMap);
     const roleMasks = permissionBits.map((permissionBit) => {
       const roleMask = Array.from(effectiveRolePerMap.entries()).reduce(
         (mask, [role, rolePermission]) =>
@@ -501,7 +608,8 @@ export class ResourcePermissionService {
     permission: number;
     tx?: DbSession;
   }): Promise<void> {
-    assertDbSession({ tx });
+    const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
+    assertDbSession({ tx, repos: resolvePermissionTxRepos(touchesModel) });
     if (resourceIds.length === 0 || resourceTypes.length === 0) return;
 
     const normalizedTeamId = String(teamId);
@@ -514,6 +622,7 @@ export class ResourcePermissionService {
 
     await runWithValidatedPermissionTx({
       tx,
+      includeModelCacheInvalidation: touchesModel,
       fn: async (activeTx) => {
         for (const resourceType of resourceTypes) {
           await this.resourcePermissionRepo.upsertResourceCollaborators({
@@ -523,6 +632,11 @@ export class ResourcePermissionService {
             tx: activeTx
           });
         }
+        await this.invalidateModelAuthCacheIfNeeded({
+          teamId: normalizedTeamId,
+          resourceType: resourceTypes,
+          tx: activeTx
+        });
       }
     });
   }
@@ -543,17 +657,91 @@ export class ResourcePermissionService {
     resourceIds?: string[];
     tx?: DbSession;
   }): Promise<number> {
+    const normalizedTeamId = teamId !== undefined ? normalizeEntityId(String(teamId)) : undefined;
+    const normalizedCollaborator = normalizeCollaboratorId(collaborator);
+    const normalizedResourceIds = resourceIds?.map(String);
+    const touchesModel = affectsModelResourcePermission({ resourceType, excludeResourceType });
+
     return runWithResourcePermissionTx({
       tx,
-      fn: (activeTx) =>
-        this.resourcePermissionRepo.deleteCollaborator({
-          teamId: teamId !== undefined ? String(teamId) : undefined,
-          collaborator: normalizeCollaboratorId(collaborator),
+      includeModelCacheInvalidation: touchesModel,
+      fn: async (activeTx) => {
+        const affectedModelTeamIds =
+          touchesModel && normalizedTeamId === undefined
+            ? await this.resourcePermissionRepo.findDistinctTeamIdsByCollaborator({
+                collaborator: normalizedCollaborator,
+                resourceType: PerResourceTypeEnum.model,
+                resourceIds: normalizedResourceIds,
+                tx: activeTx
+              })
+            : undefined;
+
+        const deletedCount = await this.resourcePermissionRepo.deleteCollaborator({
+          teamId: normalizedTeamId,
+          collaborator: normalizedCollaborator,
           resourceType,
           excludeResourceType,
-          resourceIds: resourceIds?.map(String),
+          resourceIds: normalizedResourceIds,
           tx: activeTx
-        })
+        });
+        if (deletedCount > 0 && touchesModel) {
+          if (normalizedTeamId !== undefined) {
+            await this.invalidateMemberModelsCache({
+              teamId: normalizedTeamId,
+              tx: activeTx
+            });
+          } else if (affectedModelTeamIds && affectedModelTeamIds.length > 0) {
+            // 跨多团队删除共享同一笔事务的累计缓存删除预算，任一轮超限或耗尽后仍有待清理团队时携带全量受影响团队 ID 回滚。
+            let remainingBudget = MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS;
+            const buildExceededError = (cause?: DbBoundedDeleteBudgetError) =>
+              new MemberModelsCacheDeleteBudgetError({
+                teamIds: affectedModelTeamIds,
+                cause:
+                  cause ??
+                  new DbBoundedDeleteBudgetError({
+                    table: 'tmp_datas',
+                    maxRows: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+                    message: `Cumulative member models cache delete exceeded transaction budget (${MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS}); aborting transaction so no partial writes commit.`
+                  })
+              });
+
+            for (const affectedTeamId of affectedModelTeamIds) {
+              if (remainingBudget <= 0) {
+                throw buildExceededError();
+              }
+              try {
+                const result = await this.invalidateMemberModelsCache({
+                  teamId: affectedTeamId,
+                  tx: activeTx,
+                  maxRows: remainingBudget
+                });
+                const deletedCacheCount =
+                  typeof result === 'object' &&
+                  result !== null &&
+                  'deletedCount' in result &&
+                  typeof result.deletedCount === 'number'
+                    ? result.deletedCount
+                    : 0;
+                remainingBudget -= deletedCacheCount;
+                if (remainingBudget < 0) {
+                  throw buildExceededError();
+                }
+              } catch (error) {
+                if (error instanceof MemberModelsCacheDeleteBudgetError) {
+                  throw buildExceededError(
+                    error.cause instanceof DbBoundedDeleteBudgetError ? error.cause : error
+                  );
+                }
+                if (error instanceof DbBoundedDeleteBudgetError) {
+                  throw buildExceededError(error);
+                }
+                throw error;
+              }
+            }
+          }
+        }
+        return deletedCount;
+      }
     });
   }
 
@@ -578,22 +766,23 @@ export class ResourcePermissionService {
     newTmbInheritedCollaborators?: CollaboratorIdType[];
     tx?: DbSession;
   }): Promise<void> {
-    assertDbSession({ tx });
-    const normalizedTeamId = String(teamId);
-    const normalizedResourceIds = resourceIds?.map(String);
-    const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
-    const normalizedNewTmbId = normalizeEntityId(String(newTmbId));
-    if (normalizedOldTmbId === normalizedNewTmbId) return;
-
     const resourceTypes =
       resourceType !== undefined
         ? Array.isArray(resourceType)
           ? resourceType
           : [resourceType]
         : undefined;
+    const touchesModel = affectsModelResourcePermission({ resourceType: resourceTypes });
+    assertDbSession({ tx, repos: resolvePermissionTxRepos(touchesModel) });
+    const normalizedTeamId = String(teamId);
+    const normalizedResourceIds = resourceIds?.map(String);
+    const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
+    const normalizedNewTmbId = normalizeEntityId(String(newTmbId));
+    if (normalizedOldTmbId === normalizedNewTmbId) return;
 
     await runWithValidatedPermissionTx({
       tx,
+      includeModelCacheInvalidation: touchesModel,
       fn: async (activeTx) => {
         const rows = await this.resourcePermissionRepo.listByTeamAndTmbs({
           teamId: normalizedTeamId,
@@ -742,6 +931,12 @@ export class ResourcePermissionService {
             operations,
             tx: activeTx
           });
+          if (oldRows.some((row) => row.resourceType === PerResourceTypeEnum.model)) {
+            await this.invalidateMemberModelsCache({
+              teamId: normalizedTeamId,
+              tx: activeTx
+            });
+          }
         }
       }
     });
@@ -767,6 +962,7 @@ export class ResourcePermissionService {
 
     await runWithResourcePermissionTx({
       tx,
+      includeModelCacheInvalidation: true,
       fn: async (activeTx) => {
         const rows = await this.resourcePermissionRepo.listOrgRowsByTeam({
           teamId: normalizedTeamId,
@@ -774,6 +970,7 @@ export class ResourcePermissionService {
         });
 
         const operations: ResourcePermissionRowMutationWriteInput[] = [];
+        let hasModelMutation = false;
         const targetRows = new Map<string, { _id: string; permission: number }>(
           rows
             .filter((row) => row.orgId !== undefined && !normalizedOrgIdMap.has(row.orgId))
@@ -785,6 +982,9 @@ export class ResourcePermissionService {
 
         for (const row of rows) {
           if (row.orgId === undefined || !normalizedOrgIdMap.has(row.orgId)) continue;
+          if (row.resourceType === PerResourceTypeEnum.model) {
+            hasModelMutation = true;
+          }
           const newOrgId = normalizedOrgIdMap.get(row.orgId);
           if (newOrgId === undefined) {
             operations.push({ action: 'delete', id: row._id });
@@ -818,6 +1018,12 @@ export class ResourcePermissionService {
             operations,
             tx: activeTx
           });
+          if (hasModelMutation) {
+            await this.invalidateMemberModelsCache({
+              teamId: normalizedTeamId,
+              tx: activeTx
+            });
+          }
         }
       }
     });
@@ -847,6 +1053,7 @@ export class ResourcePermissionService {
 
     await runWithResourcePermissionTx({
       tx,
+      includeModelCacheInvalidation: affectsModelResourcePermission({ resourceType }),
       fn: async (activeTx) => {
         const parentCollaborators =
           effectiveParentId && shouldInheritResourcePermission(resource.inheritPermission)
@@ -868,6 +1075,11 @@ export class ResourcePermissionService {
           resourceType,
           resourceId: normalizedResourceId,
           collaborators,
+          tx: activeTx
+        });
+        await this.invalidateModelAuthCacheIfNeeded({
+          teamId: normalizedTeamId,
+          resourceType,
           tx: activeTx
         });
       }
@@ -1104,7 +1316,14 @@ export class ResourcePermissionService {
     stopResourceIds?: ReadonlySet<string>;
     tx: DbSession;
   } & ResourceTreePermissionSource): Promise<void> {
-    assertDbSession({ tx, operationName: 'syncResourceTreePermissions' });
+    assertDbSession({
+      tx,
+      operationName: 'syncResourceTreePermissions',
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
+    });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'syncResourceTreePermissions'
@@ -1118,6 +1337,11 @@ export class ResourcePermissionService {
       newParentCollaborators,
       stopResourceIds,
       activeTx: tx
+    });
+    await this.invalidateModelAuthCacheIfNeeded({
+      teamId: String(resource.teamId),
+      resourceType,
+      tx
     });
   }
 
@@ -1142,7 +1366,14 @@ export class ResourcePermissionService {
     parentCollaborators?: CollaboratorItemType[];
     tx: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
-    assertDbSession({ tx, operationName: 'updateResourceCollaborators' });
+    assertDbSession({
+      tx,
+      operationName: 'updateResourceCollaborators',
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
+    });
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'updateResourceCollaborators'
@@ -1187,6 +1418,11 @@ export class ResourcePermissionService {
       newParentCollaborators: normalizedNewCollaborators,
       activeTx: tx
     });
+    await this.invalidateModelAuthCacheIfNeeded({
+      teamId: normalizedTeamId,
+      resourceType,
+      tx
+    });
   }
 
   /** 移动资源时替换资源自身 ACL，并按新快照同步继承子树。 */
@@ -1210,7 +1446,14 @@ export class ResourcePermissionService {
     newParentId?: ParentIdType;
     collaborators: CollaboratorItemType[];
   }> {
-    assertDbSession({ tx, operationName: 'moveResourcePermissions' });
+    assertDbSession({
+      tx,
+      operationName: 'moveResourcePermissions',
+      repos: mergePermissionTxRepos(
+        resolvePermissionTxRepos(affectsModelResourcePermission({ resourceType })),
+        resourceTreeAdapter?.txRepos
+      )
+    });
     const adapter = resolveResourceTreeAdapter({
       resourceTreeAdapter,
       operationName: 'moveResourcePermissions'
@@ -1259,6 +1502,11 @@ export class ResourcePermissionService {
       newParentCollaborators: newResourceCollaborators,
       activeTx: tx
     });
+    await this.invalidateModelAuthCacheIfNeeded({
+      teamId: normalizedTeamId,
+      resourceType,
+      tx
+    });
 
     return { newParentId, collaborators: newResourceCollaborators };
   }
@@ -1279,7 +1527,12 @@ export class ResourcePermissionService {
     parentResourceId?: string;
     tx?: DbSession;
   } & WritableResourceTreePermissionSource): Promise<void> {
-    assertDbSession({ tx });
+    const touchesModel = affectsModelResourcePermission({ resourceType });
+    const extraRepos = resourceTreeAdapter?.txRepos;
+    assertDbSession({
+      tx,
+      repos: mergePermissionTxRepos(resolvePermissionTxRepos(touchesModel), extraRepos)
+    });
     // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
     const adapter = resolveWritableResourceTreeAdapter({
       resourceTreeAdapter,
@@ -1292,6 +1545,8 @@ export class ResourcePermissionService {
 
     await runWithValidatedPermissionTx({
       tx,
+      includeModelCacheInvalidation: touchesModel,
+      extraRepos,
       fn: async (activeTx) => {
         const parentCollaborators = effectiveParentId
           ? await this.resourcePermissionRepo.findByResource({
@@ -1332,6 +1587,11 @@ export class ResourcePermissionService {
           teamId: normalizedTeamId,
           resourceId: normalizedResourceId,
           inheritPermission: true,
+          tx: activeTx
+        });
+        await this.invalidateModelAuthCacheIfNeeded({
+          teamId: normalizedTeamId,
+          resourceType,
           tx: activeTx
         });
       }

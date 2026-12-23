@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { FolderImgUrl } from '@fastgpt/global/common/file/image/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -101,7 +102,10 @@ async function handler(req: ApiRequestProps<CreateDatasetFolderBody>): Promise<v
           lease.assertValid();
           return dataset;
         },
-        { dialect: 'mongo', timeoutScope: 'commit' }
+        {
+          repos: [DatasetRepoToken, ResourcePermissionRepoToken],
+          timeoutScope: 'commit'
+        }
       );
     }
   );

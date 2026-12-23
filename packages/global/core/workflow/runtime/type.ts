@@ -7,16 +7,58 @@ import type { StoreNodeItemType } from '../type/node';
 import { ClassifyQuestionAgentItemSchema } from '../template/system/classifyQuestion/type';
 import { ReadFileNodeResponseSchema } from '../template/system/readFiles/type';
 import { CompletionFinishReasonSchema } from '../../ai/llm/type';
-import { SearchDataResponseQuoteListItemSchema } from '../../dataset/type';
-import { DatasetSearchModeEnum } from '../../dataset/constants';
+import {
+  DatasetSearchModeReadSchema,
+  SearchDataResponseQuoteListItemSchema
+} from '../../dataset/type';
 import { ChatRoleEnum } from '../../chat/constants';
 import { NodeModerationRecordSchema } from '../../plugin/moderation/type';
 import z from 'zod';
+import { optionalFallbackEnum, requiredFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { JsonValueOpenApiMeta, OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
 import type { JSONSchemaInputType } from '../../app/jsonschema';
 import type { AppResource } from '../../app/type';
 
-const AgentPlanNodeStatusSchema = z.enum(['set_plan', 'update_plan', 'ask_question']);
+const AGENT_PLAN_NODE_STATUS_VALUES = ['set_plan', 'update_plan', 'ask_question'] as const;
+
+/** Agent 计划节点运行状态写契约：持久化写入边界严格拒绝未登记状态。 */
+export const AgentPlanNodeStatusWriteSchema = strictEnum(AGENT_PLAN_NODE_STATUS_VALUES, {
+  reason: 'Agent 计划节点运行状态写契约强校验，拒绝未登记状态写入'
+});
+
+/** Agent 计划节点运行状态读契约：历史或跨版本未知状态安全降级为 undefined。 */
+export const AgentPlanNodeStatusReadSchema = optionalFallbackEnum(AGENT_PLAN_NODE_STATUS_VALUES);
+
+const HistoryPreviewRoleWriteSchema = strictEnum(ChatRoleEnum, {
+  reason: '上下文预览消息角色写契约强校验，拒绝未登记角色写入'
+});
+
+/** 上下文预览消息角色读契约：保留必填语义，仅将非空未知角色字符串降级为 unknown。 */
+export const HistoryPreviewRoleReadSchema = requiredFallbackEnum(ChatRoleEnum);
+
+export const DispatchHistoryPreviewItemWriteSchema = z.object({
+  obj: HistoryPreviewRoleWriteSchema,
+  value: z.string()
+});
+
+export const DispatchHistoryPreviewItemReadSchema = z.object({
+  obj: HistoryPreviewRoleReadSchema,
+  value: z.string()
+});
+export type DispatchHistoryPreviewItemType = z.infer<typeof DispatchHistoryPreviewItemReadSchema>;
+
+/**
+ * 上下文预览列表读边界（DAL 与客户端共用单一可信源）：
+ * 逐项经 `DispatchHistoryPreviewItemReadSchema` 校验，仅丢弃 `null`/非对象/空角色等结构损坏项，
+ * 保留合法项与非空未知角色（降级为 `unknown`）。
+ */
+export const DispatchHistoryPreviewListReadSchema = z
+  .array(DispatchHistoryPreviewItemReadSchema.optional().catch(undefined))
+  .transform((items) =>
+    items.filter((item): item is DispatchHistoryPreviewItemType => item !== undefined)
+  )
+  .optional()
+  .catch(undefined);
 
 /* node props */
 export type RuntimeNodeItemType = {
@@ -70,7 +112,7 @@ export const DispatchNodeResponseSchema = z
     textOutput: z.string().optional().meta({ description: '文本输出' }),
 
     llmRequestIds: z.array(z.string()).optional().meta({ description: 'LLM 请求追踪 ID 列表' }),
-    agentPlanStatus: AgentPlanNodeStatusSchema.optional().meta({
+    agentPlanStatus: AgentPlanNodeStatusReadSchema.meta({
       description: 'Agent 计划节点状态'
     }),
     agentPlanResult: z.string().optional().meta({ description: 'Agent 计划操作结果' }),
@@ -116,12 +158,7 @@ export const DispatchNodeResponseSchema = z
       .meta({ description: '知识库引用列表' }),
     reasoningText: z.string().optional().meta({ description: '思考文本' }),
     historyPreview: z
-      .array(
-        z.object({
-          obj: z.enum(ChatRoleEnum),
-          value: z.string()
-        })
-      )
+      .array(DispatchHistoryPreviewItemReadSchema)
       .optional()
       .meta({ description: '上下文预览' }), // completion context array. history will slice
     finishReason: CompletionFinishReasonSchema.optional(),
@@ -131,7 +168,7 @@ export const DispatchNodeResponseSchema = z
     embeddingTokens: z.number().optional().meta({ description: '嵌入 token' }),
     similarity: z.number().optional().meta({ description: '相似度' }),
     limit: z.number().optional().meta({ description: '限制' }),
-    searchMode: z.enum(DatasetSearchModeEnum).optional().meta({ description: '搜索模式' }),
+    searchMode: DatasetSearchModeReadSchema.optional().meta({ description: '搜索模式' }),
     embeddingWeight: z.number().optional().meta({ description: '嵌入权重' }),
     datasetQueries: z.array(z.string()).optional().meta({ description: '检索词' }),
 

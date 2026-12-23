@@ -1,5 +1,13 @@
 import { GET, DELETE, POST, POSTRawFile } from '@/web/common/api/request';
-import { normalizeListResponse } from '@/web/common/api/readBoundary';
+import {
+  assertResponseObject,
+  normalizeArrayResponse,
+  normalizeListResponse
+} from '@/web/common/api/readBoundary';
+import {
+  normalizeFolderAccessModeItem,
+  normalizeFolderListItem
+} from '@/web/common/folder/readBoundary';
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
@@ -9,6 +17,16 @@ import { EventStreamContentType, fetchEventSource } from '@fortaine/fetch-event-
 import { getLanguageRequestHeaders } from '@fastgpt/web/i18n/utils';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  AgentSkillCategoryReadSchema,
+  AgentSkillCreationStatusReadSchema,
+  AgentSkillSourceReadSchema,
+  AgentSkillTypeReadSchema,
+  type AgentSkillCategoryRead,
+  type AgentSkillCreationStatusRead,
+  type AgentSkillSourceRead,
+  type AgentSkillTypeRead
+} from '@fastgpt/global/core/ai/skill/type';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
 import type {
   ListSkillsResponse,
@@ -41,6 +59,31 @@ import type {
   BatchResourceMoveBody
 } from '@fastgpt/global/openapi/common/batch/api';
 
+/** 归一化技能列表与详情响应的跨版本枚举字段，缺省的可选字段保留无键语义，未知枚举安全降级为 `'unknown'`。 */
+const normalizeSkillEnumFields = <
+  T extends {
+    source: AgentSkillSourceRead;
+    type?: AgentSkillTypeRead;
+    category: AgentSkillCategoryRead[];
+    creationStatus?: AgentSkillCreationStatusRead;
+  }
+>(
+  item: T,
+  { requireType }: { requireType: boolean }
+): T => ({
+  ...item,
+  source: AgentSkillSourceReadSchema.parse(item.source),
+  ...(requireType || item.type !== undefined
+    ? { type: AgentSkillTypeReadSchema.parse(item.type) }
+    : {}),
+  category: Array.isArray(item.category)
+    ? item.category.map((category) => AgentSkillCategoryReadSchema.parse(category))
+    : [],
+  ...(item.creationStatus !== undefined
+    ? { creationStatus: AgentSkillCreationStatusReadSchema.parse(item.creationStatus) }
+    : {})
+});
+
 /** 分页或按 ID 获取 Skill 列表；提供 ID 时优先按 ID 查询。 */
 export const getSkillListV2 = async (
   data: ListSkillsV2Query,
@@ -48,17 +91,20 @@ export const getSkillListV2 = async (
 ): Promise<ListSkillsResponse> =>
   normalizeListResponse(
     await POST<ListSkillsResponse>({ url: '/core/ai/skill/listV2', data, config: { cancelToken } }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'skill sourceMember') }
-        : {})
-    })
+    (item) =>
+      normalizeSkillEnumFields(normalizeFolderListItem(item, 'skill'), { requireType: true })
   );
 
 /** 获取 Skill 详情 */
-export const getSkillDetail = (data: GetSkillDetailQuery) =>
-  GET<GetSkillDetailResponse>({ url: '/core/ai/skill/detail', params: data });
+export const getSkillDetail = async (
+  data: GetSkillDetailQuery
+): Promise<GetSkillDetailResponse> => {
+  const res = assertResponseObject(
+    await GET<GetSkillDetailResponse>({ url: '/core/ai/skill/detail', params: data }),
+    'skill detail'
+  );
+  return normalizeSkillEnumFields(res, { requireType: false });
+};
 
 /** 创建 Skill（支持 AI 辅助生成 SKILL.md） */
 export const postCreateSkill = (data: CreateSkillBody) =>
@@ -188,8 +234,13 @@ export const postCreateSkillFolder = (data: CreateSkillFolderBody) =>
   POST({ url: '/core/ai/skill/folder/create', data });
 
 /** 获取 Skill 文件夹路径 */
-export const getSkillFolderPath = (data: GetSkillFolderPathQuery) =>
-  GET<GetSkillFolderPathResponse>({ url: '/core/ai/skill/folder/path', params: data });
+export const getSkillFolderPath = async (
+  data: GetSkillFolderPathQuery
+): Promise<GetSkillFolderPathResponse> =>
+  normalizeArrayResponse(
+    await GET<GetSkillFolderPathResponse>({ url: '/core/ai/skill/folder/path', params: data }),
+    (item) => normalizeFolderAccessModeItem(item, 'skill folder path item')
+  );
 
 /** 导出当前 Skill 编辑沙盒工作区压缩包（触发浏览器下载） */
 export const exportSkill = (skillId: string, skillName: string) => {

@@ -26,7 +26,7 @@ import { systemInstanceConfig } from '../../../../common/system/systemInstanceCo
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { MongoSystemConfigs } from '../../../../common/system/config/schema';
+import { connectionMongo } from '../../../../common/mongo';
 import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/schema';
 import { GetSystemInitDataResponseSchema } from '@fastgpt/global/openapi/common/system/api';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
@@ -1205,7 +1205,7 @@ describe('systemInstanceConfig controller', () => {
       });
 
       beforeEach(async () => {
-        await MongoSystemConfigs.deleteMany({});
+        await connectionMongo.connection.collection('systemconfigs').deleteMany({});
       });
 
       it('normalizes flat form keys into nested storage shape before persisting', async () => {
@@ -1380,7 +1380,11 @@ describe('systemInstanceConfig controller', () => {
 
         const planDoc = await findOneSystemInstanceConfigDoc({ domain: 'commercial' });
         expect(planDoc?.overrides).toMatchObject({ subPlans: { extraDatasetSize: { price: 5 } } });
-        expect(await MongoSystemConfigs.countDocuments({ type: 'fastgpt' })).toBe(0);
+        expect(
+          await connectionMongo.connection
+            .collection('systemconfigs')
+            .countDocuments({ type: 'fastgpt' })
+        ).toBe(0);
       });
 
       it('synthesizes a commercial revision bump for plan-only saves and rejects stale retries', async () => {

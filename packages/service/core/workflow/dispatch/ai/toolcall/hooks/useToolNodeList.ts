@@ -9,7 +9,7 @@ type RuntimeNode = DispatchToolModuleProps['runtimeNodes'][number];
 const isRunnableToolNode = (tool?: RuntimeNode): tool is RuntimeNode => {
   if (!tool) return false;
 
-  const status = getAgentToolRuntimeStatus(tool);
+  const status = getAgentToolRuntimeStatus(tool, { allowOptionalUnconfiguredSecret: true });
   return status !== 'invalid' && status !== 'offline' && status !== 'waitingForConfig';
 };
 

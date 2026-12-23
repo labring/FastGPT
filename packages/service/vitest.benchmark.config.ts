@@ -5,6 +5,9 @@ export default defineConfig({
   ...baseConfig,
   test: {
     ...baseConfig.test,
+    projects: undefined,
+    setupFiles: '../../test/setup.ts',
+    globalSetup: '../../test/globalSetup.ts',
     coverage: {
       ...baseConfig.test?.coverage,
       enabled: false

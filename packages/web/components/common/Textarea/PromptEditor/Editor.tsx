@@ -1,7 +1,7 @@
 import React, {
   type CSSProperties,
   Fragment,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useTransition,
@@ -170,8 +170,8 @@ export default function Editor({
     }
   };
 
-  // 变量标签由展示上下文更新；仅在外部文本值变化时重建编辑器。
-  useEffect(() => {
+  // 外部文本变化时同步重建，避免旧编辑器在技能标签刷新后把旧文本写回表单。
+  useLayoutEffect(() => {
     if (value === editorOutputRef.current) return;
     editorOutputRef.current = value;
     setKey(getNanoid(6));

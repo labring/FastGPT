@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { getLogger, LogCategories } from '../../logger';
 import { createHash } from 'node:crypto';
 import { batchRun } from '@fastgpt/global/common/system/utils';
@@ -15,7 +17,8 @@ export type { S3MQJobData } from '@fastgpt/dal/redis/bullmq';
 
 const logger = getLogger(LogCategories.INFRA.S3);
 
-export const addS3DelJob = (data: S3MQJobData) => s3FileDeleteMQService.addJob(data);
+export const addS3DelJob = (data: S3MQJobData & { ttlId: string }) =>
+  s3FileDeleteMQService.addJob(data);
 
 const assertNoFailedKeys = (failedKeys: string[] | undefined, action: string) => {
   if (!failedKeys || failedKeys.length === 0) return;
@@ -67,7 +70,18 @@ const assertAllKeysLegacyRawEligible = (keys: string[]) => {
   }
 };
 
-export const executeS3DeleteJob = async ({ prefix, bucketName, key, keys }: S3MQJobData) => {
+/**
+ * 物理清理（含派生文件）或确认头像仍被引用后才按 `ttlId` 结清登记；任一步失败均留给队列和定时扫描重试。
+ * 明确边界：无 `ttlId` 的旧队列任务仅执行清理不误清其他登记；前缀任务直接按目标前缀执行，不额外处理可复用 `chatId` 重放隔离。
+ */
+export const executeS3DeleteJob = async (data: S3MQJobData) => {
+  await deleteS3Objects(data);
+  if (data.ttlId) {
+    await injectRepo(S3TtlRepoToken).deleteById({ id: data.ttlId });
+  }
+};
+
+const deleteS3Objects = async ({ prefix, bucketName, key, keys }: S3MQJobData) => {
   const bucket = global.s3BucketMap?.[bucketName];
 
   if (!bucket) {

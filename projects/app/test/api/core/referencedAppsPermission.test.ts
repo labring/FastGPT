@@ -2,6 +2,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import type { GetReferencedAppsQuery } from '@fastgpt/global/openapi/core/app/common/api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -50,7 +51,7 @@ vi.mock('@fastgpt/service/support/permission/org/controllers', () => ({
 }));
 vi.mock('@fastgpt/service/support/user/utils', () => ({ addSourceMember: mocks.addSourceMember }));
 vi.mock('@fastgpt/service/core/app/resourceLookup', async (importOriginal) => {
-  const actual = await importOriginal();
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/resourceLookup')>();
   return {
     ...actual,
     findTeamAppsByPublishedResource: mocks.findTeamAppsByPublishedResource
@@ -63,8 +64,11 @@ vi.mock('@fastgpt/service/common/zod/requestParseError', () => ({
 // Import the unified handler after vi.mock so its dependencies use the test doubles.
 const { default: handler } = await import('@/pages/api/core/app/referencedApps');
 
-const invoke = async (resourceType: 'agent' | 'tool' | 'dataset' | 'skill'): Promise<unknown> => {
-  mocks.query = { resourceType, resourceId: `${resourceType}-target` };
+const invoke = async (
+  resourceType: GetReferencedAppsQuery['resourceType'],
+  pagination: Pick<GetReferencedAppsQuery, 'offset' | 'pageSize'> = {}
+): Promise<unknown> => {
+  mocks.query = { resourceType, resourceId: `${resourceType}-target`, ...pagination };
   return Reflect.apply(handler, undefined, [{}]);
 };
 
@@ -144,7 +148,7 @@ describe('referenced app visibility', () => {
     });
   });
   it('counts unreadable published references as hidden', async () => {
-    mocks.findTeamAppsByPublishedResource.mockResolvedValueOnce({
+    mocks.findTeamAppsByPublishedResource.mockResolvedValue({
       apps: [
         {
           _id: 'private-app',
@@ -161,6 +165,12 @@ describe('referenced app visibility', () => {
     await expect(invoke('skill')).resolves.toEqual({
       list: [],
       hiddenApps: [{ sourceMember: undefined }],
+      hiddenCount: 1
+    });
+    await expect(invoke('skill', { offset: 0, pageSize: 20 })).resolves.toEqual({
+      list: [],
+      total: 0,
+      hiddenApps: [],
       hiddenCount: 1
     });
   });

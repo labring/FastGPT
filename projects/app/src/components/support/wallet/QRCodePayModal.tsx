@@ -15,11 +15,10 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import Markdown from '@/components/Markdown';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import type { CreateBillResponseType } from '@fastgpt/global/openapi/support/wallet/bill/api';
+import { isKnownBillPayWay, type QRPayBillData } from '@/web/support/wallet/bill/utils';
 import { getPaymentRenderType, type PaymentRenderData } from './utils';
 
-export type QRPayProps = CreateBillResponseType & {
-  billId: string;
+export type QRPayProps = QRPayBillData & {
   tip?: string;
   discountCouponName?: string;
 };
@@ -44,6 +43,9 @@ const QRCodePayModal = ({
   const canvasRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
   const { feConfigs } = useSystemStore();
+  // 防御未知渠道越过上游校验直达弹窗，禁止渲染支付内容或启动查单轮询。
+  const isSupportedPayment = isKnownBillPayWay(payment);
+  const canPollPayResult = isSupportedPayment && Boolean(billId);
 
   const isAlipayConfigured = feConfigs.payConfig?.alipay;
   const isWxConfigured = feConfigs.payConfig?.wx;
@@ -78,12 +80,12 @@ const QRCodePayModal = ({
     iframeCode,
     markdown
   });
-  const paymentRenderType = getPaymentRenderType(payWayRenderData);
+  const paymentRenderType = isSupportedPayment ? getPaymentRenderType(payWayRenderData) : 'empty';
 
   const [selectedPayment, setSelectedPayment] = useState(payment);
   const { runAsync: handlePaymentChange, loading: isUpdating } = useRequest(
     async (newPayment: BillPayWayEnum) => {
-      if (newPayment === selectedPayment) {
+      if (!isSupportedPayment || newPayment === selectedPayment) {
         return;
       }
 
@@ -92,14 +94,15 @@ const QRCodePayModal = ({
       setSelectedPayment(newPayment);
     },
     {
-      refreshDeps: [billId, selectedPayment]
+      refreshDeps: [billId, isSupportedPayment, selectedPayment]
     }
   );
 
   // Check pay result
   useRequest(() => checkBalancePayResult(billId), {
     manual: false,
-    pollingInterval: 2000,
+    ready: canPollPayResult,
+    pollingInterval: canPollPayResult ? 2000 : undefined,
     onSuccess: ({ status, description }) => {
       if (status === BillStatusEnum.SUCCESS) {
         toast.toast({
@@ -117,7 +120,7 @@ const QRCodePayModal = ({
   // UI render
   // Draw QR code
   const drawCode = useCallback(() => {
-    if (!payWayRenderData.qrCode) return;
+    if (!isSupportedPayment || !payWayRenderData.qrCode) return;
 
     const canvas = document.createElement('canvas');
 
@@ -136,7 +139,7 @@ const QRCodePayModal = ({
         }
       })
       .catch(console.error);
-  }, [payWayRenderData.qrCode, dynamicQRSize]);
+  }, [isSupportedPayment, payWayRenderData.qrCode, dynamicQRSize]);
   useEffect(() => {
     drawCode();
   }, [drawCode]);
@@ -206,6 +209,10 @@ const QRCodePayModal = ({
     }
     return null;
   };
+
+  if (!isSupportedPayment) {
+    return null;
+  }
 
   return (
     <MyModal

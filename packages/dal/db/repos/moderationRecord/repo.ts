@@ -1,11 +1,13 @@
 import { defineRepoToken } from '../../container';
 import type { ModerationRecordRepository } from './repo.type';
 import { MongoModerationRecordRepository } from './mongo/repo';
+import { OceanBaseModerationRecordRepository } from './oceanbase/repo';
 
-/** ModerationRecord 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。 */
+/** ModerationRecord 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎策略）。 */
 export const ModerationRecordRepoToken = defineRepoToken<ModerationRecordRepository>(
   'ModerationRecordRepository',
   {
-    mongo: (runtime) => new MongoModerationRecordRepository(runtime)
+    mongo: (runtime) => new MongoModerationRecordRepository(runtime),
+    oceanbase: (runtime) => new OceanBaseModerationRecordRepository(runtime)
   }
 );

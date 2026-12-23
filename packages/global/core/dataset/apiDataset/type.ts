@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
+import { requiredFallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { ensureHttpProtocol } from '../../../common/string/url';
 import { toValidApiFileDate } from './utils';
 import {
@@ -21,18 +22,31 @@ const ApiFileRemoteDateSchema = z
   .meta({ type: 'string' })
   .optional();
 
+const ApiFileItemTypeWriteSchema = strictEnum(['file', 'folder'] as const, {
+  reason: 'API 文件节点类型写与导入入参决定目录递归与文件创建，非法值须拒绝'
+});
+
+/** API 知识库远端目录/文件列表节点类型读契约：未知节点类型降级为 unknown。 */
+export const ApiFileItemTypeReadSchema = requiredFallbackEnum(['file', 'folder'] as const);
+
 export const APIFileItemSchema = z.object({
   id: z.string(),
   rawId: z.string(),
   parentId: z.string().nullish(),
   name: z.string(),
-  type: z.enum(['file', 'folder']),
+  type: ApiFileItemTypeWriteSchema,
   /** 老服务端可能不返回时间；缺失时下游按不可信处理，退回全量 MD5 校验 */
   updateTime: ApiFileRemoteDateSchema,
   createTime: ApiFileRemoteDateSchema,
   hasChild: z.boolean().optional()
 });
 export type APIFileItemType = z.infer<typeof APIFileItemSchema>;
+
+/** 远端 API 知识库浏览列表读契约：未知类型降级为 unknown，由消费侧阻断选中与导入。 */
+export const APIFileItemReadSchema = APIFileItemSchema.extend({
+  type: ApiFileItemTypeReadSchema
+});
+export type APIFileItemReadType = z.infer<typeof APIFileItemReadSchema>;
 
 // Api dataset config
 // baseUrl 在 schema 内统一归一化：缺失协议时补 https://，避免 axios 抛 ERR_INVALID_URL。

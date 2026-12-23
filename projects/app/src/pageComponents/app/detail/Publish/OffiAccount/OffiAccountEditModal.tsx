@@ -1,6 +1,7 @@
+import { publishFormStyles, requiredTextRules } from '@/web/core/app/constants';
 import React from 'react';
-import { Flex, Box, Button, ModalBody, Input, Link } from '@chakra-ui/react';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import { Flex, Box, Button, Input, Link } from '@chakra-ui/react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { OffiAccountAppType, OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { useTranslation } from 'next-i18next';
@@ -30,8 +31,10 @@ const OffiAccountEditModal = ({
 }) => {
   const { t } = useTranslation();
   const {
+    control,
     register,
     setValue,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm({
     defaultValues: defaultData
@@ -66,7 +69,7 @@ const OffiAccountEditModal = ({
         e.app.CallbackToken = e.app.CallbackToken?.trim();
         e.app.CallbackEncodingAesKey = e.app.CallbackEncodingAesKey?.trim();
       }
-      return updateShareChat(e);
+      return updateShareChat(e, defaultData.limit);
     },
     {
       errorToast: t('common:update_failed'),
@@ -79,19 +82,41 @@ const OffiAccountEditModal = ({
 
   return (
     <MyModal
-      iconSrc="/imgs/modal/shareFill.svg"
       title={
         isEdit
           ? t('publish:official_account.edit_modal_title')
           : t('publish:official_account.create_modal_title')
       }
-      minW={['auto', '60rem']}
+      size="lg"
+      onClose={onClose}
+      sx={publishFormStyles}
+      footer={
+        <>
+          <Button variant={'whiteBase'} onClick={onClose}>
+            {t('common:Close')}
+          </Button>
+          <Button
+            isLoading={creating || updating}
+            onClick={submitShareChat((data) =>
+              isEdit ? onclickUpdate(data) : onclickCreate(data)
+            )}
+          >
+            {t('common:Confirm')}
+          </Button>
+        </>
+      }
     >
-      <ModalBody display={'grid'} gridTemplateColumns={['1fr', '1fr 1fr']} fontSize={'14px'} p={0}>
-        <Box p={8} minH={['auto', '400px']} borderRight={'base'}>
-          <BasicInfo register={register} setValue={setValue} defaultData={defaultData} />
+      <Flex direction={['column', 'row']} gap={6}>
+        <Box flex={1} minW={0} pr={[0, 6]} borderRight={['none', 'base']}>
+          <BasicInfo
+            control={control}
+            errors={errors}
+            register={register}
+            setValue={setValue}
+            defaultData={defaultData}
+          />
         </Box>
-        <Flex p={8} minH={['auto', '400px']} flexDirection="column" gap={6}>
+        <Flex flex={1} minW={0} flexDirection="column" gap={6}>
           <Flex alignItems="center">
             <Box color="myGray.600">{t('publish:official_account.params')}</Box>
             {feConfigs?.docUrl && (
@@ -114,10 +139,9 @@ const OffiAccountEditModal = ({
               App ID
             </FormLabel>
             <Input
+              isInvalid={!!errors.app?.appId}
               placeholder="App ID"
-              {...register('app.appId', {
-                required: true
-              })}
+              {...register('app.appId', requiredTextRules)}
             />
           </Flex>
           <Flex alignItems={'center'}>
@@ -125,10 +149,9 @@ const OffiAccountEditModal = ({
               Secret
             </FormLabel>
             <Input
+              isInvalid={!!errors.app?.secret}
               placeholder="Secret"
-              {...register('app.secret', {
-                required: true
-              })}
+              {...register('app.secret', requiredTextRules)}
             />
           </Flex>
           <Flex alignItems={'center'}>
@@ -136,34 +159,17 @@ const OffiAccountEditModal = ({
               Token
             </FormLabel>
             <Input
+              isInvalid={!!errors.app?.CallbackToken}
               placeholder="Token"
-              {...register('app.CallbackToken', {
-                required: true
-              })}
+              {...register('app.CallbackToken', requiredTextRules)}
             />
           </Flex>
           <Flex alignItems={'center'}>
             <FormLabel flex={'0 0 6.25rem'}>AES Key</FormLabel>
             <Input placeholder="AES Key" {...register('app.CallbackEncodingAesKey')} />
           </Flex>
-
-          <Box flex={1}></Box>
-
-          <Flex justifyContent={'end'}>
-            <Button variant={'whiteBase'} mr={3} onClick={onClose}>
-              {t('common:Close')}
-            </Button>
-            <Button
-              isLoading={creating || updating}
-              onClick={submitShareChat((data) =>
-                isEdit ? onclickUpdate(data) : onclickCreate(data)
-              )}
-            >
-              {t('common:Confirm')}
-            </Button>
-          </Flex>
         </Flex>
-      </ModalBody>
+      </Flex>
     </MyModal>
   );
 };

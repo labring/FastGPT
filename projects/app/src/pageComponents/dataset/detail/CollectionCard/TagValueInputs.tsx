@@ -20,7 +20,12 @@ import {
   DatasetCollectionTagTypeEnum,
   type DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
-import { OVERFLOW_CHIP_GAP_PX, useOverflowChipCount } from './TagCommon';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import {
+  formatCollectionTagValueText,
+  OVERFLOW_CHIP_GAP_PX,
+  useOverflowChipCount
+} from './TagCommon';
 
 export const tagInputBaseStyles: InputProps = {
   h: '36px',
@@ -164,11 +169,15 @@ export const DateTimeTagInput = ({
 /** 设置标签弹窗里的标签名称下拉：搜索已有标签并单选，底部「标签管理」打开标签管理弹窗。 */
 export const TagNameSelect = ({
   value,
+  selectedLabel,
+  isDisabled = false,
   options,
   onChange,
   onManage
 }: {
   value?: string;
+  selectedLabel?: string;
+  isDisabled?: boolean;
   options: { label: string; value: string }[];
   onChange: (val: string) => void;
   onManage: () => void;
@@ -178,6 +187,7 @@ export const TagNameSelect = ({
   const [search, setSearch] = useState('');
 
   const selected = options.find((opt) => opt.value === value);
+  const displayLabel = selected?.label || selectedLabel;
   const filteredOptions = useMemo(() => {
     const trimmed = search.trim().toLowerCase();
     if (!trimmed) return options;
@@ -188,6 +198,44 @@ export const TagNameSelect = ({
     setSearch('');
     onClose();
   };
+
+  if (isDisabled) {
+    return (
+      <Flex
+        {...tagInputBaseStyles}
+        w={'152px'}
+        alignItems={'center'}
+        justifyContent={'space-between'}
+        px={3}
+        cursor={'not-allowed'}
+        bg={'myGray.50'}
+        opacity={0.7}
+        overflow={'hidden'}
+        aria-disabled={true}
+      >
+        <MyTooltip label={displayLabel || ''} showOnlyWhenOverflow shouldWrapChildren={false}>
+          <Box
+            flex={1}
+            minW={0}
+            color={'myGray.600'}
+            overflow={'hidden'}
+            textOverflow={'ellipsis'}
+            whiteSpace={'nowrap'}
+          >
+            {displayLabel || t('dataset:tag.select_tag')}
+          </Box>
+        </MyTooltip>
+        <MyIcon
+          name={'core/chat/chevronDown'}
+          w={'16px'}
+          h={'16px'}
+          color={'myGray.400'}
+          flexShrink={0}
+          ml={2}
+        />
+      </Flex>
+    );
+  }
 
   return (
     <Popover
@@ -211,16 +259,16 @@ export const TagNameSelect = ({
           borderColor={isOpen ? 'primary.600' : 'myGray.200'}
           boxShadow={isOpen ? 'focus' : 'none'}
         >
-          <MyTooltip label={selected?.label || ''} showOnlyWhenOverflow shouldWrapChildren={false}>
+          <MyTooltip label={displayLabel || ''} showOnlyWhenOverflow shouldWrapChildren={false}>
             <Box
               flex={1}
               minW={0}
-              color={selected ? 'myGray.900' : 'myGray.500'}
+              color={displayLabel ? 'myGray.900' : 'myGray.500'}
               overflow={'hidden'}
               textOverflow={'ellipsis'}
               whiteSpace={'nowrap'}
             >
-              {selected?.label || t('dataset:tag.select_tag')}
+              {displayLabel || t('dataset:tag.select_tag')}
             </Box>
           </MyTooltip>
           <MyIcon
@@ -746,12 +794,21 @@ export const TagValueField = ({
 }) => {
   const { t } = useTranslation();
 
-  if (!tag) {
+  if (!tag || tag.tagType === UNKNOWN_ENUM_VALUE) {
     return (
       <Input
         {...tagInputBaseStyles}
         isDisabled
-        placeholder={disabledPlaceholder ?? t('dataset:tag.fill_value')}
+        value={
+          tag?.tagType === UNKNOWN_ENUM_VALUE
+            ? formatCollectionTagValueText(value, tag.tagType)
+            : ''
+        }
+        placeholder={
+          tag?.tagType === UNKNOWN_ENUM_VALUE
+            ? t('common:UnKnow')
+            : (disabledPlaceholder ?? t('dataset:tag.fill_value'))
+        }
       />
     );
   }

@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { DatasetCollectionTypeEnum } from '../../../../core/dataset/constants';
+import { DatasetCollectionTypeReadSchema } from '../../../../core/dataset/type';
 import {
-  APIFileItemSchema,
+  APIFileItemReadSchema,
   ApiDatasetServerSchema
 } from '../../../../core/dataset/apiDataset/type';
 
@@ -25,7 +26,7 @@ export const GetApiDatasetCatalogBodySchema = z.object({
 });
 export type GetApiDatasetCatalogBody = z.infer<typeof GetApiDatasetCatalogBodySchema>;
 
-export const GetApiDatasetCatalogResponseSchema = z.array(APIFileItemSchema).meta({
+export const GetApiDatasetCatalogResponseSchema = z.array(APIFileItemReadSchema).meta({
   description: '目录列表（仅包含 hasChild = true 的节点）'
 });
 export type GetApiDatasetCatalogResponse = z.infer<typeof GetApiDatasetCatalogResponseSchema>;
@@ -76,7 +77,7 @@ export const GetApiDatasetFileListBodySchema = z.object({
 });
 export type GetApiDatasetFileListBody = z.infer<typeof GetApiDatasetFileListBodySchema>;
 
-export const GetApiDatasetFileListResponseSchema = z.array(APIFileItemSchema).meta({
+export const GetApiDatasetFileListResponseSchema = z.array(APIFileItemReadSchema).meta({
   description: '文件/文件夹列表'
 });
 export type GetApiDatasetFileListResponse = z.infer<typeof GetApiDatasetFileListResponseSchema>;
@@ -134,7 +135,7 @@ export const ApiDatasetSyncStateCollectionItemSchema = z.object({
     example: '产品文档',
     description: '本地集合名称（用于构建祖先面包屑路径）'
   }),
-  type: z.enum(DatasetCollectionTypeEnum).meta({
+  type: DatasetCollectionTypeReadSchema.meta({
     example: DatasetCollectionTypeEnum.folder,
     description: '本地集合类型'
   }),

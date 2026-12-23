@@ -27,11 +27,6 @@ export type MarkdownProps = {
   MarkdownActionProps;
 
 /**
- * 兼容旧代码命名的别名类型
- */
-export type Props = MarkdownProps;
-
-/**
  * 单个流式 Markdown 分块（Stream Block）渲染属性
  */
 export type MarkdownStreamBlockProps = {

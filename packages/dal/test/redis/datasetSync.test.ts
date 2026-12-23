@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   DatasetSyncMQService,
+  SKIP_DATASET_SYNC,
   type DatasetSyncJobData
 } from '@fastgpt/dal/redis/bullmq/services/datasetSync';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
@@ -85,6 +86,20 @@ describe('DatasetSyncMQService', () => {
     expect(newer.remove).not.toHaveBeenCalled();
   });
 
+  it('keeps previous failures when a stale catch-up skips the business processor', async () => {
+    const queue = {
+      getFailedCount: vi.fn().mockResolvedValue(1),
+      getFailed: vi.fn().mockResolvedValue([])
+    };
+    const binding = createBinding(queue);
+    new DatasetSyncMQService(binding).getWorker(vi.fn().mockResolvedValue(SKIP_DATASET_SYNC));
+
+    await expect(
+      getWrappedProcessor(binding)(createJob({ data: { datasetId: 'dataset-1', scheduledFor: 1 } }))
+    ).resolves.toBeUndefined();
+    expect(queue.getFailedCount).not.toHaveBeenCalled();
+  });
+
   it('does not clean failed jobs when the processor throws', async () => {
     const queue = { getFailedCount: vi.fn(), getFailed: vi.fn() };
     const binding = createBinding(queue);
@@ -145,5 +160,34 @@ describe('DatasetSyncMQService', () => {
       '[datasetSync] remove failed jobs failed',
       expect.objectContaining({ datasetId: 'dataset-1', jobId: '10' })
     );
+  });
+
+  it('matches legacy uppercase 24-hex repeat jobs in getPendingScheduleIds while preserving non-hex case', async () => {
+    const lowerId = '65f000000000000000000b01';
+    const upperId = lowerId.toUpperCase();
+    const upperPlanId = '65F000000000000000000B02';
+    const lowerPlanId = upperPlanId.toLowerCase();
+    const queue = {
+      getRanges: vi
+        .fn()
+        .mockResolvedValueOnce([
+          `repeat:${upperId}:1000`,
+          `repeat:${lowerPlanId}:1000`,
+          'repeat:Legacy-NonHex:1000',
+          'repeat:legacy-nonhex:1000'
+        ])
+    };
+    const service = new DatasetSyncMQService(createBinding(queue));
+
+    const pending = await service.getPendingScheduleIds(
+      new Map<string, Date | undefined>([
+        [lowerId, undefined],
+        [upperPlanId, undefined],
+        ['Legacy-NonHex', undefined]
+      ])
+    );
+
+    expect(pending).toEqual(new Set([lowerId, lowerPlanId, 'Legacy-NonHex']));
+    expect(pending.has('legacy-nonhex')).toBe(false);
   });
 });

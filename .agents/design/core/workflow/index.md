@@ -6,69 +6,41 @@ FastGPT 工作流系统是一个基于 Node.js/TypeScript 的可视化工作流�
 
 ## 核心架构
 
-### 1. 项目结构
+### 1. 校验与执行的依赖方向
 
+箭头表示代码依赖。各端直接使用共享模块，服务端不加载画布组件，运行队列不调用发布校验。
+
+```mermaid
+flowchart TD
+  Web[画布与编辑会话] --> App[应用共享模板补全]
+  API[新建与发布 API] --> App
+  Web --> Editor[workflow-core 编辑器增量诊断]
+  Editor --> Rules[workflow-core 节点与资源规则]
+  Web --> Core[workflow-core 发布检查]
+  Core --> Rules
+  App --> Core
+  AI[Pro AI 候选交付] --> Core
+  CLI[CLI 发布与预检] --> Core
+  Rules --> Global[global 文档操作、引用、出口和强连通分量]
+  Core --> Global
+  Queue[服务端运行队列] --> Plan[运行计划]
+  Plan --> Global
 ```
-FastGPT/
-├── packages/
-│   ├── global/core/workflow/           # 全局工作流类型和常量
-│   │   ├── constants.ts               # 工作流常量定义
-│   │   ├── node/                      # 节点类型定义
-│   │   │   └── constant.ts            # 节点枚举和配置
-│   │   ├── runtime/                   # 运行时类型和工具
-│   │   │   ├── constants.ts           # 运行时常量
-│   │   │   ├── type.d.ts              # 运行时类型定义
-│   │   │   └── utils.ts               # 运行时工具函数
-│   │   ├── template/                  # 节点模板定义
-│   │   │   └── system/                # 系统节点模板
-│   │   └── type/                      # 类型定义
-│   │       ├── node.d.ts              # 节点类型
-│   │       ├── edge.d.ts              # 边类型
-│   │       └── io.d.ts                # 输入输出类型
-│   └── service/core/workflow/         # 工作流服务层
-│       ├── constants.ts               # 服务常量
-│       ├── dispatch/                  # 调度器核心
-│       │   ├── index.ts               # 工作流执行引擎 ⭐
-│       │   ├── queue.ts               # WorkflowQueue 节点调度队列
-│       │   ├── constants.ts           # 节点调度映射表
-│       │   ├── type.d.ts              # 调度器类型
-│       │   ├── ai/                    # AI相关节点
-│       │   ├── tools/                 # 工具节点
-│       │   ├── dataset/               # 数据集节点
-│       │   ├── interactive/           # 交互节点
-│       │   ├── loop/                  # 循环节点
-│       │   └── plugin/                # 插件节点
-│       └── utils.ts                   # 工作流工具函数
-└── projects/app/src/
-    ├── pages/api/v1/chat/completions.ts    # 聊天API入口
-    └── pages/api/core/workflow/debug.ts     # 工作流调试API
-```
+
+- [应用层](../../../../projects/app/src/global/core/workflow/)负责模板补全，向核心模块传入模型目录、资源状态等环境事实。发布接口重新校验请求，资源授权、版本写入及线上指针切换由服务端负责。
+- [工作流核心](../../../../packages/workflow-core/src/validation/index.ts)负责[快照投影](../../../../packages/workflow-core/src/validation/document.ts)、文档校验和最终交付检查。[编辑器](../../../../packages/workflow-core/src/editor/runtime.ts)在这里装配，复用节点、模型和资源规则。`global` 不依赖 `workflow-core`。AI 中间稿、草稿保存、正式发布和存量执行的边界见[保存、发布与存量执行](./runtime.md#保存发布与存量执行)。
+- [共享出口规则](../../../../packages/global/common/workflow/routes.ts)只依赖节点和连线声明。[发布检查](../../../../packages/workflow-core/src/validation/cycles.ts)扫描全部分支，[运行计划](../../../../packages/service/core/workflow/dispatch/schedule/plan.ts)按本次入口和实际激活信号处理。
 
 ### 2. 执行引擎核心 (dispatch/index.ts)
 
 #### 核心类：WorkflowQueue（dispatch/queue.ts）
 
-工作流执行引擎采用队列式架构，主要特点：
+根图、容器子图、交互恢复和单步调试均由同一个 `WorkflowQueue.run` 派发。详见[工作流运行调度](./runtime.md)。
 
-- **并发控制**: 支持最大并发数量限制（默认10个）
-- **状态管理**: 维护节点执行状态（waiting/active/skipped）
-- **错误处理**: 支持节点级错误捕获和跳过机制
-- **交互支持**: 支持用户交互节点暂停和恢复
-
-#### 执行流程
-
-```typescript
-1. 初始化 WorkflowQueue 实例
-2. 识别入口节点（isEntry=true）
-3. 将入口节点加入 activeRunQueue
-4. 循环处理活跃节点队列：
-   - 检查节点执行条件
-   - 执行节点或跳过节点
-   - 更新边状态
-   - 将后续节点加入队列
-5. 处理跳过节点队列
-6. 返回执行结果
-```
+1. 根据当前层入口和控制边编译运行计划，识别循环及其轮次边界，提前拦截可证明必经的死循环。
+2. 首次运行注入入口信号，续跑恢复已保存的信号和轮次。
+3. 由 `WorkflowSchedule` 统一判断汇合、跳过、失败、回连与最终输出，队列按并发上限调用节点。
+4. 所有在途任务收敛后，返回结果、保存交互断点或报告缺失依赖。
 
 ### 3. 节点系统
 
@@ -163,39 +135,19 @@ enum WorkflowIOValueTypeEnum {
 - **节点变量**: 节点间传递的引用变量
 - **动态变量**: 支持{{$variable}}语法引用
 
+#### 变量更新与旧图导入
+
+[变量更新节点](../../../../packages/global/core/workflow/template/system/variableUpdate/type.ts)按 `updateList` 的行顺序写回，下一行引用立即读到新值。手填行使用 `renderType: "input"`。普通字符串允许留空，省略 `value`、手填值为 `null` 或删空均写入 `""`。数字用 `numberOperator: "clear"` 写入 `null`，数组用 `arrayMode: "clear"` 写入 `[]`。后两种操作省略 `value`。数字等号留空和引用缺少来源仍报未填写。
+
+导入时在 JSON 顶层提供源系统的 `sourceVersion`，或将 `{ sourceVersion: '4.14.6' }` 作为 [migrateWorkflowToCurrent 或 migrateWorkflowForEditor](../../../../packages/global/common/workflow/migration.ts) 的第二个参数。[旧图转换](../../../../packages/global/core/workflow/migration/legacy/variableUpdate.ts)按实际声明或输出类型处理赋值。4.14.6 按元组首项识别来源，4.15.0 按 `renderType` 识别。缺少版本或版本未经确认时，只执行通用 V2 迁移。它会为来源明确的旧字符串赋值补齐缺失的模式，保留已有模式和空赋值。未知变量先核实并补齐声明再导入。源版本不写入草稿，无需批量更新数据库。
+
+滚动升级时先更新所有执行实例，再发布使用数字清空的工作流。旧执行器无法识别新运算符，回滚前应先恢复兼容的工作流版本。`pro` 沿用主仓执行逻辑，无独立格式变更。
+
 ### 5. 状态管理
 
-#### 运行时状态
-
-```typescript
-interface RuntimeNodeItemType {
-  nodeId: string;
-  name: string;
-  flowNodeType: FlowNodeTypeEnum;
-  inputs: FlowNodeInputItemType[];
-  outputs: FlowNodeOutputItemType[];
-  isEntry?: boolean;
-  catchError?: boolean;
-}
-
-interface RuntimeEdgeItemType {
-  source: string;
-  target: string;
-  sourceHandle: string;
-  targetHandle: string;
-  status: 'waiting' | 'active' | 'skipped';
-}
-```
-
-#### 执行状态
-
-```typescript
-enum RuntimeEdgeStatusEnum {
-  waiting: 'waiting',    // 等待执行
-  active: 'active',      // 活跃状态  
-  skipped: 'skipped'     // 已跳过
-}
-```
+- [运行节点](../../../../packages/global/core/workflow/runtime/type.ts)保存本次执行使用的输入和输出。[运行边](../../../../packages/global/core/workflow/type/edge.ts)供画布展示，不能单凭边状态推断交互恢复位置。
+- [信号调度](../../../../packages/service/core/workflow/dispatch/schedule/signals.ts)以作用域和轮次为边界。激活、跳过和失败都算到达，具体判定见[一次汇合](./runtime.md#一次汇合)。
+- [调度游标](../../../../packages/global/core/workflow/checkpoint/type.ts)记录恢复所需的控制状态。旧 DAG 断点缺少游标时提示重新运行。
 
 ### 6. API接口设计
 
@@ -212,20 +164,9 @@ enum RuntimeEdgeStatusEnum {
 3. **优化代码**: `/api/core/workflow/optimizeCode`
    - 工作流代码优化功能
 
-#### 请求/响应类型
+#### 请求与响应
 
-```typescript
-interface DispatchFlowResponse {
-  flowUsages: ChatNodeUsageType[];
-  debugResponse: WorkflowDebugResponse;
-  workflowInteractiveResponse?: WorkflowInteractiveResponseType;
-  toolResponse: ToolRunResponseItemType;
-  assistantResponses: AIChatItemValueItemType[];
-  runTimes: number;
-  newVariables: Record<string, string>;
-  durationSeconds: number;
-}
-```
+[调度返回值](../../../../packages/service/core/workflow/dispatch/type.ts)分别提供节点摘要、调度错误、客户端交互卡和服务端挂起状态。聊天和调试入口负责协议转换。交互卡不携带调度状态，详见[交互恢复](./interactive.md)。
 
 ## 核心特性
 
@@ -237,7 +178,7 @@ interface DispatchFlowResponse {
 ### 2. 错误处理
 - 节点级错误捕获
 - catchError配置控制错误传播
-- 错误跳过和继续执行机制
+- 未捕获的失败阻断依赖它的汇合，独立分支可继续执行
 
 ### 3. 交互式执行
 - 支持用户交互节点（userSelect, formInput）
@@ -275,7 +216,7 @@ interface DispatchFlowResponse {
 1. 使用 `/api/core/workflow/debug` 进行测试
 2. 启用debug模式查看详细执行信息
 3. 检查节点执行状态和数据流
-4. 使用skipNodeQueue控制执行路径
+4. 将返回的 `debugCheckpoint` 随后续单步请求回传，保留当前轮次和未消费信号
 
 ## 性能优化
 
@@ -288,88 +229,18 @@ interface DispatchFlowResponse {
 
 ## 前端架构设计
 
-### 1. 前端项目结构
+### 1. 编辑与发布
 
-```
-projects/app/src/
-├── pageComponents/app/detail/              # 应用详情页面
-│   ├── Workflow/                          # 工作流主页面
-│   │   ├── Header.tsx                     # 工作流头部
-│   │   └── index.tsx                      # 工作流入口
-│   ├── WorkflowComponents/                # 工作流核心组件
-│   │   ├── context/                       # 状态管理上下文
-│   │   │   ├── index.tsx                  # 主上下文提供者 ⭐
-│   │   │   ├── workflowInitContext.tsx    # 初始化上下文
-│   │   │   ├── workflowEventContext.tsx   # 事件上下文
-│   │   │   └── workflowStatusContext.tsx  # 状态上下文
-│   │   ├── Flow/                          # ReactFlow核心组件
-│   │   │   ├── index.tsx                  # 工作流画布 ⭐
-│   │   │   ├── components/                # 工作流UI组件
-│   │   │   ├── hooks/                     # 工作流逻辑钩子
-│   │   │   └── nodes/                     # 节点渲染组件
-│   │   ├── constants.tsx                  # 常量定义
-│   │   └── utils.ts                       # 工具函数
-│   └── HTTPTools/                         # HTTP工具页面
-│       └── Edit.tsx                       # HTTP工具编辑器
-├── web/core/workflow/                      # 工作流核心逻辑
-│   ├── api.ts                             # API调用 ⭐
-│   ├── adapt.ts                           # 数据适配
-│   ├── type.d.ts                          # 类型定义
-│   └── utils.ts                           # 工具函数
-└── global/core/workflow/                  # 全局工作流定义
-    └── api.d.ts                           # API类型定义
-```
+[画布适配](../../../../projects/app/src/web/core/workflow/editor/codec.ts)负责载入和序列化。[发布前检查](../../../../projects/app/src/web/core/workflow/check/check.ts)使用共享文档诊断，补充当前环境的资源状态并定位问题节点。[保存会话](../../../../projects/app/src/web/core/workflow/editor/session/workflowPersistence.ts)按会话、请求和内容版本隔离异步结果。
 
-### 2. 核心状态管理架构
+### 2. 状态管理
 
-#### Context分层设计
+[编辑器装配](../../../../projects/app/src/pageComponents/app/detail/WorkflowComponents/context/index.tsx)按以下顺序嵌套。
 
-前端采用分层Context架构，实现状态的高效管理和组件间通信：
-
-```typescript
-// 1. ReactFlowCustomProvider - 最外层提供者
-ReactFlowProvider → WorkflowInitContextProvider → 
-WorkflowContextProvider → WorkflowEventContextProvider → 
-WorkflowStatusContextProvider → children
-
-// 2. 四层核心Context
-- WorkflowInitContext: 节点数据和基础状态
-- WorkflowDataContext: 节点/边操作和状态
-- WorkflowEventContext: 事件处理和UI控制
-- WorkflowStatusContext: 保存状态和父节点管理
-```
-
-#### 主Context功能 (context/index.tsx)
-
-```typescript
-interface WorkflowContextType {
-  // 节点管理
-  nodeList: FlowNodeItemType[];
-  onChangeNode: (props: FlowNodeChangeProps) => void;
-  onUpdateNodeError: (nodeId: string, isError: boolean) => void;
-  getNodeDynamicInputs: (nodeId: string) => FlowNodeInputItemType[];
-  
-  // 边管理
-  onDelEdge: (edgeProps: EdgeDeleteProps) => void;
-  
-  // 版本控制
-  past: WorkflowSnapshotsType[];
-  future: WorkflowSnapshotsType[];
-  undo: () => void;
-  redo: () => void;
-  pushPastSnapshot: (snapshot: SnapshotProps) => boolean;
-  
-  // 调试功能
-  workflowDebugData?: DebugDataType;
-  onNextNodeDebug: (debugData: DebugDataType) => Promise<void>;
-  onStartNodeDebug: (debugProps: DebugStartProps) => Promise<void>;
-  onStopNodeDebug: () => void;
-  
-  // 数据转换
-  flowData2StoreData: () => StoreWorkflowType;
-  splitToolInputs: (inputs, nodeId) => ToolInputsResult;
-}
-```
+1. ReactFlowProvider 提供画布渲染环境。
+2. WorkflowSessionProvider 管理编辑器生命周期、保存和校验状态。
+3. WorkflowCanvasProvider 负责节点与连线的渲染及交互。
+4. WorkflowDebugProvider 管理单步调试和恢复。
 
 ### 3. ReactFlow集成
 
@@ -440,23 +311,7 @@ const inputTemplates = {
 
 #### 调试功能
 
-```typescript
-interface DebugDataType {
-  runtimeNodes: RuntimeNodeItemType[];
-  runtimeEdges: RuntimeEdgeItemType[];
-  entryNodeIds: string[];
-  variables: Record<string, any>;
-  history?: ChatItemMiniType[];
-  query?: UserChatItemValueItemType[];
-  workflowInteractiveResponse?: WorkflowInteractiveResponseType;
-}
-```
-
-- **单步调试**: 支持逐个节点执行调试
-- **断点设置**: 在任意节点设置断点
-- **状态查看**: 实时查看节点执行状态
-- **变量追踪**: 监控变量在节点间的传递
-- **错误定位**: 精确定位执行错误节点
+[单步调试](../../../../projects/app/src/pageComponents/app/detail/WorkflowComponents/debug/workflowDebugSession.tsx)按[调试 API 契约](../../../../packages/global/openapi/core/workflow/api.ts)回传服务端签发的 `debugCheckpoint`。节点详情可实时查看，循环对外输出遵循[轮次规则](./runtime.md#循环与输出)。
 
 #### 聊天测试
 
@@ -473,33 +328,7 @@ interface DebugDataType {
 
 ### 6. API集成层
 
-#### 工作流API (web/core/workflow/api.ts)
-
-```typescript
-// 工作流调试API
-export const postWorkflowDebug = (data: PostWorkflowDebugProps) =>
-  POST<PostWorkflowDebugResponse>(
-    '/core/workflow/debug',
-    { ...data, mode: 'debug' },
-    { timeout: 300000 }
-  );
-
-// 支持的API操作
-- 工作流调试和测试
-- 节点模板获取
-- 插件配置管理
-- 版本控制操作
-```
-
-#### 数据适配器
-
-```typescript
-// 数据转换适配
-- storeNode2FlowNode: 存储节点 → Flow节点
-- storeEdge2RenderEdge: 存储边 → 渲染边
-- uiWorkflow2StoreWorkflow: UI工作流 → 存储格式
-- adaptCatchError: 错误处理适配
-```
+[工作流调试请求](../../../../projects/app/src/web/core/workflow/api.ts)使用现有的客户端请求超时。调度器本身不设置整轮超时。发布使用[版本接口](../../../../packages/global/openapi/core/app/version/index.ts)，草稿保存和正式发布共用请求结构。
 
 ### 7. 交互逻辑设计
 

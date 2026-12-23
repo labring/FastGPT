@@ -9,8 +9,18 @@ import type {
   ChildrenResponseField,
   NodeResponseIncrementNumberField
 } from '@fastgpt/global/core/chat/utils/mergeNode';
-import { SearchDataResponseQuoteScoreSchema } from '@fastgpt/global/core/dataset/type';
-import { CompressTextAgentResponseSchema } from '@fastgpt/global/core/workflow/runtime/type';
+import {
+  DatasetSearchModeReadSchema,
+  DatasetSearchModeWriteSchema,
+  SearchDataResponseQuoteScoreSchema
+} from '@fastgpt/global/core/dataset/type';
+import {
+  AgentPlanNodeStatusReadSchema,
+  AgentPlanNodeStatusWriteSchema,
+  CompressTextAgentResponseSchema,
+  DispatchHistoryPreviewItemWriteSchema,
+  DispatchHistoryPreviewListReadSchema
+} from '@fastgpt/global/core/workflow/runtime/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -38,9 +48,19 @@ const omitUndefinedEntries = <T extends Record<string, unknown>>(obj: T): T => {
   return result;
 };
 
+/**
+ * 引用条目 `id` / `collectionId` 统一读规则（`preview` / `full` / `quoteAuth` 三模式共用）：
+ * 优先经 `EntityIdSchema` 将合法 24 位 hex 字符串与历史 BSON `ObjectId` 归一化为小写字符串，
+ * 同时保留非 24 位 hex 的历史/测试字符串兼容，其余非法对象/脏值静默降级为缺失。
+ */
+const ChatItemResponseQuoteEntityIdSchema = z
+  .union([EntityIdSchema, z.string()])
+  .optional()
+  .catch(undefined);
+
 const chatItemResponsePreviewQuoteShape = {
-  id: z.string().optional().catch(undefined),
-  collectionId: z.string().optional().catch(undefined),
+  id: ChatItemResponseQuoteEntityIdSchema,
+  collectionId: ChatItemResponseQuoteEntityIdSchema,
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
@@ -152,6 +172,9 @@ const ChatItemResponseReadDataBaseObjectSchema = z.looseObject({
   ...chatItemResponseIncrementNumberShape,
   llmRequestIds: ChatItemResponseReadLlmRequestIdsSchema,
   compressTextAgent: ChatItemResponseReadCompressTextAgentSchema,
+  agentPlanStatus: AgentPlanNodeStatusReadSchema,
+  historyPreview: DispatchHistoryPreviewListReadSchema,
+  searchMode: optionalNullToUndefined(DatasetSearchModeReadSchema),
   childTotalPoints: z.number().optional().catch(undefined)
 });
 
@@ -197,21 +220,53 @@ const ChatItemResponseReadDataSchema: z.ZodType<ChatItemResponseReadData> = z.la
     .transform(omitUndefinedEntries)
 );
 
-/**
- * 节点响应写入载荷 Schema（严格校验必填节点契约）：
- * - 复用 `ChatHistoryItemResSchema` 校验必填节点标识与展示字段（`id` 非空，防详情拼树因缺 `id` 静默跳过）；
- * - 通过 `.loose()` 无损保留 `DispatchNodeResponseSchema` 可选字段与自定义扩展字段。
- */
-const ChatItemResponseWriteDataSchema = ChatHistoryItemResSchema.pick({
+const ChatItemResponseWriteDataBaseSchema = ChatHistoryItemResSchema.pick({
   nodeId: true,
   id: true,
   moduleType: true,
   moduleName: true
 })
   .extend({
-    id: ChatHistoryItemResSchema.shape.id.min(1)
+    id: ChatHistoryItemResSchema.shape.id.min(1),
+    agentPlanStatus: AgentPlanNodeStatusWriteSchema.optional(),
+    historyPreview: z.array(DispatchHistoryPreviewItemWriteSchema).optional(),
+    searchMode: DatasetSearchModeWriteSchema.optional()
   })
   .loose();
+
+export type ChatItemResponseWriteData = z.infer<typeof ChatItemResponseWriteDataBaseSchema> & {
+  [K in ChildrenResponseField]?: ChatItemResponseWriteData[];
+};
+
+const ChatItemResponseWriteChildrenSchema: z.ZodType<
+  ChatItemResponseWriteData[] | undefined,
+  ChatItemResponseWriteData[] | undefined
+> = z.array(z.lazy(() => ChatItemResponseWriteDataSchema)).optional();
+
+const chatItemResponseWriteChildrenShape = {
+  childrenResponses: ChatItemResponseWriteChildrenSchema,
+  pluginDetail: ChatItemResponseWriteChildrenSchema,
+  toolDetail: ChatItemResponseWriteChildrenSchema,
+  loopDetail: ChatItemResponseWriteChildrenSchema,
+  parallelDetail: ChatItemResponseWriteChildrenSchema,
+  loopRunDetail: ChatItemResponseWriteChildrenSchema
+} satisfies Record<
+  ChildrenResponseField,
+  z.ZodType<ChatItemResponseWriteData[] | undefined, ChatItemResponseWriteData[] | undefined>
+>;
+
+/**
+ * 节点响应写入载荷 Schema（严格校验必填节点契约、已知枚举字段与递归嵌套子响应）：
+ * - 复用 `ChatHistoryItemResSchema` 校验必填节点标识与展示字段（`id` 非空，防详情拼树因缺 `id` 静默跳过）；
+ * - 对顶层与全部已知子响应数组递归收紧 `moduleType`、`agentPlanStatus`、`historyPreview[].obj`、`searchMode` 为 WriteSchema，防止读侧降级契约渗入写入；
+ * - 通过 `.loose()` 无损保留 `DispatchNodeResponseSchema` 可选字段与自定义扩展字段。
+ */
+export const ChatItemResponseWriteDataSchema: z.ZodType<
+  ChatItemResponseWriteData,
+  ChatItemResponseWriteData
+> = z.lazy(() =>
+  ChatItemResponseWriteDataBaseSchema.extend(chatItemResponseWriteChildrenShape).loose()
+);
 
 /**
  * ChatItemResponse 读路径归一化基准 Schema（读宽写严）：
@@ -252,6 +307,80 @@ export const ChatItemResponseItemReadSchema = ChatItemResponseBaseReadSchema.pic
 }));
 export type ChatItemResponseItemDTO = z.infer<typeof ChatItemResponseItemReadSchema>;
 
+const ChatItemResponseQuoteAuthQuoteItemSchema = z
+  .custom<Record<string, unknown>>(isPlainObject)
+  .pipe(
+    z.object({
+      id: ChatItemResponseQuoteEntityIdSchema,
+      collectionId: ChatItemResponseQuoteEntityIdSchema
+    })
+  )
+  .transform(omitUndefinedEntries);
+export type ChatItemResponseQuoteAuthQuoteItem = z.infer<
+  typeof ChatItemResponseQuoteAuthQuoteItemSchema
+>;
+
+const ChatItemResponseQuoteAuthQuoteListSchema = z
+  .array(ChatItemResponseQuoteAuthQuoteItemSchema.optional().catch(undefined))
+  .transform((items) =>
+    items.filter((item): item is ChatItemResponseQuoteAuthQuoteItem => item !== undefined)
+  )
+  .optional()
+  .catch(undefined);
+
+const ChatItemResponseQuoteAuthDataBaseObjectSchema = z.object({
+  id: ChatHistoryItemResSchema.shape.id.optional().catch(undefined),
+  parentId: ChatHistoryItemResSchema.shape.parentId.catch(undefined),
+  moduleType: ChatHistoryItemResSchema.shape.moduleType.optional().catch(undefined),
+  quoteList: ChatItemResponseQuoteAuthQuoteListSchema
+});
+
+export type ChatItemResponseQuoteAuthData = z.infer<
+  typeof ChatItemResponseQuoteAuthDataBaseObjectSchema
+> & {
+  [K in ChildrenResponseField]?: ChatItemResponseQuoteAuthData[];
+};
+
+const ChatItemResponseQuoteAuthChildrenSchema: z.ZodType<
+  ChatItemResponseQuoteAuthData[] | undefined
+> = z
+  .array(
+    z
+      .lazy(() => ChatItemResponseQuoteAuthDataSchema)
+      .optional()
+      .catch(undefined)
+  )
+  .transform((items) =>
+    items.filter((item): item is ChatItemResponseQuoteAuthData => item !== undefined)
+  )
+  .optional()
+  .catch(undefined);
+
+const chatItemResponseQuoteAuthChildrenShape = {
+  childrenResponses: ChatItemResponseQuoteAuthChildrenSchema,
+  pluginDetail: ChatItemResponseQuoteAuthChildrenSchema,
+  toolDetail: ChatItemResponseQuoteAuthChildrenSchema,
+  loopDetail: ChatItemResponseQuoteAuthChildrenSchema,
+  parallelDetail: ChatItemResponseQuoteAuthChildrenSchema,
+  loopRunDetail: ChatItemResponseQuoteAuthChildrenSchema
+} satisfies Record<ChildrenResponseField, z.ZodType<ChatItemResponseQuoteAuthData[] | undefined>>;
+
+/**
+ * 引文鉴权专用窄载荷 Schema（与 `mode: 'quoteAuth'` 投影严格对齐）：
+ * 仅保留节点身份、父子挂树键、节点类型、`quoteList(id/collectionId)` 及递归子响应列表，
+ * 刻意剔除 `historyPreview`、`toolRes`、`retrievalResults`、`error` 等大字段与未引用召回结果。
+ */
+const ChatItemResponseQuoteAuthDataSchema: z.ZodType<ChatItemResponseQuoteAuthData> = z.lazy(() =>
+  z
+    .custom<Record<string, unknown>>(isPlainObject, {
+      message: 'Expected ChatItemResponse quoteAuth data to be a plain object'
+    })
+    .pipe(
+      ChatItemResponseQuoteAuthDataBaseObjectSchema.extend(chatItemResponseQuoteAuthChildrenShape)
+    )
+    .transform(omitUndefinedEntries)
+);
+
 /** 节点响应列表预览窄视图（`mode: 'preview'` 按预览投影收敛 `data` 形状）。 */
 export const ChatItemResponsePreviewItemReadSchema = ChatItemResponseBaseReadSchema.pick({
   _id: true,
@@ -266,9 +395,28 @@ export const ChatItemResponsePreviewItemReadSchema = ChatItemResponseBaseReadSch
   }));
 export type ChatItemResponsePreviewItemDTO = z.infer<typeof ChatItemResponsePreviewItemReadSchema>;
 
-export const ChatItemResponseReadModeSchema = strictEnum(['full', 'preview'] as const, {
-  reason: '节点响应读取模式决定投影字段与载荷裁剪策略，不可静默降级'
-});
+/** 节点响应引文鉴权窄视图（`mode: 'quoteAuth'` 仅保留引文范围推导所需最小树结构）。 */
+export const ChatItemResponseQuoteAuthItemReadSchema = ChatItemResponseBaseReadSchema.pick({
+  _id: true,
+  chatItemDataId: true
+})
+  .extend({
+    data: optionalNullToUndefined(ChatItemResponseQuoteAuthDataSchema)
+  })
+  .transform(({ data, ...rest }) => ({
+    ...rest,
+    ...(data !== undefined ? { data } : {})
+  }));
+export type ChatItemResponseQuoteAuthItemDTO = z.infer<
+  typeof ChatItemResponseQuoteAuthItemReadSchema
+>;
+
+export const ChatItemResponseReadModeSchema = strictEnum(
+  ['full', 'preview', 'quoteAuth'] as const,
+  {
+    reason: '节点响应读取模式决定投影字段与载荷裁剪策略，不可静默降级'
+  }
+);
 export type ChatItemResponseReadMode = z.infer<typeof ChatItemResponseReadModeSchema>;
 
 /** 节点响应严格写契约（新写入必须显式携带 `sourceType`、合法 24-hex `teamId`/`sourceId`、非空 `chatId`/`chatItemDataId` 及必填节点标识）。 */
@@ -316,7 +464,8 @@ export type ChatItemResponseRepository = {
   /**
    * 按 `(sourceType, sourceId, chatId, chatItemDataIds)` 查询节点响应行并按 `_id` 升序返回。
    * - `mode: 'full'`（默认）返回稀疏完整 `data` 载荷（用于详情拼树）；
-   * - `mode: 'preview'` 仅投影并返回列表预览窄载荷（避免拉取 `historyPreview`、`error`、`toolRes.result` 等大字段）。
+   * - `mode: 'preview'` 仅投影并返回列表预览窄载荷（避免拉取 `historyPreview`、`error`、`toolRes.result` 等大字段）；
+   * - `mode: 'quoteAuth'` 仅投影并返回引文鉴权最小树结构（`id/parentId/moduleType/quoteList` 及嵌套子节点）。
    */
   listByChatItemDataIds: {
     (
@@ -330,6 +479,13 @@ export type ChatItemResponseRepository = {
       params: ChatItemResponseSourceScope & {
         chatId: string;
         chatItemDataIds: readonly string[];
+        mode: 'quoteAuth';
+      } & DbReadOptions
+    ): Promise<ChatItemResponseQuoteAuthItemDTO[]>;
+    (
+      params: ChatItemResponseSourceScope & {
+        chatId: string;
+        chatItemDataIds: readonly string[];
         mode?: 'full';
       } & DbReadOptions
     ): Promise<ChatItemResponseItemDTO[]>;
@@ -339,7 +495,11 @@ export type ChatItemResponseRepository = {
         chatItemDataIds: readonly string[];
         mode?: ChatItemResponseReadMode;
       } & DbReadOptions
-    ): Promise<ChatItemResponseItemDTO[] | ChatItemResponsePreviewItemDTO[]>;
+    ): Promise<
+      | ChatItemResponseItemDTO[]
+      | ChatItemResponsePreviewItemDTO[]
+      | ChatItemResponseQuoteAuthItemDTO[]
+    >;
   };
 
   /**
@@ -358,6 +518,8 @@ export type ChatItemResponseRepository = {
    */
   deleteBySource: (
     params: ChatItemResponseSourceScope & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;

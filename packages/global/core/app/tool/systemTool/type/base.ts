@@ -1,4 +1,5 @@
 import z from 'zod';
+import { fallbackEnum } from '../../../../../common/zod/enum';
 import { PluginStatusSchema, PluginTextSchema } from '../../../../plugin/type';
 import { I18nStringSchema } from '../../../../../common/i18n/type';
 import { UserTagsSchema } from '../../../../../support/user/type';
@@ -15,6 +16,14 @@ const OptionalJSONSchemaOutputTypeSchema = z.preprocess(
   (value) => (value === null ? undefined : value),
   JSONSchemaOutputTypeSchema.optional()
 );
+
+/** 系统密钥配置状态读契约：历史缺省（`undefined`）回退为 `none`，显式未知状态降级为 `'unknown'`。 */
+export const SystemToolSystemSecretStatusReadSchema = fallbackEnum(
+  SystemToolSystemSecretStatusEnum
+).default(SystemToolSystemSecretStatusEnum.none);
+export type SystemToolSystemSecretStatusRead = z.infer<
+  typeof SystemToolSystemSecretStatusReadSchema
+>;
 
 // 系统工具最基础最通用的类型
 export const SystemToolBaseSchema = z.object({
@@ -65,10 +74,9 @@ export const SystemToolListItemSchema = z.object({
   hasTokenFee: z.boolean().meta({ description: '是否有系统密钥费用' }),
 
   hasSystemSecret: z.boolean().meta({ description: '是否有系统密钥' }),
-  systemSecretStatus: z
-    .enum(SystemToolSystemSecretStatusEnum)
-    .default(SystemToolSystemSecretStatusEnum.none)
-    .meta({ description: '系统密钥配置状态' }),
+  systemSecretStatus: SystemToolSystemSecretStatusReadSchema.meta({
+    description: '系统密钥配置状态'
+  }),
 
   // 用户筛选
   hideTags: z.array(UserTagsSchema).optional(),

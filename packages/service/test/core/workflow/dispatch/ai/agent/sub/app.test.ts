@@ -74,7 +74,7 @@ const createVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      sourceType: 'app',
+      sourceType: ChatSourceTypeEnum.app,
       sourceId: 'parent-app',
       teamId: 'team',
       tmbId: 'member',
@@ -382,7 +382,7 @@ describe('agent sub app dispatchPlugin', () => {
           id: 'failedResponse',
           nodeId: 'failedNode',
           moduleName: 'Failed node',
-          moduleType: FlowNodeTypeEnum.systemConfig,
+          moduleType: FlowNodeTypeEnum.chatNode,
           errorText: 'child failed'
         }
       ])
@@ -677,10 +677,76 @@ describe('agent sub app dispatchPlugin', () => {
       response: 'waiting for plugin input',
       interactive: [nextInterrupt]
     });
-    expect(result.assistantMessages).toBeUndefined();
+    expect('assistantMessages' in result).toBe(false);
     expect(checkpointContext.snapshotScopes().root?.nodeState).toMatchObject({
       childVariables: { counter: 42 }
     });
+  });
+
+  it('omits empty toolInput in dispatchPlugin nodeResponse while preserving empty toolRes object', async () => {
+    mocks.serverGetWorkflowToolRunUserQuery.mockReturnValueOnce({ value: [] });
+    mocks.getSystemToolWorkflowRuntime.mockResolvedValueOnce({
+      id: 'commercial-child-plugin',
+      name: 'Child Plugin',
+      avatar: 'logo.svg',
+      nodes: [],
+      edges: [],
+      chatConfig: {},
+      currentCost: 0
+    });
+    mocks.runWorkflow.mockResolvedValueOnce({
+      assistantResponses: [],
+      flowUsages: [],
+      workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
+        {
+          id: 'pluginOutputResponse',
+          nodeId: 'pluginOutputNode',
+          moduleName: 'Output',
+          moduleType: FlowNodeTypeEnum.pluginOutput,
+          pluginOutput: {}
+        }
+      ])
+    });
+
+    const result = await dispatchPlugin({
+      app: {
+        id: 'associated-app',
+        name: 'Child Plugin',
+        avatar: 'logo.svg',
+        systemToolId: 'commercial-child-plugin'
+      },
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'parent-app',
+        teamId: 'team',
+        tmbId: 'member',
+        name: 'parent'
+      },
+      runningUserInfo: {
+        username: 'user',
+        teamName: 'team',
+        memberName: 'member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      externalProvider: {},
+      customAppVariables: {},
+      timezone: 'Asia/Shanghai',
+      uid: 'user',
+      chatId: 'chat',
+      responseChatItemId: 'response',
+      variableContext: await createVariableState(),
+      maxRunTimes: 20,
+      workflowDispatchDeep: 0,
+      query: []
+    });
+
+    expect(result.errorMessage).toBeUndefined();
+    expect(result.response).toBe('{}');
+    expect(result.nodeResponse).toBeDefined();
+    expect('toolInput' in (result.nodeResponse ?? {})).toBe(false);
+    expect(result.nodeResponse?.toolRes).toEqual({});
   });
 });
 
@@ -833,7 +899,7 @@ describe('agent sub app dispatchApp', () => {
       moduleType: FlowNodeTypeEnum.appModule,
       toolRes: ''
     });
-    expect(result.assistantMessages).toBeUndefined();
+    expect('assistantMessages' in result).toBe(false);
     expect(result.interactive).toEqual([nextInterrupt]);
   });
 
@@ -844,6 +910,13 @@ describe('agent sub app dispatchApp', () => {
       edges: [],
       chatConfig: {
         variables: [
+          {
+            key: 'code',
+            label: 'code',
+            type: VariableInputEnum.password,
+            valueType: WorkflowIOValueTypeEnum.string,
+            description: ''
+          },
           {
             key: 'internal',
             label: 'Internal',
@@ -860,7 +933,7 @@ describe('agent sub app dispatchApp', () => {
       workflowRuntimeSummary: undefined
     });
 
-    await dispatchApp({
+    const result = await dispatchApp({
       callId: 'call_child_2',
       app: {
         id: 'child-app',
@@ -878,6 +951,7 @@ describe('agent sub app dispatchApp', () => {
         tmbId: 'member'
       },
       customAppVariables: {
+        code: '09',
         internal: 'external value'
       },
       userChatInput: 'hello',
@@ -891,6 +965,10 @@ describe('agent sub app dispatchApp', () => {
       workflowDispatchDeep: 0
     } as any);
 
+    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '***', userChatInput: 'hello' });
+    expect(
+      getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get('code')
+    ).toBe('09');
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get(
         'internal'

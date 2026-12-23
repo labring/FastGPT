@@ -2,13 +2,17 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
-  DatasetDataIndexStageEnum,
-  DatasetDataIndexStatusEnum,
+  DATASET_DATA_STORED_INDEX_STATUS_VALUES,
+  type DatasetDataIndexStageEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  DatasetDataIndexTypeDefaultReadSchema,
+  DatasetDataStoredIndexStatusReadSchema
+} from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
@@ -26,30 +30,9 @@ export const documentIndexTrainingModes = [
   TrainingModeEnum.index
 ] as const;
 
-export const DATASET_DATA_STORED_INDEX_STATUS_VALUES = [
-  DatasetDataIndexStageEnum.imageParse,
-  DatasetDataIndexStageEnum.image,
-  DatasetDataIndexStageEnum.auto,
-  DatasetDataIndexStageEnum.index,
-  DatasetDataIndexStageEnum.rebuildIndexPending,
-  DatasetDataIndexStageEnum.rebuildIndexRunning,
-  DatasetDataIndexStageEnum.rebuildSynonymPending,
-  DatasetDataIndexStageEnum.rebuildSynonymRunning,
-  DatasetDataIndexStatusEnum.indexing,
-  DatasetDataIndexStatusEnum.indexed,
-  DatasetDataIndexStatusEnum.error,
-  DatasetDataIndexStatusEnum.rebuildIndexFailed,
-  DatasetDataIndexStatusEnum.rebuildSynonymFailed
-] as const;
-
 export const DatasetDataIndexTypeWriteSchema = strictEnum(DatasetDataIndexTypeEnum, {
   reason: '数据索引类型决定系统索引自动重建与自定义索引保留策略，写路径禁止静默降级'
 });
-
-export const DatasetDataIndexTypeReadSchema = fallbackEnum(
-  DatasetDataIndexTypeEnum,
-  DatasetDataIndexTypeEnum.custom
-);
 
 export const DatasetDataStoredIndexStatusWriteSchema = strictEnum(
   DATASET_DATA_STORED_INDEX_STATUS_VALUES,
@@ -58,12 +41,8 @@ export const DatasetDataStoredIndexStatusWriteSchema = strictEnum(
   }
 );
 
-export const DatasetDataStoredIndexStatusReadSchema = optionalFallbackEnum(
-  DATASET_DATA_STORED_INDEX_STATUS_VALUES
-);
-
 export const DatasetDataIndexItemReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   dataId: z.string(),
   text: z.string()
 });
@@ -116,7 +95,7 @@ const TolerantIndexesReadSchema = z
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataIndexItemReadSchema) ?? []);
 
-const TolerantImageDescMapReadSchema = z
+export const TolerantImageDescMapReadSchema = z
   .unknown()
   .optional()
   .transform((val) => {
@@ -127,18 +106,20 @@ const TolerantImageDescMapReadSchema = z
     return Object.fromEntries(entries);
   });
 
-const TolerantMetadataReadSchema = z
-  .unknown()
+// 使用 z.record().optional().catch(undefined) 而非 isPlainRecord，确保顶层 BSON Date / ObjectId
+// 这类非普通对象也与上层 OpenAPI z.record 响应契约一致地归一化为 undefined，同时保留普通对象内嵌日期。
+export const TolerantMetadataReadSchema = z
+  .record(z.string(), z.unknown())
   .optional()
-  .transform((val) => (isPlainRecord(val) ? val : undefined));
+  .catch(undefined);
 
 export const DatasetDataDraftIndexReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   text: z.string()
 });
 export type DatasetDataDraftIndexDTO = z.infer<typeof DatasetDataDraftIndexReadSchema>;
 
-const TolerantDraftIndexesReadSchema = z
+export const TolerantDraftIndexesReadSchema = z
   .unknown()
   .optional()
   .transform((val) => parseTolerantRecordArray(val, DatasetDataDraftIndexReadSchema));
@@ -386,19 +367,11 @@ export const DatasetDataSynonymSnapshotReadSchema = DatasetDataBaseReadSchema.pi
   }));
 export type DatasetDataSynonymSnapshotDTO = z.infer<typeof DatasetDataSynonymSnapshotReadSchema>;
 
-/** 删除知识库/集合前的图片 key 收集窄读模型。 */
-export const DatasetDataImageRefReadSchema = DatasetDataBaseReadSchema.pick({
+export const DatasetDataDeletionReadSchema = DatasetDataBaseReadSchema.pick({
   _id: true,
-  datasetId: true,
+  collectionId: true,
   imageId: true
-}).transform((row) => ({
-  _id: row._id,
-  datasetId: row.datasetId,
-  ...omitUndefinedFields({
-    imageId: row.imageId
-  })
-}));
-export type DatasetDataImageRefDTO = z.infer<typeof DatasetDataImageRefReadSchema>;
+});
 
 /** 归档导出图片键流式游标窄读模型。 */
 export const DatasetDataArchiveImageReadSchema = DatasetDataBaseReadSchema.pick({
@@ -499,7 +472,7 @@ export type DatasetDataCollectionExportRowDTO = z.infer<
 >;
 
 const ExportBackupIndexElementReadSchema = z.object({
-  type: DatasetDataIndexTypeReadSchema,
+  type: DatasetDataIndexTypeDefaultReadSchema,
   text: nullishToDefault(z.string(), ''),
   dataId: optionalNullToUndefined(z.string())
 });
@@ -766,15 +739,6 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<DatasetDataSynonymSnapshotDTO[]>;
 
-  listImageRefsByCollections: (
-    params: {
-      teamId: string;
-      datasetIds: readonly string[];
-      collectionIds?: readonly string[];
-      requireImageIdExists?: boolean;
-    } & DbReadOptions
-  ) => Promise<DatasetDataImageRefDTO[]>;
-
   iterateArchiveImageFilesByCollectionIds: (
     params: {
       teamId: string;
@@ -805,6 +769,7 @@ export type DatasetDataRepository = {
       teamId: string;
       datasetId: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       maxRows?: number;
     } & DbReadOptions
   ) => Promise<DatasetDataBackupExportSchemaDTO>;
@@ -814,6 +779,7 @@ export type DatasetDataRepository = {
       teamId: string;
       datasetId: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       maxRows?: number;
       signal?: AbortSignal;
     } & DbReadOptions
@@ -835,6 +801,25 @@ export type DatasetDataRepository = {
     collectionId: string;
     vectorIds: string[];
   }) => Promise<string[]>;
+  listDeletionBatch: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionIds: readonly string[] | 'all';
+    } & DbWriteOptions
+  ) => Promise<
+    (
+      | (z.infer<typeof DatasetDataDeletionReadSchema> & { datasetId: string; vectorIds: string[] })
+      | { invalidCollectionId: string }
+    )[]
+  >;
+  deleteBatch: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
   listVectorTargets: (params: {
     teamId: string;
     datasetIds: readonly string[];
@@ -842,6 +827,14 @@ export type DatasetDataRepository = {
     afterId?: string;
     tx: DbSession;
   }) => Promise<{ _id: string; datasetId: string; collectionId: string; vectorIds: string[] }[]>;
+  /** 按单集合有界分页读取待清空分块及其已写入向量 ID（含尚无向量的待索引分块），供同步原地更新 `clearing` 子阶段逐批清理。 */
+  listBatchForClearing: (params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    limit: number;
+    tx: DbSession;
+  }) => Promise<{ _id: string; vectorIds: string[] }[]>;
 
   existsBySynonymVersionNotEqual: (
     params: {
@@ -887,6 +880,7 @@ export type DatasetDataRepository = {
       datasetId: string;
       collectionId?: string;
       collectionIds?: readonly string[];
+      excludedCollectionIds?: readonly string[];
       mode: DatasetDataTrainingWorkMode;
       synonymEnabled?: boolean;
     } & DbReadOptions
@@ -912,13 +906,17 @@ export type DatasetDataRepository = {
     } & DbReadOptions
   ) => Promise<string[]>;
 
-  findCollectionIdsWithRebuildableData: (
+  /** 批次事务内仅读取调用方给出的活跃文档，按文档、分块 ID 升序排除断点。空列表返回空，非法查询 ID 或坏行抛错。 */
+  listRebuildPage: (
     params: {
       teamId: string;
       datasetId: string;
+      collectionIds: readonly string[];
+      after?: { collectionId: string; dataId: string };
       synonymVersion?: number;
-    } & DbReadOptions
-  ) => Promise<string[]>;
+      limit: number;
+    } & Pick<DbReadOptions, 'tx'>
+  ) => Promise<{ _id: string; collectionId: string }[]>;
 
   listRunnableIndexWork: (
     params: {
@@ -1016,7 +1014,7 @@ export type DatasetDataRepository = {
     params: {
       teamId: string;
       datasetId: string;
-      collectionIds: readonly string[];
+      dataIds: readonly string[];
       indexStatus:
         | DatasetDataIndexStageEnum.rebuildIndexPending
         | DatasetDataIndexStageEnum.rebuildSynonymPending;
@@ -1147,6 +1145,16 @@ export type DatasetDataRepository = {
   ) => Promise<number>;
 
   deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
+
+  /** 在单集合作用域内按 ID 批量精确删除分块，供同步原地更新 `clearing` 子阶段按页提交。 */
+  deleteByIds: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
 
   deleteByScope: (
     params: { scope: DatasetDataDeleteScope; maxTimeMs?: number } & DbWriteOptions

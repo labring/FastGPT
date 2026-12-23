@@ -1,3 +1,4 @@
+import type { FilterQuery, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose';
 import z from 'zod';
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -10,6 +11,7 @@ import {
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
+import type { MongoTxOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -29,6 +31,7 @@ import {
   OutLinkShareIdReadSchema,
   OutLinkTypeCountReadSchema,
   OutLinkWechatBindingSchema,
+  UpdateMcpOutLinkWriteSchema,
   UpdateOutLinkWriteSchema,
   UpsertPlaygroundOutLinkWriteSchema,
   type ConfirmWechatBindingResult,
@@ -46,6 +49,7 @@ import {
   type OutLinkShareIdDTO,
   type OutLinkTypeCountDTO,
   type OutLinkWechatBindingInput,
+  type UpdateMcpOutLinkWriteInput,
   type UpdateOutLinkWriteInput,
   type UpsertPlaygroundOutLinkWriteInput
 } from '../repo.type';
@@ -319,6 +323,16 @@ export class MongoOutLinkRepository
     return this.parseList(docs.map((doc) => normalizeRawOutLink(doc)));
   }
 
+  /** 配额与渠道列表同口径，跨团队读主库，避免从库延迟导致重复占用最后一个名额。 */
+  async countByAppAndType({
+    appId,
+    type,
+    tx
+  }: { appId: string; type: PublishChannelEnum } & DbWriteOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    return this.model.countDocuments({ appId: this.oid(appId), type }, readOpts);
+  }
+
   async countByTeamAppAndTypes({
     teamId,
     appId,
@@ -364,6 +378,29 @@ export class MongoOutLinkRepository
       readOpts
     );
     return this.parseList(rows, OutLinkTypeCountReadSchema);
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: { teamId: string; appIds: readonly string[] } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const appOids = this.validUniqueOids(appIds);
+    if (teamOid === null || appOids.length === 0) {
+      return 0;
+    }
+
+    let total = 0;
+    for (const chunk of this.chunkBatch(appOids)) {
+      total += await this.model.countDocuments(
+        { teamId: teamOid, appId: buildEqOrInFilter(chunk) },
+        readOpts
+      );
+    }
+    return total;
   }
 
   async findNamesByTeamAppAndIds({
@@ -510,50 +547,83 @@ export class MongoOutLinkRepository
       return null;
     }
 
-    const $set: Partial<OutLinkMongoDoc> = {};
-    if (parsed.name !== undefined) {
-      $set.name = parsed.name;
+    const { limit, ...fields } = parsed;
+    const filter = { _id: idOid, teamId: teamOid };
+    // 聚合更新按路径写入，兼容历史 limit 为 null 的记录。外部输入按字面量保存。
+    const $set: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) $set[key] = { $literal: value };
     }
-    if (parsed.showRunningStatus !== undefined) {
-      $set.showRunningStatus = parsed.showRunningStatus;
+    for (const [key, value] of Object.entries(limit ?? {})) {
+      if (value !== undefined && value !== null) $set[`limit.${key}`] = { $literal: value };
     }
-    if (parsed.showSkillReferences !== undefined) {
-      $set.showSkillReferences = parsed.showSkillReferences;
+    const update: UpdateWithAggregationPipeline = [];
+    if (Object.keys($set).length) update.push({ $set });
+    if (limit?.expiredTime === null) update.push({ $unset: 'limit.expiredTime' });
+    if (!update.length) {
+      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
+      return this.parseNullable(current, OutLinkShareIdReadSchema);
     }
-    if (parsed.showCite !== undefined) {
-      $set.showCite = parsed.showCite;
-    }
-    if (parsed.showFullText !== undefined) {
-      $set.showFullText = parsed.showFullText;
-    }
-    if (parsed.canDownloadSource !== undefined) {
-      $set.canDownloadSource = parsed.canDownloadSource;
-    }
-    if (parsed.isShowBrand !== undefined) {
-      $set.isShowBrand = parsed.isShowBrand;
-    }
-    if (parsed.allowAnonymous !== undefined) {
-      $set.allowAnonymous = parsed.allowAnonymous;
-    }
-    if (parsed.limit !== undefined) {
-      $set.limit = buildLimitWritePayload(parsed.limit);
-    }
-    if (parsed.app !== undefined) {
-      $set.app = parsed.app;
+    return this.updateAndReadShareId({ filter, update, txOpts });
+  }
+
+  async updateMcpById({
+    id,
+    teamId,
+    data,
+    tx
+  }: {
+    id: string;
+    teamId: string;
+    data: UpdateMcpOutLinkWriteInput;
+  } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
+    const txOpts = this.txOpts(tx);
+    const parsed = UpdateMcpOutLinkWriteSchema.parse(data);
+    const idOid = this.tryOid(id);
+    const teamOid = this.tryOid(teamId);
+    if (idOid === null || teamOid === null) return null;
+
+    const filter = { _id: idOid, teamId: teamOid, type: PublishChannelEnum.mcp };
+    const $set = Object.fromEntries(
+      Object.entries({
+        name: parsed.name,
+        'app.toolName': parsed.app?.toolName,
+        'app.description': parsed.app?.description,
+        'app.authProxy': parsed.app?.authProxy,
+        'limit.expiredTime': parsed.limit?.expiredTime ?? undefined,
+        'limit.QPM': parsed.limit?.QPM,
+        'limit.maxUsagePoints': parsed.limit?.maxUsagePoints
+      }).filter(([, value]) => value !== undefined)
+    );
+    const update = {
+      ...(Object.keys($set).length > 0 && { $set }),
+      ...(parsed.limit?.expiredTime === null && { $unset: { 'limit.expiredTime': 1 } })
+    };
+    if (Object.keys(update).length === 0) {
+      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
+      return this.parseNullable(current, OutLinkShareIdReadSchema);
     }
 
+    return this.updateAndReadShareId({ filter, update, txOpts });
+  }
+
+  private async updateAndReadShareId({
+    filter,
+    update,
+    txOpts
+  }: {
+    filter: FilterQuery<OutLinkMongoDoc>;
+    update: UpdateQuery<OutLinkMongoDoc> | UpdateWithAggregationPipeline;
+    txOpts: MongoTxOpts;
+  }): Promise<OutLinkShareIdDTO | null> {
     try {
       const updated = await this.withUniqueConflict(() =>
         this.model
-          .findOneAndUpdate(
-            { _id: idOid, teamId: teamOid },
-            { $set },
-            {
-              ...txOpts,
-              projection: { _id: 1, shareId: 1 },
-              returnDocument: 'after'
-            }
-          )
+          .findOneAndUpdate(filter, update, {
+            ...txOpts,
+            projection: { _id: 1, shareId: 1 },
+            returnDocument: 'after'
+          })
           .lean()
       );
       return this.parseNullable(updated, OutLinkShareIdReadSchema);
@@ -947,13 +1017,14 @@ export class MongoOutLinkRepository
     return doc !== null;
   }
 
-  async listOnlineWechatShareIds({ tx, useReadReplica }: DbReadOptions = {}): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+  async *iterateOnlineWechatShareIds(params: DbReadOptions = {}): AsyncGenerator<string> {
+    const readOpts = this.readOpts({ ...params, forcePrimary: true });
 
-    const docs = await this.model
+    const cursor = this.model
       .find(ACTIVE_WECHAT_CHANNEL_FILTER, { _id: 1, shareId: 1 }, readOpts)
-      .lean();
-    return this.parseList(docs, OutLinkShareIdReadSchema).map((row) => row.shareId);
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const row of this.iterateRows(cursor, OutLinkShareIdReadSchema)) yield row.shareId;
   }
 
   async existsWechatCursorBinding({

@@ -39,19 +39,25 @@ export const createDatasetStatusRequest = <TData>(
 };
 
 /**
- * 数据集状态统一在本轮请求完成后等待 10 秒再查询；隐藏页面暂停轮询。
+ * 数据集状态默认在本轮请求完成后等待 10 秒再查询；隐藏页面暂停轮询。
  * useRequest 的 polling 插件在 onFinally 中使用 setTimeout，调用方须等待本轮所有子请求。
  */
 export const useDatasetStatusPolling = <TData>(
   request: () => Promise<TData>,
-  options: Omit<
-    NonNullable<Parameters<typeof useRequest<TData, []>>[1]>,
-    'pollingInterval' | 'pollingWhenHidden'
-  > = {}
-) =>
-  useRequest(request, {
+  options: Omit<NonNullable<Parameters<typeof useRequest<TData, []>>[1]>, 'pollingWhenHidden'> & {
+    /** 为 false 时保留首轮及手动/依赖触发查询，但立即停止后续定时轮询。 */
+    pollingEnabled?: boolean;
+  } = {}
+) => {
+  const {
+    pollingEnabled = true,
+    pollingInterval = DATASET_STATUS_POLLING_INTERVAL,
+    ...rest
+  } = options;
+  return useRequest(request, {
     manual: false,
-    ...options,
-    pollingInterval: DATASET_STATUS_POLLING_INTERVAL,
+    ...rest,
+    pollingInterval: pollingEnabled ? pollingInterval : 0,
     pollingWhenHidden: false
   });
+};

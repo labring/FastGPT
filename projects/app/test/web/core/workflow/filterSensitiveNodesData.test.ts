@@ -6,6 +6,8 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { filterSensitiveChatConfig, filterSensitiveNodesData } from '@/web/core/workflow/utils';
 
 const headerSecret = { Authorization: { value: 'token', secret: 'encrypted-token' } };
@@ -217,7 +219,7 @@ describe('filterSensitiveNodesData', () => {
       type: 'manual',
       value: {}
     });
-    expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(true);
+    expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(false);
     expect(JSON.stringify(filtered)).not.toContain('plain-token');
     expect(nodes[0].inputs[0].value.value.token).toEqual({ value: 'plain-token' });
   });
@@ -421,5 +423,87 @@ describe('filterSensitiveNodesData', () => {
     expect(inputMap.get(NodeInputKeyEnum.aiSystemPrompt)).toBe(
       '先用  与 ，保留 {{$start.q$}} 和 {{{{@literal@}}}}'
     );
+  });
+
+  it('resets team system_input_config to explicit unconfigured state on export', () => {
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'tool-1',
+        name: 'Tool',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        position: { x: 0, y: 0 },
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Secret',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            value: {
+              type: 'team',
+              secretId: '68ad85a7463006c963799a10'
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const filtered = filterSensitiveNodesData(nodes);
+    expect(filtered[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {}
+    });
+    expect(isToolInputValueConfigured({ input: filtered[0].inputs[0] })).toBe(false);
+  });
+
+  it('keeps only valid { ref } entries and drops ref objects with extra or secret fields', () => {
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'tool-ref-extra',
+        name: 'Tool',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        position: { x: 0, y: 0 },
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Secret',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
+            inputList: [
+              { key: 'validKey', label: 'Valid Key', inputType: 'secret', required: true },
+              { key: 'extraKey', label: 'Extra Key', inputType: 'secret', required: true },
+              { key: 'mixedKey', label: 'Mixed Key', inputType: 'secret', required: true }
+            ],
+            value: {
+              type: 'manual',
+              value: {
+                validKey: {
+                  ref: ['start', 'validKey']
+                },
+                extraKey: {
+                  ref: ['start', 'extraKey'],
+                  extraField: 'should-not-leak'
+                },
+                mixedKey: {
+                  ref: ['start', 'mixedKey'],
+                  secret: 'cipher-should-not-leak',
+                  value: 'plain-should-not-leak'
+                }
+              }
+            }
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const filtered = filterSensitiveNodesData(nodes);
+    expect(filtered[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: {
+        validKey: {
+          ref: ['start', 'validKey']
+        }
+      }
+    });
+    expect(JSON.stringify(filtered)).not.toContain('should-not-leak');
   });
 });

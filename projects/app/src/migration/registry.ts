@@ -13,7 +13,9 @@ import {
 } from './tasks/4190/20261210_migrate_chat_interactive_checkpoints';
 import { DATASET_STORAGE_MIGRATION_ID } from './tasks/4190/20261213_reconcile_dataset_storage/constants';
 import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset_storage';
-
+import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
+import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
+import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
   warn: (message: string, metadata?: Record<string, unknown>) => void;
@@ -105,8 +107,8 @@ export const systemMigrations = [
     id: CHAT_INTERACTIVE_CHECKPOINTS_MIGRATION_ID,
     version: '4.19.0',
     requiresLegacyMongo: true,
-    // 后台自动分批执行；多副本滚动升级场景可通过 SYSTEM_MIGRATION_DELAY_SECONDS 延迟待旧节点退出后再锁上界，默认 0 秒无额外等待。
-    delay: true,
+    // 管理员确认旧版本（< 4.19）节点退出后按需手动执行，单遍分批瘦身历史 chatitems 交互卡片与旧断点记忆。
+    manual: true,
     nameKey: i18nT(
       'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.name'
     ),
@@ -121,12 +123,6 @@ export const systemMigrations = [
         key: 'scan',
         labelKey: i18nT(
           'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.scan'
-        )
-      },
-      {
-        key: 'validation',
-        labelKey: i18nT(
-          'system_migration:migrations.20261210_migrate_chat_interactive_checkpoints.validation'
         )
       }
     ],
@@ -157,6 +153,103 @@ export const systemMigrations = [
       }
     ],
     run: reconcileDatasetStorage
+  },
+  {
+    id: '20261208_cleanup_invalid_models_and_init_issues',
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    blockStartup: false,
+    independent: true,
+    nameKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.name'
+    ),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.result'
+    ),
+    progressSteps: [
+      {
+        key: 'preflight',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.preflight'
+        )
+      },
+      {
+        key: 'appVersions',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appVersions'
+        )
+      },
+      {
+        key: 'datasets',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.datasets'
+        )
+      },
+      {
+        key: 'appIssues',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.appIssues'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261208_cleanup_invalid_models_and_init_issues.validation'
+        )
+      }
+    ],
+    run: cleanupInvalidModelsAndInitIssues
+  },
+  {
+    id: '20261209_cleanup_mongo_indexes',
+    version: '4.19.0',
+    requiresLegacyMongo: true,
+    // 模型软删除保留原名，必须在业务开始写入前完成旧唯一索引切换。
+    blockStartup: true,
+    nameKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.description'),
+    resultKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.result'),
+    progressSteps: [
+      {
+        key: 'cleanup',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.cleanup')
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT('system_migration:migrations.20261209_cleanup_mongo_indexes.validation')
+      }
+    ],
+    run: cleanupLegacyModelIndexes
+  },
+  {
+    id: '20261203_backfill_user_external_accounts',
+    version: '4.19.0',
+    // 启动后在后台独立分批回填外部认证绑定表；运行期已支持双轨读与 Lazy Backfill，不阻塞业务启动且无迁移前置。
+    independent: true,
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261203_backfill_user_external_accounts.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261203_backfill_user_external_accounts.description'
+    ),
+    resultKey: i18nT('system_migration:migrations.20261203_backfill_user_external_accounts.result'),
+    progressSteps: [
+      {
+        key: 'users',
+        labelKey: i18nT(
+          'system_migration:migrations.20261203_backfill_user_external_accounts.users'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261203_backfill_user_external_accounts.validation'
+        )
+      }
+    ],
+    run: backfillUserExternalAccounts
   }
 ] as const satisfies readonly SystemMigration[];
 

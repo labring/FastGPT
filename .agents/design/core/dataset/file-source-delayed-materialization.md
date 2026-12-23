@@ -110,7 +110,8 @@ maxWorkers = max(1, availableParallelism())
 
 | 格式 | 估算规则 |
 | --- | --- |
-| `.txt/.md/.csv` | `32 MiB + size * 1.5` |
+| `.csv` | `32 MiB + size * 1.5` |
+| `.txt/.md` | `32 MiB + size * 5` |
 | `.html` | `32 MiB + size * 2` |
 | `.doc/.wps/.docm/.rtf/.odt` | `64 MiB + size * 5` |
 | `.docx/.ppt/.pps/.pot/.pptx/.pptm/.ppsx/.ppsm/.odp/.epub` | `64 MiB + size * 4` |
@@ -329,6 +330,36 @@ TEXT_TO_CHUNKS_WORKERS
 日志以 `taskId` 串联 submitted、queued、started、materializing 和 finished，记录来源类型、声明/实际字节、初始/最终预留、
 队列长度、最老等待时间、运行/空闲 worker、池级预留和内存快照。资源预留更新只在有意义的阈值变化时采样，不能逐 chunk
 刷日志。错误信息不得包含 S3 凭证、签名 URL query 或响应正文。
+
+### 14.1 读取任务耗时
+
+启用 OTel 指标后，每次进入 `readFile` 池的任务在终态记录一次。外部增强解析、缓存命中和后续切块没有进入这个池，
+不计入这些指标。重试重新入池时按新任务统计。排查聊天外链时，可先筛选 `caller=chat` 和 `source=externalHttp`，
+再按格式、体积区间、结果对比排队和物化耗时。
+
+所有指标使用 `fastgpt.file.worker.` 前缀。耗时单位为毫秒。
+
+| 指标后缀 | 统计范围 |
+| --- | --- |
+| `tasks`、`uploads` | 终态任务数、尝试上传图片的次数 |
+| `queue.duration` | 入池至派发或排队结束。准入直接拒绝记为 0 |
+| `execution.duration` | 派发至任务终态，含线程启动、文件物化、解析和跨线程通信。额外用 `first_task` 标记线程首个任务 |
+| `total.duration` | 排队与执行时间之和 |
+| `load.duration` | 主线程物化文件，包括 S3 或外链下载、本地读取、格式识别与准备传输缓冲区 |
+| `parse.duration` | Worker 内解析器调用的墙钟耗时，包含等待图片上传的时间 |
+| `upload.duration` | 主线程处理图片上传的时间，按同一任务内各次上传的时间区间取并集 |
+
+例如解析耗时 900 ms，其中等待上传 300 ms，解析和上传两项不能相加。未经过的 I/O 阶段不产生样本。
+超时或取消时，仍在进行的 I/O 计到任务终态。线程未回报解析耗时时不填零。
+
+- `caller` 区分 `chat`、`dataset`、`dataset_import`、`dataset_export`，未指定时归入 `other`。
+- `source` 区分 `s3`、`externalHttp`、`localFile` 和 `buffer`。`outcome` 复用 WorkerPool 终态。
+- `format` 限于支持的扩展名。`size_bucket` 按 64 KiB、1 MiB、10 MiB、50 MiB 分档，边界值归入较大一档。
+  物化成功后使用实际格式和字节数，之前使用声明值。未知值为 `unknown`，不支持的格式为 `other`。
+  指标不携带文件名、路径、URL、正文或请求标识。
+
+业务来源和 Worker 终态消息的 `processingDurationMs` 字段均为可选项。旧线程缺少该字段时只缺解析耗时，
+旧主线程可忽略新字段。业务响应、存储、Pro 调用和部署配置无需迁移。
 
 ## 15. 最终约束
 

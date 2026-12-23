@@ -18,13 +18,14 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { checkPasswordRule } from '@fastgpt/global/common/string/password';
+import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { isAccountCancellationAnonymizedUsername } from '@fastgpt/global/support/user/account/cancellation/utils';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import {
   SsoPasswordUnavailableTip,
-  useAdminPasswordAvailability
+  useAdminEditPasswordAvailability
 } from './useAdminPasswordAvailability';
-import { normalizeAdminUserEditStatus } from '../utils';
+import { ADMIN_USER_EDIT_STATUS_OPTIONS, normalizeAdminUserEditStatus } from '../utils';
 
 type TFormData = {
   username: string;
@@ -45,13 +46,19 @@ export default function UserEditModal(props: { data: any; getData: any }) {
       password: ''
     }
   });
-  // 服务端在「改名 + 同时设密码」时会校验新旧两个用户名，前端必须同口径，
-  // 否则会出现密码框可填但提交必被 ssoPasswordUnavailable 拒绝的错位。
+  // 优先消费服务端基于绑定表计算的 passwordAvailability / isSsoUser，改名时同步预检目标用户名，
+  // 避免前端可填但服务端 updateUser 拒绝的错位。
   // 用 useWatch 而非 watch()，避开 react-hooks/incompatible-library 的缓存告警。
   const watchedUsername = useWatch({ control, name: 'username' });
-  const passwordAvailable = useAdminPasswordAvailability([data.username, watchedUsername]);
-  // 受限 SSO 账号无法通过平台密码完成激活，不允许新进入 inactive；已有状态可原样保留。
-  const canMarkInactive = passwordAvailable || data.status === 'inactive';
+  const passwordAvailability = useAdminEditPasswordAvailability({
+    existingUsername: data.username,
+    watchedUsername,
+    isSsoUser: data.isSsoUser,
+    passwordAvailability: data.passwordAvailability
+  });
+  const passwordAvailable = passwordAvailability === 'available';
+  // 受限账号（SSO 禁用密码或 SaaS 企微）无法通过平台密码完成激活，不允许新进入 inactive；已有状态可原样保留。
+  const canMarkInactive = passwordAvailable || data.status === UserStatusEnum.inactive;
 
   const { runAsync: onSubmit, loading } = useRequest(
     async (formData: TFormData) => {
@@ -173,29 +180,26 @@ export default function UserEditModal(props: { data: any; getData: any }) {
               placeholder={t('admin:password_must_be_at_least_8_characters_with_at_least_two_of')}
             />
           ) : (
-            <SsoPasswordUnavailableTip />
+            <SsoPasswordUnavailableTip reason={passwordAvailability} />
           )}
         </FormControl>
         <FormControl mt={4}>
-          <FormLabel htmlFor="password" mb={0} fontWeight="bold">
+          <FormLabel mb={0} fontWeight="bold">
             {t('admin:user_status_2')}
           </FormLabel>
           <RadioGroup defaultValue={normalizeAdminUserEditStatus(data?.status) ?? ''}>
             <HStack spacing={6} mt={2}>
-              <Radio {...register('status')} value="active" size="lg">
-                active
-              </Radio>
-              <Radio {...register('status')} value="forbidden" size="lg">
-                forbidden
-              </Radio>
-              <Radio
-                {...register('status')}
-                value="inactive"
-                size="lg"
-                isDisabled={!canMarkInactive}
-              >
-                inactive
-              </Radio>
+              {ADMIN_USER_EDIT_STATUS_OPTIONS.map((option) => (
+                <Radio
+                  key={option.value}
+                  {...register('status')}
+                  value={option.value}
+                  size="lg"
+                  isDisabled={option.value === UserStatusEnum.inactive && !canMarkInactive}
+                >
+                  {t(option.labelKey)}
+                </Radio>
+              ))}
             </HStack>
           </RadioGroup>
         </FormControl>

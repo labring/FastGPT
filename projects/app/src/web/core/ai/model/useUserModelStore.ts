@@ -15,6 +15,7 @@ import type {
   MyRerankModelItemType
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import type { AutoRerankStatus } from '@fastgpt/global/core/dataset/search/utils';
 import {
   GetModelCatalogResponseSchema,
   type GetModelCatalogResponse
@@ -93,6 +94,7 @@ type UserModelStoreState = {
   modelMap: Record<string, MyModelItemType>;
   defaultModelIds: ModelDefaultIds;
   defaultModels: DefaultModels;
+  autoRerankStatus?: AutoRerankStatus;
   modelProviders: Record<langType, ModelProviderItemType[]>;
   modelProviderMap: Record<langType, Record<string, ModelProviderItemType>>;
   loadModelCatalog: (props: LoadModelCatalogProps) => Promise<void>;
@@ -121,6 +123,7 @@ export const useUserModelStore = create<UserModelStoreState>()(
               cache.models.find((model) => model.modelId === modelId)
             ])
           ) as DefaultModels;
+          state.autoRerankStatus = cache.autoRerankStatus;
           state.modelProviders = formattedProviders.ModelProviderListCache;
           state.modelProviderMap = formattedProviders.ModelProviderMapCache;
         });
@@ -136,6 +139,7 @@ export const useUserModelStore = create<UserModelStoreState>()(
         modelMap: {},
         defaultModelIds: {},
         defaultModels: {},
+        autoRerankStatus: undefined,
         modelProviders: emptyProviderList(),
         modelProviderMap: emptyProviderMap(),
         loadModelCatalog(props) {
@@ -177,6 +181,7 @@ export const useUserModelStore = create<UserModelStoreState>()(
                 state.modelMap = {};
                 state.defaultModelIds = {};
                 state.defaultModels = {};
+                state.autoRerankStatus = undefined;
                 state.modelProviders = emptyProviderList();
                 state.modelProviderMap = emptyProviderMap();
               }
@@ -224,6 +229,7 @@ export const useUserModelStore = create<UserModelStoreState>()(
                   state.modelMap = {};
                   state.defaultModelIds = {};
                   state.defaultModels = {};
+                  state.autoRerankStatus = undefined;
                   state.modelProviders = emptyProviderList();
                   state.modelProviderMap = emptyProviderMap();
                 });
@@ -258,6 +264,7 @@ export const useUserModelStore = create<UserModelStoreState>()(
             state.modelMap = {};
             state.defaultModelIds = {};
             state.defaultModels = {};
+            state.autoRerankStatus = undefined;
             state.modelProviders = emptyProviderList();
             state.modelProviderMap = emptyProviderMap();
           });

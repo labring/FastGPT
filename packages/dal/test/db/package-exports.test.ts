@@ -49,6 +49,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/errors',
   '@fastgpt/dal/db/runtime',
   '@fastgpt/dal/db/parse',
+  '@fastgpt/dal/db/timezone',
   '@fastgpt/dal/db/transaction',
   '@fastgpt/dal/db/container',
   '@fastgpt/dal/db/oceanbase/migrations/types',
@@ -56,6 +57,10 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
   '@fastgpt/dal/db/oceanbase/migrations/runner',
   '@fastgpt/dal/db/oceanbase/migrations/registry',
   '@fastgpt/dal/db/oceanbase/migrations/inspectCli',
+  '@fastgpt/dal/db/oceanbase/ttl/types',
+  '@fastgpt/dal/db/oceanbase/ttl/executor',
+  '@fastgpt/dal/db/oceanbase/ttl/runner',
+  '@fastgpt/dal/db/oceanbase/ttl/registry',
   '@fastgpt/dal/redis',
   '@fastgpt/dal/redis/runtime',
   '@fastgpt/dal/redis/bullmq',
@@ -177,10 +182,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     const repoMod = await import('@fastgpt/dal/db/repos/appRegistration/repo');
     const repoTypeMod = await import('@fastgpt/dal/db/repos/appRegistration/repo.type');
     const registryMod = await import('@fastgpt/dal/db/repos/registry');
+    const migrationsRegistryMod = await import('@fastgpt/dal/db/oceanbase/migrations/registry');
 
     expect(repoMod.AppRegistrationRepoToken).toBeDefined();
     expect(repoTypeMod.AppRegistrationDomainReadSchema).toBeDefined();
     expect(registryMod.coreMongoCollections.length).toBeGreaterThan(0);
+    expect(migrationsRegistryMod.coreOceanBaseDdlMigrations.length).toBeGreaterThan(0);
 
     for (const specifier of PRIVATE_DAL_REPO_SPECIFIERS) {
       await expect(import(specifier)).rejects.toThrow(
@@ -552,9 +559,44 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
       },
       {
+        name: 'app cron directly importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/service/common/system/cron.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
+        name: 'pro service cron directly importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/service/common/system/cron.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
         name: 'service importing private DAL _catalog',
         filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
         code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing oceanbase/repo',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { OceanBaseAppRegistrationRepository } from '../../repos/appRegistration/oceanbase/repo';\nexport { OceanBaseAppRegistrationRepository };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing mongo/schema',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { appRegistrationMongoCollection } from '../../repos/appRegistration/mongo/schema';\nexport { appRegistrationMongoCollection };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing pro oceanbase/table across scope',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { x } from '../../../../pro/admin/src/dal/db/repos/teamInvoiceTitle/oceanbase/table';\nexport { x };\n"
+      },
+      {
+        name: 'core OceanBase migrations registry importing mutable same-scope oceanbase/table DDL constants',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { APP_REGISTRATION_OCEANBASE_DDL } from '../../repos/appRegistration/oceanbase/table';\nexport const ddls = [APP_REGISTRATION_OCEANBASE_DDL];\n"
+      },
+      {
+        name: 'pro OceanBase migrations registry importing mutable same-scope oceanbase/table DDL constants',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/migrations/registry.ts'),
+        code: "import { TEAM_INVOICE_TITLE_OCEANBASE_DDL } from '../../repos/teamInvoiceTitle/oceanbase/table';\nexport const ddls = [TEAM_INVOICE_TITLE_OCEANBASE_DDL];\n"
       }
     ];
 
@@ -616,6 +658,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'pro DAL importing @fastgpt/dal/db/oceanbase/migrations/runner',
         filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/migrations/runner.ts'),
         code: "import { runOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/runner';\nexport { runOceanBaseDdlMigrations };\n"
+      },
+      {
+        name: 'service common/db infra importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/db/oceanbaseTtl.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
+      },
+      {
+        name: 'pro DAL importing @fastgpt/dal/db/oceanbase/ttl/runner',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/oceanbase/ttl/runner.ts'),
+        code: "import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';\nexport { runOceanBaseTtlCleanup };\n"
       },
       {
         name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',
@@ -745,11 +797,6 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
           'projects/app/src/migration/tasks/4190/20261213_reconcile_dataset_storage/service.ts'
         ),
         code: "import { connectionMongo } from '@fastgpt/service/common/mongo';\nimport { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';\nexport { connectionMongo, bridgeDbSessionToClientSession };\n"
-      },
-      {
-        name: 'frozen SystemConfig schema importing ../../../common/mongo',
-        filePath: path.join(REPO_ROOT, 'packages/service/common/system/config/schema.ts'),
-        code: "import { connectionMongo } from '../../../common/mongo';\nexport { connectionMongo };\n"
       },
       {
         name: 'frozen dataset image controller importing ../../../common/mongo',
@@ -1264,6 +1311,66 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
+        name: 'oceanbase/repo.ts discarding this.prepareWriteTx(tx) return value',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    this.prepareWriteTx(tx);\n  }\n}\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all with writeTx.executor from this.prepareWriteTx(tx)',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'declare const write: (exec: unknown) => Promise<void>;\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return Promise.all([write(writeTx.executor), write(writeTx.executor)]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all on exec inside writeTx.run callback with external tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return writeTx.run(async (exec) => Promise.all([exec.deleteFrom('a').execute(), exec.deleteFrom('b').execute()]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all mixing exec and activeTx inside writeTx.run callback with external tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    return writeTx.run(async (exec, activeTx) => Promise.all([exec.deleteFrom('a').execute(), this.insertChunked({ tx: activeTx })]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all inside implicit writeTx.run callback without tx arg',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: () => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  run() {\n    const handle = this.prepareWriteTx();\n    return handle.run(async (exec, activeTx) => Promise.all([exec.deleteFrom('a').execute(), this.insertChunked({ tx: activeTx })]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all inside destructured run callback from prepareWriteTx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const { run } = this.prepareWriteTx(tx);\n    return run(async (exec) => Promise.all([exec.deleteFrom('a').execute(), exec.deleteFrom('b').execute()]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all after two-step destructuring run from saved writeTx handle',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }) => Promise<T>) => Promise<T> };\n  run(tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    const { run } = writeTx;\n    return run(async (exec) => Promise.all([exec.deleteFrom('a').execute(), exec.deleteFrom('b').execute()]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all via aliased writeTx handle',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  prepareWriteTx!: () => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { execute: () => Promise<void> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  run() {\n    const writeTx = this.prepareWriteTx();\n    const alias = writeTx;\n    return alias.run(async (exec, activeTx) => Promise.all([exec.deleteFrom('a').execute(), this.insertChunked({ tx: activeTx })]));\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts overlapping Kysely execute().then() before awaiting next query in same tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  db!: (tx?: unknown) => { deleteFrom: (t: string) => { where: (c: string, op: string, v: number) => { execute: () => Promise<unknown[]> }; execute: () => Promise<unknown[]> } };\n  async run(tx?: unknown) {\n    const exec = this.db(tx);\n    const p = exec.deleteFrom('a').where('id', '=', 1).execute().then((rows) => rows.length);\n    await exec.deleteFrom('b').execute();\n    return p;\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts fire-and-forget Kysely execute().catch() statement in tx',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "export class Demo {\n  db!: (tx?: unknown) => { deleteFrom: (t: string) => { execute: () => Promise<unknown[]> } };\n  async run(tx?: unknown) {\n    const exec = this.db(tx);\n    exec.deleteFrom('a').execute().catch(() => null);\n  }\n}\n",
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
         name: 'test swallowing createIndexes() error',
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
@@ -1377,6 +1484,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
         filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
         code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
+      },
+      {
+        name: 'oceanbase/repo.ts using this.prepareWriteTx(tx) with early return, sequential execute().then(), lazy Kysely mutator, and unrelated destructured .run',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: "declare const runner: { run: <T>(fn: (worker: { fetch: (k: string) => Promise<void> }) => Promise<T>) => Promise<T> };\nexport class Demo {\n  prepareWriteTx!: (tx?: unknown) => { executor: unknown; run: <T>(fn: (e: { deleteFrom: (t: string) => { where: (c: string, op: string, v: string) => { where: (c: string, op: string, v: string) => { execute: () => Promise<unknown[]> }; execute: () => Promise<unknown[]> }; execute: () => Promise<unknown[]> } }, activeTx: unknown) => Promise<T>) => Promise<T> };\n  insertChunked!: (o: { tx?: unknown }) => Promise<void>;\n  async run(id: string | null, teamId: string | null, tx?: unknown) {\n    const writeTx = this.prepareWriteTx(tx);\n    if (!id) return 0;\n    await writeTx.run(async (exec, activeTx) => {\n      let q = exec.deleteFrom('a').where('_id', '=', id);\n      if (teamId) q = q.where('team_id', '=', teamId);\n      await q.execute().then((rows) => rows.length);\n      await this.insertChunked({ tx: activeTx });\n    });\n    const { run: runExternal } = runner;\n    await runExternal(async (worker) => Promise.all([worker.fetch('a'), worker.fetch('b')]));\n    return 1;\n  }\n}\n"
       },
       {
         name: 'clean Pro _shared contract with Zod and PersistedDateSchema',

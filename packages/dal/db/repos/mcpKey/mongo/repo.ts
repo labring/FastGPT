@@ -7,12 +7,15 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateMcpKeyWriteSchema,
+  MAX_MCP_KEY_DELETE_IMPACT_APP_IDS,
+  McpKeyDeleteImpactReadSchema,
   McpKeyNameReadSchema,
   McpKeyReadSchema,
   UpdateMcpKeyWriteSchema,
   type CreateMcpKeyWriteInput,
   type McpKeyAppWriteInput,
   type McpKeyDTO,
+  type McpKeyDeleteImpactDTO,
   type McpKeyNameDTO,
   type McpKeyRepository,
   type UpdateMcpKeyWriteInput
@@ -334,6 +337,69 @@ export class MongoMcpKeyRepository
     );
 
     return res.modifiedCount ?? 0;
+  }
+
+  async countByTeamAndApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<McpKeyDeleteImpactDTO> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const appOids = this.validUniqueOids(appIds);
+    if (appOids.length > MAX_MCP_KEY_DELETE_IMPACT_APP_IDS) {
+      throw new RangeError(
+        `countByTeamAndApps appIds length ${appOids.length} exceeds limit ${MAX_MCP_KEY_DELETE_IMPACT_APP_IDS}`
+      );
+    }
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || appOids.length === 0) {
+      return { keyCount: 0, appRefCount: 0 };
+    }
+
+    // 整组输入在单次聚合内汇总父 Key 与匹配绑定数：返回单行计数，不向应用层逐 Key 回传。
+    const rows = await this.model.aggregate<{ keyCount?: unknown; appRefCount?: unknown }>(
+      [
+        {
+          $match: {
+            teamId: teamOid,
+            apps: { $type: 'array' },
+            'apps.appId': buildEqOrInFilter(appOids)
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            keyCount: { $sum: 1 },
+            appRefCount: {
+              $sum: {
+                $size: {
+                  $filter: {
+                    input: '$apps',
+                    as: 'app',
+                    cond: { $in: ['$$app.appId', appOids] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      readOpts
+    );
+    const row = rows[0];
+    return this.parseRow(
+      {
+        keyCount: row?.keyCount ?? 0,
+        appRefCount: row?.appRefCount ?? 0
+      },
+      McpKeyDeleteImpactReadSchema
+    );
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

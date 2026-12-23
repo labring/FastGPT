@@ -1,6 +1,6 @@
 import { AppToolSourceEnum } from '../tool/constants';
 import { FlowNodeTypeEnum } from '../../workflow/node/constant';
-import type { NodeToolConfigType } from '../../workflow/type/node';
+import type { NodeToolConfigReadType, NodeToolConfigType } from '../../workflow/type/node';
 import type { SelectedToolItemType } from '../formEdit/type';
 import { hashStr } from '../../../common/string/tools';
 
@@ -134,14 +134,30 @@ const TeamPluginSourcePrefix = 'teamId:';
 export const getToolIdentityKey = (id?: string, source?: string) =>
   `${source || 'system'}:${id || ''}`;
 
+type ToolConfigIdentityLike = {
+  readonly systemTool?: { readonly toolId?: string; readonly source?: string };
+  readonly systemToolSet?: { readonly toolId?: string; readonly source?: string };
+};
+
 /** 读取 Agent 工具来源，兼容仅在工具配置中保存来源的历史数据。 */
 export const getAgentToolSource = ({
   source,
   toolConfig
 }: {
   source?: string;
-  toolConfig?: NodeToolConfigType;
+  toolConfig?: ToolConfigIdentityLike;
 }) => source ?? toolConfig?.systemTool?.source ?? toolConfig?.systemToolSet?.source;
+
+/** 读取系统工具用于密钥查询的 toolId，兼容 toolConfig 中保存的系统工具 ID 与未水合顶层字段的数据。 */
+export const getSystemToolSecretToolId = ({
+  pluginId,
+  id,
+  toolConfig
+}: {
+  pluginId?: string;
+  id?: string;
+  toolConfig?: ToolConfigIdentityLike;
+}) => toolConfig?.systemTool?.toolId || toolConfig?.systemToolSet?.toolId || pluginId || id;
 
 /**
  * 统一解析系统/商业工具向 SystemToolRepo 请求详情时使用的 source，
@@ -273,7 +289,7 @@ export const mergeToolSetChildDescriptions = ({
   savedToolConfig,
   templateToolConfig
 }: {
-  savedToolConfig?: NodeToolConfigType;
+  savedToolConfig?: NodeToolConfigReadType;
   templateToolConfig?: NodeToolConfigType;
 }) => {
   if (!templateToolConfig) return templateToolConfig;

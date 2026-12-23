@@ -26,7 +26,13 @@ import {
 } from '../errors';
 import { getConfiguredDbRuntime, type DbRuntime } from '../runtime';
 import { DEFAULT_TRANSACTION_TIMEOUT_MS } from '../transaction';
-import type { DbDatasource, DbTransactionRunner, OceanBaseExecutorResolver } from '../types';
+import type {
+  DbDatasource,
+  DbTransactionReadConsistency,
+  DbTransactionRunner,
+  DbTransactionWriteDurability,
+  OceanBaseExecutorResolver
+} from '../types';
 
 export type NormalizedOceanBaseTopologyUrls = {
   mainWriteUrl: string;
@@ -286,6 +292,80 @@ export const buildOceanBaseSessionTimeoutsSql = ({
   return `SET SESSION ob_query_timeout = ${safeQueryUs}, SESSION ob_trx_timeout = ${safeTrxUs}`;
 };
 
+/**
+ * 构建 OceanBase 连接初始化语句：在设置会话超时预算的同时关闭 `NO_BACKSLASH_ESCAPES`。
+ *
+ * `mysql2` 文本协议（`connection.query`）会无视服务端 `sql_mode` 将参数中的 `\` 序列化为 `\\`；
+ * 若会话保留 `NO_BACKSLASH_ESCAPES`，服务端会把 `\\` 按双反斜杠字面量入库并导致回读与二次查询失配。
+ */
+export const buildOceanBaseSessionInitSql = ({
+  queryTimeoutMs,
+  trxTimeoutMs
+}: {
+  queryTimeoutMs: number;
+  trxTimeoutMs: number;
+}): string =>
+  `${buildOceanBaseSessionTimeoutsSql({ queryTimeoutMs, trxTimeoutMs })}, SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', COALESCE(@@SESSION.sql_mode, ''), ','), ',NO_BACKSLASH_ESCAPES,', ','))`;
+
+export type OceanBaseReadConsistencyLevel = 'STRONG' | 'WEAK' | 'FROZEN';
+export const OCEANBASE_READ_CONSISTENCY_QUERY_SQL =
+  'SELECT @@session.ob_read_consistency AS readConsistency';
+export const buildOceanBaseReadConsistencySql = (level: OceanBaseReadConsistencyLevel): string =>
+  `SET SESSION ob_read_consistency = '${level}'`;
+export const OCEANBASE_STRONG_READ_CONSISTENCY_SQL = buildOceanBaseReadConsistencySql('STRONG');
+export const OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL =
+  'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ';
+
+const parseOceanBaseReadConsistencyLevel = (result: unknown): OceanBaseReadConsistencyLevel => {
+  if (!Array.isArray(result) || result.length === 0) {
+    throw new DbConfigurationError('OceanBase session ob_read_consistency query returned no rows');
+  }
+  const firstRow: unknown = result[0];
+  if (typeof firstRow !== 'object' || firstRow === null || !('readConsistency' in firstRow)) {
+    throw new DbConfigurationError(
+      'OceanBase session ob_read_consistency query returned an unexpected row shape'
+    );
+  }
+  const rawValue = firstRow.readConsistency;
+  if (typeof rawValue !== 'string') {
+    throw new DbConfigurationError('OceanBase session ob_read_consistency value must be a string');
+  }
+  const normalized = rawValue.trim().toUpperCase();
+  if (normalized === 'STRONG' || normalized === 'WEAK' || normalized === 'FROZEN') {
+    return normalized;
+  }
+  throw new DbConfigurationError(
+    `Unsupported OceanBase session ob_read_consistency value "${rawValue}"`
+  );
+};
+
+/**
+ * 构建 OceanBase 事务 `BEGIN` 前的强一致性与快照隔离控制 SQL（默认事务返回空数组，保持既有行为）：
+ * - 请求 `'snapshot'` 或 `'majority'` 时，先显式固定主写会话 `ob_read_consistency = 'STRONG'`：
+ *   OceanBase 主库事务提交原生经 Paxos 多数派同步落盘（无 MySQL 协议级 per-tx writeConcern 开关），
+ *   配合主写连接池（`useReadReplica: false`）等价 MongoDB primary + majority 写持久性语义；
+ *   运行时在修改前读取会话原值，并在归还连接前用清理预算恢复原值，避免污染后续默认事务；
+ * - 请求 `readConsistency: 'snapshot'` 时再追加事务级 `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`：
+ *   OceanBase 默认隔离级别为 READ COMMITTED，且 `START TRANSACTION WITH CONSISTENT SNAPSHOT` 不会改变
+ *   默认隔离级别下的快照语义；`SET TRANSACTION` 仅作用于下一笔事务，提交/回滚后自动恢复会话默认设置。
+ */
+export const buildOceanBaseTransactionConsistencySql = ({
+  readConsistency,
+  writeDurability
+}: {
+  readConsistency?: DbTransactionReadConsistency;
+  writeDurability?: DbTransactionWriteDurability;
+}): string[] => {
+  const statements: string[] = [];
+  if (readConsistency === 'snapshot' || writeDurability === 'majority') {
+    statements.push(OCEANBASE_STRONG_READ_CONSISTENCY_SQL);
+  }
+  if (readConsistency === 'snapshot') {
+    statements.push(OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL);
+  }
+  return statements;
+};
+
 const KYSELY_KIND_TO_OPERATION: Partial<Record<RootOperationNode['kind'], string>> = {
   SelectQueryNode: 'select',
   InsertQueryNode: 'insert',
@@ -405,7 +485,11 @@ const COMMIT_NETWORK_UNKNOWN_CODES = [
   'ERR_SOCKET_CLOSED'
 ] as const;
 
-const isCommitNetworkUnknownError = (error: unknown): boolean =>
+/**
+ * 识别 OceanBase / mysql2 写入应答阶段（显式 `COMMIT` 或单语句自动提交 DML）的连接断开与超时错误码。
+ * 命中时服务端可能已完成提交，必须升级为 `DbTransactionOutcomeUnknownError` 且严禁自动重放。
+ */
+export const isOceanBaseCommitNetworkUnknownError = (error: unknown): boolean =>
   COMMIT_NETWORK_UNKNOWN_CODES.some((code) => hasDbErrorCode(error, code));
 
 const queryRawConnectionWithTimeout = ({
@@ -514,13 +598,13 @@ type ManagedOceanBasePool = MysqlPool & {
 
 const createManagedOceanBasePool = ({
   poolOptions,
-  defaultSessionTimeoutsSql,
+  defaultSessionInitSql,
   queryTimeoutMs,
   trxTimeoutMs,
   assertOpen
 }: {
   poolOptions: OceanBaseMysqlPoolOptions;
-  defaultSessionTimeoutsSql: string;
+  defaultSessionInitSql: string;
   queryTimeoutMs: number;
   trxTimeoutMs: number;
   assertOpen: () => void;
@@ -725,19 +809,58 @@ const createManagedOceanBasePool = ({
         return;
       }
 
-      // 新建物理连接（或经 resetOnRelease / reset 重置后再次出池的连接）注入 ob_query_timeout / ob_trx_timeout，
-      // 绕过 Kysely.log 避免污染业务查询统计；注入超时或失败时立即销毁连接防止泄露。
-      void queryRawConnectionWithTimeout({
-        connection,
-        sqlText: defaultSessionTimeoutsSql,
-        timeoutMs: queryTimeoutMs,
-        onTimeout: () => {
-          destroyRawConnectionSafely(connection);
-          return new Error(
-            `Timed out initializing OceanBase session timeouts after ${queryTimeoutMs}ms`
+      // 新建物理连接（或经 resetOnRelease / reset 重置后再次出池的连接）注入会话超时并关闭 NO_BACKSLASH_ESCAPES，
+      // 再复核 @@SESSION.sql_mode 确保 mysql2 文本协议的反斜杠转义语义未被服务端强制保留；
+      // 全程绕过 Kysely.log 避免污染业务查询统计；超时、失败或不兼容时立即销毁连接防止泄露。
+      const hasNoBackslashEscapesMode = (result: unknown): boolean => {
+        if (!Array.isArray(result) || result.length === 0) {
+          return false;
+        }
+        const firstRow: unknown = result[0];
+        if (typeof firstRow !== 'object' || firstRow === null || !('sqlMode' in firstRow)) {
+          return false;
+        }
+        const rawMode = firstRow.sqlMode;
+        if (typeof rawMode !== 'string') {
+          return false;
+        }
+        return rawMode
+          .split(',')
+          .some((token) => token.trim().toUpperCase() === 'NO_BACKSLASH_ESCAPES');
+      };
+
+      const initDeadlineAt = Date.now() + queryTimeoutMs;
+      const runSessionInit = async (): Promise<void> => {
+        await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: defaultSessionInitSql,
+          timeoutMs: queryTimeoutMs,
+          onTimeout: () => {
+            destroyRawConnectionSafely(connection);
+            return new Error(
+              `Timed out initializing OceanBase session timeouts and sql_mode after ${queryTimeoutMs}ms`
+            );
+          }
+        });
+        const sqlModeResult = await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: 'SELECT @@SESSION.sql_mode AS sqlMode',
+          timeoutMs: initDeadlineAt - Date.now(),
+          onTimeout: () => {
+            destroyRawConnectionSafely(connection);
+            return new Error(
+              `Timed out verifying OceanBase session sql_mode after ${queryTimeoutMs}ms`
+            );
+          }
+        });
+        if (hasNoBackslashEscapesMode(sqlModeResult)) {
+          throw new DbConfigurationError(
+            'OceanBase session sql_mode keeps NO_BACKSLASH_ESCAPES enabled; mysql2 text protocol requires backslash escaping'
           );
         }
-      }).then(
+      };
+
+      void runSessionInit().then(
         () => {
           if (!resetOnRelease || hasResetMethod) {
             initializedConnections.add(connection);
@@ -1022,6 +1145,8 @@ type OceanBasePoolHandle = {
   db: Kysely<any>;
   runTransaction: <T>(params: {
     timeoutMs: number;
+    readConsistency?: DbTransactionReadConsistency;
+    writeDurability?: DbTransactionWriteDurability;
     execute: (nativeTx: Kysely<any>) => Promise<T>;
   }) => Promise<T>;
   destroy: () => Promise<void>;
@@ -1052,6 +1177,10 @@ const createOceanBasePoolHandle = ({
     queryTimeoutMs,
     trxTimeoutMs
   });
+  const defaultSessionInitSql = buildOceanBaseSessionInitSql({
+    queryTimeoutMs,
+    trxTimeoutMs
+  });
   const log = createOceanBaseKyselyLogger({ datasource, readReplica });
 
   let managedPool: ManagedOceanBasePool | undefined;
@@ -1060,7 +1189,7 @@ const createOceanBasePoolHandle = ({
     if (managedPool === undefined) {
       managedPool = createManagedOceanBasePool({
         poolOptions: mysqlPoolOptions,
-        defaultSessionTimeoutsSql,
+        defaultSessionInitSql,
         queryTimeoutMs,
         trxTimeoutMs,
         assertOpen
@@ -1079,9 +1208,13 @@ const createOceanBasePoolHandle = ({
 
   const runTransaction = async <T>({
     timeoutMs,
+    readConsistency,
+    writeDurability,
     execute
   }: {
     timeoutMs: number;
+    readConsistency?: DbTransactionReadConsistency;
+    writeDurability?: DbTransactionWriteDurability;
     execute: (nativeTx: Kysely<any>) => Promise<T>;
   }): Promise<T> => {
     assertOpen();
@@ -1097,6 +1230,7 @@ const createOceanBasePoolHandle = ({
     let mustDestroy = false;
     let connectionDestroyed = false;
     let txBegun = false;
+    let originalReadConsistency: OceanBaseReadConsistencyLevel | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const destroyConnectionOnce = (): void => {
@@ -1118,56 +1252,91 @@ const createOceanBasePoolHandle = ({
         ...(cause !== undefined ? { cause } : {})
       });
 
-    try {
-      // 1. 仅在本次事务预算异于连接池默认值时，于 BEGIN 之前设置会话级超时变量（OceanBase 在 BEGIN 时绑定 ob_trx_timeout），
-      //    并与后续 BEGIN / 执行 / 清理共享同一截止时间，避免弱网下任一控制阶段无限挂起。
-      if (needsTimeoutOverride) {
-        const remainingForOverrideMs = Math.min(getRemainingBudgetMs(), effectiveQueryTimeoutMs);
-        if (remainingForOverrideMs <= 0) {
-          destroyConnectionOnce();
-          throw createPreCommitTimeoutError();
-        }
-        try {
-          await queryRawConnectionWithTimeout({
-            connection,
-            sqlText: buildOceanBaseSessionTimeoutsSql({
-              queryTimeoutMs: effectiveQueryTimeoutMs,
-              trxTimeoutMs: effectiveTrxTimeoutMs
-            }),
-            timeoutMs: remainingForOverrideMs,
-            onTimeout: () => {
-              destroyConnectionOnce();
-              return createPreCommitTimeoutError();
-            }
-          });
-        } catch (error) {
-          mustDestroy = true;
-          throw error;
-        }
-      }
-
-      // 2. 在发送 BEGIN 起即施加本地截止时间约束，既保证本地 deadline 不晚于服务端 ob_trx_timeout 计时起点，
-      //    也防止 BEGIN 阶段丢包导致请求和连接池槽位永久阻塞。
-      const remainingForBeginMs = Math.min(getRemainingBudgetMs(), effectiveQueryTimeoutMs);
-      if (remainingForBeginMs <= 0) {
+    const runPreBeginSql = async (sqlText: string): Promise<unknown> => {
+      const remainingMs = Math.min(getRemainingBudgetMs(), effectiveQueryTimeoutMs);
+      if (remainingMs <= 0) {
         destroyConnectionOnce();
         throw createPreCommitTimeoutError();
       }
       try {
-        await queryRawConnectionWithTimeout({
+        return await queryRawConnectionWithTimeout({
           connection,
-          sqlText: 'BEGIN',
-          timeoutMs: remainingForBeginMs,
+          sqlText,
+          timeoutMs: remainingMs,
           onTimeout: () => {
             destroyConnectionOnce();
             return createPreCommitTimeoutError();
           }
         });
-        txBegun = true;
       } catch (error) {
         mustDestroy = true;
+        if (
+          hasDbErrorCode(error, 4012) ||
+          (hasDbErrorCode(error, 6002) && Date.now() >= deadlineAt)
+        ) {
+          throw createPreCommitTimeoutError(error);
+        }
         throw error;
       }
+    };
+
+    const restoreSessionStatements = async (statements: readonly string[]): Promise<boolean> => {
+      for (const sqlText of statements) {
+        const restoreTimeoutMs = getCleanupTimeoutMs();
+        if (restoreTimeoutMs <= 0) {
+          return false;
+        }
+        try {
+          await queryRawConnectionWithTimeout({
+            connection,
+            sqlText,
+            timeoutMs: restoreTimeoutMs,
+            onTimeout: () =>
+              new Error(`Timed out restoring OceanBase session state after ${restoreTimeoutMs}ms`)
+          });
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    try {
+      // 1. 仅在本次事务预算异于连接池默认值时，于 BEGIN 之前设置会话级超时变量（OceanBase 在 BEGIN 时绑定 ob_trx_timeout），
+      //    并与后续 BEGIN / 执行 / 清理共享同一截止时间，避免弱网下任一控制阶段无限挂起。
+      if (needsTimeoutOverride) {
+        await runPreBeginSql(
+          buildOceanBaseSessionTimeoutsSql({
+            queryTimeoutMs: effectiveQueryTimeoutMs,
+            trxTimeoutMs: effectiveTrxTimeoutMs
+          })
+        );
+      }
+
+      // 2. 在 BEGIN 之前施加事务级一致性与快照隔离设置（默认事务不发额外语句），与后续阶段共享同一截止时间。
+      const consistencySql = buildOceanBaseTransactionConsistencySql({
+        readConsistency,
+        writeDurability
+      });
+      if (consistencySql.length > 0) {
+        const rawOriginalReadConsistency = await runPreBeginSql(
+          OCEANBASE_READ_CONSISTENCY_QUERY_SQL
+        );
+        try {
+          originalReadConsistency = parseOceanBaseReadConsistencyLevel(rawOriginalReadConsistency);
+        } catch (error) {
+          destroyConnectionOnce();
+          throw error;
+        }
+        for (const sqlText of consistencySql) {
+          await runPreBeginSql(sqlText);
+        }
+      }
+
+      // 3. 在发送 BEGIN 起即施加本地截止时间约束，既保证本地 deadline 不晚于服务端 ob_trx_timeout 计时起点，
+      //    也防止 BEGIN 阶段丢包导致请求和连接池槽位永久阻塞。
+      await runPreBeginSql('BEGIN');
+      txBegun = true;
 
       const remainingAfterBeginMs = getRemainingBudgetMs();
       if (remainingAfterBeginMs <= 0) {
@@ -1262,7 +1431,7 @@ const createOceanBasePoolHandle = ({
         timer = undefined;
       }
 
-      // 3. 若业务回调返回时仍有未完成或排队的在途 SQL，mysql2 管线会先执行在途语句再执行 COMMIT，
+      // 4. 若业务回调返回时仍有未完成或排队的在途 SQL，mysql2 管线会先执行在途语句再执行 COMMIT，
       //    导致业务收到写入失败而数据库已落库。必须直接销毁连接回滚并中止整笔事务，保证上报结果与落库一致。
       if (txHandle.hasPendingWork()) {
         const pendingWorkError = new DbConfigurationError(
@@ -1281,7 +1450,7 @@ const createOceanBasePoolHandle = ({
         throw createPreCommitTimeoutError();
       }
 
-      // 4. 提交阶段：严禁在 COMMIT 异常后叠加 ROLLBACK 掩盖歧义错误；超时、4012/6225 或断链一律上报结果未知。
+      // 5. 提交阶段：严禁在 COMMIT 异常后叠加 ROLLBACK 掩盖歧义错误；超时、4012/6225 或断链一律上报结果未知。
       let commitTimedOut = false;
       try {
         await queryRawConnectionWithTimeout({
@@ -1301,7 +1470,7 @@ const createOceanBasePoolHandle = ({
         if (
           commitTimedOut ||
           isDbTransactionOutcomeUnknownError(commitError) ||
-          isCommitNetworkUnknownError(commitError)
+          isOceanBaseCommitNetworkUnknownError(commitError)
         ) {
           throw commitError instanceof DbTransactionOutcomeUnknownError
             ? commitError
@@ -1328,32 +1497,26 @@ const createOceanBasePoolHandle = ({
       }
       if (mustDestroy) {
         destroyConnectionOnce();
-      } else if (needsTimeoutOverride) {
-        // 归还连接前必须恢复连接池默认超时变量（受剩余事务预算与清理上限双重约束）；
-        // 恢复超时或失败时丢弃连接但不抛错，确保已确认成功的 COMMIT 结果不被覆盖。
-        const restoreTimeoutMs = getCleanupTimeoutMs();
-        if (restoreTimeoutMs <= 0) {
-          destroyConnectionOnce();
-        } else {
-          try {
-            await queryRawConnectionWithTimeout({
-              connection,
-              sqlText: defaultSessionTimeoutsSql,
-              timeoutMs: restoreTimeoutMs,
-              onTimeout: () => {
-                destroyConnectionOnce();
-                return new Error(
-                  `Timed out restoring OceanBase default session timeouts after ${restoreTimeoutMs}ms`
-                );
-              }
-            });
+      } else {
+        const restoreStatements: string[] = [];
+        if (needsTimeoutOverride) {
+          restoreStatements.push(defaultSessionTimeoutsSql);
+        }
+        if (originalReadConsistency !== undefined && originalReadConsistency !== 'STRONG') {
+          restoreStatements.push(buildOceanBaseReadConsistencySql(originalReadConsistency));
+        }
+        if (restoreStatements.length > 0) {
+          // 归还连接前恢复连接池默认超时与事务前读一致性（受剩余事务预算与清理上限双重约束）；
+          // 恢复超时或失败时丢弃连接但不抛错，确保已确认成功的 COMMIT 结果不被覆盖。
+          const restored = await restoreSessionStatements(restoreStatements);
+          if (restored) {
             connection.release();
-          } catch {
+          } else {
             destroyConnectionOnce();
           }
+        } else {
+          connection.release();
         }
-      } else {
-        connection.release();
       }
     }
   };
@@ -1382,6 +1545,8 @@ const createOceanBasePoolHandle = ({
  *   `ob_query_timeout` 与 `ob_trx_timeout` 会话级保护；
  * - `transactionRunner` 真实落实 `timeoutMs`（`BEGIN` 前按需覆盖 `ob_trx_timeout` 并叠加本地截止时间保护，
  *   归还前恢复默认会话超时，提交阶段超时/断链严格上报 `DbTransactionOutcomeUnknownError`）；
+ * - 支持 `readConsistency: 'snapshot'`（`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ` 一致快照）与
+ *   `writeDurability: 'majority'`（主写池 `ob_read_consistency = STRONG` + OceanBase 原生 Paxos 多数派提交）；
  * - 遵循日志双态拓扑：配置与主库不同的 `logWriteUrl` 进入独立池，否则透明复用主池；
  * - 支持可选 `mainReadUrl` 只读副本路由（仅非事务且 `useReadReplica: true` 生效，事务内强制走写池）。
  */
@@ -1486,10 +1651,18 @@ export const createOceanBaseRuntimeDeps = ({
         : resolvePoolHandle({ datasource, useReadReplica }).db;
     },
 
-    transactionRunner: async ({ datasource, timeoutMs, execute }) => {
+    transactionRunner: async ({
+      datasource,
+      timeoutMs,
+      readConsistency,
+      writeDurability,
+      execute
+    }) => {
       assertOpen();
       return resolvePoolHandle({ datasource, useReadReplica: false }).runTransaction({
         timeoutMs,
+        readConsistency,
+        writeDurability,
         execute
       });
     },

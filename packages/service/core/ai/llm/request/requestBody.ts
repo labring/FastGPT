@@ -1,7 +1,5 @@
-import type {
-  ChatCompletionCreateParams,
-  ChatCompletionTool
-} from '@fastgpt/global/core/ai/llm/type';
+import type { ChatCompletionCreateParams } from 'openai/resources';
+import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
 import {
   getLLMSupportParams,
   normalizeModelReasoningEffort

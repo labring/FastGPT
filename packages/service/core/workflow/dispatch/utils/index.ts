@@ -30,7 +30,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { getMCPChildren, MCPClient } from '../../../app/mcp';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '../../utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { McpToolConfigType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import {
   HttpToolSetNodeConfigSchema,
@@ -68,7 +68,8 @@ export const getWorkflowResponseWrite = ({
   detail,
   streamResponse,
   showNodeStatus = true,
-  streamResumeMirror
+  streamResumeMirror,
+  onWrite
 }: {
   res?: NodeHttpResponse;
   detail: boolean;
@@ -78,27 +79,37 @@ export const getWorkflowResponseWrite = ({
   streamResumeMirror?: {
     enqueueRaw?: (chunk: string) => Promise<void> | void;
   };
+  /** 可选结构化写出回调（供 Worker 将格式化后的 SSE 帧写入 WorkflowStreamWriter）。 */
+  onWrite?: (item: { event?: string; data: string }) => void;
 }) => {
-  const writeStreamChunk = ({ event, data }: { event?: string; data: string }) => {
-    if (!streamResponse) return;
+  const writeStreamChunk = ({
+    event,
+    data
+  }: {
+    event?: string;
+    data: string;
+  }): boolean | undefined => {
+    if (!streamResponse) return true;
 
-    const raw = `${event ? `event: ${event}\n` : ''}data: ${data}\n\n`;
+    onWrite?.({ event, data });
 
-    void streamResumeMirror?.enqueueRaw?.(raw);
+    if (streamResumeMirror?.enqueueRaw) {
+      const raw = `${event ? `event: ${event}\n` : ''}data: ${data}\n\n`;
+      void streamResumeMirror.enqueueRaw(raw);
+    }
 
-    if (!res || res.closed || res.writableEnded || res.destroyed) return;
+    if (!res || res.closed || res.writableEnded || res.destroyed) return true;
 
-    responseWrite({
+    return responseWrite({
       res,
       event,
       data
     });
   };
 
-  const fn: WorkflowResponseType = ({ id, event, data }) => {
+  const fn = ({ id, event, data }: Parameters<WorkflowResponseType>[0]): boolean | void => {
     if (typeof data === 'string') {
-      writeStreamChunk({ event, data });
-      return;
+      return writeStreamChunk({ event, data });
     }
 
     if (!streamResponse) return;
@@ -122,7 +133,7 @@ export const getWorkflowResponseWrite = ({
     };
     if (!showNodeStatus && statusEvent[event]) return;
 
-    writeStreamChunk({
+    return writeStreamChunk({
       event: detail || event === SseResponseEventEnum.chatTitle ? event : undefined,
       data: JSON.stringify({
         ...data,
@@ -614,7 +625,8 @@ export const rewriteRuntimeWorkFlow = async ({
         if (systemToolId) {
           const children = await getSystemToolRunTimeNodeFromSystemToolset({
             toolSetNode,
-            teamId
+            teamId,
+            tmbId
           });
           children.forEach((node) => {
             const runtimeNode = initToolSetChildNode(node);
@@ -729,7 +741,7 @@ export const rewriteRuntimeWorkFlow = async ({
             const savedDescriptionMap = new Map(
               (httpToolsetVal.toolList ?? []).map((tool) => [tool.name, tool.description])
             );
-            toolList.forEach((tool: HttpToolConfigType, index: number) => {
+            toolList.forEach((tool: HttpToolConfigReadType, index: number) => {
               const runtimeTool = {
                 ...tool,
                 description: getToolSetChildDescription(
@@ -833,7 +845,7 @@ export const rewriteRuntimeWorkFlow = async ({
         )
       )
     ).filter((toolset): toolset is NonNullable<typeof toolset> => !!toolset);
-    const toolListMap = new Map<string, HttpToolConfigType[]>();
+    const toolListMap = new Map<string, HttpToolConfigReadType[]>();
     await Promise.all(
       toolsets.map(async (toolset) => {
         toolListMap.set(String(toolset._id), await getHTTPToolList(toolset));

@@ -77,7 +77,7 @@ async function handler(req: ApiRequestProps<CreateSkillFolderBody>) {
 
       return folder._id.toString();
     },
-    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken], timeoutScope: 'commit' }
+    { repos: [AgentSkillRepoToken, ResourcePermissionRepoToken] }
   );
 
   updateParentFoldersUpdateTime({ parentId });

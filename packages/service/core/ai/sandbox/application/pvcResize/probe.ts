@@ -24,6 +24,7 @@ import {
   ensureSessionVolume,
   resizeSessionVolume
 } from '../../infrastructure/volume/service';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
 import { sanitizeSandboxError, withTimeoutSignal } from '../../utils';
 import { getSandboxFilesystemUsage, invalidateIdeAgentPasswordCache } from '../ideAgent';
 import { waitForFilesystemExpansion } from './service';
@@ -192,7 +193,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
               .catch((err) => {
                 logger.warn('[Sandbox PvcResizeProbe] Failed to delete temporary test Pod', {
                   sandboxId: probeSandboxId,
-                  error: err
+                  error: extractSandboxErrorDiagnostic(err).message
                 });
               });
             await disconnectSandbox(sandbox);
@@ -202,7 +203,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
           }).catch((err) => {
             logger.warn('[Sandbox PvcResizeProbe] Failed to delete temporary test PVC', {
               claimName,
-              error: err
+              error: extractSandboxErrorDiagnostic(err).message
             });
           });
         }

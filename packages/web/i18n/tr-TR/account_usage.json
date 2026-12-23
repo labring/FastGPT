@@ -47,6 +47,7 @@
   "input_token_length": "Girdi token'ları",
   "llm_paragraph": "Model ile parçalama",
   "mcp": "MCP çağrısı",
+  "mcp_publish": "MCP yayını",
   "member": "Üye",
   "module_name": "Düğüm adı",
   "no_usage_records": "Henüz kullanım kaydı yok",

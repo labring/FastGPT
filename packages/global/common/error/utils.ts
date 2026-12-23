@@ -166,6 +166,62 @@ export const isServerConfigError = (error: unknown): error is ServerConfigError 
     serverConfigErrorBrand in error &&
     (error as Record<symbol, unknown>)[serverConfigErrorBrand] === true);
 
+const getRegisteredErrorResponseEntry = (error: unknown) => {
+  if (typeof error === 'string') {
+    return Object.hasOwn(ERROR_RESPONSE, error) ? ERROR_RESPONSE[error] : undefined;
+  }
+  if (typeof error !== 'object' || error === null) {
+    return undefined;
+  }
+  if (
+    'statusText' in error &&
+    typeof error.statusText === 'string' &&
+    'code' in error &&
+    typeof error.code === 'number' &&
+    Object.hasOwn(ERROR_RESPONSE, error.statusText) &&
+    ERROR_RESPONSE[error.statusText]?.code === error.code
+  ) {
+    return ERROR_RESPONSE[error.statusText];
+  }
+  if (
+    'message' in error &&
+    typeof error.message === 'string' &&
+    Object.hasOwn(ERROR_RESPONSE, error.message)
+  ) {
+    return ERROR_RESPONSE[error.message];
+  }
+  return undefined;
+};
+
+/**
+ * 判断错误是否为可预期的业务/用户侧错误，供日志分级使用。
+ *
+ * 判定优先级：
+ * 1. `ServerConfigError` 显式保留为服务端故障（false）；
+ * 2. `UserConfigError` 显式归类为用户配置错误（true）；
+ * 3. 已登记在 `ERROR_RESPONSE` 的错误（含包装了登记码的普通 `UserError`）按登记项 `httpStatus` 判定（仅 4xx 返回 true，5xx 保留 error）；
+ * 4. 未登记在 `ERROR_RESPONSE` 的普通 `UserError`（含跨 bundle 同名对象）返回 true；
+ * 5. 其余未知异常返回 false。
+ */
+export const isExpectedBusinessError = (error: unknown): boolean => {
+  if (isServerConfigError(error)) {
+    return false;
+  }
+  if (isUserConfigError(error)) {
+    return true;
+  }
+  const registeredEntry = getRegisteredErrorResponseEntry(error);
+  if (registeredEntry !== undefined) {
+    return registeredEntry.httpStatus >= 400 && registeredEntry.httpStatus < 500;
+  }
+  if (error instanceof UserError) {
+    return true;
+  }
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'UserError'
+  );
+};
+
 /**
  * 表示错误提示已经由业务侧自行展示，通用请求层应跳过重复 toast。
  */

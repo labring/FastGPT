@@ -47,7 +47,9 @@ vi.mock('@fastgpt/service/core/ai/model/provider/controller', () => ({
   getModelProviders: getModelProvidersMock
 }));
 vi.mock('@fastgpt/service/core/ai/model/service', () => ({
-  createModel: createModelMock
+  createModel: createModelMock,
+  listCurrentBindingIds: async ({ models }: { models: { modelId: string }[] }) =>
+    new Set(models.map(({ modelId }) => modelId))
 }));
 vi.mock('@fastgpt/service/core/ai/model/template', () => ({
   refreshModelTemplates: refreshTemplatesMock

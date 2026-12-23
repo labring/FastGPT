@@ -7,6 +7,7 @@ const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const require = createRequire(repo + 'projects/app/package.json');
 const tsx = require('tsx/cjs/api');
 const load = (file) => tsx.require(repo + file, fileURLToPath(import.meta.url));
+const { syncFormInputOutputs } = load('packages/workflow-core/src/io/service.ts');
 const { StoreNodeItemTypeSchema } = load('packages/global/core/workflow/type/node.ts');
 const { StoreEdgeItemTypeSchema } = load('packages/global/core/workflow/type/edge.ts');
 const { getWorkflowEntryNodeIds, storeEdges2RuntimeEdges } = load(
@@ -76,6 +77,9 @@ export function fixtureNode({ kind, id, values = {}, extra = {} }) {
     else
       node.inputs.push({ key, label: key, value, valueType: V.any, renderTypeList: [Input.input] });
   }
+  if (kind === 'form') {
+    syncFormInputOutputs({ document: { nodes: [node] }, nodeId: id, previousFieldKeys: [] });
+  }
   return node;
 }
 
@@ -95,11 +99,11 @@ export function toDebugRuntimeGraph(graph) {
   };
 }
 const ref = (node, key) => `{{$${node}.${key}$}}`;
-const valueConfig = ({ key, valueType, defaultValue }) => ({
+const valueConfig = ({ key, valueType, defaultValue, type = 'input' }) => ({
   key,
   label: key,
   description: '',
-  type: 'input',
+  type,
   valueType,
   defaultValue,
   required: false
@@ -272,7 +276,7 @@ export function buildWorkflowFixtures() {
       kind,
       id: 'Container',
       values: {
-        [kind === 'loop' ? I.loopRunInputArray : I.nestedInputArray]: [0, false, ''],
+        [kind === 'loop' ? I.loopRunInputArray : I.nestedInputArray]: [GLOBAL, 'items'],
         [I.childrenNodeIdList]: ['BodyStart', 'BodyUpdate', 'BodyEnd'],
         ...(kind === 'parallel'
           ? { [I.parallelRunMaxConcurrency]: 2, [I.parallelRunMaxRetryTimes]: 0 }
@@ -284,14 +288,6 @@ export function buildWorkflowFixtures() {
       id: 'BodyStart',
       extra: { parentNodeId: 'Container' }
     });
-    if (kind === 'parallel')
-      bodyStart.outputs.push({
-        id: O.nestedStartInput,
-        key: O.nestedStartInput,
-        label: 'Current item',
-        type: Output.static,
-        valueType: V.any
-      });
     const bodyUpdate = {
       ...update('BodyUpdate', [assignment({ key: 'a', value: 'body-complete' })]),
       parentNodeId: 'Container'
@@ -307,6 +303,17 @@ export function buildWorkflowFixtures() {
     ];
     result[kind + '-container'] = graph({
       nodes: [start(), container, bodyStart, bodyUpdate, bodyEnd, readVariables()],
+      chatConfig: {
+        variables: [
+          ...variables,
+          valueConfig({
+            key: 'items',
+            type: 'internal',
+            valueType: V.arrayAny,
+            defaultValue: [0, false, '']
+          })
+        ]
+      },
       edges: [
         fixtureEdge({ source: 'Start', target: 'Container' }),
         fixtureEdge({ source: 'Container', target: 'ReadVariables' }),
@@ -338,9 +345,7 @@ export function buildWorkflowFixtures() {
   breaking.edges.push(fixtureEdge({ source: 'BodyStart', target: 'Break' }));
   result['loop-checkpoint'] = clone(result['loop-container']);
   const checkpoint = result['loop-checkpoint'];
-  checkpoint.nodes
-    .find((node) => node.nodeId === 'Container')
-    .inputs.find((item) => item.key === I.loopRunInputArray).value = ['one'];
+  checkpoint.chatConfig.variables.find((v) => v.key === 'items').defaultValue = ['one'];
   checkpoint.nodes.splice(4, 0, { ...clone(form), parentNodeId: 'Container' });
   checkpoint.nodes
     .find((node) => node.nodeId === 'Container')
@@ -354,7 +359,7 @@ export function buildWorkflowFixtures() {
   result['parallel-retry'] = clone(result['parallel-container']);
   const retry = result['parallel-retry'];
   const parallel = retry.nodes.find((node) => node.nodeId === 'Container');
-  parallel.inputs.find((item) => item.key === I.nestedInputArray).value = ['retry', 'sibling'];
+  retry.chatConfig.variables.find((v) => v.key === 'items').defaultValue = ['retry', 'sibling'];
   parallel.inputs.find((item) => item.key === I.parallelRunMaxRetryTimes).value = 1;
   retry.nodes = retry.nodes.filter((node) => node.nodeId !== 'BodyUpdate');
   const retryChildren = [
@@ -410,10 +415,15 @@ export function buildWorkflowFixtures() {
       kind: 'form',
       id: 'FileForm',
       values: {
-        [I.userInputForms]: [
-          { key: 'first', label: 'first', type: 'fileSelect', required: true, maxFiles: 2 },
-          { key: 'second', label: 'second', type: 'fileSelect', required: true, maxFiles: 2 }
-        ]
+        [I.userInputForms]: ['first', 'second'].map((key) => ({
+          key,
+          label: key,
+          type: Input.fileSelect,
+          valueType: V.arrayString,
+          canSelectFile: true,
+          required: true,
+          maxFiles: 2
+        }))
       }
     }),
     answer('FileResult', ref('FileForm', O.formInputResult))
@@ -426,7 +436,7 @@ export function buildWorkflowFixtures() {
         id: 'Tools',
         values: {
           [I.aiModelId]: '__MODEL_ID__',
-          [I.userChatInput]: ref('Start', O.userChatInput)
+          [I.userChatInput]: ['Start', O.userChatInput]
         }
       }),
       fixtureNode({
@@ -482,7 +492,7 @@ export function buildWorkflowFixtures() {
       id: 'Model',
       values: {
         [I.aiModelId]: '__MODEL_ID__',
-        [I.userChatInput]: ref('Start', O.userChatInput)
+        [I.userChatInput]: ['Start', O.userChatInput]
       }
     })
   );
@@ -545,19 +555,30 @@ export function buildWorkflowFixtures() {
     values: { [I.textareaInput]: 'SOURCE' }
   });
   source.outputs.find((output) => output.key === O.text).id = 'source-output-id';
-  result['basic-parameters'] = chain(
+  // 动态代码参数使用真实引用。保留字符串源，让运行时执行目标类型转换。
+  const parameters = chain(
     start(),
     source,
+    fixtureNode({
+      kind: 'text',
+      id: 'Mixed',
+      values: { [I.textareaInput]: 'q=' + ref('Start', O.userChatInput) + '|a={{a}}' }
+    }),
     codeNode({
       id: 'Probe',
       inputs: [
-        customInput({ key: 'literal', value: 'LITERAL' }),
+        customInput({ key: 'literal', reference: true, value: [GLOBAL, 'literal'] }),
         customInput({ key: 'question', value: ['Start', O.userChatInput], reference: true }),
         customInput({ key: 'source', value: ['Source', 'source-output-id'], reference: true }),
-        customInput({ key: 'mixed', value: 'q=' + ref('Start', O.userChatInput) + '|a={{a}}' }),
-        customInput({ key: 'num', value: '7', valueType: V.number }),
-        customInput({ key: 'flag', value: false, valueType: V.boolean }),
-        customInput({ key: 'obj', value: '{"items":[1,2]}', valueType: V.object }),
+        customInput({ key: 'mixed', reference: true, value: ['Mixed', O.text] }),
+        customInput({ key: 'num', reference: true, value: [GLOBAL, 'num'], valueType: V.number }),
+        customInput({ key: 'flag', reference: true, value: [GLOBAL, 'off'], valueType: V.boolean }),
+        customInput({
+          key: 'obj',
+          reference: true,
+          value: [GLOBAL, 'jsonObject'],
+          valueType: V.object
+        }),
         customInput({ key: 'arr', value: [0, false, ''], valueType: V.arrayAny }),
         customInput({ key: 'pair', value: ['left', 'right'], valueType: V.arrayString }),
         customInput({
@@ -576,6 +597,18 @@ export function buildWorkflowFixtures() {
     }),
     answer('Reply', ref('Probe', 'probe-result-id'))
   );
+  parameters.chatConfig.variables.push(
+    valueConfig({ key: 'literal', type: 'internal', valueType: V.string, defaultValue: 'LITERAL' }),
+    valueConfig({ key: 'num', type: 'internal', valueType: V.any, defaultValue: '7' }),
+    valueConfig({ key: 'off', type: 'internal', valueType: V.boolean, defaultValue: false }),
+    valueConfig({
+      key: 'jsonObject',
+      type: 'internal',
+      valueType: V.any,
+      defaultValue: '{"items":[1,2]}'
+    })
+  );
+  result['basic-parameters'] = parameters;
   const echo = fixtureNode({
     kind: 'http',
     id: 'Echo',
@@ -630,7 +663,7 @@ export function buildWorkflowFixtures() {
         reference: true
       }),
       ...echo.outputs
-        .filter((output) => output.type === Output.dynamic)
+        .filter((output) => output.type === Output.dynamic && output.key !== O.addOutputParam)
         .map((output) =>
           customInput({
             key: output.id,

@@ -29,7 +29,12 @@ async function handler(
     bodySchema: UpdateHttpToolsBodySchema
   }).body;
 
-  const { app, teamId } = await authApp({ req, authToken: true, appId, per: ManagePermissionVal });
+  const { app, teamId, tmbId } = await authApp({
+    req,
+    authToken: true,
+    appId,
+    per: ManagePermissionVal
+  });
 
   const formatedHeaderAuth = storeSecretValue(headerSecret);
 
@@ -48,7 +53,7 @@ async function handler(
     customHeaders
   });
   const storageNodes = encodeHttpToolSetNodesForStorage([toolSetRuntimeNode]);
-  await beforeUpdateAppFormat({ nodes: [toolSetRuntimeNode], teamId });
+  await beforeUpdateAppFormat({ nodes: [toolSetRuntimeNode], teamId, tmbId });
 
   await runInTransaction(
     async (tx) => {
@@ -59,7 +64,7 @@ async function handler(
         tx
       });
     },
-    { repos: [AppRepoToken, AppVersionRepoToken], timeoutScope: 'commit' }
+    { repos: [AppRepoToken, AppVersionRepoToken] }
   );
   updateParentFoldersUpdateTime({
     parentId: app.parentId

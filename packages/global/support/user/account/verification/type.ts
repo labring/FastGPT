@@ -73,10 +73,6 @@ export const VERIFICATION_SCENES_BY_TYPE = {
   loginChallenge: ['login']
 } as const satisfies Record<VerificationType, readonly AccountVerificationPurpose[]>;
 
-// Compatibility exports point at the shared scene map; they do not redeclare purpose values.
-export const CODE_VERIFICATION_PURPOSES = VERIFICATION_SCENES_BY_TYPE.code;
-export const CAPTCHA_VERIFICATION_PURPOSES = VERIFICATION_SCENES_BY_TYPE.captcha;
-
 export type VerificationScene<T extends VerificationType = VerificationType> =
   T extends VerificationType ? (typeof VERIFICATION_SCENES_BY_TYPE)[T][number] : never;
 
@@ -157,9 +153,6 @@ export const VERIFICATION_CODE_PURPOSES_BY_TYPE = {
   [VerificationCodeTypeEnum.bindNotification]: 'bindNotification',
   [VerificationCodeTypeEnum.login]: 'login'
 } as const satisfies Record<VerificationCodeType, CodeVerificationPurpose>;
-
-/** Backwards-compatible singular alias for callers that use the map as a lookup. */
-export const VERIFICATION_CODE_PURPOSE_BY_TYPE = VERIFICATION_CODE_PURPOSES_BY_TYPE;
 
 export type VerificationCodePurposeForType<T extends VerificationCodeType> =
   (typeof VERIFICATION_CODE_PURPOSES_BY_TYPE)[T];

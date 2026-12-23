@@ -423,7 +423,7 @@ public final class DatasetsCollectionsListRes {
 
     /**
      * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images".
+     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -570,7 +570,7 @@ public final class DatasetsCollectionsListRes {
 
     /**
      * 最慢训练阶段
-     * Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse".
+     * Allowed values: "chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse", "unknown".
      */
     @JsonProperty("slowestTrainingMode")
     public String slowestTrainingMode() {
@@ -579,7 +579,7 @@ public final class DatasetsCollectionsListRes {
 
     /**
      * 最慢训练阶段状态
-     * Allowed values: "running", "error", "ready".
+     * Allowed values: "running", "error", "ready", "unknown".
      */
     @JsonProperty("slowestTrainingStatus")
     public String slowestTrainingStatus() {

@@ -2,7 +2,7 @@ name: PR Size
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, closed]
   workflow_dispatch:
     inputs:
       prNumber:
@@ -10,8 +10,15 @@ on:
         required: true
         type: number
 
+# 跳过的标签事件也会进入并发组，必须避免它取消正常的 PR 规模检查。
 concurrency:
-  group: pr-size-${{ github.event.pull_request.number || inputs.prNumber }}
+  group: >-
+    pr-size-${{
+      (github.event.action == 'closed' && !github.event.pull_request.merged ||
+       github.event.action == 'labeled' && (github.event.sender.login != 'pull-request-size[bot]' ||
+       !startsWith(github.event.label.name, 'size/'))) && format('ignored-{0}', github.run_id) ||
+      github.event.pull_request.number || format('manual-{0}', inputs.prNumber)
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -22,10 +29,9 @@ permissions:
 jobs:
   label:
     if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.action != 'labeled' ||
-      (github.event.sender.login == 'pull-request-size[bot]' &&
-      startsWith(github.event.label.name, 'size/'))
+      github.event.action != 'closed' && !github.event.pull_request.merged &&
+      (github.event.action != 'labeled' ||
+       (github.event.sender.login == 'pull-request-size[bot]' && startsWith(github.event.label.name, 'size/')))
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout PR size script from trusted base

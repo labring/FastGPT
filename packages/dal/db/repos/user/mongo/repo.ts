@@ -31,10 +31,11 @@ import {
   UserCancellationProfileReadSchema,
   UserContactReadSchema,
   UserDashboardBucketReadSchema,
-  UserDashboardGranularitySchema,
   UserDetailReadSchema,
   UserFastgptSemReadSchema,
   UserIdentityStatusReadSchema,
+  UserSessionIdentityReadSchema,
+  type UserSessionIdentityDTO,
   UserIdReadSchema,
   UserInformTargetReadSchema,
   UserLanguageReadSchema,
@@ -69,12 +70,17 @@ import {
   type UserTimezoneDTO,
   type UserUsernameDTO
 } from '../repo.type';
+import { AggregateRegistrationArgsSchema } from '../../_shared/user';
 import { userMongoCollection, type UserMongoDoc } from './schema';
 
 const USER_ID_PROJECTION = { _id: 1 } as const;
 const USER_USERNAME_PROJECTION = { _id: 1, username: 1 } as const;
 const USER_STATUS_PROJECTION = { _id: 1, status: 1 } as const;
 const USER_IDENTITY_STATUS_PROJECTION = { _id: 1, username: 1, status: 1 } as const;
+const USER_SESSION_IDENTITY_PROJECTION = {
+  ...USER_IDENTITY_STATUS_PROJECTION,
+  passwordUpdateTime: 1
+} as const;
 const USER_CANCELLATION_PROFILE_PROJECTION = {
   _id: 1,
   username: 1,
@@ -130,12 +136,6 @@ const USER_ADMIN_LIST_PROJECTION = {
 
 const USER_ID_CURSOR_BATCH_DEFAULT = 1000;
 const USER_ID_CURSOR_BATCH_MAX = 2000;
-
-const AggregateRegistrationArgsSchema = z.object({
-  startTime: PersistedDateSchema,
-  timezone: z.string().trim().min(1),
-  granularity: UserDashboardGranularitySchema
-});
 
 const toHasPasswordDoc = (doc: { password?: unknown } & Record<string, unknown>) => {
   const { password, ...rest } = doc;
@@ -257,6 +257,23 @@ export class MongoUserRepository
       .findOne({ _id: idOid }, USER_IDENTITY_STATUS_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc, UserIdentityStatusReadSchema);
+  }
+
+  async findSessionIdentityById({
+    id,
+    tx,
+    useReadReplica
+  }: { id: string } & DbReadOptions): Promise<UserSessionIdentityDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne({ _id: idOid }, USER_SESSION_IDENTITY_PROJECTION, readOpts)
+      .lean();
+    return this.parseNullable(doc, UserSessionIdentityReadSchema);
   }
 
   async findCancellationProfileById({
@@ -1130,6 +1147,25 @@ export class MongoUserRepository
     return (res.matchedCount ?? 0) === 1;
   }
 
+  async updateWecomLicenseById({
+    id,
+    activated,
+    tx
+  }: { id: string; activated: boolean } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      { $set: { 'meta.isActivatedWecomLicense': activated } },
+      txOpts
+    );
+    return (res.matchedCount ?? 0) === 1;
+  }
+
   async anonymizeById({
     id,
     username,
@@ -1164,7 +1200,8 @@ export class MongoUserRepository
               openaiAccount: 1
             }
           },
-          txOpts
+          // inviterId 已从 UserMongoSchema 移除；显式 strict: false 防止 Mongoose 静默丢弃历史字段的 $unset。
+          { ...txOpts, strict: false }
         )
       );
       return (res.matchedCount ?? 0) === 1;

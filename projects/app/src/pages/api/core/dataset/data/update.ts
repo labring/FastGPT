@@ -7,7 +7,7 @@ import {
   updateDatasetDataSystemIndexes
 } from '@/service/core/dataset/data/data';
 import { NextAPI } from '@/service/middleware/entry';
-import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   UpdateDatasetDataBodySchema,
@@ -102,7 +102,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
     const manualIndexes = indexes?.filter(
       (index) => index.type !== DatasetDataIndexTypeEnum.imageEmbedding
     );
-    const { tokens } = await updateDatasetDataByIndexes({
+    await updateDatasetDataByIndexes({
       dataId,
       q: nextQ,
       a: nextA,
@@ -110,40 +110,24 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
       indexes: manualIndexes || [],
+      recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: vectorModel }),
       model: vectorModel,
       indexSize: collection.indexSize,
       indexPrefix: indexPrefixTitle ? `# ${name}` : undefined
     });
-
-    if (tokens > 0) {
-      pushGenerateVectorUsage({
-        teamId,
-        tmbId,
-        inputTokens: tokens,
-        model: vectorModel
-      });
-    }
   } else {
-    const { tokens } = await updateDatasetDataSystemIndexes({
+    await updateDatasetDataSystemIndexes({
       dataId,
       q: nextQ,
       a: nextA,
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
+      recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: vectorModel }),
       model: vectorModel,
       indexSize: collection.indexSize,
       indexPrefix: indexPrefixTitle ? `# ${name}` : undefined
     });
-
-    if (tokens > 0) {
-      pushGenerateVectorUsage({
-        teamId,
-        tmbId,
-        inputTokens: tokens,
-        model: vectorModel
-      });
-    }
   }
 
   pushUpdateDataAuditLog();

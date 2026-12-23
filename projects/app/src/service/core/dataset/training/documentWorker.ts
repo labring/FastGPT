@@ -1,10 +1,23 @@
+import {
+  enqueueUsageSettlement,
+  newUsageEvent
+} from '@fastgpt/service/support/wallet/usage/submit';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError, isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import {
   datasetTrainingMQService,
   type DatasetTrainingJobData
@@ -12,26 +25,39 @@ import {
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { isNonRetryableModelError } from '@fastgpt/global/common/error/model';
-import { getErrText } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { getErrText, isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import {
+  DatasetDataIndexStageEnum,
+  DatasetDataIndexTypeEnum
+} from '@fastgpt/global/core/dataset/data/constants';
 import {
   datasetDataDocumentTrainingStatusByMode,
   isDatasetDataDocumentTrainingStatus,
   isDatasetDataModelRebuild,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize, getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
+import { getMaxIndexSize } from '@fastgpt/global/core/dataset/training/utils';
+import { predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
+import {
+  ChunkSettingsSchema,
+  DatasetRetrainSettingsSchema
+} from '@fastgpt/global/core/dataset/type';
 import type {
+  DatasetCollectionParsePayload,
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
+import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   getSystemInstanceConfig,
@@ -40,21 +66,35 @@ import {
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
+import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
+import { publishVectorChange } from '@fastgpt/service/core/dataset/vectorTask/service';
 import {
   createPendingDatasetData,
   createQaTrainingData
 } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   claimDatasetTrainingRun,
+  isPreparingDocument,
+  cleanupDatasetParseChunksByRun,
   clearDatasetTrainingProgress,
-  hasActiveDatasetTrainingParse,
+  DATASET_PARSE_CLEAR_BATCH_SIZE,
+  DATASET_PARSE_LANDING_MAX_BYTES,
+  DATASET_PARSE_LANDING_PAGE_SIZE,
+  getActiveDatasetTrainingParseState,
+  getDeletableParseRawTextS3Key,
+  iterateDatasetParsePages,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
+  prepareDatasetParseStageBatch,
+  scheduleParseRawTextDeletion,
+  stageDatasetParseChunkBatch,
+  type ActiveDatasetTrainingParseState,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
 import {
@@ -62,10 +102,6 @@ import {
   pauseTeamDatasetTrainingRuns,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
-import {
-  filterTrainingDataList,
-  prepareDatasetIndexTrainingChunks
-} from '@fastgpt/service/core/dataset/training/utils';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   checkDatasetIndexLimit,
@@ -83,13 +119,37 @@ import {
 } from '@/service/core/dataset/queues/datasetParse';
 import { generateDatasetQa } from '@/service/core/dataset/queues/generateQA';
 import { getIndexTrainingBaseIndexes } from '@/service/core/dataset/queues/indexInput';
-import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.EMBEDDING);
 const trainingPageSize = 128;
+const MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES = 3;
+/** 流式 CSV 暂存期间每累计该条数即提前复核一次团队容量，超限时尽早中止流并回收已写页。 */
+const STREAM_CSV_CAPACITY_CHECK_INTERVAL = 10_000;
 
 class DocumentTrainingRunLostError extends Error {}
 class DocumentTrainingCommitError extends Error {}
+class ParseStagingAbortedError extends Error {}
+
+/** 已提交暂存批次在清旧/转正期间遇到不可通过重试自愈的确定性完整性损坏（缺行、断号、总数不符、目标混杂或写库 Schema 校验失败）。 */
+export class StagedParseIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StagedParseIntegrityError';
+  }
+}
+
+const isDeterministicStagedParseIntegrityError = (error: unknown): boolean =>
+  error instanceof StagedParseIntegrityError ||
+  error instanceof DbRecordCorruptedError ||
+  error instanceof ZodError;
+
+type CommittedParseState = {
+  parseRunId: string;
+  stagedCount?: number;
+  nextPromoteSeq?: number;
+  pendingHashRawText?: string;
+} & Pick<DatasetCollectionParsePayload, 'clearBeforePromote'>;
 
 const getWorkScope = (
   collection: Pick<DatasetCollectionSchemaType, '_id' | 'teamId' | 'datasetId'>
@@ -114,7 +174,17 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
     teamId: String(collection.teamId),
     useReadReplica: false
   });
-  if (!dataset) return;
+  if (!dataset || (await isPreparingDocument(scope))) return;
+
+  // 事务前快照同义词开关，使 runnable 判定、repos 声明与回调内清理共用同一值，防 TOCTOU 漂移。
+  const synonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+  const reconcileTxRepos: readonly DialectAwareRepoToken[] = [
+    DatasetRepoToken,
+    DatasetCollectionRepoToken,
+    DatasetDataRepoToken,
+    DatasetQaTrainingRepoToken,
+    ...(synonymEnabled ? [DatasetSynonymRepoToken, DatasetSynonymMappingRepoToken] : [])
+  ];
 
   const hasRunnableWork = async (tx?: DbSession) =>
     Boolean(
@@ -130,7 +200,7 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
         datasetId: String(scope.datasetId),
         collectionId: String(scope.collectionId),
         mode: 'runnable',
-        synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+        synonymEnabled,
         useReadReplica: false,
         tx
       }))
@@ -146,21 +216,24 @@ export const reconcileDatasetTraining = async (collectionId: string): Promise<vo
           collectionId: String(collectionId),
           tx
         });
-        if (!locked?.training) return false;
+        if (!locked?.training || (await isPreparingDocument(scope, tx))) return false;
 
         if (locked.training.parse?.status === 'active' || (await hasRunnableWork(tx))) {
           return true;
         }
         await settleDatasetTrainingRoundAfterWrite(scope, tx);
         // 最后一块提交后进程中断时，对账仍可回收旧词表，包括只剩其他错误项的轮次。
-        await cleanupUnusedDatasetSynonymMappings({
-          teamId: String(scope.teamId),
-          datasetId: String(scope.datasetId),
-          tx
-        });
+        // TOCTOU 防护：仅在开关快照为真且已声明同义词两仓时执行清理。
+        if (synonymEnabled) {
+          await cleanupUnusedDatasetSynonymMappings({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            tx
+          });
+        }
         return false;
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      { repos: reconcileTxRepos, timeoutScope: 'commit' }
     ));
 
   if (shouldEnqueue) {
@@ -254,17 +327,18 @@ async function processDatasetTraining(collectionId: string) {
 
     for (;;) {
       // 解析和 QA 可能在执行期间被重新激活，每轮都从主库按可执行状态读取。
-      const hasParse = await hasActiveDatasetTrainingParse(ownership);
-      if (hasParse === null) return;
-      if (hasParse) {
-        if (!(await processParse(context))) return;
+      const parseState = await getActiveDatasetTrainingParseState(ownership);
+      if (parseState === null) return;
+      if (parseState.active) {
+        if (!(await processParse(context, parseState))) return;
         await clearBatchProgress(context);
       }
 
       const qa = await processQa(context);
       if (qa === 'stopped') return;
       const indexes = await processIndexes(context);
-      if (indexes === 'stopped' || (!hasParse && qa === 'empty' && indexes === 'empty')) return;
+      if (indexes === 'stopped' || (!parseState.active && qa === 'empty' && indexes === 'empty'))
+        return;
     }
   } finally {
     await clearDatasetTrainingProgress({ run: ownership }).catch((error) => {
@@ -273,98 +347,946 @@ async function processDatasetTraining(collectionId: string) {
   }
 }
 
-/** 解析文件并写入下游待办，解析失败后仍可继续处理独立追加的分块。 */
-async function processParse(context: DocumentTrainingContext) {
-  const { collection, dataset, scope, ownership, teamId, usageId } = context;
-  // 解析前置同时校验知识库容量与 AI 积分，额度耗尽时先收敛整队待解析任务，避免批量文件继续读 S3/分块。
-  if (!(await canStartWork(context, { checkDatasetCapacity: true }))) return false;
-  const tmbId = String(collection.tmbId);
+/** 构造解析完成后回写到集合文档的元信息补丁。 */
+function buildParseCollectionUpdate(
+  parseUpdate:
+    | {
+        name?: string;
+        rawTextLength?: number;
+        hashRawText?: string;
+        updateTime?: Date;
+      }
+    | undefined
+) {
+  if (!parseUpdate) return undefined;
+  const meta = {
+    ...(parseUpdate.rawTextLength !== undefined
+      ? { rawTextLength: parseUpdate.rawTextLength }
+      : {}),
+    ...(parseUpdate.hashRawText !== undefined ? { hashRawText: parseUpdate.hashRawText } : {}),
+    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {})
+  };
+  return parseUpdate.name !== undefined
+    ? {
+        name: parseUpdate.name,
+        nameSortKey: buildDatasetCollectionNameSortKey(parseUpdate.name),
+        ...meta
+      }
+    : meta;
+}
+
+/** 在解析暂存或搬运转正阶段保持运行态进度标记，退出时按 runId 清理。 */
+async function withParseProgressTracking<T>(
+  { ownership, pendingProgressCleanup }: DocumentTrainingContext,
+  run: () => Promise<T>
+): Promise<{ executed: true; value: T } | { executed: false }> {
+  const itemId = ownership.collectionId;
+  if (
+    !(await markDatasetTrainingItemRunning({
+      run: ownership,
+      itemId,
+      stage: TrainingModeEnum.parse
+    }))
+  ) {
+    return { executed: false };
+  }
+  try {
+    return { executed: true, value: await run() };
+  } finally {
+    await clearDatasetTrainingProgress({ run: ownership, itemId }).catch((error) => {
+      pendingProgressCleanup.add(itemId);
+      logger.error('Failed to clear parse landing progress', {
+        collectionId: ownership.collectionId,
+        itemId,
+        error
+      });
+    });
+  }
+}
+
+/**
+ * 同步原地更新的 `clearing` 子阶段：在暂存提交后、转正写入前，每批最多 500 条清空原集合的旧 QA 训练项、
+ * 旧 `dataset_datas` 及对应向量删除 Outbox，清零后在同一短事务关闭 `clearBeforePromote`（若新批次为 0 分块则直接完结解析）。
+ * 全程幂等，崩溃或事务提交结果未知均可无缝续跑，彻底避免大文档同步单事务删旧超限。
+ */
+async function clearExistingCollectionDataForPromotion(
+  context: DocumentTrainingContext,
+  committedParse: CommittedParseState
+): Promise<'ready_to_promote' | 'completed_parse' | 'stopped'> {
+  const { scope, ownership } = context;
+  const { parseRunId, stagedCount } = committedParse;
+  const completeParseOnEmpty = stagedCount === 0;
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const datasetParseChunkRepo = injectRepo(DatasetParseChunkRepoToken);
+
+  const tracked = await withParseProgressTracking<
+    'ready_to_promote' | 'completed_parse' | 'stopped'
+  >(context, async () => {
+    // 非空替换批次在开始删除任何旧数据之前，先核验暂存批次存在、总数一致且首条序号连续，
+    // 防止极端存储损坏/暂存丢失场景下先清空旧正式数据再发现无新数据可转正。
+    if (!completeParseOnEmpty) {
+      const expectedNextSeq = committedParse.nextPromoteSeq ?? 0;
+      const expectedRemaining =
+        stagedCount !== undefined ? stagedCount - expectedNextSeq : undefined;
+      const actualRemaining = await datasetParseChunkRepo.countByParseRun({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId
+      });
+      if (
+        actualRemaining === 0 ||
+        (expectedRemaining !== undefined && actualRemaining !== expectedRemaining)
+      ) {
+        throw new StagedParseIntegrityError(
+          `Committed staged parse chunks missing or incomplete before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedRemaining=${expectedRemaining ?? '>0'}, actualRemaining=${actualRemaining})`
+        );
+      }
+      const { items: headItems } = await datasetParseChunkRepo.listBatchForPromotion({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId,
+        limit: 1
+      });
+      if (headItems.length === 0 || headItems[0].seq !== expectedNextSeq) {
+        throw new StagedParseIntegrityError(
+          `Staged parse chunk sequence gap before clearing collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedSeq=${expectedNextSeq}, actualSeq=${headItems[0]?.seq ?? 'none'})`
+        );
+      }
+    }
+
+    let consecutiveUnknownOutcomes = 0;
+    let markedFormalMutated = false;
+
+    for (;;) {
+      if (!(await stillOwnsRun(ownership))) return 'stopped';
+      if (await datasetTrainingMQService.getQueue().isPaused()) return 'stopped';
+
+      try {
+        const step = await writeWhileOwned(
+          ownership,
+          async (tx) => {
+            const qaDeleted = await datasetQaTrainingService.deleteMany({
+              teamId: String(scope.teamId),
+              datasetId: String(scope.datasetId),
+              collectionId: String(scope.collectionId),
+              batchSize: DATASET_PARSE_CLEAR_BATCH_SIZE,
+              tx
+            });
+            if (qaDeleted > 0) {
+              if (!markedFormalMutated) {
+                const marked = await datasetCollectionRepo.markTrainingParseFormalMutated({
+                  collectionId: String(ownership.collectionId),
+                  runId: ownership.runId,
+                  parseRunId,
+                  tx
+                });
+                if (!marked) {
+                  throw new Error(
+                    `Failed to mark formal mutation during QA clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                  );
+                }
+              }
+              return { done: false as const, completedParse: false as const, mutatedFormal: true };
+            }
+
+            const batch = await datasetDataRepo.listBatchForClearing({
+              teamId: String(scope.teamId),
+              datasetId: String(scope.datasetId),
+              collectionId: String(scope.collectionId),
+              limit: DATASET_PARSE_CLEAR_BATCH_SIZE,
+              tx
+            });
+            if (batch.length > 0) {
+              const vectorIds = batch.flatMap((item) => item.vectorIds);
+              if (vectorIds.length > 0) {
+                await publishVectorChange({
+                  scope: {
+                    teamId: String(scope.teamId),
+                    datasetId: String(scope.datasetId),
+                    collectionId: String(scope.collectionId)
+                  },
+                  retired: vectorIds,
+                  tx
+                });
+              }
+              const deletedCount = await datasetDataRepo.deleteByIds({
+                teamId: String(scope.teamId),
+                datasetId: String(scope.datasetId),
+                collectionId: String(scope.collectionId),
+                ids: batch.map((item) => item._id),
+                tx
+              });
+              if (deletedCount !== batch.length) {
+                throw new Error(
+                  `Staged parse clearing delete mismatch for collection ${scope.collectionId} (expected=${batch.length}, deleted=${deletedCount})`
+                );
+              }
+              if (!markedFormalMutated) {
+                const marked = await datasetCollectionRepo.markTrainingParseFormalMutated({
+                  collectionId: String(ownership.collectionId),
+                  runId: ownership.runId,
+                  parseRunId,
+                  tx
+                });
+                if (!marked) {
+                  throw new Error(
+                    `Failed to mark formal mutation during data clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                  );
+                }
+              }
+              return { done: false as const, completedParse: false as const, mutatedFormal: true };
+            }
+
+            const finished = await datasetCollectionRepo.finishTrainingParseClearing({
+              collectionId: String(ownership.collectionId),
+              runId: ownership.runId,
+              parseRunId,
+              completeParse: completeParseOnEmpty,
+              ...(completeParseOnEmpty && committedParse.pendingHashRawText !== undefined
+                ? { hashRawText: committedParse.pendingHashRawText }
+                : {}),
+              tx
+            });
+            if (!finished) {
+              throw new Error(
+                `Failed to finish staged parse clearing for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+              );
+            }
+            return {
+              done: true as const,
+              completedParse: completeParseOnEmpty,
+              mutatedFormal: false
+            };
+          },
+          [
+            DatasetCollectionRepoToken,
+            DatasetQaTrainingRepoToken,
+            DatasetDataRepoToken,
+            VectorTaskRepoToken
+          ]
+        );
+
+        if (!step) return 'stopped';
+        if (step.mutatedFormal) {
+          markedFormalMutated = true;
+        }
+        consecutiveUnknownOutcomes = 0;
+        if (step.done) {
+          return step.completedParse ? 'completed_parse' : 'ready_to_promote';
+        }
+      } catch (error) {
+        if (!isDbTransactionOutcomeUnknownError(error)) {
+          throw error;
+        }
+        consecutiveUnknownOutcomes += 1;
+        if (consecutiveUnknownOutcomes > MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES) {
+          throw error;
+        }
+        const currentState = await getActiveDatasetTrainingParseState(ownership);
+        if (currentState === null) return 'stopped';
+        if (!currentState.active) return 'completed_parse';
+        if (currentState.parseRunId === parseRunId) {
+          if (!currentState.clearBeforePromote) {
+            return 'ready_to_promote';
+          }
+          logger.warn('Staged parse clearing transaction outcome unknown; resuming from primary', {
+            collectionId: ownership.collectionId,
+            parseRunId,
+            attempt: consecutiveUnknownOutcomes,
+            error
+          });
+          continue;
+        }
+        throw error;
+      }
+    }
+  });
+
+  return tracked.executed ? tracked.value : 'stopped';
+}
+
+/** 串行执行已提交暂存批次的「可选清旧（clearing）→ 逐页转正（promoting）」；确定性完整性失败时原子落到 error 终态并回收剩余暂存行，避免对账无限重投。 */
+async function executeCommittedParseLanding(
+  context: DocumentTrainingContext,
+  committedParse: CommittedParseState
+): Promise<boolean> {
+  try {
+    if (committedParse.clearBeforePromote) {
+      const clearResult = await clearExistingCollectionDataForPromotion(context, committedParse);
+      if (clearResult === 'stopped') return false;
+      if (clearResult === 'completed_parse') return true;
+    }
+    return await promoteStagedParseChunks(context, {
+      ...committedParse,
+      clearBeforePromote: undefined
+    });
+  } catch (error) {
+    if (!isDeterministicStagedParseIntegrityError(error)) {
+      throw error;
+    }
+    const { scope, ownership } = context;
+    const errorMsg = getErrText(error, 'Staged parse integrity check failed');
+    logger.error('Committed staged parse failed deterministic integrity check; marking error', {
+      collectionId: ownership.collectionId,
+      parseRunId: committedParse.parseRunId,
+      errorMsg,
+      error
+    });
+    const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+    await writeWhileOwned(
+      ownership,
+      async (tx) => {
+        const failed = await datasetCollectionRepo.failTrainingParse({
+          collectionId: String(ownership.collectionId),
+          runId: ownership.runId,
+          expectedParseRunId: committedParse.parseRunId,
+          errorMsg,
+          tx
+        });
+        if (!failed) return false;
+        tx.afterCommit(() => {
+          void cleanupDatasetParseChunksByRun({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId),
+            parseRunId: committedParse.parseRunId
+          }).catch((cleanupError) => {
+            logger.warn('Failed to cleanup remaining staged chunks after parse integrity failure', {
+              collectionId: ownership.collectionId,
+              parseRunId: committedParse.parseRunId,
+              error: cleanupError
+            });
+          });
+        });
+        return true;
+      },
+      [DatasetCollectionRepoToken]
+    );
+    return false;
+  }
+}
+
+/**
+ * 将已原子提交的 `parseRunId` 暂存分块逐页搬运至正式表（`dataset_datas` 或 `dataset_qa_trainings`）：
+ * 每页在同一短事务内完成「按目标表写入（保留预生成 _id）+ 删除本页暂存行 + 推进连续序号或末页关闭 parse」。
+ * 严格校验 `seq` 连续性与总条数 `stagedCount`，缺页拒收；期间不做团队配额拦截，崩溃或提交结果未知均可无缝续跑。
+ */
+async function promoteStagedParseChunks(
+  context: DocumentTrainingContext,
+  committedParse: CommittedParseState
+): Promise<boolean> {
+  const { scope, ownership } = context;
+  const { parseRunId, stagedCount: expectedStagedCount } = committedParse;
+  const datasetParseChunkRepo = injectRepo(DatasetParseChunkRepoToken);
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+
+  const tracked = await withParseProgressTracking(context, async () => {
+    let expectedNextSeq = committedParse.nextPromoteSeq ?? 0;
+    let lastPageHeadKey: string | undefined;
+    let consecutiveUnknownOutcomes = 0;
+
+    for (;;) {
+      if (!(await stillOwnsRun(ownership))) return false;
+      if (await datasetTrainingMQService.getQueue().isPaused()) return false;
+
+      const { items, hasMore } = await datasetParseChunkRepo.listBatchForPromotion({
+        teamId: String(scope.teamId),
+        datasetId: String(scope.datasetId),
+        collectionId: String(scope.collectionId),
+        parseRunId,
+        limit: DATASET_PARSE_LANDING_PAGE_SIZE,
+        maxBytes: DATASET_PARSE_LANDING_MAX_BYTES
+      });
+
+      if (items.length === 0) {
+        // 非空批次的末页删除与清除 parseRunId 在同一事务原子提交；仍持有提交指针却查不到任何暂存行说明数据异常，严禁误标完成。
+        throw new StagedParseIntegrityError(
+          `Committed staged parse chunks missing for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedNextSeq=${expectedNextSeq}, stagedCount=${expectedStagedCount ?? 'unknown'})`
+        );
+      }
+
+      // 校验本页序号从 expectedNextSeq 严格连续递增，阻断孤儿清理误删或外部损坏导致的静默丢行。
+      for (let i = 0; i < items.length; i += 1) {
+        const expectedSeq = expectedNextSeq + i;
+        if (items[i].seq !== expectedSeq) {
+          throw new StagedParseIntegrityError(
+            `Staged parse chunk sequence gap for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedSeq=${expectedSeq}, actualSeq=${items[i].seq})`
+          );
+        }
+      }
+      const nextSeqAfterPage = expectedNextSeq + items.length;
+      if (
+        !hasMore &&
+        expectedStagedCount !== undefined &&
+        nextSeqAfterPage !== expectedStagedCount
+      ) {
+        throw new StagedParseIntegrityError(
+          `Staged parse chunk count mismatch for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedStagedCount=${expectedStagedCount}, actualFinalSeq=${nextSeqAfterPage})`
+        );
+      }
+
+      const pageHeadKey = String(items[0]._id);
+      if (pageHeadKey !== lastPageHeadKey) {
+        lastPageHeadKey = pageHeadKey;
+        consecutiveUnknownOutcomes = 0;
+      }
+
+      try {
+        const pageIds = items.map((item) => String(item._id));
+        const pageTarget = items[0].target;
+        if (items.some((item) => item.target !== pageTarget)) {
+          throw new StagedParseIntegrityError(
+            `Mixed staged parse chunk targets for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+          );
+        }
+        const hasPromoteDataS3Ttl =
+          pageTarget !== 'qa' &&
+          items.some((item) => Boolean(item.imageId) && isS3ObjectKey(item.imageId, 'dataset'));
+        const promoteRepos: DialectAwareRepoToken[] = [
+          DatasetCollectionRepoToken,
+          DatasetParseChunkRepoToken,
+          ...(pageTarget === 'qa' ? [DatasetQaTrainingRepoToken] : [DatasetDataRepoToken]),
+          ...(hasPromoteDataS3Ttl ? [S3TtlRepoToken] : [])
+        ];
+        const committed = await writeWhileOwned(
+          ownership,
+          async (tx) => {
+            if (pageTarget === 'qa') {
+              await createQaTrainingData(
+                {
+                  scope: { ...scope, tmbId: String(items[0].tmbId) },
+                  sourceChunks: items.map((item) => ({
+                    _id: String(item._id),
+                    q: item.q,
+                    chunkIndex: item.chunkIndex,
+                    metadata: item.metadata
+                  }))
+                },
+                tx
+              );
+            } else {
+              const fallbackIndexStatus = items[0].indexStatus;
+              if (!fallbackIndexStatus) {
+                throw new StagedParseIntegrityError(
+                  `Staged parse chunk missing indexStatus for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                );
+              }
+              await createPendingDatasetData(
+                {
+                  scope: { ...scope, tmbId: String(items[0].tmbId) },
+                  data: items.map((item) => ({
+                    _id: String(item._id),
+                    q: item.q,
+                    a: item.a,
+                    imageId: item.imageId,
+                    metadata: item.metadata,
+                    chunkIndex: item.chunkIndex,
+                    indexes: item.draftIndexes,
+                    indexStatus: item.indexStatus ?? fallbackIndexStatus,
+                    synonymVersion: item.synonymVersion,
+                    trainingIndexSize: item.trainingIndexSize
+                  })),
+                  indexStatus: fallbackIndexStatus
+                },
+                tx
+              );
+            }
+            const deletedCount = await datasetParseChunkRepo.deleteByIds({
+              teamId: String(scope.teamId),
+              datasetId: String(scope.datasetId),
+              collectionId: String(scope.collectionId),
+              parseRunId,
+              ids: pageIds,
+              tx
+            });
+            if (deletedCount !== pageIds.length) {
+              throw new Error(
+                `Staged parse chunk delete mismatch for collection ${scope.collectionId} (expected=${pageIds.length}, deleted=${deletedCount})`
+              );
+            }
+            if (hasMore) {
+              const advanced = await datasetCollectionRepo.advanceTrainingParsePromotion({
+                collectionId: String(ownership.collectionId),
+                runId: ownership.runId,
+                parseRunId,
+                expectedNextSeq,
+                nextSeq: nextSeqAfterPage,
+                tx
+              });
+              if (!advanced) {
+                // 必须抛错触发 MongoDB 事务回滚，避免本页已写入的正式数据与已删暂存行被提交而进度停滞导致后续 seq 错位死锁。
+                throw new Error(
+                  `Failed to advance staged parse promotion progress for collection ${scope.collectionId} (parseRunId=${parseRunId}, expectedNextSeq=${expectedNextSeq})`
+                );
+              }
+            } else {
+              const completed = await datasetCollectionRepo.completeTrainingParse({
+                collectionId: String(ownership.collectionId),
+                runId: ownership.runId,
+                expectedParseRunId: parseRunId,
+                ...(committedParse.pendingHashRawText !== undefined
+                  ? { update: { hashRawText: committedParse.pendingHashRawText } }
+                  : {}),
+                tx
+              });
+              if (!completed) {
+                // 同上：必须抛错回滚本页正式写入与暂存删除，保证集合完成状态与数据严格原子一致。
+                throw new Error(
+                  `Failed to complete staged parse promotion for collection ${scope.collectionId} (parseRunId=${parseRunId})`
+                );
+              }
+            }
+            return true;
+          },
+          promoteRepos
+        );
+
+        if (!committed) return false;
+        expectedNextSeq = nextSeqAfterPage;
+        if (!hasMore) return true;
+      } catch (error) {
+        if (!isDbTransactionOutcomeUnknownError(error)) {
+          throw error;
+        }
+        consecutiveUnknownOutcomes += 1;
+        // 同一页连续多次提交结果未知时向上抛出，交由 BullMQ 退避重试，避免原地死循环。
+        if (consecutiveUnknownOutcomes > MAX_PROMOTION_UNKNOWN_OUTCOME_RETRIES) {
+          throw error;
+        }
+        const currentState = await getActiveDatasetTrainingParseState(ownership);
+        if (currentState === null) return false;
+        if (!currentState.active) return true;
+        if (currentState.parseRunId === parseRunId) {
+          expectedNextSeq = currentState.nextPromoteSeq ?? expectedNextSeq;
+          logger.warn(
+            'Staged parse chunk promotion transaction outcome unknown; resuming from primary',
+            {
+              collectionId: ownership.collectionId,
+              parseRunId,
+              pageSize: items.length,
+              expectedNextSeq,
+              attempt: consecutiveUnknownOutcomes,
+              error
+            }
+          );
+          continue;
+        }
+        throw error;
+      }
+    }
+  });
+
+  return tracked.executed ? tracked.value : false;
+}
+
+/** 解析文件并统一通过独立暂存表分页落库与搬运转正（覆盖普通分块、增强、模板/备份与 QA），避免单事务超限。 */
+async function processParse(
+  context: DocumentTrainingContext,
+  parseState: ActiveDatasetTrainingParseState
+) {
+  // 已提交暂存批次（崩溃、重启恢复）：直接续跑可选清旧（clearing）与搬运转正（promoting），不再重复解析或计费、不受配额暂停阻断。
+  if (parseState.parseRunId) {
+    return executeCommittedParseLanding(context, {
+      parseRunId: parseState.parseRunId,
+      stagedCount: parseState.stagedCount,
+      nextPromoteSeq: parseState.nextPromoteSeq,
+      clearBeforePromote: parseState.clearBeforePromote,
+      pendingHashRawText: parseState.pendingHashRawText
+    });
+  }
+
+  const { dataset, scope, ownership, teamId, usageId } = context;
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const markFailed = (errorMsg: string, tx: DbSession) =>
+    datasetCollectionRepo.failTrainingParse({ ...ownership, errorMsg, tx });
+  // 跨版本参数不能按默认策略执行。保留待重训状态，用户仍可取消或重新提交。
+  const settings = DatasetRetrainSettingsSchema.optional().safeParse(
+    context.collection.training?.parse?.retrainSettings
+  );
+  if (!settings.success) {
+    return writeWhileOwned(
+      ownership,
+      (tx) => markFailed(i18nT('dataset:retrain_invalid_settings'), tx),
+      [DatasetCollectionRepoToken]
+    );
+  }
+  const retrainSettings = settings.data;
+  // 只给本次解析使用新参数。确认暂存前失败或取消，原分块和原配置仍配套。
+  const collection = retrainSettings ? { ...context.collection } : context.collection;
+  if (retrainSettings) {
+    for (const key of ChunkSettingsSchema.keyof().options) delete collection[key];
+    Object.assign(collection, retrainSettings);
+  }
+  const clearBeforePromote = Boolean(parseState.clearBeforePromote);
+  const rawTextS3Key = parseState.rawTextS3Key;
+  // 普通新建在解析前校验容量与积分；原地更新将清空旧分块，先验积分、切块后再按净增量校验容量。
+  if (!(await canStartWork(context, { checkDatasetCapacity: !clearBeforePromote }))) return false;
+  const tmbId = String(collection.tmbId);
   const prepared = await runItem(context, {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
-    run: () => prepareDatasetCollectionParse({ collection, dataset, teamId, tmbId, usageId }),
-    markFailed: async (errorMsg, tx) =>
-      datasetCollectionRepo.failTrainingParse({
-        collectionId: String(ownership.collectionId),
-        runId: ownership.runId,
-        errorMsg,
-        tx
-      })
+    run: () =>
+      prepareDatasetCollectionParse({
+        collection,
+        dataset,
+        teamId,
+        tmbId,
+        usageId,
+        parseState
+      }),
+    markFailed
   });
-  if (prepared !== undefined) {
-    const synonymVersion =
-      prepared && prepared.trainingMode !== TrainingModeEnum.qa
-        ? await getSynonymVersion(context)
-        : undefined;
-    const committed = await writeWhileOwned(ownership, async (tx) => {
-      const parseUpdate = prepared?.collectionUpdate;
-      const parseCollectionUpdate = parseUpdate
-        ? parseUpdate.name !== undefined
-          ? {
-              name: parseUpdate.name,
-              nameSortKey: buildDatasetCollectionNameSortKey(parseUpdate.name),
-              ...(parseUpdate.rawTextLength !== undefined
-                ? { rawTextLength: parseUpdate.rawTextLength }
-                : {}),
-              ...(parseUpdate.hashRawText !== undefined
-                ? { hashRawText: parseUpdate.hashRawText }
-                : {})
-            }
-          : {
-              ...(parseUpdate.rawTextLength !== undefined
-                ? { rawTextLength: parseUpdate.rawTextLength }
-                : {}),
-              ...(parseUpdate.hashRawText !== undefined
-                ? { hashRawText: parseUpdate.hashRawText }
-                : {})
-            }
-        : undefined;
-      const completed = await datasetCollectionRepo.completeTrainingParse({
-        collectionId: String(ownership.collectionId),
-        runId: ownership.runId,
-        ...(parseCollectionUpdate ? { update: parseCollectionUpdate } : {}),
-        tx
-      });
-      if (!completed) return false;
-      if (!prepared) return true;
+  if (prepared === undefined) {
+    return Boolean(await stillOwnsRun(ownership));
+  }
 
-      if (prepared.trainingMode === TrainingModeEnum.qa) {
-        const sourceChunks = filterTrainingDataList({
-          data: prepared.trainingData,
-          maxToken: prepared.agentModelData ? getLLMMaxChunkSize(prepared.agentModelData) : Infinity
+  const parseCollectionUpdate = buildParseCollectionUpdate(prepared?.collectionUpdate);
+  const hasDeletableTempRawText = Boolean(
+    getDeletableParseRawTextS3Key({
+      key: rawTextS3Key,
+      fileId: collection.fileId,
+      datasetId: String(scope.datasetId)
+    })
+  );
+  const scheduleTempRawTextDeletionInTx = async (tx: DbSession) => {
+    await scheduleParseRawTextDeletion({
+      key: rawTextS3Key,
+      fileId: collection.fileId,
+      datasetId: String(scope.datasetId),
+      tx
+    });
+  };
+
+  // 无需解析来源（如 virtual 集合）直接结束解析阶段。
+  if (!prepared) {
+    const committed = await writeWhileOwned(
+      ownership,
+      async (tx) => {
+        const ok = await datasetCollectionRepo.completeTrainingParse({
+          collectionId: String(ownership.collectionId),
+          runId: ownership.runId,
+          tx
         });
-        await createQaTrainingData({ scope: { ...scope, tmbId }, sourceChunks }, tx);
-      } else {
-        const indexStatus = datasetDataDocumentTrainingStatusByMode[prepared.trainingMode];
-        if (!indexStatus)
-          throw new Error(`Unsupported parse output mode: ${prepared.trainingMode}`);
-        const data = prepareDatasetIndexTrainingChunks({
-          data: prepared.trainingData,
+        if (!ok) return false;
+        await scheduleTempRawTextDeletionInTx(tx);
+        return true;
+      },
+      [DatasetCollectionRepoToken, ...(hasDeletableTempRawText ? [S3TtlRepoToken] : [])]
+    );
+    return Boolean(committed && (await stillOwnsRun(ownership)));
+  }
+
+  const isQa = prepared.trainingMode === TrainingModeEnum.qa;
+  const indexStatus = isQa
+    ? undefined
+    : datasetDataDocumentTrainingStatusByMode[prepared.trainingMode];
+  if (!isQa && !indexStatus) {
+    throw new Error(`Unsupported parse output mode: ${prepared.trainingMode}`);
+  }
+  const supportImageEmbedding = isQa ? false : isImageEmbeddingModel(prepared.embeddingModelData);
+  const synonymVersion = isQa ? undefined : await getSynonymVersion(context);
+
+  // 统一方案 A：所有非空解析结果（普通分块 / 增强 / 图片 / 模板 / 备份 / QA）统一按「500 条 + 4 MiB」分页暂存 ->
+  // 短事务原子提交 parseRunId、stagedCount 与 usage_tasks 用量事件 -> 同 Worker 逐页搬运转正至目标表。
+  const parseRunId = randomUUID();
+  const stagedAt = new Date();
+  const paragraphUsageEvent = prepared.paragraphUsage ? newUsageEvent() : undefined;
+
+  type StageAndCommitResult =
+    | { status: 'committed'; stagedCount: number }
+    | { status: 'completed_empty' }
+    | { status: 'failed_business' }
+    | { status: 'aborted' };
+
+  const stageAndCommit = await withParseProgressTracking<StageAndCommitResult>(
+    context,
+    async () => {
+      let stagedCount = 0;
+      let nextSeq = 0;
+      let streamChunkIndex = 0;
+      // 流式 CSV 每批累计新索引，原地替换只抵扣一次旧向量数。
+      let streamPredictedLimitLen = -prepared.existingCollectionVectorCount;
+      let lastCapacityCheckedCount = 0;
+
+      const cleanupUncommittedStaging = async () => {
+        if (stagedCount === 0) return;
+        await cleanupDatasetParseChunksByRun({
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          collectionId: String(scope.collectionId),
+          parseRunId
+        }).catch((cleanupError) => {
+          logger.warn('Failed to cleanup uncommitted staged parse chunks', {
+            collectionId: ownership.collectionId,
+            parseRunId,
+            stagedCount,
+            error: cleanupError
+          });
+        });
+      };
+
+      const stageBatch = async (rawBatch: PushDataChunkType[]) => {
+        if (
+          !(await stillOwnsRun(ownership)) ||
+          (await datasetTrainingMQService.getQueue().isPaused())
+        ) {
+          throw new ParseStagingAbortedError();
+        }
+        if (rawBatch.length === 0) return;
+
+        const preparedBatch = prepareDatasetParseStageBatch({
+          data: rawBatch,
+          isQa,
           indexStatus,
           agentModel: prepared.agentModelData,
           vlmModel: prepared.vlmModelData,
           vlmModelConfigured: prepared.vlmModelConfigured,
-          supportImageEmbedding: isImageEmbeddingModel(prepared.embeddingModelData)
+          supportImageEmbedding
         });
-        await createPendingDatasetData(
-          {
-            scope: { ...scope, tmbId },
-            data,
-            indexStatus,
-            indexSize: collection.indexSize,
-            synonymVersion
+        if (preparedBatch.length === 0) return;
+
+        // 暂存落库前校验受管内联图片归属，提前拦截跨集合/旧备份无效引用，避免写入正式表后索引阶段死循环失败。
+        await persistChunkImageReferences({
+          teamId,
+          datasetId: String(scope.datasetId),
+          collectionId: String(scope.collectionId),
+          data: preparedBatch
+        });
+
+        if (!isQa && prepared.streamCsvRawText !== undefined) {
+          streamPredictedLimitLen += predictDataLimitLength(prepared.trainingMode, preparedBatch);
+          if (
+            stagedCount + preparedBatch.length - lastCapacityCheckedCount >=
+            STREAM_CSV_CAPACITY_CHECK_INTERVAL
+          ) {
+            await checkDatasetIndexLimit({
+              teamId,
+              insertLen: streamPredictedLimitLen
+            });
+            lastCapacityCheckedCount = stagedCount + preparedBatch.length;
+          }
+        }
+
+        await stageDatasetParseChunkBatch({
+          scope: {
+            teamId: String(scope.teamId),
+            tmbId,
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId)
           },
-          tx
-        );
+          parseRunId,
+          trainingRunId: ownership.runId,
+          startSeq: nextSeq,
+          stagedAt,
+          isQa,
+          indexStatus,
+          synonymVersion,
+          trainingIndexSize: isQa ? undefined : collection.indexSize,
+          data: preparedBatch
+        });
+        nextSeq += preparedBatch.length;
+        stagedCount += preparedBatch.length;
+      };
+
+      let stagingCommitted = false;
+      let commitOutcomeUnknown = false;
+      try {
+        if (prepared.streamCsvRawText !== undefined) {
+          await streamDatasetBackupCsvBatches({
+            rawText: prepared.streamCsvRawText,
+            batchSize: DATASET_PARSE_LANDING_PAGE_SIZE,
+            maxBatchBytes: DATASET_PARSE_LANDING_MAX_BYTES,
+            onBatch: async (csvBatch) => {
+              const indexedBatch: PushDataChunkType[] = csvBatch.map((item) => ({
+                ...item,
+                indexes: item.indexes?.map((text) => ({
+                  type: DatasetDataIndexTypeEnum.custom,
+                  text
+                })),
+                chunkIndex: streamChunkIndex++
+              }));
+              await stageBatch(indexedBatch);
+            }
+          });
+          if (stagedCount > lastCapacityCheckedCount) {
+            await checkDatasetIndexLimit({
+              teamId,
+              insertLen: streamPredictedLimitLen
+            });
+            lastCapacityCheckedCount = stagedCount;
+          }
+        } else if (prepared.trainingData && prepared.trainingData.length > 0) {
+          for (const page of iterateDatasetParsePages(prepared.trainingData)) {
+            await stageBatch(page);
+          }
+        }
+
+        const parseCommitRepos: DialectAwareRepoToken[] = [
+          DatasetCollectionRepoToken,
+          ...(prepared.paragraphUsage && paragraphUsageEvent ? [UsageTaskRepoToken] : []),
+          ...(hasDeletableTempRawText ? [S3TtlRepoToken] : [])
+        ];
+
+        // 空结果（空文件或全部被长度过滤掉）：普通新建直接关闭解析；原地更新仍须提交 parseRunId 进入 clearing 清空旧分块。
+        if (stagedCount === 0 && !clearBeforePromote) {
+          const completed = await writeWhileOwned(
+            ownership,
+            async (tx) => {
+              const ok = await datasetCollectionRepo.completeTrainingParse({
+                collectionId: String(ownership.collectionId),
+                runId: ownership.runId,
+                ...(parseCollectionUpdate ? { update: parseCollectionUpdate } : {}),
+                tx
+              });
+              if (!ok) return false;
+              await scheduleTempRawTextDeletionInTx(tx);
+              if (prepared.paragraphUsage && paragraphUsageEvent) {
+                await pushLLMTrainingUsage(prepared.paragraphUsage, {
+                  event: paragraphUsageEvent,
+                  tx
+                });
+              }
+              return true;
+            },
+            parseCommitRepos
+          );
+          return completed ? { status: 'completed_empty' } : { status: 'aborted' };
+        }
+
+        try {
+          stagingCommitted = Boolean(
+            await writeWhileOwned(
+              ownership,
+              async (tx) => {
+                const committed = await datasetCollectionRepo.commitTrainingParseStaging({
+                  collectionId: String(ownership.collectionId),
+                  runId: ownership.runId,
+                  parseRunId,
+                  stagedCount,
+                  retrainSettings,
+                  ...(parseCollectionUpdate ? { update: parseCollectionUpdate } : {}),
+                  tx
+                });
+                if (!committed) return false;
+                await scheduleTempRawTextDeletionInTx(tx);
+                if (prepared.paragraphUsage && paragraphUsageEvent) {
+                  await pushLLMTrainingUsage(prepared.paragraphUsage, {
+                    event: paragraphUsageEvent,
+                    tx
+                  });
+                }
+                return true;
+              },
+              parseCommitRepos
+            )
+          );
+        } catch (commitError) {
+          if (!isDbTransactionOutcomeUnknownError(commitError)) {
+            throw commitError;
+          }
+          commitOutcomeUnknown = true;
+          // 提交结果未知时回查主库：若回查自身失败，必须保留暂存批次并传播原提交结果未知错误，严禁误删已提交数据。
+          let currentState: ActiveDatasetTrainingParseState | null;
+          try {
+            currentState = await getActiveDatasetTrainingParseState(ownership);
+          } catch (readbackError) {
+            logger.warn(
+              'Parse staging commit outcome unknown and primary verification failed; preserving staging chunks for retry',
+              {
+                collectionId: ownership.collectionId,
+                parseRunId,
+                commitError,
+                readbackError
+              }
+            );
+            throw commitError;
+          }
+          if (currentState?.active && currentState.parseRunId === parseRunId) {
+            logger.warn('Parse staging commit outcome unknown, but primary confirmed commit', {
+              collectionId: ownership.collectionId,
+              parseRunId,
+              error: commitError
+            });
+            // 事务已在主库原子提交（parseRunId 与 usage_tasks 同事务落盘），补投一次结算唤醒避免等待定时巡检。
+            if (prepared.paragraphUsage && isProVersion()) {
+              await enqueueUsageSettlement(teamId);
+            }
+            stagingCommitted = true;
+          } else {
+            throw commitError;
+          }
+        }
+      } catch (error) {
+        if (error instanceof ParseStagingAbortedError) {
+          await cleanupUncommittedStaging();
+          return { status: 'aborted' };
+        }
+        // 仅在明确未提交时清理本地暂存行；一旦进入 outcome-unknown 必须保留暂存，由重试恢复或孤儿巡检按提交状态兜底。
+        if (
+          !stagingCommitted &&
+          !commitOutcomeUnknown &&
+          !isDbTransactionOutcomeUnknownError(error)
+        ) {
+          await cleanupUncommittedStaging();
+
+          const quotaCode = getDatasetParseQuotaErrorCode(error);
+          if (quotaCode === TeamErrEnum.aiPointsNotEnough) {
+            await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
+            return { status: 'aborted' };
+          }
+          if (quotaCode === TeamErrEnum.datasetSizeNotEnough || isExpectedBusinessError(error)) {
+            logger.info('Document training parse staging failed with expected business error', {
+              collectionId: ownership.collectionId,
+              error
+            });
+            const errorMsg = getErrText(error, 'Dataset parse training failed');
+            await writeWhileOwned(
+              ownership,
+              (tx) =>
+                datasetCollectionRepo.failTrainingParse({
+                  collectionId: String(ownership.collectionId),
+                  runId: ownership.runId,
+                  errorMsg,
+                  tx
+                }),
+              [DatasetCollectionRepoToken]
+            );
+            return { status: 'failed_business' };
+          }
+        }
+        throw error;
       }
-      return true;
-    });
-    if (!committed) return false;
-    if (prepared?.paragraphUsage) await pushLLMTrainingUsage(prepared.paragraphUsage);
-    if (prepared?.collectionUpdate.name) collection.name = prepared.collectionUpdate.name;
+
+      if (!stagingCommitted) {
+        await cleanupUncommittedStaging();
+        return { status: 'aborted' };
+      }
+      return { status: 'committed', stagedCount };
+    }
+  );
+
+  if (!stageAndCommit.executed) return false;
+  if (stageAndCommit.value.status === 'aborted') return false;
+  if (stageAndCommit.value.status === 'failed_business') {
+    return Boolean(await stillOwnsRun(ownership));
   }
-  return Boolean(await stillOwnsRun(ownership));
+  if (prepared.collectionUpdate.name) collection.name = prepared.collectionUpdate.name;
+  if (stageAndCommit.value.status === 'completed_empty') {
+    return Boolean(await stillOwnsRun(ownership));
+  }
+
+  // 同一 Worker 随后生成 QA 和索引，使用刚随暂存提交的配置。
+  if (retrainSettings) context.collection = collection;
+  return executeCommittedParseLanding(context, {
+    parseRunId,
+    stagedCount: stageAndCommit.value.stagedCount,
+    nextPromoteSeq: 0,
+    clearBeforePromote,
+    pendingHashRawText: parseCollectionUpdate?.hashRawText
+  });
 }
 
 /** 生成 QA 并返回本次 Job 可用于索引的剩余额度。 */
@@ -413,40 +1335,55 @@ async function processQa(context: DocumentTrainingContext) {
     if (!generated) return;
 
     const synonymVersion = await getSynonymVersion(context);
-    const committed = await writeWhileOwned(ownership, async (tx) => {
-      const deletedCount = await datasetQaTrainingService.deleteOne({
-        id: String(item._id),
-        teamId: String(scope.teamId),
-        datasetId: String(scope.datasetId),
-        collectionId: String(scope.collectionId),
-        status: 'active',
-        tx
-      });
-      if (deletedCount !== 1) return false;
-      await createPendingDatasetData(
-        {
-          scope: { ...scope, tmbId: String(item.tmbId) },
-          data: generated.chunks.map((chunk) => ({
-            ...chunk,
-            chunkIndex: item.chunkIndex,
-            metadata: item.dataMetadata
-          })),
-          indexStatus: DatasetDataIndexStageEnum.index,
-          synonymVersion
-        },
-        tx
-      );
-      return true;
-    });
-    if (committed) {
-      await pushLLMTrainingUsage({
-        teamId,
-        model: generated.model,
-        ...generated.usage,
-        usageId,
-        type: UsageItemTypeEnum.training_qa
-      });
-    }
+    const event = newUsageEvent();
+    const hasQaOutputS3Ttl = generated.chunks.some(
+      (chunk) => Boolean(chunk.imageId) && isS3ObjectKey(chunk.imageId, 'dataset')
+    );
+    await writeWhileOwned(
+      ownership,
+      async (tx) => {
+        const deletedCount = await datasetQaTrainingService.deleteOne({
+          id: String(item._id),
+          teamId: String(scope.teamId),
+          datasetId: String(scope.datasetId),
+          collectionId: String(scope.collectionId),
+          status: 'active',
+          tx
+        });
+        if (deletedCount !== 1) return false;
+        await createPendingDatasetData(
+          {
+            scope: { ...scope, tmbId: String(item.tmbId) },
+            data: generated.chunks.map((chunk) => ({
+              ...chunk,
+              chunkIndex: item.chunkIndex,
+              metadata: item.dataMetadata
+            })),
+            indexStatus: DatasetDataIndexStageEnum.index,
+            synonymVersion
+          },
+          tx
+        );
+        await pushLLMTrainingUsage(
+          {
+            teamId,
+            model: generated.model,
+            ...generated.usage,
+            usageId,
+            type: UsageItemTypeEnum.training_qa
+          },
+          { event, tx }
+        );
+        return true;
+      },
+      [
+        DatasetCollectionRepoToken,
+        DatasetQaTrainingRepoToken,
+        DatasetDataRepoToken,
+        UsageTaskRepoToken,
+        ...(hasQaOutputS3Ttl ? [S3TtlRepoToken] : [])
+      ]
+    );
   };
 
   return processItems(context, { items: qaItems, processItem });
@@ -486,8 +1423,10 @@ async function processIndexes(context: DocumentTrainingContext) {
     });
     if (!claims.length) return batch;
 
-    const claimed = await writeWhileOwned(ownership, (tx) =>
-      markDatasetTrainingRebuildBatchRunning({ scope, claims }, tx)
+    const claimed = await writeWhileOwned(
+      ownership,
+      (tx) => markDatasetTrainingRebuildBatchRunning({ scope, claims }, tx),
+      [DatasetCollectionRepoToken, DatasetDataRepoToken]
     );
     if (!claimed) return [];
 
@@ -600,17 +1539,20 @@ async function processIndexes(context: DocumentTrainingContext) {
             : DatasetDataIndexStageEnum.index
       };
 
-      const transitioned = await writeWhileOwned(ownership, (tx) =>
-        datasetDataRepo.advanceRunnableWorkItemStage({
-          teamId: String(scope.teamId),
-          datasetId: String(scope.datasetId),
-          collectionId: String(scope.collectionId),
-          id: String(item._id),
-          expectedStatus: stage,
-          nextStatus: patch.indexStatus,
-          synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
-          tx
-        })
+      const transitioned = await writeWhileOwned(
+        ownership,
+        (tx) =>
+          datasetDataRepo.advanceRunnableWorkItemStage({
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            collectionId: String(scope.collectionId),
+            id: String(item._id),
+            expectedStatus: stage,
+            nextStatus: patch.indexStatus,
+            synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+            tx
+          }),
+        [DatasetCollectionRepoToken, DatasetDataRepoToken]
       );
       if (!transitioned) return;
 
@@ -620,7 +1562,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
-    const indexed = await runItem(context, {
+    await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
         : rebuildModel
@@ -632,43 +1574,64 @@ async function processIndexes(context: DocumentTrainingContext) {
         const model = modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding'
         });
-        const commit = async (write: (tx: DbSession) => Promise<void>) => {
-          const committed = await writeWhileOwned(ownership, async (tx) => {
-            if (
-              !(await datasetDataRepo.existsRunnableWorkItem({
-                teamId: String(scope.teamId),
-                datasetId: String(scope.datasetId),
-                collectionId: String(scope.collectionId),
-                id: String(item._id),
-                indexStatus: status,
-                synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
-                tx
-              }))
-            )
-              return false;
-            await write(tx);
-            return true;
-          }).catch((cause) => {
+        const recordUsage = createVectorUsageRecorder({
+          teamId,
+          tmbId: String(item.tmbId),
+          model,
+          usageId,
+          includeZero: true
+        });
+        const commit = async (
+          write: (tx: DbSession) => Promise<void>,
+          writeRepos: readonly DialectAwareRepoToken[] = []
+        ) => {
+          const committed = await writeWhileOwned(
+            ownership,
+            async (tx) => {
+              if (
+                !(await datasetDataRepo.existsRunnableWorkItem({
+                  teamId: String(scope.teamId),
+                  datasetId: String(scope.datasetId),
+                  collectionId: String(scope.collectionId),
+                  id: String(item._id),
+                  indexStatus: status,
+                  synonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED,
+                  tx
+                }))
+              )
+                return false;
+              await write(tx);
+              return true;
+            },
+            [...new Set([DatasetCollectionRepoToken, DatasetDataRepoToken, ...writeRepos])]
+          ).catch((cause) => {
             throw new DocumentTrainingCommitError('Dataset index commit failed', { cause });
           });
           if (!committed) throw new DocumentTrainingRunLostError();
         };
         if (rebuildModel || diffSynonym) {
-          const { tokens } = await rebuildDatasetDataIndexes({
+          return rebuildDatasetDataIndexes({
+            recordUsage,
             dataId: String(item._id),
             model,
             diffSynonym,
             commit
           });
-          return { model, tokens };
         }
+        if (item.draftIndexes?.some((idx) => idx.type === UNKNOWN_ENUM_VALUE)) {
+          throw new Error('Unsupported dataset draft index type');
+        }
+        const knownDraftIndexes = item.draftIndexes?.flatMap((idx) =>
+          idx.type === UNKNOWN_ENUM_VALUE ? [] : [{ type: idx.type, text: idx.text }]
+        );
         const indexes = await getIndexTrainingBaseIndexes({
           teamId,
           dataset,
           collection,
-          indexes: item.draftIndexes
+          indexes: knownDraftIndexes
         });
-        const { tokens } = await updateDatasetDataByIndexes({
+        return updateDatasetDataByIndexes({
+          recordUsage,
           dataId: String(item._id),
           q: item.q,
           a: item.a,
@@ -681,19 +1644,9 @@ async function processIndexes(context: DocumentTrainingContext) {
           indexPrefix: collection.indexPrefixTitle ? `# ${collection.name}` : undefined,
           commit
         });
-        return { model, tokens };
       },
       markFailed
     });
-    if (indexed) {
-      pushGenerateVectorUsage({
-        teamId,
-        tmbId: String(item.tmbId),
-        inputTokens: indexed.tokens,
-        model: indexed.model,
-        usageId
-      });
-    }
   };
 
   const result = await processItems(context, {
@@ -831,9 +1784,19 @@ async function runItem<T>(
           });
           return skipOnFailure;
         }
-        logger.error('Document training item failed', { collectionId, stage, itemId, error });
+        const itemLogPayload = { collectionId, stage, itemId, error };
+        // 容量不足、格式不支持等预期业务/用户错误降级为 info，避免作为系统异常告警。
+        if (isExpectedBusinessError(error)) {
+          logger.info('Document training item failed', itemLogPayload);
+        } else {
+          logger.error('Document training item failed', itemLogPayload);
+        }
         const errorMsg = getErrText(error, `Dataset ${stage} training failed`);
-        await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx));
+        await writeWhileOwned(ownership, (tx) => markFailed(errorMsg, tx), [
+          DatasetCollectionRepoToken,
+          DatasetDataRepoToken,
+          DatasetQaTrainingRepoToken
+        ]);
         return;
       }
     }
@@ -893,13 +1856,17 @@ function stillOwnsRun(ownership: DatasetTrainingRun) {
   });
 }
 
-function writeWhileOwned<T>(ownership: DatasetTrainingRun, write: (tx: DbSession) => Promise<T>) {
+function writeWhileOwned<T>(
+  ownership: DatasetTrainingRun,
+  write: (tx: DbSession) => Promise<T>,
+  repos: readonly DialectAwareRepoToken[]
+) {
   return runInTransaction(
     async (tx) => {
       // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。
       return (await lockDatasetTrainingRun(ownership, tx)) && (await write(tx));
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos, timeoutScope: 'commit' }
   );
 }
 

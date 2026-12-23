@@ -202,12 +202,13 @@ const joinLineItems = (
   medianHeight: number,
   opts: Required<PdfTextPostprocessOptions>
 ) => {
-  let line = '';
+  // 调用方已过滤空文本并按 x 排序；使用数组收集与前一项边界判断，避免超长单行上反复拼接与尾部正则导致 O(N²) 退化。
+  const parts: string[] = [];
   let previous: NormalizedTextItem | undefined;
 
-  for (const item of items.sort((a, b) => a.x - b.x)) {
+  for (const item of items) {
     if (!previous) {
-      line = item.text;
+      parts.push(item.text);
       previous = item;
       continue;
     }
@@ -215,13 +216,17 @@ const joinLineItems = (
     const gap = item.x - (previous.x + previous.width);
     const shouldSpace =
       gap > medianHeight * opts.wideSpaceGapRatio ||
-      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(line, item.text));
+      (gap > medianHeight * opts.minSpaceGapRatio && needsSpace(previous.text, item.text));
 
-    line = shouldSpace ? `${line} ${item.text}` : joinText(line, item.text);
+    if (shouldSpace || needsSpace(previous.text, item.text)) {
+      parts.push(' ', item.text);
+    } else {
+      parts.push(item.text);
+    }
     previous = item;
   }
 
-  return normalizeText(line, opts);
+  return normalizeText(parts.join(''), opts);
 };
 
 const hasWideColumnGap = (
@@ -238,62 +243,36 @@ const hasWideColumnGap = (
 };
 
 const mergeLines = (lines: string[], opts: Required<PdfTextPostprocessOptions>) => {
-  const paragraphs: string[] = [];
-  let current = '';
+  const parts: string[] = [];
+  let previous = '';
   let previousStandalone = false;
-
-  const flush = () => {
-    if (current) paragraphs.push(current);
-    current = '';
-  };
 
   for (const rawLine of lines) {
     const line = cleanupInlineNoise(normalizeText(rawLine, opts).trim(), opts);
     if (!line) continue;
     if (opts.dropPurePageNumber && PAGE_NO_RE.test(line)) continue;
 
+    // 句末和空格规则只看边界字符。保留上一条有效行即可，避免对增长中的段落反复做正则匹配。
     const standalone = isStandaloneLine(line);
-
-    if (!current) {
-      current = line;
-      previousStandalone = standalone;
-      if (standalone) flush();
-      continue;
+    if (previous) {
+      if (
+        !opts.mergeVisualLines ||
+        previousStandalone ||
+        standalone ||
+        SENTENCE_END_RE.test(previous)
+      ) {
+        parts.push('\n\n');
+      } else if (needsSpace(previous, line)) {
+        parts.push(' ');
+      }
     }
-
-    if (standalone) {
-      flush();
-      paragraphs.push(line);
-      previousStandalone = true;
-      continue;
-    }
-
-    if (shouldMergeLine(current, line, previousStandalone, opts)) {
-      current = joinText(current, line);
-    } else {
-      flush();
-      current = line;
-    }
-
-    previousStandalone = false;
+    parts.push(line);
+    previous = line;
+    previousStandalone = standalone;
   }
 
-  flush();
-
-  return paragraphs.join('\n\n') + (paragraphs.length > 0 ? '\n' : '');
-};
-
-const shouldMergeLine = (
-  current: string,
-  next: string,
-  previousStandalone: boolean,
-  opts: Required<PdfTextPostprocessOptions>
-) => {
-  if (!opts.mergeVisualLines) return false;
-  if (previousStandalone) return false;
-  if (SENTENCE_END_RE.test(current)) return false;
-  if (isStandaloneLine(next)) return false;
-  return true;
+  if (parts.length) parts.push('\n');
+  return parts.join('');
 };
 
 const isStandaloneLine = (line: string) => {
@@ -304,13 +283,6 @@ const isStandaloneLine = (line: string) => {
   if (URL_NOISE_RE.test(line)) return true;
   if (line.length <= 14 && CJK_RE.test(line) && !/[，,。！？；;：:]/.test(line)) return true;
   return false;
-};
-
-const joinText = (left: string, right: string) => {
-  if (!left) return right;
-  if (!right) return left;
-  if (needsSpace(left, right)) return `${left} ${right}`;
-  return `${left}${right}`;
 };
 
 const needsSpace = (left: string, right: string) => {

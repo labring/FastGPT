@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RepoToken } from '@fastgpt/dal/db/container';
+import { DbBoundedDeleteBudgetError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import type {
   AppTemplateMetaRecord,
@@ -11,6 +12,7 @@ import type { AppTemplateTypeRepository } from '@fastgpt/dal/db/repos/appTemplat
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
 const mocks = vi.hoisted(() => ({
@@ -53,6 +55,10 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
 });
 
 import { AppTemplateData } from '@fastgpt/service/core/app/templates/service';
+import {
+  MAX_SYNC_DELETE_AFFECTED_ROWS,
+  SyncDeleteLimitExceededError
+} from '@fastgpt/service/core/app/syncDeleteLimit';
 
 const createMockSession = () => {
   let registeredCount = 0;
@@ -82,6 +88,10 @@ const createRepoStubs = () => {
   const appTemplateRepo: AppTemplateRepository = {
     listAll: vi.fn<AppTemplateRepository['listAll']>(async () => []),
     listTemplateIds: vi.fn<AppTemplateRepository['listTemplateIds']>(async () => []),
+    countByTag: vi.fn<AppTemplateRepository['countByTag']>(async () => ({
+      templateCount: 0,
+      tagCount: 0
+    })),
     findByTemplateId: vi.fn<AppTemplateRepository['findByTemplateId']>(async () => null),
     findMetaByTemplateId: vi.fn<AppTemplateRepository['findMetaByTemplateId']>(async () => null),
     create: vi.fn<AppTemplateRepository['create']>(
@@ -254,7 +264,8 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
     expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
       tag: 'category-a',
-      tx: session
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
     });
     expect(callbackCount()).toBe(1);
     expect(mocks.cacheRefresh).not.toHaveBeenCalled();
@@ -286,8 +297,144 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
     });
     expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
       tag: 'category-b',
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+  });
+
+  it('allows deleteType at the exact affected-row boundary and refreshes cache after commit', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: Math.floor(MAX_SYNC_DELETE_AFFECTED_ROWS / 2),
+      tagCount: Math.ceil(MAX_SYNC_DELETE_AFFECTED_ROWS / 2)
+    });
+    const { session, flushAfterCommit } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async (fn) => {
+        await fn(session);
+        await flushAfterCommit();
+      }
+    });
+
+    await data.deleteType('category-boundary');
+
+    expect(appTemplateRepo.countByTag).toHaveBeenCalledWith({
+      tag: 'category-boundary',
       tx: session
     });
+    expect(appTemplateTypeRepo.deleteByTypeId).toHaveBeenCalledWith({
+      typeId: 'category-boundary',
+      tx: session
+    });
+    expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
+      tag: 'category-boundary',
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(mocks.cacheRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects over-limit deleteType before writes when tx is provided', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: 501,
+      tagCount: 501
+    });
+    const runTx =
+      vi.fn<
+        (fn: (tx: DbSession) => Promise<void>, repos: readonly RepoToken<object>[]) => Promise<void>
+      >();
+    const { session, callbackCount } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx
+    });
+
+    const error = await data.deleteType('category-over-limit', session).catch((err) => err);
+    expect(error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    expect(error).toMatchObject({
+      actualRows: 1002,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(error.message).toMatch(/exceeding the limit of 1000/);
+
+    expect(appTemplateRepo.countByTag).toHaveBeenCalledWith({
+      tag: 'category-over-limit',
+      tx: session
+    });
+    expect(appTemplateTypeRepo.deleteByTypeId).not.toHaveBeenCalled();
+    expect(appTemplateRepo.deleteByTag).not.toHaveBeenCalled();
+    expect(runTx).not.toHaveBeenCalled();
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
+  });
+
+  it('rejects over-limit deleteType in self-managed tx without writes or cache refresh', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.countByTag).mockResolvedValueOnce({
+      templateCount: 500,
+      tagCount: 501
+    });
+    const { session, callbackCount } = createMockSession();
+    const runTx = vi.fn(async (fn: (tx: DbSession) => Promise<void>) => {
+      await fn(session);
+    });
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx
+    });
+
+    await expect(data.deleteType('category-self-tx-over-limit')).rejects.toThrow(
+      SyncDeleteLimitExceededError
+    );
+
+    expect(runTx).toHaveBeenCalledTimes(1);
+    expect(appTemplateTypeRepo.deleteByTypeId).not.toHaveBeenCalled();
+    expect(appTemplateRepo.deleteByTag).not.toHaveBeenCalled();
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
+  });
+
+  it('maps repository delete budget overflow during deleteByTag to SyncDeleteLimitExceededError without cache refresh', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    vi.mocked(appTemplateRepo.deleteByTag).mockRejectedValueOnce(
+      new DbBoundedDeleteBudgetError({
+        table: 'app_templates',
+        maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS,
+        actualRows: MAX_SYNC_DELETE_AFFECTED_ROWS + 1
+      })
+    );
+    const { session, callbackCount } = createMockSession();
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async (fn) => {
+        await fn(session);
+      }
+    });
+
+    const error = await data.deleteType('category-race-over-limit').catch((err) => err);
+    expect(error).toBeInstanceOf(SyncDeleteLimitExceededError);
+    expect(error).toMatchObject({
+      operation: 'appTemplate.deleteType',
+      actualRows: MAX_SYNC_DELETE_AFFECTED_ROWS + 1,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(appTemplateRepo.deleteByTag).toHaveBeenCalledWith({
+      tag: 'category-race-over-limit',
+      tx: session,
+      maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+    });
+    expect(callbackCount()).toBe(0);
+    expect(mocks.cacheRefresh).not.toHaveBeenCalled();
   });
 
   it('separates community operational updates from commercial full updates and manages S3 avatar TTL on update/delete', async () => {
@@ -443,5 +590,176 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       ],
       tx: capturedSessions[1]
     });
+  });
+
+  it('normalizes unknown template type, userGuide.type, and tags from plugin and DB records without breaking the list', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'valid',
+        name: 'Valid Community',
+        intro: 'valid',
+        avatar: '/v.png',
+        tags: ['agent'],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [] }
+      },
+      {
+        templateId: 'future',
+        name: 'Future Community',
+        intro: 'future',
+        avatar: '/f.png',
+        tags: ['agent'],
+        type: 'future_app_type',
+        isActive: true,
+        promoteTags: ['wecom', 'future_tag'],
+        hideTags: ['future_hide'],
+        userGuide: { type: 'video', link: 'https://example.com/video' },
+        workflow: { nodes: [], edges: [] }
+      }
+    ]);
+    vi.mocked(appTemplateRepo.listAll).mockResolvedValueOnce([
+      {
+        _id: '000000000000000000000010',
+        templateId: 'commercial-future',
+        name: 'Future Commercial',
+        intro: 'commercial future',
+        avatar: '/c.png',
+        tags: ['agent'],
+        type: 'future_commercial_type',
+        isActive: true,
+        userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' },
+        workflow: { nodes: [], edges: [] }
+      }
+    ]);
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async () => undefined
+    });
+
+    const templates = await data.get();
+    expect(templates.map((item) => item.templateId)).toEqual([
+      'community-valid',
+      'community-future',
+      'commercial-future'
+    ]);
+    expect(templates.find((item) => item.templateId === 'community-future')).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      promoteTags: ['wecom'],
+      hideTags: [],
+      userGuide: { type: UNKNOWN_ENUM_VALUE, link: 'https://example.com/video' }
+    });
+    expect(templates.find((item) => item.templateId === 'commercial-future')).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      userGuide: { type: UNKNOWN_ENUM_VALUE, content: '# Future Guide' }
+    });
+  });
+
+  it('migrates mixed template batches with valid and future TTS modes without aborting the batch or synthesizing defaults', async () => {
+    const { appTemplateRepo, appTemplateTypeRepo } = createRepoStubs();
+    mocks.listWorkflows.mockResolvedValueOnce([
+      {
+        templateId: 'tts-none',
+        name: 'TTS None',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'none' } } }
+      },
+      {
+        templateId: 'tts-web',
+        name: 'TTS Web',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: { ttsConfig: { type: 'web' } } }
+      },
+      {
+        templateId: 'tts-model',
+        name: 'TTS Model',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: { chatConfig: { ttsConfig: { type: 'model', model: 'tts-1', voice: 'alloy' } } }
+      },
+      {
+        templateId: 'tts-future-workflow',
+        name: 'TTS Future Workflow',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: {
+          nodes: [],
+          edges: [],
+          chatConfig: { ttsConfig: { type: 'future', model: 'future-tts' } }
+        }
+      },
+      {
+        templateId: 'tts-future-simple',
+        name: 'TTS Future Simple',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.simple,
+        isActive: true,
+        workflow: {
+          chatConfig: { ttsConfig: { type: 'future', voice: 'nova' } }
+        }
+      },
+      {
+        templateId: 'tts-omitted',
+        name: 'TTS Omitted',
+        intro: '',
+        avatar: '',
+        tags: [],
+        type: AppTypeEnum.workflow,
+        isActive: true,
+        workflow: { nodes: [], edges: [], chatConfig: {} }
+      }
+    ]);
+
+    const data = new AppTemplateData({
+      appTemplateRepo,
+      appTemplateTypeRepo,
+      runTx: async () => undefined
+    });
+
+    const templates = await data.get();
+    expect(templates).toHaveLength(6);
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-none')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'none' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-web')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'web' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-model')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toEqual({ type: 'model', model: 'tts-1', voice: 'alloy' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-workflow')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', model: 'future-tts' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-future-simple')?.workflow
+        ?.chatConfig?.ttsConfig
+    ).toEqual({ type: 'none', voice: 'nova' });
+    expect(
+      templates.find((item) => item.templateId === 'community-tts-omitted')?.workflow?.chatConfig
+        ?.ttsConfig
+    ).toBeUndefined();
   });
 });

@@ -65,6 +65,7 @@ import type {
 import type { PluginStatusType } from '@fastgpt/global/core/plugin/type';
 import type { UserTagsType } from '@fastgpt/global/support/user/type';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId,
   normalizeTeamPluginStatus
@@ -122,7 +123,8 @@ export async function getClientSystemToolPreviewNode({
   getLatestVersion,
   lang = 'en',
   source: toolSource = 'system',
-  teamId
+  teamId,
+  tmbId
 }: {
   pluginId: string;
   versionId?: string;
@@ -130,9 +132,13 @@ export async function getClientSystemToolPreviewNode({
   lang?: localeType;
   source?: string;
   teamId?: string;
+  tmbId?: string;
 }): Promise<FlowNodeTemplateType> {
   const systemToolRepo = SystemToolRepo.getInstance();
   const runtimeSource = await (async () => {
+    if (isDebugToolSource(toolSource)) {
+      return assertDebugToolSourceAccess({ tmbId, source: toolSource });
+    }
     if (!isTeamPluginSource(toolSource)) return toolSource;
     if (!teamId) return Promise.reject('plugin.team_id_required');
 
@@ -264,7 +270,8 @@ export async function getClientToolPreviewNode({
   getLatestVersion,
   lang = 'en',
   source: toolSource = 'system',
-  teamId
+  teamId,
+  tmbId
 }: {
   appId: string;
   versionId?: string;
@@ -272,6 +279,7 @@ export async function getClientToolPreviewNode({
   lang?: localeType;
   source?: string;
   teamId?: string;
+  tmbId?: string;
 }): Promise<FlowNodeTemplateType> {
   const untypedChildLookup = parseUntypedV2ChildToolLookupId(appId);
   const { source: idSource, pluginId } = untypedChildLookup
@@ -286,8 +294,13 @@ export async function getClientToolPreviewNode({
         getLatestVersion,
         lang,
         source: toolSource,
-        teamId
+        teamId,
+        tmbId
       });
+    }
+
+    if (isDebugToolSource(toolSource)) {
+      await assertDebugToolSourceAccess({ tmbId, source: toolSource });
     }
 
     // 存在 app 里面的插件的情况

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 
 const mocks = vi.hoisted(() => ({
+  findPublishedAppVersionNames: vi.fn(async () => new Map<string, string>()),
   findResourceKeysByCollaboratorsPermission: vi.fn(),
   getGroupsByTmbId: vi.fn(),
   getOrgIdSetWithParentByTmbId: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock('@fastgpt/service/support/permission/org/controllers', () => ({
 }));
 vi.mock('@fastgpt/service/support/user/utils', () => ({ addSourceMember: mocks.addSourceMember }));
 vi.mock('@fastgpt/service/core/app/resourceLookup', () => ({
+  findPublishedAppVersionNames: mocks.findPublishedAppVersionNames,
   findTeamAppsByPublishedResource: mocks.findTeamAppsByPublishedResource
 }));
 
@@ -81,10 +84,48 @@ describe('formatReadableReferencedApps', () => {
       hiddenCount: 3
     });
   });
+
+  it('degrades unknown app type cleanly without failing the referenced apps response', async () => {
+    mocks.addSourceMember.mockImplementation(async ({ list }) => list);
+
+    const result = await formatReadableReferencedApps({
+      teamId: 'team-1',
+      tmbId: 'requester',
+      isTeamOwner: true,
+      apps: [
+        {
+          _id: 'future-app',
+          avatar: '/future.png',
+          intro: 'future intro',
+          name: 'Future App',
+          tmbId: 'requester',
+          type: UNKNOWN_ENUM_VALUE,
+          updateTime: new Date('2026-01-01T00:00:00.000Z')
+        }
+      ]
+    });
+
+    expect(result.hiddenCount).toBe(0);
+    expect(result.list).toEqual([
+      {
+        _id: 'future-app',
+        avatar: '/future.png',
+        intro: 'future intro',
+        name: 'Future App',
+        publishedVersionName: undefined,
+        tmbId: 'requester',
+        type: UNKNOWN_ENUM_VALUE,
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      }
+    ]);
+  });
 });
 
 describe('listReadableReferencedApps', () => {
   it('queries the requested resource and sorts its published apps newest first', async () => {
+    mocks.findPublishedAppVersionNames.mockResolvedValueOnce(
+      new Map([['64a000000000000000000002', 'Current production']])
+    );
     mocks.findTeamAppsByPublishedResource.mockResolvedValue({
       apps: [
         {
@@ -123,6 +164,7 @@ describe('listReadableReferencedApps', () => {
       ids: 'skill-1'
     });
     expect(result.list.map(({ name }) => name)).toEqual(['Newer app', 'Older app']);
+    expect(result.list[0].publishedVersionName).toBe('Current production');
     expect(result.hiddenCount).toBe(0);
   });
   it('returns the newest 100 readable apps without counting truncated apps as hidden', async () => {
@@ -167,5 +209,19 @@ describe('listReadableReferencedApps', () => {
       Array.from({ length: 100 }, (_, index) => `Visible app ${100 - index}`)
     );
     expect(result.hiddenCount).toBe(1);
+
+    const nextPage = await listReadableReferencedApps({
+      teamId: 'team-1',
+      tmbId: '64a000000000000000000003',
+      isTeamOwner: false,
+      resourceType: 'skill',
+      resourceIds: 'skill-1',
+      pagination: { offset: 100, pageSize: 20 }
+    });
+    expect(nextPage.list.map(({ _id }) => _id)).toEqual([visibleApps[0]._id]);
+    expect(nextPage.total).toBe(101);
+    expect(nextPage.hiddenCount).toBe(1);
+    expect(nextPage.hiddenApps).toEqual([]);
+    expect(mocks.findPublishedAppVersionNames).toHaveBeenLastCalledWith([visibleApps[0]]);
   });
 });

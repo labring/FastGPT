@@ -1,5 +1,88 @@
+import { setMaxListeners } from 'node:events';
+
 export const STOPPED_TOOL_RESPONSE_TEXT = 'Tool execution was stopped by user.';
 export const LEAF_STOP_GRACE_MS = 1000;
+export const WORKFLOW_SHUTDOWN_STOP_REASON = 'shutdown';
+export const WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR =
+  'Workflow execution interrupted by server shutdown';
+
+const WORKFLOW_SHUTDOWN_STOP_SYMBOL = Symbol.for('@fastgpt/service/workflow-shutdown-stop');
+
+export type LocalWorkflowRunDrainParams = {
+  timeoutMs: number;
+  onTimeout: () => Promise<void> | void;
+  shutdownGraceMs: number;
+};
+
+export type LocalWorkflowRunDrainer = (params: LocalWorkflowRunDrainParams) => Promise<void> | void;
+
+type WorkflowShutdownStopContext = {
+  controller: AbortController;
+  localDrainers: Set<LocalWorkflowRunDrainer>;
+};
+
+const isWorkflowShutdownStopContext = (value: unknown): value is WorkflowShutdownStopContext =>
+  typeof value === 'object' &&
+  value !== null &&
+  'controller' in value &&
+  value.controller instanceof AbortController &&
+  'localDrainers' in value &&
+  value.localDrainers instanceof Set;
+
+const createWorkflowShutdownController = (): AbortController => {
+  const controller = new AbortController();
+  // 进程级本地停机信号会被全部在途工作流同时订阅，关闭默认上限避免触发 MaxListenersExceededWarning。
+  setMaxListeners(0, controller.signal);
+  return controller;
+};
+
+const getWorkflowShutdownStopContext = (): WorkflowShutdownStopContext => {
+  const existing = Reflect.get(globalThis, WORKFLOW_SHUTDOWN_STOP_SYMBOL);
+  if (isWorkflowShutdownStopContext(existing)) {
+    return existing;
+  }
+  const context: WorkflowShutdownStopContext = {
+    controller: createWorkflowShutdownController(),
+    localDrainers: new Set()
+  };
+  Reflect.set(globalThis, WORKFLOW_SHUTDOWN_STOP_SYMBOL, context);
+  return context;
+};
+
+/** 注册进程内降级直跑工作流的阶段 A 排空钩子。 */
+export const registerLocalWorkflowDrainer = (drainer: LocalWorkflowRunDrainer): void => {
+  getWorkflowShutdownStopContext().localDrainers.add(drainer);
+};
+
+/** 阶段 A 优雅停机排空本机所有内存降级直跑中的在途工作流（无活跃降级任务时 0ms 直接返回）。 */
+export const drainLocalWorkflowRuns = async (
+  params: LocalWorkflowRunDrainParams
+): Promise<void> => {
+  const drainers = Array.from(getWorkflowShutdownStopContext().localDrainers);
+  if (drainers.length === 0) return;
+  await Promise.all(drainers.map((drainer) => Promise.resolve(drainer(params))));
+};
+
+/** 返回进程级本地优雅停机停止信号，供本机在途工作流订阅并在超预算排空时快速收敛。 */
+export const getWorkflowShutdownSignal = (): AbortSignal => {
+  return getWorkflowShutdownStopContext().controller.signal;
+};
+
+/** 幂等触发进程级本地优雅停机停止信号；仅在尚未中止时触发，不触碰跨实例 Redis 用户停止标记。 */
+export const triggerWorkflowShutdownStop = (
+  reason: unknown = WORKFLOW_SHUTDOWN_STOP_REASON
+): void => {
+  const { controller } = getWorkflowShutdownStopContext();
+  if (!controller.signal.aborted) {
+    controller.abort(reason);
+  }
+};
+
+/** 重置进程级本地停机控制器，供停机编排重新注册与单测清理使用。 */
+export const resetWorkflowShutdownStop = (): void => {
+  const context = getWorkflowShutdownStopContext();
+  context.controller = createWorkflowShutdownController();
+};
 
 /**
  * 追踪当前执行节点或工具下活跃的子调度器（子 WorkflowQueue / AgentLoop）数量。

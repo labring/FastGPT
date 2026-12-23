@@ -7,6 +7,10 @@ import type { OutLinkChatAuthProps } from '@fastgpt/global/support/permission/ch
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamModelCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import {
+  assertMemberRateLimit,
+  type MemberRateLimitPolicy
+} from '@fastgpt/service/common/rateLimit/interface/member';
 import { assertTeamModelEnabled } from '@fastgpt/service/core/ai/model/utils';
 import { assertAuthModels, type ModelActor } from '@fastgpt/service/support/permission/model/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -47,10 +51,12 @@ export const authModelViewer = async ({
  */
 export const authModelScope = async ({
   req,
-  channelType
+  channelType,
+  rateLimitPolicy
 }: {
   req: ApiRequestProps;
   channelType: ChannelType;
+  rateLimitPolicy?: MemberRateLimitPolicy;
 }) => {
   const isTeam = channelType === 'team';
   const { userId, teamId, tmbId, isRoot } = await authUserPer({
@@ -60,6 +66,9 @@ export const authModelScope = async ({
   });
   if (isTeam) await assertTeamModelEnabled();
   else if (!isRoot) throw ModelErrEnum.rootOnlyPermit;
+  if (rateLimitPolicy) {
+    await assertMemberRateLimit({ policy: rateLimitPolicy, memberId: String(tmbId) });
+  }
   return { userId, teamId, tmbId };
 };
 
@@ -73,11 +82,13 @@ export const authModelScope = async ({
 export const authModelConfig = async ({
   req,
   modelIds,
-  channelType
+  channelType,
+  rateLimitPolicy
 }: {
   req: ApiRequestProps;
   modelIds: string[];
   channelType: ChannelType;
+  rateLimitPolicy?: MemberRateLimitPolicy;
 }) => {
   // 1. 登录鉴权 + 配置权限
   const { userId, teamId, tmbId, isRoot, tmb } = await authUserPer({ req, authToken: true });
@@ -97,6 +108,10 @@ export const authModelConfig = async ({
 
   // 3. 上一步已保证 channelType 与模型实际 scope 一致
   if (channelType === 'team') await assertTeamModelEnabled();
+
+  if (rateLimitPolicy) {
+    await assertMemberRateLimit({ policy: rateLimitPolicy, memberId: String(tmbId) });
+  }
 
   return { actor, handle, models };
 };

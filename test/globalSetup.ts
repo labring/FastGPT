@@ -1,6 +1,6 @@
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import type { TestProject } from 'vitest/node';
 import { basename } from 'node:path';
+import type { TestProject } from 'vitest/node';
+import { createTestMongoReplSet } from '../scripts/test/mongoReplSet.mjs';
 
 const getWorkspaceMongoUri = (sharedUri: string) => {
   const url = new URL(sharedUri);
@@ -17,12 +17,11 @@ export default async function setup(project: TestProject) {
     return;
   }
 
-  const replset = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  const uri = replset.getUri();
-  project.provide('MONGODB_URI', uri);
+  const managedReplSet = await createTestMongoReplSet();
+  project.provide('MONGODB_URI', managedReplSet.uri);
 
   return async () => {
-    await replset.stop();
+    await managedReplSet.stop();
   };
 }
 

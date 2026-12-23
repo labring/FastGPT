@@ -1,12 +1,15 @@
 import z from 'zod';
+import { NormalizedIdSchema } from '../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalEmptyToUndefined } from '../../../common/zod';
+import { optionalFallbackEnum } from '../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../api';
 import {
   AdminUserStatusFilterSchema,
   UserStatusReadSchema,
   UserStatusWriteSchema
 } from '../../../support/user/type';
+import { PASSWORD_AVAILABILITY_REASONS } from '../../../support/user/account/password/type';
 import { TeamMemberNameSchema } from '../../../support/user/team/memberName';
 import { TeamTmbItemSchema } from '../../../support/user/team/type';
 
@@ -42,7 +45,12 @@ export const UserItemSchema = z.object({
   createTime: z.date().meta({ description: '创建时间' }),
   isSsoUser: z
     .boolean()
-    .meta({ description: '是否为 SSO 用户（SSO 关闭密码时用于禁用密码相关操作）' })
+    .meta({ description: '是否为 SSO 用户（SSO 关闭密码时用于禁用密码相关操作）' }),
+  passwordAvailability: optionalFallbackEnum(PASSWORD_AVAILABILITY_REASONS).meta({
+    description:
+      '平台密码可用性（available=允许维护平台密码，sso=受 SSO 禁用密码策略限制，wecom=SaaS 企业微信账号不可用）',
+    example: 'available'
+  })
 });
 export type UserItemType = z.infer<typeof UserItemSchema>;
 
@@ -92,7 +100,7 @@ export type AddUserResponseType = z.infer<typeof AddUserResponseSchema>;
 
 // updateUser
 export const UpdateUserBodySchema = z.object({
-  _id: z.string().min(1).meta({ description: '用户ID' }),
+  _id: NormalizedIdSchema.meta({ description: '用户ID' }),
   username: z.string().min(1).optional().meta({ description: '新用户名' }),
   password: z.string().min(1).optional().meta({ description: '新密码' }),
   status: UserStatusWriteSchema.optional().meta({ description: '用户状态' })

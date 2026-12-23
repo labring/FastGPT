@@ -1,13 +1,17 @@
 import React from 'react';
 import { Box, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
-import type { ModelPriceTierType, PriceType } from '@fastgpt/global/core/ai/model/schema';
+import type {
+  ModelPriceTierType,
+  ModelScopeRead,
+  PriceType
+} from '@fastgpt/global/core/ai/model/schema';
 import {
   getRuntimeResolvedPriceTiers,
   roundModelPrice
 } from '@fastgpt/global/core/ai/model/pricing';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import { isSystemModel } from '@fastgpt/global/core/ai/model/utils';
 
 /** 翻译调用保留静态字面量，供 i18n 清理器识别真实使用的价格文案。 */
 const usePriceLabels = () => {
@@ -185,12 +189,13 @@ const PriceTiersLabel = ({
   fontSize = 'sm',
   showCachePrices = false
 }: {
-  config: PriceType & { scope?: ModelScopeEnum };
+  config: PriceType & { scope?: ModelScopeRead };
   unitLabel: string;
   fontSize?: string;
   showCachePrices?: boolean;
 }) => {
-  if (config.scope === ModelScopeEnum.team) return <Box>-</Box>;
+  // 仅传入 scope 复用系统模型判定：公开价格表无 scope 视为系统模型，team / unknown 隐藏计价，且避免触发旧 isSystem/tmbId 优先级。
+  if (!isSystemModel({ scope: config.scope })) return <Box>-</Box>;
   const tiers = getDisplayPriceTiers(config);
   const visibleCacheKeys = getVisibleCacheKeys(tiers);
   const showDetails = tiers.length > 1 || visibleCacheKeys.length > 0;

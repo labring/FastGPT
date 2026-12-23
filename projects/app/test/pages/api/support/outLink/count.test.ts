@@ -71,6 +71,7 @@ describe('OutLink Count API', () => {
     await Promise.all([
       createOutLink(testAppId, PublishChannelEnum.share),
       createOutLink(testAppId, PublishChannelEnum.share),
+      createOutLink(testAppId, PublishChannelEnum.mcp),
       createOutLink(testAppId, PublishChannelEnum.feishu),
       createOutLink(testAppId, PublishChannelEnum.wecom),
       createOutLink(testAppId, PublishChannelEnum.officialAccount),
@@ -90,6 +91,7 @@ describe('OutLink Count API', () => {
     expect(res.code).toBe(200);
     expect(res.data).toEqual({
       share: 2,
+      mcp: 1,
       feishu: 1,
       dingtalk: 0,
       wecom: 1,
@@ -107,6 +109,7 @@ describe('OutLink Count API', () => {
     expect(res.code).toBe(200);
     expect(res.data).toEqual({
       share: 0,
+      mcp: 0,
       feishu: 0,
       dingtalk: 0,
       wecom: 0,
@@ -135,6 +138,7 @@ describe('OutLink Count API', () => {
     expect(liveRes.code).toBe(200);
     expect(liveRes.data).toEqual({
       share: 1,
+      mcp: 0,
       feishu: 0,
       dingtalk: 0,
       wecom: 0,
@@ -156,6 +160,7 @@ describe('OutLink Count API', () => {
       expect(consumerRes.code).toBe(200);
       expect(consumerRes.data).toEqual({
         share: 2,
+        mcp: 0,
         feishu: 0,
         dingtalk: 0,
         wecom: 0,
@@ -226,6 +231,7 @@ describe('OutLink Count API', () => {
       expect(rootRes.code).toBe(200);
       expect(rootRes.data).toEqual({
         share: 0,
+        mcp: 0,
         feishu: 1,
         dingtalk: 0,
         wecom: 0,
@@ -240,6 +246,7 @@ describe('OutLink Count API', () => {
       expect(ownerRes.code).toBe(200);
       expect(ownerRes.data).toEqual({
         share: 1,
+        mcp: 0,
         feishu: 0,
         dingtalk: 0,
         wecom: 0,

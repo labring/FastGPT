@@ -4,6 +4,7 @@ export type DbErrorCode =
   | 'DB_UNIQUE_CONFLICT'
   | 'DB_TRANSACTION_CONFLICT'
   | 'DB_TRANSACTION_TIMEOUT'
+  | 'DB_TIMEOUT'
   | 'DB_TRANSACTION_OUTCOME_UNKNOWN'
   | 'DB_RECORD_CORRUPTED'
   | 'DB_OPERATION_FAILED';
@@ -57,8 +58,8 @@ export class DbUniqueConflictError extends DbError {
 
 /**
  * 标记可重试的并发事务冲突异常（仅限服务端已确定回滚的场景：Mongo 112 WriteConflict /
- * TransientTransactionError，OceanBase 死锁/锁超时 1213/1205 与瞬态回滚错误码
- * 6002/6004/6210/6223，以及业务显式抛出的乐观并发冲突）。
+ * TransientTransactionError，OceanBase 死锁/锁超时 1213/1205、瞬态回滚错误码
+ * 6002/6004/6210/6223、REPEATABLE READ 快照序列化冲突 6235，以及业务显式抛出的乐观并发冲突）。
  */
 export class DbTransactionConflictError extends DbError {
   constructor(cause?: unknown, message = 'Database transaction write conflict') {
@@ -101,6 +102,36 @@ export class DbTransactionOutcomeUnknownError extends DbError {
   }
 }
 
+/**
+ * 标记有界删除触及 `maxRows` 预算上限、需中止当前事务并确认零部分提交的异常。
+ * 保持 `code: 'DB_OPERATION_FAILED'` 兼容既有调用方，同时允许上层精确区分
+ * “提交前确认回滚的删除预算超限”与 `DbTransactionOutcomeUnknownError` 或其他操作失败。
+ */
+export class DbBoundedDeleteBudgetError extends DbError {
+  readonly table: string;
+  readonly maxRows: number;
+  readonly actualRows?: number;
+
+  constructor({
+    table,
+    maxRows,
+    actualRows,
+    message = `Bounded delete on "${table}" exceeded maxRows budget (${maxRows}); aborting transaction so no partial writes commit. Run out-of-transaction batched cleanup and retry.`,
+    cause
+  }: {
+    table: string;
+    maxRows: number;
+    actualRows?: number;
+    message?: string;
+    cause?: unknown;
+  }) {
+    super({ message, code: 'DB_OPERATION_FAILED', cause });
+    this.table = table;
+    this.maxRows = maxRows;
+    this.actualRows = actualRows;
+  }
+}
+
 /** 单条记录出口未通过领域 Zod Schema 校验时抛出的内部数据损坏异常。 */
 export class DbRecordCorruptedError extends DbError {
   readonly table: string;
@@ -130,6 +161,117 @@ export class DbRecordCorruptedError extends DbError {
 }
 
 export const isDbError = (error: unknown): error is DbError => error instanceof DbError;
+
+const MAX_ERROR_CAUSE_DEPTH = 3;
+const SAFE_ERROR_TOKEN_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const SAFE_SQL_STATE_RE = /^[A-Za-z0-9]{1,10}$/;
+
+const walkErrorChain = (error: unknown): object[] => {
+  const nodes: object[] = [];
+  const visited = new Set<object>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH; depth += 1) {
+    if (current === null || current === undefined || typeof current !== 'object') {
+      break;
+    }
+    if (visited.has(current)) {
+      break;
+    }
+    visited.add(current);
+    nodes.push(current);
+    current = 'cause' in current ? current.cause : undefined;
+  }
+
+  return nodes;
+};
+
+export type SafeDbErrorLogFields = {
+  errorName: string;
+  errorCode?: string | number;
+  dbErrno?: number;
+  dbCode?: string;
+  sqlState?: string;
+  errorSummary: string;
+};
+
+/**
+ * 提取可安全写入结构化日志与 OTel 的脱敏数据库错误字段。
+ *
+ * 绝不导出原始 `Error` 实例、`cause`、`stack`、`sql` 或驱动 `message`/`sqlMessage`
+ * （`mysql2` 会将展开后的绑定参数挂在 `error.sql`，OTel sink 会递归序列化 `cause`）。
+ */
+export const buildSafeDbErrorLogFields = (error: unknown): SafeDbErrorLogFields => {
+  if (error === null || error === undefined || typeof error !== 'object') {
+    return {
+      errorName: typeof error,
+      errorSummary: 'Non-error value thrown'
+    };
+  }
+
+  const rawName = error instanceof Error ? error.name : undefined;
+  const errorName = rawName !== undefined && SAFE_ERROR_TOKEN_RE.test(rawName) ? rawName : 'Error';
+
+  let errorCode: string | number | undefined;
+  if (error instanceof DbError) {
+    errorCode = error.code;
+  } else {
+    const rawTopCode = 'code' in error ? error.code : undefined;
+    if (typeof rawTopCode === 'number' && Number.isFinite(rawTopCode)) {
+      errorCode = rawTopCode;
+    } else if (typeof rawTopCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawTopCode)) {
+      errorCode = rawTopCode;
+    }
+  }
+
+  let dbErrno: number | undefined;
+  let dbCode: string | undefined;
+  let sqlState: string | undefined;
+
+  for (const node of walkErrorChain(error)) {
+    if (
+      dbErrno === undefined &&
+      'errno' in node &&
+      typeof node.errno === 'number' &&
+      Number.isFinite(node.errno)
+    ) {
+      dbErrno = node.errno;
+    }
+    if (dbCode === undefined && !(node instanceof DbError) && 'code' in node) {
+      const rawCode = node.code;
+      if (typeof rawCode === 'string' && SAFE_ERROR_TOKEN_RE.test(rawCode)) {
+        dbCode = rawCode;
+      }
+    }
+    if (sqlState === undefined && 'sqlState' in node) {
+      const rawSqlState = node.sqlState;
+      if (typeof rawSqlState === 'string' && SAFE_SQL_STATE_RE.test(rawSqlState)) {
+        sqlState = rawSqlState;
+      }
+    }
+  }
+
+  const errorSummary =
+    error instanceof DbError
+      ? error.message
+      : [
+          errorName,
+          dbCode ?? (errorCode !== undefined ? String(errorCode) : undefined),
+          dbErrno !== undefined ? `errno=${dbErrno}` : undefined,
+          sqlState !== undefined ? `sqlState=${sqlState}` : undefined
+        ]
+          .filter((part): part is string => part !== undefined)
+          .join(' ') || errorName;
+
+  return {
+    errorName,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(dbErrno !== undefined ? { dbErrno } : {}),
+    ...(dbCode !== undefined ? { dbCode } : {}),
+    ...(sqlState !== undefined ? { sqlState } : {}),
+    errorSummary
+  };
+};
 
 const getRawErrorIdentifiers = (
   error: unknown
@@ -283,9 +425,15 @@ export const withUniqueConflict = async <T>({
  * - OceanBase 内部错误 `6225`（Transaction result is unknown）及复用错误码 `4012`；
  * - MongoDB `UnknownTransactionCommitResult`；
  * - 已封装的 `DbTransactionOutcomeUnknownError` 或携带明确提交结果未知文案的驱动错误。
+ *
+ * 非事务只读查询超时（`DbError` 且 `code === 'DB_TIMEOUT'`）与提交前已确定回滚的 `DbTransactionTimeoutError`
+ * 均返回 `false`，避免将确定未产生写副作用的 `ob_query_timeout`（4012）误判为提交结果未知。
  */
 export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
-  if (error instanceof DbTransactionTimeoutError) {
+  if (
+    error instanceof DbTransactionTimeoutError ||
+    (error instanceof DbError && error.code === 'DB_TIMEOUT')
+  ) {
     return false;
   }
   if (error instanceof DbTransactionOutcomeUnknownError) {
@@ -309,7 +457,11 @@ export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
  * `UnknownTransactionCommitResult`）一律返回 `false`，防止对可能已提交的事务盲目重放。
  */
 export const isDbTransientConflictError = (error: unknown): boolean => {
-  if (error instanceof DbTransactionTimeoutError || isDbTransactionOutcomeUnknownError(error)) {
+  if (
+    error instanceof DbTransactionTimeoutError ||
+    (error instanceof DbError && error.code === 'DB_TIMEOUT') ||
+    isDbTransactionOutcomeUnknownError(error)
+  ) {
     return false;
   }
   if (error instanceof DbTransactionConflictError) {
@@ -331,7 +483,9 @@ export const isDbTransientConflictError = (error: unknown): boolean => {
         code === 6210 ||
         code === '6210' ||
         code === 6223 ||
-        code === '6223'
+        code === '6223' ||
+        code === 6235 ||
+        code === '6235'
     )
   ) {
     return true;

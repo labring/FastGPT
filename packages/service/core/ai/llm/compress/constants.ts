@@ -201,11 +201,6 @@ export const calculateCompressionThresholds = (maxContext: number) => {
       threshold: getCompressionTokenLimit(maxContext, MESSAGE_THRESHOLD_RATIO)
     },
 
-    // 单个 tool response 兼容阈值；新链路直接使用 0.2/0.5 分层常量。
-    singleTool: {
-      threshold: getCompressionTokenLimit(maxContext, TOOL_RESPONSE_LIGHT_PROCESS_CONTEXT_RATIO)
-    },
-
     // 文件读取结果压缩阈值
     fileReadResponse: {
       threshold: Math.floor(maxContext * FILE_READ_RESPONSE_MAX_RATIO)

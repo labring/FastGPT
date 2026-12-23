@@ -10,8 +10,54 @@ const isTestFile = (name) =>
   /\.(?:[cm]?ts|tsx)$/.test(name) &&
   (/(^|\/)(?:test|tests|__tests__)\//.test(name) || /\.(?:test|spec)\.[cm]?tsx?$/.test(name));
 
+// 在 git hook（如 pre-push）内执行时，git 会注入指向主仓的 GIT_DIR 等环境变量，
+// 导致对 pro 子模块执行 git 命令时误读主仓对象库和索引；按 cwd 独立发现仓库。
+const gitLocalEnvVars = new Set([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_DIR',
+  'GIT_GRAFT_FILE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_PREFIX',
+  'GIT_SHALLOW_FILE',
+  'GIT_WORK_TREE'
+]);
+const cleanGitEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !gitLocalEnvVars.has(key))
+);
+
 const git = (cwd, ...args) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  execFileSync('git', args, {
+    cwd,
+    env: cleanGitEnv,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024
+  });
+
+const gitOk = (cwd, ...args) => {
+  try {
+    execFileSync('git', args, { cwd, env: cleanGitEnv, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const lsTreeCommit = (cwd, ref, subPath) =>
+  git(cwd, 'ls-tree', ref, '--', subPath).match(/^160000 commit ([0-9a-f]+)/)?.[1] ?? null;
+
+/** 未显式指定基线时依次回退 upstream/main -> origin/main，兼容个人 fork 与直接克隆。 */
+function resolveBaseRef(explicitRef) {
+  if (explicitRef) return explicitRef;
+  for (const candidate of ['upstream/main', 'origin/main']) {
+    if (gitOk(root, 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`)) {
+      return candidate;
+    }
+  }
+  throw new Error('找不到默认基线分支（upstream/main 或 origin/main），请显式传入基线分支。');
+}
 
 /** 读取基线到当前工作树的净变化，包含尚未加入索引的新测试和夹具。 */
 function changedFiles(cwd, base) {
@@ -20,19 +66,74 @@ function changedFiles(cwd, base) {
   return (tracked + untracked).split('\0').filter(Boolean);
 }
 
-function diffTests(ref) {
+/**
+ * 收集 pro 子模块内真实改动的测试文件。
+ * 若主仓未改 pro 指针且本地 pro 检出并非基于当前基线往前演进（例如 rebase 后未 submodule update，
+ * 或仍停留在历史 squash 合并前的旧提交），干净工作区直接跳过，脏工作区仅检查 pro 相对 HEAD 的本地改动，
+ * 避免反向 diff 出大量历史测试误报。
+ */
+function diffProFiles(base, changedInRoot) {
+  const pro = path.join(root, 'pro');
+  if (!existsSync(path.join(pro, '.git'))) {
+    if (changedInRoot.includes('pro')) {
+      throw new Error('pro 指针已变化，请初始化该子模块后重试。');
+    }
+    return [];
+  }
+
+  const basePro = lsTreeCommit(root, base, 'pro');
+  if (!basePro) {
+    return git(pro, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+      .split('\0')
+      .filter(Boolean)
+      .map((name) => 'pro/' + name);
+  }
+
+  const headPro = lsTreeCommit(root, 'HEAD', 'pro');
+  const proHead = git(pro, 'rev-parse', 'HEAD').trim();
+  const proDirty = git(pro, 'status', '--porcelain').trim().length > 0;
+  const hasBaseCommit = gitOk(pro, 'cat-file', '-e', `${basePro}^{commit}`);
+
+  if (headPro === basePro) {
+    if (proHead !== basePro) {
+      const isAheadOfBase =
+        hasBaseCommit && gitOk(pro, 'merge-base', '--is-ancestor', basePro, proHead);
+      if (!isAheadOfBase) {
+        if (!proDirty) {
+          console.log('[typecheck:test] pro 子模块未同步到当前基线且无本地改动，跳过 pro 检查。');
+          return [];
+        }
+        console.log('[typecheck:test] pro 子模块未同步到当前基线，仅检查 pro 本地未提交改动。');
+        return changedFiles(pro, 'HEAD').map((name) => 'pro/' + name);
+      }
+    }
+  } else {
+    if (!headPro) return [];
+    // 主仓指针已变动时必须与目标指针一致，防止本地检出停在落后或中间提交导致漏检。
+    if (proHead !== headPro) {
+      throw new Error(
+        `pro 指针已更新到 ${headPro.slice(0, 10)}，但本地 pro 检出在 ${proHead.slice(0, 10)}，请先同步 pro 子模块后重试。`
+      );
+    }
+  }
+
+  if (!hasBaseCommit) {
+    throw new Error(
+      `pro 子模块缺少基线提交 ${basePro.slice(0, 10)}，请先更新或 fetch pro 子模块。`
+    );
+  }
+
+  const proBase = gitOk(pro, 'merge-base', 'HEAD', basePro)
+    ? git(pro, 'merge-base', 'HEAD', basePro).trim()
+    : basePro;
+  return changedFiles(pro, proBase).map((name) => 'pro/' + name);
+}
+
+function diffTests(explicitRef) {
+  const ref = resolveBaseRef(explicitRef);
   const base = git(root, 'merge-base', 'HEAD', ref).trim();
   const changed = changedFiles(root, base);
-  const pro = path.join(root, 'pro');
-  if (existsSync(path.join(pro, '.git'))) {
-    const entry = git(root, 'ls-tree', base, '--', 'pro').match(/^160000 commit ([0-9a-f]+)/);
-    const files = entry
-      ? changedFiles(pro, entry[1])
-      : git(pro, 'ls-files', '--cached', '--others', '--exclude-standard', '-z').split('\0');
-    changed.push(...files.filter(Boolean).map((name) => 'pro/' + name));
-  } else if (changed.includes('pro')) {
-    throw new Error('pro 指针已变化，请初始化该子模块后重试。');
-  }
+  changed.push(...diffProFiles(base, changed));
   return changed.filter(isTestFile);
 }
 
@@ -100,7 +201,7 @@ function main(args) {
   ) {
     throw new Error(usage);
   }
-  const inputs = diff ? diffTests(args[1] ?? 'upstream/main') : args;
+  const inputs = diff ? diffTests(args[1]) : args;
   const groups = new Map();
   for (const file of new Set(inputs.map((name) => path.resolve(root, name)))) {
     const name = path.relative(root, file).split(path.sep).join('/');

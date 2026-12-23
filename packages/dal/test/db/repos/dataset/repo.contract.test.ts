@@ -44,6 +44,102 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     await ctx.clearAll();
   });
 
+  it('重建锁兼容历史模型 ID，拒绝换模、重建中和已删除的库，坏断点不能当作任务结束', async () => {
+    const teamId = createEntityId();
+    const vectorModelId = '507f1f77bcf86cd799439021';
+    const next = {
+      kind: 'embedding' as const,
+      runId: createEntityId(),
+      step: 0,
+      affectedDataCount: 0,
+      vectorModelId,
+      tmbId: createEntityId(),
+      disableImageIndex: false
+    };
+    for (const stored of [new Types.ObjectId(vectorModelId), vectorModelId.toUpperCase()]) {
+      const _id = new Types.ObjectId();
+      const scope = { teamId, datasetId: _id.toHexString() };
+      await ctx.insertRawRow({
+        table: DatasetCollectionName,
+        row: { _id, teamId: new Types.ObjectId(teamId), vectorModelId: stored }
+      });
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId })).toBe(true);
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId: createEntityId() })).toBe(
+        false
+      );
+      expect(await repo.advanceRebuildTask({ ...scope, next })).toBe(true);
+      expect(await repo.lockForIndexWrite({ ...scope, vectorModelId })).toBe(false);
+      expect(await repo.findRebuildTask(scope)).toEqual({ ...next, updatedAt: expect.any(Date) });
+    }
+    for (const deleteTime of [new Date(), null]) {
+      const _id = new Types.ObjectId();
+      const scope = { teamId, datasetId: _id.toHexString() };
+      await ctx.insertRawRow({
+        table: DatasetCollectionName,
+        row: {
+          _id,
+          teamId: new Types.ObjectId(teamId),
+          deleteTime,
+          rebuildTask: { ...next, updatedAt: 'invalid' }
+        }
+      });
+      if (deleteTime) {
+        expect(await repo.findRebuildTask(scope)).toBeUndefined();
+        expect(await repo.advanceRebuildTask({ ...scope, expected: next })).toBe(false);
+      } else {
+        await expect(repo.findRebuildTask(scope)).rejects.toBeInstanceOf(DbRecordCorruptedError);
+      }
+    }
+  });
+
+  it('权限任务只接受本库当前批次，普通查询仅返回切换方向', async () => {
+    const teamId = createEntityId();
+    const { _id: datasetId } = await repo.create({
+      data: { teamId, tmbId: createEntityId(), name: 'switch' }
+    });
+    const scope = { teamId, datasetId };
+    const task = {
+      enable: true,
+      progress: { runId: createEntityId(), step: 0, managed: { patch: { permissionSync: true } } }
+    };
+    expect(
+      await repo.advancePermissionTask({ ...scope, teamId: createEntityId(), next: task })
+    ).toBe(false);
+    expect(await repo.advancePermissionTask({ ...scope, datasetId: 'bad-id', next: task })).toBe(
+      false
+    );
+    expect(await repo.advancePermissionTask({ ...scope, teamId: 'bad-id', next: task })).toBe(
+      false
+    );
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(true);
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
+    expect((await repo.findById({ id: datasetId }))?.collectionPermissionTask).toEqual({
+      enable: true
+    });
+    expect(await repo.findCollectionPermissionFlag(scope)).toEqual({
+      _id: datasetId,
+      collectionPermissionEnabled: false,
+      collectionPermissionTask: { enable: true }
+    });
+    expect((await repo.iteratePermissionTasks(600000).next()).done).toBe(true);
+    const next = {
+      enable: true,
+      progress: { ...task.progress, step: 1, building: true, source: 'snapshot' }
+    };
+    expect(await repo.advancePermissionTask({ ...scope, expected: task, next })).toBe(true);
+    expect(await repo.advancePermissionTask({ ...scope, expected: task })).toBe(false);
+    expect(
+      await repo.advancePermissionTask({ ...scope, expected: { ...next, enable: false } })
+    ).toBe(false);
+    expect(await repo.advancePermissionTask({ ...scope, expected: next })).toBe(true);
+    expect(await repo.findCollectionPermissionFlag(scope)).toEqual({
+      _id: datasetId,
+      collectionPermissionEnabled: true
+    });
+    await repo.markDeleted({ teamId, datasetIds: [datasetId], deleteTime: new Date() });
+    expect(await repo.advancePermissionTask({ ...scope, next: task })).toBe(false);
+  });
+
   it('creates datasets preserving optional avatar/ancestorIds invariants, updates partial config/apiDatasetServer, and clears VLM', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -142,6 +238,74 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       vlmModelId: undefined,
       vlmModel: undefined
     });
+  });
+
+  it('claims only the current pending website once within its team', async () => {
+    const teamId = createEntityId();
+    const updateTime = new Date();
+    const scope = { teamId, updateTime };
+    const website = {
+      teamId: new Types.ObjectId(teamId),
+      updateTime,
+      type: DatasetTypeEnum.websiteDataset
+    };
+    for (const fields of [
+      {},
+      { websiteRebuildPending: true, deleteTime: new Date() },
+      { websiteRebuildPending: true, type: DatasetTypeEnum.dataset }
+    ]) {
+      const _id = new Types.ObjectId();
+      await ctx.insertRawRow({ table: DatasetCollectionName, row: { _id, ...website, ...fields } });
+      expect(await repo.consumeWebsiteRebuild({ ...scope, datasetId: _id.toHexString() })).toBe(
+        false
+      );
+    }
+
+    const _id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: { _id, ...website, websiteRebuildPending: true }
+    });
+    const claim = { ...scope, datasetId: _id.toHexString() };
+    await expect(
+      repo.consumeWebsiteRebuild({ ...claim, datasetId: 'invalid' })
+    ).rejects.toMatchObject({ name: 'BSONError' });
+    expect(await repo.consumeWebsiteRebuild({ ...claim, teamId: createEntityId() })).toBe(false);
+    expect(await repo.consumeWebsiteRebuild({ ...claim, updateTime: new Date(0) })).toBe(false);
+    expect(await repo.consumeWebsiteRebuild(claim)).toBe(true);
+    expect(await repo.consumeWebsiteRebuild(claim)).toBe(false);
+  });
+
+  it('advances a due schedule only once and never revives a disabled or deleted dataset', async () => {
+    const teamId = createEntityId();
+    const { _id: datasetId } = await repo.create({
+      data: { teamId, tmbId: createEntityId(), name: 'sync', autoSync: true }
+    });
+    const [plan] = await Array.fromAsync(repo.iterateAutoSyncSchedules());
+    expect(plan?.nextSyncAt).toBeInstanceOf(Date);
+    const claim = { datasetId, expected: plan.nextSyncAt!, next: new Date(Date.now() + 172800000) };
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          expect(await repo.advanceAutoSync({ ...claim, tx })).toBe(true);
+          throw new Error('rollback sync');
+        },
+        { repos: [DatasetRepoToken] }
+      )
+    ).rejects.toThrow('rollback sync');
+    expect(await repo.advanceAutoSync(claim)).toBe(true);
+    expect(await repo.advanceAutoSync(claim)).toBe(false);
+
+    await repo.setAutoSync({ datasetId, autoSync: false });
+    expect(await repo.advanceAutoSync({ ...claim, expected: null })).toBe(false);
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules())).toEqual([]);
+    await repo.updateConfigById({ id: datasetId, data: { autoSync: true } });
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules([datasetId]))).toHaveLength(1);
+    await repo.markDeleted({ teamId, datasetIds: [datasetId], deleteTime: new Date() });
+    expect(await Array.fromAsync(repo.iterateAutoSyncSchedules())).toEqual([]);
+    expect(await Array.fromAsync(repo.iterateDeletionRoots())).toEqual([
+      { _id: datasetId, teamId }
+    ]);
   });
 
   it('supports directory hierarchy, ancestorIds partial index, move/rewrite, and resource tree permission adapter queries', async () => {
@@ -574,6 +738,23 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(
       await repo.lockCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
     ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
+
+    // 权限字段本身损坏时，读和加锁都应返回带记录定位信息的仓储错误。
+    const badFlag = { teamId, datasetId: createEntityId() };
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(badFlag.datasetId),
+        teamId: new Types.ObjectId(teamId),
+        collectionPermissionEnabled: 'broken'
+      }
+    });
+    await expect(repo.findCollectionPermissionFlag(badFlag)).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+    await expect(repo.lockCollectionPermissionFlag(badFlag)).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
 
     // 历史无类型 Object 存量兼容：apiDatasetServer 含 null 子字段/半截子配置、空 websiteConfig 或废弃顶层字段脏值时，
     // 读路径必须宽容归一化，避免 findById 500 或 list/ACL 传播静默跳行；顶层非对象脏值仍必须 Fail-Fast。
@@ -1009,6 +1190,25 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     ).rejects.toThrow('force rollback');
     expect((await repo.findById({ id: ds1._id, teamId }))?.tmbId).toBe(oldOwner);
 
+    // 换主原子 CAS：团队或旧负责人不匹配时拒绝写入并返回 false
+    expect(
+      await repo.transferOwnerById({
+        id: ds1._id,
+        teamId: createEntityId(),
+        fromTmbId: oldOwner,
+        newOwnerTmbId: newOwner
+      })
+    ).toBe(false);
+    expect(
+      await repo.transferOwnerById({
+        id: ds1._id,
+        teamId,
+        fromTmbId: createEntityId(),
+        newOwnerTmbId: newOwner
+      })
+    ).toBe(false);
+    expect((await repo.findById({ id: ds1._id, teamId }))?.tmbId).toBe(oldOwner);
+
     // 正常交接 + 软删 + 校验 + 硬删
     const transferItems = await repo.listTransferItemsByOwner({ teamId, tmbId: oldOwner });
     expect(transferItems).toHaveLength(2);
@@ -1078,15 +1278,6 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(chunkedIndexRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
       _id: legacyChunkDocId,
       vectorModelId: legacyChunkModelOid.toHexString()
-    });
-
-    const chunkedVlmRefs = await repo.listVlmModelRefsByIds({
-      teamId,
-      datasetIds: oversizedIds
-    });
-    expect(chunkedVlmRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
-      _id: legacyChunkDocId,
-      vlmModelId: legacyChunkModelOid.toHexString()
     });
   });
 });
@@ -1160,6 +1351,34 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
       ).toBe(false);
 
       // 验证关键目录与列表查询命中声明的物理索引（IXSCAN，非 COLLSCAN）
+      const claim = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.consumeWebsiteRebuild({ teamId, datasetId: nonFolder._id, updateTime: new Date() })
+      });
+      expect(claim.explain.hasStage('IXSCAN') || claim.explain.hasStage('EXPRESS_IXSCAN')).toBe(
+        true
+      );
+
+      const tasks = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          const pending = [];
+          for await (const row of repo.iteratePermissionTasks(600000)) pending.push(row);
+          return pending;
+        }
+      });
+      expect(tasks.explain.usesIndex('fg_dataset_permission_task')).toBe(true);
+
+      const rebuilds = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => Array.fromAsync(repo.iterateRebuildTasks(600000))
+      });
+      expect(rebuilds.explain.usesIndex('fg_dataset_rebuild_task')).toBe(true);
+
       const explainAncestor = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1208,7 +1427,17 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         );
         expect(created.name).toBe('Hybrid Dataset');
 
+        const scope = { teamId, datasetId: 'invalid' };
+        await assertRejectsOceanBaseTx((tx) => repo.findRebuildTask({ ...scope, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.lockForIndexWrite({ ...scope, tx }));
+        await assertRejectsOceanBaseTx((tx) => repo.advanceRebuildTask({ ...scope, tx }));
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.advancePermissionTask({ teamId: 'invalid', datasetId: 'invalid', tx })
+        );
         // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.consumeWebsiteRebuild({ teamId, datasetId: 'invalid', updateTime: new Date(), tx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
         );

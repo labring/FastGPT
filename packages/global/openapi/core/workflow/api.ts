@@ -1,5 +1,6 @@
 import { ChatIdSchema } from '../../../core/chat/schema';
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { ChatCompletionMessageParamSchema } from '../../../core/ai/llm/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { LanguageSchema } from '../../../common/i18n/type';
@@ -96,7 +97,8 @@ export const WorkflowDebugBodySchema = z.object({
     description: '待调试的运行时连线列表'
   }),
   skipNodeQueue: z.array(WorkflowDebugSkipNodeQueueItemSchema).optional().meta({
-    description: '跨轮调试时需要保留的节点跳过状态'
+    deprecated: true,
+    description: '兼容旧客户端，服务端忽略此字段。续跑请回传 debugCheckpoint.schedule'
   }),
   variables: z
     .record(z.string(), z.any())
@@ -130,7 +132,7 @@ export const WorkflowDebugBodySchema = z.object({
     description: '单步调试响应交互节点时传入的服务端中断 ID'
   }),
   debugCheckpoint: DebugCheckpointSchema.optional().meta({
-    description: '单步调试嵌套子容器交互暂停时无状态往返传递的断点载荷'
+    description: '单步调试时回传的轮次、信号与交互断点'
   })
 });
 export type WorkflowDebugBody = z.input<typeof WorkflowDebugBodySchema>;
@@ -140,7 +142,10 @@ const WorkflowDebugNodeResponseSchema = z.object({
     example: 'node-1',
     description: '节点 ID'
   }),
-  type: z.enum(['skip', 'run']).meta({
+  type: strictEnum(['skip', 'run'] as const, {
+    reason:
+      '工作流单步调试节点执行结果状态机协议强校验，仅允许 run 与 skip，防止未知状态被误判为执行成功'
+  }).meta({
     example: 'run',
     description: '节点本轮是执行还是跳过'
   }),
@@ -167,7 +172,8 @@ export const WorkflowDebugResponseSchema = z.object({
     description: '按节点 ID 聚合的本轮调试响应'
   }),
   skipNodeQueue: z.array(WorkflowDebugSkipNodeQueueItemSchema).optional().meta({
-    description: '下一轮调试需要携带的节点跳过状态'
+    deprecated: true,
+    description: '兼容旧客户端，固定返回空数组。调度状态保存在 debugCheckpoint.schedule'
   }),
   newVariables: z.record(z.string(), z.any()).meta({
     example: { result: 'success' },
@@ -178,7 +184,7 @@ export const WorkflowDebugResponseSchema = z.object({
     description: '本次调试对应的用量记录 ID'
   }),
   debugCheckpoint: DebugCheckpointSchema.optional().meta({
-    description: '本轮调试命中交互暂停时返回的无状态断点载荷，供下一轮调试续跑回传'
+    description: '本轮调试返回的调度或交互断点，供下一轮调试续跑回传'
   })
 });
 export type WorkflowDebugResponse = z.infer<typeof WorkflowDebugResponseSchema>;

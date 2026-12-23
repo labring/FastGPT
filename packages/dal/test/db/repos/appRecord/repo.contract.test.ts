@@ -1,3 +1,4 @@
+import { sql, type CompiledQuery } from 'kysely';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -9,18 +10,23 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
+import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
+  withOceanBaseQueryInterceptor,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import {
   DEFAULT_RECENT_APP_RECORD_LIMIT,
   MAX_RECENT_APP_RECORD_LIMIT
@@ -30,49 +36,110 @@ import {
   appRecordMongoCollection,
   type AppRecordMongoDoc
 } from '../../../../db/repos/appRecord/mongo/schema';
+import {
+  APP_RECORD_OCEANBASE_DDL,
+  AppRecordTableName
+} from '../../../../db/repos/appRecord/oceanbase/table';
 
-describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+describe('AppRecordRepository OceanBase DDL & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
-    configureDbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
-    });
-
-    const repo = injectRepo(AppRecordRepoToken);
-    const id = createEntityId();
-
-    expect(() =>
-      repo.upsertUsage({
-        data: { tmbId: id, teamId: id, appId: id }
-      })
-    ).toThrow(/AppRecordRepository/);
-    expect(() => repo.findRecentByMember({ tmbId: id })).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByMemberAndApp({ tmbId: id, appId: id })).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByTeamAndAppIds({ teamId: id, appIds: [id] })).toThrow(
-      DbConfigurationError
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming and registers dual backends', () => {
+    expect(APP_RECORD_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `app_records`');
+    expect(APP_RECORD_OCEANBASE_DDL).toContain('`last_used_time` DATETIME(3) NULL');
+    expect(APP_RECORD_OCEANBASE_DDL).toContain(
+      'KEY `fg_app_records_tmb_last` (`tmb_id`, `last_used_time`, `_id`)'
     );
-  });
+    expect(APP_RECORD_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_app_records_tmb_app` (`tmb_id`, `app_id`)'
+    );
+    expect(APP_RECORD_OCEANBASE_DDL).toContain(
+      'KEY `fg_app_records_team_app` (`team_id`, `app_id`)'
+    );
+    expect(APP_RECORD_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
 
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [appRecordMongoCollection],
+      oceanBaseTables: [AppRecordTableName],
+      oceanBaseDdls: coreOceanBaseDdls,
       env: {
         FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
         FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
       }
     });
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
 
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  it('compiles OceanBase Kysely queries, normalizes mixed-case IDs, short-circuits empty IN, and skips corrupted rows', async () => {
+    const tmbId = createEntityId();
+    const teamId = createEntityId();
+    const appId1 = createEntityId();
+    const appId2 = createEntityId();
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into')) {
+        return { rows: [], numAffectedRows: 1n };
+      }
+      if (q.sql.startsWith('select')) {
+        if (q.sql.toLowerCase().includes('count(*)')) {
+          return { rows: [{ count: '2' }] };
+        }
+        return {
+          rows: [{ app_id: appId1 }, { app_id: 'corrupted-id' }, { app_id: appId2 }]
+        };
+      }
+      if (q.sql.startsWith('delete from')) {
+        return { rows: [], numAffectedRows: 2n };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
+    const repo = injectRepo(AppRecordRepoToken);
+    await repo.upsertUsage({
+      data: {
+        tmbId: tmbId.toUpperCase(),
+        teamId: teamId.toUpperCase(),
+        appId: appId1.toUpperCase(),
+        lastUsedTime: new Date('2026-12-01T08:00:00.000Z')
+      }
+    });
+    expect(queries[0].sql).toContain('on duplicate key update');
+
+    const recent = await repo.findRecentByMember({ tmbId: tmbId.toUpperCase() });
+    expect(recent).toEqual([{ appId: appId1 }, { appId: appId2 }]);
+    expect(await repo.findRecentByMember({ tmbId: 'invalid-id' })).toEqual([]);
+    expect(await repo.countByTeamAndAppIds({ teamId: 'bad-id', appIds: [appId1] })).toBe(0);
+    expect(await repo.countByTeamAndAppIds({ teamId, appIds: ['bad-id'] })).toBe(0);
+    expect(
+      await repo.countByTeamAndAppIds({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId1.toUpperCase(), appId2]
+      })
+    ).toBe(2);
+    expect(await repo.deleteByTeamAndAppIds({ teamId, appIds: ['bad-id'] })).toBe(0);
+    expect(
+      await repo.deleteByTeamAndAppIds({
+        teamId: teamId.toUpperCase(),
+        appIds: [appId1.toUpperCase(), appId2]
+      })
+    ).toBe(2);
+    expect(queries.some((q) => q.sql.includes('in ()'))).toBe(false);
   });
 });
 
-describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
+describe('AppRecordRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [appRecordMongoCollection]
+    mongoCollections: [appRecordMongoCollection],
+    oceanBaseTables: [AppRecordTableName],
+    oceanBaseDdls: [APP_RECORD_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -82,7 +149,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
 
       beforeAll(async () => {
         ctx = await backend.setup();
-      });
+      }, 120_000);
 
       beforeEach(async () => {
         await ctx.clearAll();
@@ -90,7 +157,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
 
       afterAll(async () => {
         await backend.teardown();
-      });
+      }, 60_000);
 
       it('supports CRUD, 24-hex EntityId normalization, idempotent upsert preserving _id, and bounded recent queries', async () => {
         const tmbId = createEntityId();
@@ -102,9 +169,41 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         const t2 = new Date('2026-12-01T09:00:00.000Z');
         const t3 = new Date('2026-12-01T10:00:00.000Z');
 
-        const model = getDbRuntime().bindMongoModel<AppRecordMongoDoc, Model<AppRecordMongoDoc>>(
-          appRecordMongoCollection
-        );
+        const readRawRow = async (memberId: string, appId: string) => {
+          if (ctx.dialect === 'mongo') {
+            const model = getDbRuntime().bindMongoModel<
+              AppRecordMongoDoc,
+              Model<AppRecordMongoDoc>
+            >(appRecordMongoCollection);
+            const raw = await model.collection.findOne({
+              tmbId: new Types.ObjectId(memberId),
+              appId: new Types.ObjectId(appId)
+            });
+            return raw === null
+              ? null
+              : {
+                  id: String(raw._id),
+                  teamId: String(raw.teamId),
+                  lastUsedTime: raw.lastUsedTime
+                };
+          }
+          const obExecutor = getOceanBaseExecutor({ runtime: getDbRuntime() });
+          const res = await sql<{
+            _id: string;
+            team_id: string;
+            last_used_time: Date | null;
+          }>`SELECT _id, team_id, last_used_time FROM \`app_records\` WHERE \`tmb_id\` = ${memberId} AND \`app_id\` = ${appId} LIMIT 1`.execute(
+            obExecutor
+          );
+          const row = res.rows[0];
+          return row === undefined
+            ? null
+            : {
+                id: row._id,
+                teamId: row.team_id,
+                lastUsedTime: row.last_used_time
+              };
+        };
 
         await repo.upsertUsage({
           data: {
@@ -115,12 +214,9 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const firstRaw = await model.collection.findOne({
-          tmbId: new Types.ObjectId(tmbId),
-          appId: new Types.ObjectId(appId1)
-        });
-        expect(firstRaw?._id).toBeInstanceOf(Types.ObjectId);
-        expect(String(firstRaw?.teamId)).toBe(teamId1);
+        const firstRaw = await readRawRow(tmbId, appId1);
+        expect(firstRaw).not.toBeNull();
+        expect(firstRaw?.teamId).toBe(teamId1);
         expect(firstRaw?.lastUsedTime).toEqual(t1);
 
         // 幂等 upsert 更新 teamId 与 lastUsedTime，但绝不覆写既有 _id
@@ -132,12 +228,9 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
             lastUsedTime: t3
           }
         });
-        const secondRaw = await model.collection.findOne({
-          tmbId: new Types.ObjectId(tmbId),
-          appId: new Types.ObjectId(appId1)
-        });
-        expect(secondRaw?._id).toEqual(firstRaw?._id);
-        expect(String(secondRaw?.teamId)).toBe(teamId2);
+        const secondRaw = await readRawRow(tmbId, appId1);
+        expect(secondRaw?.id).toEqual(firstRaw?.id);
+        expect(secondRaw?.teamId).toBe(teamId2);
         expect(secondRaw?.lastUsedTime).toEqual(t3);
 
         // 省略 lastUsedTime 时自动填充有效 Date
@@ -148,10 +241,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
             appId: appId2
           }
         });
-        const otherDefaultRaw = await model.collection.findOne({
-          tmbId: new Types.ObjectId(tmbId),
-          appId: new Types.ObjectId(appId2)
-        });
+        const otherDefaultRaw = await readRawRow(tmbId, appId2);
         expect(otherDefaultRaw?.lastUsedTime).toBeInstanceOf(Date);
 
         // 写契约拒绝非法实体 ID 或无效日期
@@ -194,14 +284,32 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         const bulkMemberId = createEntityId();
         const bulkTeamId = createEntityId();
         const baseMs = Date.UTC(2026, 11, 1, 0, 0, 0);
-        await model.insertMany(
-          Array.from({ length: MAX_RECENT_APP_RECORD_LIMIT + 5 }, (_, index) => ({
-            _id: new Types.ObjectId(),
-            tmbId: new Types.ObjectId(bulkMemberId),
-            teamId: new Types.ObjectId(bulkTeamId),
-            appId: new Types.ObjectId(),
-            lastUsedTime: new Date(baseMs + index * 1000)
-          }))
+        await Promise.all(
+          Array.from({ length: MAX_RECENT_APP_RECORD_LIMIT + 5 }, (_, index) =>
+            ctx.insertRawRow(
+              ctx.dialect === 'mongo'
+                ? {
+                    table: AppRecordCollectionName,
+                    row: {
+                      _id: new Types.ObjectId(),
+                      tmbId: new Types.ObjectId(bulkMemberId),
+                      teamId: new Types.ObjectId(bulkTeamId),
+                      appId: new Types.ObjectId(),
+                      lastUsedTime: new Date(baseMs + index * 1000)
+                    }
+                  }
+                : {
+                    table: AppRecordTableName,
+                    row: {
+                      _id: createEntityId(),
+                      tmb_id: bulkMemberId,
+                      team_id: bulkTeamId,
+                      app_id: createEntityId(),
+                      last_used_time: new Date(baseMs + index * 1000)
+                    }
+                  }
+            )
+          )
         );
 
         expect(await repo.findRecentByMember({ tmbId: bulkMemberId })).toHaveLength(
@@ -228,6 +336,17 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         await repo.upsertUsage({
           data: { tmbId: otherMemberId, teamId: otherTeamId, appId: delApp1 }
         });
+
+        // countByTeamAndAppIds 与 deleteByTeamAndAppIds 过滤口径一致（团队隔离 + ID 归一化去重）
+        expect(await repo.countByTeamAndAppIds({ teamId: 'invalid', appIds: [delApp1] })).toBe(0);
+        expect(await repo.countByTeamAndAppIds({ teamId: teamId1, appIds: [] })).toBe(0);
+        expect(await repo.countByTeamAndAppIds({ teamId: teamId1, appIds: ['not-an-id'] })).toBe(0);
+        expect(
+          await repo.countByTeamAndAppIds({
+            teamId: teamId1.toUpperCase(),
+            appIds: [delApp1.toUpperCase(), delApp1.toLowerCase(), 'invalid-id', delApp2, keepApp]
+          })
+        ).toBe(3);
 
         expect(await repo.deleteByMemberAndApp({ tmbId: 'invalid', appId: delApp1 })).toBe(0);
         expect(await repo.deleteByMemberAndApp({ tmbId, appId: 'invalid' })).toBe(0);
@@ -256,15 +375,38 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         ).toEqual([delApp1]);
       });
 
-      it('retries ordinary ClientSession E11000 once and maps active-tx E11000 without reusing aborted tx', async () => {
-        const model = getDbRuntime().bindMongoModel<AppRecordMongoDoc, Model<AppRecordMongoDoc>>(
-          appRecordMongoCollection
-        );
+      it('counts more than 500 unique appIds across Mongo query chunks without dropping tail matches', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const firstAppId = createEntityId();
+        const lastAppId = createEntityId();
+        const crossChunkAppIds = [
+          firstAppId,
+          ...Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE - 1 }, () => createEntityId()),
+          lastAppId
+        ];
+        expect(crossChunkAppIds).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: firstAppId } });
+        await repo.upsertUsage({ data: { tmbId, teamId, appId: lastAppId } });
+
+        expect(
+          await repo.countByTeamAndAppIds({
+            teamId,
+            appIds: crossChunkAppIds.slice(0, DEFAULT_MONGO_INSERT_CHUNK_SIZE)
+          })
+        ).toBe(1);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.deleteByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(2);
+        expect(await repo.countByTeamAndAppIds({ teamId, appIds: crossChunkAppIds })).toBe(0);
+      });
+
+      it('handles concurrent upserts cleanly (Mongo E11000 retry vs OceanBase atomic ON DUPLICATE KEY UPDATE)', async () => {
         const tmbId = createEntityId();
         const teamId = createEntityId();
         const appId = createEntityId();
 
-        // 1. 无事务并发首次 upsert 同一 (tmbId, appId)：均成功收敛为同一条记录（无 E11000 泄露）
+        // 无事务并发首次 upsert 同一 (tmbId, appId)：双引擎均成功收敛为同一条记录
         await Promise.all(
           Array.from({ length: 8 }, (_, index) =>
             repo.upsertUsage({
@@ -276,6 +418,32 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
               }
             })
           )
+        );
+        expect(await repo.findRecentByMember({ tmbId })).toEqual([{ appId }]);
+
+        if (ctx.dialect !== 'mongo') {
+          let dupError: unknown;
+          try {
+            await ctx.insertRawRow({
+              table: AppRecordTableName,
+              row: {
+                _id: createEntityId(),
+                tmb_id: tmbId,
+                team_id: teamId,
+                app_id: appId,
+                last_used_time: new Date()
+              }
+            });
+          } catch (error) {
+            dupError = error;
+          }
+          expect(dupError).toBeInstanceOf(Error);
+          expect(isDbUniqueConflictError(dupError)).toBe(true);
+          return;
+        }
+
+        const model = getDbRuntime().bindMongoModel<AppRecordMongoDoc, Model<AppRecordMongoDoc>>(
+          appRecordMongoCollection
         );
         const rawConcurrentRows = await model.collection
           .find({ tmbId: new Types.ObjectId(tmbId), appId: new Types.ObjectId(appId) })
@@ -488,36 +656,75 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
 
         // 旧版 Schema 的 lastUsedTime 可空/可缺省，数据库侧排序后列表仅投影校验 appId，不丢失历史合法记录
         const legacyNullTimeAppId = createEntityId();
-        await ctx.insertRawRow({
-          table: AppRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tmbId: new Types.ObjectId(tmbId),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(legacyNullTimeAppId),
-            lastUsedTime: null
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AppRecordCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tmbId: new Types.ObjectId(tmbId),
+                  teamId: new Types.ObjectId(teamId),
+                  appId: new Types.ObjectId(legacyNullTimeAppId),
+                  lastUsedTime: null
+                }
+              }
+            : {
+                table: AppRecordTableName,
+                row: {
+                  _id: createEntityId(),
+                  tmb_id: tmbId,
+                  team_id: teamId,
+                  app_id: legacyNullTimeAppId,
+                  last_used_time: null
+                }
+              }
+        );
         const legacyMissingTimeAppId = createEntityId();
-        await ctx.insertRawRow({
-          table: AppRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tmbId: new Types.ObjectId(tmbId),
-            teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(legacyMissingTimeAppId)
-          }
-        });
-        await ctx.insertRawRow({
-          table: AppRecordCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            tmbId: new Types.ObjectId(tmbId),
-            teamId: new Types.ObjectId(teamId),
-            appId: 'not-an-object-id',
-            lastUsedTime: new Date('2026-12-01T08:00:00.000Z')
-          }
-        });
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AppRecordCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tmbId: new Types.ObjectId(tmbId),
+                  teamId: new Types.ObjectId(teamId),
+                  appId: new Types.ObjectId(legacyMissingTimeAppId)
+                }
+              }
+            : {
+                table: AppRecordTableName,
+                row: {
+                  _id: createEntityId(),
+                  tmb_id: tmbId,
+                  team_id: teamId,
+                  app_id: legacyMissingTimeAppId,
+                  last_used_time: null
+                }
+              }
+        );
+        await ctx.insertRawRow(
+          ctx.dialect === 'mongo'
+            ? {
+                table: AppRecordCollectionName,
+                row: {
+                  _id: new Types.ObjectId(),
+                  tmbId: new Types.ObjectId(tmbId),
+                  teamId: new Types.ObjectId(teamId),
+                  appId: 'not-an-object-id',
+                  lastUsedTime: new Date('2026-12-01T08:00:00.000Z')
+                }
+              }
+            : {
+                table: AppRecordTableName,
+                row: {
+                  _id: createEntityId(),
+                  tmb_id: tmbId,
+                  team_id: teamId,
+                  app_id: 'not-an-object-id',
+                  last_used_time: new Date('2026-12-01T08:00:00.000Z')
+                }
+              }
+        );
 
         const recent = await repo.findRecentByMember({ tmbId });
         expect(recent[0]).toEqual({ appId: validAppId });
@@ -579,6 +786,337 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
           committedAppId
         ]);
+      });
+
+      it('breaks equal lastUsedTime and NULL ties deterministically by _id DESC across limit boundary on OceanBase', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const tmbId = createEntityId();
+        const teamId = createEntityId();
+        const sameTime = new Date('2026-12-10T12:00:00.123Z');
+        const newerTime = new Date('2026-12-10T12:00:00.124Z');
+        const ids = [
+          '000000000000000000000001',
+          '000000000000000000000002',
+          '000000000000000000000003',
+          '000000000000000000000004',
+          '000000000000000000000005',
+          '000000000000000000000006'
+        ];
+        const rows = [
+          { _id: ids[0]!, appId: createEntityId(), lastUsedTime: null },
+          { _id: ids[1]!, appId: createEntityId(), lastUsedTime: null },
+          { _id: ids[2]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[3]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[4]!, appId: createEntityId(), lastUsedTime: sameTime },
+          { _id: ids[5]!, appId: createEntityId(), lastUsedTime: newerTime }
+        ];
+
+        const seedRows = async (
+          targetTmbId: string,
+          items: ReadonlyArray<{ _id: string; appId: string; lastUsedTime: Date | null }>
+        ) => {
+          if (ctx.dialect === 'oceanbase') {
+            const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+            await obDb
+              .insertInto(AppRecordTableName)
+              .values(
+                items.map((r) => ({
+                  _id: r._id,
+                  tmb_id: targetTmbId,
+                  team_id: teamId,
+                  app_id: r.appId,
+                  last_used_time: r.lastUsedTime
+                }))
+              )
+              .execute();
+            return;
+          }
+          for (const r of items) {
+            await ctx.insertRawRow({
+              table: AppRecordCollectionName,
+              row: {
+                _id: new Types.ObjectId(r._id),
+                tmbId: new Types.ObjectId(targetTmbId),
+                teamId: new Types.ObjectId(teamId),
+                appId: new Types.ObjectId(r.appId),
+                lastUsedTime: r.lastUsedTime
+              }
+            });
+          }
+        };
+
+        await seedRows(tmbId, rows);
+
+        expect((await repo.findRecentByMember({ tmbId, limit: 3 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId
+        ]);
+        expect((await repo.findRecentByMember({ tmbId, limit: 5 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId,
+          rows[2]!.appId,
+          rows[1]!.appId
+        ]);
+        expect((await repo.findRecentByMember({ tmbId, limit: 10 })).map((r) => r.appId)).toEqual([
+          rows[5]!.appId,
+          rows[4]!.appId,
+          rows[3]!.appId,
+          rows[2]!.appId,
+          rows[1]!.appId,
+          rows[0]!.appId
+        ]);
+
+        // 复现审查 #6436254415：21 条升序插入，默认 limit=20，第 20/21 条同毫秒或同为 NULL 时均须选出较大 _id（...15）。
+        const buildTwentyOneTieRows = (
+          prefix: string,
+          tailTime: Date | null
+        ): Array<{ _id: string; appId: string; lastUsedTime: Date | null }> => {
+          const baseMs = Date.UTC(2026, 11, 15, 0, 0, 0);
+          return Array.from({ length: 21 }, (_, idx) => {
+            const hex = (idx + 1).toString(16).padStart(2, '0');
+            return {
+              _id: `${prefix}${hex}`,
+              appId: `${prefix.slice(0, 21)}a${hex}`,
+              lastUsedTime: idx < 19 ? new Date(baseMs + (20 - idx) * 1000) : tailTime
+            };
+          });
+        };
+
+        const tieTimeTmbId = createEntityId();
+        const tieTimeRows = buildTwentyOneTieRows('1000000000000000000000', sameTime);
+        await seedRows(tieTimeTmbId, tieTimeRows);
+        const tieTimeResult = await repo.findRecentByMember({ tmbId: tieTimeTmbId });
+        expect(tieTimeResult).toHaveLength(20);
+        expect(tieTimeResult[19]?.appId).toBe(tieTimeRows[20]!.appId);
+
+        const tieNullTmbId = createEntityId();
+        const tieNullRows = buildTwentyOneTieRows('2000000000000000000000', null);
+        await seedRows(tieNullTmbId, tieNullRows);
+        const tieNullResult = await repo.findRecentByMember({ tmbId: tieNullTmbId });
+        expect(tieNullResult).toHaveLength(20);
+        expect(tieNullResult[19]?.appId).toBe(tieNullRows[20]!.appId);
+
+        // 两条同毫秒 limit=1 须稳定返回较大 _id（...02）。
+        const pairTmbId = createEntityId();
+        const pairRows = [
+          {
+            _id: '300000000000000000000001',
+            appId: '300000000000000000000a01',
+            lastUsedTime: sameTime
+          },
+          {
+            _id: '300000000000000000000002',
+            appId: '300000000000000000000a02',
+            lastUsedTime: sameTime
+          }
+        ];
+        await seedRows(pairTmbId, pairRows);
+        expect(await repo.findRecentByMember({ tmbId: pairTmbId, limit: 1 })).toEqual([
+          { appId: pairRows[1]!.appId }
+        ]);
+      });
+
+      it('bounds hot single-app deleteByTeamAndAppIds with LIMIT 500 and preserves index scan for both tx and non-tx on OceanBase', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetTeamId = createEntityId();
+        const targetAppId = createEntityId();
+        const siblingAppId = createEntityId();
+        const rows = [
+          ...Array.from({ length: 1001 }, () => ({
+            _id: createEntityId(),
+            tmb_id: createEntityId(),
+            team_id: targetTeamId,
+            app_id: targetAppId,
+            last_used_time: new Date('2026-12-10T12:00:00.000Z')
+          })),
+          ...Array.from({ length: 10 }, () => ({
+            _id: createEntityId(),
+            tmb_id: createEntityId(),
+            team_id: targetTeamId,
+            app_id: siblingAppId,
+            last_used_time: new Date('2026-12-10T12:00:00.000Z')
+          })),
+          ...Array.from({ length: 515 }, () => ({
+            _id: createEntityId(),
+            tmb_id: createEntityId(),
+            team_id: createEntityId(),
+            app_id: createEntityId(),
+            last_used_time: new Date('2026-12-10T12:00:00.000Z')
+          }))
+        ];
+        for (let i = 0; i < rows.length; i += 250) {
+          await obDb
+            .insertInto(AppRecordTableName)
+            .values(rows.slice(i, i + 250))
+            .execute();
+        }
+        await sql.raw(`ANALYZE TABLE \`${AppRecordTableName}\``).execute(obDb);
+
+        const { captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture({
+          executor: obDb,
+          repoToken: AppRecordRepoToken
+        });
+
+        // 1. 显式 tx：在回滚事务内执行 1001 条热门应用删除（500 / 500 / 1），回滚后对完整夹具 EXPLAIN，零全表扫描。
+        const txDeletes = await captureRolledBackTx(async (tx) => {
+          expect(
+            await repo.deleteByTeamAndAppIds({
+              teamId: targetTeamId,
+              appIds: [targetAppId],
+              tx
+            })
+          ).toBe(1001);
+        });
+        expect(txDeletes).toHaveLength(3);
+        for (const query of txDeletes) {
+          expect(query.sql.toLowerCase()).toContain('limit ?');
+          expect(query.parameters.at(-1)).toBe(500);
+        }
+        const txExplain = await explainQueries(txDeletes);
+        for (const entry of txExplain) {
+          expect(entry.plan, entry.sql).toMatch(
+            /app_records\(fg_app_records_team_app(?:,Reverse)?\)/
+          );
+          expect(entry.plan, entry.sql).not.toMatch(/TABLE FULL SCAN/i);
+        }
+
+        // 2. 非 tx：在每批实际 DELETE 执行前捕获并 EXPLAIN，确保热门单应用在删前命中索引且无全表扫描。
+        const nonTxDeletes: CompiledQuery[] = [];
+        const preDeletePlans: Array<{ sql: string; plan: string }> = [];
+        let deleted = 0;
+        await withOceanBaseQueryInterceptor({
+          runtime: getDbRuntime(),
+          onQuery: async ({ query, execute }) => {
+            if (query.sql.trimStart().toLowerCase().startsWith('delete from')) {
+              nonTxDeletes.push(query);
+              const [planEntry] = await explainQueries([query]);
+              if (planEntry !== undefined) {
+                preDeletePlans.push(planEntry);
+              }
+            }
+            return execute();
+          },
+          run: async () => {
+            deleted = await repo.deleteByTeamAndAppIds({
+              teamId: targetTeamId,
+              appIds: [targetAppId]
+            });
+          }
+        });
+
+        expect(deleted).toBe(1001);
+        expect(nonTxDeletes).toHaveLength(3);
+        expect(preDeletePlans).toHaveLength(3);
+        for (let i = 0; i < nonTxDeletes.length; i += 1) {
+          expect(nonTxDeletes[i]?.sql.toLowerCase()).toContain('limit ?');
+          expect(nonTxDeletes[i]?.parameters.at(-1)).toBe(500);
+          expect(preDeletePlans[i]?.plan, preDeletePlans[i]?.sql).toMatch(
+            /app_records\(fg_app_records_team_app(?:,Reverse)?\)/
+          );
+          expect(preDeletePlans[i]?.plan, preDeletePlans[i]?.sql).not.toMatch(/TABLE FULL SCAN/i);
+        }
+
+        const remainingTargetTeam = await obDb
+          .selectFrom(AppRecordTableName)
+          .select('app_id')
+          .where('team_id', '=', targetTeamId)
+          .execute();
+        expect(remainingTargetTeam).toHaveLength(10);
+        expect(remainingTargetTeam.every((r) => r.app_id === siblingAppId)).toBe(true);
+
+        const totalRemaining = await obDb
+          .selectFrom(AppRecordTableName)
+          .select((eb) => eb.fn.countAll<string>().as('cnt'))
+          .executeTakeFirstOrThrow();
+        expect(Number(totalRemaining.cnt)).toBe(525);
+      });
+
+      it('uses fg_app_records indexes in live SeekDB EXPLAIN plans', async () => {
+        if (ctx.dialect !== 'oceanbase') {
+          return;
+        }
+        const obDb = getOceanBaseExecutor({ runtime: getDbRuntime() });
+        const targetTmbId = createEntityId();
+        const targetTeamId = createEntityId();
+        const targetAppId = createEntityId();
+        const noise = Array.from({ length: 240 }, (_, i) => ({
+          _id: createEntityId(),
+          tmb_id: i < 30 ? targetTmbId : createEntityId(),
+          team_id: i < 30 ? targetTeamId : createEntityId(),
+          app_id: i === 5 ? targetAppId : createEntityId(),
+          last_used_time: new Date(Date.UTC(2026, 11, 1, 0, 0, i))
+        }));
+        await obDb.insertInto(AppRecordTableName).values(noise).execute();
+        await sql.raw(`ANALYZE TABLE \`${AppRecordTableName}\``).execute(obDb);
+
+        const { captureNonTx, captureRolledBackTx, explainQueries } = createOceanBaseExplainCapture(
+          {
+            executor: obDb,
+            repoToken: AppRecordRepoToken
+          }
+        );
+
+        const recentExplain = await explainQueries(
+          await captureNonTx(() => repo.findRecentByMember({ tmbId: targetTmbId, limit: 20 }))
+        );
+        expect(recentExplain).toHaveLength(1);
+        expect(recentExplain[0]?.plan, recentExplain[0]?.sql).toMatch(
+          /app_records\(fg_app_records_tmb_last(?:,Reverse)?\)/
+        );
+        expect(recentExplain[0]?.plan, recentExplain[0]?.sql).not.toMatch(/TABLE FULL SCAN/i);
+
+        let targetCount = 0;
+        const countExplain = await explainQueries(
+          await captureNonTx(async () => {
+            targetCount = await repo.countByTeamAndAppIds({
+              teamId: targetTeamId,
+              appIds: [targetAppId]
+            });
+          })
+        );
+        expect(targetCount).toBe(1);
+        expect(countExplain).toHaveLength(1);
+        expect(countExplain[0]?.plan, countExplain[0]?.sql).toMatch(
+          /app_records\(fg_app_records_team_app(?:,Reverse)?\)/
+        );
+        expect(countExplain[0]?.plan, countExplain[0]?.sql).not.toMatch(/TABLE FULL SCAN/i);
+
+        const deleteByMemberExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.deleteByMemberAndApp({ tmbId: targetTmbId, appId: targetAppId, tx })
+          )
+        );
+        expect(deleteByMemberExplain).toHaveLength(1);
+        expect(deleteByMemberExplain[0]?.plan, deleteByMemberExplain[0]?.sql).toMatch(
+          /app_records\(fg_app_records_tmb_app(?:,Reverse)?\)/
+        );
+        expect(deleteByMemberExplain[0]?.plan, deleteByMemberExplain[0]?.sql).not.toMatch(
+          /TABLE FULL SCAN/i
+        );
+
+        const deleteByTeamExplain = await explainQueries(
+          await captureRolledBackTx((tx) =>
+            repo.deleteByTeamAndAppIds({
+              teamId: targetTeamId,
+              appIds: [targetAppId, noise[6]!.app_id],
+              tx
+            })
+          )
+        );
+        expect(deleteByTeamExplain).toHaveLength(1);
+        expect(deleteByTeamExplain[0]?.plan, deleteByTeamExplain[0]?.sql).toMatch(
+          /app_records\(fg_app_records_team_app(?:,Reverse)?\)/
+        );
+        expect(deleteByTeamExplain[0]?.plan, deleteByTeamExplain[0]?.sql).not.toMatch(
+          /TABLE FULL SCAN/i
+        );
       });
     });
   }
@@ -784,110 +1322,65 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
     }
   });
 
-  it('routes to fallbackMongo in OceanBase hybrid mode, runs { dialect: "mongo" } transactions, and rejects OceanBase DbSession', async () => {
+  it('rejects cross-dialect DbSession, rejects log datasource DbSession, and fails closed after runtime close', async () => {
     const tmbId = createEntityId();
     const teamId = createEntityId();
-    const committedAppId = createEntityId();
-    const rolledBackAppId = createEntityId();
+    const appId = createEntityId();
+    const foreignDialectSession = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const logDialectSession = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: {}
+    }).session;
 
-    const cachedRepo = await runPhase1AHybridVerification({
-      collections: [appRecordMongoCollection],
-      verify: async ({
-        foreignOceanBaseSession,
-        getOceanBaseTxCalls,
-        assertRejectsOceanBaseTx
-      }) => {
-        const repo = injectRepo(AppRecordRepoToken);
-
-        // 1. 混合模式下显式 { dialect: 'mongo' } 事务支持提交与回滚
-        await runInTransaction(
-          async (mongoTx) =>
-            repo.upsertUsage({
-              data: {
-                tmbId,
-                teamId,
-                appId: committedAppId,
-                lastUsedTime: new Date('2026-12-01T10:00:00.000Z')
-              },
-              tx: mongoTx
-            }),
-          { dialect: 'mongo' }
-        );
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(await repo.findRecentByMember({ tmbId })).toEqual([{ appId: committedAppId }]);
-
-        await expect(
-          runInTransaction(
-            async (mongoTx) => {
-              await repo.upsertUsage({
-                data: { tmbId, teamId, appId: rolledBackAppId },
-                tx: mongoTx
-              });
-              throw new Error('simulated hybrid mongo tx failure');
-            },
-            { dialect: 'mongo' }
-          )
-        ).rejects.toThrow('simulated hybrid mongo tx failure');
-        expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
-          committedAppId
-        ]);
-
-        // 2. 向 Mongo 专用仓储传入 OceanBase DbSession 必须 fail-closed 拒绝（含空列表短路路径）
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.upsertUsage({
-            data: { tmbId, teamId, appId: committedAppId },
-            tx: obTx
-          })
-        );
-        await expect(
-          repo.findRecentByMember({ tmbId, tx: foreignOceanBaseSession })
-        ).rejects.toThrow(/DbSession dialect mismatch/);
-        await expect(
-          repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: foreignOceanBaseSession })
-        ).rejects.toThrow(/DbSession dialect mismatch/);
-        await expect(
-          repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: foreignOceanBaseSession })
-        ).rejects.toThrow(/DbSession dialect mismatch/);
-
-        await expect(
-          runInTransaction(
-            (logSession) =>
-              repo.upsertUsage({
-                data: { tmbId, teamId, appId: committedAppId },
-                tx: logSession
-              }),
-            { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow(/datasource mismatch/i);
-        await expect(
-          runInTransaction((logSession) => repo.findRecentByMember({ tmbId, tx: logSession }), {
-            dialect: 'mongo',
-            datasource: 'log'
-          })
-        ).rejects.toThrow(/datasource mismatch/i);
-        await expect(
-          runInTransaction(
-            (logSession) =>
-              repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: logSession }),
-            { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow(/datasource mismatch/i);
-        await expect(
-          runInTransaction(
-            (logSession) => repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logSession }),
-            { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow(/datasource mismatch/i);
-
-        return AppRecordRepoToken.resolveFactory('mongo')(getDbRuntime('mongo'));
-      }
+    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
     });
+    const repo = injectRepo(AppRecordRepoToken);
 
-    // 3. 关闭态 DbRuntime 上已缓存仓储的 upsertUsage 必须 fail-closed（不得绕过 assertRuntimeOpen）
     await expect(
-      cachedRepo.upsertUsage({
-        data: { tmbId, teamId, appId: committedAppId }
-      })
-    ).rejects.toThrow(DbConfigurationError);
+      repo.upsertUsage({ data: { tmbId, teamId, appId }, tx: foreignDialectSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(repo.findRecentByMember({ tmbId, tx: foreignDialectSession })).rejects.toThrow(
+      /DbSession dialect mismatch/
+    );
+    await expect(
+      repo.countByTeamAndAppIds({ teamId, appIds: [], tx: foreignDialectSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.deleteByMemberAndApp({ tmbId, appId, tx: foreignDialectSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+    await expect(
+      repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: foreignDialectSession })
+    ).rejects.toThrow(/DbSession dialect mismatch/);
+
+    await expect(
+      repo.upsertUsage({ data: { tmbId, teamId, appId }, tx: logDialectSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(repo.findRecentByMember({ tmbId, tx: logDialectSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
+    await expect(
+      repo.countByTeamAndAppIds({ teamId, appIds: [], tx: logDialectSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.deleteByMemberAndApp({ tmbId, appId, tx: logDialectSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+    await expect(
+      repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logDialectSession })
+    ).rejects.toThrow(/datasource mismatch/i);
+
+    const cachedRepo = AppRecordRepoToken.resolveFactory('oceanbase')(getDbRuntime('oceanbase'));
+    await closeDbRuntime();
+    await expect(cachedRepo.upsertUsage({ data: { tmbId, teamId, appId } })).rejects.toThrow(
+      DbConfigurationError
+    );
   });
 });

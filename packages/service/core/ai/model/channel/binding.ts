@@ -14,20 +14,7 @@ import {
 import { resolveChannelForOperation, resolveChannelsForOperation } from './resolve';
 import { getAiproxyClientByScope } from './client';
 import { withChannelWriteLock } from './lock';
-import { getLogger, LogCategories } from '../../../../common/logger';
 import { writeScopedModelAudit, type ModelAuditActor } from '../audit';
-
-const logger = getLogger(LogCategories.MODULE.AI.MODEL);
-
-type ChannelRenameRecord = {
-  channelId: number;
-  renamedInModels: boolean;
-  hadNewModelInModels: boolean;
-  mappingChanged: boolean;
-  previousMappingValue?: string;
-  hadNewModelInMapping: boolean;
-};
-
 /** 从渠道配置中剔除指定模型名及其 model_mapping 条目；没有任何变化时返回 undefined。 */
 const stripModelsFromChannel = (
   channel: AiproxyChannel | AiproxyGroupChannel,
@@ -41,10 +28,10 @@ const stripModelsFromChannel = (
   );
   const mappingChanged = mappingEntries.length !== Object.keys(model_mapping).length;
   if (models.length === currentModels.length && !mappingChanged) return undefined;
-  // 映射被删光时不再下发空对象，避免 AI Proxy 把空 map 当作有效配置
+  // 空映射必须显式写回，省略字段会让 AI Proxy 保留最后一个旧别名。
   return {
     models,
-    model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : undefined
+    ...(mappingChanged && { model_mapping })
   };
 };
 
@@ -73,17 +60,7 @@ const getChannelModelsBindingPatch = ({
   };
 };
 
-/** 按渠道快照追加单个模型，透传已有别名配置；已关联时不写入。 */
-const getChannelModelBindingPatch = ({
-  channel,
-  model
-}: {
-  channel: Pick<AiproxyChannel, 'models' | 'model_mapping'>;
-  model: string;
-}): Pick<UpdateChannelData, 'models' | 'model_mapping'> | undefined =>
-  getChannelModelsBindingPatch({ channel, models: [model] });
-
-/** 计算单个渠道的模型改名 patch 与回滚记录；未命中模型名和映射时返回 undefined。 */
+/** 从最新渠道快照迁移旧名及别名，保留目标已有的手动映射。 */
 const buildChannelModelRenamePlan = ({
   channel,
   oldModel,
@@ -92,9 +69,9 @@ const buildChannelModelRenamePlan = ({
   channel: AiproxyChannel | AiproxyGroupChannel;
   oldModel: string;
   newModel: string;
-}): { patch: UpdateChannelData; record: ChannelRenameRecord } | undefined => {
+}): UpdateChannelData | undefined => {
   const currentModels = channel.models ?? [];
-  const hadNewModelInModels = currentModels.includes(newModel);
+
   const nextModels = Array.from(
     new Set(currentModels.map((modelName) => (modelName === oldModel ? newModel : modelName)))
   );
@@ -116,64 +93,9 @@ const buildChannelModelRenamePlan = ({
 
   if (!modelsChanged && !mappingHasOldModel) return undefined;
   return {
-    patch: {
-      ...(modelsChanged && { models: nextModels }),
-      ...(mappingHasOldModel && { model_mapping: nextMapping })
-    } satisfies UpdateChannelData,
-    record: {
-      channelId: channel.id,
-      renamedInModels: modelsChanged,
-      hadNewModelInModels,
-      mappingChanged: mappingHasOldModel,
-      previousMappingValue: mappingHasOldModel ? currentMapping?.[oldModel] : undefined,
-      hadNewModelInMapping
-    }
+    ...(modelsChanged && { models: nextModels }),
+    ...(mappingHasOldModel && { model_mapping: nextMapping })
   };
-};
-
-/** 基于最新渠道快照构造精准回滚 patch，避免回滚覆盖期间其他并发写入新增的模型。 */
-const buildChannelModelRenameRollbackPatch = ({
-  channel,
-  record,
-  oldModel,
-  newModel
-}: {
-  channel: AiproxyChannel | AiproxyGroupChannel;
-  record: ChannelRenameRecord;
-  oldModel: string;
-  newModel: string;
-}): UpdateChannelData | undefined => {
-  const patch: UpdateChannelData = {};
-
-  if (record.renamedInModels) {
-    const currentModels = channel.models ?? [];
-    patch.models = record.hadNewModelInModels
-      ? currentModels.includes(oldModel)
-        ? currentModels
-        : [...currentModels, oldModel]
-      : Array.from(
-          new Set(currentModels.map((modelName) => (modelName === newModel ? oldModel : modelName)))
-        );
-  }
-
-  if (record.mappingChanged && record.previousMappingValue !== undefined) {
-    const currentMapping = channel.model_mapping ?? {};
-    const entries = Object.entries(currentMapping).filter(([modelName, target]) => {
-      if (modelName === oldModel) return false;
-      if (
-        !record.hadNewModelInMapping &&
-        modelName === newModel &&
-        target === record.previousMappingValue
-      ) {
-        return false;
-      }
-      return true;
-    });
-    patch.model_mapping = Object.fromEntries([...entries, [oldModel, record.previousMappingValue]]);
-  }
-
-  if (patch.models === undefined && patch.model_mapping === undefined) return undefined;
-  return patch;
 };
 
 export type ModelChannelBindingResult = {
@@ -198,6 +120,7 @@ export const updateModelChannelBindings = async ({
   tmbId,
   audit,
   auditModel,
+  canBind,
   onSettled
 }: {
   model: string;
@@ -211,6 +134,8 @@ export const updateModelChannelBindings = async ({
     name?: string;
     provider?: string;
   };
+  /** 创建和模板追加在写锁内核对目标，排队期间已失效时跳过本次写入和审计。 */
+  canBind?: () => Promise<boolean>;
   onSettled?: (result: ModelChannelBindingResult) => void;
 }): Promise<void> => {
   const trimmedModel = model.trim();
@@ -230,15 +155,17 @@ export const updateModelChannelBindings = async ({
     return;
   }
 
-  // 1. 先校验全部目标渠道在当前作用域存在，避免部分写入后才因无效 ID 失败。
-  await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
+  // 手动操作先校验所有渠道。创建后逐个处理，单个渠道已删不影响其余渠道。
+  if (!canBind) {
+    await resolveChannelsForOperation({ ids: targetChannelIds, channelType, tmbId });
+  }
   const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
   const addedChannelIds: number[] = [];
   const removedChannelIds: number[] = [];
   const addedChannels: string[] = [];
   const removedChannels: string[] = [];
 
-  // 2. 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
+  // 在单渠道写锁内读取最新快照并计算增量，避免覆盖并发导入或手动修改。
   const runBindingWrite = (channelId: number, action: 'add' | 'remove') =>
     withChannelWriteLock({
       channelId,
@@ -252,9 +179,9 @@ export const updateModelChannelBindings = async ({
         });
         const patch =
           action === 'add'
-            ? getChannelModelBindingPatch({ channel: latestChannel, model: trimmedModel })
+            ? getChannelModelsBindingPatch({ channel: latestChannel, models: [trimmedModel] })
             : stripModelsFromChannel(latestChannel, new Set([trimmedModel]));
-        if (!patch) return;
+        if (!patch || (canBind && !(await canBind()))) return;
         assertValid();
         await client.update(channelId, patch);
         const channelLabel = latestChannel.name?.trim() || String(channelId);
@@ -306,141 +233,92 @@ export const updateModelChannelBindings = async ({
   }
 };
 
-/**
- * 在模型所属的 system/成员 bucket 内同步上游模型标识。
- * 同时更新 channels.models 和 model_mapping 的公开名 key；中途失败时在锁内基于最新快照尽力回滚。
- */
+type ChannelReferenceScope = {
+  channelType: ChannelType;
+  tmbId: string;
+};
+
+/** 列表仅用于选择候选渠道。锁内按最新快照写一次，单个失败不回滚其他渠道。 */
+const patchReferencingChannels = async ({
+  channelType,
+  tmbId,
+  models,
+  buildPatch
+}: ChannelReferenceScope & {
+  models: Set<string>;
+  buildPatch: (
+    channel: AiproxyChannel | AiproxyGroupChannel
+  ) => Promise<UpdateChannelData | undefined>;
+}) => {
+  const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
+  const channels = await tolerateNotFound(() => client.listAll(), []);
+  const failures: unknown[] = [];
+  for (const channel of channels ?? []) {
+    if (
+      !channel.models?.some((name) => models.has(name)) &&
+      !Object.keys(channel.model_mapping ?? {}).some((name) => models.has(name))
+    )
+      continue;
+    const channelId = channel.id;
+    await withChannelWriteLock({
+      channelType,
+      tmbId,
+      channelId,
+      fn: async ({ assertValid }) => {
+        const latest = await tolerateNotFound(() => client.get(channelId));
+        if (!latest) return;
+        const patch = await buildPatch(latest);
+        if (!patch) return;
+        assertValid();
+        await client.update(channelId, patch);
+      }
+    }).catch((error) => failures.push(error));
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Channel synchronization failed');
+};
+
+/** 仅迁移本次改名前仍在渠道中的名称，不追溯历史别名。 */
 export const syncModelNameInChannels = async ({
   oldModel,
   newModel,
-  channelType,
-  tmbId
-}: {
+  canWrite,
+  ...scope
+}: ChannelReferenceScope & {
   oldModel: string;
   newModel: string;
-  channelType: ChannelType;
-  tmbId: string;
-}): Promise<void> => {
-  const normalizedOldModel = oldModel.trim();
-  const normalizedNewModel = newModel.trim();
-  if (!normalizedOldModel || !normalizedNewModel) {
-    return Promise.reject(ModelErrEnum.invalidModelConfig);
-  }
-  if (normalizedOldModel === normalizedNewModel) return;
-
-  const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
-  const channels = (await tolerateNotFound(() => client.listAll(), [])) ?? [];
-  const candidateChannelIds = channels
-    .filter(
-      (channel) =>
-        buildChannelModelRenamePlan({
-          channel,
-          oldModel: normalizedOldModel,
-          newModel: normalizedNewModel
-        }) !== undefined
-    )
-    .map((channel) => channel.id);
-
-  const completedUpdates: ChannelRenameRecord[] = [];
-  try {
-    for (const channelId of candidateChannelIds) {
-      await withChannelWriteLock({
-        channelId,
-        channelType,
-        tmbId,
-        fn: async ({ assertValid }) => {
-          const latestChannel = await tolerateNotFound(() => client.get(channelId));
-          if (!latestChannel) return;
-          const plan = buildChannelModelRenamePlan({
-            channel: latestChannel,
-            oldModel: normalizedOldModel,
-            newModel: normalizedNewModel
-          });
-          if (!plan) return;
-          assertValid();
-          await client.update(channelId, plan.patch);
-          completedUpdates.push(plan.record);
-        }
-      });
+  canWrite: () => Promise<boolean>;
+}) =>
+  patchReferencingChannels({
+    ...scope,
+    models: new Set([oldModel]),
+    buildPatch: async (channel) => {
+      const patch = buildChannelModelRenamePlan({ channel, oldModel, newModel });
+      return patch && (await canWrite()) ? patch : undefined;
     }
-  } catch (error) {
-    const rollbacks = await Promise.allSettled(
-      completedUpdates.map((record) =>
-        withChannelWriteLock({
-          channelId: record.channelId,
-          channelType,
-          tmbId,
-          fn: async ({ assertValid }) => {
-            const latestChannel = await tolerateNotFound(() => client.get(record.channelId));
-            if (!latestChannel) return;
-            const rollbackPatch = buildChannelModelRenameRollbackPatch({
-              channel: latestChannel,
-              record,
-              oldModel: normalizedOldModel,
-              newModel: normalizedNewModel
-            });
-            if (!rollbackPatch) return;
-            assertValid();
-            await client.update(record.channelId, rollbackPatch);
-          }
-        })
-      )
-    );
-    rollbacks.forEach((result, index) => {
-      if (result.status === 'rejected') {
-        logger.error('Rollback channel model rename failed', {
-          channelId: completedUpdates[index].channelId,
-          channelType,
-          tmbId,
-          oldModel,
-          newModel,
-          error: result.reason
-        });
-      }
-    });
-    throw error;
-  }
-};
+  });
 
-/**
- * 模型删除后清理所在桶（system 或成员分组）内全部渠道对这些模型名的引用，包括 models 与 model_mapping。
- * 渠道本身以及其他模型的映射保持不变；桶尚未创建（AI Proxy 404）视为无需清理。
- */
 export const removeModelsFromChannels = async ({
   models,
-  channelType,
-  tmbId
-}: {
+  selectUnclaimed,
+  ...scope
+}: ChannelReferenceScope & {
   models: string[];
-  channelType: ChannelType;
-  tmbId: string;
-}): Promise<void> => {
-  const modelNames = new Set(models.map((name) => name.trim()).filter(Boolean));
-  if (modelNames.size === 0) return;
-
-  const client = getAiproxyClientByScope({ channelType, tmbId }).channels;
-  const channels = (await tolerateNotFound(() => client.listAll(), [])) ?? [];
-  const candidateChannelIds = channels
-    .filter((channel) => stripModelsFromChannel(channel, modelNames) !== undefined)
-    .map((channel) => channel.id);
-
-  await Promise.all(
-    candidateChannelIds.map((channelId) =>
-      withChannelWriteLock({
-        channelId,
-        channelType,
-        tmbId,
-        fn: async ({ assertValid }) => {
-          const latestChannel = await tolerateNotFound(() => client.get(channelId));
-          if (!latestChannel) return;
-          const patch = stripModelsFromChannel(latestChannel, modelNames);
-          if (!patch) return;
-          assertValid();
-          await client.update(channelId, patch);
-        }
-      })
-    )
-  );
+  selectUnclaimed: (names: string[]) => Promise<Set<string>>;
+}) => {
+  const names = new Set(models);
+  return patchReferencingChannels({
+    ...scope,
+    models: names,
+    buildPatch: async (channel) => {
+      const matched = [
+        ...(channel.models ?? []),
+        ...Object.keys(channel.model_mapping ?? {})
+      ].filter((name) => names.has(name));
+      if (!matched.length) return;
+      return stripModelsFromChannel(channel, await selectUnclaimed(matched));
+    }
+  });
 };
 
 export type ChannelBatchBindItemResult =
@@ -450,22 +328,23 @@ export type ChannelBatchBindItemResult =
 
 /**
  * 在单渠道排队写锁内批量绑定新导入的模型，并对未确认的传输/5xx 写入做一次权威读回对账。
- * 与手动绑定、改名同步、删模型清理和渠道编辑共用同一写锁，防止并发覆盖。
+ * 在锁内一次核对本批模型，按模型 ID 返回结果，避免同名重建时误报成功。
  */
 export const bindImportedModelsToChannel = async ({
   channelId,
   channelType,
   tmbId,
-  models
+  models,
+  currentModelIds
 }: {
   channelId: number;
   channelType: ChannelType;
   tmbId: string;
-  models: readonly string[];
+  models: readonly { model: string; modelId: string }[];
+  currentModelIds: () => Promise<Set<string>>;
 }): Promise<Map<string, ChannelBatchBindItemResult>> => {
-  const uniqueModels = Array.from(new Set(models));
   const outcome = new Map<string, ChannelBatchBindItemResult>();
-  if (uniqueModels.length === 0) return outcome;
+  if (models.length === 0) return outcome;
 
   const scope = { channelType, tmbId };
   const channelScope = { id: channelId, ...scope };
@@ -478,36 +357,35 @@ export const bindImportedModelsToChannel = async ({
       ...scope,
       fn: async ({ assertValid }) => {
         const currentChannel = await resolveChannelForOperation(channelScope);
+        const currentIds = await currentModelIds();
         const currentModels = new Set(currentChannel.models);
-        for (const model of uniqueModels) {
-          if (hasChannelModelMappingConflict(currentChannel.model_mapping, model)) {
-            outcome.set(model, {
+        for (const { model, modelId } of models) {
+          // 即使渠道里已有同名绑定，也必须先确认它仍属于本次创建的模型。
+          if (!currentIds.has(modelId)) {
+            outcome.set(modelId, { status: 'failed', error: ModelErrEnum.unExist });
+          } else if (hasChannelModelMappingConflict(currentChannel.model_mapping, model)) {
+            outcome.set(modelId, {
               status: 'failed',
               error: ModelErrEnum.channelModelMappingConflict
             });
           } else if (currentModels.has(model)) {
-            outcome.set(model, { status: 'success' });
+            outcome.set(modelId, { status: 'success' });
           }
         }
 
-        const toBind = uniqueModels.filter((model) => !outcome.has(model));
-        if (toBind.length === 0) return;
-
+        const toBind = models.filter(({ modelId }) => !outcome.has(modelId));
         const patch = getChannelModelsBindingPatch({
           channel: currentChannel,
-          models: toBind
+          models: toBind.map(({ model }) => model)
         });
-        if (!patch) {
-          for (const model of toBind) outcome.set(model, { status: 'success' });
-          return;
-        }
+        if (!patch) return;
 
         assertValid();
         await channels.update(channelId, patch).catch((error) => {
           if (isAiproxyAmbiguousWriteError(error)) ambiguousWrite = error;
           throw error;
         });
-        for (const model of toBind) outcome.set(model, { status: 'success' });
+        for (const { modelId } of toBind) outcome.set(modelId, { status: 'success' });
       }
     });
   } catch (error) {
@@ -527,10 +405,10 @@ export const bindImportedModelsToChannel = async ({
           ? error.message
           : String(error);
 
-    for (const model of uniqueModels) {
-      if (outcome.has(model)) continue;
+    for (const { model, modelId } of models) {
+      if (outcome.has(modelId)) continue;
       outcome.set(
-        model,
+        modelId,
         observedModels.has(model) && !hasChannelModelMappingConflict(observed?.model_mapping, model)
           ? { status: 'success' }
           : { status: ambiguousWrite !== undefined ? 'unknown' : 'failed', error: message }

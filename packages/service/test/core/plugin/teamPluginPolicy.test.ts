@@ -3,12 +3,16 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
   TeamPluginInstallSourceEnum,
-  TeamPluginPolicyStatusEnum
+  TeamPluginPolicyStatusEnum,
+  TeamPluginRegistrySourceEnum
 } from '@fastgpt/global/core/plugin/schema/type';
+import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 
 const mocks = vi.hoisted(() => ({
@@ -35,10 +39,14 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 }));
 
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginInstallEnabled,
+  assertTeamPluginInstalled,
   assertTeamPluginSourceAccess,
   getTeamPluginPolicy,
   getTeamPluginPolicyMap,
+  getTeamPluginPolicyStatus,
+  resolveTeamPluginList,
   setTeamPluginDeleted,
   upsertTeamInstalledPluginPolicy
 } from '@fastgpt/service/core/plugin/teamPluginPolicy';
@@ -135,6 +143,156 @@ describe('assertTeamPluginSourceAccess', () => {
         pluginId: 'weather'
       })
     ).rejects.toBe('plugin.team_not_installed');
+  });
+
+  it('fails closed when policy status degrades to unknown even if legacy installed boolean is true', async () => {
+    const unknownPolicy = {
+      _id: createEntityId(),
+      teamId: 'team-a',
+      pluginId: 'weather',
+      pluginType: 'tool' as const,
+      status: UNKNOWN_ENUM_VALUE,
+      confirmedPermissions: [],
+      installed: true
+    };
+    expect(getTeamPluginPolicyStatus(unknownPolicy)).toBe(UNKNOWN_ENUM_VALUE);
+
+    mocks.getPolicy.mockResolvedValueOnce(unknownPolicy);
+    await expect(assertTeamPluginInstalled({ teamId: 'team-a', pluginId: 'weather' })).rejects.toBe(
+      'plugin.team_not_installed'
+    );
+
+    // 保留 v4.14.10 仅写 installed 布尔值、缺失 status 的历史兼容语义
+    expect(
+      getTeamPluginPolicyStatus({
+        _id: createEntityId(),
+        teamId: 'team-a',
+        pluginId: 'legacy-installed',
+        pluginType: 'tool',
+        installed: true
+      })
+    ).toBe(TeamPluginPolicyStatusEnum.installed);
+    expect(
+      getTeamPluginPolicyStatus({
+        _id: createEntityId(),
+        teamId: 'team-a',
+        pluginId: 'legacy-deleted',
+        pluginType: 'tool',
+        installed: false
+      })
+    ).toBe(TeamPluginPolicyStatusEnum.deleted);
+  });
+});
+
+describe('resolveTeamPluginList unknown policy status handling', () => {
+  const createTeamTool = (pluginId: string) => ({
+    id: `systemTool-${pluginId}`,
+    version: '1.0.0',
+    status: PluginStatusEnum.Normal,
+    source: 'teamId:team-a',
+    isToolSet: false,
+    avatar: '',
+    name: pluginId,
+    intro: '',
+    author: '',
+    tags: [],
+    currentCost: 0,
+    systemKeyCost: 0,
+    hasTokenFee: false,
+    hasSystemSecret: false,
+    systemSecretStatus: SystemToolSystemSecretStatusEnum.none
+  });
+
+  it('hides unknown-status team plugins by default and surfaces unknown without fabricating deleted placeholders when includeDeleted is true', () => {
+    const policyMap = new Map([
+      [
+        'suspended-live',
+        {
+          _id: createEntityId(),
+          teamId: 'team-a',
+          pluginId: 'suspended-live',
+          pluginType: 'tool' as const,
+          status: UNKNOWN_ENUM_VALUE,
+          installed: true
+        }
+      ],
+      [
+        'suspended-orphan',
+        {
+          _id: createEntityId(),
+          teamId: 'team-a',
+          pluginId: 'suspended-orphan',
+          pluginType: 'tool' as const,
+          status: UNKNOWN_ENUM_VALUE,
+          installed: true
+        }
+      ]
+    ]);
+
+    expect(
+      resolveTeamPluginList({
+        teamId: 'team-a',
+        tools: [createTeamTool('suspended-live')],
+        policyMap,
+        canManage: true
+      })
+    ).toEqual([]);
+
+    const withDeleted = resolveTeamPluginList({
+      teamId: 'team-a',
+      tools: [createTeamTool('suspended-live')],
+      policyMap,
+      filter: { includeDeleted: true, source: 'team' },
+      canManage: true
+    });
+    expect(withDeleted).toHaveLength(1);
+    expect(withDeleted[0]).toMatchObject({
+      id: 'systemTool-suspended-live',
+      registrySource: TeamPluginRegistrySourceEnum.team,
+      teamInstallStatus: UNKNOWN_ENUM_VALUE
+    });
+  });
+});
+
+describe('assertDebugToolSourceAccess', () => {
+  it('allows debug source owned by the current member', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-a',
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).resolves.toBe('debug:tmbId:tmb-a');
+  });
+
+  it('rejects missing or empty tmbId', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: '',
+        source: 'debug:tmbId:tmb-a'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+  });
+
+  it('rejects debug source owned by another member or malformed source', async () => {
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-attacker',
+        source: 'debug:tmbId:tmb-victim'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    await expect(
+      assertDebugToolSourceAccess({
+        tmbId: 'tmb-a',
+        source: 'debug:tmbId:tmb-a:extra'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
   });
 });
 

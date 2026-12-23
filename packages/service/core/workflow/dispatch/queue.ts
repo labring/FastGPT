@@ -1,3 +1,4 @@
+import { workflowScheduleMessages } from './schedule/messages';
 import { cloneDeep } from 'lodash-es';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
@@ -17,13 +18,8 @@ import {
   workflowSseEvent,
   type WorkflowResponseType
 } from '@fastgpt/global/core/workflow/runtime/sse';
-import type {
-  DispatchNodeResultType,
-  ModuleDispatchProps,
-  NodeEdgeGroups,
-  NodeEdgeGroupsMap
-} from '../types/runtime';
-import { getErrText, isUserConfigError } from '@fastgpt/global/common/error/utils';
+import type { DispatchNodeResultType, ModuleDispatchProps } from '../types/runtime';
+import { getErrText, isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   attachClientInteractiveCard,
   filterWorkflowEdges,
@@ -33,6 +29,7 @@ import { hasVisibleAIChatValueContent } from '@fastgpt/global/core/chat/adapt';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import type {
   DagCursor,
+  ScheduleCursor,
   PausedNodeCursor,
   PendingInterruptEntry,
   SparseEdgeStateMap
@@ -61,21 +58,29 @@ import { createNodeSummary, mergeWorkflowRuntimeSummary } from './utils/summary'
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { callbackMap } from './constants';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { pushChatItemUsage } from '../../../support/wallet/usage/controller';
+import { createUsageSink } from '../../../support/wallet/usage/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../utils/tarjan';
+import { WorkflowRunStateSnapshot } from './utils/containerRunState';
+import { compileSchedule } from './schedule/plan';
+import { WorkflowSchedule, type ScheduledNode } from './schedule/signals';
 import { observeWorkflowStep } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowNodeEnd, onWorkflowNodeStart } from '../../../common/langfuse/workflow';
 import {
   consumeWorkflowBudgetStep,
   getWorkflowContext,
+  getWorkflowLeafConcurrencyLimiter,
   isInsideToolCall,
   isRootWorkflow,
   runWithContext,
   type WorkflowRuntimeControl
 } from './context';
+import {
+  DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+  runWithWorkflowLeafConcurrency
+} from './context/concurrency';
+import { createWorkflowNodeResponseActivity } from './context/nodeResponse';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
@@ -110,6 +115,7 @@ import {
   createStopChildSchedulerTracker,
   isStopRequested,
   LEAF_STOP_GRACE_MS,
+  raceWithAbortSignal,
   raceWithLeafStopGrace
 } from '../../../common/system/abort';
 
@@ -122,6 +128,7 @@ type NodeResponseType = DispatchNodeResultType<{
 type NodeResponseCompleteType = Omit<NodeResponseType, 'responseData'> & {
   [DispatchNodeResponseKeyEnum.nodeResponse]?: ChatHistoryItemResType;
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
+  failed?: boolean;
 };
 
 /** 合并既有已恢复输出与本轮实际执行节点的新输出（1× 增量，不扫描未执行的外层父节点）。 */
@@ -155,23 +162,7 @@ const mergeNodeOutputs = ({
   return merged;
 };
 
-/**
-  工作流队列控制
-  特点：
-    1. 可以控制一个 team 下，并发 run 的节点数量。
-    2. 每个节点，同时只会执行一个。一个节点不可能同时运行多次。
-    3. 都会返回 resolve，不存在 reject 状态。
-  方案：
-    - 采用回调的方式，避免深度递归。
-    - 使用 activeRunQueue 记录待运行检查的节点（可能可以运行），并控制并发数量。
-    - 每次添加新节点，以及节点运行结束后，均会执行一次 processActiveNode 方法。 processActiveNode 方法，如果没触发跳出条件，则必定会取一个 activeRunQueue 继续检查处理。
-    - checkNodeCanRun 会检查该节点状态
-      - 没满足运行条件：跳出函数
-      - 运行：执行节点逻辑，并返回结果，将 target node 加入到 activeRunQueue 中，等待队列处理。
-      - 跳过：执行跳过逻辑，并将其后续的 target node 也进行一次检查。
-  特殊情况：
-    - 触发交互节点后，需要跳过所有 skip 节点，避免后续执行了 skipNode。
-*/
+/** 工作流运行队列负责派发、并发和断点。就绪判定与轮次切换统一由 WorkflowSchedule 负责。 */
 export class WorkflowQueue {
   private data: RunWorkflowProps;
   private runtimeControl: WorkflowRuntimeControl;
@@ -203,36 +194,26 @@ export class WorkflowQueue {
 
   // Debug
   private isDebugMode: boolean;
-  private debugNextStepCandidates = new Set<RuntimeNodeItemType>();
+  private debugNextStepCandidates = new Set<string>();
   private debugPausedNodeIds?: Set<string>;
   private debugPausedEdgeStatuses = new Map<RuntimeEdgeItemType, RuntimeEdgeItemType['status']>();
   private debugResumeNodeIds?: Set<string>;
   private debugNodeResponses: WorkflowDebugResponse['nodeResponses'] = {};
 
   // Queue variables
-  private activeRunQueue = new Set<string>();
-  private skipNodeQueue = new Map<
-    string,
-    { node: RuntimeNodeItemType; skippedNodeIdList: Set<string> }
-  >();
+  private schedule?: WorkflowSchedule;
+  private priorSchedule?: ScheduleCursor;
+  private held = new Set<string>();
+  private halted = false;
+  scheduleError?: UserError;
   private maxConcurrency: number;
   private leafStopGraceMs: number;
   private stopSignal?: AbortSignal;
-  private resolve: (e: WorkflowQueue) => void;
-  private processingActive = false; // 标记是否正在处理队列
   private closed = false; // 队列收尾后封锁迟到副作用标记
 
-  // Buffer
-  // 可以根据 nodeId 获取所有的 source 边和 target 边
-  private edgeIndex = {
-    bySource: new Map<string, RuntimeEdgeItemType[]>(),
-    byTarget: new Map<string, RuntimeEdgeItemType[]>()
-  };
+  private readonly edgeIndex: ReturnType<typeof WorkflowQueue.buildEdgeIndex>;
   // 引用来源需要经过工具挂载边，普通调度索引不包含这些边。
   private referenceGraph?: ReturnType<typeof createRuntimeReferenceGraph>;
-  // 🆕 预构建的节点边分组 Map
-  private nodeEdgeGroupsMap: NodeEdgeGroupsMap;
-
   private isStopping(workflowContext = getWorkflowContext()) {
     return isStopRequested({
       stopSignal: this.stopSignal ?? workflowContext.stopSignal,
@@ -242,9 +223,7 @@ export class WorkflowQueue {
 
   constructor({
     data,
-    maxConcurrency = 10,
-    defaultSkipNodeQueue,
-    resolve,
+    maxConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
     workflowRuntimeSummary,
     stopSignal,
     checkpointContext,
@@ -252,8 +231,6 @@ export class WorkflowQueue {
   }: {
     data: RunWorkflowProps;
     maxConcurrency?: number;
-    defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
-    resolve: (e: WorkflowQueue) => void;
     workflowRuntimeSummary: WorkflowRuntimeSummaryType;
     stopSignal?: AbortSignal;
     checkpointContext: WorkflowCheckpointContext;
@@ -267,20 +244,13 @@ export class WorkflowQueue {
     this.maxConcurrency = maxConcurrency;
     this.leafStopGraceMs = this.runtimeControl.leafStopGraceMs ?? LEAF_STOP_GRACE_MS;
     this.stopSignal = stopSignal ?? workflowContext.stopSignal;
-    this.resolve = resolve;
     this.workflowRuntimeSummary = workflowRuntimeSummary;
     this.memoryContext = workflowContext.memoryContext;
     this.runtimeNodesMap = new Map(data.runtimeNodes.map((item) => [item.nodeId, item]));
     this.isDebugMode = this.runtimeControl.mode === 'debug';
 
     this.edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: data.runtimeEdges });
-    // 🆕 预构建节点边分组 Map（一次性计算，后续直接查询）
-    this.nodeEdgeGroupsMap = WorkflowQueue.buildNodeEdgeGroupsMap({
-      nodesMap: this.runtimeNodesMap,
-      runtimeNodes: data.runtimeNodes,
-      edgeIndex: this.edgeIndex
-    });
-
+    this.priorSchedule = this.isDebugMode ? data.debugSchedule : priorDagCursor?.schedule;
     if (this.isDebugMode) {
       const debugResumeNodeIds =
         data.debugResumeNodeIds && data.debugResumeNodeIds.length > 0
@@ -291,20 +261,13 @@ export class WorkflowQueue {
               )
             ];
       if (debugResumeNodeIds.length > 0) {
+        this.debugResumeNodeIds = new Set(debugResumeNodeIds);
         this.restoreDebugCarryover(debugResumeNodeIds);
       }
     } else if (priorDagCursor) {
-      this.restoreFromDagCursor(priorDagCursor);
+      this.hadPriorDagCursor = true;
+      if (this.priorSchedule) this.restoreFromDagCursor(priorDagCursor);
     }
-
-    // Init skip node queue（生产恢复优先使用 DagCursor 中的 skipNodeQueue，否则使用外部默认值）
-    const initialSkipQueue =
-      !this.isDebugMode && priorDagCursor ? priorDagCursor.skipNodeQueue : defaultSkipNodeQueue;
-    initialSkipQueue?.forEach(({ id, skippedNodeIdList }) => {
-      const node = this.runtimeNodesMap.get(id);
-      if (!node) return;
-      this.addSkipNode(node, new Set(skippedNodeIdList));
-    });
   }
 
   /**
@@ -312,7 +275,6 @@ export class WorkflowQueue {
    * 仅对未派发的兄弟暂停节点保留 carryover，所有已派发节点全权负责重新上报自身子树中断。
    */
   private restoreFromDagCursor(priorDagCursor: DagCursor) {
-    this.hadPriorDagCursor = true;
     this.priorNodeOutputs = cloneDeep(priorDagCursor.nodeOutputs);
 
     // 1. 恢复本层先前的节点输出。
@@ -476,11 +438,6 @@ export class WorkflowQueue {
     }
   }
 
-  /** 是否已从本层先前的 DagCursor 恢复（用于避免 carryover 暂停节点场景误回退到 entryNodes 重跑）。 */
-  hasPriorDagCursor(): boolean {
-    return this.hadPriorDagCursor;
-  }
-
   /** 本层合并后的欠费暂停中断共用同一个 interruptId（确保调试节点卡与 debugCheckpoint 一致）。 */
   private getPreExecutePaymentInterruptId(): string {
     if (!this.preExecutePaymentInterruptId) {
@@ -494,7 +451,7 @@ export class WorkflowQueue {
   }
 
   /** 返回本层从断点恢复时应当直接派发的入口节点 ID（含根无出边简单 Agent 轻量化恢复）。 */
-  getResumeDispatchNodeIds(): string[] {
+  private getResumeDispatchNodeIds(): string[] {
     if (this.isDebugMode) return [];
     if (this.dispatchedPausedNodes.size > 0) {
       return Array.from(this.dispatchedPausedNodes.keys());
@@ -513,15 +470,14 @@ export class WorkflowQueue {
     return [];
   }
 
-  /* ===== utils ===== */
-  // 一次性构建edge索引 - O(m)
+  /** 计划、派发和断点共用同一批控制边。工具展开只改变挂载边。 */
   static buildEdgeIndex({ runtimeEdges }: { runtimeEdges: RuntimeEdgeItemType[] }) {
     const edgeIndex = {
+      controlEdges: filterWorkflowEdges(runtimeEdges),
       bySource: new Map<string, RuntimeEdgeItemType[]>(),
       byTarget: new Map<string, RuntimeEdgeItemType[]>()
     };
-    const filteredEdges = filterWorkflowEdges(runtimeEdges);
-    filteredEdges.forEach((edge) => {
+    for (const edge of edgeIndex.controlEdges) {
       if (!edgeIndex.bySource.has(edge.source)) {
         edgeIndex.bySource.set(edge.source, []);
       }
@@ -531,237 +487,23 @@ export class WorkflowQueue {
         edgeIndex.byTarget.set(edge.target, []);
       }
       edgeIndex.byTarget.get(edge.target)!.push(edge);
-    });
+    }
 
     return edgeIndex;
   }
 
-  /**
-   * 预构建所有节点的边分组
-   * 使用 DFS 回边检测 + Tarjan SCC 算法
-   *
-   * 分组策略：
-   * 1. 使用 DFS 边分类识别回边（循环边）
-   * 2. 使用 Tarjan SCC 判断节点是否在循环中
-   * 3. 根据节点是否在循环中决定是否按 branchHandle 分组
-   */
-  static buildNodeEdgeGroupsMap({
-    nodesMap,
-    runtimeNodes,
-    edgeIndex
-  }: {
-    nodesMap?: Map<string, RuntimeNodeItemType>;
-    runtimeNodes: RuntimeNodeItemType[];
-    edgeIndex: {
-      bySource: Map<string, RuntimeEdgeItemType[]>;
-      byTarget: Map<string, RuntimeEdgeItemType[]>;
-    };
-  }): NodeEdgeGroupsMap {
-    const formatNodesMap = nodesMap
-      ? nodesMap
-      : new Map(runtimeNodes.map((item) => [item.nodeId, item]));
-    const nodeEdgeGroupsMap = new Map<string, NodeEdgeGroups>();
-
-    // 第一步：全局 DFS 边分类
-    const edgeTypes = classifyEdgesByDFS(runtimeNodes, edgeIndex);
-
-    // 第二步：Tarjan 找出所有 SCC
-    const { nodeToSCC, sccSizes } = findSCCs(runtimeNodes, edgeIndex);
-
-    // 辅助函数
-    const isBranchNode = (node: RuntimeNodeItemType) => {
-      const type = {
-        [FlowNodeTypeEnum.ifElseNode]: true,
-        [FlowNodeTypeEnum.classifyQuestion]: true,
-        [FlowNodeTypeEnum.userSelect]: true
-      };
-      return !!type[node.flowNodeType as keyof typeof type];
-    };
-
-    // 第三步：为每个节点构建分组
-    runtimeNodes.forEach((targetNode) => {
-      const sourceEdges = edgeIndex.byTarget.get(targetNode.nodeId) || [];
-
-      // 判断目标节点是否在循环中
-      const targetInCycle = isNodeInCycle({ nodeId: targetNode.nodeId, nodeToSCC, sccSizes });
-
-      // 分类边：回边 vs 非回边
-      const backEdges: RuntimeEdgeItemType[] = [];
-      const nonBackEdges: RuntimeEdgeItemType[] = [];
-
-      sourceEdges.forEach((edge) => {
-        const type = getEdgeType(edge, edgeTypes);
-        if (type === 'back') {
-          backEdges.push(edge);
-        } else {
-          nonBackEdges.push(edge);
-        }
-      });
-
-      // 构建分组
-      const edgesGroup: NodeEdgeGroups = [];
-
-      // 处理非回边
-      if (nonBackEdges.length > 0) {
-        if (targetInCycle) {
-          // 目标节点在循环中 → 按 branchHandle 分组
-          const branchGroups = this.groupEdgesByBranch(
-            nonBackEdges,
-            edgeIndex,
-            formatNodesMap,
-            isBranchNode
-          );
-          edgesGroup.push(...branchGroups);
-        } else {
-          // 目标节点不在循环中 → 所有非回边放在同一组
-          edgesGroup.push(nonBackEdges);
-        }
-      }
-
-      // 处理回边
-      if (backEdges.length > 0) {
-        // 回边按 branchHandle 分组
-        const branchGroups = this.groupEdgesByBranch(
-          backEdges,
-          edgeIndex,
-          formatNodesMap,
-          isBranchNode
-        );
-        edgesGroup.push(...branchGroups);
-      }
-
-      nodeEdgeGroupsMap.set(targetNode.nodeId, edgesGroup);
-    });
-
-    return nodeEdgeGroupsMap;
+  private sink?: ReturnType<typeof createUsageSink>;
+  async flushUsage() {
+    await this.sink?.flush();
   }
-
-  /**
-   * 按 branchHandle 分组边
-   */
-  private static groupEdgesByBranch(
-    edges: RuntimeEdgeItemType[],
-    edgeIndex: {
-      bySource: Map<string, RuntimeEdgeItemType[]>;
-      byTarget: Map<string, RuntimeEdgeItemType[]>;
-    },
-    nodesMap: Map<string, RuntimeNodeItemType>,
-    isBranchNode: (node: RuntimeNodeItemType) => boolean
-  ): RuntimeEdgeItemType[][] {
-    // 为每条边找到其 branchHandle
-    const edgeBranchMap = new Map<RuntimeEdgeItemType, string>();
-
-    edges.forEach((edge) => {
-      const branchHandle = this.findBranchHandle(edge, edgeIndex, nodesMap, isBranchNode);
-      edgeBranchMap.set(edge, branchHandle);
-    });
-
-    // 按 branchHandle 分组
-    const branchGroups = new Map<string, RuntimeEdgeItemType[]>();
-
-    edges.forEach((edge) => {
-      const handle = edgeBranchMap.get(edge)!;
-      if (!branchGroups.has(handle)) {
-        branchGroups.set(handle, []);
-      }
-      branchGroups.get(handle)!.push(edge);
-    });
-
-    return Array.from(branchGroups.values());
-  }
-
-  /**
-   * 找到边的 branchHandle
-   * 向上回溯，找到第一个分支节点的 sourceHandle
-   */
-  private static findBranchHandle(
-    edge: RuntimeEdgeItemType,
-    edgeIndex: {
-      bySource: Map<string, RuntimeEdgeItemType[]>;
-      byTarget: Map<string, RuntimeEdgeItemType[]>;
-    },
-    nodesMap: Map<string, RuntimeNodeItemType>,
-    isBranchNode: (node: RuntimeNodeItemType) => boolean
-  ): string {
-    const visited = new Set<string>();
-    const queue: Array<{ nodeId: string; handle?: string }> = [
-      { nodeId: edge.source, handle: edge.sourceHandle }
-    ];
-
-    while (queue.length > 0) {
-      const { nodeId, handle } = queue.shift()!;
-
-      if (visited.has(nodeId)) continue;
-      visited.add(nodeId);
-
-      const node = nodesMap.get(nodeId);
-      if (!node) continue;
-
-      // 如果当前节点是分支节点且有 handle，返回 handle
-      if (isBranchNode(node) && handle) {
-        return handle;
-      }
-
-      // 继续向上回溯
-      const inEdges = edgeIndex.byTarget.get(nodeId) || [];
-      for (const inEdge of inEdges) {
-        const sourceNode = nodesMap.get(inEdge.source);
-        if (!sourceNode) continue;
-
-        const newHandle = isBranchNode(sourceNode) ? inEdge.sourceHandle : handle;
-        queue.push({ nodeId: inEdge.source, handle: newHandle });
-      }
-    }
-
-    return 'common';
-  }
-
-  // 获取 node 的运行状态，根据 source edges
-  static getNodeRunStatus = ({
-    node,
-    nodeEdgeGroupsMap
-  }: {
-    node: RuntimeNodeItemType;
-    nodeEdgeGroupsMap: NodeEdgeGroupsMap;
-  }): 'run' | 'skip' | 'wait' => {
-    // 直接从 Map 获取预构建的边分组
-    const edgeGroups = nodeEdgeGroupsMap.get(node.nodeId);
-
-    // 没有输入边或无分组 → 入口节点
-    if (!edgeGroups || edgeGroups.length === 0) {
-      return 'run';
-    }
-
-    // check active（任意一组边满足条件即可运行）
-    // 每组边内: 至少有一个 active，且没有 waiting
-    if (
-      edgeGroups.some(
-        (group) =>
-          group.some((edge) => edge.status === 'active') &&
-          group.every((edge) => edge.status !== 'waiting')
-      )
-    ) {
-      return 'run';
-    }
-
-    // check skip（所有组的边都是 skipped 才跳过）
-    if (edgeGroups.every((group) => group.every((edge) => edge.status === 'skipped'))) {
-      return 'skip';
-    }
-
-    return 'wait';
-  };
 
   private usagePush(usages: ChatNodeUsageType[]) {
     if (this.closed) return;
     // 暂时只有 root runtime 需要 push usage，child 的统一给到 root 去推送
     if (this.isRootRuntime) {
       if (this.data.usageId) {
-        pushChatItemUsage({
-          teamId: this.data.runningUserInfo.teamId,
-          usageId: this.data.usageId,
-          nodeUsages: usages
-        });
+        this.sink ??= createUsageSink(this.data.runningUserInfo.teamId, this.data.usageId);
+        this.sink.push(usages);
       }
       if (this.data.concatUsage) {
         this.data.concatUsage(usages.reduce((sum, item) => sum + (item.totalPoints || 0), 0));
@@ -771,170 +513,165 @@ export class WorkflowQueue {
     this.chatNodeUsages = this.chatNodeUsages.concat(usages);
   }
 
-  /* ===== life circle ===== */
-  // Add active node to queue (if already in the queue, it will not be added again)
-  addActiveNode(nodeId: string, resumeDebugInteraction = false) {
-    if (this.closed || this.activeRunQueue.has(nodeId)) {
-      return;
-    }
-    if (resumeDebugInteraction) {
-      (this.debugResumeNodeIds ??= new Set()).add(nodeId);
-    }
-    this.activeRunQueue.add(nodeId);
-
-    // 非递归触发：如果没有正在处理，则启动处理循环
-    if (!this.processingActive) {
-      this.startProcessing();
-    }
-  }
-
-  // 迭代处理队列（替代递归的 processActiveNode）
-  private async startProcessing() {
-    // 防止重复启动
-    if (this.processingActive) {
-      return;
-    }
-
-    this.processingActive = true;
-    const workflowContext = getWorkflowContext();
-    const stopSignal = this.stopSignal;
-    let cleanupStopListener: (() => void) | undefined;
-
-    const stopAbortPromise = new Promise<'stop_aborted'>((resolveAbort) => {
-      if (this.isStopping(workflowContext)) {
-        resolveAbort('stop_aborted');
-        return;
-      }
-      if (!stopSignal) return;
-      const onAbort = () => resolveAbort('stop_aborted');
-      stopSignal.addEventListener('abort', onAbort, { once: true });
-      cleanupStopListener = () => stopSignal.removeEventListener('abort', onAbort);
-    });
-
-    try {
-      const runningNodePromises = new Set<Promise<unknown>>();
-
-      // 迭代循环替代递归
-      while (true) {
-        // 1. 收到停止信号后立即清空待运行与待跳过队列，等待已启动节点自行收敛或由叶子 1s 兜底脱钩。
-        if (this.isStopping(workflowContext)) {
-          this.activeRunQueue.clear();
-          this.skipNodeQueue.clear();
-          if (runningNodePromises.size === 0) {
-            break;
-          }
-
-          await Promise.race(runningNodePromises).catch((error) => {
-            if (error instanceof Error) {
-              logger.error('Workflow race error', { chatId: this.data.chatId, error });
-            }
-          });
-          continue;
-        }
-
-        // 检查结束条件
-        if (this.activeRunQueue.size === 0 && runningNodePromises.size === 0) {
-          if (this.isDebugMode) {
-            // 还没有可运行的入口时传播跳过状态，汇合节点才能在所有入边就绪后继续。
-            if (this.skipNodeQueue.size > 0 && this.getDebugEntryNodeIds().length === 0) {
-              await this.processSkipNodes();
-              continue;
-            } else {
-              break;
-            }
-          }
-
-          // 如果存在本轮新增暂停或尚未解决的兄弟 carryover 中断，冻结 skipNodeQueue 留待后续轮次合流处理。
-          const hasPendingSuspension =
-            this.suspendedPausedNodes.size > 0 || this.carryoverPausedNodes.size > 0;
-          if (this.skipNodeQueue.size > 0 && !hasPendingSuspension) {
-            await this.processSkipNodes();
-            continue;
-          } else {
-            break;
-          }
-        }
-
-        // 检查并发限制
-        if (this.activeRunQueue.size === 0 || runningNodePromises.size >= this.maxConcurrency) {
-          if (runningNodePromises.size > 0) {
-            // 当上一个节点运行结束或收到停止信号时，立即进入下一轮检查。
-            await Promise.race([
-              Promise.race(runningNodePromises).catch((error) => {
-                if (error instanceof Error) {
-                  logger.error('Workflow race error', { chatId: this.data.chatId, error });
-                }
-              }),
-              stopAbortPromise
-            ]);
-          } else {
-            // 理论上不应出现此情况，防御性退回到让出进程
-            await surrenderProcess();
-          }
-          continue;
-        }
-
-        // 处理下一个节点
-        const nodeId = this.activeRunQueue.keys().next().value;
-        const node = nodeId ? this.runtimeNodesMap.get(nodeId) : undefined;
-
-        if (nodeId) {
-          this.activeRunQueue.delete(nodeId);
-        }
-
-        if (node) {
-          // 不再递归调用，异步执行节点（不等待完成）
-          const nodePromise: Promise<unknown> = this.checkNodeCanRun(node)
-            .catch((error) => {
-              logger.error('Workflow node execution rejected unexpectedly', {
-                ...getWorkflowSource(this.data.runningAppInfo),
-                chatId: this.data.chatId,
-                nodeId: node.nodeId,
-                nodeName: node.name,
-                error
-              });
-            })
-            .finally(() => {
-              runningNodePromises.delete(nodePromise);
-            });
-          runningNodePromises.add(nodePromise);
-        }
-      }
-    } finally {
-      cleanupStopListener?.();
-      this.closed = true;
-      this.resolve(this);
-      this.processingActive = false;
-    }
-  }
-
-  private addSkipNode(node: RuntimeNodeItemType, skippedNodeIdList: Set<string>) {
-    // 保证一个node 只在queue里记录一次
-    const skipNodeSkippedNodeIdList =
-      this.skipNodeQueue.get(node.nodeId)?.skippedNodeIdList || new Set<string>();
-
-    const concatSkippedNodeIdList = new Set([...skippedNodeIdList, ...skipNodeSkippedNodeIdList]);
-
-    this.skipNodeQueue.set(node.nodeId, { node, skippedNodeIdList: concatSkippedNodeIdList });
-  }
-
-  // 迭代处理 skip 节点（每次只处理一个，然后返回主循环检查 active）
-  private async processSkipNodes() {
-    await surrenderProcess();
-    const skipItem = this.skipNodeQueue.values().next().value;
-    if (skipItem) {
-      this.skipNodeQueue.delete(skipItem.node.nodeId);
-      await this.checkNodeCanRun(skipItem.node, skipItem.skippedNodeIdList).catch((error) => {
-        if (error instanceof Error) {
-          logger.error('Workflow skip node run error', { error, nodeName: skipItem.node.name });
-        }
+  /** 根图、循环轮次和所有容器都从这里派发。断点只在所有在途回调收敛后生成。 */
+  async run(entryIds: string[]) {
+    const budget = this.runtimeControl.budget;
+    const running = new Set<Promise<void>>();
+    const abort = new AbortController();
+    this.stopSignal = this.stopSignal
+      ? AbortSignal.any([this.stopSignal, abort.signal])
+      : abort.signal;
+    const fail = (error: unknown) => {
+      if (this.halted) return;
+      this.halted = true;
+      if (error instanceof UserError) this.scheduleError = error;
+      const message = getErrText(error);
+      this.workflowRuntimeSummary.errorCount++;
+      this.workflowRuntimeSummary.errorText = message;
+      logger.warn('Workflow scheduling stopped', {
+        ...getWorkflowSource(this.data.runningAppInfo),
+        message,
+        blocked: this.workflowRuntimeSummary.blocked,
+        edgeId: error instanceof Error && 'edgeId' in error ? error.edgeId : undefined
       });
+    };
+    const hasPending = () =>
+      this.carryoverPausedNodes.size > 0 || this.suspendedPausedNodes.size > 0;
+    try {
+      // 旧断点缺少轮次和已消费的信号，不能从暂停节点重新播种。轻量 Agent 断点本身没有 DAG。
+      const cursor = this.priorSchedule;
+      if (
+        cursor
+          ? cursor.entries.some((id) => !this.runtimeNodesMap.has(id))
+          : this.hadPriorDagCursor || this.debugResumeNodeIds?.size
+      )
+        throw new UserError(workflowScheduleMessages.checkpointPlan);
+      const resume = this.getResumeDispatchNodeIds();
+      const selected = new Set(entryIds);
+      const entries = cursor?.entries ?? (resume.length ? resume : entryIds);
+      if (!cursor && !entries.length) {
+        if (this.isDebugMode) return;
+        throw new UserError(workflowScheduleMessages.missingEntry);
+      }
+      if (
+        !this.isDebugMode &&
+        !cursor &&
+        !resume.length &&
+        entries.length > 1 &&
+        this.data.runtimeNodes.filter(
+          (node) =>
+            selected.has(node.nodeId) &&
+            (node.flowNodeType === FlowNodeTypeEnum.workflowStart ||
+              node.flowNodeType === FlowNodeTypeEnum.pluginInput)
+        ).length > 1
+      )
+        throw new UserError(workflowScheduleMessages.duplicateEntry);
+      const plan = compileSchedule({
+        nodes: this.data.runtimeNodes,
+        edges: this.edgeIndex.controlEdges,
+        entries
+      });
+      const schedule = new WorkflowSchedule(entries, budget, (ids, carry) => {
+        const inputs = carry?.size
+          ? mergeNodeOutputs({
+              priorOutputs: [],
+              executedNodeIds: carry,
+              runtimeNodesMap: this.runtimeNodesMap
+            })
+          : undefined;
+        for (const id of ids) {
+          this.executedNodeIds.add(id);
+          for (const output of this.runtimeNodesMap.get(id)!.outputs) output.value = undefined;
+        }
+        return inputs;
+      });
+      this.schedule = schedule;
+      schedule.start(plan, cursor, {
+        debug: this.isDebugMode,
+        resumed: new Set(resume)
+      });
+      let iterations = 0;
+      while (!this.halted && !this.isStopping() && !budget.exhausted) {
+        if (++iterations % 512 === 0) await surrenderProcess();
+        const task = running.size < this.maxConcurrency ? schedule.next() : undefined;
+        if (!task) {
+          if (!running.size) break;
+          await Promise.race(running);
+          continue;
+        }
+        const id = task.cell.id;
+        const node = this.runtimeNodesMap.get(id)!;
+        if (this.carryoverPausedNodes.has(id)) continue;
+        if (this.isDebugMode && task.status === 'run' && !selected.delete(id)) {
+          this.debugNextStepCandidates.add(id);
+          continue;
+        }
+        // 调度额度先于业务步长检查，未获派发许可的任务不能扣业务步数。
+        schedule.countOperation();
+        // 根层交互待答时冻结由 skip 唤醒的任务。循环内部仍需完成本轮的信号归并。
+        if (
+          !this.isDebugMode &&
+          !task.frame.parent &&
+          task.status !== 'failed' &&
+          task.trigger === 'skipped' &&
+          hasPending() &&
+          !this.resumedNodeIds.has(id)
+        ) {
+          this.held.add(id);
+          continue;
+        }
+        if (task.status !== 'run') {
+          schedule.claim(task);
+          if (this.isDebugMode) this.debugNodeResponses[id] = { nodeId: id, type: 'skip' };
+          schedule.complete(task, new Set(), task.status === 'failed');
+          continue;
+        }
+        if (!consumeWorkflowBudgetStep(this.runtimeControl)) break;
+        schedule.claim(task);
+        const job = this.dispatch(node, task)
+          .catch((error) => {
+            fail(error);
+            abort.abort();
+          })
+          .finally(() => running.delete(job));
+        running.add(job);
+      }
+      if (
+        !this.halted &&
+        !budget.exhausted &&
+        !this.isStopping() &&
+        !hasPending() &&
+        !this.debugNextStepCandidates.size
+      ) {
+        const blocked = schedule.blocked();
+        if (blocked.length) {
+          this.workflowRuntimeSummary.blocked = blocked;
+          // 旁路节点的失败详情独立保留，不能吞掉另一个汇合点的缺边错误。
+          fail(new UserError(workflowScheduleMessages.blocked));
+        }
+      }
+    } catch (error) {
+      fail(error);
+      abort.abort();
+    } finally {
+      await Promise.allSettled(running);
+      if (budget.exhausted) fail(new UserError(budget.exhausted));
+      this.closed = true;
     }
   }
-
+  /** 在挂起游标保存完局部值之后，仅将已提交输出留给调用方。 */
+  releaseLocalOutputs() {
+    if (this.isDebugMode || !this.schedule) return;
+    for (const id of this.schedule.unpublished()) {
+      for (const output of this.runtimeNodesMap.get(id)!.outputs) output.value = undefined;
+    }
+  }
   /* ===== runtime ===== */
   /** 内联 MCP 在 ToolCall 可运行时才发现工具；并发入口共享同一次展开。 */
-  private async prepareInlineMcpToolSets(nodeId: string) {
+  private async prepareInlineMcpToolSets(
+    nodeId: string,
+    visibleMap: Map<string, RuntimeNodeItemType>
+  ) {
     const toolNodeIds = filterToolNodeIdByEdges({ nodeId, edges: this.data.runtimeEdges });
     await Promise.all(
       toolNodeIds.map(async (toolSetId) => {
@@ -958,7 +695,7 @@ export class WorkflowQueue {
               resolveReference: (reference) =>
                 getReferenceVariableValue({
                   value: reference,
-                  nodesMap: this.runtimeNodesMap,
+                  nodesMap: visibleMap,
                   variables: getWorkflowContext().variableContext.toRuntimeRecord()
                 })
             });
@@ -993,7 +730,7 @@ export class WorkflowQueue {
 
   private async nodeRunWithActive(
     node: RuntimeNodeItemType,
-    options: { allowResumeScope: boolean }
+    options: { allowResumeScope: boolean; task: ScheduledNode }
   ): Promise<{
     node: RuntimeNodeItemType;
     runStatus: 'run';
@@ -1021,11 +758,25 @@ export class WorkflowQueue {
       if (node.showStatus && !isInsideToolCall(this.runtimeControl)) {
         getWorkflowContext().workflowStreamResponse?.(workflowSseEvent.flowNodeStatus(node.name));
       }
-      const startTime = Date.now();
+      let startTime = Date.now();
+      // 隔离并行循环未发布的值。上轮回边的值仅覆盖当前消费者的引用视图。
+      const hidden = this.schedule!.unpublished(options.task);
+      const feedback = this.schedule!.feedbackInputs(options.task);
+      const scoped = hidden.size || feedback.size;
+      const visibleNodes = scoped
+        ? this.data.runtimeNodes.map((n) => {
+            const inputs = feedback.get(n.nodeId);
+            if (!inputs && !hidden.has(n.nodeId)) return n;
+            return { ...n, outputs: n.outputs.map((o) => ({ ...o, value: inputs?.get(o.key) })) };
+          })
+        : this.data.runtimeNodes;
+      const visibleMap = scoped
+        ? new Map(visibleNodes.map((n) => [n.nodeId, n]))
+        : this.runtimeNodesMap;
       // get node running params
       const params = getWorkflowNodeRunParams({
         node,
-        runtimeNodesMap: this.runtimeNodesMap,
+        runtimeNodesMap: visibleMap,
         variableState: getWorkflowContext().variableContext,
         chatConfig: this.data.chatConfig,
         isDebugMode: this.isDebugMode,
@@ -1048,7 +799,9 @@ export class WorkflowQueue {
             parentStreamResponse(eventParams);
           }
         : undefined;
+      const nodeResponseActivity = createWorkflowNodeResponseActivity();
       const gatedNodeResponseSink = workflowContext.nodeResponseSink.getChildContext({
+        activity: nodeResponseActivity,
         isBlocked: () => nodeDetached || this.closed
       });
       // 为节点派生独立断点作用域：仅允许本轮显式恢复的 mid_node 节点读取旧断点，
@@ -1058,6 +811,14 @@ export class WorkflowQueue {
       });
       // 旧实现通过节点 props 捕获预算；现在由节点 Context 保留同一时机的快照。
       // Debug 队列只控制当前层，节点启动的子流程仍按 test 模式执行。
+      // 变量更新节点先写入副本，成功时只提交实际变化的键。并发写同键由后提交者覆盖。
+      const updates =
+        node.flowNodeType === FlowNodeTypeEnum.variableUpdate
+          ? new WorkflowRunStateSnapshot({
+              variableContext: workflowContext.variableContext,
+              workflowStreamResponse: gatedNodeStreamResponse
+            })
+          : undefined;
       const nodeContext = workflowContext.getChildContext({
         runtimeControl: {
           ...this.runtimeControl,
@@ -1065,7 +826,8 @@ export class WorkflowQueue {
         },
         stopSignal: this.stopSignal,
         childSchedulerTracker: nodeChildTracker,
-        workflowStreamResponse: gatedNodeStreamResponse,
+        ...(updates ? { variableContext: updates.variableContext } : {}),
+        workflowStreamResponse: updates?.workflowStreamResponse ?? gatedNodeStreamResponse,
         nodeResponseSink: gatedNodeResponseSink,
         checkpointContext: nodeCheckpointContext
       });
@@ -1098,8 +860,8 @@ export class WorkflowQueue {
         histories: this.data.histories,
         retainDatasetCite: this.data.retainDatasetCite,
         node,
-        runtimeNodes: this.data.runtimeNodes,
-        runtimeNodesMap: this.runtimeNodesMap,
+        runtimeNodes: visibleNodes,
+        runtimeNodesMap: visibleMap,
         runtimeEdges: this.data.runtimeEdges,
         params,
         ...(this.isDebugMode && { isDebugMode: true }),
@@ -1109,7 +871,7 @@ export class WorkflowQueue {
       // run module
       const collectedModerationRecords: NodeModerationRecordType[] = [];
       let detachedByStopGrace = false;
-      const dispatchRes: NodeResponseType = await (async () => {
+      const dispatchRes: NodeResponseType = await (async (): Promise<NodeResponseType> => {
         if (callbackMap[node.flowNodeType]) {
           const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
           const errorHandleId = getHandleId({
@@ -1119,24 +881,47 @@ export class WorkflowQueue {
           });
 
           try {
-            const raceResult = await raceWithLeafStopGrace({
-              task: async () => {
-                if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
-                  await this.prepareInlineMcpToolSets(node.nodeId);
-                }
-                return await runWithNodeModerationContext(
-                  collectedModerationRecords,
-                  async () =>
-                    (await runWithContext(nodeContext, () =>
-                      callbackMap[node.flowNodeType](dispatchData)
-                    )) as NodeResponseType
-                );
-              },
+            const concurrencyResult = await runWithWorkflowLeafConcurrency({
+              limiter: getWorkflowLeafConcurrencyLimiter(this.runtimeControl),
               stopSignal: this.stopSignal,
               checkIsStopping: workflowContext.checkIsStopping,
               childTracker: nodeChildTracker,
-              graceMs: this.leafStopGraceMs
+              task: () => {
+                startTime = Date.now();
+                return raceWithLeafStopGrace({
+                  task: async () => {
+                    if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
+                      await this.prepareInlineMcpToolSets(node.nodeId, visibleMap);
+                      if (this.isStopping()) return {};
+                      // 隔离视图在工具发现前生成，展开后同步替换工具节点并保留已屏蔽的局部值。
+                      if (scoped) {
+                        dispatchData.runtimeNodes = this.data.runtimeNodes.map(
+                          (n) => visibleMap.get(n.nodeId) ?? n
+                        );
+                        dispatchData.runtimeNodesMap = new Map(
+                          dispatchData.runtimeNodes.map((n) => [n.nodeId, n])
+                        );
+                      }
+                    }
+                    return await runWithNodeModerationContext(
+                      collectedModerationRecords,
+                      async () =>
+                        (await runWithContext(nodeContext, () =>
+                          callbackMap[node.flowNodeType](dispatchData)
+                        )) as NodeResponseType
+                    );
+                  },
+                  stopSignal: this.stopSignal,
+                  checkIsStopping: workflowContext.checkIsStopping,
+                  childTracker: nodeChildTracker,
+                  graceMs: this.leafStopGraceMs
+                });
+              }
             });
+            if (concurrencyResult.status === 'aborted') {
+              return {};
+            }
+            const raceResult = concurrencyResult.value;
             if (raceResult.status === 'detached') {
               nodeDetached = true;
               detachedByStopGrace = true;
@@ -1151,10 +936,12 @@ export class WorkflowQueue {
             }
             const result = raceResult.value;
             // 原始异常缺少故障详情时补展示文本；错误分支的数据不参与异常判定。
+            // 若节点未返回外层 responseData 且已在当前层发布可见错误响应（如平铺对话 Agent 的主模型调用失败），不再重复合成空壳节点响应。
             if (
               Object.hasOwn(result, 'rawError') &&
               result.responseData?.error === undefined &&
-              result.responseData?.errorText === undefined
+              result.responseData?.errorText === undefined &&
+              (result.responseData !== undefined || !nodeResponseActivity.hasPublishedErrorResponse)
             ) {
               result.responseData = {
                 ...result.responseData,
@@ -1224,11 +1011,15 @@ export class WorkflowQueue {
             return {
               rawError: error,
               error: { [NodeOutputKeyEnum.errorText]: errorText },
-              [DispatchNodeResponseKeyEnum.nodeResponse]: {
-                // 列表预览投影与分享树裁剪只保留轻量的 errorText，调度层统一写 errorText，不再写历史兼容字段 error。
-                errorText,
-                ...(node.catchError ? { errorCaptured: true } : {})
-              },
+              ...(!nodeResponseActivity.hasPublishedErrorResponse
+                ? {
+                    [DispatchNodeResponseKeyEnum.nodeResponse]: {
+                      // 列表预览投影与分享树裁剪只保留轻量的 errorText，调度层统一写 errorText，不再写历史兼容字段 error。
+                      errorText,
+                      ...(node.catchError ? { errorCaptured: true } : {})
+                    }
+                  }
+                : {}),
               [DispatchNodeResponseKeyEnum.skipHandleId]: skipHandleId
             };
           }
@@ -1325,9 +1116,16 @@ export class WorkflowQueue {
           dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] = undefined;
-          dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] = sanitizeModeratedToolNodeResponse(
-            (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
-          );
+          // 当前层已发布可见错误响应且无外层 nodeResponse 时，不额外虚构空壳 toolRes 响应。
+          if (
+            preCheckNodeResponse !== undefined ||
+            !nodeResponseActivity.hasPublishedErrorResponse
+          ) {
+            dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] =
+              sanitizeModeratedToolNodeResponse(
+                (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
+              );
+          }
           nodeSummary.mergeNodeSummary({
             hasModerationBlock: true,
             hasToolResultModerated: true
@@ -1438,10 +1236,18 @@ export class WorkflowQueue {
           [DispatchNodeResponseKeyEnum.nodeResponse]: formatCurrentNodeResponse
         }
       });
+      if (updates) {
+        if (
+          stepStatus === 'ok' &&
+          !dispatchRes.error &&
+          !this.isStopping() &&
+          !this.runtimeControl.budget.exhausted
+        )
+          await updates.commit();
+        else updates.discard();
+      }
       const currentNodeError =
         formatCurrentNodeResponse?.errorText ?? formatCurrentNodeResponse?.error;
-      // 仅本轮原始异常参与分类；展示文本不用于重建用户错误身份。
-      const isUserConfigFailure = isUserConfigError(dispatchRes.rawError);
 
       // Queue 只合并 callback 主动贡献的增量；所有 nodeResponse
       // 均交给当前 workflow 的 sink scope 统一提取 summary。
@@ -1471,7 +1277,7 @@ export class WorkflowQueue {
       if (
         dispatchRes.data &&
         !dispatchRes.error &&
-        currentNodeError === undefined &&
+        stepStatus === 'ok' &&
         !this.isStopping(workflowContext)
       ) {
         node.outputs.forEach((item) => {
@@ -1495,17 +1301,17 @@ export class WorkflowQueue {
         usage: nodeUsage
       });
 
-      // Error
-      if (currentNodeError !== undefined) {
-        if (stepSpan && !isUserConfigFailure) {
+      // 与指标共用 stepStatus 三态口径：系统异常记 ERROR，正常记 OK，user_error 保持 UNSET 避免污染告警。
+      if (stepSpan) {
+        if (stepStatus === 'error') {
           stepSpan.setAttribute('fastgpt.workflow.step.error', true);
           stepSpan.setStatus({
             code: SpanStatusCode.ERROR,
-            message: String(currentNodeError)
+            message: String(currentNodeError ?? preModerationErrorCandidate)
           });
+        } else if (stepStatus === 'ok') {
+          stepSpan.setStatus({ code: SpanStatusCode.OK });
         }
-      } else if (stepSpan) {
-        stepSpan.setStatus({ code: SpanStatusCode.OK });
       }
 
       // 统一日志只读取节点返回的原始 Error；responseData 的文本仅用于展示和流程控制。
@@ -1531,6 +1337,8 @@ export class WorkflowQueue {
         nodeResponseId,
         result: {
           ...dispatchResponse,
+          // 容器可以只回传子图失败详情，不重复上报原始异常。在 sink 移除详情前固定调度结果。
+          failed: !node.catchError && stepStatus !== 'ok',
           // 当前层 response 已由 sink scope 写入共享 summary；这里只把 callback
           // 的显式增量交给 queue，避免 response token/control 重复累计。
           workflowRuntimeSummary: mergedWorkflowRuntimeSummary,
@@ -1612,22 +1420,6 @@ export class WorkflowQueue {
       }
     });
   }
-  private nodeRunWithSkip(node: RuntimeNodeItemType): {
-    node: RuntimeNodeItemType;
-    runStatus: 'skip';
-    result: NodeResponseCompleteType;
-  } {
-    // Set target edges status to skipped
-    const targetEdges = this.data.runtimeEdges.filter((item) => item.source === node.nodeId);
-
-    return {
-      node,
-      runStatus: 'skip',
-      result: {
-        [DispatchNodeResponseKeyEnum.skipHandleId]: targetEdges.map((item) => item.sourceHandle)
-      }
-    };
-  }
   private async checkTeamBlance(): Promise<NodeResponseCompleteType | undefined> {
     try {
       await checkTeamAIPoints(this.data.runningUserInfo.teamId);
@@ -1645,8 +1437,7 @@ export class WorkflowQueue {
       }
     }
   }
-  /* Check node run/skip or wait */
-  private async checkNodeCanRun(node: RuntimeNodeItemType, skippedNodeIdList = new Set<string>()) {
+  private async dispatch(node: RuntimeNodeItemType, task: ScheduledNode) {
     /* Store special response field  */
     const pushStore = ({
       answerText,
@@ -1721,94 +1512,8 @@ export class WorkflowQueue {
         this.data.histories = rewriteHistories;
       }
     };
-    /* Pass the output of the node, to get next nodes and update edge status */
-    const nodeOutput = (
-      node: RuntimeNodeItemType,
-      result: NodeResponseCompleteType
-    ): {
-      nextStepActiveNodes: RuntimeNodeItemType[];
-      nextStepSkipNodes: RuntimeNodeItemType[];
-    } => {
-      const concatData: Record<string, any> = {
-        ...(result.data ?? {}),
-        ...(result.error ?? {})
-      };
-
-      // Assign the output value to the next node
-      node.outputs.forEach((outputItem) => {
-        // 每次完成执行都以本次 data/error 为准；缺失输出清为 undefined，避免循环/恢复读取旧值。
-        outputItem.value = concatData[outputItem.key];
-      });
-
-      // Get next source edges and update status
-      const skipHandleId = result[DispatchNodeResponseKeyEnum.skipHandleId] || [];
-
-      const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
-
-      // update edge status
-      targetEdges.forEach((edge) => {
-        if (skipHandleId.includes(edge.sourceHandle)) {
-          edge.status = 'skipped';
-        } else {
-          edge.status = 'active';
-        }
-      });
-
-      // 同时可以去重
-      const nextStepActiveNodesMap = new Map<string, RuntimeNodeItemType>();
-      const nextStepSkipNodesMap = new Map<string, RuntimeNodeItemType>();
-      targetEdges.forEach((edge) => {
-        const targetNode = this.runtimeNodesMap.get(edge.target);
-        if (!targetNode) return;
-
-        if (edge.status === 'active') {
-          nextStepActiveNodesMap.set(targetNode.nodeId, targetNode);
-        } else if (edge.status === 'skipped') {
-          nextStepSkipNodesMap.set(targetNode.nodeId, targetNode);
-        }
-      });
-
-      return {
-        nextStepActiveNodes: Array.from(nextStepActiveNodesMap.values()),
-        nextStepSkipNodes: Array.from(nextStepSkipNodesMap.values())
-      };
-    };
-
-    // 已处于挂起或兄弟 carryover 态的节点本轮不再重复调度。
-    if (this.carryoverPausedNodes.has(node.nodeId) || this.suspendedPausedNodes.has(node.nodeId)) {
-      return;
-    }
-
-    if (this.isStopping()) {
-      logger.warn('Workflow stopped', {
-        ...getWorkflowSource(this.data.runningAppInfo),
-        nodeId: node.nodeId,
-        nodeName: node.name
-      });
-      return;
-    }
-
-    /** 在确定执行或跳过时同步校验并按实际成本扣减一次共享预算，阻断并发分支共享最后一步或跳过节点双扣。 */
-    const tryConsumeStep = (cost: number): boolean => {
-      if (consumeWorkflowBudgetStep(this.runtimeControl, cost)) return true;
-      logger.error('Workflow max run times reached', {
-        ...getWorkflowSource(this.data.runningAppInfo)
-      });
-      this.workflowRuntimeSummary.errorCount += 1;
-      if (!this.workflowRuntimeSummary.errorText) {
-        this.workflowRuntimeSummary.errorText = 'Workflow execution step budget exhausted';
-      }
-      return false;
-    };
-
-    // 恢复派发或调试续跑节点已在暂停时就绪；并行回路更新的边不应阻止这一次续跑。
     const isResumedNode = this.resumedNodeIds.delete(node.nodeId);
     const isDebugResumedNode = Boolean(this.debugResumeNodeIds?.delete(node.nodeId));
-    const status =
-      isResumedNode || isDebugResumedNode
-        ? 'run'
-        : WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap: this.nodeEdgeGroupsMap });
-
     const priorPaused = this.dispatchedPausedNodes.get(node.nodeId);
     const isPreExecuteResume = priorPaused?.entryMode === 'pre_execute';
     const allowResumeScope =
@@ -1822,96 +1527,34 @@ export class WorkflowQueue {
       this.consumedDebugResumeNodes.add(node.nodeId);
     }
 
-    const incomingEdges = this.edgeIndex.byTarget.get(node.nodeId) ?? [];
     const preRunIncomingEdgeStates: SparseEdgeStateMap = {};
-    const debugIncomingStates =
-      this.isDebugMode && status === 'run'
-        ? incomingEdges.map((edge) => ({ edge, status: edge.status }))
-        : undefined;
-    if (status === 'run') {
-      for (const edge of incomingEdges) {
-        if (edge.status === 'active' || edge.status === 'skipped') {
-          preRunIncomingEdgeStates[encodeEdgeStateKey(edge)] = edge.status;
-        }
-      }
-      if (
-        Object.keys(preRunIncomingEdgeStates).length === 0 &&
-        priorPaused &&
-        Object.keys(priorPaused.consumedIncomingEdges).length > 0
-      ) {
-        Object.assign(preRunIncomingEdgeStates, priorPaused.consumedIncomingEdges);
+    for (const input of task.cell.inputs) {
+      const status = task.frame.slots.get(input.id);
+      if (input.edge && (status === 'active' || status === 'skipped')) {
+        preRunIncomingEdgeStates[encodeEdgeStateKey(input.edge)] = status;
+        if (this.isDebugMode) this.debugPausedEdgeStatuses.set(input.edge, status);
       }
     }
-
-    const nodeRunResult = await (async () => {
-      if (status === 'run') {
-        if (!tryConsumeStep(1)) return;
-        // All source edges status to waiting
-        this.data.runtimeEdges.forEach((item) => {
-          if (item.target === node.nodeId) {
-            item.status = 'waiting';
-          }
-        });
-
-        const blanceCheckResult = await this.checkTeamBlance();
-        if (blanceCheckResult) {
-          return {
-            node,
-            runStatus: 'pause' as const,
-            result: blanceCheckResult
-          };
-        }
-
-        logger.debug('dispatchWorkFlow node run with active', { nodeName: node.name });
-        return this.nodeRunWithActive(node, { allowResumeScope });
-      }
-      if (status === 'skip' && !skippedNodeIdList.has(node.nodeId)) {
-        if (!tryConsumeStep(0.1)) return;
-        // All skip source edges status to waiting
-        this.data.runtimeEdges.forEach((item) => {
-          if (item.target === node.nodeId) {
-            item.status = 'waiting';
-          }
-        });
-
-        skippedNodeIdList.add(node.nodeId);
-        logger.debug('dispatchWorkFlow node run with skip', { nodeName: node.name });
-        return this.nodeRunWithSkip(node);
-      }
-    })();
-
-    if (!nodeRunResult || this.closed) return;
-
-    // 停止信号生效后，仅保留已完成/截断节点产生的对话输出与统计，不再激活任何后续连线、交互或跳过分支。
-    if (this.isStopping()) {
+    if (!Object.keys(preRunIncomingEdgeStates).length && priorPaused)
+      Object.assign(preRunIncomingEdgeStates, priorPaused.consumedIncomingEdges);
+    const checked = await raceWithAbortSignal(this.checkTeamBlance(), this.stopSignal);
+    if (checked.aborted || this.closed || this.isStopping()) return;
+    const balance = checked.value;
+    const nodeRunResult = balance
+      ? { node, runStatus: 'pause' as const, result: balance }
+      : await this.nodeRunWithActive(node, { allowResumeScope, task });
+    if (this.closed) return;
+    if (this.isStopping() || this.halted || this.runtimeControl.budget.exhausted) {
       pushStore(nodeRunResult.result);
       return;
     }
-
-    // Store debug data（interactiveResponse 在下方转为扁平 ClientInteractiveCard 后填充）
     if (this.isDebugMode) {
-      const currentDebugResponse = this.debugNodeResponses[node.nodeId];
-      if (status === 'run') {
-        const response = nodeRunResult.result[DispatchNodeResponseKeyEnum.nodeResponse];
-        this.debugNodeResponses[node.nodeId] = {
-          ...currentDebugResponse,
-          nodeId: node.nodeId,
-          type: 'run',
-          ...(response ? { response } : {})
-        };
-      } else if (status === 'skip') {
-        const response = nodeRunResult.result[DispatchNodeResponseKeyEnum.nodeResponse];
-        this.debugNodeResponses[node.nodeId] = {
-          ...currentDebugResponse,
-          nodeId: node.nodeId,
-          type: 'skip',
-          ...(response ? { response } : {})
-        };
-      }
-    }
-    // 如果一个节点 active 运行了，则需要把它从 skip queue 里删除
-    if (status === 'run') {
-      this.skipNodeQueue.delete(node.nodeId);
+      const response = nodeRunResult.result[DispatchNodeResponseKeyEnum.nodeResponse];
+      this.debugNodeResponses[node.nodeId] = {
+        nodeId: node.nodeId,
+        type: 'run',
+        ...(response ? { response } : {})
+      };
     }
 
     // 先累计本节点执行产生的对话回复、运行次数、记忆与摘要；暂停节点不激活下游出边，防止并行合流提前触发。
@@ -2002,9 +1645,6 @@ export class WorkflowQueue {
 
       if (this.isDebugMode) {
         (this.debugPausedNodeIds ??= new Set()).add(node.nodeId);
-        for (const { edge, status: edgeStatus } of debugIncomingStates ?? []) {
-          this.debugPausedEdgeStatuses.set(edge, edgeStatus);
-        }
         const sortedNodeInterrupts = sortPendingInterrupts(nodeInterrupts);
         if (sortedNodeInterrupts[0] && this.debugNodeResponses[node.nodeId]) {
           this.debugNodeResponses[node.nodeId].interactiveResponse =
@@ -2030,38 +1670,12 @@ export class WorkflowQueue {
       }
     }
 
-    /*
-      特殊情况：
-      通过 skipEdges 可以判断是运行了分支节点。
-      由于分支节点，可能会实现递归调用（skip 连线往前递归）
-      需要把分支节点也加入到已跳过的记录里，可以保证递归 skip 运行时，至多只会传递到当前分支节点，不会影响分支后的内容。
-    */
-    const skipEdges = (nodeRunResult.result[DispatchNodeResponseKeyEnum.skipHandleId] ||
-      []) as string[];
-    if (skipEdges && skipEdges?.length > 0) {
-      skippedNodeIdList.add(node.nodeId);
-    }
-
-    // Update the node output at the end of the run and get the next nodes
-    const { nextStepActiveNodes, nextStepSkipNodes } = nodeOutput(
-      nodeRunResult.node,
-      nodeRunResult.result
-    );
-
-    nextStepSkipNodes.forEach((nextNode) => {
-      this.addSkipNode(nextNode, skippedNodeIdList);
-    });
-
-    if (this.isDebugMode) {
-      // 汇合最后一条入边也可能被跳过，此时仍要检查其余已激活的入边。
-      for (const nextNode of [...nextStepActiveNodes, ...nextStepSkipNodes]) {
-        this.debugNextStepCandidates.add(nextNode);
-      }
-    } else {
-      nextStepActiveNodes.forEach((nextNode) => {
-        this.addActiveNode(nextNode.nodeId);
-      });
-    }
+    const result = nodeRunResult.result;
+    const values: Record<string, unknown> = { ...result.data, ...result.error };
+    for (const output of node.outputs) output.value = values[output.key];
+    // 主动选择业务错误分支不构成异常。未捕获的真实失败不能被另一条 active 入边覆盖。
+    const failed = result.failed === true;
+    this.schedule!.complete(task, new Set(result.skipHandleId ?? []), failed);
   }
 
   /**
@@ -2071,6 +1685,7 @@ export class WorkflowQueue {
    *   仅在根运行时向客户端发射扁平 ClientInteractiveCard SSE 并经 attachClientInteractiveCard 挂载到回复列表。
    */
   finalizeSuspension(): WorkflowSuspendResult | undefined {
+    if (this.halted) return;
     const finalPausedNodes: Record<string, PausedNodeCursor> = {
       ...Object.fromEntries(this.carryoverPausedNodes),
       ...Object.fromEntries(this.suspendedPausedNodes)
@@ -2112,6 +1727,9 @@ export class WorkflowQueue {
       );
     }
 
+    // 同优先级并行入口按节点 ID 决定首卡，避免回调完成时序影响用户看到的问题。
+    // 相同入口内保留子图或 Agent 的既定顺序，欠费卡仍由公共排序优先处理。
+    combinedInterrupts.sort((a, b) => a.rootEntryNodeId.localeCompare(b.rootEntryNodeId, 'en'));
     const finalInterrupts = sortPendingInterrupts(combinedInterrupts);
 
     if (finalInterrupts.length === 0) {
@@ -2137,13 +1755,13 @@ export class WorkflowQueue {
       !finalInterrupts[0].parentToolCallId &&
       singlePausedNode?.flowNodeType === FlowNodeTypeEnum.agent &&
       (this.edgeIndex.bySource.get(singlePausedNode.nodeId)?.length ?? 0) === 0 &&
-      this.skipNodeQueue.size === 0 &&
+      this.held.size === 0 &&
       this.carryoverPausedNodes.size === 0 &&
       hasOnlyWorkflowStartOutputs;
 
     if (!this.isDebugMode && !isLightweightRootAgentAsk) {
       const edgeStates: SparseEdgeStateMap = {};
-      for (const edge of filterWorkflowEdges(this.data.runtimeEdges)) {
+      for (const edge of this.edgeIndex.controlEdges) {
         if (edge.status === 'active' || edge.status === 'skipped') {
           edgeStates[encodeEdgeStateKey(edge)] = edge.status;
         }
@@ -2155,16 +1773,12 @@ export class WorkflowQueue {
         runtimeNodesMap: this.runtimeNodesMap
       });
 
-      const skipNodeQueue = Array.from(this.skipNodeQueue.values()).map((item) => ({
-        id: item.node.nodeId,
-        skippedNodeIdList: Array.from(item.skippedNodeIdList)
-      }));
-
       this.checkpointContext.writeDagCursor({
         pausedNodes: finalPausedNodes,
         edgeStates,
         nodeOutputs,
-        skipNodeQueue
+        skipNodeQueue: [...this.held].map((id) => ({ id, skippedNodeIdList: [] })),
+        schedule: this.schedule?.snapshot()
       });
     }
 
@@ -2208,7 +1822,6 @@ export class WorkflowQueue {
         value.skills?.length ||
         value.interactive ||
         value.plan ||
-        value.planStatus ||
         value.agentPlanUpdate ||
         value.agentAsk ||
         value.contextCheckpoint ||
@@ -2266,20 +1879,6 @@ export class WorkflowQueue {
     this.chatAssistantResponse = cleaned;
   }
 
-  /** 调试复用正常调度的汇合判定，已暂停的交互节点保留为续跑入口。 */
-  private getDebugEntryNodeIds(): string[] {
-    const entryNodeIds = new Set(this.debugPausedNodeIds);
-    for (const node of this.debugNextStepCandidates) {
-      if (
-        WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap: this.nodeEdgeGroupsMap }) ===
-        'run'
-      ) {
-        entryNodeIds.add(node.nodeId);
-      }
-    }
-    return [...entryNodeIds];
-  }
-
   /** 调试模式只回填暂停节点已消费的入边；同一步新产生的边状态优先。 */
   private getMemoryEdgesForResume(entryNodeIds?: Iterable<string>): RuntimeEdgeItemType[] {
     const resumeNodeIds = new Set(entryNodeIds);
@@ -2294,17 +1893,20 @@ export class WorkflowQueue {
   }
 
   getDebugResponse(): WorkflowDebugResponse {
-    const entryNodeIds = this.isDebugMode ? this.getDebugEntryNodeIds() : [];
+    const entryNodeIds =
+      this.isDebugMode && !this.halted
+        ? [...new Set([...(this.debugPausedNodeIds ?? []), ...this.debugNextStepCandidates])]
+        : [];
 
     return {
+      ...(this.isDebugMode && this.halted
+        ? { scheduleError: this.workflowRuntimeSummary.errorText }
+        : {}),
       memoryEdges: this.getMemoryEdgesForResume(this.debugPausedNodeIds),
       memoryNodes: Array.from(this.runtimeNodesMap.values()),
       entryNodeIds,
       nodeResponses: this.debugNodeResponses,
-      skipNodeQueue: Array.from(this.skipNodeQueue.values()).map((item) => ({
-        id: item.node.nodeId,
-        skippedNodeIdList: Array.from(item.skippedNodeIdList)
-      }))
+      ...(entryNodeIds.length ? { schedule: this.schedule?.snapshot() } : {})
     };
   }
 }

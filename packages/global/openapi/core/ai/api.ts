@@ -1,6 +1,7 @@
 import { ChatGenerateStatusReadSchema, ChatIdSchema } from '../../../core/chat/schema';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import z from 'zod';
+import { strictEnum } from '../../../common/zod/enum';
 import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
 import { createOutLinkChatTargetQuerySchema, transformChatAuthTargetInput } from '../chat/api';
 import { OutLinkChatAuthQuerySchema } from '../../../support/permission/chat';
@@ -79,7 +80,9 @@ export type LLMRequestRecordSchemaType = z.infer<typeof LLMRequestRecordSchema>;
  * ============================================================================ */
 
 export const ChatMessageSchema = z.object({
-  role: z.enum(['user', 'assistant', 'system', 'tool', 'function']).meta({
+  role: strictEnum(['user', 'assistant', 'system', 'tool', 'function'] as const, {
+    reason: 'OpenAI 风格对话消息角色为协议入参强校验边界，拒绝非法角色进入模型调用链'
+  }).meta({
     example: 'user',
     description: '消息角色'
   }),

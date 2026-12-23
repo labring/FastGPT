@@ -214,6 +214,97 @@ describe('multipleStore', () => {
   });
 });
 
+describe('resolveMultipleFormData', () => {
+  const sendMultipart = async (buildForm: (form: FormData) => void) => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-multer-multi-'));
+    const originalStorage = multer._storage;
+    let sequence = 0;
+    multer._storage = multerLibrary.diskStorage({
+      destination: temporary,
+      filename: (_req, _file, done) => done(null, `multi-${sequence++}.png`)
+    });
+    const server = http.createServer(async (request, response) => {
+      try {
+        const result = await multer.resolveMultipleFormData({ request });
+        result.fileMetadata.forEach((file) => fs.rmSync(file.path, { force: true }));
+        response.end(JSON.stringify({ data: result.data, count: result.fileMetadata.length }));
+      } catch (error) {
+        response.statusCode = 400;
+        response.end(JSON.stringify({ error: String(error) }));
+      }
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const form = new FormData();
+      form.append('file', new Blob(['img']), 'cat.png');
+      buildForm(form);
+      const response = await fetch(url, { method: 'POST', body: form });
+      expect(response.status).toBe(200);
+      return await response.json();
+    } finally {
+      multer._storage = originalStorage;
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  };
+
+  it('parses plain multipart fields when data JSON is absent', async () => {
+    const result = await sendMultipart((form) => {
+      form.append('datasetId', 'ds-1');
+      form.append('collectionName', 'Plain images');
+    });
+
+    expect(result).toEqual({
+      data: { datasetId: 'ds-1', collectionName: 'Plain images' },
+      count: 1
+    });
+  });
+
+  it('merges plain multipart fields with data JSON while giving data priority', async () => {
+    const result = await sendMultipart((form) => {
+      form.append('datasetId', 'ds-plain');
+      form.append('collectionName', 'Plain name');
+      form.append('extraField', 'keep');
+      form.append('data', JSON.stringify({ collectionName: 'JSON name', parentId: 'parent-1' }));
+    });
+
+    expect(result).toEqual({
+      data: {
+        datasetId: 'ds-plain',
+        collectionName: 'JSON name',
+        extraField: 'keep',
+        parentId: 'parent-1'
+      },
+      count: 1
+    });
+  });
+
+  it.each(['null', '[]', '123', '{invalid-json'])(
+    'falls back safely when data JSON is %s',
+    async (rawData) => {
+      const withPlainField = await sendMultipart((form) => {
+        form.append('datasetId', 'ds-fallback');
+        form.append('data', rawData);
+      });
+      expect(withPlainField).toEqual({
+        data: { datasetId: 'ds-fallback' },
+        count: 1
+      });
+
+      const withoutPlainFields = await sendMultipart((form) => {
+        form.append('data', rawData);
+      });
+      expect(withoutPlainFields).toEqual({
+        data: {},
+        count: 1
+      });
+    }
+  );
+});
+
 describe('clearDiskTempFiles', () => {
   let tmpDir: string;
 

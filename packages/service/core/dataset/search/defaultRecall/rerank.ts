@@ -72,6 +72,7 @@ export const reRankSearchResults = async ({
   rerankWeight,
   rerankCandidateNum,
   teamId,
+  throwOnError = false,
   stopSignal
 }: {
   usingReRank: boolean;
@@ -81,6 +82,8 @@ export const reRankSearchResults = async ({
   rerankWeight: number;
   rerankCandidateNum?: number;
   teamId: string;
+  /** 跨 Embedding 联合检索强制重排：有文本候选时重排异常必须向上传播，禁止静默降级为未重排结果。 */
+  throwOnError?: boolean;
   stopSignal?: AbortSignal;
 }): Promise<{
   results: SearchDataResponseItemType[];
@@ -144,10 +147,18 @@ export const reRankSearchResults = async ({
           inputTokens,
           usingReRank: true
         };
-      } catch {
-        if (!stopSignal?.aborted) {
-          recordFallback();
+      } catch (error) {
+        if (stopSignal?.aborted) {
+          return {
+            results: textRecallResults,
+            inputTokens: 0,
+            usingReRank: false
+          };
         }
+        if (throwOnError) {
+          throw error;
+        }
+        recordFallback();
         return {
           results: textRecallResults,
           inputTokens: 0,

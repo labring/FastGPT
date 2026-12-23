@@ -37,7 +37,6 @@ export type DebugDataType = {
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
   entryNodeIds: string[];
-  skipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
 
   variables: Record<string, any>;
   history?: ChatItemMiniType[];
@@ -121,7 +120,6 @@ export const createWorkflowDebugData = ({
     entryNodeIds: runtimeNodes
       .filter((node) => node.nodeId === entryNodeId)
       .map((node) => node.nodeId),
-    skipNodeQueue: [],
     variables,
     query,
     history,
@@ -139,7 +137,6 @@ export const createNextWorkflowDebugData = ({
     memoryNodes: DebugDataType['runtimeNodes'];
     memoryEdges: DebugDataType['runtimeEdges'];
     entryNodeIds: DebugDataType['entryNodeIds'];
-    skipNodeQueue?: DebugDataType['skipNodeQueue'];
     newVariables: DebugDataType['variables'];
     usageId?: DebugDataType['usageId'];
     debugCheckpoint?: DebugDataType['debugCheckpoint'];
@@ -148,7 +145,6 @@ export const createNextWorkflowDebugData = ({
   runtimeNodes: response.memoryNodes,
   runtimeEdges: response.memoryEdges,
   entryNodeIds: response.entryNodeIds,
-  skipNodeQueue: response.skipNodeQueue,
   variables: response.newVariables,
   usageId: response.usageId,
   debugCheckpoint: response.debugCheckpoint,
@@ -257,7 +253,6 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
           memoryNodes,
           // 服务端返回的下一步 entry，与本步 entryNodeIds 区分
           entryNodeIds: nextEntryNodeIds,
-          skipNodeQueue,
           nodeResponses,
           newVariables,
           usageId,
@@ -265,7 +260,6 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
         } = await postWorkflowDebug({
           nodes: runtimeNodes,
           edges: debugData.runtimeEdges,
-          skipNodeQueue: debugData.skipNodeQueue,
           variables: {
             appId,
             cTime: formatTime2YMDHMW(new Date()),
@@ -292,7 +286,6 @@ export const WorkflowDebugProvider = ({ children }: { children: React.ReactNode 
               memoryNodes,
               memoryEdges,
               entryNodeIds: nextEntryNodeIds,
-              skipNodeQueue,
               newVariables,
               usageId,
               debugCheckpoint

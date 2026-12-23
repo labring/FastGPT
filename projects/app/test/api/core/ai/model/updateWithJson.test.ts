@@ -254,7 +254,7 @@ describe('admin settings model updateWithJson api', () => {
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
   });
 
-  it('updates matching IDs, creates external models by model and deletes omitted records', async () => {
+  it('updates matching IDs, creates external models by model and soft deletes omitted records', async () => {
     const oldModel = await createAIModel(buildStoredLlm('old-model'));
     const existingModel = await createAIModel(buildStoredLlm('test-llm'));
 
@@ -266,7 +266,11 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.code).toBe(200);
-    expect(await findAIModelDocById(oldModel._id)).toBeNull();
+    expect(await findAIModelDocById(oldModel._id)).toMatchObject({
+      model: 'old-model',
+      isActive: false,
+      deleteTime: expect.any(Date)
+    });
     const updatedModel = await findOneAIModelDoc({ model: 'test-llm' });
     expect(String(updatedModel?._id)).toBe(String(existingModel._id));
     expect(updatedModel).toMatchObject({

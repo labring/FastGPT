@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
+import { ModelScopeEnum, ModelTypeEnum } from '../../../../core/ai/constants';
 import { AIModelDocumentDataSchema } from '../../../../core/ai/model/schema';
 import {
   ModelReferenceSchema,
+  ModelTemplateReferenceSchema,
   ImportFromChannelBodySchema,
   ImportFromChannelResponseSchema,
   CreateModelBodySchema,
@@ -17,7 +20,10 @@ import {
   PreviewImportFromChannelResponseSchema
 } from '../../../../openapi/core/ai/model/api';
 import { AIModelPath } from '../../../../openapi/core/ai/model';
-import { GetModelSummariesResponseSchema } from '../../../../openapi/core/ai/model/summary';
+import {
+  GetModelSummariesResponseSchema,
+  ModelSummarySchema
+} from '../../../../openapi/core/ai/model/summary';
 import { GetAffectedModelsQuerySchema } from '../../../../openapi/core/ai/model/channel/api';
 import { openAPIDocument } from '../../../../openapi/provider/devapi';
 import { DevApiTagsMap } from '../../../../openapi/tag';
@@ -658,5 +664,66 @@ describe('admin system model API schemas', () => {
     expect(() =>
       GetAffectedModelsQuerySchema.parse({ ids: 'invalid', channelType: 'system' })
     ).toThrow();
+  });
+
+  it('handles read fallbacks and write strictness for model scope, template type, and model summary enums', () => {
+    const baseItem = {
+      modelId: '68ad85a7463006c963799a05',
+      model: 'gpt-5',
+      name: 'GPT-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
+    };
+
+    expect(MyLLMModelItemSchema.parse({ ...baseItem, scope: ModelScopeEnum.system }).scope).toBe(
+      ModelScopeEnum.system
+    );
+    expect(MyLLMModelItemSchema.parse({ ...baseItem, scope: ModelScopeEnum.team }).scope).toBe(
+      ModelScopeEnum.team
+    );
+    expect(MyLLMModelItemSchema.parse({ ...baseItem, scope: 'future_scope' }).scope).toBe(
+      UNKNOWN_ENUM_VALUE
+    );
+
+    expect(
+      ModelTemplateReferenceSchema.parse({ type: ModelTypeEnum.embedding, model: 'text-emb-3' })
+    ).toEqual({
+      type: ModelTypeEnum.embedding,
+      model: 'text-emb-3'
+    });
+    expect(
+      ModelTemplateReferenceSchema.safeParse({ type: 'future_type', model: 'text-emb-3' }).success
+    ).toBe(false);
+
+    expect(
+      ModelSummarySchema.parse({
+        modelId: baseItem.modelId,
+        type: ModelTypeEnum.llm,
+        name: 'GPT-5',
+        status: 'active'
+      })
+    ).toMatchObject({ type: ModelTypeEnum.llm, status: 'active' });
+    expect(
+      ModelSummarySchema.parse({
+        modelId: baseItem.modelId,
+        type: 'future_type',
+        name: 'Future Model',
+        status: 'disabled'
+      })
+    ).toMatchObject({ type: undefined, status: 'disabled' });
+    expect(
+      ModelSummarySchema.parse({
+        modelId: baseItem.modelId,
+        status: 'deleted'
+      })
+    ).toEqual({ modelId: baseItem.modelId, status: 'deleted' });
+    expect(
+      ModelSummarySchema.safeParse({
+        modelId: baseItem.modelId,
+        name: 'Bad Status',
+        status: 'future_status'
+      }).success
+    ).toBe(false);
   });
 });

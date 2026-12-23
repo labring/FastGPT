@@ -2,6 +2,9 @@ import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/support/outLink/create';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
@@ -10,6 +13,8 @@ import { createNextHttpContext } from '@test/utils/httpFixture';
 const brandingEnv = vi.hoisted(() => ({ enabled: false }));
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
+  getTmbInfoByTmbId: vi.fn<() => Promise<{ teamId: string; permission: { isOwner: boolean } }>>(),
+  count: vi.fn<OutLinkRepository['countByAppAndType']>(),
   createOutLink: vi.fn<OutLinkRepository['create']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
@@ -45,6 +50,10 @@ vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
   authApp: mocks.authApp
 }));
+vi.mock('@fastgpt/service/support/user/team/controller', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/team/controller')>()),
+  getTmbInfoByTmbId: mocks.getTmbInfoByTmbId
+}));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   addAuditLog: vi.fn(),
   getI18nAppType: vi.fn()
@@ -53,6 +62,19 @@ vi.mock('@/service/middleware/entry', () => ({ NextAPI: (fn: unknown) => fn }));
 
 const TEAM_ID = '507f1f77bcf86cd799439011';
 const APP_ID = '68ad85a7463006c963799a05';
+const TMB_ID = '507f1f77bcf86cd799439012';
+const MCP_BODY = {
+  appId: APP_ID,
+  name: 'Support MCP',
+  type: PublishChannelEnum.mcp,
+  app: { toolName: 'support_ask', description: 'Answer support questions' }
+};
+const agentAuth = {
+  teamId: TEAM_ID,
+  tmbId: TMB_ID,
+  app: { _id: APP_ID, name: 'Agent V2', type: AppTypeEnum.chatAgent, teamId: TEAM_ID },
+  permission: { isOwner: false }
+};
 
 const invokeCreate = (body: Record<string, unknown>) =>
   handler(
@@ -67,6 +89,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   brandingEnv.enabled = false;
   resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+  mocks.outLinkRepoOverrides.countByAppAndType = mocks.count.mockResolvedValue(0);
   mocks.outLinkRepoOverrides.create = mocks.createOutLink;
   mocks.authApp.mockResolvedValue({
     teamId: TEAM_ID,
@@ -208,5 +231,73 @@ describe('create outlink branding', () => {
         app: null
       })
     });
+  });
+
+  it('allows the 100th MCP link and rejects the next one by default', async () => {
+    mocks.authApp.mockResolvedValue(agentAuth);
+    mocks.count.mockResolvedValueOnce(99).mockResolvedValueOnce(100);
+    await invokeCreate(MCP_BODY);
+    await expect(invokeCreate(MCP_BODY)).rejects.toBe('outlinkExceedLimit');
+    expect(mocks.createOutLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates an Agent V2 MCP channel and accepts only its supported options', async () => {
+    mocks.authApp.mockResolvedValueOnce(agentAuth);
+    await invokeCreate({
+      ...MCP_BODY,
+      showCite: true,
+      limit: { QPM: 60, maxUsagePoints: 500, hookUrl: 'https://ignored.example.com' }
+    });
+
+    const stored = mocks.createOutLink.mock.calls[0]?.[0].data;
+    expect(stored).toMatchObject({
+      name: MCP_BODY.name,
+      type: PublishChannelEnum.mcp,
+      limit: { QPM: 60, maxUsagePoints: 500 },
+      app: MCP_BODY.app
+    });
+    expect(stored).not.toHaveProperty('limit.hookUrl');
+    expect(stored).not.toHaveProperty('showCite');
+  });
+
+  it('requires the app owner or its team owner to create an MCP channel with identity proxy', async () => {
+    const body = { ...MCP_BODY, app: { ...MCP_BODY.app, authProxy: true } };
+    mocks.authApp.mockResolvedValue(agentAuth);
+    mocks.getTmbInfoByTmbId.mockResolvedValueOnce({
+      teamId: TEAM_ID,
+      permission: { isOwner: false }
+    });
+    await expect(invokeCreate(body)).rejects.toBe(AppErrEnum.unAuthApp);
+
+    mocks.getTmbInfoByTmbId.mockResolvedValueOnce({
+      teamId: '507f1f77bcf86cd799439021',
+      permission: { isOwner: true }
+    });
+    await expect(invokeCreate(body)).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(mocks.createOutLink).not.toHaveBeenCalled();
+
+    mocks.getTmbInfoByTmbId.mockResolvedValueOnce({
+      teamId: TEAM_ID,
+      permission: { isOwner: true }
+    });
+    await invokeCreate(body);
+    expect(mocks.createOutLink).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({ app: body.app })
+    });
+
+    mocks.authApp.mockResolvedValueOnce({ ...agentAuth, permission: { isOwner: true } });
+    await invokeCreate(body);
+    expect(mocks.createOutLink).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({ app: body.app })
+    });
+  });
+
+  it('rejects creating an MCP channel for an MCP tool set', async () => {
+    mocks.authApp.mockResolvedValueOnce({
+      ...agentAuth,
+      app: { ...agentAuth.app, type: AppTypeEnum.mcpToolSet }
+    });
+    await expect(invokeCreate(MCP_BODY)).rejects.toBe(CommonErrEnum.invalidResource);
+    expect(mocks.createOutLink).not.toHaveBeenCalled();
   });
 });

@@ -23,10 +23,15 @@ import {
   PersistedDateSchema
 } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../../types';
+import {
+  assertChatAppLogCursorSort,
+  assertChatAppLogExportFilterWithoutCursor
+} from '../../_shared/chat';
 import {
   CHAT_CHUNK_SIZE,
   ChatAccessRecordReadSchema,
+  ChatCleanupBatchSchema,
   ChatAppLogExportRowReadSchema,
   ChatAppLogRowReadSchema,
   ChatAuthCheckReadSchema,
@@ -54,8 +59,8 @@ import {
   SyncFeedbackFlagsWriteSchema,
   UpdateHistoryFieldsWriteSchema,
   UpdateInteractiveChatRoundWriteSchema,
-  UpsertPushChatRoundWriteSchema,
   type ChatAccessRecordDTO,
+  type ChatAppLogExportFilter,
   type ChatAppLogExportStream,
   type ChatAppLogFilter,
   type ChatAppLogRowDTO,
@@ -81,8 +86,7 @@ import {
   type FinalizeChatRoundWriteInput,
   type SyncFeedbackFlagsWriteInput,
   type UpdateHistoryFieldsWriteInput,
-  type UpdateInteractiveChatRoundWriteInput,
-  type UpsertPushChatRoundWriteInput
+  type UpdateInteractiveChatRoundWriteInput
 } from '../repo.type';
 import { chatMongoCollection, type ChatMongoDoc } from './schema';
 
@@ -115,6 +119,7 @@ const CHAT_AUTH_CHECK_PROJECTION: ProjectionType<ChatMongoDoc> = {
 };
 
 const CHAT_PUBLISH_SOURCE_GUARD_PROJECTION: ProjectionType<ChatMongoDoc> = {
+  cleanupId: 1,
   _id: 1,
   teamId: 1,
   publishSource: 1,
@@ -344,7 +349,16 @@ export class MongoChatRepository
     }
 
     const conditions: FilterQuery<ChatMongoDoc>[] = [
-      buildChatSourceTypeFilter(ChatSourceTypeEnum.app)
+      buildChatSourceTypeFilter(ChatSourceTypeEnum.app),
+      // 展示字段由读模型降级。无法定位的物理键必须在 skip/limit 前排除，否则会吃掉下一页的预读行。
+      {
+        $expr: {
+          $and: [
+            { $in: [{ $type: '$chatId' }, ['string', 'missing', 'null']] },
+            { $eq: [{ $type: '$updateTime' }, 'date'] }
+          ]
+        }
+      }
     ];
 
     if (filter.sources !== undefined) {
@@ -713,7 +727,7 @@ export class MongoChatRepository
           ...sourceFilter,
           chatId: chatIdFilter
         }),
-        projection: { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 },
+        projection: { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1, cleanupId: 1 },
         readSchema: ChatAccessRecordReadSchema,
         readOpts,
         onRowError: 'strict'
@@ -721,7 +735,11 @@ export class MongoChatRepository
     }
 
     const docs = await this.model
-      .find(sourceFilter, { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 }, readOpts)
+      .find(
+        sourceFilter,
+        { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1, cleanupId: 1 },
+        readOpts
+      )
       .lean();
     return docs.map((doc) => this.parseRow(doc, ChatAccessRecordReadSchema));
   }
@@ -771,9 +789,15 @@ export class MongoChatRepository
         ...(endCreateTime !== undefined ? { $lte: endCreateTime } : {})
       };
     }
-    if (startUpdateTime !== undefined || endUpdateTime !== undefined) {
+    const effectiveStartUpdateTime =
+      scope.minUpdateTime !== undefined && startUpdateTime !== undefined
+        ? scope.minUpdateTime > startUpdateTime
+          ? scope.minUpdateTime
+          : startUpdateTime
+        : (startUpdateTime ?? scope.minUpdateTime);
+    if (effectiveStartUpdateTime !== undefined || endUpdateTime !== undefined) {
       filter.updateTime = {
-        ...(startUpdateTime !== undefined ? { $gte: startUpdateTime } : {}),
+        ...(effectiveStartUpdateTime !== undefined ? { $gte: effectiveStartUpdateTime } : {}),
         ...(endUpdateTime !== undefined ? { $lte: endUpdateTime } : {})
       };
     }
@@ -986,6 +1010,7 @@ export class MongoChatRepository
 
     const filter: FilterQuery<ChatMongoDoc> = {
       _id: this.oid(parsed.id),
+      cleanupId: { $exists: false },
       teamId: this.oid(parsed.teamId)
     };
 
@@ -1026,13 +1051,15 @@ export class MongoChatRepository
       ...(parsed.outLinkUid === undefined ? { outLinkUid: '' } : {})
     };
 
-    const res = await this.model.updateOne(
-      filter,
-      {
-        $set: setFields,
-        ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
-      },
-      { ...txOpts, ignoreUndefined: true }
+    const res = await this.withUniqueConflict(() =>
+      this.model.updateOne(
+        filter,
+        {
+          $set: setFields,
+          ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+        },
+        { ...txOpts, ignoreUndefined: true }
+      )
     );
     return (res.matchedCount ?? 0) > 0;
   }
@@ -1071,7 +1098,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1084,69 +1112,6 @@ export class MongoChatRepository
       { ...txOpts, ignoreUndefined: true }
     );
     return (res.matchedCount ?? 0) > 0;
-  }
-
-  async upsertPushRound({
-    data,
-    tx
-  }: { data: UpsertPushChatRoundWriteInput } & DbWriteOptions): Promise<void> {
-    const txOpts = this.txOpts(tx);
-    const parsed = UpsertPushChatRoundWriteSchema.parse(data);
-    const sourceFilter = this.buildSourceFilter({
-      sourceType: parsed.sourceType,
-      sourceId: parsed.sourceId
-    });
-    if (sourceFilter === null) {
-      return;
-    }
-
-    const setFields = omitUndefinedFields({
-      teamId: this.oid(parsed.teamId),
-      tmbId: this.oid(parsed.tmbId),
-      sourceType: parsed.sourceType,
-      appId: this.oid(parsed.sourceId),
-      appVersionId: parsed.appVersionId !== undefined ? this.oid(parsed.appVersionId) : undefined,
-      chatId: parsed.chatId,
-      variableList: parsed.variableList,
-      welcomeText: parsed.welcomeText,
-      variables: parsed.variables,
-      pluginInputs: parsed.pluginInputs,
-      outLinkUid: parsed.outLinkUid,
-      metadata: parsed.metadata,
-      updateTime: parsed.now
-    });
-
-    const writeOpts = this.isInActiveTransaction(txOpts)
-      ? { ...txOpts, upsert: true, ignoreUndefined: true }
-      : {
-          ...txOpts,
-          upsert: true,
-          ignoreUndefined: true,
-          writeConcern: { w: 1 as const, journal: false }
-        };
-
-    await this.withUniqueConflict(
-      () =>
-        this.model.updateOne(
-          {
-            ...sourceFilter,
-            chatId: parsed.chatId
-          },
-          {
-            $set: setFields,
-            $setOnInsert: {
-              createTime: parsed.now
-            },
-            $inc: {
-              'summary.llmInputTokens': parsed.llmInputTokensDelta,
-              'summary.llmOutputTokens': parsed.llmOutputTokensDelta,
-              ...(parsed.errorCountDelta > 0 ? { errorCount: parsed.errorCountDelta } : {})
-            }
-          },
-          writeOpts
-        ),
-      { constraint: 'sourceType_appId_chatId' }
-    );
   }
 
   async updateInteractiveRound({
@@ -1174,7 +1139,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId: parsed.chatId
+        chatId: parsed.chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: setFields,
@@ -1207,7 +1173,8 @@ export class MongoChatRepository
     const res = await this.model.updateOne(
       {
         ...sourceFilter,
-        chatId
+        chatId,
+        cleanupId: { $exists: false }
       },
       {
         $set: {
@@ -1281,6 +1248,25 @@ export class MongoChatRepository
       txOpts
     );
     return (res.matchedCount ?? 0) > 0 && (res.modifiedCount ?? 0) > 0;
+  }
+
+  async lockForFeedbackUpdate({
+    sourceType,
+    sourceId,
+    chatId,
+    tx
+  }: ChatRecordScope & { tx: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    if (sourceFilter === null || chatId.length === 0) {
+      return false;
+    }
+    const res = await this.model.updateOne(
+      { ...sourceFilter, chatId },
+      { $inc: { __v: 1 } },
+      { ...txOpts, strict: false }
+    );
+    return (res.matchedCount ?? 0) > 0;
   }
 
   async syncFeedbackFlags({
@@ -1358,13 +1344,71 @@ export class MongoChatRepository
     return res.modifiedCount ?? 0;
   }
 
+  async markCleanupBatch(params: Parameters<ChatRepository['markCleanupBatch']>[0]) {
+    const txOpts = this.txOpts(params.tx);
+    const source = this.buildSourceFilter(params);
+    const owner = this.buildOwnerAccessFilter(params.scope);
+    if (!source || owner === null || !params.chatIds.length) return 0;
+    const { cleanupId } = ChatCleanupBatchSchema.parse(params);
+    const result = await this.model.updateMany(
+      { ...source, ...owner, chatId: { $in: params.chatIds }, cleanupId: { $exists: false } },
+      { $set: { cleanupId }, $currentDate: { deleteTime: true } },
+      txOpts
+    );
+    return result.matchedCount;
+  }
+
+  async listCleanupBatch(params: Parameters<ChatRepository['listCleanupBatch']>[0]) {
+    const readOpts = this.readOpts({ tx: params.tx, forcePrimary: true });
+    const source = this.buildSourceFilter(params);
+    if (!source) return [];
+    const { cleanupId } = ChatCleanupBatchSchema.parse(params);
+    const rows = await this.model
+      .find(
+        { ...source, cleanupId },
+        { _id: 0, chatId: 1, teamId: 1, tmbId: 1, outLinkUid: 1 },
+        readOpts
+      )
+      .lean();
+    return rows.map((row) => this.parseRow(row, ChatAccessRecordReadSchema));
+  }
+
+  async *iteratePendingCleanups(staleAfterMs: number) {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    // 与首批写入的 $currentDate 同用数据库时钟，避免两台实例的本地时钟偏差。
+    const before = new Date((await this.getServerTime()).getTime() - staleAfterMs);
+    const cursor = this.model
+      .find(
+        { cleanupId: { $exists: true }, deleteTime: { $lte: before } },
+        { _id: 0, cleanupId: 1, sourceType: 1, appId: 1 },
+        readOpts
+      )
+      .sort({ cleanupId: 1 })
+      .lean()
+      .cursor({ batchSize: 100 });
+    // 同组父记录在索引中相邻。补偿只传批次身份，进入事务后重新获取仍在清理的会话。
+    let previous: string | undefined;
+    for await (const row of this.iterateRows(
+      cursor,
+      ChatCleanupBatchSchema.omit({ sourceId: true }).extend({
+        appId: ChatCleanupBatchSchema.shape.sourceId
+      })
+    )) {
+      if (row.cleanupId === previous) continue;
+      previous = row.cleanupId;
+      yield { cleanupId: row.cleanupId, sourceType: row.sourceType, sourceId: row.appId };
+    }
+  }
+
   async deleteBySource({
     sourceType,
     sourceId,
+    limit,
     chatIds,
     scope,
     tx
   }: ChatSourceScope & {
+    limit?: number;
     chatIds?: readonly string[];
     scope?: ChatOwnerAccessScope;
   } & DbWriteOptions): Promise<number> {
@@ -1380,6 +1424,13 @@ export class MongoChatRepository
       ...ownerFilter
     };
 
+    if (limit !== undefined) {
+      return this.deleteManyPage({
+        filter: { ...baseFilter, ...(chatIds ? { chatId: { $in: [...chatIds] } } : {}) },
+        limit,
+        txOpts
+      });
+    }
     if (chatIds === undefined) {
       return this.deleteManyCount(baseFilter, txOpts);
     }
@@ -1419,6 +1470,7 @@ export class MongoChatRepository
     limit?: number;
   } & DbReadOptions): Promise<ChatAppLogRowDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    assertChatAppLogCursorSort(filter, sort);
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return [];
@@ -1483,13 +1535,14 @@ export class MongoChatRepository
     tx,
     useReadReplica = true
   }: {
-    filter: ChatAppLogFilter;
+    filter: ChatAppLogExportFilter;
     needVersionName: boolean;
     needVariables: boolean;
     limit?: number;
     batchSize?: number;
   } & DbReadOptions): ChatAppLogExportStream {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    assertChatAppLogExportFilterWithoutCursor(filter);
     const mongoFilter = this.buildAppLogMongoFilter(filter);
     if (mongoFilter === null) {
       return {
@@ -1740,6 +1793,7 @@ export class MongoChatRepository
               sourceType: 1,
               chatId: 1,
               updateTime: 1,
+              cleanupId: 1,
               tmbId: 1,
               outLinkUid: 1
             }
@@ -1752,6 +1806,7 @@ export class MongoChatRepository
               teamId: team,
               appId,
               ...buildChatSourceTypeFilter(sourceType),
+              cleanupId: { $exists: false },
               updateTime: { $lt: before }
             }
           }
@@ -1803,6 +1858,7 @@ export class MongoChatRepository
       filter: {
         teamId: teamOid,
         updateTime: { $lt: parsedBefore },
+        cleanupId: { $exists: false },
         // 仅扫描可被精确清理的 BSON 键。按原始时间和 _id 前进，冲突行留给下轮处理。
         $expr: {
           $and: [

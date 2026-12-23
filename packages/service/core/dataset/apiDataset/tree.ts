@@ -1,4 +1,5 @@
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import { isKnownApiFileItem } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { getApiDatasetRequest } from './index';
 
 export type ApiFileTreeNode = {
@@ -78,16 +79,23 @@ export const toApiFileDirId = (serverId: string, type: ApiFileTreeNode['type']) 
  * folder 与 file 一并返回：创建路径需要 folder 的层级来搭骨架。
  * 支持通过 `filterChildren` 按同步范围（如 `syncChildren === false`）裁剪无需展开的新增子节点，
  * 同时继续递归已导入子树。
+ *
+ * `onUnknownNode` 默认为 `'throw'`：用于全量/定时同步的删除对账场景，遇到未识别的高版本节点类型时
+ * 在写库前直接中止，避免因远端树快照不完整导致其下已有文档被误删；
+ * 新增导入入口可显式传 `'skip'` 跳过未知分支而不导入。
  */
 export const buildApiFileTree = async ({
   request,
   seeds,
-  filterChildren
+  filterChildren,
+  onUnknownNode = 'throw'
 }: {
   request: ApiDatasetRequest;
   seeds: ApiFileTreeSeed[];
   /** 可选：对某父节点 listFiles 返回的直属子节点进行过滤（如 syncChildren=false 仅保留本地已存在子项）。 */
   filterChildren?: (parent: ApiFileTreeNode, children: APIFileItemType[]) => APIFileItemType[];
+  /** 遇到非 file/folder 未知节点时的处理策略：默认 'throw'（同步对账 fail-closed），导入可传 'skip'。 */
+  onUnknownNode?: 'throw' | 'skip';
 }): Promise<ApiFileTreeNode[]> => {
   const nodes: ApiFileTreeNode[] = [];
   const nodeById = new Map<string, ApiFileTreeNode>();
@@ -95,6 +103,21 @@ export const buildApiFileTree = async ({
   // expanded 记录已经完整展开过子级的节点，允许先作为自动祖先占位、后被显式节点升级展开。
   const visited = new Set<string>();
   const expanded = new Set<string>();
+
+  const resolveKnownChildren = (rawChildren: APIFileItemType[]): APIFileItemType[] => {
+    const knownChildren: APIFileItemType[] = [];
+    for (const child of rawChildren) {
+      const { id, type } = child;
+      if (isKnownApiFileItem(child)) {
+        knownChildren.push(child);
+        continue;
+      }
+      if (onUnknownNode === 'throw') {
+        throw new Error(`Unsupported API file item type "${String(type)}" for node "${id}"`);
+      }
+    }
+    return knownChildren;
+  };
 
   const shiftDescendantsDepth = (ancestor: ApiFileTreeNode, depthDiff: number) => {
     for (const node of nodes) {
@@ -115,6 +138,16 @@ export const buildApiFileTree = async ({
     serverParentId: string | null,
     depth: number
   ): Promise<void> => {
+    // 仅允许已知类型节点（file / folder）入树；同步对账默认 fail-closed 中止，导入路径显式跳过未知分支。
+    const { id: seedId, type: seedType } = seed;
+    if (!isKnownApiFileItem(seed)) {
+      if (onUnknownNode === 'throw') {
+        throw new Error(
+          `Unsupported API file item type "${String(seedType)}" for node "${seedId}"`
+        );
+      }
+      return;
+    }
     const wantExpand = seed.expandChildren !== false;
     const isAutoAncestor = Boolean(seed.isAutoAncestor);
 
@@ -146,9 +179,11 @@ export const buildApiFileTree = async ({
       }
       if (existing && wantExpand && seed.hasChild && !expanded.has(seed.id)) {
         expanded.add(seed.id);
-        const rawChildren: APIFileItemType[] = await request.listFiles({
-          parentId: Object.prototype.hasOwnProperty.call(seed, 'listId') ? seed.listId : seed.id
-        });
+        const rawChildren = resolveKnownChildren(
+          await request.listFiles({
+            parentId: Object.prototype.hasOwnProperty.call(seed, 'listId') ? seed.listId : seed.id
+          })
+        );
         const children = filterChildren ? filterChildren(existing, rawChildren) : rawChildren;
         for (const child of children) {
           await walk(child, seed.id, existing.depth + 1);
@@ -176,9 +211,11 @@ export const buildApiFileTree = async ({
     if (!seed.hasChild || !wantExpand) return;
 
     expanded.add(seed.id);
-    const rawChildren: APIFileItemType[] = await request.listFiles({
-      parentId: Object.prototype.hasOwnProperty.call(seed, 'listId') ? seed.listId : seed.id
-    });
+    const rawChildren = resolveKnownChildren(
+      await request.listFiles({
+        parentId: Object.prototype.hasOwnProperty.call(seed, 'listId') ? seed.listId : seed.id
+      })
+    );
     const children = filterChildren ? filterChildren(node, rawChildren) : rawChildren;
     for (const child of children) {
       await walk(child, seed.id, node.depth + 1);
@@ -228,6 +265,12 @@ export const buildApiFileRecords = (nodes: ApiFileTreeNode[]): ApiFileRecord[] =
   const records: ApiFileRecord[] = [];
 
   for (const node of nodes) {
+    const { serverId, type: nodeType } = node;
+    if (!isKnownApiFileItem(node)) {
+      throw new Error(
+        `Unsupported API file item type "${String(nodeType)}" for node "${serverId}"`
+      );
+    }
     const parentDirId = parentDirIdOf(node);
 
     if (node.type === 'folder' || node.hasChild || node.isAutoAncestor || node.preserveDir) {

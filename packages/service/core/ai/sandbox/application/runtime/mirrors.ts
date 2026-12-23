@@ -10,9 +10,11 @@ import {
   OPEN_SANDBOX_DEFAULT_HOME_PATH,
   SANDBOX_INTERNAL_RUNTIME_DIR_NAME
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { z } from 'zod';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getAgentSandboxCommonConfig } from '../../config';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
 import { buildRuntimeHash, joinSandboxPath } from '../../utils';
 import {
   getRuntimeStateValue,
@@ -38,7 +40,10 @@ const SANDBOX_MIRROR_COPY_SUFFIX = '.copy';
 const MirrorFileMarkerSchema = z.strictObject({
   version: z.literal(1),
   path: z.string(),
-  origin: z.enum(['created', 'backup', 'legacyBackup']),
+  origin: strictEnum(['created', 'backup', 'legacyBackup'], {
+    reason:
+      '镜像源 provenance 标记完整性强校验，未知或篡改的 origin 必须 fail-closed（返回 false 拒绝覆写/删除用户文件）'
+  }),
   /** 目标文件写入进行中；失败残留不能当作管理员编辑，必须保留恢复材料。 */
   pending: z.boolean().optional(),
   backupHash: z
@@ -260,7 +265,9 @@ const resolveSandboxAptPlatform = async (
 ): Promise<SandboxAptPlatform | undefined> => {
   const [osRelease] = await sandbox.readFiles(['/etc/os-release']).catch((error) => {
     if (isRecoverableSandboxError(error)) throw error;
-    logger.warn('[Sandbox Runtime] Failed to read sandbox OS release', { error });
+    logger.warn('[Sandbox Runtime] Failed to read sandbox OS release', {
+      error: extractSandboxErrorDiagnostic(error).message
+    });
     return [];
   });
   if (osRelease?.error && isRecoverableSandboxError(osRelease.error)) {
@@ -268,7 +275,7 @@ const resolveSandboxAptPlatform = async (
   }
   if (!osRelease || osRelease.error) {
     logger.warn('[Sandbox Runtime] Cannot configure apt mirror; official sources remain active', {
-      error: osRelease?.error
+      error: osRelease?.error ? extractSandboxErrorDiagnostic(osRelease.error).message : undefined
     });
     return undefined;
   }
@@ -356,7 +363,9 @@ class SandboxRuntimeMirrorFileManager {
     // readFiles 的 error 不区分缺失与权限/传输错误；只有 stat 明确缺失才能视作不存在。
     const info = await sandbox.getFileInfo(paths).catch((error) => {
       if (isRecoverableSandboxError(error)) throw error;
-      logger.warn('[Sandbox Runtime] Failed to inspect mirror config files', { error });
+      logger.warn('[Sandbox Runtime] Failed to inspect mirror config files', {
+        error: extractSandboxErrorDiagnostic(error).message
+      });
       return undefined;
     });
     if (!info || [...info.values()].some((item) => item.isDirectory || item.isSymlink)) {

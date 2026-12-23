@@ -19,7 +19,7 @@ import UserAddModal from './components/UserAddModal';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { accountTitleTextStyles } from '@/pageComponents/account/styles';
-import { resolveAdminUserStatusTag } from './utils';
+import { ADMIN_USER_STATUS_FILTER_OPTIONS, resolveAdminUserStatusTag } from './utils';
 
 const UserTable = () => {
   const { t } = useSafeTranslation();
@@ -49,10 +49,10 @@ const UserTable = () => {
 
   const statusOptions = [
     { label: t('common:All'), value: undefined },
-    { label: t('admin:user_status_active'), value: UserStatusEnum.active },
-    { label: t('admin:user_status_inactive'), value: UserStatusEnum.inactive },
-    { label: t('admin:user_status_forbidden'), value: UserStatusEnum.forbidden },
-    { label: t('admin:user_status_cancelled'), value: 'cancelled' as const }
+    ...ADMIN_USER_STATUS_FILTER_OPTIONS.map((option) => ({
+      label: t(option.labelKey),
+      value: option.value
+    }))
   ];
 
   const {
@@ -199,6 +199,10 @@ export default UserTable;
 
 function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () => void }) {
   const { t } = useSafeTranslation();
+  const statusTag = resolveAdminUserStatusTag({
+    username: user.username,
+    status: user.status
+  });
   return (
     <MyModal isOpen={true} onClose={onClose} title={'用户详情'} maxW={['90vw', '700px']}>
       <Flex alignItems={'center'} pb={4}>
@@ -215,7 +219,7 @@ function UserDetailModal({ user, onClose }: { user: UserItemType; onClose: () =>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>{t('admin:status_2')}</Box>
-        <Box>{user.status}</Box>
+        <Tag colorSchema={statusTag.colorSchema}>{t(statusTag.labelKey)}</Tag>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <Box flex={'0 0 120px'}>账号来源:</Box>

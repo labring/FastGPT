@@ -16,7 +16,7 @@ import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
-import { datasetSearchUsesLegacyFilter } from '@/web/core/workflow/datasetSearchNodeUpgrade';
+import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 
 const RenderList: Record<
   FlowNodeInputTypeEnum,

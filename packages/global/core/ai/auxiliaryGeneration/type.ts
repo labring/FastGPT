@@ -1,22 +1,23 @@
-import { ChatIdSchema } from '../../chat/schema';
+import { ChatFileTypeReadSchema, ChatIdSchema } from '../../chat/schema';
 import z from 'zod';
 import { ChatCompletionMessageParamSchema } from '../llm/type';
-import { ChatFileTypeEnum } from '../../chat/constants';
 import { SelectedAgentSkillItemTypeSchema } from '../../app/formEdit/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { optionalNullToUndefined } from '../../../common/zod';
+import { optionalFallbackEnum } from '../../../common/zod/enum';
 import { ChatAgentHelperTypeEnum } from './constants';
 
 export const AuxiliaryGenerationChatFileSchema = z.object({
-  type: z.enum(ChatFileTypeEnum),
+  type: ChatFileTypeReadSchema,
   key: z.string(),
   url: z.string().optional(),
   name: z.string()
 });
 export type AuxiliaryGenerationChatFileType = z.infer<typeof AuxiliaryGenerationChatFileSchema>;
 
-export const ChatAgentPromptRefVersionSchema = z.enum(['v1', 'v2']).meta({
-  description: '客户端支持的提示词引用协议版本，缺省时返回旧格式',
+export const ChatAgentPromptRefVersionSchema = optionalFallbackEnum(['v1', 'v2'] as const).meta({
+  description: '已弃用：客户端提示词引用协议版本，服务端已统一输出 V2 引用格式',
+  deprecated: true,
   example: 'v2'
 });
 export type ChatAgentPromptRefVersion = z.infer<typeof ChatAgentPromptRefVersionSchema>;

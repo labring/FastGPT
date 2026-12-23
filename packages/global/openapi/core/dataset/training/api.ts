@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import { DatasetCollectionTypeEnum, TrainingModeEnum } from '../../../../core/dataset/constants';
-import { DatasetItemSchema, DatasetTrainingSchema } from '../../../../core/dataset/type';
+import { TrainingModeEnum } from '../../../../core/dataset/constants';
+import {
+  DatasetCollectionTypeReadSchema,
+  DatasetItemSchema,
+  DatasetTrainingSchema,
+  TrainingModeReadSchema
+} from '../../../../core/dataset/type';
 import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
 import { IntSchema } from '../../../../common/zod';
 
@@ -136,7 +141,7 @@ export const GetTrainingDataDetailResponseSchema = z
       example: '68ad85a7463006c963799a06',
       description: '集合 ID'
     }),
-    mode: z.enum(TrainingModeEnum).meta({
+    mode: TrainingModeReadSchema.meta({
       example: TrainingModeEnum.index,
       description: '训练模式'
     }),
@@ -198,7 +203,7 @@ export const TrainingErrorCollectionSchema = z.object({
   _id: ObjectIdSchema.meta({ description: '集合 ID' }),
   collectionId: ObjectIdSchema.meta({ description: '集合 ID' }),
   name: z.string().meta({ description: '集合名称' }),
-  type: z.enum(DatasetCollectionTypeEnum).meta({ description: '集合类型' }),
+  type: DatasetCollectionTypeReadSchema.meta({ description: '集合类型' }),
   sourceName: z.string().optional().meta({ description: '来源名称' }),
   sourceId: z.string().optional().meta({ description: '来源 ID' })
 });
@@ -291,6 +296,24 @@ export const GetDatasetTrainingQueueQuerySchema = z.object({
 export type GetDatasetTrainingQueueQuery = z.infer<typeof GetDatasetTrainingQueueQuerySchema>;
 
 export const GetDatasetTrainingQueueResponseSchema = z.object({
+  rebuild: z
+    .object({
+      affectedDataCount: z
+        .number()
+        .int()
+        .nonnegative()
+        .meta({ example: 1000, description: '已标记的分块数' }),
+      updatedAt: z.coerce
+        .date()
+        .meta({ example: '2026-12-21T10:00:00.000Z', description: '最近一次提交准备进度的时间' })
+    })
+    .optional()
+    .meta({
+      example: { affectedDataCount: 1000, updatedAt: '2026-12-21T10:00:00.000Z' },
+      description: '仅索引重建准备期间返回'
+    }),
+  collectionPermissionTask: DatasetItemSchema.shape.collectionPermissionTask,
+  collectionPermissionEnabled: DatasetItemSchema.shape.collectionPermissionEnabled,
   hasTrainingTask: DatasetItemSchema.shape.hasTrainingTask
 });
 export type GetDatasetTrainingQueueResponse = z.infer<typeof GetDatasetTrainingQueueResponseSchema>;

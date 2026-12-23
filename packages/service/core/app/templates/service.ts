@@ -1,4 +1,5 @@
 import { injectRepo, type RepoToken } from '@fastgpt/dal/db/container';
+import { DbBoundedDeleteBudgetError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import type {
   AppTemplateRepository,
@@ -13,16 +14,20 @@ import { isProduction } from '@fastgpt/global/common/system/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import type {
-  AppTemplateSchemaType,
-  AppTemplateStorageSchemaType
+import {
+  AppTemplateUserGuideOptionalReadSchema,
+  AppTypeReadSchema,
+  type AppTemplateSchemaType,
+  type AppTemplateStorageSchemaType
 } from '@fastgpt/global/core/app/type';
+import { UserTagsReadSchema } from '@fastgpt/global/support/user/type';
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
 import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
 import { migrateAppTemplateWorkflowToCurrent } from './utils';
+import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from '../syncDeleteLimit';
 
 type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
   Partial<
@@ -40,11 +45,23 @@ type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
   >;
 
 const getFileTemplates = async (): Promise<AppTemplateSchemaType[]> => {
-  return (await pluginClient.listWorkflows()).map((template) => ({
-    ...template,
-    avatar: template.avatar ?? '',
-    intro: template.intro ?? ''
-  })) as AppTemplateSchemaType[];
+  return (await pluginClient.listWorkflows()).map((template) => {
+    const raw = template as Record<string, unknown>;
+    const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(raw.userGuide);
+    const normalizedPromoteTags = UserTagsReadSchema.parse(raw.promoteTags);
+    const normalizedHideTags = UserTagsReadSchema.parse(raw.hideTags);
+    const { userGuide: _userGuide, promoteTags: _promoteTags, hideTags: _hideTags, ...rest } = raw;
+
+    return {
+      ...rest,
+      type: AppTypeReadSchema.parse(template.type),
+      avatar: template.avatar ?? '',
+      intro: template.intro ?? '',
+      ...(normalizedUserGuide !== undefined ? { userGuide: normalizedUserGuide } : {}),
+      ...(normalizedPromoteTags !== undefined ? { promoteTags: normalizedPromoteTags } : {}),
+      ...(normalizedHideTags !== undefined ? { hideTags: normalizedHideTags } : {})
+    };
+  }) as AppTemplateSchemaType[];
 };
 
 /**
@@ -178,15 +195,21 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
 
     const commercialTemplates: AppTemplateSchemaType[] = dbTemplates
       .filter((t) => isCommercialTemaplte(t.templateId))
-      .map((t) => ({
-        ...t,
-        name: t.name ?? '',
-        intro: t.intro ?? '',
-        avatar: t.avatar ?? '',
-        tags: t.tags ?? [],
-        type: t.type ?? '',
-        workflow: t.workflow ?? { nodes: [], edges: [] }
-      }));
+      .map((t) => {
+        const { userGuide: rawUserGuide, ...rest } = t;
+        const normalizedUserGuide = AppTemplateUserGuideOptionalReadSchema.parse(rawUserGuide);
+
+        return {
+          ...rest,
+          name: t.name ?? '',
+          intro: t.intro ?? '',
+          avatar: t.avatar ?? '',
+          tags: t.tags ?? [],
+          type: AppTypeReadSchema.parse(t.type),
+          ...(normalizedUserGuide !== undefined ? { userGuide: normalizedUserGuide } : {}),
+          workflow: t.workflow ?? { nodes: [], edges: [] }
+        };
+      });
 
     return [...communityTemplateConfig, ...commercialTemplates]
       .map((template) => ({
@@ -353,8 +376,34 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
   async deleteType(typeId: string, tx?: DbSession) {
     await this.mutate(
       async (activeTx) => {
+        // 写前校验实际影响的父子行总量（命中模板父行 + 展开标签子行），防止双库仓储分批循环在事务内无界展开。
+        const impact = await this.appTemplateRepo.countByTag({ tag: typeId, tx: activeTx });
+        const affectedRows = impact.templateCount + impact.tagCount;
+        if (affectedRows > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+          throw new SyncDeleteLimitExceededError({
+            operation: 'appTemplate.deleteType',
+            actualRows: affectedRows
+          });
+        }
         await this.appTemplateTypeRepo.deleteByTypeId({ typeId, tx: activeTx });
-        await this.appTemplateRepo.deleteByTag({ tag: typeId, tx: activeTx });
+        try {
+          // 写前计数用于静态超限的零写入快失败；`maxRows` 作为同一事务预检后的删除约束上限传给仓储，
+          // OceanBase 仓储在锁定待删父行后按父行与全部标签复核额度，超限（如预检后并发追加标签）抛预算错误
+          // 触发外层事务整体回滚且不注册提交后缓存刷新；Mongo 仓储保持基线直接删除语义。
+          await this.appTemplateRepo.deleteByTag({
+            tag: typeId,
+            tx: activeTx,
+            maxRows: MAX_SYNC_DELETE_AFFECTED_ROWS
+          });
+        } catch (error) {
+          if (error instanceof DbBoundedDeleteBudgetError) {
+            throw new SyncDeleteLimitExceededError({
+              operation: 'appTemplate.deleteType',
+              actualRows: error.actualRows ?? error.maxRows + 1
+            });
+          }
+          throw error;
+        }
       },
       tx,
       [AppTemplateTypeRepoToken, AppTemplateRepoToken]

@@ -21,6 +21,8 @@ export type SessionData = z.infer<typeof SessionDataSchema>;
 
 /** 单个设备的稳定账号会话；凭证仅保存摘要，原始登录时间不随刷新改变。 */
 export const SessionTokenDataSchema = SessionDataSchema.extend({
+  /** 本设备改密时写入事务中的密码更新时间。其他会话沿用登录时间。 */
+  passwordVerifiedAt: NonNegativeSafeIntegerSchema.optional(),
   accessHash: DigestSchema,
   accessExpiresAt: z.int().nonnegative(),
   previousAccessHash: DigestSchema.optional(),

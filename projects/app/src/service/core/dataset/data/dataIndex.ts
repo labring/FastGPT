@@ -1,9 +1,15 @@
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
+import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import {
   registerVectorWrite,
@@ -12,6 +18,7 @@ import {
 import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { pushCollectionUpdateJob } from '@fastgpt/service/core/dataset/collection/mq';
 import type {
+  DatasetDataIndexItemReadType,
   DatasetDataIndexItemType,
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
@@ -28,7 +35,10 @@ import {
   normalizeDatasetIndexImageToModelInput
 } from '@fastgpt/service/core/dataset/search/utils';
 import { uniqueDatasetDataMarkdownImageUrls } from '@fastgpt/service/core/dataset/data/utils';
-import { isDatasetDataSystemIndexType } from '@fastgpt/global/core/dataset/data/utils';
+import {
+  isDatasetDataEditableIndexType,
+  isDatasetDataSystemIndexType
+} from '@fastgpt/global/core/dataset/data/utils';
 import { minChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import { getDatasetSynonymTransformContext } from '@fastgpt/service/core/dataset/synonym/service';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -56,7 +66,7 @@ export type DatasetDataIndexPatch =
     }
   | {
       type: 'delete';
-      index: DatasetDataIndexItemType;
+      index: DatasetDataIndexItemReadType;
     }
   | {
       type: 'unChange';
@@ -95,7 +105,9 @@ const splitIndexTextByTokenLimit = async ({
   const trimmedText = text.trim();
   if (!trimmedText) return [];
 
-  const prefixTokens = indexPrefix ? await countPromptTokens(`${indexPrefix}\n`) : 0;
+  const prefixTokens = indexPrefix
+    ? await countPromptTokens(`${indexPrefix}\n`, { source: 'dataset_index' })
+    : 0;
   const maxContentTokens = maxToken - prefixTokens;
 
   if (maxContentTokens <= 0) {
@@ -144,7 +156,7 @@ const buildEmbeddingSafeIndexTexts = async ({
   if (!trimmedText) return [];
 
   const formattedText = formatIndexTextWithPrefix(text, indexPrefix);
-  if ((await countPromptTokens(formattedText)) <= maxToken) {
+  if ((await countPromptTokens(formattedText, { source: 'dataset_index' })) <= maxToken) {
     return [formattedText];
   }
 
@@ -399,11 +411,16 @@ export class DatasetDataIndexOperation {
     currentIndexes,
     nextSystemIndexes
   }: {
-    currentIndexes: DatasetDataIndexDraft[];
+    currentIndexes: Array<
+      Pick<DatasetDataIndexItemReadType, 'type' | 'text'> & { dataId?: string }
+    >;
     nextSystemIndexes: DatasetDataIndexDraft[];
   }) {
-    const getIndexKey = (index: Pick<DatasetDataIndexDraft, 'type' | 'text'>) =>
-      `${index.type || DatasetDataIndexTypeEnum.custom}:${index.text}`;
+    const getIndexKey = (
+      index:
+        | Pick<DatasetDataIndexItemReadType, 'type' | 'text'>
+        | Pick<DatasetDataIndexDraft, 'type' | 'text'>
+    ) => `${index.type || DatasetDataIndexTypeEnum.custom}:${index.text}`;
     const existingSystemIndexMap = new Map(
       currentIndexes
         .filter((index) => isDatasetDataSystemIndexType(index.type))
@@ -433,10 +450,10 @@ export class DatasetDataIndexOperation {
     currentIndexFilter,
     isSameIndex
   }: {
-    currentIndexes: DatasetDataIndexItemType[];
+    currentIndexes: DatasetDataIndexItemReadType[];
     nextIndexes: DatasetDataIndexDraft[];
-    currentIndexFilter?: (index: DatasetDataIndexItemType) => boolean;
-    isSameIndex?: (current: DatasetDataIndexItemType, next: DatasetDataIndexDraft) => boolean;
+    currentIndexFilter?: (index: DatasetDataIndexItemReadType) => boolean;
+    isSameIndex?: (current: DatasetDataIndexItemReadType, next: DatasetDataIndexDraft) => boolean;
   }) {
     const patchResult: DatasetDataIndexPatch[] = [];
     const filteredCurrentIndexes = currentIndexFilter
@@ -686,12 +703,14 @@ export class DatasetDataIndexOperation {
    * 更新时会先写入新向量，再替换 Mongo 索引项；旧向量会在索引项替换成功后删除。
    */
   async writeDatasetDataIndex({
+    recordUsage,
     data,
     indexDataId,
     type,
     text
   }: {
     data: DatasetDataItemType;
+    recordUsage?: RecordVectorUsage;
     indexDataId?: string;
     type: DatasetDataIndexTypeEnum;
     text: string;
@@ -701,11 +720,11 @@ export class DatasetDataIndexOperation {
       return Promise.reject('Dataset data index text is required');
     }
 
-    if (isDatasetDataSystemIndexType(type)) {
+    if (!isDatasetDataEditableIndexType(type)) {
       return Promise.reject('System indexes cannot be saved separately');
     }
 
-    const textTokens = await countPromptTokens(trimText);
+    const textTokens = await countPromptTokens(trimText, { source: 'dataset_index' });
     if (textTokens > this.maxToken) {
       return Promise.reject('Dataset data index text is too long');
     }
@@ -737,6 +756,11 @@ export class DatasetDataIndexOperation {
     // 有 indexDataId 但是找不到对应的 index，认为是错误的数据
     if (indexDataId && !targetIndex) {
       return Promise.reject('Dataset data index not found');
+    }
+
+    // 校验数据库中目标索引的原类型：系统索引与高版本未知只读索引均不允许改写。
+    if (targetIndex && !isDatasetDataEditableIndexType(targetIndex.type)) {
+      return Promise.reject('System indexes cannot be saved separately');
     }
 
     // 内容和类型都没变时直接复用旧索引，避免重复消耗 embedding tokens。
@@ -776,12 +800,20 @@ export class DatasetDataIndexOperation {
       throw new Error('Dataset data index vector was not created');
     }
     const createdIndex = newIndex;
-    if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
-      throw new Error('同义词配置已变化，请重试索引更新');
-    }
-
+    const hasIndexS3Ttl = getChunkImageReferences([{ indexes: [{ text: trimText }] }]).size > 0;
     await runInTransaction(
       async (tx) => {
+        await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
+          teamId: String(sourceData.teamId),
+          datasetId: String(sourceData.datasetId),
+          collectionId: String(sourceData.collectionId),
+          tx
+        });
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
+          throw new Error('同义词配置已变化，请重试索引更新');
+        }
+
         const now = new Date();
         await persistChunkImageReferences({
           teamId: String(sourceData.teamId),
@@ -817,13 +849,17 @@ export class DatasetDataIndexOperation {
           retained: [createdIndex.dataId],
           tx
         });
+        await recordUsage?.(tokens, tx);
       },
       {
         repos: [
           VectorTaskRepoToken,
           DatasetDataRepoToken,
+          DatasetRepoToken,
           DatasetCollectionRepoToken,
-          S3TtlRepoToken
+          ...(recordUsage ? [UsageTaskRepoToken] : []),
+          ...(synonymContext ? [DatasetSynonymRepoToken] : []),
+          ...(hasIndexS3Ttl ? [S3TtlRepoToken] : [])
         ],
         timeoutScope: 'commit'
       }
@@ -855,12 +891,19 @@ export class DatasetDataIndexOperation {
     if (!targetIndex) {
       return Promise.reject('Dataset data index not found');
     }
-    if (isDatasetDataSystemIndexType(targetIndex.type)) {
+    if (!isDatasetDataEditableIndexType(targetIndex.type)) {
       return Promise.reject('System indexes cannot be deleted separately');
     }
 
     await runInTransaction(
       async (tx) => {
+        await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
+          teamId: String(data.teamId),
+          datasetId: String(data.datasetId),
+          collectionId: String(data.collectionId),
+          tx
+        });
         const removed = await injectRepo(DatasetDataRepoToken).removeCustomIndex({
           id: String(data.id),
           vectorId: indexDataId,
@@ -871,7 +914,15 @@ export class DatasetDataIndexOperation {
         if (!removed) return;
         await publishVectorChange({ scope: data, retired: [indexDataId], tx });
       },
-      { repos: [VectorTaskRepoToken, DatasetDataRepoToken], timeoutScope: 'commit' }
+      {
+        repos: [
+          VectorTaskRepoToken,
+          DatasetDataRepoToken,
+          DatasetRepoToken,
+          DatasetCollectionRepoToken
+        ],
+        timeoutScope: 'commit'
+      }
     );
 
     notifyDatasetCollectionUpdate({
@@ -912,14 +963,17 @@ export const createDatasetDataIndex = async ({
   data,
   type,
   text,
+  recordUsage,
   model
 }: {
   data: DatasetDataItemType;
   type: DatasetDataIndexTypeEnum;
   text: string;
+  recordUsage?: RecordVectorUsage;
   model: EmbeddingModelDataType;
 }) => {
   return new DatasetDataIndexOperation(model).writeDatasetDataIndex({
+    recordUsage,
     data,
     type,
     text
@@ -937,15 +991,18 @@ export const updateDatasetDataIndex = async ({
   indexDataId,
   type,
   text,
+  recordUsage,
   model
 }: {
   data: DatasetDataItemType;
   indexDataId: string;
   type: DatasetDataIndexTypeEnum;
   text: string;
+  recordUsage?: RecordVectorUsage;
   model: EmbeddingModelDataType;
 }) => {
   return new DatasetDataIndexOperation(model).writeDatasetDataIndex({
+    recordUsage,
     data,
     indexDataId,
     type,

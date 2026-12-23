@@ -1,3 +1,6 @@
+import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { anyValueDecrypt } from '../../../../../../../common/secret/utils';
+import { maskSecretValue } from '../../../../utils/maskSecretValue';
 import z from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -44,6 +47,7 @@ import {
 } from '../../../../plugin/run';
 import type { RunWorkflowProps } from '../../../../type';
 import { runtimeSummaryToNodeSummary } from '../../../../utils/summary';
+import { getOptionalToolInput } from '../../../../utils/toolInput';
 import type { DispatchSubAppResponse, SubAppDispatchBaseProps } from '../../type';
 import {
   extractSubAgentFinalAnswer,
@@ -167,7 +171,7 @@ export const dispatchPlugin = async (
       moduleName: app.name,
       moduleLogo: app.avatar,
       totalPoints: ownUsagePoints,
-      toolInput: workflowToolVariables,
+      ...getOptionalToolInput(workflowToolVariables),
       toolRes: hasModerationBlock ? MODERATION_BLOCKED_REPLACE_TEXT : pluginOutput || {},
       childResponseCount: runtimeSummary.childResponseCount,
       ...(errorMessage ? { errorText: errorMessage } : {})
@@ -292,13 +296,14 @@ export const dispatchSubAgentTool = async (
     moduleName: app.name,
     moduleLogo: app.avatar,
     totalPoints: 0,
-    toolInput,
+    ...getOptionalToolInput(toolInput),
     toolRes,
     ...(childResponseCount !== undefined ? { childResponseCount } : {})
   });
   const reject = (
     message: string,
-    variables: Record<string, any> = customAppVariables
+    // 前置拒绝时还没有子应用的字段定义，不能把未分类的自定义变量写入详情。
+    variables?: Record<string, unknown>
   ): DispatchSubAppResponse => ({
     response: message,
     errorMessage: message,
@@ -324,7 +329,7 @@ export const dispatchSubAgentTool = async (
       if (active.has(key)) {
         return reject(
           `[Sub-agent busy] Sub-agent "${normalizedResumeId}" is already executing in this request. Wait for the active call to finish or omit resumeAgentId to start a new sub-agent.`,
-          { ...customAppVariables, resumeAgentId: normalizedResumeId }
+          { resumeAgentId: normalizedResumeId }
         );
       }
       active.add(key);
@@ -356,11 +361,16 @@ export const dispatchSubAgentTool = async (
       : [];
     const freshQuery = runtimePrompt2ChatsValue({ files: resolvedInputFiles, text: userChatInput });
     const theQuery = isResumingChild && !isPaymentPauseResume ? data.query : freshQuery;
-    const toolInput = {
+    const toolInput: Record<string, unknown> = {
       userChatInput,
       ...resolvedVariables,
       ...(normalizedResumeId ? { resumeAgentId: normalizedResumeId } : {})
     };
+
+    for (const { key, type } of childVersion.chatConfig?.variables ?? []) {
+      if (type !== VariableInputEnum.password || !Object.hasOwn(resolvedVariables, key)) continue;
+      toolInput[key] = maskSecretValue(anyValueDecrypt(resolvedVariables[key]));
+    }
 
     const rootContext = getWorkflowSandboxContext({
       sourceType: data.runningAppInfo.sourceType,

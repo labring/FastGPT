@@ -29,6 +29,8 @@ type UseWorkflowDraftLifecycleProps = {
   leaveSaveSign: MutableRefObject<boolean>;
   /** 本页最后写入的备份，显式保存也按此身份确认是否已覆盖。 */
   writtenDraftRef: MutableRefObject<WorkflowLocalDraft | undefined>;
+  /** 同步读取当前编辑快照绑定的来源版本 ID（优先于可能延迟的 React state）。 */
+  getSourceVersionId?: () => string | undefined;
   /** 创建带当前 Runtime/session/app/revision 的自动保存请求。 */
   createSaveRequest: (appId: string) => WorkflowSaveRequest | undefined;
 };
@@ -47,13 +49,19 @@ export const useWorkflowDraftLifecycle = ({
   allowLoginRestore,
   leaveSaveSign,
   writtenDraftRef,
+  getSourceVersionId,
   createSaveRequest
 }: UseWorkflowDraftLifecycleProps) => {
   const { t } = useTranslation();
   const onSaveApp = useContextSelector(AppContext, (v) => v.onSaveApp);
-  const hasWritePermission = useContextSelector(
+  // 发布版会话中的隐式备份会占用已有草稿的存储位置。
+  const canSaveDraft = useContextSelector(
     AppContext,
-    (v) => v.appDetail._id === appId && v.appDetail.permission?.hasWritePer
+    (v) =>
+      !v.openPublishedVersion && v.appDetail._id === appId && v.appDetail.permission?.hasWritePer
+  );
+  const loadedVersionId = useContextSelector(AppContext, (v) =>
+    v.appDetail._id === appId ? v.appDetail.versionId : undefined
   );
   const { userInfo } = useUserStore();
   const loginTmbId = userInfo?.team?.tmbId;
@@ -66,11 +74,18 @@ export const useWorkflowDraftLifecycle = ({
   const writeLocalDraft = useCallback(
     (data: StoreWorkflow | undefined, restoreAfterLogin = false) => {
       if (!data || !loginTmbId) return;
-      const draft = saveWorkflowLocalDraft({ appId, tmbId: loginTmbId, data, restoreAfterLogin });
+      const sourceVersionId = getSourceVersionId ? getSourceVersionId() : loadedVersionId;
+      const draft = saveWorkflowLocalDraft({
+        appId,
+        tmbId: loginTmbId,
+        data,
+        restoreAfterLogin,
+        sourceVersionId
+      });
       if (draft) writtenDraftRef.current = draft;
       return draft;
     },
-    [appId, loginTmbId, writtenDraftRef]
+    [appId, getSourceVersionId, loadedVersionId, loginTmbId, writtenDraftRef]
   );
   /** 取消浏览器离开提示后，仍可按精确版本丢弃本页刚写下的备份。 */
   const discardWrittenDraft = useCallback(() => {
@@ -80,9 +95,8 @@ export const useWorkflowDraftLifecycle = ({
     writtenDraftRef.current = undefined;
   }, [appId, loginTmbId, writtenDraftRef]);
   const saveAuthExpiredDraft = useCallback(
-    () =>
-      hasWritePermission && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
-    [allowLoginRestore, hasWritePermission, isDirty, serializeWorkflow, writeLocalDraft]
+    () => canSaveDraft && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
+    [allowLoginRestore, canSaveDraft, isDirty, serializeWorkflow, writeLocalDraft]
   );
 
   const {
@@ -98,7 +112,7 @@ export const useWorkflowDraftLifecycle = ({
   /** 先为旧应用落盘，再提交远端；路由切换可能已令旧应用的保存队列失效。 */
   const autoSaveFn = useCallback(
     async ({ fromBeforeUnload = false } = {}) => {
-      if (!isDirty() || !leaveSaveSign.current || !hasWritePermission) return;
+      if (!isDirty() || !leaveSaveSign.current || !canSaveDraft) return;
 
       const request = createSaveRequest(appId);
       const localDraft = writeLocalDraft(request?.data ?? serializeWorkflow());
@@ -132,8 +146,8 @@ export const useWorkflowDraftLifecycle = ({
     },
     [
       appId,
+      canSaveDraft,
       createSaveRequest,
-      hasWritePermission,
       isDirty,
       leaveSaveSign,
       onSaveApp,

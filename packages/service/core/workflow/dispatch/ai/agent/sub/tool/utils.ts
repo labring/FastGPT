@@ -28,7 +28,7 @@ import {
   type JSONSchemaInputType
 } from '@fastgpt/global/core/app/jsonschema';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { SubAppInitType } from '../type';
 import {
   filterToolConfiguredParams,
@@ -59,7 +59,7 @@ import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool
 import { Output_Template_Error_Message } from '@fastgpt/global/core/workflow/template/output';
 import {
   type NodeToolConfigType,
-  HttpToolSetRuntimeConfigSchema
+  HttpToolSetRuntimeConfigReadSchema
 } from '@fastgpt/global/core/workflow/type/node';
 import { getMCPChildren } from '../../../../../../app/mcp';
 import { filterWorkflowToolList } from '../../../../context/resource';
@@ -67,6 +67,7 @@ import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../..
 import { getWorkflowResourceContext } from '../../../../context';
 import { getTmbInfoByTmbId } from '../../../../../../../support/user/team/controller';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../../../../../plugin/teamPluginPolicy';
@@ -174,6 +175,9 @@ export const getAgentRuntimeTools = async ({
     })();
     const detailSource = await (async () => {
       const resolvedSource = resolveSystemToolDetailSource({ idSource, runtimeSource });
+      if (isDebugToolSource(resolvedSource)) {
+        return assertDebugToolSourceAccess({ tmbId, source: resolvedSource });
+      }
       if (!isTeamPluginSource(resolvedSource)) {
         return resolvedSource;
       }
@@ -638,7 +642,8 @@ export const getAgentRuntimeTools = async ({
 
         // 缺少必填运行配置或配置无效时，不把该工具注册给模型，避免模型调用后才失败。
         const configStatus = getToolConfigStatus({
-          tool: toolNode
+          tool: toolNode,
+          allowOptionalUnconfiguredSecret: true
         });
         if (configStatus.status === 'waitingForConfig') {
           getLogger(LogCategories.MODULE.AI.AGENT).warn(`[Agent] tool config incomplete`, {
@@ -743,7 +748,8 @@ export const getAgentRuntimeTools = async ({
                 metadataLocale: toolNode.metadataLocale,
                 version: toolNode.version
               },
-              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined
+              teamId: isTeamPluginSource(runtimeSource) ? await getCurrentTeamId() : undefined,
+              tmbId
             });
 
             return children.map((child) => buildSubApp(child));
@@ -789,14 +795,14 @@ export const getAgentRuntimeTools = async ({
                   context: resourceContext,
                   appId: String(toolSetApp._id),
                   tools:
-                    HttpToolSetRuntimeConfigSchema.safeParse(
+                    HttpToolSetRuntimeConfigReadSchema.safeParse(
                       (await getVersionNodes({ app: toolSetApp, versionId: undefined })).nodes[0]
                         ?.toolConfig?.httpToolSet
                     ).data?.toolList ?? []
                 })
               : [];
             const runtimeToolSetId = toolSetId || toolNode.pluginId || pluginId;
-            const children = toolList.map((tool: HttpToolConfigType, index) => {
+            const children = toolList.map((tool: HttpToolConfigReadType, index) => {
               const newToolNode = getHTTPToolRuntimeNode({
                 tool,
                 nodeId: `${runtimeToolSetId}${index}`,

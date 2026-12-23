@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
-import { workflowScenario } from './workflow-api.mjs';
+import { openWorkflowLogs, workflowScenario } from './workflow-api.mjs';
 import { workflowModel } from './workflow-model.mjs';
 import { fixtureEdge, fixtureNode } from './workflow-fixtures.mjs';
 
@@ -33,6 +33,7 @@ await runNodeCase('FG-APP-WORKFLOW-065', {
       }
       if (stop) {
         // 停止节点只能放在当前 ToolCall 的工具流程中，不能通过 JSON 将其塞进无 ToolCall 的子应用。
+        graph.nodes = graph.nodes.filter((node) => node.nodeId !== 'SlowUpdate');
         graph.nodes.push(fixtureNode({ kind: 'stop', id: 'StopSignal' }));
         graph.edges = graph.edges.filter(
           (edge) => !(edge.source === 'RunChildTool' && edge.target === 'SlowUpdate')
@@ -98,7 +99,10 @@ await runNodeCase('FG-APP-WORKFLOW-065', {
     const root = await c.load('child-parent', { __CHILD_APP_ID__: childId });
     const loop = await c.load('loop-container');
     const container = loop.nodes.find((node) => node.nodeId === 'Container');
-    container.inputs.find((input) => input.key === 'loopRunInputArray').value = [0];
+    root.chatConfig.variables.push({
+      ...loop.chatConfig.variables.find((v) => v.key === 'items'),
+      defaultValue: [0]
+    });
     container.inputs.find((input) => input.key === 'childrenNodeIdList').value.push('LoopFeedback');
     const feedback = fixtureNode({
       kind: 'feedback',
@@ -160,10 +164,7 @@ await runNodeCase('FG-APP-WORKFLOW-065', {
         storageState: c.secret(c.fixture.actors.owner.stateEnv)
       });
       const page = await browserContext.newPage();
-      await page.goto(`/app/detail?appId=${appId}&currentTab=logs`, {
-        waitUntil: 'domcontentloaded',
-        timeout: 120000
-      });
+      await openWorkflowLogs(page, appId);
       const openLog = async () => {
         await page.locator('tbody tr').first().click({ timeout: 60000 });
         await page

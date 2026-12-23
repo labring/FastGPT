@@ -42,6 +42,9 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
   useRequest: () => ({ data: [], runAsync: vi.fn(), loading: false })
 }));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({
+  useToast: () => ({ toast: vi.fn() })
+}));
 vi.mock('next-i18next', () => ({ Trans: () => null }));
 vi.mock('next/dynamic', () => ({
   default:

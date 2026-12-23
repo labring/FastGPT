@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdStringSchema } from '../../common/string/entityId';
 import { optionalNullToUndefined } from '../../common/zod';
+import { strictEnum } from '../../common/zod/enum';
 import { OpenObjectOpenApiMeta } from '../../common/zod/openapi';
 import {
   ChatCompletionMessageParamSchema,
@@ -9,6 +10,7 @@ import {
 } from '../../core/ai/llm/type';
 import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
+import { ChatFileTypeReadSchema } from '../../core/chat/schema';
 import { DatasetSearchParamsSchema } from '../../core/dataset/search/type';
 
 /* ============================================================================
@@ -42,20 +44,11 @@ export type InvokeUserInfoResponseType = z.infer<typeof InvokeUserInfoResponseSc
  * Description: 通过 invoke token 获取当前运行团队的企微企业短期访问凭证
  * Tags: ['Plugin', 'Invoke', 'Wecom', 'Read']
  * ============================================================================ */
-/** @deprecated 仅供当前 Pro 子模块过渡使用；该接口没有请求体。 */
-export const InvokeWecomCorpTokenBodySchema = z.object({});
-/** @deprecated 仅供当前 Pro 子模块过渡使用；该接口没有查询参数。 */
-export const InvokeWecomCorpTokenQuerySchema = z.object({});
-
 export const InvokeWecomCorpTokenResponseSchema = z.object({
   accessToken: z.string().describe('企微企业访问凭证'),
   expiresIn: z.number().describe('凭证有效期，单位秒')
 });
 
-/** @deprecated 仅供当前 Pro 子模块过渡使用。 */
-export type InvokeWecomCorpTokenBodyType = z.infer<typeof InvokeWecomCorpTokenBodySchema>;
-/** @deprecated 仅供当前 Pro 子模块过渡使用。 */
-export type InvokeWecomCorpTokenQueryType = z.infer<typeof InvokeWecomCorpTokenQuerySchema>;
 export type InvokeWecomCorpTokenResponseType = z.infer<typeof InvokeWecomCorpTokenResponseSchema>;
 
 /* ============================================================================
@@ -103,7 +96,7 @@ export const InvokeFileUploadResponseSchema = z.object({
     description: '文件 MIME 类型',
     example: 'text/plain'
   }),
-  type: z.enum(ChatFileTypeEnum).meta({
+  type: ChatFileTypeReadSchema.meta({
     description: '聊天文件类型',
     example: ChatFileTypeEnum.document
   })
@@ -147,7 +140,9 @@ export const InvokeChatCompletionToolSchema = z.object({
 });
 
 export const InvokeChatCompletionToolChoiceSchema = z.union([
-  z.enum(['none', 'auto', 'required']),
+  strictEnum(['none', 'auto', 'required'] as const, {
+    reason: 'OpenAI Chat Completions tool_choice 协议请求入参且位于联合首分支，不可静默降级'
+  }),
   z.object({
     type: z.literal('function'),
     function: z.object({

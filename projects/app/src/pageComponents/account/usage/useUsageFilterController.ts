@@ -3,6 +3,7 @@ import { useMemoizedFn } from 'ahooks';
 import dayjs from 'dayjs';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   UsageCommonFilters,
   UsageFilterContext,
@@ -208,6 +209,7 @@ export const useUsageFilterController = ({
       PERMISSION_CHANGED: t('account_usage:permission_changed')
     };
     for (const notice of next.notices) {
+      if (notice === UNKNOWN_ENUM_VALUE) continue;
       toast({ status: 'warning', title: messages[notice] });
     }
   });

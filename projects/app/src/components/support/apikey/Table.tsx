@@ -1,3 +1,5 @@
+import { maxUsagePointsRules, publishFormStyles } from '@/web/core/app/constants';
+import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useMemo, useState } from 'react';
@@ -90,9 +92,9 @@ type ApiKeyTableProps = {
 };
 
 const apiKeyTableFields = [
+  'sourceMember',
   'name',
   'apiKey',
-  'sourceMember',
   'usagePoints',
   'createTime',
   'expiredTime',
@@ -379,9 +381,9 @@ const ApiKeyTable = ({
   );
 
   const tableHeaders: Record<ApiKeyTableField, { label: React.ReactNode; width?: string }> = {
+    sourceMember: { label: t('apikey:owner_member'), width: '140px' },
     name: { label: t('common:Name'), width: '240px' },
     apiKey: { label: 'API KEY', width: '130px' },
-    sourceMember: { label: t('apikey:owner_member'), width: '140px' },
     usagePoints: { label: t('common:support.outlink.Usage points'), width: '150px' },
     createTime: { label: t('apikey:create_time'), width: '160px' },
     expiredTime: { label: t('common:expired_time'), width: '120px' },
@@ -830,6 +832,7 @@ function EditKeyModal({
     control,
     register,
     setValue,
+    formState: { errors },
     handleSubmit: submitShareChat
   } = useForm<EditProps>({
     defaultValues: defaultData
@@ -872,6 +875,7 @@ function EditKeyModal({
       title={isEdit ? t('apikey:edit_api_key') : t('apikey:create_api_key')}
       size="sm"
       onClose={onClose}
+      sx={publishFormStyles}
       footer={
         <>
           <Button variant={'whiteBase'} onClick={onClose}>
@@ -900,6 +904,7 @@ function EditKeyModal({
             {t('common:Name')}
           </FormLabel>
           <Input
+            isInvalid={!!errors.name}
             placeholder={t('apikey:key_alias') || 'key_alias'}
             maxLength={50}
             {...register('name', {
@@ -942,13 +947,10 @@ function EditKeyModal({
                   label={t('common:support.outlink.Max usage points tip')}
                 ></QuestionTip>
               </FormLabel>
-              <Input
-                {...register('limit.maxUsagePoints', {
-                  min: -1,
-                  max: 10000000,
-                  valueAsNumber: true,
-                  required: true
-                })}
+              <LimitNumberInput
+                control={control}
+                name="limit.maxUsagePoints"
+                rules={maxUsagePointsRules}
               />
             </Flex>
             <Flex alignItems={'center'} gap={4}>

@@ -1,3 +1,4 @@
+import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
@@ -10,10 +11,10 @@ import { connectMongo } from '@fastgpt/service/common/mongo/init';
 import { configureRedisRuntime, closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '@fastgpt/service/env';
 import { initS3Buckets } from '@fastgpt/service/common/s3';
+import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
 import { createUserSession } from '@fastgpt/service/support/user/session';
 import { getUser } from '@test/datas/users';
 import setupModels from '@test/setupModels';
-import { initGlobalVariables } from '@/service/common/system';
 import appCreate from '@/pages/api/core/app/create';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
@@ -195,7 +196,6 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       environment.redisVersion = (await redis.info('server')).match(
         /redis_version:([^\r\n]+)/
       )?.[1];
-      initGlobalVariables();
       global.agentUserTmbIds = new Set();
       global.systemInstanceConfig = resolveSystemInstanceConfig();
       global.feConfigs = {
@@ -211,6 +211,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
         limits: {}
       } as any;
       await initS3Buckets();
+      await initVectorStore();
       await setupModels();
       const prefix = `resource-e2e-${Date.now()}`;
       owner = await getUser(`${prefix}-owner`);
@@ -255,7 +256,8 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       const redis = runtime.getCommandConnection();
       const keys = [
         ...(await redis.keys('fastgpt:*')),
-        ...(await redis.keys('bull:agentSkillCreate:*'))
+        ...(await redis.keys('bull:agentSkillCreate:*')),
+        ...(await redis.keys('bull:datasetTraining:*'))
       ];
       if (ownsRedisKeys && keys.length) await redis.del(...keys);
       if (ownsRedisKeys) expect(await redis.dbsize()).toBe(0);

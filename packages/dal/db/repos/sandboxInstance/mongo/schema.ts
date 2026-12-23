@@ -5,9 +5,9 @@ import {
   sandboxStableStatusList
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
-  SandboxInstanceStatusSchema,
-  SandboxOperationTypeSchema,
-  SandboxSourceTypeSchema
+  SandboxInstanceStatusWriteSchema,
+  SandboxOperationTypeWriteSchema,
+  SandboxSourceTypeWriteSchema
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { defineMongoCollection } from '../../../mongo/collection';
 
@@ -21,7 +21,7 @@ export const SandboxInstanceCollectionName = 'agent_sandbox_instances_v3' as con
 const SandboxOperationMongoSchema = new Schema(
   {
     id: { type: String, required: true },
-    type: { type: String, enum: SandboxOperationTypeSchema.options, required: true },
+    type: { type: String, enum: SandboxOperationTypeWriteSchema.options, required: true },
     phase: { type: String, required: true },
     previousStatus: { type: String, enum: [...sandboxStableStatusList] },
     startedAt: { type: Date, required: true },
@@ -60,7 +60,7 @@ export const SandboxInstanceMongoSchema = new Schema(
     },
     sourceType: {
       type: String,
-      enum: SandboxSourceTypeSchema.options,
+      enum: SandboxSourceTypeWriteSchema.options,
       required: true
     },
     sourceId: {
@@ -73,7 +73,7 @@ export const SandboxInstanceMongoSchema = new Schema(
     },
     status: {
       type: String,
-      enum: SandboxInstanceStatusSchema.options,
+      enum: SandboxInstanceStatusWriteSchema.options,
       required: true
     },
     lastActiveAt: {

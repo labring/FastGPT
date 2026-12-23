@@ -180,7 +180,11 @@ export enum AuditEventEnum {
   CREATE_MODEL_CHANNEL = 'CREATE_MODEL_CHANNEL',
   UPDATE_MODEL_CHANNEL = 'UPDATE_MODEL_CHANNEL',
   UPDATE_MODEL_CHANNEL_STATUS = 'UPDATE_MODEL_CHANNEL_STATUS',
-  DELETE_MODEL_CHANNEL = 'DELETE_MODEL_CHANNEL'
+  DELETE_MODEL_CHANNEL = 'DELETE_MODEL_CHANNEL',
+  // Tool Secret
+  CREATE_TOOL_SECRET = 'CREATE_TOOL_SECRET',
+  UPDATE_TOOL_SECRET = 'UPDATE_TOOL_SECRET',
+  DELETE_TOOL_SECRET = 'DELETE_TOOL_SECRET'
 }
 
 export type ModelCreateAuditParams = {
@@ -356,12 +360,14 @@ export type AuditEventParamsType = {
     appName: string;
     channelName: string;
     appType: string;
+    authProxy?: boolean;
   };
   [AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL]: {
     name?: string;
     appName: string;
     channelName: string;
     appType: string;
+    authProxy?: boolean;
   };
   [AuditEventEnum.DELETE_APP_PUBLISH_CHANNEL]: {
     name?: string;
@@ -554,6 +560,34 @@ export type AuditEventParamsType = {
   [AuditEventEnum.UPDATE_MODEL_CHANNEL]: ModelChannelUpdateAuditParams;
   [AuditEventEnum.UPDATE_MODEL_CHANNEL_STATUS]: ModelChannelStatusAuditParams;
   [AuditEventEnum.DELETE_MODEL_CHANNEL]: ModelChannelDeleteAuditParams;
+  [AuditEventEnum.CREATE_TOOL_SECRET]: {
+    secretId: string;
+    secretName: string;
+    pluginId: string;
+    source: string;
+    sharedCount: number;
+    tmbList?: string[];
+    groupList?: string[];
+    orgList?: string[];
+  };
+  [AuditEventEnum.UPDATE_TOOL_SECRET]: {
+    secretId: string;
+    secretName: string;
+    pluginId: string;
+    source: string;
+    rotatedSecret: boolean;
+    collaboratorsUpdated: boolean;
+    sharedCount?: number;
+    tmbList?: string[];
+    groupList?: string[];
+    orgList?: string[];
+  };
+  [AuditEventEnum.DELETE_TOOL_SECRET]: {
+    secretId: string;
+    secretName: string;
+    pluginId: string;
+    source: string;
+  };
 };
 
 export type AdminAuditEventParamsType = {

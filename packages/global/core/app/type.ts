@@ -1,7 +1,13 @@
-import { AppTypeEnum } from './constants';
+import {
+  AppFolderTypeList,
+  AppTypeEnum,
+  AppTypeList,
+  McpPublishAppTypes,
+  ToolTypeList
+} from './constants';
 import { NodeInputKeyEnum } from '../workflow/constants';
-import { DatasetSearchModeEnum } from '../dataset/constants';
-import { DatasetTagFilterValueSchema } from '../dataset/search/tagFilter';
+import { DatasetSearchModeWriteSchema } from '../dataset/type';
+import { DatasetTagFilterRawValueSchema } from '../dataset/search/tagFilter';
 import { rerankCandidateNumRange } from '../dataset/search/utils';
 import type { ReasoningEffort } from '../ai/llm/type';
 import type { AppPermission } from '../../support/permission/app/controller';
@@ -11,18 +17,141 @@ import {
   type ParentIdType
 } from '../../common/parentFolder/type';
 import type { WorkflowTemplateBasicType } from '../workflow/type';
-import { SourceMemberSchema, UserTagsSchema, type SourceMemberType } from '../../support/user/type';
+import {
+  SourceMemberSchema,
+  UserTagsReadSchema,
+  UserTagsSchema,
+  type SourceMemberType
+} from '../../support/user/type';
 import z from 'zod';
 import { LOGO_ICON } from '../../common/system/constants';
+import { isPlainRecord } from '../../common/system/utils';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { AppFileSelectConfigTypeSchema } from './type/config.schema';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
+import {
+  fallbackEnum,
+  optionalFallbackEnum,
+  requiredFallbackEnum,
+  strictEnum
+} from '../../common/zod/enum';
 import { VariableItemTypeSchema } from './variable/type';
 import type { AppVersionSchemaType } from './version/type';
+import type { StoreNodeItemReadType } from '../workflow/type/node';
+
+/** 应用类型写契约（决定目录树归属、hidden 特殊权限与版本/工具分发分支，不可静默降级）。 */
+export const AppTypeWriteSchema = strictEnum(AppTypeEnum, {
+  reason: '应用类型决定目录树归属、hidden 特殊权限与版本/工具分发分支，不可静默降级'
+});
+
+/** 应用类型读契约（跨版本或历史未知类型安全降级为 unknown，避免读路径崩溃）。 */
+export const AppTypeReadSchema = fallbackEnum(AppTypeEnum);
+export type AppTypeRead = z.infer<typeof AppTypeReadSchema>;
+
+const knownAppTypeSet = new Set<string>(Object.values(AppTypeEnum));
+const appFolderTypeSet = new Set<string>(AppFolderTypeList);
+const agentAppTypeSet = new Set<string>(AppTypeList);
+const toolAppTypeSet = new Set<string>(ToolTypeList);
+const mcpPublishAppTypeSet = new Set<string>(McpPublishAppTypes);
+
+/** 判断读取到的应用类型是否为当前版本已知枚举值。 */
+export const isKnownAppType = (type: unknown): type is AppTypeEnum =>
+  typeof type === 'string' && knownAppTypeSet.has(type);
+
+/** 判断应用类型是否属于文件夹类节点（含已废弃 httpPlugin）。 */
+export const isAppFolderType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum.folder | AppTypeEnum.toolFolder | AppTypeEnum.httpPlugin =>
+  typeof type === 'string' && appFolderTypeSet.has(type);
+
+/** 判断应用类型是否为标准可写入目录（普通目录或工具目录，排除已废弃 httpPlugin 与未知类型）。 */
+export const isStandardAppFolderType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum.folder | AppTypeEnum.toolFolder =>
+  type === AppTypeEnum.folder || type === AppTypeEnum.toolFolder;
+
+/** 判断应用类型是否为可运行对话/工作流 Agent。 */
+export const isAgentAppType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum.simple | AppTypeEnum.chatAgent | AppTypeEnum.workflow =>
+  typeof type === 'string' && agentAppTypeSet.has(type);
+
+/** 判断应用类型是否为工具类资源（MCP 工具集、HTTP 工具集、工作流工具）。 */
+export const isToolAppType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum.mcpToolSet | AppTypeEnum.httpToolSet | AppTypeEnum.workflowTool =>
+  typeof type === 'string' && toolAppTypeSet.has(type);
+
+/** 判断应用类型是否为工具集容器（MCP 或 HTTP 工具集）。 */
+export const isToolSetAppType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum.mcpToolSet | AppTypeEnum.httpToolSet =>
+  type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet;
+
+/** 判断应用类型是否支持发布为 MCP 工具。 */
+export const isMcpPublishableAppType = (
+  type: AppTypeRead | string | null | undefined
+): type is AppTypeEnum => typeof type === 'string' && mcpPublishAppTypeSet.has(type);
+
+const APP_STORAGE_VERSIONS = ['v1', 'v2'] as const;
+
+/** 应用存储版本写契约（写路径定位字段，不可静默降级）。 */
+export const AppStorageVersionWriteSchema = strictEnum(APP_STORAGE_VERSIONS, {
+  reason: '应用存储版本决定旧工作流兼容读取分支，不可静默降级'
+});
+
+/** 应用存储版本读契约（历史或跨版本未知版本回退 undefined，不阻断详情与仓储读取）。 */
+export const AppStorageVersionOptionalReadSchema = optionalFallbackEnum(APP_STORAGE_VERSIONS);
+export type AppStorageVersionRead = z.infer<typeof AppStorageVersionOptionalReadSchema>;
+
+const APP_TTS_CONFIG_TYPES = ['none', 'web', 'model'] as const;
+const appTTSConfigTypeSet: ReadonlySet<string> = new Set(APP_TTS_CONFIG_TYPES);
+
+/** 判断语音播报方式是否为当前版本支持的已知模式（`none | web | model`）。 */
+export const isKnownAppTTSConfigType = (
+  type: unknown
+): type is (typeof APP_TTS_CONFIG_TYPES)[number] =>
+  typeof type === 'string' && appTTSConfigTypeSet.has(type);
+
+/** 语音播报方式写契约（严格校验，未知模式禁止写入）。 */
+const AppTTSConfigTypeWriteSchema = strictEnum(APP_TTS_CONFIG_TYPES, {
+  reason: '语音播报方式写契约强校验，禁止写入未知播报模式'
+});
+
+/** 语音播报方式读契约：未知值必须回退为 none，严禁回退 unknown（非 none 判定会误启用播报）。 */
+export const AppTTSConfigTypeReadSchema = fallbackEnum(APP_TTS_CONFIG_TYPES, 'none');
+
+/**
+ * 读侧归一化对话配置中的 `ttsConfig.type`：
+ * 仅在 `ttsConfig` 已存在时把未知模式安全降级为 `'none'`（严禁回退 `'unknown'`，且不补出缺省 `ttsConfig`）。
+ */
+export const normalizeChatConfigTtsForRead = <T>(chatConfig: T): T => {
+  if (!isPlainRecord(chatConfig) || chatConfig.ttsConfig === undefined) {
+    return chatConfig;
+  }
+
+  if (!isPlainRecord(chatConfig.ttsConfig)) {
+    const { ttsConfig: _ignored, ...rest } = chatConfig;
+    return rest as T;
+  }
+
+  const nextType = AppTTSConfigTypeReadSchema.parse(chatConfig.ttsConfig.type);
+  if (nextType === chatConfig.ttsConfig.type) {
+    return chatConfig;
+  }
+
+  return {
+    ...chatConfig,
+    ttsConfig: {
+      ...chatConfig.ttsConfig,
+      type: nextType
+    }
+  } as T;
+};
 
 // tts
 export const AppTTSConfigTypeSchema = z.object({
-  type: z.enum(['none', 'web', 'model']).meta({
+  type: AppTTSConfigTypeWriteSchema.meta({
     description: '语音播报方式：关闭、浏览器播报或模型播报'
   }),
   modelId: z.string().optional().meta({
@@ -40,6 +169,13 @@ export const AppTTSConfigTypeSchema = z.object({
   })
 });
 export type AppTTSConfigType = z.infer<typeof AppTTSConfigTypeSchema>;
+
+/** 语音播报配置读契约（未知播报方式降级为 none，关闭语音播报）。 */
+export const AppTTSConfigReadSchema = AppTTSConfigTypeSchema.extend({
+  type: AppTTSConfigTypeReadSchema.meta({
+    description: '语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none'
+  })
+});
 
 // whisper
 export const AppWhisperConfigTypeSchema = z.object({
@@ -198,12 +334,19 @@ export const AppResourceSchema = z.discriminatedUnion('type', [
     data: AppResourceToolDataSchema.optional()
   }),
   z.object({
-    type: z.enum(['model', 'agent', 'dataset', 'skill']),
+    type: strictEnum(['model', 'agent', 'dataset', 'skill'] as const, {
+      reason: '应用资源引用判别联合键，仅允许已知非工具资源类型'
+    }),
     id: z.string()
   })
 ]);
 export type AppResource = z.infer<typeof AppResourceSchema>;
-export const AppResourceTypeSchema = z.enum(['tool', 'model', 'agent', 'dataset', 'skill']);
+export const AppResourceTypeSchema = strictEnum(
+  ['tool', 'model', 'agent', 'dataset', 'skill'] as const,
+  {
+    reason: '应用引用资源类型枚举，用于查询入参与版本资源匹配'
+  }
+);
 export type AppResourceType = z.infer<typeof AppResourceTypeSchema>;
 
 export const AppResourcesSchema = z.array(AppResourceSchema);
@@ -219,8 +362,10 @@ export const AppStorageSchemaTypeSchema = z.object({
   }),
   teamId: z.string(),
   tmbId: z.string(),
-  type: z.enum(AppTypeEnum),
-  version: z.enum(['v1', 'v2']).optional().meta({ description: '内容版本，folder 类型不会有' }),
+  type: AppTypeWriteSchema,
+  version: AppStorageVersionWriteSchema.optional().meta({
+    description: '内容版本，folder 类型不会有'
+  }),
 
   name: z.string(),
   avatar: z.string().nullish(),
@@ -299,7 +444,7 @@ export type AppListItemType = {
   name: string;
   avatar: string;
   intro: string;
-  type: AppTypeEnum;
+  type: AppTypeRead;
   createTime: Date;
   updateTime: Date;
   pluginData?: AppSchemaType['pluginData'];
@@ -345,10 +490,14 @@ export const ReferencedAppSchema = z
       example: referencedAppExample.tmbId,
       description: '应用所属团队成员 ID'
     }),
-    type: z.enum(AppTypeEnum).meta({ description: '应用类型', example: AppTypeEnum.workflow }),
+    type: AppTypeReadSchema.meta({ description: '应用类型', example: AppTypeEnum.workflow }),
     updateTime: z.coerce.date().meta({
       example: referencedAppExample.updateTime,
       description: '应用更新时间'
+    }),
+    publishedVersionName: z.string().optional().meta({
+      example: '客服上线版',
+      description: '引用资源的当前发布版本显示名称'
     }),
     sourceMember: SourceMemberSchema.optional().meta({
       example: referencedAppExample.sourceMember,
@@ -361,13 +510,17 @@ export type ReferencedApp = z.infer<typeof ReferencedAppSchema>;
 export const ReferencedAppsResponseSchema = z
   .object({
     list: z.array(ReferencedAppSchema).meta({ description: '当前用户有权限读取的引用应用' }),
+    total: IntSchema.nonnegative().optional().meta({
+      description: '启用分页时返回当前用户有权限读取的引用应用总数',
+      example: 120
+    }),
     hiddenApps: z
       .array(
         z.object({
           sourceMember: SourceMemberSchema.optional().meta({ description: '应用创建者信息' })
         })
       )
-      .meta({ description: '当前用户无权查看的引用应用创建者' }),
+      .meta({ description: '当前用户无权查看的引用应用创建者，启用分页时为空' }),
     hiddenCount: IntSchema.meta({
       description: '当前用户无权限查看的引用应用数量',
       example: 0
@@ -394,9 +547,13 @@ export type AppWithPermissionType = AppEntityType & {
   permission: AppPermission;
 };
 
-/** 应用详情：元数据 + 当前草稿 Version 的 nodes/edges/chatConfig。 */
-export type AppDetailType = AppSchemaType & {
-  nodes: AppVersionSchemaType['nodes'];
+/** 应用详情：元数据与打开版本的 nodes（读契约）、edges 和 chatConfig。 */
+export type AppDetailType = Omit<AppSchemaType, 'type' | 'version'> & {
+  type: AppTypeRead;
+  version?: AppStorageVersionRead;
+  /** 本次打开载入的编排版本 ID；历史未迁移应用或无写权限时省略。 */
+  versionId?: string;
+  nodes: StoreNodeItemReadType[];
   edges: AppVersionSchemaType['edges'];
   chatConfig: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
@@ -411,7 +568,7 @@ const OptionalDatasetModelSchema = z
   .optional();
 
 export const AppDatasetSearchParamsTypeSchema = z.object({
-  searchMode: z.enum(DatasetSearchModeEnum),
+  searchMode: DatasetSearchModeWriteSchema,
   limit: NumSchema.optional(), // limit max tokens
   similarity: NumSchema.optional(),
   embeddingWeight: NumSchema.optional(), // embedding weight, fullText weight = 1 - embeddingWeight
@@ -434,7 +591,7 @@ export const AppDatasetSearchParamsTypeSchema = z.object({
   datasetSearchExtensionBg: z.string().optional(),
   [NodeInputKeyEnum.authTmbId]: BoolSchema.optional(),
 
-  collectionFilterMatch: z.union([z.string(), DatasetTagFilterValueSchema]).optional()
+  collectionFilterMatch: z.union([z.string(), DatasetTagFilterRawValueSchema]).optional()
 });
 export type AppDatasetSearchParamsType = z.infer<typeof AppDatasetSearchParamsTypeSchema>;
 
@@ -456,8 +613,22 @@ export type SettingAIDataType = {
   [NodeInputKeyEnum.aiChatJsonSchema]?: string;
 };
 
+const APP_TEMPLATE_USER_GUIDE_TYPES = ['markdown', 'link'] as const;
+
+const AppTemplateUserGuideTypeWriteSchema = strictEnum(APP_TEMPLATE_USER_GUIDE_TYPES, {
+  reason: '应用模板用户指引展示方式写契约强校验，禁止写入未知指引类型'
+});
+
+/** 应用模板用户指引类型读契约（必填非空字符串；未知类型降级为 unknown，空对象仍判无效）。 */
+const AppTemplateUserGuideTypeReadSchema = requiredFallbackEnum(APP_TEMPLATE_USER_GUIDE_TYPES);
+
+/** 判断模板用户指引类型是否为当前版本已知枚举值。 */
+export const isKnownAppTemplateUserGuideType = (
+  type: unknown
+): type is (typeof APP_TEMPLATE_USER_GUIDE_TYPES)[number] => type === 'markdown' || type === 'link';
+
 export const AppTemplateUserGuideSchema = z.object({
-  type: z.enum(['markdown', 'link']).meta({
+  type: AppTemplateUserGuideTypeWriteSchema.meta({
     example: 'markdown',
     description: '用户指引展示方式'
   }),
@@ -469,6 +640,26 @@ export const AppTemplateUserGuideSchema = z.object({
   })
 });
 export type AppTemplateUserGuideType = z.infer<typeof AppTemplateUserGuideSchema>;
+
+export const AppTemplateUserGuideReadSchema = AppTemplateUserGuideSchema.extend({
+  type: AppTemplateUserGuideTypeReadSchema.meta({
+    example: 'markdown',
+    description: '用户指引展示方式；未知历史或跨版本类型降级为 unknown'
+  })
+});
+export type AppTemplateUserGuideReadType = z.infer<typeof AppTemplateUserGuideReadSchema>;
+
+/**
+ * 兼容读取应用模板用户指引的单一可信 Schema（供 DAL / Service / 客户端读边界复用）：
+ * - 历史空对象 `{}`、`null`、`undefined` 或缺 `type` 的畸形对象降级为 `undefined`；
+ * - 携带未知非空 `type` 时保留 `content` / `link`（并将字段内 `null` 归一为 `undefined`），同时将 `type` 降级为 `unknown`。
+ */
+export const AppTemplateUserGuideOptionalReadSchema = optionalNullToUndefined(
+  AppTemplateUserGuideReadSchema.extend({
+    content: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.content),
+    link: optionalNullToUndefined(AppTemplateUserGuideReadSchema.shape.link)
+  })
+).catch(undefined);
 
 export const AppTemplateStorageSchema = z.object({
   templateId: z.string().meta({
@@ -533,6 +724,19 @@ export type AppTemplateStorageSchemaType = z.infer<typeof AppTemplateStorageSche
 
 /** 模板返回客户端前的归一化结构。 */
 export const AppTemplateSchema = AppTemplateStorageSchema.extend({
+  type: AppTypeReadSchema.meta({
+    example: AppTypeEnum.workflow,
+    description: '应用类型；未知历史或外部插件类型降级为 unknown'
+  }),
+  promoteTags: UserTagsReadSchema.meta({
+    description: '推荐用户标签'
+  }),
+  hideTags: UserTagsReadSchema.meta({
+    description: '隐藏用户标签'
+  }),
+  userGuide: AppTemplateUserGuideReadSchema.optional().meta({
+    description: '用户指引'
+  }),
   avatar: z.string(),
   intro: z.string()
 });

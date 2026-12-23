@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModelCatalogScope } from './entity';
@@ -14,8 +16,9 @@ export const incrementModelCatalogRevision = async ({
   scope: ModelCatalogScope;
   tx: DbSession;
 }) => {
-  await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope, tx });
+  const revision = await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope, tx });
   tx.afterCommit(() => refreshModelCatalogVersion(scope));
+  return revision;
 };
 
 /**
@@ -24,15 +27,21 @@ export const incrementModelCatalogRevision = async ({
  */
 export const runModelTransaction = <T>(
   context: ModelCatalogScope,
-  write: (tx: DbSession) => Promise<T>
+  write: (tx: DbSession, revision: number) => Promise<T>
 ) =>
   runInTransaction(
     async (tx) => {
-      await incrementModelCatalogRevision({ scope: context, tx });
-      return write(tx);
+      const revision = await incrementModelCatalogRevision({ scope: context, tx });
+      return write(tx, revision);
     },
     {
-      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      repos: [
+        AIModelCatalogRepoToken,
+        AIModelRepoToken,
+        // 删除/导入级联清理与模型写入同事务原子提交：权限与探测记录仓储一并在场，混合模式统一路由主方言
+        ResourcePermissionRepoToken,
+        ModelStatusProbeRecordRepoToken
+      ],
       readConsistency: 'snapshot',
       writeDurability: 'majority'
     }

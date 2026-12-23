@@ -11,7 +11,10 @@ import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { listAgentSandboxOpsInstancesData } from '@fastgpt/service/core/ai/sandbox/application/ops';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
+import {
+  enrichSandboxOpsInstances,
+  resolveSandboxOpsKeywordUserIds
+} from '@/service/admin/agentSandboxOps';
 
 /**
  * Admin Ops API - 分页查询 Agent 沙盒实例列表（纯 Mongo 查询 + 批量反查业务名称，零容器穿透）。
@@ -32,11 +35,19 @@ async function handler(
   });
   const { offset, pageSize } = normalizePagination(query);
 
+  const matchedUserIds = query.keyword
+    ? await resolveSandboxOpsKeywordUserIds({
+        keyword: query.keyword,
+        teamId: query.teamId
+      })
+    : [];
+
   const page = await listAgentSandboxOpsInstancesData({
     status: query.status,
     sourceType: query.sourceType,
     teamId: query.teamId,
     keyword: query.keyword,
+    matchedUserIds,
     onlyError: query.onlyError,
     onlyOutdatedImage: query.onlyOutdatedImage,
     offset,

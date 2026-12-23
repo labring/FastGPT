@@ -43,7 +43,10 @@ import {
 } from '@/web/core/dataset/trainingStatus';
 import { getDatasetDataIndexStatusMapData } from '@fastgpt/global/core/dataset/data/constants';
 import { useIndexingDataRefresh } from '@/web/core/dataset/hooks/useIndexingDataRefresh';
-import { isDatasetDataProcessing } from '@fastgpt/global/core/dataset/data/utils';
+import {
+  isDatasetDataEditableStatus,
+  isDatasetDataProcessing
+} from '@fastgpt/global/core/dataset/data/utils';
 
 const InsertImagesModal = dynamic(() => import('./data/InsertImageModal'), {
   ssr: false
@@ -340,9 +343,9 @@ const DataCard = () => {
                 </Card>
               ))}
             {datasetDataList.map((item, index) => {
-              // 索引中、待重建和重建中的数据只读，避免与 worker 写入竞争；失败数据可编辑和删除。
+              // 索引中、待重建、重建中和高版本未知状态的数据只读，避免与 worker 写入竞争；失败数据可编辑和删除。
               const isIndexing = isDatasetDataProcessing(item.indexStatus);
-              const canModify = !isIndexing;
+              const canModify = isDatasetDataEditableStatus(item.indexStatus);
               const indexStatusInfo = getDatasetDataIndexStatusMapData(item.indexStatus);
               const indexStatusLabel = t(indexStatusInfo.label);
 
@@ -373,6 +376,7 @@ const DataCard = () => {
                       });
                       return;
                     }
+                    if (!canModify) return;
                     setEditDataId(item._id);
                   }}
                 >

@@ -34,6 +34,11 @@ import {
   createAgentSandboxLimitReachedError,
   createAgentSandboxTeamLimitReachedError
 } from '../error';
+import {
+  recordSandboxAdmissionRejectionEvent,
+  recordSandboxDiskQuotaEvent,
+  type SandboxEventIdentityContext
+} from '../observability/events';
 import { getSandboxDiskUsage, type IdeAgentEndpointClient } from './ideAgent';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
@@ -50,6 +55,7 @@ const getDockerDiskExceededKey = (claimName: string) =>
   asRedisLogicalKey(`${DOCKER_DISK_EXCEEDED_KEY_PREFIX}:${claimName}`);
 
 type DockerDiskQuotaTarget = {
+  sandboxId?: string;
   workspaceClaimName?: string;
   sourceType?: ChatSourceTypeEnum;
 };
@@ -71,15 +77,35 @@ export type SandboxDiskQuotaStatus = {
 export async function checkSandboxQuota(identity: {
   teamId: string;
   current: SandboxInstanceDTO | null;
+  query?: {
+    sandboxId?: string;
+    sourceType?: ChatSourceTypeEnum;
+    sourceId?: string;
+    userId?: string;
+  };
 }): Promise<void> {
   const current = identity.current;
   // 已占用配额的实例继续使用，不因当前配额已满而中断。
   if (current && isSandboxActiveStatus(current.status)) return;
 
+  const eventContext: SandboxEventIdentityContext = {
+    sandboxId: current?.sandboxId ?? identity.query?.sandboxId,
+    sourceType: current?.sourceType ?? identity.query?.sourceType,
+    sourceId: current?.sourceId ?? identity.query?.sourceId,
+    userId: current?.userId ?? identity.query?.userId,
+    teamId: identity.teamId
+  };
+
   // 系统和团队共用活跃状态口径，系统上限先于团队上限检查。
   const { maxEditDebug, maxPerTeam } = getAgentSandboxCommonConfig();
   const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
   if ((await sandboxRepo.countActive()) >= maxEditDebug) {
+    recordSandboxAdmissionRejectionEvent({
+      reason: 'system_quota',
+      errorCategory: 'quota_exceeded',
+      message: `Agent sandbox system limit reached (${maxEditDebug})`,
+      context: eventContext
+    });
     throw createAgentSandboxLimitReachedError();
   }
   if (
@@ -87,6 +113,12 @@ export async function checkSandboxQuota(identity: {
     maxPerTeam !== undefined &&
     (await sandboxRepo.countActive({ teamId: identity.teamId })) >= maxPerTeam
   ) {
+    recordSandboxAdmissionRejectionEvent({
+      reason: 'team_quota',
+      errorCategory: 'quota_exceeded',
+      message: `Agent sandbox team limit reached (${maxPerTeam})`,
+      context: eventContext
+    });
     throw createAgentSandboxTeamLimitReachedError();
   }
 }
@@ -204,7 +236,7 @@ export async function checkDockerSandboxDiskQuota(
         };
       }
     } catch {
-      // 兼容旧版非 JSON 标记，按默认配额保守拦截。
+      // 非法或损坏的超限标记按默认配额保守拦截。
     }
     return { enabled: true, exceeded: true, usedBytes: limitBytes, limitBytes };
   } catch (error) {
@@ -218,17 +250,36 @@ export async function checkDockerSandboxDiskQuota(
 
 /** Docker 运行时写前校验（上传、附件注入）；超限抛业务错误，其余情况 0 WAN RTT 放行。 */
 export async function assertDockerSandboxWorkspaceWritable(
-  sandbox: DockerDiskQuotaTarget
+  sandbox: DockerDiskQuotaTarget,
+  context?: SandboxEventIdentityContext
 ): Promise<void> {
   const status = await checkDockerSandboxDiskQuota(sandbox);
   if (status.exceeded) {
+    recordSandboxDiskQuotaEvent({
+      sandboxId: context?.sandboxId ?? sandbox.sandboxId,
+      instanceId: context?.instanceId,
+      claimName: context?.claimName ?? sandbox.workspaceClaimName,
+      sourceType: context?.sourceType ?? sandbox.sourceType,
+      sourceId: context?.sourceId,
+      teamId: context?.teamId,
+      userId: context?.userId,
+      usedBytes: status.usedBytes,
+      limitBytes: status.limitBytes
+    });
     throw createAgentSandboxDiskQuotaExceededError();
   }
 }
 
-/** 将沙盒底层磁盘写满异常转换为面向用户的配额超限业务错误，其余异常原样抛出。 */
-export function rethrowSandboxDiskQuotaExceededError(error: unknown): never {
+/** 将沙盒底层磁盘写满异常转换为面向用户的配额超限业务错误，其余异常原样抛出（强制要求调用方透传归属上下文，防止退化为全局去重）。 */
+export function rethrowSandboxDiskQuotaExceededError(
+  error: unknown,
+  context: SandboxEventIdentityContext
+): never {
   if (isSandboxDiskFullError(error)) {
+    recordSandboxDiskQuotaEvent({
+      error,
+      ...context
+    });
     throw createAgentSandboxDiskQuotaExceededError();
   }
   throw error;

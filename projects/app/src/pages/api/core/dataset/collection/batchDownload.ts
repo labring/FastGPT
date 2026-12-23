@@ -58,8 +58,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void
         assertValid();
         signal.throwIfAborted();
 
-        // 名称来自阶段一快照；旧 Ticket 使用通用名称，时间采用服务端时区并精确到分钟。
-        const datasetName = sanitizeArchivePathSegment(ticketPayload.datasetName ?? 'collections');
+        // 名称来自阶段一快照，时间采用服务端时区并精确到分钟。
+        const datasetName = sanitizeArchivePathSegment(ticketPayload.datasetName);
         const filename = `${datasetName}_${dayjs().format('YYYYMMDD_HHmm')}.zip`;
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader(

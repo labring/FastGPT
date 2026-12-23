@@ -6,11 +6,15 @@ import { serviceEnv } from '../../../../env';
 const previous = serviceEnv.PRO_URL;
 const previousMarketplaceUrl = serviceEnv.MARKETPLACE_URL;
 afterEach(() => {
-  serviceEnv.PRO_URL = previous;
-  serviceEnv.MARKETPLACE_URL = previousMarketplaceUrl;
+  Object.assign(serviceEnv, { PRO_URL: previous, MARKETPLACE_URL: previousMarketplaceUrl });
 });
 
 describe('buildSystemFrontendConfig', () => {
+  it('projects the configured per-channel limit to the publish page', () => {
+    const config = resolveSystemInstanceConfig({ resource: { outLinkMaxCount: 17 } });
+    expect(buildSystemFrontendConfig(config).limit.outLinkMaxCount).toBe(17);
+  });
+
   it('returns fixed community feature flags even when the candidate snapshot contains Pro overrides', () => {
     const config = resolveSystemInstanceConfig({
       feature: {
@@ -61,7 +65,7 @@ describe('buildSystemFrontendConfig', () => {
   });
 
   it('projects the ENV Marketplace address while ignoring stale instance values', () => {
-    serviceEnv.MARKETPLACE_URL = 'https://env.marketplace.test';
+    Object.assign(serviceEnv, { MARKETPLACE_URL: 'https://env.marketplace.test' });
     const config = resolveSystemInstanceConfig({});
     Object.assign(config.site, { marketplaceUrl: 'https://stale.marketplace.test' });
     expect(buildSystemFrontendConfig(config).marketplaceUrl).toBe('https://env.marketplace.test');
@@ -111,7 +115,7 @@ describe('buildSystemFrontendConfig', () => {
   });
 
   it('ignores stale commercial capabilities in a community process while retaining them in the snapshot', () => {
-    serviceEnv.PRO_URL = undefined;
+    Object.assign(serviceEnv, { PRO_URL: undefined });
     const config = resolveSystemInstanceConfig({
       proEnv: {
         teamMode: 'sync',

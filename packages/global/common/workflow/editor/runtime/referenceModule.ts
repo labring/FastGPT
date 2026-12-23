@@ -950,40 +950,6 @@ export const createReferenceModule = (document: DocumentReadApi) => {
     return result;
   };
 
-  /**
-   * 按值判定引用状态：ifElse 条件与 variableUpdate 条目的引用嵌在结构化 value 里，
-   * 不是独立字段，因此复用整字段的来源范围与类型兼容规则；malformed 数组同样报 invalid_reference。
-   */
-  const getValueStatuses = ({
-    value,
-    targetNodeId,
-    targetType,
-    allowAllSourceTypes = false,
-    includeCanonicalReferences = true
-  }: {
-    value: unknown;
-    targetNodeId: string;
-    targetType?: WorkflowIOValueTypeEnum;
-    allowAllSourceTypes?: boolean;
-    includeCanonicalReferences?: boolean;
-  }): WorkflowReferenceStatus[] => {
-    const statuses = getWorkflowReferenceItemsFromValue(value, {
-      includeCanonicalReferences
-    }).map((reference) =>
-      getReferenceStatus({
-        reference,
-        targetType,
-        targetNodeId,
-        allowAllSourceTypes
-      })
-    );
-    return includeCanonicalReferences &&
-      (hasMalformedReferenceArray(value) ||
-        (statuses.length === 0 && !isEmptyReferenceValue(value)))
-      ? [{ code: 'invalid_reference' as const }, ...statuses]
-      : statuses;
-  };
-
   /** 引用来源的值类型；来源缺失返回 undefined，调用方按 any 处理。 */
   const getReferenceValueType = (reference: unknown) => {
     if (!isWorkflowReferenceItem(reference)) return undefined;
@@ -1241,8 +1207,6 @@ export const createReferenceModule = (document: DocumentReadApi) => {
     getStructureInvalidationFields,
     getOutputInvalidationFields,
     getFieldStatuses,
-    getValueStatuses,
-    getReferenceValueType,
     getReferenceOptions,
     invalidateFieldStatuses,
     pruneFieldStatusCache,

@@ -32,7 +32,10 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', async (importOriginal) => 
     })
   };
 });
-import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
+import {
+  cleanupDeletedCollections,
+  delCollection
+} from '@fastgpt/service/core/dataset/collection/controller';
 import trainingDetailHandler from '@/pages/api/core/dataset/collection/trainingDetail';
 
 const createContext = async () => {
@@ -166,21 +169,11 @@ describe('indexStatus downstream contracts', () => {
       ]
     });
 
-    const fullCollection = await injectRepo(DatasetCollectionRepoToken).findById({
-      id: collection._id
+    await runInTransaction((tx) => delCollection({ collections: [collection], tx }));
+    await cleanupDeletedCollections({
+      teamId: String(root.teamId),
+      datasetId: String(dataset._id)
     });
-    if (!fullCollection) throw new Error('Expected dataset collection');
-    await runInTransaction(
-      async (tx) => {
-        await delCollection({
-          collections: [fullCollection],
-          tx,
-          delImg: false,
-          delFile: false
-        });
-      },
-      { dialect: 'mongo' }
-    );
 
     expect(await countDatasetDataDocs({ collectionId: collection._id })).toBe(0);
     expect(await datasetQaTrainingService.count({ collectionId: String(collection._id) })).toBe(0);

@@ -10,12 +10,14 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateOpenApiWriteSchema,
   OPEN_API_DEFAULT_MAX_USAGE_POINTS,
+  OpenApiAppCleanupImpactReadSchema,
   OpenApiDomainReadSchema,
   OpenApiNameReadSchema,
   OpenApiTagKeyCountReadSchema,
   OpenApiTransferKeyReadSchema,
   UpdateOpenApiWriteSchema,
   type CreateOpenApiWriteInput,
+  type OpenApiAppCleanupImpactDTO,
   type OpenApiDomainDTO,
   type OpenApiNameDTO,
   type OpenApiRepository,
@@ -44,6 +46,14 @@ const OPEN_API_PROJECTION = {
   limit: 1
 } as const;
 
+/**
+ * 匹配个人 Key（含未迁移 `type` 字段的历史文档），
+ * 同时排除显式 `type: null` / 非法枚举等损坏文档，与 `OpenApiDomainReadSchema` 读口径保持一致。
+ */
+const buildPersonalKeyTypeFilter = (): FilterQuery<OpenApiMongoDoc> => ({
+  $or: [{ type: ApiKeyTypeEnum.personal }, { type: { $exists: false } }]
+});
+
 export class MongoOpenApiRepository
   extends MongoRepositoryBase<OpenApiMongoDoc, typeof OpenApiDomainReadSchema>
   implements OpenApiRepository
@@ -71,6 +81,38 @@ export class MongoOpenApiRepository
       filters.push({ teamId: teamOid, tmbId: tmbOid });
     }
     return filters;
+  }
+
+  /**
+   * 构造解除个人 Key 默认应用绑定（含未迁移 `type` 字段的历史文档；`appId` 兼容 ObjectId 与大小写字符串）
+   * 的 Mongo 过滤条件，供写前计数与 `unsetDefaultAppByApps` 共用同一语义。
+   */
+  private buildPersonalKeysDefaultAppFilter(
+    teamOid: Types.ObjectId,
+    appOids: readonly Types.ObjectId[]
+  ): FilterQuery<OpenApiMongoDoc> {
+    const lowerHexes = appOids.map((oid) => oid.toHexString());
+    // 须将 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $toLower 收到 ObjectId/null 报错。
+    return {
+      teamId: teamOid,
+      $and: [
+        buildPersonalKeyTypeFilter(),
+        {
+          $or: [
+            { appId: buildEqOrInFilter(appOids) },
+            {
+              $expr: {
+                $cond: {
+                  if: { $eq: [{ $type: '$appId' }, 'string'] },
+                  then: { $in: [{ $toLower: '$appId' }, { $literal: lowerHexes }] },
+                  else: false
+                }
+              }
+            }
+          ]
+        }
+      ]
+    };
   }
 
   async findByApiKey({
@@ -156,7 +198,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (tmbId !== undefined) {
       const tmbOid = this.tryOid(tmbId);
@@ -203,7 +245,7 @@ export class MongoOpenApiRepository
 
     const filter: FilterQuery<OpenApiMongoDoc> = {
       teamId: teamOid,
-      type
+      ...(type === ApiKeyTypeEnum.personal ? buildPersonalKeyTypeFilter() : { type })
     };
     if (appId !== undefined) {
       const appOid = this.tryOid(appId);
@@ -524,11 +566,7 @@ export class MongoOpenApiRepository
     let modified = 0;
     for (const chunk of this.chunkBatch(appOids)) {
       const result = await this.model.updateMany(
-        {
-          teamId: teamOid,
-          type: ApiKeyTypeEnum.personal,
-          appId: buildEqOrInFilter(chunk)
-        },
+        this.buildPersonalKeysDefaultAppFilter(teamOid, chunk),
         {
           $unset: { appId: '', appName: '' }
         },
@@ -537,6 +575,66 @@ export class MongoOpenApiRepository
       modified += result.modifiedCount;
     }
     return modified;
+  }
+
+  async countAppCleanupImpactByApps({
+    teamId,
+    appIds,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+  } & DbReadOptions): Promise<OpenApiAppCleanupImpactDTO> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const appOids = this.validUniqueOids(appIds);
+    if (!teamOid || appOids.length === 0) {
+      return { appKeyCount: 0, appKeyTagCount: 0, personalKeyCount: 0 };
+    }
+
+    let appKeyCount = 0;
+    let appKeyTagCount = 0;
+    let personalKeyCount = 0;
+    for (const chunk of this.chunkBatch(appOids)) {
+      const appKeyRows = await this.model.aggregate<{
+        appKeyCount?: unknown;
+        appKeyTagCount?: unknown;
+      }>(
+        [
+          {
+            $match: {
+              teamId: teamOid,
+              type: ApiKeyTypeEnum.app,
+              appId: buildEqOrInFilter(chunk)
+            }
+          },
+          {
+            $group: {
+              _id: null,
+              appKeyCount: { $sum: 1 },
+              appKeyTagCount: {
+                $sum: {
+                  $cond: [{ $isArray: '$tagIds' }, { $size: '$tagIds' }, 0]
+                }
+              }
+            }
+          },
+          { $project: { _id: 0, appKeyCount: 1, appKeyTagCount: 1 } }
+        ],
+        readOpts
+      );
+      appKeyCount += Number(appKeyRows[0]?.appKeyCount ?? 0);
+      appKeyTagCount += Number(appKeyRows[0]?.appKeyTagCount ?? 0);
+      personalKeyCount += await this.model.countDocuments(
+        this.buildPersonalKeysDefaultAppFilter(teamOid, chunk),
+        readOpts
+      );
+    }
+    return this.parseRow(
+      { appKeyCount, appKeyTagCount, personalKeyCount },
+      OpenApiAppCleanupImpactReadSchema
+    );
   }
 
   async countPersonalKeysByTagIds({
@@ -564,9 +662,9 @@ export class MongoOpenApiRepository
         [
           {
             $match: {
-              type: ApiKeyTypeEnum.personal,
               teamId: teamOid,
               tmbId: tmbOid,
+              ...buildPersonalKeyTypeFilter(),
               tagIds: { $type: 'array', $in: chunk }
             }
           },
@@ -620,9 +718,9 @@ export class MongoOpenApiRepository
     // 历史脏数据 tagIds 可能为 null 或非数组，必须先用 $type: 'array' 过滤避免 Mongo $pull 报错 16837。
     const result = await this.model.updateMany(
       {
-        type: ApiKeyTypeEnum.personal,
         teamId: teamOid,
         tmbId: tmbOid,
+        ...buildPersonalKeyTypeFilter(),
         tagIds: { $type: 'array', $in: [tagOid] }
       },
       {

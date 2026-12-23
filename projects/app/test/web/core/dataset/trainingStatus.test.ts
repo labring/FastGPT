@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { CollectionTrainingStatusEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   canOpenCollectionTrainingStates,
   getCollectionTrainingStatusColorSchema,
-  getCollectionTrainingStatusText
+  getCollectionTrainingStatusText,
+  getTrainingStageText
 } from '@/web/core/dataset/trainingStatus';
 
 describe('canOpenCollectionTrainingStates', () => {
@@ -12,6 +14,7 @@ describe('canOpenCollectionTrainingStates', () => {
     [CollectionTrainingStatusEnum.running, true],
     [CollectionTrainingStatusEnum.error, true],
     [CollectionTrainingStatusEnum.ready, false],
+    [UNKNOWN_ENUM_VALUE, false],
     [undefined, false]
   ] as const)('opens modal for status %s: %s', (slowestTrainingStatus, expected) => {
     expect(canOpenCollectionTrainingStates({ slowestTrainingStatus })).toBe(expected);
@@ -56,5 +59,31 @@ describe('collection paused status text and color', () => {
         slowestTrainingStatus: CollectionTrainingStatusEnum.error
       })
     ).toBe('lightRed');
+  });
+
+  it('degrades unknown training status and mode to neutral unknown display and blocks modal open', () => {
+    expect(getTrainingStageText(UNKNOWN_ENUM_VALUE)).toBe(i18nT('common:UnKnow'));
+    expect(
+      getCollectionTrainingStatusText({
+        slowestTrainingStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(i18nT('common:UnKnow'));
+    expect(
+      getCollectionTrainingStatusColorSchema({
+        slowestTrainingStatus: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe('lightGray');
+    expect(
+      getCollectionTrainingStatusText({
+        slowestTrainingStatus: CollectionTrainingStatusEnum.running,
+        slowestTrainingMode: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe(i18nT('common:UnKnow'));
+    expect(
+      getCollectionTrainingStatusColorSchema({
+        slowestTrainingStatus: CollectionTrainingStatusEnum.running,
+        slowestTrainingMode: UNKNOWN_ENUM_VALUE
+      })
+    ).toBe('lightGray');
   });
 });

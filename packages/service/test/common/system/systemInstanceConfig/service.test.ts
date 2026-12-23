@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemConfigs } from '../../../../common/system/config/schema';
+import { connectionMongo } from '../../../../common/mongo';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import {
   getSystemConfigRuntimeState,
@@ -179,9 +179,11 @@ describe('SystemInstanceConfigManager', () => {
     expect(current.security.checkExternalFile).toBe(true);
   });
   it('loads all scopes with defaults without consulting migration state or importing old snapshots', async () => {
-    await MongoSystemConfigs.create({
+    const legacyCollection = connectionMongo.connection.collection('systemconfigs');
+    await legacyCollection.insertOne({
       type: 'fastgpt',
-      value: { feConfigs: { systemTitle: 'old' } }
+      value: { feConfigs: { systemTitle: 'old' } },
+      createTime: new Date()
     });
     await seedSystemInstanceConfigDocs([
       { domain: 'site', revision: 1, overrides: { name: 'new' } },
@@ -197,7 +199,6 @@ describe('SystemInstanceConfigManager', () => {
       },
       { domain: 'proEnv', revision: 1, overrides: { teamMode: 'multi' } }
     ]);
-    const legacyRead = vi.spyOn(MongoSystemConfigs, 'findOne');
     const config = await systemInstanceConfig.initialize();
     expect(Object.keys(config)).toHaveLength(17);
     expect(config).toBe(global.systemInstanceConfig);
@@ -210,7 +211,6 @@ describe('SystemInstanceConfigManager', () => {
     expect(config.license.data).toBeUndefined();
     expect(config.performance.dataset.documentMaxProcess).toBe(10);
     expect(global.feConfigs.systemTitle).toBe('new');
-    expect(legacyRead).not.toHaveBeenCalled();
     expect(await countSystemInstanceConfigDocs()).toBe(4);
   });
 

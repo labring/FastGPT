@@ -1,8 +1,13 @@
 import { NextAPI } from '@/service/middleware/entry';
+import { computeCurrentAppModelIssues } from '@/service/core/ai/model/references/issueWrites';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
-import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import {
+  assertWorkflowDocumentStructure,
+  getWorkflowDraftEdges
+} from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { formatModels } from '@fastgpt/global/common/workflow/model/format';
@@ -19,6 +24,7 @@ import { WritePermissionVal } from '@fastgpt/global/support/permission/constant'
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -27,6 +33,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import {
   beforeUpdateAppFormat,
   updateParentFoldersUpdateTime
@@ -35,7 +42,8 @@ import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/data
 import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
-  normalizeAppWorkflow,
+  normalizeAppWorkflowForWrite,
+  resolveChatConfigTtsForSave,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -49,7 +57,11 @@ import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
-import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
+import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
+import {
+  assertNodesTeamSecretAccess,
+  type TeamSecretInspectableNode
+} from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 /** 保存或发布应用版本，资源归属和模型目录以目标应用团队为边界，ACL 保留实际操作者身份。 */
 async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<PublishAppResponseType> {
@@ -73,10 +85,11 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       edges = [],
       chatConfig,
       referenceSnapshots,
-      isPublish,
+      isPublish: requestedPublish,
       versionName,
       autoSave,
-      returnWorkflow
+      returnWorkflow,
+      sourceVersionId
     }
   } = parseApiInput({
     req,
@@ -91,12 +104,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   const teamId = String(app.teamId);
   const normalizedWorkflow =
     app.type === AppTypeEnum.mcpToolSet || app.type === AppTypeEnum.httpToolSet
-      ? normalizeAppWorkflow({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
+      ? normalizeAppWorkflowForWrite({ nodes, edges, chatConfig, referenceSnapshots }, app.type)
       : migrateWorkflowToCurrent({ nodes, edges, chatConfig, referenceSnapshots });
-  assertWorkflowDocumentStructure(normalizedWorkflow);
-  if (isPublish && hasDebugToolInNodes(normalizedWorkflow.nodes)) {
-    return Promise.reject(i18nT('app:publish_remove_debug_tool_tip'));
-  }
+  // 自动保存优先于发布标记。编辑中的图可能暂时不完整，只有正式发布才要求可执行。
+  const isPublish = !autoSave && !!requestedPublish;
+  if (isPublish) assertWorkflowDocumentStructure(normalizedWorkflow);
+  else normalizedWorkflow.edges = getWorkflowDraftEdges(normalizedWorkflow);
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({
     actor: { teamId, tmbId, isRoot },
@@ -111,49 +124,96 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   });
   await beforeUpdateAppFormat({
     nodes: normalizedWorkflow.nodes,
-    teamId
+    teamId,
+    tmbId
   });
-  const { resources: extracted, unresolvedToolCandidates } =
-    await inspectAppResourcesWithToolModels({
-      nodes: normalizedWorkflow.nodes,
-      chatConfig: normalizedWorkflow.chatConfig,
-      teamId,
-      modelHandle,
-      // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
-      onToolDetailError: isPublish ? 'throw' : 'ignore',
-      normalizeToolModelConfig: true
-    });
+  const {
+    resources: extracted,
+    unresolvedToolCandidates,
+    autoRerankModelId
+  } = await inspectAppResourcesWithToolModels({
+    nodes: normalizedWorkflow.nodes,
+    chatConfig: normalizedWorkflow.chatConfig,
+    teamId,
+    tmbId,
+    modelHandle,
+    // 草稿自动保存与非发布保存不阻断已下架普通工具或短暂不可用的插件详情；正式发布必须强校验以保留原发布版本。
+    onToolDetailError: isPublish ? 'throw' : 'ignore',
+    normalizeToolModelConfig: true,
+    // 正式发布时静态绑定跨 Embedding 知识库且未显式开启重排的节点/工具必须具备全局默认重排模型。
+    requireAutoRerank: !autoSave && !!isPublish
+  });
+
+  // AppRepoToken / AppVersionRepoToken / AIModelRepoToken 已适配 OceanBase，而 DatasetRepoToken 仍为 Mongo-only；
+  // 混合模式下事务会按已声明仓储在回调前 fail-closed，仅在工作流实际引用技能时额外声明 AgentSkillRepoToken。
+  const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
+  const saveTxRepos = hasSkillReference
+    ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
+    : [AppRepoToken, AppVersionRepoToken, DatasetRepoToken];
 
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
   const resolveSaveMetadata = async (tx: DbSession) => {
     const draftVersion = await getAppDraftVersion(appId, tx);
-    const compactedSnapshots = compactWorkflowReferenceSnapshots({
-      ...normalizedWorkflow,
-      referenceSnapshots:
-        referenceSnapshots === undefined
-          ? (draftVersion?.referenceSnapshots ?? [])
-          : normalizedWorkflow.referenceSnapshots
+    await assertNodesTeamSecretAccess({
+      nodes: normalizedWorkflow.nodes,
+      previousNodes: draftVersion?.nodes as TeamSecretInspectableNode[] | undefined,
+      teamId,
+      tmbId
     });
+    // 与保存共用同一份快照。旧客户端省略快照时，不能把已删除的 ID 误绑到同名新输出。
+    const snapshots =
+      referenceSnapshots === undefined
+        ? (draftVersion?.referenceSnapshots ?? [])
+        : normalizedWorkflow.referenceSnapshots;
+    // 旧引用转换只作用于本次尝试的节点副本，事务重试仍从原请求解析。
+    const workflow = {
+      ...normalizedWorkflow,
+      nodes: isPublish ? structuredClone(normalizedWorkflow.nodes) : normalizedWorkflow.nodes,
+      referenceSnapshots: snapshots
+    };
+    if (isPublish) {
+      const error = prepareWorkflowPublication(workflow, app.type);
+      if (error) throw new UserConfigError(error);
+    }
+    const compactedSnapshots = compactWorkflowReferenceSnapshots(workflow);
     const resources = await resolveAppResourcesByPermission({
       appId,
       extracted,
       unresolvedToolCandidates,
+      autoRerankModelId,
       tmbId,
       teamId,
       isRoot,
-      blockOnUnauthorized: !autoSave && !!isPublish,
+      blockOnUnauthorized: isPublish,
       modelHandle,
       tx,
       draftVersion
     });
-    return { referenceSnapshots: compactedSnapshots, resources };
+    const chatConfigToPersist = await resolveChatConfigTtsForSave({
+      appId,
+      publishedVersionId: app.publishedVersionId,
+      sourceVersionId,
+      draftVersion,
+      nextChatConfig: normalizedWorkflow.chatConfig,
+      tx
+    });
+    return {
+      nodes: workflow.nodes,
+      referenceSnapshots: compactedSnapshots,
+      resources,
+      chatConfig: chatConfigToPersist
+    };
   };
 
-  /** 从本次写入的快照构造回执，避免重读最新草稿时将其他成员的并发保存纳入同步基线。 */
+  /** 从本次写入的快照构造回执，始终返回最新 versionId 供客户端推进来源基线；仅在 returnWorkflow 时补全工作流详情。 */
   const createSaveResponse = async (
     savedVersion: AppVersionWorkflowInput | undefined
   ): Promise<PublishAppResponseType> => {
     if (!savedVersion) return;
+    const versionId = String(savedVersion._id);
+    if (!returnWorkflow) {
+      return PublishAppResponseSchema.parse({ versionId });
+    }
 
     const workflow = normalizeAppVersionWorkflow(savedVersion, app.type);
     await rewriteAppWorkflowToDetail({
@@ -165,7 +225,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ workflow });
+    return PublishAppResponseSchema.parse({ versionId, workflow });
   };
 
   if (autoSave) {
@@ -176,9 +236,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           data: {
             tmbId,
             appId,
-            nodes: normalizedWorkflow.nodes,
             edges: normalizedWorkflow.edges,
-            chatConfig: normalizedWorkflow.chatConfig,
             versionName: i18nT('app:auto_save'),
             time: new Date(),
             ...metadata
@@ -192,10 +250,10 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           tx
         });
         if (!updated) throw AppErrEnum.unExist;
-        return returnWorkflow ? version : undefined;
+        return version;
       },
       {
-        repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+        repos: saveTxRepos,
         timeoutScope: 'commit'
       }
     );
@@ -236,9 +294,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       const version = await injectRepo(AppVersionRepoToken).create({
         data: {
           appId,
-          nodes: normalizedWorkflow.nodes,
           edges: normalizedWorkflow.edges,
-          chatConfig: normalizedWorkflow.chatConfig,
           isPublish,
           versionName,
           tmbId,
@@ -250,7 +306,16 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       // update app
       const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
       const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
+      const modelIssues = isPublish
+        ? await computeCurrentAppModelIssues({
+            teamId,
+            resources: metadata.resources,
+            lookup: createReferenceModelLookup(modelHandle.getAllModels()),
+            tx
+          })
+        : undefined;
       const updated = await injectRepo(AppRepoToken).updatePublishedVersionOnPublish({
+        modelIssues,
         id: appId,
         updateTime: new Date(),
         version: 'v2',
@@ -266,10 +331,12 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         tx
       });
       if (!updated) throw AppErrEnum.unExist;
-      return returnWorkflow ? version : undefined;
+      return version;
     },
     {
-      repos: [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken],
+      // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，
+      // 必须静态声明 AIModelRepoToken，防止后续 Dataset/AgentSkill 切入 OB 后在事务中途撞方言不匹配（DAL I3）。
+      repos: isPublish ? [...saveTxRepos, AIModelRepoToken] : saveTxRepos,
       timeoutScope: 'commit'
     }
   );

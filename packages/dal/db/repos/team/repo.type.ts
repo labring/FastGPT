@@ -46,6 +46,7 @@ export type TeamWecomMetaDTO = {
   permanentCode?: string;
   corpId?: string;
   licenseCapacity?: number;
+  licensePendingCapacity?: number;
 };
 
 export type TeamMetaDTO = {
@@ -68,6 +69,11 @@ const tolerantTeamMetaSchema = z
             typeof rawWecom.licenseCapacity === 'number' &&
             Number.isFinite(rawWecom.licenseCapacity)
               ? rawWecom.licenseCapacity
+              : undefined,
+          licensePendingCapacity:
+            typeof rawWecom.licensePendingCapacity === 'number' &&
+            Number.isFinite(rawWecom.licensePendingCapacity)
+              ? rawWecom.licensePendingCapacity
               : undefined
         })
       : undefined;
@@ -266,8 +272,14 @@ export const UpdateTeamSettingsWriteSchema = z.object({
 });
 export type UpdateTeamSettingsWriteInput = z.input<typeof UpdateTeamSettingsWriteSchema>;
 
+/** 原子余额领取窄只读视图：命中文档必须可解析为有限正数，否则触发 `DbRecordCorruptedError` 回滚事务。 */
+export const TeamClaimedBalanceReadSchema = z.object({
+  balance: z.number().finite().positive()
+});
+
 /** `teams` 领域仓储接口（100% 数据库无关，Phase 1A 仅提供 MongoDB 实现）。 */
 export type TeamRepository = {
+  iterateMarkedDeletionIds: () => AsyncGenerator<string>;
   create: (params: { data: CreateTeamWriteInput } & DbWriteOptions) => Promise<TeamDTO>;
 
   existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
@@ -407,6 +419,9 @@ export type TeamRepository = {
 
   setBalanceById: (params: { id: string; balance: number } & DbWriteOptions) => Promise<boolean>;
 
+  /** 仅当团队余额大于 0 时原子清零并返回清零前余额，用于余额兑换防并发双花与防吞入账。 */
+  claimPositiveBalanceToZero: (params: { id: string } & DbWriteOptions) => Promise<number | null>;
+
   incrementBalanceById: (
     params: { id: string; amount: number } & DbWriteOptions
   ) => Promise<boolean>;
@@ -415,8 +430,18 @@ export type TeamRepository = {
     params: { id: string; permanentCode: string } & DbWriteOptions
   ) => Promise<boolean>;
 
-  incrementWecomLicenseCapacityById: (
+  /** 原子登记企微在途购证席位，用于阻止同团队并发/交错订单重复计算未入账席位缺口。 */
+  reserveWecomLicensePendingCapacityById: (
     params: { id: string; delta: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /** 原子释放明确拒单（未扣费）的企微在途购证席位（下限归零）。 */
+  releaseWecomLicensePendingCapacityById: (
+    params: { id: string; delta: number } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  incrementWecomLicenseCapacityById: (
+    params: { id: string; delta: number; releasePendingDelta?: number } & DbWriteOptions
   ) => Promise<boolean>;
 
   touchExportDatasetLimitById: (

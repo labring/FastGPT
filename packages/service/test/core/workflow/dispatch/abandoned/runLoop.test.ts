@@ -11,6 +11,7 @@ import {
   runWithTestWorkflowContext
 } from '../context/fixtures';
 import type { DispatchFlowResponse } from '@fastgpt/service/core/workflow/dispatch/type';
+import { graphEdge, graphNode } from '../testUtils/workflowGraph';
 
 const { runWorkflowMock } = vi.hoisted(() => ({ runWorkflowMock: vi.fn() }));
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ runWorkflow: runWorkflowMock }));
@@ -57,21 +58,41 @@ const makeProps = (): Parameters<typeof dispatchLoop>[0] => ({
   usagePush: vi.fn()
 });
 
+const childResponse = (): DispatchFlowResponse => {
+  const context = getWorkflowContext();
+  return {
+    flowUsages: [],
+    debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
+    [DispatchNodeResponseKeyEnum.runTimes]: 1,
+    [DispatchNodeResponseKeyEnum.assistantResponses]: [],
+    [DispatchNodeResponseKeyEnum.toolResponse]: null,
+    [DispatchNodeResponseKeyEnum.newVariables]: context.variableContext.toStoreRecord(),
+    [DispatchNodeResponseKeyEnum.memories]: context.memoryContext.getDelta(),
+    workflowRuntimeSummary: context.nodeResponseSink.workflowRuntimeSummary,
+    durationSeconds: 0
+  };
+};
+
 describe('abandoned dispatchLoop response Context', () => {
-  it('每轮独立响应统计，共享父变量和节点图，执行完恢复父 Context', async () => {
+  it('逐轮提交变量，隔离运行图和响应统计，执行完恢复父 Context', async () => {
     runWorkflowMock.mockReset();
     const props = makeProps();
+    props.runtimeEdges = [graphEdge({ source: 'start', target: 'end' })];
     const variables = createTestVariableContext({ counter: 0 });
     const fileContext = await createTestWorkflowFileContext();
     const contexts: ReturnType<typeof getWorkflowContext>[] = [];
     runWorkflowMock.mockImplementation(async (data: Parameters<typeof dispatchLoop>[0]) => {
       const context = getWorkflowContext();
       contexts.push(context);
-      expect(context.variableContext).toBe(variables);
+      expect(context.variableContext).not.toBe(variables);
       expect(context.fileContext).toBe(fileContext);
-      expect(data.runtimeNodes).toBe(props.runtimeNodes);
-      const counter = Number(variables.get('counter')) + 1;
-      await variables.set('counter', counter);
+      expect(data.runtimeNodes).not.toBe(props.runtimeNodes);
+      expect(data.runtimeEdges[0]).toMatchObject({ target: 'end', status: 'waiting' });
+      data.runtimeEdges[0].status = 'active';
+      props.runtimeEdges[0].target = 'other';
+      const counter = Number(context.variableContext.get('counter')) + 1;
+      await context.variableContext.set('counter', counter);
+      expect(variables.get('counter')).toBe(counter - 1);
       context.nodeResponseSink.workflowRuntimeSummary.nestedEndOutput = counter;
       const [response] = await context.nodeResponseSink.publish([
         {
@@ -85,16 +106,7 @@ describe('abandoned dispatchLoop response Context', () => {
         }
       ]);
       expect(response.parentId).toBe('loop-parent');
-      return {
-        flowUsages: [],
-        debugResponse: { memoryEdges: [], memoryNodes: [], entryNodeIds: [], nodeResponses: {} },
-        [DispatchNodeResponseKeyEnum.runTimes]: 1,
-        [DispatchNodeResponseKeyEnum.assistantResponses]: [],
-        [DispatchNodeResponseKeyEnum.toolResponse]: null,
-        [DispatchNodeResponseKeyEnum.newVariables]: variables.toStoreRecord(),
-        workflowRuntimeSummary: context.nodeResponseSink.workflowRuntimeSummary,
-        durationSeconds: 0
-      } satisfies DispatchFlowResponse;
+      return childResponse();
     });
     await runWithTestWorkflowContext(
       {
@@ -113,19 +125,69 @@ describe('abandoned dispatchLoop response Context', () => {
         ).toEqual([1, 2]);
         expect(parent.nodeResponseSink.workflowRuntimeSummary.llmInputTokens).toBe(0);
         expect(variables.get('counter')).toBe(2);
+        expect(props.runtimeEdges[0]).toMatchObject({ target: 'other', status: 'waiting' });
         expect(getWorkflowContext()).toBe(parent);
+      }
+    );
+  });
+
+  it.each(['失败', '停止'])('%s轮不提交状态，只有失败后继续下一轮', async (reason) => {
+    const props = makeProps();
+    const external = graphNode({
+      id: 'external',
+      type: FlowNodeTypeEnum.toolParams,
+      outputs: ['value']
+    });
+    props.runtimeNodes = [external];
+    const fileContext = await createTestWorkflowFileContext();
+    let stopping = false;
+    runWorkflowMock.mockReset();
+    runWorkflowMock.mockImplementation(
+      async ({ runtimeNodes }: Parameters<typeof dispatchLoop>[0]) => {
+        const { variableContext, memoryContext, nodeResponseSink } = getWorkflowContext();
+        const output = runtimeNodes[0].outputs[0];
+        expect(output.value).toBeUndefined();
+        expect(variableContext.get('count')).toBeUndefined();
+        expect(memoryContext.toRecord()).toEqual({});
+        const count = runWorkflowMock.mock.calls.length;
+        output.value = count;
+        await variableContext.set('count', count);
+        memoryContext.merge({ count });
+        if (count === 1) {
+          stopping = reason === '停止';
+          if (!stopping) nodeResponseSink.workflowRuntimeSummary.errorCount = 1;
+        }
+        return childResponse();
+      }
+    );
+    await runWithTestWorkflowContext(
+      { checkIsStopping: () => stopping, mcpClientMemory: {}, fileContext },
+      async (parent) => {
+        const result = await dispatchLoop(props);
+        const expected = reason === '停止' ? undefined : 2;
+        expect(runWorkflowMock).toHaveBeenCalledTimes(reason === '停止' ? 1 : 2);
+        expect(external.outputs[0].value).toBe(expected);
+        expect(parent.variableContext.get('count')).toBe(expected);
+        expect(parent.memoryContext.toRecord()).toEqual({});
+        expect(result[DispatchNodeResponseKeyEnum.memories]).toEqual(
+          expected ? { count: expected } : undefined
+        );
       }
     );
   });
 
   it('子运行异常也恢复父 Context，不关闭父响应能力', async () => {
     runWorkflowMock.mockReset();
-    runWorkflowMock.mockRejectedValueOnce(new Error('child failed'));
+    runWorkflowMock.mockImplementationOnce(async () => {
+      await getWorkflowContext().variableContext.set('pending', true);
+      throw new Error('child failed');
+    });
     const fileContext = await createTestWorkflowFileContext();
     await runWithTestWorkflowContext(
       { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
       async (parent) => {
         await expect(dispatchLoop(makeProps())).rejects.toThrow('child failed');
+        expect(parent.variableContext.get('pending')).toBeUndefined();
         expect(getWorkflowContext()).toBe(parent);
         expect(parent.nodeResponseSink.workflowRuntimeSummary.llmInputTokens).toBe(0);
       }

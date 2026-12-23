@@ -31,7 +31,7 @@ describe('runAuxiliaryGeneration connection lifecycle', () => {
       flushResume: vi.fn().mockResolvedValue(undefined),
       cleanup: vi.fn()
     });
-    mocks.createUsage.mockResolvedValue({ pushUsage: vi.fn() });
+    mocks.createUsage.mockResolvedValue({ pushUsage: vi.fn(), flush: vi.fn() });
     mocks.clearStop.mockResolvedValue(undefined);
     mocks.shouldStop.mockImplementation(async () => false);
   });

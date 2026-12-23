@@ -12,6 +12,7 @@ import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/system
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId,
   normalizeTeamPluginStatus
@@ -32,7 +33,10 @@ async function handler(req: ApiRequestProps<detailBody, detailQuery>): Promise<d
   });
   const lang = getLocale(req);
 
-  const { teamId } = await authCert({ req, authToken: true });
+  const { teamId, tmbId } = await authCert({ req, authToken: true });
+  if (isDebugToolSource(source)) {
+    await assertDebugToolSourceAccess({ tmbId, source });
+  }
   if (isTeamPluginSource(source)) {
     await assertTeamPluginSourceAccess({
       teamId,

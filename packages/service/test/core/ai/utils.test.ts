@@ -7,7 +7,7 @@ import {
   parseReasoningContent
 } from '@fastgpt/service/core/ai/utils';
 import type { CompletionFinishReason } from '@fastgpt/global/core/ai/llm/type';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
 const mockModel = (maxResponse: number, maxTemperature?: number) =>
@@ -17,7 +17,7 @@ const mockModel = (maxResponse: number, maxTemperature?: number) =>
     model: 'test-llm',
     name: 'test-llm',
     type: ModelTypeEnum.llm,
-    scope: 'system' as const,
+    scope: ModelScopeEnum.system,
     isActive: true,
     config: {
       maxContext: 8192,
@@ -269,6 +269,41 @@ describe('parseLLMStreamResponse', () => {
           { content: '你好3' }
         ],
         correct: { answer: '', reasoning: '这是思考过程</th假的你好2你好3' }
+      },
+      // 思考内容中的 "<" 不能吞掉随后到达的 </think>
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'check a <' },
+          { content: 'b.</think>' },
+          { content: 'Answer' }
+        ],
+        correct: { answer: 'Answer', reasoning: 'check a <b.' }
+      },
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'if n<' },
+          { content: '5 then ok</think>The answer is 4' }
+        ],
+        correct: { answer: 'The answer is 4', reasoning: 'if n<5 then ok' }
+      },
+      {
+        data: [
+          { content: '<think>' },
+          { content: 'so x' },
+          { content: '<' },
+          { content: 'y' },
+          { content: '.</' },
+          { content: 'think' },
+          { content: '>' },
+          { content: '\n\nThe answer is 4' }
+        ],
+        correct: { answer: '\n\nThe answer is 4', reasoning: 'so x<y.' }
+      },
+      {
+        data: [{ content: '<think>这是思考过程</think>你好1' }, { content: '你好2' }],
+        correct: { answer: '你好1你好2', reasoning: '这是思考过程' }
       }
     ];
 
@@ -303,6 +338,72 @@ describe('parseLLMStreamResponse', () => {
         expect(reasoning).toBe(part.correct.reasoning);
       });
     });
+
+    it('flushes a buffered partial </think> as reasoning when the stream ends', () => {
+      const { parsePart } = parseLLMStreamResponse();
+      const parts = [
+        { content: '<think>' },
+        { content: '思考 a<' },
+        { content: '', finish_reason: 'stop' as const }
+      ];
+
+      let answer = '';
+      let reasoning = '';
+      parts.forEach(({ content, finish_reason }) => {
+        const result = parsePart({
+          part: { choices: [{ delta: { content }, finish_reason }] },
+          parseThinkTag: true,
+          retainDatasetCite: false
+        });
+        answer += result.content;
+        reasoning += result.reasoningContent;
+      });
+
+      expect(answer).toBe('');
+      expect(reasoning).toBe('思考 a<');
+    });
+
+    it('emits a short non-think prefix immediately without waiting for <think> length', () => {
+      const { parsePart } = parseLLMStreamResponse();
+      const first = parsePart({
+        part: { choices: [{ delta: { content: 'OK' } }] },
+        parseThinkTag: true,
+        retainDatasetCite: false
+      });
+
+      expect(first).toMatchObject({
+        reasoningContent: '',
+        content: 'OK',
+        responseContent: 'OK'
+      });
+    });
+
+    it.each([
+      { label: 'partial </think>', content: '<think>a<', reasoning: '<', answer: '', stream: '' },
+      { label: 'partial <think>', content: '<t', reasoning: '', answer: '<t', stream: '<t' },
+      { label: 'dataset cite', content: 'see more [1', reasoning: '', answer: '', stream: '[1' }
+    ])(
+      'settles a buffered $label once when the consumer closes the stream',
+      ({ content, reasoning, answer, stream }) => {
+        const { parsePart, getResponseData } = parseLLMStreamResponse();
+        const options = { parseThinkTag: true, retainDatasetCite: false };
+        parsePart({ part: { choices: [{ delta: { content } }] }, ...options });
+
+        const rest = parsePart({ part: {}, ...options, isStreamClosed: true });
+        expect(rest).toMatchObject({
+          reasoningContent: reasoning,
+          content: answer,
+          responseContent: stream,
+          finishReason: null
+        });
+        expect(parsePart({ part: {}, ...options, isStreamClosed: true })).toMatchObject({
+          reasoningContent: '',
+          content: '',
+          responseContent: ''
+        });
+        expect(getResponseData().finish_reason).toBeNull();
+      }
+    );
   });
 
   describe('Parse dataset cite content test', async () => {
@@ -568,6 +669,31 @@ describe('parseLLMStreamResponse', () => {
         correct: {
           content: '知识库问答系统[id](CITE)',
           responseContent: '知识库问答系统'
+        }
+      },
+      {
+        // 中文标题后的跨分片引用不被已闭合括号截断
+        data: [
+          { content: '【资料】[' },
+          { content: '0123456789abcdef01234567](C' },
+          { content: 'ITE) end' }
+        ],
+        correct: {
+          content: '【资料】[0123456789abcdef01234567](CITE) end',
+          responseContent: '【资料】 end'
+        }
+      },
+      {
+        // 混合中文括号、普通 Markdown 链接与连续跨分片引用
+        data: [
+          { content: '【资料】[docs](https://example.com)[' },
+          { content: '0123456789abcdef01234567](C' },
+          { content: 'ITE)[67e517e74767063e882d6861](CITE) end' }
+        ],
+        correct: {
+          content:
+            '【资料】[docs](https://example.com)[0123456789abcdef01234567](CITE)[67e517e74767063e882d6861](CITE) end',
+          responseContent: '【资料】[docs](https://example.com) end'
         }
       }
     ];

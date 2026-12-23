@@ -2,8 +2,20 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
-import { AppTypeEnum, type AppListSortEnum } from '@fastgpt/global/core/app/constants';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  AppModelIssueSchema,
+  appReplaceableModelTypes,
+  modelIssueStatuses,
+  type AppModelIssue
+} from '@fastgpt/global/core/ai/model/issue';
+import { type AppListSortEnum, type AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  AppStorageVersionOptionalReadSchema,
+  AppStorageVersionWriteSchema,
+  AppTypeReadSchema as AppTypeEnumReadSchema,
+  AppTypeWriteSchema
+} from '@fastgpt/global/core/app/type';
 import {
   NullableDisplayStringSchema,
   nullishToDefault,
@@ -13,16 +25,6 @@ import {
   PersistedDateSchema
 } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
-
-/** 应用类型严格枚举（决定目录树归属、hidden 特殊权限与分发分支，不可静默降级）。 */
-const AppTypeWriteSchema = strictEnum(AppTypeEnum, {
-  reason: '应用类型决定目录树归属、hidden 特殊权限与版本/工具分发分支，不可静默降级'
-});
-
-/** 应用存储版本严格枚举（写路径定位字段，不可静默降级）。 */
-const AppVersionWriteSchema = strictEnum(['v1', 'v2'] as const, {
-  reason: '应用存储版本决定旧工作流兼容读取分支，不可静默降级'
-});
 
 /** 非数组普通对象宽容归一化（历史兼容字段非对象时回退 `undefined`）。 */
 const TolerantLegacyRecordReadSchema = z
@@ -127,7 +129,7 @@ export const AppReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   type: AppTypeWriteSchema,
-  version: optionalFallbackEnum(['v1', 'v2'] as const),
+  version: AppStorageVersionOptionalReadSchema,
   name: z.string(),
   avatar: OptionalDisplayStringSchema,
   intro: nullishToDefault(z.string(), ''),
@@ -220,7 +222,7 @@ export type AppParentLinkDTO = z.infer<typeof AppParentLinkReadSchema>;
 export const AppFolderStructureNodeReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
-  type: fallbackEnum(AppTypeEnum)
+  type: AppTypeEnumReadSchema
 });
 export type AppFolderStructureNodeDTO = z.infer<typeof AppFolderStructureNodeReadSchema>;
 
@@ -281,7 +283,7 @@ export const AppAuditSummaryReadSchema = z
     _id: EntityIdSchema,
     name: OptionalDisplayStringSchema,
     avatar: OptionalDisplayStringSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, name, avatar, type, deleteTime }) => ({
@@ -298,7 +300,7 @@ export const AppTransferItemReadSchema = z
   .object({
     _id: EntityIdSchema,
     name: TolerantDisplayNameSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, name, type, deleteTime }) => ({
@@ -325,7 +327,7 @@ export const AppListItemReadSchema = z
     _id: EntityIdSchema,
     parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
     avatar: OptionalDisplayStringSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     name: TolerantDisplayNameSchema,
     intro: nullishToDefault(z.string(), ''),
     tmbId: EntityIdSchema,
@@ -380,7 +382,7 @@ export const AppPublishedLookupSummaryReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: EntityIdSchema.nullish().transform((value): string | null => value ?? null),
   avatar: OptionalDisplayStringSchema,
-  type: fallbackEnum(AppTypeEnum),
+  type: AppTypeEnumReadSchema,
   name: TolerantDisplayNameSchema,
   intro: nullishToDefault(z.string(), ''),
   tmbId: EntityIdSchema,
@@ -389,6 +391,40 @@ export const AppPublishedLookupSummaryReadSchema = z.object({
   publishedVersionId: OptionalEntityIdSchema
 });
 export type AppPublishedLookupSummaryDTO = z.infer<typeof AppPublishedLookupSummaryReadSchema>;
+
+/** 已发布模型问题扫描使用的窄视图，保留 CAS 需要的更新时间。 */
+export const AppModelIssueScanReadSchema = AppReadSchema.pick({
+  _id: true,
+  teamId: true,
+  publishedVersionId: true
+}).extend({
+  // CAS 需要保留旧 BSON 值及字段缺失语义。
+  updateTime: z.unknown().optional(),
+  modelIssues: optionalNullToUndefined(AppModelIssueSchema.array())
+});
+export type AppModelIssueScanRow = z.infer<typeof AppModelIssueScanReadSchema>;
+
+export const AppModelIssueCandidateReadSchema = AppPublishedLookupSummaryReadSchema.extend({
+  type: AppTypeWriteSchema,
+  // 工作台兼容历史 ISO 日期字符串，扫描 CAS 仍使用原始 BSON 值。
+  updateTime: PersistedDateSchema.or(
+    z.iso.datetime({ offset: true }).transform((value) => new Date(value))
+  ).nullish(),
+  modelIssues: optionalNullToUndefined(AppModelIssueSchema.array())
+});
+export type AppModelIssueCandidateDTO = z.infer<typeof AppModelIssueCandidateReadSchema>;
+
+/** 写侧仅接受已知状态，软删除模型可以附带原始类型。 */
+const AppModelIssueWriteSchema = z
+  .object({
+    modelId: z.string(),
+    status: strictEnum(modelIssueStatuses, { reason: '问题状态决定可替换来源和修复方式' }),
+    modelType: strictEnum(appReplaceableModelTypes, { reason: '模型类型决定替换目标' }).optional()
+  })
+  .refine(({ status, modelType }) => status === 'invalid' || modelType === undefined, {
+    path: ['modelType'],
+    message: 'Only invalid model issues store the model type'
+  });
 
 /** 定时触发器到期扫描窄视图（保留原始 `scheduledTriggerConfig` 以便识别非字符串/缺失字段并关闭触发）。 */
 export const AppScheduledTriggerDueReadSchema = z.object({
@@ -424,7 +460,7 @@ export type AppMcpSummaryDTO = z.infer<typeof AppMcpSummaryReadSchema>;
 export const AppReferenceSourceNodeReadSchema = z
   .object({
     _id: EntityIdSchema,
-    type: fallbackEnum(AppTypeEnum),
+    type: AppTypeEnumReadSchema,
     deleteTime: z.unknown().optional()
   })
   .transform(({ _id, type, deleteTime }) => ({
@@ -437,7 +473,7 @@ export type AppReferenceSourceNodeDTO = z.infer<typeof AppReferenceSourceNodeRea
 /** 应用子树删除与异步清理窄视图（仅 `_id`/`type`/`avatar`，`type` 容忍历史未知枚举避免阻断整棵树软删/硬删）。 */
 export const AppDeleteNodeReadSchema = z.object({
   _id: EntityIdSchema,
-  type: fallbackEnum(AppTypeEnum),
+  type: AppTypeEnumReadSchema,
   avatar: OptionalDisplayStringSchema
 });
 export type AppDeleteNodeDTO = z.infer<typeof AppDeleteNodeReadSchema>;
@@ -540,7 +576,7 @@ export const CreateAppWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   name: z.string(),
   type: AppTypeWriteSchema,
-  version: AppVersionWriteSchema.optional(),
+  version: AppStorageVersionWriteSchema.optional(),
   avatar: z.string().optional(),
   intro: z.string().nullable().optional(),
   pluginData: PluginDataWriteSchema,
@@ -571,9 +607,10 @@ export type MoveAppWriteInput = z.input<typeof MoveAppWriteSchema>;
 
 /** 发布正式版本时更新应用状态与定时触发器写契约。 */
 export const PublishAppStateWriteSchema = z.object({
+  modelIssues: AppModelIssueWriteSchema.array().optional(),
   id: EntityIdStringSchema,
   updateTime: PersistedDateSchema,
-  version: AppVersionWriteSchema,
+  version: AppStorageVersionWriteSchema,
   publishedVersionId: EntityIdStringSchema.optional(),
   scheduledTriggerConfig: ScheduledTriggerConfigWriteSchema.optional(),
   scheduledTriggerNextTime: PersistedDateSchema.optional(),
@@ -584,6 +621,8 @@ export type PublishAppStateWriteInput = z.input<typeof PublishAppStateWriteSchem
 
 /** App 领域仓储契约（DB 无关）。 */
 export type AppRepository = {
+  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   /** 按主键读取应用完整元数据（含已软删除记录，1:1 匹配原 `MongoApp.findById`）。 */
   findById: (params: { id: string } & DbReadOptions) => Promise<AppDTO | null>;
 
@@ -890,8 +929,39 @@ export type AppRepository = {
 
   /** 列出团队内全部带发布指针的未软删除应用摘要（用于资源反查）。 */
   listPublishedAppsByTeam: (
-    params: { teamId: string } & DbReadOptions
+    params: { teamId: string; ids?: readonly string[] } & DbReadOptions
   ) => Promise<AppPublishedLookupSummaryDTO[]>;
+
+  /** 按更新时间和 ID 排序读取有问题的应用候选。 */
+  listModelIssueCandidates: (
+    params: { teamId: string; category: 'agent' | 'tool' } & DbReadOptions
+  ) => Promise<AppModelIssueCandidateDTO[]>;
+
+  /** 按稳定的 ID 游标读取当前发布版本。恢复扫描可以只查已有的模型问题。 */
+  findModelIssueScanPage: (params: {
+    teamId?: string;
+    afterAppId?: string;
+    existingModelIds?: readonly string[];
+    limit: number;
+  }) => Promise<AppModelIssueScanRow[]>;
+
+  /** CAS 冲突后重读仍指向同一发布版本的应用。 */
+  findModelIssueScanRow: (
+    current: Pick<AppModelIssueScanRow, '_id' | 'teamId' | 'publishedVersionId'>
+  ) => Promise<AppModelIssueScanRow | null>;
+
+  /** 按发布指针和可选更新时间校验，原子替换本批扫描负责的问题。 */
+  updateModelIssuesIfCurrent: (
+    params: {
+      expected: AppModelIssueScanRow;
+      patch: {
+        handledModelIds: readonly string[];
+        issues: readonly AppModelIssue[];
+        existingOnly?: boolean;
+      };
+      matchUpdateTime?: boolean;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
 
   /** 扫描当前到期需要执行的定时触发应用列表（保留原始非法配置以便调度器清理）。 */
   listDueScheduledTriggers: (
@@ -906,7 +976,7 @@ export type AppRepository = {
 
   /** 创建初始版本后回写 `publishedVersionId` 与 `pluginData.nodeVersion`。 */
   updatePublishedVersionAndNodeVersion: (
-    params: { id: string; versionId: string } & DbWriteOptions
+    params: { id: string; versionId: string; modelIssues?: AppModelIssue[] } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 更新应用类型（用于应用类型转换为 workflow）。 */
@@ -959,6 +1029,7 @@ export type AppRepository = {
       expectedVersionId: string;
       newVersionId: string;
       updateTime: Date;
+      modelIssues?: AppModelIssue[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 
@@ -969,6 +1040,7 @@ export type AppRepository = {
       appId: string;
       expectedVersionId: string;
       nextUpdateTime: Date;
+      modelIssues?: AppModelIssue[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 

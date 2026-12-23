@@ -16,7 +16,11 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { AppContext } from '../../context';
 import { useContextSelector } from 'use-context-selector';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
-import { type HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import {
+  HttpToolConfigTypeSchema,
+  type HttpToolConfigReadType,
+  type HttpToolConfigType
+} from '@fastgpt/global/core/app/tool/httpTool/type';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -32,29 +36,40 @@ import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { UpdateHttpToolsBodyType } from '@fastgpt/global/openapi/core/app/httpTools/api';
 
 const EditForm = ({
-  currentTool,
-  setCurrentTool,
+  selectedToolIndex,
+  onSelectToolIndex,
   toolList,
   baseUrl,
   headerSecret,
   customHeaders,
-  apiSchemaStr
+  apiSchemaStr,
+  isUnsupportedConfig = false
 }: {
-  currentTool?: HttpToolConfigType;
-  setCurrentTool?: (tool: HttpToolConfigType) => void;
-  toolList?: HttpToolConfigType[];
+  selectedToolIndex?: number;
+  onSelectToolIndex?: (index: number) => void;
+  toolList?: HttpToolConfigReadType[];
   baseUrl?: string;
   headerSecret?: StoreSecretValueType;
   customHeaders?: string;
   apiSchemaStr?: string;
+  isUnsupportedConfig?: boolean;
 }) => {
   const { t } = useTranslation();
 
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
   const reloadApp = useContextSelector(AppContext, (v) => v.reloadApp);
 
-  const [toolDetail, setToolDetail] = useState<HttpToolConfigType | null>(null);
-  const [editingManualTool, setEditingManualTool] = useState<HttpToolConfigType | null>(null);
+  const [toolDetailState, setToolDetailState] = useState<{
+    tool: HttpToolConfigType;
+    index: number;
+  } | null>(null);
+  const [editingManualToolState, setEditingManualToolState] = useState<{
+    tool: HttpToolConfigType;
+    index?: number;
+  } | null>(null);
+  const editableToolList = isUnsupportedConfig
+    ? []
+    : (HttpToolConfigTypeSchema.array().safeParse(toolList ?? []).data ?? []);
 
   const isBatchMode = apiSchemaStr !== undefined;
 
@@ -65,11 +80,13 @@ const EditForm = ({
   } = useDisclosure();
 
   const { runAsync: runDeleteHttpTool, loading: isDeletingTool } = useRequest(
-    async (updatedToolList: HttpToolConfigType[]) =>
-      await putUpdateHttpTool({
+    async (updatedToolList: HttpToolConfigType[]) => {
+      if (isUnsupportedConfig) return;
+      return await putUpdateHttpTool({
         appId: appDetail._id,
         toolList: updatedToolList
-      }),
+      });
+    },
     {
       manual: true,
       onSuccess: () => {
@@ -93,46 +110,71 @@ const EditForm = ({
           {isBatchMode ? (
             <Button
               px={'2'}
+              isDisabled={isUnsupportedConfig}
               leftIcon={
                 <MyIcon
                   name={toolList?.length && toolList.length > 0 ? 'change' : 'common/setting'}
                   w={'18px'}
                 />
               }
-              onClick={onOpenConfigModal}
+              onClick={() => {
+                if (isUnsupportedConfig) return;
+                onOpenConfigModal();
+              }}
             >
               {toolList?.length && toolList.length > 0 ? t('common:Config') : t('app:Start_config')}
             </Button>
           ) : (
             <Button
               px={'2'}
+              isDisabled={isUnsupportedConfig}
               leftIcon={<MyIcon name={'common/addLight'} w={'18px'} />}
-              onClick={() =>
-                setEditingManualTool({
-                  name: '',
-                  description: '',
-                  inputSchema: { type: 'object' },
-                  outputSchema: { type: 'object' },
-                  path: '',
-                  method: 'POST'
-                })
-              }
+              onClick={() => {
+                if (isUnsupportedConfig) return;
+                setEditingManualToolState({
+                  tool: {
+                    name: '',
+                    description: '',
+                    inputSchema: { type: 'object' },
+                    outputSchema: { type: 'object' },
+                    path: '',
+                    method: 'POST'
+                  }
+                });
+              }}
             >
               {t('common:Add')}
             </Button>
           )}
         </Flex>
 
+        {isUnsupportedConfig && (
+          <Box
+            role="alert"
+            mt={3}
+            px={3}
+            py={2}
+            borderRadius={'md'}
+            bg={'yellow.50'}
+            border={'1px solid'}
+            borderColor={'yellow.200'}
+            color={'yellow.800'}
+            fontSize={'xs'}
+          >
+            {t('app:http_toolset_unsupported_edit_tips')}
+          </Box>
+        )}
+
         <MyBox mt={3} isLoading={isDeletingTool}>
           {toolList && toolList.length > 0 ? (
             toolList.map((tool, index) => {
               return (
                 <MyBox
-                  key={tool.name}
+                  key={`${index}-${tool.name}-${tool.method}-${tool.path}`}
                   role="group"
                   position="relative"
                   border={'1px solid'}
-                  {...(currentTool?.name === tool.name
+                  {...(selectedToolIndex === index
                     ? {
                         borderRadius: '8px',
                         borderColor: 'primary.600',
@@ -153,7 +195,7 @@ const EditForm = ({
                   }}
                   cursor={'pointer'}
                   onClick={() => {
-                    setCurrentTool?.(tool);
+                    onSelectToolIndex?.(index);
                   }}
                 >
                   <Flex alignItems={'center'} py={3} px={3}>
@@ -201,97 +243,108 @@ const EditForm = ({
                     <Box flex={1} />
                   </Flex>
 
-                  <Flex
-                    position="absolute"
-                    right={3}
-                    top="50%"
-                    transform="translateY(-50%)"
-                    gap={2}
-                    display="none"
-                    _groupHover={{ display: 'flex' }}
-                    bg="linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,1) 15%, rgba(255,255,255,1) 100%)"
-                    paddingLeft="20px"
-                  >
-                    {isBatchMode ? (
-                      <MyIconButton
-                        size={'16px'}
-                        icon={'common/detail'}
-                        p={2}
-                        border={'1px solid'}
-                        borderColor={'myGray.250'}
-                        hoverBg={'rgba(51, 112, 255, 0.10)'}
-                        hoverBorderColor={'primary.300'}
-                        tip={t('app:HTTP_tools_detail')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setToolDetail(tool);
-                        }}
-                      />
-                    ) : (
-                      <>
+                  {!isUnsupportedConfig && (
+                    <Flex
+                      position="absolute"
+                      right={3}
+                      top="50%"
+                      transform="translateY(-50%)"
+                      gap={2}
+                      display="none"
+                      _groupHover={{ display: 'flex' }}
+                      bg="linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,1) 15%, rgba(255,255,255,1) 100%)"
+                      paddingLeft="20px"
+                    >
+                      {isBatchMode ? (
                         <MyIconButton
                           size={'16px'}
-                          icon={'edit'}
+                          icon={'common/detail'}
                           p={2}
                           border={'1px solid'}
                           borderColor={'myGray.250'}
                           hoverBg={'rgba(51, 112, 255, 0.10)'}
                           hoverBorderColor={'primary.300'}
-                          tip={t('common:Edit')}
+                          tip={t('app:HTTP_tools_detail')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setEditingManualTool(tool);
+                            const editableTool = editableToolList[index];
+                            if (editableTool) setToolDetailState({ tool: editableTool, index });
                           }}
                         />
-                        <MyIconButton
-                          size={'16px'}
-                          icon={'delete'}
-                          p={2}
-                          border={'1px solid'}
-                          borderColor={'myGray.250'}
-                          _hover={{
-                            color: 'red.500',
-                            bg: 'rgba(255, 0, 0, 0.10)',
-                            borderColor: 'red.300'
-                          }}
-                          tip={t('common:Delete')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const updatedToolList =
-                              toolList?.filter((t) => t.name !== tool.name) || [];
-                            runDeleteHttpTool(updatedToolList);
-                          }}
-                        />
-                      </>
-                    )}
-                  </Flex>
+                      ) : (
+                        <>
+                          <MyIconButton
+                            size={'16px'}
+                            icon={'edit'}
+                            p={2}
+                            border={'1px solid'}
+                            borderColor={'myGray.250'}
+                            hoverBg={'rgba(51, 112, 255, 0.10)'}
+                            hoverBorderColor={'primary.300'}
+                            tip={t('common:Edit')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const editableTool = editableToolList[index];
+                              if (editableTool) {
+                                setEditingManualToolState({ tool: editableTool, index });
+                              }
+                            }}
+                          />
+                          <MyIconButton
+                            size={'16px'}
+                            icon={'delete'}
+                            p={2}
+                            border={'1px solid'}
+                            borderColor={'myGray.250'}
+                            _hover={{
+                              color: 'red.500',
+                              bg: 'rgba(255, 0, 0, 0.10)',
+                              borderColor: 'red.300'
+                            }}
+                            tip={t('common:Delete')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const updatedToolList = editableToolList.filter(
+                                (_, itemIndex) => itemIndex !== index
+                              );
+                              runDeleteHttpTool(updatedToolList);
+                            }}
+                          />
+                        </>
+                      )}
+                    </Flex>
+                  )}
                 </MyBox>
               );
             })
-          ) : (
+          ) : !isUnsupportedConfig ? (
             <Center h={24} fontSize={'14px'}>
               {isBatchMode ? t('app:http_toolset_config_tips') : t('app:http_toolset_add_tips')}
             </Center>
-          )}
+          ) : null}
         </MyBox>
       </Box>
 
-      {isOpenConfigModal && <SchemaConfigModal onClose={onCloseConfigModal} />}
-      {toolDetail && (
+      {isOpenConfigModal && !isUnsupportedConfig && (
+        <SchemaConfigModal onClose={onCloseConfigModal} />
+      )}
+      {toolDetailState && !isUnsupportedConfig && (
         <ToolDetailModal
-          tool={toolDetail}
-          onClose={() => setToolDetail(null)}
-          toolList={toolList || []}
+          tool={toolDetailState.tool}
+          toolIndex={toolDetailState.index}
+          onClose={() => setToolDetailState(null)}
+          toolList={editableToolList}
           baseUrl={baseUrl || ''}
           apiSchemaStr={apiSchemaStr || ''}
           headerSecret={headerSecret || {}}
           customHeaders={customHeaders || '{}'}
         />
       )}
-      {editingManualTool && (
+      {editingManualToolState && !isUnsupportedConfig && (
         <ManualToolModal
-          onClose={() => setEditingManualTool(null)}
-          editingTool={editingManualTool}
+          onClose={() => setEditingManualToolState(null)}
+          editingTool={editingManualToolState.tool}
+          editingToolIndex={editingManualToolState.index}
         />
       )}
     </>
@@ -302,6 +355,7 @@ export default React.memo(EditForm);
 
 const ToolDetailModal = ({
   tool,
+  toolIndex,
   onClose,
   toolList,
   baseUrl,
@@ -310,6 +364,7 @@ const ToolDetailModal = ({
   customHeaders
 }: {
   tool: HttpToolConfigType;
+  toolIndex: number;
   onClose: () => void;
   toolList: HttpToolConfigType[];
   baseUrl: string;
@@ -494,8 +549,8 @@ const ToolDetailModal = ({
                 }
               };
 
-              const updatedToolList = toolList.map((item) =>
-                item.name === tool.name ? updatedTool : item
+              const updatedToolList = toolList.map((item, itemIndex) =>
+                itemIndex === toolIndex ? updatedTool : item
               );
 
               runUpdateHttpPlugin({

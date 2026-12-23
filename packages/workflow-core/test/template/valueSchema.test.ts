@@ -40,8 +40,22 @@ describe('getNodeInputValueSchema', () => {
     expect(valueMatchesSchema(value, getNodeInputValueSchema({ input })!)).toBe(true);
   });
 
+  it('accepts team secretId shape and rejects empty or malformed team shapes', () => {
+    const schema = getNodeInputValueSchema({ input })!;
+    expect(valueMatchesSchema({ type: 'team', secretId: '68ad85a7463006c963799a10' }, schema)).toBe(
+      true
+    );
+    expect(valueMatchesSchema({ type: 'team', secretId: '' }, schema)).toBe(false);
+    expect(
+      valueMatchesSchema({ type: 'team', secretId: '68ad85a7463006c963799a10', value: {} }, schema)
+    ).toBe(false);
+  });
+
   it.each([
     { type: 'team' },
+    { type: 'manual', value: {}, unconfigured: true },
+    { type: 'unconfigured' },
+    { type: 'unconfigured', secretId: '68ad85a7463006c963799a10' },
     {
       type: 'system',
       value: Object.fromEntries(input.inputList!.map(({ key }) => [key, { secret: '', value: '' }]))

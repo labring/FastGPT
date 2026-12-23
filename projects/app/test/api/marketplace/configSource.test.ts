@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServer, request } from 'node:http';
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createApiEntry } from '@fastgpt/service/common/http/entry';
@@ -9,7 +9,31 @@ import { serviceEnv } from '@fastgpt/service/env';
 
 vi.unmock('@fastgpt/service/common/http/entry');
 vi.unmock('@fastgpt/service/common/response');
-vi.unmock('@fastgpt/service/common/logger');
+const httpErrorLogCalls = vi.hoisted(() => [] as unknown[][]);
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: (...args: Parameters<typeof actual.getLogger>) => {
+      const realLogger = actual.getLogger(...args);
+      if (args[0] === actual.LogCategories.HTTP.ERROR) {
+        return new Proxy(realLogger, {
+          get(target, prop, receiver) {
+            if (prop === 'error') {
+              return (...errorArgs: unknown[]) => {
+                httpErrorLogCalls.push(errorArgs);
+                return target.error(...(errorArgs as Parameters<typeof target.error>));
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+      }
+      return realLogger;
+    }
+  };
+});
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
@@ -19,8 +43,11 @@ vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
 import handler from '@/pages/api/marketplace/[...path]';
 
 const previousMarketplaceUrl = serviceEnv.MARKETPLACE_URL;
+const setMarketplaceUrl = (url: string | undefined) => {
+  (serviceEnv as { MARKETPLACE_URL?: string }).MARKETPLACE_URL = url;
+};
 afterEach(() => {
-  serviceEnv.MARKETPLACE_URL = previousMarketplaceUrl;
+  setMarketplaceUrl(previousMarketplaceUrl);
   vi.unstubAllGlobals();
 });
 
@@ -31,7 +58,7 @@ describe('Marketplace config source', () => {
     Object.assign(global.systemInstanceConfig.site, {
       marketplaceUrl: 'https://stale.example.com'
     });
-    serviceEnv.MARKETPLACE_URL = 'https://env.example.com';
+    setMarketplaceUrl('https://env.example.com');
     fetchMock.mockReset().mockResolvedValue({ headers: new Headers(), status: 200, body: null });
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -55,12 +82,72 @@ describe('Marketplace config source', () => {
   });
 });
 
+/** 将真实 Node HTTP 请求/响应补齐完整 NextApi 契约，交由编译器校验而非强转。 */
+const adaptNextApiPair = (
+  req: IncomingMessage,
+  res: ServerResponse
+): { apiReq: NextApiRequest; apiRes: NextApiResponse } => {
+  const apiReq: NextApiRequest = Object.assign(req, {
+    query: { path: ['api', 'plugins'] },
+    cookies: {},
+    env: {},
+    body: undefined
+  });
+
+  function redirect(targetUrl: string): NextApiResponse;
+  function redirect(status: number, targetUrl: string): NextApiResponse;
+  function redirect(): NextApiResponse {
+    return apiRes;
+  }
+
+  const apiRes: NextApiResponse = Object.assign(res, {
+    send: (body: unknown) => {
+      res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+    },
+    json: (value: unknown) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(value));
+    },
+    status: (value: number) => {
+      res.statusCode = value;
+      return apiRes;
+    },
+    redirect,
+    setDraftMode: () => apiRes,
+    setPreviewData: () => apiRes,
+    clearPreviewData: () => apiRes,
+    revalidate: async () => undefined
+  });
+
+  return { apiReq, apiRes };
+};
+
 /** 让真实统一入口包装代理，观察 pipe 返回后默认 JSON 是否抢先覆盖上游响应。 */
 describe('Marketplace response lifecycle', () => {
+  const startMarketplaceServer = async () => {
+    const wrapped = createApiEntry<NextApiRequest, NextApiResponse>({ requestI18n: apiI18n })(
+      handler
+    );
+    const server = createServer((req, res) => {
+      const { apiReq, apiRes } = adaptNextApiPair(req, res);
+      void Promise.resolve(wrapped(apiReq, apiRes)).catch(() => res.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server port');
+    return {
+      port: address.port,
+      close: async () => {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    };
+  };
+
   it.each([200, 404, 500])(
     'preserves the JSON body and HTTP %s until its stream finishes',
     async (status) => {
-      serviceEnv.MARKETPLACE_URL = 'https://marketplace.example.com';
+      setMarketplaceUrl('https://marketplace.example.com');
       const body = JSON.stringify({ upstream: true, status });
       vi.stubGlobal(
         'fetch',
@@ -70,32 +157,11 @@ describe('Marketplace response lifecycle', () => {
             new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
           )
       );
-      const wrapped = createApiEntry({ requestI18n: apiI18n })(handler);
-      const server = createServer((req, res) => {
-        const apiRes = Object.assign(res, {
-          status: (value: number) => {
-            res.statusCode = value;
-            return apiRes;
-          },
-          json: (value: unknown) => {
-            res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify(value));
-          }
-        }) as NextApiResponse;
-        void Promise.resolve(
-          wrapped(
-            Object.assign(req, { query: { path: ['api', 'plugins'] } }) as NextApiRequest,
-            apiRes
-          )
-        ).catch(() => res.destroy());
-      });
+      const { port, close } = await startMarketplaceServer();
       try {
-        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-        const address = server.address();
-        if (!address || typeof address === 'string') throw new Error('Missing server port');
         const actual = await new Promise<{ status: number; body: string }>((resolve, reject) => {
           const client = request(
-            { host: '127.0.0.1', port: address.port, path: '/api/marketplace/api/plugins' },
+            { host: '127.0.0.1', port, path: '/api/marketplace/api/plugins' },
             (response) => {
               const parts: Buffer[] = [];
               response.on('data', (chunk) => parts.push(Buffer.from(chunk)));
@@ -110,10 +176,55 @@ describe('Marketplace response lifecycle', () => {
         });
         expect(actual).toEqual({ status, body });
       } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await close();
         vi.unstubAllGlobals();
       }
     }
   );
+
+  it('cancels the upstream stream without logging a stream error when the client disconnects', async () => {
+    httpErrorLogCalls.length = 0;
+    setMarketplaceUrl('https://marketplace.example.com');
+    const cancel = vi.fn();
+    let upstreamSignal: AbortSignal | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'));
+      },
+      cancel
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input) => {
+        if (input instanceof Request) upstreamSignal = input.signal;
+        return new Response(body, { status: 200 });
+      })
+    );
+
+    const { port, close } = await startMarketplaceServer();
+
+    try {
+      await expect(
+        new Promise<void>((_, reject) => {
+          const client = request(
+            { host: '127.0.0.1', port, path: '/api/marketplace/api/plugins' },
+            (response) => {
+              response.once('data', () => response.destroy(new Error('Client disconnected')));
+              response.on('error', reject);
+              response.on('aborted', () => reject(new Error('Response aborted')));
+            }
+          );
+          client.on('error', reject);
+          client.end();
+        })
+      ).rejects.toThrow();
+
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      expect(upstreamSignal?.aborted).toBe(true);
+      expect(httpErrorLogCalls).toEqual([]);
+    } finally {
+      await close();
+      vi.unstubAllGlobals();
+    }
+  });
 });

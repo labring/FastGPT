@@ -103,6 +103,7 @@ const DatasetParamsModal = ({
   showTagFilter = false,
   canSwitchTagFilterMode = false,
   datasetIds,
+  hasMultiEmbeddingModels = false,
   tagFilterReferenceList = [],
   maxTokens,
   appId,
@@ -112,6 +113,7 @@ const DatasetParamsModal = ({
   showTagFilter?: boolean;
   canSwitchTagFilterMode?: boolean;
   datasetIds?: string[];
+  hasMultiEmbeddingModels?: boolean;
   tagFilterReferenceList?: TagFilterReferenceList;
   maxTokens?: number; // limit max tokens
   appId?: string;
@@ -166,14 +168,21 @@ const DatasetParamsModal = ({
     [tagFilterReferenceList]
   );
 
+  const showReRank = usingReRank !== undefined;
+
+  const isAutoReRank =
+    showReRank &&
+    !usingReRankWatch &&
+    hasMultiEmbeddingModels &&
+    searchModeWatch !== DatasetSearchModeEnum.fullTextRecall;
+
   const showSimilarity = useMemo(() => {
     if (similarity === undefined) return false;
     if (usingReRankWatch) return true;
-    if (searchModeWatch === DatasetSearchModeEnum.embedding) return true;
+    if (searchModeWatch === DatasetSearchModeEnum.embedding && !hasMultiEmbeddingModels)
+      return true;
     return false;
-  }, [searchModeWatch, similarity, usingReRankWatch]);
-
-  const showReRank = usingReRank !== undefined;
+  }, [hasMultiEmbeddingModels, searchModeWatch, similarity, usingReRankWatch]);
 
   // 保证只有 80 左右个刻度。
   const maxTokenStep = useMemo(() => {
@@ -198,8 +207,8 @@ const DatasetParamsModal = ({
             {t('common:Close')}
           </Button>
           <Button
-            onClick={() => {
-              handleSubmit((values) => {
+            onClick={() =>
+              handleSubmit(async (values) => {
                 if (
                   values.datasetSearchUsingExtensionQuery &&
                   isEmptyModelValue(values.datasetSearchExtensionModelId)
@@ -215,8 +224,8 @@ const DatasetParamsModal = ({
                 }
                 onSuccess(formatDatasetParamsForSubmit(values));
                 onClose();
-              })();
-            }}
+              })()
+            }
           >
             {t('common:Done')}
           </Button>
@@ -255,8 +264,8 @@ const DatasetParamsModal = ({
         {currentTabType === SearchSettingTabEnum.searchMode && (
           <Box pt={1}>
             <LeftRadio<DatasetSearchModeEnum>
-              py={2.5}
-              gridGap={4}
+              py={2}
+              gridGap={3}
               list={[
                 {
                   title: t('common:core.dataset.search.mode.embedding'),
@@ -319,7 +328,7 @@ const DatasetParamsModal = ({
             />
             {/* Rerank */}
             <>
-              <HStack mt={6} justifyContent={'space-between'}>
+              <HStack mt={4} justifyContent={'space-between'}>
                 <FormLabel>
                   {t('common:core.dataset.search.ReRank')}
                   <QuestionTip ml={0.5} label={t('common:core.dataset.search.ReRank desc')} />
@@ -327,6 +336,18 @@ const DatasetParamsModal = ({
                 {!showReRank ? (
                   <Box color={'myGray.500'} fontSize={'sm'}>
                     {t('common:core.ai.Not deploy rerank model')}
+                  </Box>
+                ) : isAutoReRank ? (
+                  <Box
+                    px={2}
+                    py={0.5}
+                    borderRadius={'sm'}
+                    bg={'primary.50'}
+                    color={'primary.600'}
+                    fontSize={'xs'}
+                    fontWeight={'medium'}
+                  >
+                    {t('common:core.dataset.search.auto_rerank_label')}
                   </Box>
                 ) : (
                   <Switch
@@ -351,6 +372,22 @@ const DatasetParamsModal = ({
                   />
                 )}
               </HStack>
+              {isAutoReRank && (
+                <Flex
+                  mt={2}
+                  px={3}
+                  py={2}
+                  borderRadius={'md'}
+                  bg={'primary.50'}
+                  color={'primary.600'}
+                  fontSize={'xs'}
+                  alignItems={'flex-start'}
+                  gap={1.5}
+                >
+                  <MyIcon name={'common/info'} w={3.5} mt={0.5} flexShrink={0} />
+                  <Box>{t('common:core.dataset.search.multi_embedding_auto_rerank_desc')}</Box>
+                </Flex>
+              )}
               {usingReRankWatch && (
                 <>
                   <HStack mt={3}>

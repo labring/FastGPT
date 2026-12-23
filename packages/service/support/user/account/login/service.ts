@@ -8,6 +8,14 @@ import { getUserDetail } from '../../controller';
 import { createUserLoginTeam } from '../../team/controller';
 import { assertUserCanLogin } from '../cancellation/guard';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { PasswordVerificationUser } from '../verification/password/type';
@@ -19,8 +27,10 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { addAuditLog } from '../../audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../../types/http';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
 import { getPublicSessionCredentials } from '../../session/http';
 import { parseSessionDeviceInfo } from '../../session/device';
+import { isWecomExternalAccount } from '../password/service';
 
 /**
  * 登录流程内部传递的用户文档类型。
@@ -31,15 +41,43 @@ import { parseSessionDeviceInfo } from '../../session/device';
 export type PasswordLoginUser = Omit<PasswordVerificationUser, 'password'>;
 
 /**
+ * 完整密码登录事务（含 `assertPasswordLoginUser`、`getUserDetail`、`createUserLoginTeam`、`getTmbPermission` 与用户回写）
+ * 实际通过 `tx` 访问的全部仓储；供 `loginByPassword` 与二次验证 `verify` 共享声明，确保混合模式在回调前 fail-closed。
+ */
+export const COMPLETE_PASSWORD_LOGIN_TX_REPOS = [
+  UserRepoToken,
+  UserAccountRepoToken,
+  TeamRepoToken,
+  TeamMemberRepoToken,
+  MemberGroupRepoToken,
+  GroupMemberRepoToken,
+  OrgRepoToken,
+  OrgMemberRepoToken,
+  ResourcePermissionRepoToken,
+  TeamSubscriptionRepoToken
+] as const;
+
+/**
  * 校验密码登录用户是否可以继续进入普通登录或二次验证阶段。
  * 该检查必须发生在创建登录 Challenge 之前，避免禁用账号获得可继续使用的 Challenge。
  */
-export const assertPasswordLoginUser = async ({ user }: { user: PasswordLoginUser }) => {
+export const assertPasswordLoginUser = async ({
+  user,
+  tx
+}: {
+  user: PasswordLoginUser;
+  tx?: DbSession;
+}) => {
   if (!isUserStatusAllowedForAuth(user.status)) {
     return Promise.reject('Invalid account!');
   }
 
-  if (user.username.startsWith('wecom-')) {
+  // 复用统一的 SaaS 企业微信判定（绑定表优先，避免把自建 wecom- SSO 用户误判为 SaaS 企微；未迁移存量回退 wecom- 前缀）。
+  const bindings = await injectRepo(UserAccountRepoToken).listByUserId({
+    userId: String(user._id),
+    tx
+  });
+  if (isWecomExternalAccount({ username: user.username, bindings })) {
     return Promise.reject(new UserError('Wecom user can not login with password'));
   }
 
@@ -87,7 +125,7 @@ export const completePasswordLogin = async ({
   fastgpt_sem?: FastGPTSemType;
   tx: DbSession;
 }) => {
-  await assertPasswordLoginUser({ user });
+  await assertPasswordLoginUser({ user, tx });
 
   const userDetail = await getUserDetail({
     tmbId: user.lastLoginTmbId,

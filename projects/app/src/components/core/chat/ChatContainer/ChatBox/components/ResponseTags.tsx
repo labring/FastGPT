@@ -11,6 +11,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import type { ChatSiteItemType } from '../type';
 import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { useSize } from 'ahooks';
 import { useContextSelector } from 'use-context-selector';
 import { ChatBoxContext } from '../Provider';
@@ -238,8 +239,9 @@ const ResponseTags = ({
     // Dataset citations
     const datasetItems = Object.values(
       quoteList.reduce((acc: Record<string, SearchDataResponseQuoteListItemType[]>, cur) => {
-        if (!acc[cur.collectionId]) {
-          acc[cur.collectionId] = [cur];
+        const collectionKey = normalizeEntityId(cur.collectionId);
+        if (!acc[collectionKey]) {
+          acc[collectionKey] = [cur];
         }
         return acc;
       }, {})

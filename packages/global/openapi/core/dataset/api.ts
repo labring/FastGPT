@@ -5,13 +5,20 @@ import {
   ApiDatasetServerSchema
 } from '../../../core/dataset/apiDataset/type';
 import { ObjectIdSchema } from '../../../common/type/mongo';
-import { FolderAccessModeSchema, ParentIdSchema } from '../../../common/parentFolder/type';
+import {
+  FolderAccessModeSchema,
+  FolderPathTypeWriteSchema,
+  ParentIdSchema
+} from '../../../common/parentFolder/type';
 import { BoolSchema } from '../../../common/zod';
 import {
   ChunkSettingsSchema,
   DatasetItemSchema,
   DatasetSchema,
   DatasetListItemSchema,
+  DatasetSearchModeReadSchema,
+  DatasetSearchModeWriteSchema,
+  DatasetTypeWriteSchema,
   sangforFileParseConfigSchema,
   SearchDataResponseItemSchema
 } from '../../../core/dataset/type';
@@ -51,7 +58,7 @@ const CreateDatasetBodyObjectSchema = z.object({
     example: '68ad85a7463006c963799a05',
     description: '父级文件夹 ID,不传则创建在根目录'
   }),
-  type: z.enum(DatasetTypeEnum).meta({
+  type: DatasetTypeWriteSchema.meta({
     example: DatasetTypeEnum.dataset,
     description: '知识库类型'
   }),
@@ -196,6 +203,10 @@ export const CreateDatasetWithFilesResponseSchema = z.object({
   }),
   vectorModel: z
     .object({
+      modelId: z.string().optional().meta({
+        example: '68ad85a7463006c963799a06',
+        description: '向量模型 ID'
+      }),
       model: z.string().meta({
         example: 'text-embedding-3-small',
         description: '向量模型名称'
@@ -248,7 +259,7 @@ export const GetDatasetListBodySchema = z
       description: '父级文件夹 ID,null 或不传表示根目录'
     }),
     type: z
-      .union([z.enum(DatasetTypeEnum), z.array(z.enum(DatasetTypeEnum))])
+      .union([DatasetTypeWriteSchema, z.array(DatasetTypeWriteSchema)])
       .optional()
       .meta({
         example: DatasetTypeEnum.dataset,
@@ -334,7 +345,7 @@ export const GetDatasetPathsQuerySchema = z.object({
     example: '68ad85a7463006c963799a05',
     description: '知识库 ID'
   }),
-  type: z.enum(['current', 'parent']).meta({
+  type: FolderPathTypeWriteSchema.meta({
     example: 'current',
     description: 'current: 包含自身路径; parent: 仅返回父级路径'
   })
@@ -576,7 +587,7 @@ export type EnableCollectionPermissionResponse = z.infer<
   typeof EnableCollectionPermissionResponseSchema
 >;
 
-/** 关闭 collection 级权限：清理该 dataset 全部 collection 权限配置后置位开关。 */
+/** 关闭 collection 级权限：先关闭开关，再分批清理该 dataset 的 collection 权限配置。 */
 export const DisableCollectionPermissionBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',
@@ -655,7 +666,7 @@ const SearchDatasetTestOptionsSchema = z.object({
     default: 5000,
     description: '召回内容的最大 token 预算，并非结果条数。默认 5000，超过 20000 时按 20000 处理'
   }),
-  searchMode: z.enum(DatasetSearchModeEnum).optional().meta({
+  searchMode: DatasetSearchModeWriteSchema.optional().meta({
     example: DatasetSearchModeEnum.mixedRecall,
     default: DatasetSearchModeEnum.embedding,
     description:
@@ -751,7 +762,7 @@ export const SearchDatasetTestResponseSchema = z.object({
     example: 5000,
     description: '实际使用的召回 token 预算，上限 20000，并非结果条数'
   }),
-  searchMode: z.enum(DatasetSearchModeEnum).meta({
+  searchMode: DatasetSearchModeReadSchema.meta({
     description: '实际使用的搜索模式'
   }),
   usingReRank: z.boolean().meta({

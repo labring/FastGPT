@@ -2,7 +2,7 @@
 
 > 状态：收敛定稿（仅面向 MongoDB 与 OceanBase 4.3+ / SeekDB）
 >
-> 关联文档：[FastGPT Data Access Layer 设计](./data-access-layer.md)、[Mongo 索引同步策略](../mongo-index-sync-strategy.md)
+> 关联文档：[FastGPT Data Access Layer 设计](./data-access-layer.md)、[Mongo 索引同步策略](../mongo-index-sync-strategy.md)、[DAL 设计规范（编码与评审约束）](../../../code/dal.md)
 
 ## 1. 背景、定位与边界
 
@@ -15,6 +15,7 @@
 ## 2. 总体架构与物理包边界
 
 - **拒绝两条死胡同**：① 不自研通用 Mongo Query → SQL 翻译器；② 不按 JSON 嵌套层数机械拆表，仅遵循**四信号拆表法则**（需进 `WHERE/ORDER BY` 反查、高频局部更新/CAS、数组无上限增长、跨行 `SUM/COUNT` 之一才拆关系列或子表，其余直接存 OceanBase 原生 `JSON`）。
+- **利用引擎原生能力**。两端实现同一 `repo.type.ts`，MongoDB 可用文档嵌套、`$dateToString` 和原生 TTL，OceanBase 可用 `JSON`、关系索引、`FOR UPDATE SKIP LOCKED` 和集中清理。物理回收和业务失效分开处理，见 [DAL §3.6](../../../code/dal.md#36-复用基类原语保持有界)。MongoDB 改动范围与最终结果的验收以 [OceanBase 规范 §0](../../../code/oceanbase.md#0-mongodb-改动范围与双引擎契约) 为准。
 - **物理包硬隔离（与 Redis DAL 对称）**：
   - `@fastgpt/global`（browser-safe）：仅放 24 位 Hex `EntityId`、业务枚举与 OpenAPI DTO，不放物理表/集合名；
   - `@fastgpt/dal`（纯服务端，零 `@fastgpt-sdk/otel` 反向依赖）：收口持久化基础设施与领域仓储 `packages/dal/db/repos/<domain>/`（Pro 专属表落 `pro/admin/src/dal/db/repos/`），`packages/dal/package.json` 仅显式暴露目标域 `repo` 与 `repo.type`，并由 `privateBoundary.mjs`（Vitest + ESLint + AST 门禁）阻断 `mongo/*`、`oceanbase/*`、`_catalog/*`、`_shared/*`、业务层直连 `@fastgpt/dal/db/{mongo,oceanbase}/*` 以及生产代码导入 `@fastgpt/dal/testing/*`；单引擎 `contractPurity.mjs` 驱动根 ESLint 规则 `fastgpt/dal-contract-purity` 统一校验主仓与 Pro 全部 `repo.type.ts` 与 `_shared/*.ts` 的 DB 无关纯净度，Main/Pro 独立 `schema-drift-guard.test.ts` 基于 `@fastgpt/dal/testing/schemaGuard` 校验实库索引同步、OceanBase DDL 二次幂等与注册完整性；DAL 内部按 L0 `types/errors/parse` → L1 `runtime/transaction` → L2 `container/base/mongo/{collection,errors,session,runtime}` → L3 `mongo/{query,base}` → L4 `repos/` 严格单向零环分层；

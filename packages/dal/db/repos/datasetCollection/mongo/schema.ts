@@ -12,6 +12,7 @@ import {
   DatasetCollectionParseStatusSchema,
   DatasetCollectionTrainingStatusSchema,
   type CollectionTagValueType,
+  type DatasetCollectionParsePayload,
   type DatasetCollectionParseStatus,
   type DatasetCollectionTrainingStatus
 } from '@fastgpt/global/core/dataset/type';
@@ -23,6 +24,14 @@ export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollec
 export type DatasetCollectionParseMongoDoc = {
   status: DatasetCollectionParseStatus;
   errorMsg?: string;
+  rawTextS3Key?: string;
+  pendingName?: string;
+  clearBeforePromote?: boolean;
+  retrainSettings?: DatasetCollectionParsePayload['retrainSettings'];
+  parseRunId?: string;
+  stagedCount?: number;
+  nextPromoteSeq?: number;
+  pendingHashRawText?: string;
 };
 
 export type DatasetCollectionTrainingMongoDoc = {
@@ -60,8 +69,10 @@ export type DatasetCollectionMongoDoc = {
 
   rawTextLength?: number;
   hashRawText?: string;
+  parseIncomplete?: boolean;
 
   metadata?: Record<string, unknown>;
+  deleteTime?: Date;
   forbid?: boolean;
   inheritPermission?: boolean;
 
@@ -129,7 +140,18 @@ const CollectionParseMongoSchema = new Schema(
       enum: DatasetCollectionParseStatusSchema.options,
       required: true
     },
-    errorMsg: String
+    errorMsg: String,
+    rawTextS3Key: String,
+    pendingName: String,
+    clearBeforePromote: Boolean,
+    retrainSettings: new Schema(
+      { ...ChunkSettingsMongoDefinition, customPdfParse: Boolean, metadata: Schema.Types.Mixed },
+      { _id: false }
+    ),
+    parseRunId: String,
+    stagedCount: Number,
+    nextPromoteSeq: Number,
+    pendingHashRawText: String
   },
   { _id: false }
 );
@@ -218,12 +240,14 @@ const DatasetCollectionMongoSchema = new Schema(
 
     rawTextLength: Number,
     hashRawText: String,
+    parseIncomplete: Boolean,
 
     metadata: {
       type: Object,
       default: {}
     },
 
+    deleteTime: Date,
     forbid: Boolean,
 
     inheritPermission: {
@@ -241,10 +265,41 @@ const DatasetCollectionMongoSchema = new Schema(
   { versionKey: false }
 );
 
-/**
- * dataset_collections 物理索引清单（原地冻结 10 条既有索引，不重命名、不新增墓碑）。
- */
+// 标记后立即退出业务读写。删除 Worker 显式指定 deleteTime，聚合和 bulkWrite 单独限定范围。
+DatasetCollectionMongoSchema.pre(
+  [
+    'find',
+    'findOne',
+    'countDocuments',
+    'distinct',
+    'findOneAndUpdate',
+    'updateOne',
+    'updateMany',
+    'deleteOne',
+    'deleteMany'
+  ],
+  function () {
+    const options = this.getOptions();
+    if (options.includeDeleting) {
+      delete options.includeDeleting;
+      return;
+    }
+    if (!('deleteTime' in this.getFilter())) this.where({ deleteTime: null });
+  }
+);
+
 const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
+  {
+    key: { teamId: 1, datasetId: 1, deleteTime: 1, _id: 1 },
+    options: { name: 'fg_dataset_col_rebuild_page' }
+  },
+  {
+    key: { teamId: 1, datasetId: 1, deleteTime: 1 },
+    options: {
+      name: 'fg_dataset_col_pending_delete',
+      partialFilterExpression: { deleteTime: { $type: 'date' } }
+    }
+  },
   // auth file
   { key: { teamId: 1, fileId: 1 } },
   // list collection; deep find collections
@@ -281,13 +336,9 @@ const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
       _id: 1
     }
   },
-  // 同一 tags 元素内按 ID 和值筛选，兼容标量和多选数组。
+  // 同一 tags 元素内按 ID 和值筛选，兼容标量和多选数组；同时前缀覆盖纯 tags.tagId 查询。
   {
     key: { teamId: 1, datasetId: 1, 'tags.tagId': 1, 'tags.value': 1 }
-  },
-  // 保留旧检索实例显式 hint 的索引，避免滚动更新期间旧查询失败。
-  {
-    key: { teamId: 1, datasetId: 1, 'tags.tagId': 1 }
   },
   // create time filter
   {

@@ -12,7 +12,7 @@ import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './c
 import { resolveChannelForOperation } from './channel/resolve';
 import { getChannelCatalogForImport } from './channel/service';
 import { getModelProviders } from './provider/controller';
-import { createModel } from './service';
+import { createModel, listCurrentBindingIds } from './service';
 import { refreshModelTemplates } from './template';
 import { classifyChannelModels, inferFastGPTProvider } from './importFromChannelUtils';
 
@@ -120,21 +120,15 @@ export const importFromChannel = async ({
   const bindResults = await bindImportedModelsToChannel({
     channelId,
     ...scope,
-    models: created.map(({ model }) => model)
+    models: created,
+    currentModelIds: () => listCurrentBindingIds({ ...scope, teamId, models: created })
   });
 
   for (const { index, model, modelId } of created) {
-    const bindResult = bindResults.get(model);
-    if (!bindResult || bindResult.status === 'success') {
-      results[index] = { status: 'success', model, modelId };
-    } else {
-      results[index] = {
-        status: bindResult.status,
-        model,
-        modelId,
-        error: bindResult.error
-      };
-    }
+    const binding = bindResults.get(modelId);
+    results[index] = binding
+      ? { model, modelId, ...binding }
+      : { model, modelId, status: 'unknown', error: ModelErrEnum.invalidResponse };
   }
 
   if (audit && created.length > 0) {

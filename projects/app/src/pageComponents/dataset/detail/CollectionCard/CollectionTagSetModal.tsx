@@ -41,6 +41,7 @@ const CollectionTagSetModal = ({ collection, onClose, onSuccess }: CollectionTag
 
   const {
     rows,
+    hasUnknownRow,
     hasIncompleteRow,
     isAddDisabled,
     handleAddRow,
@@ -79,7 +80,8 @@ const CollectionTagSetModal = ({ collection, onClose, onSuccess }: CollectionTag
 
   const { runAsync: onAppendTagOption } = useAppendDatasetTagOption();
 
-  const isConfirmDisabled = hasIncompleteRow || isSaving;
+  // 集合已绑定高版本未知类型标签时，旧端无法无损全量覆盖提交，禁用整组保存避免误删原有绑定。
+  const isConfirmDisabled = hasIncompleteRow || hasUnknownRow || isSaving;
 
   const handleSubmit = async () => {
     if (isConfirmDisabled) return;

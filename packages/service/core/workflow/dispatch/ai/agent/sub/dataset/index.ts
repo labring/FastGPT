@@ -6,6 +6,7 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -18,16 +19,12 @@ import { resolveReadableCollectionIds } from '../../../../../../../support/permi
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
-import { getTeamModelHandle } from '../../../../../../ai/model/catalog/service';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
-import { getDatasetSearchVlmModel } from '../../../../../../dataset/search/vlm';
 import { filterDatasetsByTmbId } from '../../../../../../dataset/utils';
-import {
-  loadWorkflowDatasetResource,
-  loadWorkflowModelResource
-} from '../../../../../resource/service';
+import { loadWorkflowDatasetResources } from '../../../../../resource/service';
+import { resolveWorkflowDatasetSearchModels } from '../../../../dataset/models';
 import {
   createChunkSelectionChildNodeResponse,
   createImageCaptionChildNodeResponse,
@@ -44,6 +41,7 @@ type DatasetSearchParams = {
   appTeamId?: string;
   teamId: string;
   tmbId: string;
+  isAnonymousVisitor?: boolean;
   args: string;
   llmModel: LLMModelDataType;
   userKey?: OpenaiAccountType;
@@ -100,7 +98,7 @@ const selectRelevantChunksByLLM = async ({
 > => {
   const threshold = calculateCompressionThresholds(model.config.maxContext).datasetSearchSelection;
   const searchResponseText = chunks.map((item) => `${item.q}\n${item.a || ''}`).join('\n');
-  const estimatedTokens = await countPromptTokens(searchResponseText);
+  const estimatedTokens = await countPromptTokens(searchResponseText, { source: 'dataset_recall' });
 
   // 超过一定阈值才进行裁切
   if (estimatedTokens <= threshold || stopSignal?.aborted) {
@@ -193,6 +191,7 @@ export const dispatchAgentDatasetSearch = async ({
   appTeamId,
   teamId,
   tmbId,
+  isAnonymousVisitor,
   llmModel,
   userKey,
   userQuery,
@@ -232,7 +231,9 @@ export const dispatchAgentDatasetSearch = async ({
 
   const nodeSummary = createNodeSummary();
   try {
-    const requestedDatasetIds = datasetParams.datasets.map((item) => item.datasetId);
+    const requestedDatasetIds = toUniqueNormalizedIds(
+      datasetParams.datasets.map((item) => item.datasetId)
+    );
     const datasetIds = datasetParams.authTmbId
       ? await filterDatasetsByTmbId({
           datasetIds: requestedDatasetIds,
@@ -257,46 +258,47 @@ export const dispatchAgentDatasetSearch = async ({
       : undefined;
 
     const effectiveAppTeamId = appTeamId || teamId;
-    const userInfo = { teamId, tmbId };
+    const userInfo = {
+      teamId,
+      tmbId,
+      ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
+    };
 
-    // Get vector model
-    const dataset = await loadWorkflowDatasetResource({
-      datasetId: datasetIds[0],
+    // 全量加载并鉴权所有目标知识库；检索模型按搜索模式解析（纯全文仅解析首库模型，语义/混合严格校验全部库）。
+    const resolvedDatasets = await loadWorkflowDatasetResources({
       datasetIds,
       tmbId
     });
-    const modelHandle = await getTeamModelHandle({ teamId: effectiveAppTeamId });
-    const vectorModel = modelHandle.getModelData(
-      {
-        modelId: dataset?.vectorModelId,
-        model: dataset?.vectorModel
-      },
-      { type: 'embedding' }
-    );
-    const vlmModelData = await getDatasetSearchVlmModel({
-      teamId: effectiveAppTeamId,
-      datasetIds,
-      modelHandle
+    if (resolvedDatasets.length === 0) {
+      return {
+        response: 'No authorized dataset selected'
+      };
+    }
+    const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
+    const {
+      vectorModel,
+      datasetModels,
+      uniqueVectorModels,
+      vlmModel: vlmModelData,
+      rerankModel: rerankModelData,
+      isAutoReRank,
+      effectiveUsingReRank,
+      effectiveRerankWeight,
+      effectiveRerankCandidateNum,
+      extensionModel: extensionModelData
+    } = await resolveWorkflowDatasetSearchModels({
+      appTeamId: effectiveAppTeamId,
+      userInfo,
+      datasets: resolvedDatasets,
+      searchMode: datasetParams.searchMode,
+      hasTextQueries: textQueries.length > 0,
+      usingReRank: datasetParams.usingReRank,
+      rerankModelId: datasetParams.rerankModelId,
+      rerankWeight: datasetParams.rerankWeight ?? 0.5,
+      rerankCandidateNum: datasetParams.rerankCandidateNum,
+      usingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery,
+      extensionModelId: datasetParams.datasetSearchExtensionModelId
     });
-    const rerankModelData = datasetParams.usingReRank
-      ? await loadWorkflowModelResource({
-          appTeamId: effectiveAppTeamId,
-          userInfo,
-          modelId: datasetParams.rerankModelId,
-          type: 'rerank',
-          fallbackToDefault: true,
-          modelHandle
-        })
-      : undefined;
-    const extensionModelData = datasetParams.datasetSearchUsingExtensionQuery
-      ? await loadWorkflowModelResource({
-          appTeamId: effectiveAppTeamId,
-          userInfo,
-          modelId: datasetParams.datasetSearchExtensionModelId,
-          fallbackToDefault: true,
-          modelHandle
-        })
-      : undefined;
 
     const searchData: DefaultSearchDatasetDataProps = {
       histories: [],
@@ -306,16 +308,18 @@ export const dispatchAgentDatasetSearch = async ({
       // 原始问题只参与同义词映射装饰（不参与召回/重排），理由见 userQuery 注释。
       rawQueries: userQuery ? [userQuery] : undefined,
       model: vectorModel,
+      datasetModels,
       vlmModel: vlmModelData,
       similarity: datasetParams.similarity ?? 0.4,
       limit: datasetParams.limit || 5000,
-      datasetIds,
+      datasetIds: resolvedDatasetIds,
       searchMode: datasetParams.searchMode,
       embeddingWeight: datasetParams.embeddingWeight,
-      usingReRank: datasetParams.usingReRank,
+      usingReRank: effectiveUsingReRank,
+      isAutoReRank,
       rerankModel: rerankModelData,
-      rerankWeight: datasetParams.rerankWeight ?? 0.5,
-      rerankCandidateNum: datasetParams.rerankCandidateNum,
+      rerankWeight: effectiveRerankWeight,
+      rerankCandidateNum: effectiveRerankCandidateNum,
       datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
       datasetSearchExtensionModel: extensionModelData,
       datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
@@ -332,6 +336,7 @@ export const dispatchAgentDatasetSearch = async ({
     const {
       searchRes,
       embeddingTokens,
+      embeddingUsages,
       reRankInputTokens,
       usingSimilarityFilter,
       usingReRank: searchUsingReRank,
@@ -340,7 +345,7 @@ export const dispatchAgentDatasetSearch = async ({
       retrievalResults
     } = await defaultSearchDatasetData(searchData);
     if (!stopSignal?.aborted) {
-      pushTrack.datasetSearch({ datasetIds, teamId });
+      pushTrack.datasetSearch({ datasetIds: resolvedDatasetIds, teamId });
     }
 
     // count bill results
@@ -427,27 +432,33 @@ export const dispatchAgentDatasetSearch = async ({
     }
 
     {
-      // 2. Search vector
-      const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
-        model: vectorModel,
-        inputTokens: embeddingTokens
-      });
-      usages.push({
-        totalPoints: embeddingTotalPoints,
-        moduleName: i18nT('account_usage:dataset_search'),
-        modelId: vectorModel.modelId,
-        inputTokens: embeddingTokens
-      });
+      // 2. Search vector（多 Embedding 模型按模型精确分账）
+      const resolvedEmbeddingUsages =
+        embeddingUsages && embeddingUsages.length > 0
+          ? embeddingUsages
+          : [{ model: vectorModel, inputTokens: embeddingTokens }];
+      for (const usage of resolvedEmbeddingUsages) {
+        const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
+          model: usage.model,
+          inputTokens: usage.inputTokens
+        });
+        usages.push({
+          totalPoints: embeddingTotalPoints,
+          moduleName: i18nT('account_usage:dataset_search'),
+          modelId: usage.model.modelId,
+          inputTokens: usage.inputTokens
+        });
+      }
       // 3. Rerank
-      if (searchUsingReRank) {
+      if (searchUsingReRank && rerankModelData) {
         const { totalPoints: reRankTotalPoints } = formatModelChars2Points({
-          model: rerankModelData!,
+          model: rerankModelData,
           inputTokens: reRankInputTokens
         });
         usages.push({
           totalPoints: reRankTotalPoints,
           moduleName: i18nT('account_usage:rerank'),
-          modelId: rerankModelData!.modelId,
+          modelId: rerankModelData.modelId,
           inputTokens: reRankInputTokens
         });
       }
@@ -510,7 +521,7 @@ export const dispatchAgentDatasetSearch = async ({
       totalPoints:
         usages.reduce((sum, usage) => sum + usage.totalPoints, 0) - childrenResponsePoints,
       datasetQueries: [...textQueries, ...imageQueries],
-      embeddingModel: vectorModel.name,
+      embeddingModel: uniqueVectorModels.map((item) => item.name).join(', '),
       embeddingTokens,
       similarity: usingSimilarityFilter ? searchData.similarity : undefined,
       limit: searchData.limit,
@@ -522,7 +533,7 @@ export const dispatchAgentDatasetSearch = async ({
       // Rerank
       ...(searchUsingReRank && {
         rerankModel: rerankModelData?.name,
-        rerankWeight: searchData.rerankWeight,
+        rerankWeight: effectiveRerankWeight,
         reRankInputTokens
       }),
       searchUsingReRank,

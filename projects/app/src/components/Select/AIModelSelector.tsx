@@ -44,6 +44,8 @@ type Props = Omit<SelectProps, 'list'> & {
   excludeHidden?: boolean;
   appId?: string;
   requireTtsVoice?: boolean;
+  filterModel?: (model: MyModelItemType) => boolean;
+  singleColumn?: boolean;
 };
 
 const UNSET_MODEL_VALUE = '';
@@ -130,6 +132,8 @@ const AIModelSelector = ({
   // Chakra Button 不消费 isInvalid，留在兜底 props 里只会泄漏成 DOM 非法属性。
   isInvalid: _isInvalid,
   requireTtsVoice,
+  filterModel,
+  singleColumn,
   ...props
 }: Props) => {
   const { t, i18n } = useTranslation();
@@ -170,13 +174,14 @@ const AIModelSelector = ({
         modelList.filter(
           (model) =>
             model.type === modelType &&
+            (!filterModel || filterModel(model)) &&
             (!requireTtsVoice ||
               (model.type === ModelTypeEnum.tts &&
                 model.config.voices.some(({ value }) => value.trim().length > 0))) &&
             (allowedValues === undefined || isModelAllowedByValues(model, allowedValues))
         )
       ),
-    [allowedValues, modelList, modelType, requireTtsVoice]
+    [allowedValues, filterModel, modelList, modelType, requireTtsVoice]
   );
   const selection = useMemo(
     () =>
@@ -232,7 +237,7 @@ const AIModelSelector = ({
     models,
     providers: getModelProviders(i18n.language)
   });
-  const grouped = models.length > 10;
+  const grouped = !singleColumn && models.length > 10;
   const selectorList: ListItemType[] = grouped
     ? providerIds.map((providerId) => {
         const provider = getModelProvider(providerId, i18n.language);

@@ -1,5 +1,10 @@
 import { Schema, type Types } from 'mongoose';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import {
+  appReplaceableModelTypes,
+  modelIssueStatuses,
+  type AppModelIssue
+} from '@fastgpt/global/core/ai/model/issue';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
@@ -58,6 +63,7 @@ export type AppMongoDoc = {
   } | null;
   scheduledTriggerNextTime?: Date | null;
   publishedVersionId?: Types.ObjectId | null;
+  modelIssues?: AppModelIssue[];
   inheritPermission?: boolean | null;
   favourite?: boolean | null;
   quick?: boolean | null;
@@ -169,6 +175,17 @@ const AppMongoSchema = new Schema<AppMongoDoc>(
       type: Schema.Types.ObjectId,
       ref: DAL_MONGO_COLLECTION_NAMES.appVersions
     },
+    modelIssues: {
+      type: [
+        {
+          _id: false,
+          modelId: { type: String, required: true },
+          status: { type: String, enum: modelIssueStatuses, required: true },
+          modelType: { type: String, enum: appReplaceableModelTypes }
+        }
+      ],
+      default: undefined
+    },
     inheritPermission: {
       type: Boolean,
       default: true
@@ -210,6 +227,13 @@ export const appMongoCollection = defineMongoCollection<AppMongoDoc>({
     { key: { teamId: 1, updateTime: -1 } },
     { key: { teamId: 1, createTime: 1 } },
     { key: { teamId: 1, type: 1 } },
+    {
+      key: { teamId: 1, deleteTime: 1, type: 1, updateTime: -1 },
+      options: {
+        name: 'fg_app_model_issues',
+        partialFilterExpression: { 'modelIssues.0': { $exists: true } }
+      }
+    },
     { key: { teamId: 1, parentId: 1 } },
     {
       key: { teamId: 1, ancestorIds: 1 },
@@ -218,7 +242,6 @@ export const appMongoCollection = defineMongoCollection<AppMongoDoc>({
     {
       key: { teamId: 1, deleteTime: 1, publishedVersionId: 1 }
     },
-    { key: { teamId: 1, deleteTime: 1, 'resourceRefs.skillIds': 1 } },
     {
       key: { scheduledTriggerConfig: 1, scheduledTriggerNextTime: -1 },
       options: {

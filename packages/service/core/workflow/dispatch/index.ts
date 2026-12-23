@@ -1,3 +1,10 @@
+import { filterWorkflowEdges } from '@fastgpt/global/core/workflow/runtime/utils';
+import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { workflowScheduleMessages } from './schedule/messages';
+import type {
+  AuthorizedFileManifestItem,
+  WorkflowRunEntryModerationState
+} from '@fastgpt/dal/redis/workflow/runPayload';
 import { createChatStopController } from '../../chat/stop';
 import { createPollingAbortSignal, isStopRequested } from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
@@ -18,7 +25,7 @@ import type {
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DispatchFlowResponse, WorkflowDebugResponse, RunWorkflowProps } from './type';
+import type { DispatchFlowResponse, RunWorkflowProps } from './type';
 import { rewriteRuntimeWorkFlow, filterOrphanEdges } from './utils/index';
 import { getEntryPointRuntimeVariables, WorkflowVariableState } from './context/variables';
 import { getUserChatInfo } from '../../../support/user/team/utils';
@@ -50,7 +57,8 @@ import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
 import { WorkflowQueue } from './queue';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowMaxRunTimes } from '../constants';
+import { getWorkflowMaxRunTimes, getWorkflowParallelMaxConcurrency } from '../constants';
+import { DEFAULT_WORKFLOW_MAX_CONCURRENCY } from './context/concurrency';
 import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 import { createWorkflowCheckpointContext } from '../checkpoint/context';
@@ -89,7 +97,7 @@ type Props = Pick<
   runtimeEdges: RuntimeEdgeItemType[];
   req?: IncomingMessage;
   res?: NodeHttpResponse; // 仅供入口 SSE 校验和 v1 断连检测使用，不传入 runtime 或节点执行上下文。
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
+  debugSchedule?: RunWorkflowProps['debugSchedule'];
   /** 服务端断点运行期上下文；未传入时由内核自动创建全新上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
@@ -99,6 +107,14 @@ type Props = Pick<
   maxFileAmount: number; //已在持久化前计算完成的用户级 Workflow 文件数量和大小上限
   maxBytesPerFile: number;
   resourceContext: WorkflowResourceContext; //本次运行的资源快照，必填：App 入口传选中 Version 的快照；Test/Debug 传当前请求临时快照；
+  /** 可选：跨进程入口已审标记，避免 Worker 重复执行 Entry Guard 审核。 */
+  entryModerationChecked?: WorkflowRunEntryModerationState;
+  /** 可选：跨进程透传请求 ID（Worker 无 HTTP req 时供审核记录与观测使用）。 */
+  requestId?: string;
+  /** 可选：跨进程文件授权清单，供 Worker 校验并懒签发临时 URL。 */
+  authorizedFileManifest?: readonly AuthorizedFileManifestItem[];
+  /** 可选：外部停止信号（如 Worker CAS 失租中止信号或 v1 run 级断连信号），与内部 stopSignal 合并传播。 */
+  externalStopSignal?: AbortSignal;
 };
 
 // Run workflow：支持传入 usageSource 配合可选复用 usageId（交互续跑场景），或单独传入 usageId / concatUsage。
@@ -145,6 +161,10 @@ export async function dispatchWorkFlow({
   usageSource,
   usageId,
   concatUsage,
+  entryModerationChecked,
+  requestId,
+  authorizedFileManifest,
+  externalStopSignal,
   ...data
 }: Props & WorkflowUsageProps): Promise<DispatchFlowResponse> {
   const { stream, runningUserInfo, runningAppInfo, histories, query, chatId } = data;
@@ -157,18 +177,30 @@ export async function dispatchWorkFlow({
   }
   const chatSource = getWorkflowSource(runningAppInfo);
   const clientAbortTracker =
-    apiVersion === 'v1' ? createClientAbortTracker({ req: req, res }) : undefined;
-  // 主动停止与 HTTP 协议版本解耦：MCP、定时触发等无 SSE 入口也监听同一信号。
+    apiVersion === 'v1' && (req || res) ? createClientAbortTracker({ req: req, res }) : undefined;
+  // 主动停止与 HTTP 协议版本解耦：MCP、定时触发及跨进程 Worker 内的 v1 运行（无 req/res）均监听同一信号。
   const stopController =
-    apiVersion === 'v1' ? undefined : await createChatStopController({ ...chatSource, chatId });
-  const stopSignal = clientAbortTracker?.stopSignal ?? stopController?.stopSignal;
+    clientAbortTracker !== undefined
+      ? undefined
+      : await createChatStopController({ ...chatSource, chatId });
+  const baseStopSignal = clientAbortTracker?.stopSignal ?? stopController?.stopSignal;
+  const stopSignal = (() => {
+    if (baseStopSignal && externalStopSignal) {
+      return AbortSignal.any([baseStopSignal, externalStopSignal]);
+    }
+    return baseStopSignal ?? externalStopSignal;
+  })();
   const checkIsStopping = () =>
     Boolean(stopSignal?.aborted) ||
     (clientAbortTracker?.isClientAborted() ?? stopController?.checkIsStopping() ?? false);
 
   try {
     // 锚点 1：信息接入平台（Entry Guard）- 校验用户输入与全局变量/表单输入，违规直接阻断且不写入节点响应
-    const entryChecked = consumeEntryModerationChecked({ chatId, responseChatItemId });
+    const entryChecked = consumeEntryModerationChecked({
+      chatId,
+      responseChatItemId,
+      entryModerationChecked
+    });
     if (!entryChecked.queryChecked || (!entryChecked.variablesChecked && variables)) {
       const entryNode = data.runtimeNodes?.find((item) => item.isEntry) || data.runtimeNodes?.[0];
       await checkEntryModeration({
@@ -184,9 +216,10 @@ export async function dispatchWorkFlow({
           nodeId: entryNode?.nodeId,
           nodeName: entryNode?.name,
           requestId:
-            typeof req?.headers?.['x-request-id'] === 'string'
+            requestId ??
+            (typeof req?.headers?.['x-request-id'] === 'string'
               ? req.headers['x-request-id']
-              : undefined
+              : undefined)
         }
       });
     }
@@ -197,8 +230,7 @@ export async function dispatchWorkFlow({
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 0,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -236,7 +268,8 @@ export async function dispatchWorkFlow({
           chatId
         },
         maxFileAmount: maxFileAmount,
-        maxBytesPerFile: maxBytesPerFile
+        maxBytesPerFile: maxBytesPerFile,
+        ...(authorizedFileManifest ? { authorizedManifest: authorizedFileManifest } : {})
       })
     );
     const getHistoryPreviewUrl = async (key: string) => {
@@ -341,6 +374,12 @@ export async function dispatchWorkFlow({
 
     const activeCheckpointContext = checkpointContext ?? createWorkflowCheckpointContext();
     const maxRunTimes = getWorkflowMaxRunTimes();
+    // 默认按 10 限制整条工作流的叶子并发；若管理员在后台显式调高了并行节点并发上限，则同步放宽总上限避免静默降速。
+    const configuredParallelMax = getWorkflowParallelMaxConcurrency();
+    const maxLeafConcurrency = Math.max(
+      DEFAULT_WORKFLOW_MAX_CONCURRENCY,
+      Number.isFinite(configuredParallelMax) ? configuredParallelMax : 0
+    );
     const persistSubagent =
       Boolean(chatId && responseChatItemId) &&
       nodeResponseWriteConfig?.persistToDb !== false &&
@@ -352,6 +391,7 @@ export async function dispatchWorkFlow({
           mode,
           appId: runningAppInfo.sourceId,
           maxRunTimes,
+          maxLeafConcurrency,
           persistSubagent,
           leafStopGraceMs
         }),
@@ -448,19 +488,19 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
   try {
     if (currentWorkflowDepth > 20) {
-      const depthErrorText = 'Workflow maximum nesting depth (20) exceeded';
+      const depthErrorText = workflowScheduleMessages.depthLimit;
       workflowRuntimeSummary.errorCount += 1;
       if (!workflowRuntimeSummary.errorText) {
         workflowRuntimeSummary.errorText = depthErrorText;
       }
       return {
+        scheduleError: new UserError(depthErrorText),
         flowUsages: [],
         debugResponse: {
           memoryEdges: [],
           memoryNodes: [],
           entryNodeIds: [],
-          nodeResponses: {},
-          skipNodeQueue: []
+          nodeResponses: {}
         },
         [DispatchNodeResponseKeyEnum.runTimes]: 1,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
@@ -504,6 +544,11 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           },
           async (workflowSpan) => {
             const startTime = Date.now();
+            // 仅预检执行边。旧断点中的工具挂载边可能指向尚未展开的 MCP 子工具。
+            assertWorkflowDocumentStructure({
+              nodes: data.runtimeNodes,
+              edges: filterWorkflowEdges(data.runtimeEdges)
+            });
             await rewriteRuntimeWorkFlow({
               teamId: data.runningAppInfo.teamId,
               tmbId: data.runningUserInfo.tmbId,
@@ -535,42 +580,22 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             const priorDagCursor =
               runtimeControl.mode === 'debug' ? undefined : activeCheckpointContext.readDagCursor();
 
-            const workflowQueue = await new Promise<WorkflowQueue>((resolve) => {
-              logger.debug('Workflow run start', {
-                remainingSteps: runtimeControl.budget.remainingSteps,
-                ...getWorkflowSource(data.runningAppInfo)
-              });
-              const workflowQueue = new WorkflowQueue({
-                data,
-                resolve,
-                workflowRuntimeSummary,
-                stopSignal: bridgedSignal,
-                defaultSkipNodeQueue: data.defaultSkipNodeQueue,
-                checkpointContext: activeCheckpointContext,
-                priorDagCursor
-              });
-
-              const resumeNodeIds = workflowQueue.getResumeDispatchNodeIds();
-              if (resumeNodeIds.length > 0) {
-                resumeNodeIds.forEach((nodeId) => {
-                  workflowQueue.addActiveNode(nodeId);
-                });
-              } else if (workflowQueue.hasPriorDagCursor()) {
-                resolve(workflowQueue);
-              } else if (entryNodes.length > 0) {
-                const debugResumeNodeIds =
-                  runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
-                entryNodes.forEach((node) => {
-                  workflowQueue.addActiveNode(
-                    node.nodeId,
-                    debugResumeNodeIds?.includes(node.nodeId)
-                  );
-                });
-              } else {
-                resolve(workflowQueue);
-              }
+            logger.debug('Workflow run start', {
+              remainingSteps: runtimeControl.budget.remainingSteps,
+              ...getWorkflowSource(data.runningAppInfo)
             });
-
+            const workflowQueue = new WorkflowQueue({
+              data,
+              workflowRuntimeSummary,
+              stopSignal: bridgedSignal,
+              checkpointContext: activeCheckpointContext,
+              priorDagCursor
+            });
+            try {
+              await workflowQueue.run(entryNodes.map((node) => node.nodeId));
+            } finally {
+              await workflowQueue.flushUsage();
+            }
             const isStoppingNow = isStopRequested({
               stopSignal: bridgedSignal,
               checkIsStopping: context.checkIsStopping
@@ -578,6 +603,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
             // 收口本层断点（仅根层向客户端发射扁平 ClientInteractiveCard SSE 与挂载卡片）。
             const suspendResult = !isStoppingNow ? workflowQueue.finalizeSuspension() : undefined;
 
+            workflowQueue.releaseLocalOutputs();
             const durationSeconds = +((Date.now() - startTime) / 1000).toFixed(2);
 
             workflowSpan.setAttribute('fastgpt.workflow.duration_seconds', durationSeconds);
@@ -604,6 +630,9 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
             return {
               flowUsages: workflowQueue.chatNodeUsages,
+              ...(workflowQueue.scheduleError
+                ? { scheduleError: workflowQueue.scheduleError }
+                : {}),
               debugResponse: workflowQueue.getDebugResponse(),
               workflowInteractiveResponse: suspendResult?.clientCard,
               workflowSuspendResult: suspendResult,

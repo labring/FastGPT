@@ -68,6 +68,7 @@ import {
   type TeamMemberUserAvatarDTO,
   type TeamMemberUserIdDTO
 } from '../repo.type';
+import { normalizeStatusesFilter } from '../../_shared/teamMember';
 import { teamMemberMongoCollection, type TeamMemberMongoDoc } from './schema';
 
 const TEAM_MEMBER_FULL_PROJECTION = {
@@ -165,23 +166,6 @@ const ACTIVE_OR_PENDING_LEAVE_FILTER: FilterQuery<TeamMemberMongoDoc> = {
 };
 
 const MAX_USAGE_FILTER_PAGE_SIZE = 1000;
-
-const normalizeStatusesFilter = ({
-  status,
-  statuses
-}: {
-  status?: TeamMemberStoredStatus;
-  statuses?: readonly TeamMemberStoredStatus[];
-}): TeamMemberStoredStatus[] | undefined => {
-  if (statuses !== undefined) {
-    const unique = Array.from(new Set(statuses));
-    const orderIndex = new Map<string, number>(
-      ORDERED_TEAM_MEMBER_STATUSES.map((item, index) => [item, index])
-    );
-    return unique.sort((a, b) => (orderIndex.get(a) ?? 99) - (orderIndex.get(b) ?? 99));
-  }
-  return status !== undefined ? [status] : undefined;
-};
 
 const buildMemberIdRemainderFilter = ({
   matchedTmbIds,
@@ -441,14 +425,21 @@ export class MongoTeamMemberRepository
 
   async findDisplayById({
     id,
+    teamId,
     tx,
     useReadReplica
-  }: { id: string } & DbReadOptions): Promise<TeamMemberDisplayDTO | null> {
+  }: { id: string; teamId?: string } & DbReadOptions): Promise<TeamMemberDisplayDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const idOid = this.tryOid(id);
     if (idOid === null) return null;
+    const filter: FilterQuery<TeamMemberMongoDoc> = { _id: idOid };
+    if (teamId !== undefined) {
+      const teamOid = this.tryOid(teamId);
+      if (teamOid === null) return null;
+      filter.teamId = teamOid;
+    }
     return this.findOneProjected({
-      filter: { _id: idOid },
+      filter,
       projection: TEAM_MEMBER_DISPLAY_PROJECTION,
       readSchema: TeamMemberDisplayReadSchema,
       readOpts

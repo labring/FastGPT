@@ -20,9 +20,10 @@ import {
   isSandboxFileNotFoundError
 } from '../../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
+import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
 import { joinSandboxPath } from '../../utils';
 
-const logger = getLogger(LogCategories.MODULE.AI.AGENT);
+const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 export type SandboxRuntimeStateScope = 'container' | 'home';
 
@@ -128,7 +129,10 @@ const fetchSandboxRuntimeState = async (
   const [stateFile] = await sandbox.readFiles([statePath]).catch((error) => {
     if (isRecoverableSandboxError(error)) throw error;
     readFailed = true;
-    logger.warn('[Sandbox Runtime] Failed to read runtime state file', { statePath, error });
+    logger.warn('[Sandbox Runtime] Failed to read runtime state file', {
+      statePath,
+      error: extractSandboxErrorDiagnostic(error).message
+    });
     return [];
   });
   if (readFailed) {
@@ -146,7 +150,7 @@ const fetchSandboxRuntimeState = async (
     }
     logger.warn('[Sandbox Runtime] Failed to read runtime state file', {
       statePath,
-      error: stateFile.error
+      error: extractSandboxErrorDiagnostic(stateFile.error).message
     });
     return { state: {}, readFailed: true };
   }
@@ -267,7 +271,10 @@ export const writeSandboxRuntimeState = async ({
     if (isRedisLeaseError(error) || isRecoverableSandboxError(error)) {
       throw error;
     }
-    logger.warn('[Sandbox Runtime] Failed to write runtime state file', { statePath, error });
+    logger.warn('[Sandbox Runtime] Failed to write runtime state file', {
+      statePath,
+      error: extractSandboxErrorDiagnostic(error).message
+    });
     return false;
   }
 };

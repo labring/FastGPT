@@ -21,7 +21,7 @@ import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { rekeyUserSession } from '@fastgpt/service/support/user/session';
+import { getTeamSwitchSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { getPublicSessionCredentials } from '@fastgpt/service/support/user/session/http';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -48,27 +48,32 @@ async function handler(
   });
   const { userId, teamId: sourceTeamId, sessionId } = await authSystemAdmin({ req });
 
-  // 2. 在目标团队中按需确保存在活跃的 root 成员锚点，跳过成员配额限制。
-  const { team, tmb } = await ensureRootTeamMember({
-    targetTeamId: body.teamId,
-    rootUserId: userId
-  });
-  const targetTeamId = String(team._id);
-  const targetTmbId = String(tmb._id);
-
-  // 3. 更新最近登录团队成员偏好，并签发保持 isRoot=true 的新会话令牌与 Cookie。
-  const ip = getClientIpFromRequest(req);
+  // 2. 先在用户锁内复核会话，再创建或恢复目标团队成员、写入偏好并换签。
   if (!sessionId) throw new Error(ERROR_ENUM.unAuthorization);
-  const credentials = await withUserLock(userId, async () => {
+  const { team, targetTeamId, targetTmbId, credentials } = await withUserLock(userId, async () => {
+    const data = await getTeamSwitchSession({ userId, sessionId });
+    const { team, tmb } = await ensureRootTeamMember({
+      targetTeamId: body.teamId,
+      rootUserId: userId
+    });
+    const targetTeamId = String(team._id);
+    const targetTmbId = String(tmb._id);
     await injectRepo(UserRepoToken).updateProfileById({
       id: userId,
       data: { lastLoginTmbId: tmb._id }
     });
-    return rekeyUserSession({ sessionId, teamId: targetTeamId, tmbId: targetTmbId });
+    const credentials = await rekeyUserSession({
+      sessionId,
+      data,
+      teamId: targetTeamId,
+      tmbId: targetTmbId
+    });
+    return { team, targetTeamId, targetTmbId, credentials };
   });
   setCookie({ res, credentials, req });
 
-  // 4. 异步记录跨团队切换审计日志（附源团队名称与目标团队资源快照，补充查询失败不阻塞主流程）。
+  const ip = getClientIpFromRequest(req);
+  // 3. 异步记录跨团队切换审计日志（附源团队名称与目标团队资源快照，补充查询失败不阻塞主流程）。
   const targetTeamResource = buildEntityAuditResource({
     type: AuditResourceTypeEnum.team,
     id: targetTeamId,

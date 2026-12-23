@@ -3,6 +3,7 @@ import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { writeSystemModelAudit, type ModelAuditActor } from '../audit';
 import { runModelTransaction } from '../catalog/transaction';
@@ -25,9 +26,16 @@ export const updateSystemDefaultModels = async (
   defaults: ModelDefaultIds,
   options?: { audit?: ModelAuditActor }
 ): Promise<void> => {
+  const normalizedDefaults = Object.fromEntries(
+    Object.entries(defaults).map(([slot, modelId]) => [
+      slot,
+      typeof modelId === 'string' ? normalizeEntityId(modelId) : modelId
+    ])
+  ) as ModelDefaultIds;
+
   const auditChanges = await runModelTransaction({ scope: ModelScopeEnum.system }, async (tx) => {
     const defaultFields = DEFAULT_MODEL_FIELD_SPECS.flatMap((spec) => {
-      const modelId = defaults[spec.slot];
+      const modelId = normalizedDefaults[spec.slot];
       return typeof modelId === 'string' ? [{ ...spec, modelId }] : [];
     });
 
@@ -40,7 +48,7 @@ export const updateSystemDefaultModels = async (
       defaultFields.length > 0 || options?.audit
         ? new Map(
             (await injectRepo(AIModelRepoToken).listSystemModelsForDefaultCheck({ tx })).map(
-              (model) => [model._id, model]
+              (model) => [normalizeEntityId(model._id), model]
             )
           )
         : new Map();
@@ -53,7 +61,10 @@ export const updateSystemDefaultModels = async (
       });
     }
 
-    await aiModelCatalogRepo.upsertSystemDefaultModelIds({ defaultModelIds: defaults, tx });
+    await aiModelCatalogRepo.upsertSystemDefaultModelIds({
+      defaultModelIds: normalizedDefaults,
+      tx
+    });
 
     if (!options?.audit) return [];
     const resolveLabel = (modelId?: string) => {
@@ -62,8 +73,9 @@ export const updateSystemDefaultModels = async (
       return found?.name?.trim() || found?.model?.trim() || modelId;
     };
     return DEFAULT_MODEL_FIELD_SPECS.flatMap(({ slot }) => {
-      const oldId = previousDefaults[slot];
-      const newId = defaults[slot];
+      const rawOldId = previousDefaults[slot];
+      const oldId = typeof rawOldId === 'string' ? normalizeEntityId(rawOldId) : rawOldId;
+      const newId = normalizedDefaults[slot];
       if (oldId === newId) return [];
       const oldName = resolveLabel(oldId);
       const newName = resolveLabel(newId);

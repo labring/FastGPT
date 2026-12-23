@@ -1,7 +1,7 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { createInstance, type TFunction } from 'i18next';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
-import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
+import { createUnconfiguredSystemToolInputConfig } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import { AgentNode } from '@fastgpt/global/core/workflow/template/system/agent';
 import { FormInputNode } from '@fastgpt/global/core/workflow/template/system/interactive/formInput';
 import { VariableUpdateNode } from '@fastgpt/global/core/workflow/template/system/variableUpdate';
@@ -26,10 +27,7 @@ import { ensureModelCatalog } from '@/web/core/ai/model/modelData';
 import { getWorkflowModelCheckData } from '@/web/core/workflow/modelData';
 import { hydrateRuntime, serializeRuntime } from '@/web/core/workflow/editor/codec';
 import { runWorkflowTest } from '@/pageComponents/app/detail/Workflow/runWorkflowTest';
-import {
-  dedupeWorkflowIssueMessages,
-  serializeWorkflowAndCheckData
-} from '@/web/core/workflow/editor/session/workflowPersistence';
+import { prepareWorkflowForRunOrPublish } from '@/web/core/workflow/editor/session/workflowPersistence';
 
 vi.mock('@/web/core/ai/model/modelData', () => ({ ensureModelCatalog: vi.fn() }));
 vi.mock('@/web/core/workflow/modelData', () => ({ getWorkflowModelCheckData: vi.fn() }));
@@ -83,6 +81,7 @@ const createGate = (runtime = createRuntime()) => ({
   pendingSaveRevisionRef: { current: undefined as number | undefined },
   toast: vi.fn(),
   focusIssueNode: vi.fn(),
+  onUnavailableModel: vi.fn(),
   t: ((key: string) => key) as TFunction,
   appId: 'app-id'
 });
@@ -94,7 +93,11 @@ const invalidAnswerReference = {
   inputKey: NodeInputKeyEnum.answerText
 } as const;
 
-describe('serializeWorkflowAndCheckData', () => {
+const serializeWorkflowAndCheckData = async (
+  args: Parameters<typeof prepareWorkflowForRunOrPublish>[0]
+) => (await prepareWorkflowForRunOrPublish(args))?.data;
+
+describe('prepareWorkflowForRunOrPublish', () => {
   beforeEach(() => {
     vi.mocked(ensureModelCatalog).mockResolvedValue(useUserModelStore.getState());
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
@@ -112,6 +115,41 @@ describe('serializeWorkflowAndCheckData', () => {
     );
     expect(gate.focusIssueNode).toHaveBeenCalledWith(undefined);
     expect(gate.toast).not.toHaveBeenCalled();
+  });
+
+  it('reports upcoming deprecation after checks pass and still blocks missing models', async () => {
+    const model = { modelId: 'retiring', type: ModelTypeEnum.tts, isUpcomingDeprecation: true };
+    const gate = createGate(
+      createRuntime({
+        getEnvironment: () => ({
+          models: [model],
+          sandbox: { configured: true, planSupported: true }
+        })
+      })
+    );
+    const runtime = gate.runtimeRef.current;
+    runtime.dispatch({
+      type: 'updateChatConfig',
+      chatConfig: { ttsConfig: { type: 'model', modelId: model.modelId } }
+    });
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({
+      references: [model],
+      defaultModelIds: {}
+    });
+
+    expect(runtime.getWorkflowIssues().chatConfigIssues).toEqual([
+      expect.objectContaining({ level: 'warning', code: 'model_upcoming_deprecation' })
+    ]);
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toMatchObject({
+      hasUpcomingModelDeprecation: true
+    });
+    expect(gate.toast).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
+
+    vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
+    await expect(prepareWorkflowForRunOrPublish(gate)).resolves.toBeUndefined();
+    expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -390,6 +428,7 @@ describe('serializeWorkflowAndCheckData', () => {
     expect(gate.runtimeRef.current.getWorkflowIssues().issues).toEqual([]);
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
     expect(gate.toast).toHaveBeenCalledWith(expect.objectContaining({ status: 'warning' }));
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
     expect(gate.pendingSaveRevisionRef.current).toBeUndefined();
   });
 
@@ -398,7 +437,7 @@ describe('serializeWorkflowAndCheckData', () => {
       required: false,
       renderType: FlowNodeInputTypeEnum.reference,
       value: ['deleted', 'result'],
-      canSave: true
+      canSave: false
     },
     {
       required: true,
@@ -410,7 +449,7 @@ describe('serializeWorkflowAndCheckData', () => {
       required: true,
       renderType: FlowNodeInputTypeEnum.textarea,
       value: 'Keep this text {{$deleted.result$}}',
-      canSave: true
+      canSave: false
     }
   ])(
     'validates the remaining input after a stale reference (required: $required, type: $renderType)',
@@ -624,29 +663,42 @@ describe('serializeWorkflowAndCheckData', () => {
     }
   );
 
-  it('lets the Core policy decide ordinary references while keeping other runtime errors', async () => {
+  it('reports a stale reference once alongside a separate empty field', async () => {
     const gate = createGate();
     const runtime = gate.runtimeRef.current;
-    vi.spyOn(runtime, 'refreshIssues').mockReturnValue({ nodeIds: [] });
-    vi.spyOn(runtime, 'getWorkflowIssues').mockReturnValue({
-      issues: [
-        {
-          ...invalidAnswerReference,
-          message: 'Answer cites an invalid Variable'
-        },
-        { ...invalidAnswerReference, code: 'user_select_empty', message: 'Different issue' }
-      ],
-      chatConfigIssues: []
-    });
-
+    const [input] = runtime.getWorkflowData().nodes[1].inputs;
+    expect(
+      runtime.dispatch({
+        type: 'updateNode',
+        nodeId: 'answer',
+        patch: {
+          inputs: [
+            {
+              ...input,
+              selectedType: FlowNodeInputTypeEnum.reference,
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              value: ['deleted', 'text']
+            },
+            { ...input, key: 'details', label: 'Details', value: '' }
+          ]
+        }
+      }).ok
+    ).toBe(true);
     expect(await serializeWorkflowAndCheckData(gate)).toBeUndefined();
-    const description = gate.toast.mock.calls[0][0].description as string;
-    expect(description).toBe('common:core.workflow.check.user_select_empty');
+    expect(gate.focusIssueNode).toHaveBeenCalledWith('answer');
+    const messages = gate.toast.mock.calls[0][0].description.split('\n');
+    expect(messages).toHaveLength(2);
+    expect(messages.join(' ')).toContain('common:core.workflow.check.invalid_reference');
+    expect(messages.join(' ')).toContain('common:core.workflow.check.required_input_empty');
   });
 
   it.each(['duplicate-input', 'duplicate-output'])('blocks core IO errors: %s', async (kind) => {
     const gate = createGate();
-    const input = gate.runtimeRef.current.getNode('answer')!.inputs[0];
+    const answer = gate.runtimeRef.current
+      .getWorkflowData()
+      .nodes.find(({ nodeId }) => nodeId === 'answer');
+    if (!answer) throw new Error('Expected the Answer node fixture');
+    const [input] = answer.inputs;
     gate.runtimeRef.current.dispatch({
       type: 'updateNode',
       nodeId: 'answer',
@@ -694,6 +746,7 @@ describe('serializeWorkflowAndCheckData', () => {
     expect(await serializeWorkflowAndCheckData({ ...gate, hideTip: true })).toBeUndefined();
     expect(gate.toast).not.toHaveBeenCalled();
     expect(gate.focusIssueNode).not.toHaveBeenCalled();
+    expect(gate.onUnavailableModel).not.toHaveBeenCalled();
   });
 
   it.each(['edit', 'replace', 'dispose'])(
@@ -735,69 +788,63 @@ describe('serializeWorkflowAndCheckData', () => {
       title: 'common:model_catalog_load_failed'
     });
   });
-});
 
-describe('dedupeWorkflowIssueMessages', () => {
-  it('keeps distinct Core field messages covered by one runtime summary', () => {
-    const formIssue = {
-      nodeId: 'form',
-      level: 'error',
-      code: 'required_input_empty',
-      inputKey: NodeInputKeyEnum.userInputForms
-    } as const;
-
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
-          { issue: { ...formIssue, params: { inputName: 'City' } }, message: 'City is required' },
-          { issue: { ...formIssue, params: { inputName: 'Tags' } }, message: 'Tags is required' }
-        ],
-        runtime: [{ issue: formIssue, message: 'Form options are required' }]
-      })
-    ).toEqual(['City is required', 'Tags is required']);
-  });
-
-  it('keeps the Core message when only the display params differ', () => {
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
+  it.each([
+    { required: false, shouldAllow: true },
+    { required: true, shouldAllow: false }
+  ])(
+    'handles unconfigured system tool secret (required=$required) consistently in serializeWorkflowAndCheckData and runWorkflowTest',
+    async ({ required, shouldAllow }) => {
+      const runtime = hydrateWorkflowEditor({
+        nodes: [
+          { ...WorkflowStart, nodeId: 'start', position: { x: 0, y: 0 } },
           {
-            issue: { ...invalidAnswerReference, params: { inputName: 'Answer' } },
-            message: '「Answer」core message'
+            nodeId: 'tool-1',
+            name: 'Search Tool',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            position: { x: 240, y: 0 },
+            inputs: [
+              {
+                key: NodeInputKeyEnum.systemInputConfig,
+                label: 'Secret',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required }],
+                value: createUnconfiguredSystemToolInputConfig()
+              }
+            ],
+            outputs: []
           }
         ],
-        runtime: [
+        edges: [
           {
-            issue: { ...invalidAnswerReference, params: { inputNameKey: 'common:Answer' } },
-            message: 'runtime message'
-          }
-        ]
-      })
-    ).toEqual(['「Answer」core message']);
-  });
-
-  it('keeps runtime issues with a distinct field location or code', () => {
-    const formReferenceIssue = {
-      ...invalidAnswerReference,
-      inputKey: NodeInputKeyEnum.userInputForms
-    };
-
-    expect(
-      dedupeWorkflowIssueMessages({
-        core: [
-          {
-            issue: { ...formReferenceIssue, params: { fieldKey: 'first', inputName: 'First' } },
-            message: 'first'
+            source: 'start',
+            target: 'tool-1',
+            sourceHandle: 'start-source-right',
+            targetHandle: 'tool-1-target-left'
           }
         ],
-        runtime: [
-          {
-            issue: { ...formReferenceIssue, params: { fieldKey: 'second', inputName: 'Second' } },
-            message: 'second'
-          },
-          { issue: { ...formReferenceIssue, code: 'user_select_empty' }, message: 'third' }
-        ]
-      })
-    ).toEqual(['first', 'second', 'third']);
-  });
+        chatConfig: {}
+      });
+      const gate = createGate(runtime);
+
+      const serialized = await serializeWorkflowAndCheckData(gate);
+      const open = vi.fn();
+      const started = await runWorkflowTest({
+        serializeWorkflowAndCheck: () => serializeWorkflowAndCheckData(gate),
+        open
+      });
+
+      if (shouldAllow) {
+        expect(serialized).toBeDefined();
+        expect(started).toBe(true);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(gate.toast).not.toHaveBeenCalled();
+      } else {
+        expect(serialized).toBeUndefined();
+        expect(started).toBe(false);
+        expect(open).not.toHaveBeenCalled();
+        expect(gate.focusIssueNode).toHaveBeenCalledWith('tool-1');
+      }
+    }
+  );
 });

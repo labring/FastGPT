@@ -2,13 +2,15 @@ import z from 'zod';
 import { EntityIdSchema, type EntityId } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
-  DatasetCollectionTypeEnum,
-  TrainingModeEnum
-} from '@fastgpt/global/core/dataset/constants';
-import {
-  DatasetCollectionTrainingPausedStatusSchema,
-  DatasetDataIndexItemSchema
+  DatasetCollectionTrainingPausedStatusOptionalReadSchema,
+  DatasetCollectionTypeReadSchema,
+  TrainingModeReadSchema
 } from '@fastgpt/global/core/dataset/type';
+import {
+  TolerantDraftIndexesReadSchema,
+  TolerantImageDescMapReadSchema,
+  TolerantMetadataReadSchema
+} from '../datasetData/repo.type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 
 export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
@@ -17,7 +19,7 @@ export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
 export const DatasetTrainingErrorCollectionReadSchema = z.object({
   _id: EntityIdSchema,
   name: z.string(),
-  type: z.enum(DatasetCollectionTypeEnum),
+  type: DatasetCollectionTypeReadSchema,
   fileId: optionalNullToUndefined(z.string()),
   rawLink: optionalNullToUndefined(z.string()),
   externalFileId: optionalNullToUndefined(z.string()),
@@ -40,23 +42,23 @@ export const DatasetTrainingErrorItemReadSchema = z.object({
   collectionId: EntityIdSchema,
   expireAt: PersistedDateSchema,
   lockTime: PersistedDateSchema,
-  mode: z.enum(TrainingModeEnum),
+  mode: TrainingModeReadSchema,
   dataId: optionalNullToUndefined(EntityIdSchema),
   q: nullishToDefault(z.string(), () => ''),
   a: nullishToDefault(z.string(), () => ''),
   imageId: optionalNullToUndefined(z.string()),
-  imageDescMap: optionalNullToUndefined(z.record(z.string(), z.string())),
-  dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
+  imageDescMap: TolerantImageDescMapReadSchema,
+  dataMetadata: TolerantMetadataReadSchema,
   chunkIndex: nullishToDefault(z.number(), () => 0),
   indexSize: optionalNullToUndefined(z.number()),
   weight: nullishToDefault(z.number(), () => 0),
-  indexes: nullishToDefault(z.array(DatasetDataIndexItemSchema.omit({ dataId: true })), () => []),
+  indexes: TolerantDraftIndexesReadSchema.transform((val) => val ?? []),
   retryCount: nullishToDefault(z.number(), () => 0),
   errorMsg: optionalNullToUndefined(z.string()),
   billId: optionalNullToUndefined(z.string()),
   userId: optionalNullToUndefined(EntityIdSchema),
   /** 若因集合处于额度暂停态而呈现阻塞状态（非显式处理失败），透出对应暂停原因；由领域 Service 负责映射国际化提示文案。 */
-  pausedStatus: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema)
+  pausedStatus: DatasetCollectionTrainingPausedStatusOptionalReadSchema
 });
 export type DatasetTrainingErrorItemDTO = z.infer<typeof DatasetTrainingErrorItemReadSchema>;
 

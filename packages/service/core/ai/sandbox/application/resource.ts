@@ -4,6 +4,7 @@
  * 所有远端 stop/delete 都在 Lifecycle Lease 内先抢占 Mongo operation。
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type {
   SandboxInstanceDTO,
@@ -46,6 +47,13 @@ import {
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../constants';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxLifecycleOperationFailed,
+  recordSandboxLifecycleRecoveryFailed,
+  recordSandboxOrphanReconciledEvent,
+  recordSandboxOrphanReconciliationFailed
+} from '../observability/events';
 import { withSandboxLease } from './lease';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from './lifecycle/error';
 import {
@@ -54,7 +62,7 @@ import {
   type SandboxLifecycleDefinition,
   type SandboxLifecycleStep
 } from './lifecycle/runner';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertSandboxLifecycleControllable, canResumeSandboxOperation } from './lifecycle/utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const ORPHAN_CONTAINER_GRACE_PERIOD_MS = 10 * 60_000;
@@ -100,6 +108,8 @@ export async function deleteOpenSandboxContainer(params: {
  * 错误也可能来自超时或租约丢失，不能据此认定远端请求已终止。
  */
 const assertDeleteCanFenceCurrentOperation = (resource: SandboxInstanceDTO) => {
+  // 跨版本未知状态/来源/操作元数据禁止绕过隔离窗口执行破坏性删除
+  assertSandboxLifecycleControllable(resource);
   if (!expectedOperationByStatus[resource.status]) return;
   if (!canResumeSandboxOperation(resource)) {
     throw new SandboxLifecycleStateError(
@@ -175,6 +185,7 @@ export async function stopSandboxResourceWithinLease(params: {
       {
         fromPhase: 'claimed',
         toPhase: 'providerStopped',
+        metricStage: 'provider_delete',
         run: async ({ resource: claimed, lease: stepLease }) => {
           const client = createOpenSandboxResourceClient({
             sandboxId: claimed.sandboxId,
@@ -214,6 +225,13 @@ export async function stopSandboxResourceWithinLease(params: {
   });
 }
 
+const hasCommittedSandboxArchive = (resource: SandboxInstanceDTO): boolean => {
+  const archive = resource.storage?.archive;
+  return Boolean(
+    archive?.objectKey && typeof archive.sizeBytes === 'number' && archive.sizeBytes > 0
+  );
+};
+
 /**
  * 在已持有的 Lifecycle Lease 内删除单条 v3 资源。
  */
@@ -230,27 +248,29 @@ export async function deleteSandboxResourceWithinLease({
     {
       fromPhase: 'claimed',
       toPhase: 'providerDeleted',
-      run: async ({ resource: claimed, lease: stepLease }) => {
+      run: async ({ resource: claimed, lease: stepLease, observeStage }) => {
         const hasPossibleContainer =
           Boolean(claimed.instanceId) ||
           claimed.operation?.previousStatus !== SandboxInstanceStatusEnum.archived;
         if (!hasPossibleContainer && !isAgentSandboxOpenSandboxConfigured()) {
           return;
         }
-        await deleteOpenSandboxContainer({
-          sandboxId: claimed.sandboxId,
-          instanceId: claimed.instanceId,
-          signal: stepLease.signal
-        });
+        await observeStage('provider_delete', () =>
+          deleteOpenSandboxContainer({
+            sandboxId: claimed.sandboxId,
+            instanceId: claimed.instanceId,
+            signal: stepLease.signal
+          })
+        );
       }
     },
     {
       fromPhase: 'providerDeleted',
       toPhase: 'volumeDeleted',
-      run: async ({ resource: claimed }) => {
+      run: async ({ resource: claimed, observeStage }) => {
         const claimName = getSessionVolumeClaimName(claimed.storage);
         if (claimName) {
-          await deleteSessionVolume(claimName);
+          await observeStage('volume_delete', () => deleteSessionVolume(claimName));
         }
       }
     }
@@ -264,18 +284,31 @@ export async function deleteSandboxResourceWithinLease({
       steps,
       finish: {
         type: 'delete',
+        // 仅当实例确实存在已提交的非空归档时才声明 S3TtlRepoToken；无归档实例在混合模式下可直接走 OceanBase 事务删除。
+        getTxRepos: (target) =>
+          hasCommittedSandboxArchive(target)
+            ? [SandboxInstanceRepoToken, S3TtlRepoToken]
+            : [SandboxInstanceRepoToken],
+        // 动态裁剪 S3TtlRepoToken 时必须在事务内复核最新归档状态，防止 TOCTOU 越界漏写 Outbox 或撞方言错误。
+        beforeDeleteTx: async ({ resource, tx, txRepos }) => {
+          if (txRepos.includes(S3TtlRepoToken)) return;
+          const latest = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+            sandboxId: resource.sandboxId,
+            tx
+          });
+          if (latest && hasCommittedSandboxArchive(latest)) {
+            throw new Error(
+              `Sandbox ${resource.sandboxId} archive changed after delete claim; retrying with S3TtlRepoToken required`
+            );
+          }
+        },
         onDeleteTx: async ({ resource, tx }) => {
-          const archive = resource.storage?.archive;
           // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
           // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
-          if (
-            archive?.objectKey &&
-            typeof archive.sizeBytes === 'number' &&
-            archive.sizeBytes > 0
-          ) {
+          if (hasCommittedSandboxArchive(resource)) {
             await scheduleS3Deletion({
               bucketName: 'private',
-              key: archive.objectKey,
+              key: resource.storage!.archive!.objectKey!,
               delayMs: 0,
               tx
             });
@@ -372,10 +405,16 @@ export async function stopSandboxResources(resources: SandboxResourceRef[]): Pro
           });
           return;
         }
-        logger.error('Failed to stop sandbox', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleOperationFailed({
+            operation: 'stop',
+            error,
+            context: {
+              sandboxId: resource.sandboxId,
+              sourceId: resource.sourceId
+            }
+          });
+        }
       });
     },
     batchSize: getAgentSandboxLifecycleConcurrency()
@@ -414,10 +453,15 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
           });
           return;
         }
-        logger.error('Failed to retry stale deleting sandbox', {
-          sandboxId: resource.sandboxId,
-          error
-        });
+        if (!isSandboxErrorRecorded(error)) {
+          recordSandboxLifecycleRecoveryFailed({
+            error,
+            context: {
+              sandboxId: resource.sandboxId,
+              sourceId: resource.sourceId
+            }
+          });
+        }
       });
     },
     batchSize: getAgentSandboxLifecycleConcurrency()
@@ -527,9 +571,15 @@ async function reconcileOrphanSandboxContainers({
             },
             clientConfig
           );
+          recordSandboxOrphanReconciledEvent({
+            resource: 'container',
+            instanceId: item.id,
+            message: `Reconciled sessionless orphan OpenSandbox container ${item.id}`
+          });
         } catch (error) {
-          logger.warn('Failed to reconcile sessionless orphan OpenSandbox container', {
-            remoteSandboxId: item.id,
+          recordSandboxOrphanReconciliationFailed({
+            resource: 'container',
+            instanceId: item.id,
             error
           });
         }
@@ -555,18 +605,20 @@ async function reconcileOrphanSandboxContainers({
               },
               clientConfig
             );
-            logger.info('Reconciled orphan OpenSandbox container', {
+            recordSandboxOrphanReconciledEvent({
+              resource: 'container',
               sandboxId: targetSessionId,
-              remoteSandboxId: item.id,
-              status: latest?.status ?? 'missing'
+              instanceId: item.id,
+              message: `Reconciled orphan OpenSandbox container ${item.id} (status: ${latest?.status ?? 'missing'})`
             });
           }
         });
       } catch (error) {
         if (error instanceof RedisLeaseUnavailableError) return;
-        logger.warn('Failed to reconcile orphan OpenSandbox container', {
+        recordSandboxOrphanReconciliationFailed({
+          resource: 'container',
           sandboxId: targetSessionId,
-          remoteSandboxId: item.id,
+          instanceId: item.id,
           error
         });
       }
@@ -710,17 +762,21 @@ export async function reconcileOrphanSandboxVolumes({
               return;
             }
             await deleteSessionVolume(claimName);
-            logger.info('Reconciled orphan OpenSandbox volume', {
+            recordSandboxOrphanReconciledEvent({
+              resource: 'volume',
+              sandboxId: candidateSandboxId,
               claimName,
-              sandboxId: candidateSandboxId
+              message: `Reconciled orphan OpenSandbox volume ${claimName}`
             });
           }
         });
       } catch (error) {
         if (error instanceof RedisLeaseUnavailableError) return;
-        logger.warn('Failed to reconcile orphan OpenSandbox volume', {
-          claimName,
+        recordSandboxOrphanReconciliationFailed({
+          resource: 'volume',
+          stage: 'volume_delete',
           sandboxId: candidateSandboxId,
+          claimName,
           error
         });
       }
@@ -745,12 +801,15 @@ export async function reconcileOrphanSandboxResources(
     reconcileOrphanSandboxVolumes({ now, scope, getManagedContainers })
   ]);
   if (containerResult.status === 'rejected') {
-    logger.error('Orphan OpenSandbox container reconciliation failed', {
+    recordSandboxOrphanReconciliationFailed({
+      resource: 'container',
       error: containerResult.reason
     });
   }
   if (volumeResult.status === 'rejected') {
-    logger.error('Orphan OpenSandbox volume reconciliation failed', {
+    recordSandboxOrphanReconciliationFailed({
+      resource: 'volume',
+      stage: 'volume_delete',
       error: volumeResult.reason
     });
   }

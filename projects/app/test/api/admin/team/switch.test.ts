@@ -1,3 +1,4 @@
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as switchTeamApi from '@/pages/api/admin/team/switch';
 import * as listAppsApi from '@/pages/api/core/app/list';
@@ -8,7 +9,7 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import {
   TeamMemberRoleEnum,
@@ -34,6 +35,7 @@ import { Call } from '@test/utils/request';
 
 vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/support/user/session')>()),
+  getTeamSwitchSession: vi.fn(),
   rekeyUserSession: vi.fn()
 }));
 
@@ -118,6 +120,38 @@ describe('PUT /api/admin/team/switch', () => {
     });
   });
 
+  it('rejects a stale root session before creating a member or changing login preference', async () => {
+    vi.mocked(sessionService.getTeamSwitchSession).mockRejectedValueOnce(
+      new Error(SessionErrEnum.revoked)
+    );
+    const userId = rootUser._id;
+    const teamId = tenantTeam._id;
+    const repo = injectRepo(UserRepoToken);
+    const before = await repo.findLoginById({ id: userId });
+    const response = await Call(switchTeamApi.default, {
+      method: 'PUT',
+      body: { teamId },
+      auth: {
+        userId,
+        teamId: rootOwnTeam._id,
+        tmbId: rootOwnTmb._id,
+        isRoot: true,
+        sessionId: 'old-root-session-id',
+        appId: '',
+        authType: AuthUserTypeEnum.token,
+        sourceName: undefined,
+        apikey: ''
+      }
+    });
+    expect(response.error).toMatchObject({ message: SessionErrEnum.revoked });
+    expect(
+      await injectRepo(TeamMemberRepoToken).findIdByTeamAndUser({ teamId, userId })
+    ).toBeNull();
+    expect((await repo.findLoginById({ id: userId }))?.lastLoginTmbId).toBe(before?.lastLoginTmbId);
+    expect(sessionService.rekeyUserSession).not.toHaveBeenCalled();
+    expect(addAuditLog).not.toHaveBeenCalled();
+  });
+
   it('switches root into any tenant team, preserves stable session identity and logs audit', async () => {
     const createSessionSpy = vi.spyOn(sessionService, 'rekeyUserSession');
     const delSessionSpy = vi.spyOn(sessionService, 'delUserSession');
@@ -164,18 +198,20 @@ describe('PUT /api/admin/team/switch', () => {
     });
     expect(switchedRootTmb?.lastSwitchTime).toBeInstanceOf(Date);
 
-    expect(addAuditLog).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tmbId: res.data.tmbId,
-        teamId: String(tenantTeam._id),
-        event: AdminAuditEventEnum.ADMIN_SWITCH_TEAM,
-        params: expect.objectContaining({
-          name: 'root',
-          sourceTeamId: String(rootOwnTeam._id),
-          targetTeamId: String(tenantTeam._id),
-          targetTeamName: 'Customer Production Team'
+    await vi.waitFor(() =>
+      expect(addAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tmbId: res.data.tmbId,
+          teamId: String(tenantTeam._id),
+          event: AdminAuditEventEnum.ADMIN_SWITCH_TEAM,
+          params: expect.objectContaining({
+            name: 'root',
+            sourceTeamId: String(rootOwnTeam._id),
+            targetTeamId: String(tenantTeam._id),
+            targetTeamName: 'Customer Production Team'
+          })
         })
-      })
+      )
     );
   });
 

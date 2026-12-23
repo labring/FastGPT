@@ -2,12 +2,16 @@ name: Preview FastGPT Image — Build
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     branches: ['*']
 
 # Only one build per PR branch at a time.
 concurrency:
-  group: 'preview-fastgpt-build-${{ github.event.pull_request.number }}'
+  group: >-
+    preview-fastgpt-build-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -15,6 +19,7 @@ permissions:
 
 jobs:
   detect_changes:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -37,9 +42,14 @@ jobs:
               pull_number: pullNumber,
               per_page: 100
             });
-            const fileNames = changedFiles.map((file) => file.filename);
-            const hasPath = (paths) => fileNames.some((fileName) =>
-              paths.some((path) => fileName === path || fileName.startsWith(`${path}/`))
+            const pr = context.payload.pull_request;
+            // 文件列表可能截断，重命名必须同时考虑移出与移入路径。
+            const incomplete = Number.isInteger(pr.changed_files)
+              ? changedFiles.length !== pr.changed_files
+              : changedFiles.length >= 3000;
+            const fileNames = changedFiles.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
+            const hasPath = (paths) => incomplete || fileNames.some((fileName) =>
+              paths.some((path) => fileName === path || fileName.startsWith(path + '/'))
             );
 
             const images = [];
@@ -90,7 +100,8 @@ jobs:
             core.setOutput('should_build', images.length > 0 ? 'true' : 'false');
             core.setOutput(
               'should_typecheck_app',
-              images.some((image) => image.image === 'fastgpt') ? 'true' : 'false'
+              images.some((image) => image.image === 'fastgpt') ||
+              hasPath(['.github/workflows/preview-fastgpt-build.yml']) ? 'true' : 'false'
             );
             core.setOutput('matrix', JSON.stringify(matrix));
 

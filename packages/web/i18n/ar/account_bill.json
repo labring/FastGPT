@@ -43,5 +43,7 @@
   "support_wallet_amount": "المبلغ",
   "yes": "نعم",
   "no": "لا",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "unsupported_bill_status": "حالة طلب غير مدعومة",
+  "unsupported_bill_type": "نوع طلب غير مدعوم"
 }

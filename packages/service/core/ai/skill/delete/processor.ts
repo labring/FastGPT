@@ -5,19 +5,23 @@ import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVe
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import type { Processor } from '@fastgpt/dal/redis/bullmq';
+import type { Job } from '@fastgpt/dal/redis/bullmq';
 import { batchRun } from '@fastgpt/global/common/system/utils';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
-import { deleteChatResourcesBySource } from '../../../chat/delete';
+import {
+  CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS,
+  deleteChatResourcesBySource
+} from '../../../chat/delete';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
-import type { AgentSkillDeleteJobData } from './index';
+import { addAgentSkillDeleteJob, type AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
@@ -44,12 +48,51 @@ const deleteSkillExternalData = async ({ skills }: { skills: DeleteTargetSkill[]
 };
 
 /**
+ * 按批软删除团队下全部 Skill，并在事务提交后按游标扫描删除根投递清理队列。
+ * 事务提交后复用数据库 `markedDeletionRoots` 判断同团队父级，兼顾内存有界与跨批父子/孤儿/已软删根收敛。
+ */
+export const deleteTeamAllSkills = async (teamId: string): Promise<void> => {
+  const skillRepo = injectRepo(AgentSkillRepoToken);
+  const normalizedTeamId = String(teamId);
+
+  await runInTransaction(
+    async (tx) => {
+      await skillRepo.markDeletedByTeam({
+        teamId: normalizedTeamId,
+        deleteTime: new Date(),
+        tx
+      });
+
+      tx.afterCommit(async () => {
+        for await (const skill of skillRepo.iterateDeletionRoots({ teamId: normalizedTeamId })) {
+          try {
+            await addAgentSkillDeleteJob({ teamId: normalizedTeamId, skillId: skill._id });
+          } catch (error) {
+            // 隔离单个删除根的投递失败，确保同轮其余删除根继续投递并在团队删停滞后重试失败项。
+            logger.error('Failed to enqueue agent skill delete job for team deletion', {
+              teamId: normalizedTeamId,
+              skillId: skill._id,
+              error
+            });
+          }
+        }
+      });
+    },
+    {
+      repos: [AgentSkillRepoToken]
+    }
+  );
+};
+
+/**
  * 真正执行 Skill 删除清理。
  *
  * API 只负责把主记录标记为删除；这里再清理 S3、头像、沙箱、权限并硬删除主记录与版本记录。
  * 这样业务删除事务失败时不会提前删除外部资源，S3 失败时也可以由队列重试。
  */
-export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = async (job) => {
+export const agentSkillDeleteProcessor = async (
+  job: Pick<Job<AgentSkillDeleteJobData>, 'data'>
+): Promise<void> => {
   const { teamId, skillId } = job.data;
   const startTime = Date.now();
 
@@ -58,12 +101,14 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
   try {
     const skillRepo = injectRepo(AgentSkillRepoToken);
     // 后台清理仅消费 _id/type/avatar，隔离 name 等无关历史脏字段；
+    // 显式传 maxDepth: null 以完整收敛存量超深树（仍保留按层批查与 visited 防环），避免误消费残缺子树或卡死重试；
     // 真实空结果才视为目标不存在并正常返回，读取/校验异常交回外层 catch 触发队列重试，避免误把损坏当完成。
     const skills = await skillRepo.findSubtree({
       teamId,
       skillId,
       fields: ['_id', 'type', 'avatar'],
-      includeDeleted: true
+      includeDeleted: true,
+      maxDepth: null
     });
 
     if (skills.length === 0) {
@@ -90,6 +135,28 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       });
       throw new Error('Agent skill delete safety check mismatch');
     }
+
+    // 与 removeImageByPath 的历史 Mongo 图片判定保持 1:1：仅文件名首段为 24-hex 实体 ID 时才访问 Mongo-only 的 ImageRepoToken。
+    const hasLegacyMongoAvatar = skills.some((skill) => {
+      if (!skill.avatar) return false;
+      const segments = skill.avatar.split('/');
+      const filename = segments[segments.length - 1];
+      const imageId = filename?.split('.')[0];
+      return Boolean(imageId && isValidEntityId(imageId));
+    });
+    const deleteRepos = [
+      AgentSkillRepoToken,
+      AgentSkillsVersionRepoToken,
+      ResourcePermissionRepoToken,
+      S3TtlRepoToken,
+      ...(hasLegacyMongoAvatar ? [ImageRepoToken] : [])
+    ] as const;
+    const hasNonFolderSkill = skills.some((skill) => skill.type !== AgentSkillTypeEnum.folder);
+    // 在销毁编辑沙箱与对话记录前先核验全部后续事务（非目录的聊天整源清理 + 最终硬删）的方言兼容性，避免混合模式下产生部分外围副作用。
+    if (hasNonFolderSkill) {
+      resolveTransactionDialect(CHAT_WHOLE_SOURCE_CLEANUP_TX_REPOS);
+    }
+    resolveTransactionDialect(deleteRepos);
 
     await deleteSkillExternalData({ skills });
 
@@ -131,14 +198,7 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
         });
       },
       {
-        repos: [
-          AgentSkillRepoToken,
-          AgentSkillsVersionRepoToken,
-          ResourcePermissionRepoToken,
-          S3TtlRepoToken,
-          ImageRepoToken
-        ],
-        timeoutScope: 'commit'
+        repos: deleteRepos
       }
     );
 

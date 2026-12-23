@@ -4,6 +4,8 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
+  McpOutLinkAppSchema,
+  OutLinkQpmWriteSchema,
   PublishChannelReadSchema,
   PublishChannelWriteSchema,
   type WechatConnectionErrorType
@@ -172,7 +174,7 @@ export type ConfirmWechatBindingResult = 'confirmed' | 'already_confirmed' | 'ex
 /** 发布渠道访问限制写契约。 */
 export const OutLinkLimitWriteSchema = z.object({
   expiredTime: PersistedDateSchema.optional(),
-  QPM: z.number().optional(),
+  QPM: OutLinkQpmWriteSchema.optional(),
   maxUsagePoints: z.number().optional(),
   hookUrl: z.string().optional()
 });
@@ -206,6 +208,10 @@ export const CreateOutLinkWriteSchema = z.object({
 });
 export type CreateOutLinkWriteInput = z.input<typeof CreateOutLinkWriteSchema>;
 
+const OutLinkLimitUpdateSchema = OutLinkLimitWriteSchema.extend({
+  expiredTime: PersistedDateSchema.nullable().optional()
+});
+
 /** 局部更新发布渠道写契约（仅写入显式传入的字段，严禁以读默认值覆盖存量字段）。 */
 export const UpdateOutLinkWriteSchema = z
   .object({
@@ -217,7 +223,7 @@ export const UpdateOutLinkWriteSchema = z
     canDownloadSource: z.boolean().optional(),
     isShowBrand: z.boolean().optional(),
     allowAnonymous: z.boolean().optional(),
-    limit: OutLinkLimitWriteSchema.optional(),
+    limit: OutLinkLimitUpdateSchema.optional(),
     // 区分省略字段（保留既有配置）与显式 null（清空第三方配置）。
     app: z.record(z.string(), z.unknown()).nullable().optional()
   })
@@ -238,6 +244,14 @@ export const UpdateOutLinkWriteSchema = z
     }
   );
 export type UpdateOutLinkWriteInput = z.input<typeof UpdateOutLinkWriteSchema>;
+
+/** 单应用 MCP 按字段编辑工具和限额，显式 null 清除过期时间。 */
+export const UpdateMcpOutLinkWriteSchema = z.object({
+  name: UpdateOutLinkWriteSchema.shape.name,
+  app: McpOutLinkAppSchema.partial().optional(),
+  limit: OutLinkLimitUpdateSchema.omit({ hookUrl: true }).optional()
+});
+export type UpdateMcpOutLinkWriteInput = z.input<typeof UpdateMcpOutLinkWriteSchema>;
 
 /** Playground 展示配置 upsert 写契约。 */
 export const UpsertPlaygroundOutLinkWriteSchema = z.object({
@@ -270,6 +284,9 @@ export type OutLinkRepository = {
   listByAppAndType: (
     params: { appId: string; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkDTO[]>;
+  countByAppAndType: (
+    params: { appId: string; type: PublishChannelEnum } & DbWriteOptions
+  ) => Promise<number>;
   countByTeamAppAndTypes: (
     params: {
       teamId: string;
@@ -277,6 +294,10 @@ export type OutLinkRepository = {
       types: readonly PublishChannelEnum[];
     } & DbReadOptions
   ) => Promise<OutLinkTypeCountDTO[]>;
+  /** 统计指定团队下多个应用关联的分享链接数量（用于同步删前限额校验）。 */
+  countByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<number>;
   findNamesByTeamAppAndIds: (
     params: { teamId: string; appId: string; ids: readonly string[] } & DbReadOptions
   ) => Promise<OutLinkNameDTO[]>;
@@ -293,6 +314,9 @@ export type OutLinkRepository = {
       teamId: string;
       data: UpdateOutLinkWriteInput;
     } & DbWriteOptions
+  ) => Promise<OutLinkShareIdDTO | null>;
+  updateMcpById: (
+    params: { id: string; teamId: string; data: UpdateMcpOutLinkWriteInput } & DbWriteOptions
   ) => Promise<OutLinkShareIdDTO | null>;
   upsertPlaygroundConfig: (
     params: { data: UpsertPlaygroundOutLinkWriteInput } & DbWriteOptions
@@ -338,7 +362,7 @@ export type OutLinkRepository = {
     params: { shareId: string } & DbReadOptions
   ) => Promise<OutLinkActiveWechatDTO | null>;
   existsActiveWechatByShareId: (params: { shareId: string } & DbReadOptions) => Promise<boolean>;
-  listOnlineWechatShareIds: (params?: DbReadOptions) => Promise<string[]>;
+  iterateOnlineWechatShareIds: (params?: DbReadOptions) => AsyncGenerator<string>;
   existsWechatCursorBinding: (
     params: {
       shareId: string;

@@ -19,6 +19,7 @@ import { shellQuote } from '@fastgpt/global/common/string/utils';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { createAgentSandboxInitializingError } from '../../error';
+import { recordSandboxAdmissionRejectionEvent } from '../../observability/events';
 import { withSandboxLease } from '../lease';
 import type { SandboxPrepareContext, SandboxPrepareStep } from './prepare';
 import { buildRuntimeHash } from '../../utils';
@@ -32,7 +33,7 @@ import {
   writeSandboxRuntimeState
 } from './state';
 
-const logger = getLogger(LogCategories.MODULE.AI.AGENT);
+const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 /**
  * 保护同一个 sandbox 的运行态准备与初始化流程。
@@ -69,6 +70,12 @@ export const withAgentSandboxLease = async <T>({
     });
   } catch (error) {
     if (isRedisLeaseError(error)) {
+      recordSandboxAdmissionRejectionEvent({
+        reason: 'lease_timeout',
+        errorCategory: 'lease_conflict',
+        error,
+        context: { sandboxId }
+      });
       throw createAgentSandboxInitializingError();
     }
     throw error;

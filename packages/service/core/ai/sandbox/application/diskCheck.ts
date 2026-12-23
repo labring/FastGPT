@@ -5,6 +5,7 @@ import {
   sandboxDiskCheckMQService,
   type SandboxDiskCheckJobData
 } from '@fastgpt/dal/redis/bullmq/services/sandboxDiskCheck';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -16,6 +17,7 @@ import {
   type OpenSandboxClient
 } from '../infrastructure/opensandbox/opensandbox';
 import { getSessionVolumeClaimName } from '../infrastructure/volume/service';
+import { extractSandboxErrorDiagnostic } from '../observability/diagnostic';
 import { probeAndExpandSandboxPvc, shouldSkipSandboxPvcClaim } from './pvcResize/service';
 import { isDockerSandboxDiskSoftLimitEnabled, syncDockerSandboxDiskQuota } from './quota';
 
@@ -60,7 +62,10 @@ export function enqueueSandboxDiskCheck(params: {
 }
 
 /** 后台 Worker 处理器：回源 Mongo 核验 `running` 且卷代次匹配，绝不隐式唤醒非活跃实例。 */
-export async function processSandboxDiskCheckJob(data: SandboxDiskCheckJobData): Promise<void> {
+export async function processSandboxDiskCheckJob(
+  data: SandboxDiskCheckJobData,
+  options?: { isFinalAttempt?: boolean }
+): Promise<void> {
   const { sandboxId, claimName } = data;
   if (!isSandboxAsyncDiskCheckEnabled() || !sandboxId || !claimName) return;
 
@@ -69,6 +74,7 @@ export async function processSandboxDiskCheckJob(data: SandboxDiskCheckJobData):
     doc?.status !== SandboxInstanceStatusEnum.running ||
     doc.operation ||
     !doc.instanceId ||
+    !isSandboxSourceType(doc.sourceType) ||
     getSessionVolumeClaimName(doc.storage) !== claimName ||
     !shouldCheckClaim(claimName, doc.sourceType)
   ) {
@@ -86,10 +92,21 @@ export async function processSandboxDiskCheckJob(data: SandboxDiskCheckJobData):
     const opts = { claimName, sourceType: doc.sourceType };
     await (isDockerSandboxDiskSoftLimitEnabled()
       ? syncDockerSandboxDiskQuota(client, opts)
-      : probeAndExpandSandboxPvc({ sandbox: client, ...opts, context: 'worker' }));
+      : probeAndExpandSandboxPvc({
+          sandbox: client,
+          ...opts,
+          context: 'worker',
+          ...(options?.isFinalAttempt !== undefined
+            ? { isFinalAttempt: options.isFinalAttempt }
+            : {})
+        }));
   } catch (error) {
     if (isConfirmedSandboxUnavailableError(error)) return;
-    logger.warn('[Sandbox DiskCheck] Background worker failed', { sandboxId, claimName, error });
+    logger.warn('[Sandbox DiskCheck] Background worker failed', {
+      sandboxId,
+      claimName,
+      error: extractSandboxErrorDiagnostic(error).message
+    });
     // 将可重试的连接或探针失败交回 BullMQ 执行 fastRetryJobOptions（最多 3 次指数退避）。
     throw error;
   } finally {
@@ -98,4 +115,8 @@ export async function processSandboxDiskCheckJob(data: SandboxDiskCheckJobData):
 }
 
 export const initSandboxDiskCheckWorker = () =>
-  sandboxDiskCheckMQService.getWorker((job) => processSandboxDiskCheckJob(job.data));
+  sandboxDiskCheckMQService.getWorker((job) =>
+    processSandboxDiskCheckJob(job.data, {
+      isFinalAttempt: job.attemptsMade + 1 >= (job.opts.attempts ?? 1)
+    })
+  );

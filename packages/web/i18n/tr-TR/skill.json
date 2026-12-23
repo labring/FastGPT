@@ -92,5 +92,6 @@
   "delete_following_skills_tip": "Aşağıdaki yetenekler silindikten sonra geri alınamaz.",
   "delete_following_folders_tip": "Silindikten sonra bu klasörler ve içerdikleri tüm yetenekler birlikte silinir.",
   "generating": "Oluşturuluyor",
+  "unsupported_skill_tip": "Bu yetenek mevcut sürümde görüntülenemez veya düzenlenemez. Lütfen sürümü yükseltip tekrar deneyin.",
   "version_publish_tips": "Bu sürüm ekibin bulutuna kaydedilir, tüm ekiple paylaşılır ve yayınlanan en güncel yetenek sürümü olarak etkinleşir"
 }

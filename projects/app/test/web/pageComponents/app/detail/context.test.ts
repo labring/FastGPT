@@ -6,6 +6,8 @@ import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContextSelector } from 'use-context-selector';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppDetailType } from '@fastgpt/global/core/app/type';
 import type { PostPublishAppProps } from '@/global/core/app/api';
 import type { WorkflowSaveRequest } from '@/web/core/workflow/editor/session/workflowPersistence';
@@ -22,19 +24,26 @@ import AppContextProvider, {
   type AppSaveHandler
 } from '@/pageComponents/app/detail/context';
 
-const mocks = vi.hoisted(() => ({
-  getAppDetailById: vi.fn(),
-  putAppById: vi.fn(),
-  delAppById: vi.fn(),
-  getAppLatestVersion: vi.fn(),
-  postPublishApp: vi.fn(),
-  toast: vi.fn(),
-  router: {
-    query: { appId: 'app-1', currentTab: 'appEdit' },
-    push: vi.fn(),
-    replace: vi.fn()
-  }
-}));
+const mocks = vi.hoisted(() => {
+  const query: { appId: string; currentTab: string; version?: string } = {
+    appId: 'app-1',
+    currentTab: 'appEdit'
+  };
+  return {
+    getAppDetailById: vi.fn(),
+    putAppById: vi.fn(),
+    delAppById: vi.fn(),
+    getAppLatestVersion: vi.fn(),
+    postPublishApp: vi.fn(),
+    toast: vi.fn(),
+    router: {
+      pathname: '/app/detail',
+      query,
+      push: vi.fn(),
+      replace: vi.fn()
+    }
+  };
+});
 
 vi.mock('@/web/core/app/api', () => ({
   delAppById: mocks.delAppById,
@@ -67,8 +76,16 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { team: { tmbId: 'team-member' } } })
 }));
 
+const makeNode = (nodeId: string) => ({
+  nodeId,
+  name: nodeId,
+  flowNodeType: FlowNodeTypeEnum.answerNode,
+  inputs: [],
+  outputs: []
+});
+
 const saveData: PostPublishAppProps = {
-  nodes: [{ nodeId: 'node-1', inputs: [] }],
+  nodes: [makeNode('node-1')],
   edges: [
     {
       source: 'node-1',
@@ -93,29 +110,49 @@ const createDeferred = <T>() => {
   return { promise, resolve, reject };
 };
 
-const renderProvider = async ({ hasWritePer }: { hasWritePer: boolean }) => {
+const renderProvider = async ({
+  hasWritePer,
+  openPublishedVersion = false,
+  versionId
+}: {
+  hasWritePer: boolean;
+  openPublishedVersion?: boolean;
+  versionId?: string;
+}) => {
   const container = document.createElement('div');
   const root = createRoot(container);
   let onSaveApp: AppSaveHandler;
   let appDetail: AppDetailType;
   let setAppDetail: React.Dispatch<React.SetStateAction<AppDetailType>>;
+  let setDocumentSourceVersion: ((versionId: string | undefined) => void) | undefined;
 
   const Capture = () => {
     onSaveApp = useContextSelector(AppContext, (value) => value.onSaveApp);
     appDetail = useContextSelector(AppContext, (value) => value.appDetail);
     setAppDetail = useContextSelector(AppContext, (value) => value.setAppDetail);
+    setDocumentSourceVersion = useContextSelector(
+      AppContext,
+      (value) => value.setDocumentSourceVersion
+    );
     return null;
   };
 
   mocks.getAppDetailById.mockResolvedValue({
     _id: 'app-1',
-    type: 'workflow',
-    permission: { hasWritePer }
+    type: AppTypeEnum.workflow,
+    permission: { hasWritePer },
+    ...(versionId !== undefined ? { versionId } : {})
   });
   mocks.getAppLatestVersion.mockImplementation(() => new Promise(() => {}));
 
   const render = () =>
-    root.render(React.createElement(AppContextProvider, null, React.createElement(Capture)));
+    root.render(
+      React.createElement(
+        AppContextProvider,
+        { openPublishedVersion },
+        React.createElement(Capture)
+      )
+    );
 
   await act(async () => {
     render();
@@ -128,7 +165,8 @@ const renderProvider = async ({ hasWritePer }: { hasWritePer: boolean }) => {
     render,
     getSaveApp: () => onSaveApp!,
     getAppDetail: () => appDetail!,
-    getSetAppDetail: () => setAppDetail!
+    getSetAppDetail: () => setAppDetail!,
+    getSetDocumentSourceVersion: () => setDocumentSourceVersion!
   };
 };
 
@@ -137,7 +175,7 @@ const switchApp = (render: () => void, appId = 'app-2') => {
   act(() => flushSync(render));
 };
 
-describe('AppContext save result', () => {
+describe('AppContextProvider', () => {
   beforeEach(() => {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', {
       url: 'https://example.test/app/detail?appId=app-1'
@@ -145,12 +183,12 @@ describe('AppContext save result', () => {
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('navigator', dom.window.navigator);
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     mocks.router.query = { appId: 'app-1', currentTab: 'appEdit' };
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-1',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     mocks.getAppLatestVersion.mockResolvedValue(undefined);
@@ -158,6 +196,59 @@ describe('AppContext save result', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('cleans the published entry URL only after loading it, without reloading the draft', async () => {
+    const response = createDeferred<{ _id: string; permission: { hasWritePer: boolean } }>();
+    mocks.getAppDetailById.mockReturnValueOnce(response.promise);
+    mocks.router.query = { appId: 'app-1', currentTab: 'publish', version: 'published' };
+    window.location.hash = '#section';
+
+    const root = createRoot(document.createElement('div'));
+    const render = () =>
+      root.render(React.createElement(AppContextProvider, { openPublishedVersion: true }));
+    try {
+      await act(async () => render());
+      expect(mocks.getAppDetailById).toHaveBeenCalledExactlyOnceWith('app-1', 'published');
+      expect(mocks.router.replace).not.toHaveBeenCalled();
+
+      await act(async () => response.resolve({ _id: 'app-1', permission: { hasWritePer: true } }));
+      const cleanedQuery = { appId: 'app-1', currentTab: 'publish' };
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith(
+        { pathname: '/app/detail', query: cleanedQuery, hash: '#section' },
+        undefined,
+        { shallow: true, scroll: false }
+      );
+
+      mocks.router.query = cleanedQuery;
+      await act(async () => render());
+      expect(mocks.getAppDetailById).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('keeps published sessions from replacing the cloud draft on auto-save', async () => {
+    const { root, getSaveApp } = await renderProvider({
+      hasWritePer: true,
+      openPublishedVersion: true
+    });
+    try {
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: false, autoSave: true })).toBe(false);
+      });
+      expect(mocks.postPublishApp).not.toHaveBeenCalled();
+
+      const publishData = { ...saveData, isPublish: true };
+      await act(async () => {
+        expect(await getSaveApp()(saveData)).toBe(true);
+        expect(await getSaveApp()(publishData)).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', saveData);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', publishData);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it('saves a different app independently and serializes saves when reopening the original app', async () => {
@@ -173,7 +264,7 @@ describe('AppContext save result', () => {
       expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', saveData);
       mocks.getAppDetailById.mockImplementation(async (appId: string) => ({
         _id: appId,
-        type: 'workflow',
+        type: AppTypeEnum.workflow,
         permission: { hasWritePer: true }
       }));
       await act(async () => switchApp(render));
@@ -221,13 +312,14 @@ describe('AppContext save result', () => {
           }
         ],
         edges: [],
-        chatConfig: {}
+        chatConfig: {},
+        referenceSnapshots: []
       };
       const leaveSaveSign = { current: true };
       const writtenDraftRef = { current: undefined };
       const DraftEditor = () => {
         const appId = useContextSelector(AppContext, (value) => value.appDetail._id);
-        const runtime = hydrateRuntime({ input: data, t: (key) => key });
+        const runtime = hydrateRuntime({ input: data, t: ((key: string) => key) as TFunction });
         useWorkflowDraftLifecycle({
           appId,
           runtime,
@@ -243,8 +335,7 @@ describe('AppContext save result', () => {
             contentRevision: 0,
             requestToken: 1,
             data
-          }),
-          isCurrentSaveRequest: () => false
+          })
         });
         return null;
       };
@@ -361,7 +452,7 @@ describe('AppContext save result', () => {
       const publish = save({ ...saveData, versionName: 'explicit-publish', isPublish: true });
       const latestDraft = save({
         ...saveData,
-        nodes: [{ nodeId: 'latest', inputs: [] }],
+        nodes: [makeNode('latest')],
         versionName: 'latest-draft',
         autoSave: true
       });
@@ -383,7 +474,7 @@ describe('AppContext save result', () => {
     ]);
     expect(mocks.postPublishApp.mock.calls[3]?.[1]).toMatchObject({ isPublish: true });
     expect(getAppDetail()).toMatchObject({
-      nodes: [{ nodeId: 'latest', inputs: [] }],
+      nodes: [makeNode('latest')],
       edges: saveData.edges,
       chatConfig: saveData.chatConfig,
       referenceSnapshots: saveData.referenceSnapshots
@@ -427,7 +518,7 @@ describe('AppContext save result', () => {
     const firstSave = getSaveApp()(
       {
         ...saveData,
-        nodes: [{ nodeId: 'first' }]
+        nodes: [makeNode('first')]
       },
       requestA
     );
@@ -439,7 +530,7 @@ describe('AppContext save result', () => {
     const latestSave = getSaveApp()(
       {
         ...saveData,
-        nodes: [{ nodeId: 'latest' }]
+        nodes: [makeNode('latest')]
       },
       requestB
     );
@@ -477,7 +568,8 @@ describe('AppContext save result', () => {
           }
         ],
         edges: [],
-        chatConfig: { welcomeText: 'hello' }
+        chatConfig: { welcomeText: 'hello' },
+        referenceSnapshots: []
       };
       const runtime = hydrateRuntime({
         input: runtimeData,
@@ -554,7 +646,7 @@ describe('AppContext save result', () => {
 
     const previousAppSave = getSaveApp()({
       ...saveData,
-      nodes: [{ nodeId: 'previous-app' }]
+      nodes: [makeNode('previous-app')]
     });
     await act(async () => {
       await Promise.resolve();
@@ -563,7 +655,7 @@ describe('AppContext save result', () => {
 
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-2',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     switchApp(render);
@@ -573,7 +665,7 @@ describe('AppContext save result', () => {
       await previousAppSave;
     });
 
-    expect(getAppDetail().nodes).not.toEqual([{ nodeId: 'previous-app' }]);
+    expect(getAppDetail().nodes).not.toEqual([makeNode('previous-app')]);
 
     act(() => root.unmount());
   });
@@ -604,7 +696,7 @@ describe('AppContext save result', () => {
 
     mocks.getAppDetailById.mockResolvedValue({
       _id: 'app-2',
-      type: 'workflow',
+      type: AppTypeEnum.workflow,
       permission: { hasWritePer: true }
     });
     await act(async () => switchApp(render));
@@ -643,4 +735,261 @@ describe('AppContext save result', () => {
       });
     }
   );
+
+  it('forwards loaded versionId as sourceVersionId when publishing from a loaded version', async () => {
+    const publishedVersionId = '68ad85a7463006c963799a05';
+    const { root, getSaveApp } = await renderProvider({
+      hasWritePer: true,
+      openPublishedVersion: true,
+      versionId: publishedVersionId
+    });
+    try {
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledExactlyOnceWith('app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: publishedVersionId
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('advances sourceVersionId across consecutive and queued publishes without returnWorkflow', async () => {
+    const v1 = '68ad85a7463006c963799a01';
+    const v2 = '68ad85a7463006c963799a02';
+    const v3 = '68ad85a7463006c963799a03';
+    const firstPublish = createDeferred<{ versionId: string }>();
+    const secondPublish = createDeferred<{ versionId: string }>();
+    mocks.postPublishApp
+      .mockImplementationOnce(() => firstPublish.promise)
+      .mockImplementationOnce(() => secondPublish.promise)
+      .mockResolvedValueOnce({ versionId: '68ad85a7463006c963799a04' });
+
+    const { root, getSaveApp, getAppDetail } = await renderProvider({
+      hasWritePer: true,
+      versionId: v1
+    });
+    try {
+      const save = getSaveApp();
+      const firstPromise = save({
+        ...saveData,
+        chatConfig: { welcomeText: 'step-web', ttsConfig: { type: 'web' } },
+        isPublish: true
+      });
+      // 第二笔保存在第一笔返回前入队，即便调用方入队时只看到 V1，出队时也必须继承 V2。
+      const secondPromise = save({
+        ...saveData,
+        sourceVersionId: v1,
+        chatConfig: { welcomeText: 'step-none', ttsConfig: { type: 'none' } },
+        isPublish: true
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(1);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', {
+        ...saveData,
+        chatConfig: { welcomeText: 'step-web', ttsConfig: { type: 'web' } },
+        isPublish: true,
+        sourceVersionId: v1
+      });
+
+      await act(async () => {
+        firstPublish.resolve({ versionId: v2 });
+        await expect(firstPromise).resolves.toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(2);
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        chatConfig: { welcomeText: 'step-none', ttsConfig: { type: 'none' } },
+        isPublish: true,
+        sourceVersionId: v2
+      });
+
+      await act(async () => {
+        secondPublish.resolve({ versionId: v3 });
+        await expect(secondPromise).resolves.toBe(true);
+      });
+      expect(getAppDetail().versionId).toBe(v3);
+
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(3, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: v3
+      });
+    } finally {
+      firstPublish.resolve({ versionId: v2 });
+      secondPublish.resolve({ versionId: v3 });
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('prevents a late save receipt from overwriting a switched document sourceVersionId and omits undefined sources', async () => {
+    const v1 = '68ad85a7463006c963799b01';
+    const v2Late = '68ad85a7463006c963799b02';
+    const vOther = '68ad85a7463006c963799b09';
+    const inFlight = createDeferred<{ versionId: string }>();
+    mocks.postPublishApp
+      .mockImplementationOnce(() => inFlight.promise)
+      .mockResolvedValue({ versionId: '68ad85a7463006c963799b10' });
+
+    const { root, getSaveApp, getAppDetail, getSetDocumentSourceVersion } = await renderProvider({
+      hasWritePer: true,
+      versionId: v1
+    });
+    try {
+      const firstSave = getSaveApp()({ ...saveData, isPublish: true });
+      expect(mocks.postPublishApp).toHaveBeenCalledTimes(1);
+
+      // 保存飞行中切换到另一版本：迟到的 V2 回执不能覆写 V_other。
+      await act(async () => {
+        getSetDocumentSourceVersion()(vOther);
+      });
+      await act(async () => {
+        inFlight.resolve({ versionId: v2Late });
+        await expect(firstSave).resolves.toBe(true);
+      });
+      expect(getAppDetail().versionId).toBe(vOther);
+
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: vOther
+      });
+
+      // 切换到无明确来源版本的旧历史记录时，下一次保存必须省略 sourceVersionId。
+      await act(async () => {
+        getSetDocumentSourceVersion()(undefined);
+      });
+      await act(async () => {
+        expect(await getSaveApp()({ ...saveData, isPublish: true })).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(3, 'app-1', {
+        ...saveData,
+        isPublish: true
+      });
+    } finally {
+      inFlight.resolve({ versionId: v2Late });
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('prefers request own sourceVersionId (including explicit undefined) over loaded cloud versionId without caller forwarding', async () => {
+    const cloudVersionId = '68ad85a7463006c963799c01';
+    const requestVersionId = '68ad85a7463006c963799c02';
+    mocks.postPublishApp.mockResolvedValue({ versionId: '68ad85a7463006c963799c03' });
+
+    const { root, getSaveApp } = await renderProvider({
+      hasWritePer: true,
+      versionId: cloudVersionId
+    });
+    const runtime = hydrateRuntime({
+      input: { nodes: saveData.nodes, edges: saveData.edges },
+      chatConfig: saveData.chatConfig,
+      t: ((key: string) => key) as TFunction
+    });
+    try {
+      const baseRequest: Omit<WorkflowSaveRequest, 'sourceVersionId'> = {
+        runtime,
+        sessionId: 'session-1',
+        appId: 'app-1',
+        contentRevision: 1,
+        requestToken: 1,
+        data: {
+          nodes: saveData.nodes ?? [],
+          edges: saveData.edges ?? [],
+          chatConfig: saveData.chatConfig ?? {},
+          referenceSnapshots: []
+        }
+      };
+
+      // request 显式携带 sourceVersionId: undefined（旧草稿）且 data 不带 sourceVersionId：不能回落到云端 versionId。
+      await act(async () => {
+        expect(
+          await getSaveApp()(
+            { ...saveData, isPublish: true },
+            { ...baseRequest, sourceVersionId: undefined }
+          )
+        ).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(1, 'app-1', {
+        ...saveData,
+        isPublish: true
+      });
+      expect(mocks.postPublishApp.mock.calls[0]?.[1]).not.toHaveProperty('sourceVersionId');
+
+      // request 显式携带具体来源版本 ID 时，data 不需要重复转写即可按 request.sourceVersionId 提交。
+      await act(async () => {
+        expect(
+          await getSaveApp()(
+            { ...saveData, isPublish: true },
+            { ...baseRequest, requestToken: 2, sourceVersionId: requestVersionId }
+          )
+        ).toBe(true);
+      });
+      expect(mocks.postPublishApp).toHaveBeenNthCalledWith(2, 'app-1', {
+        ...saveData,
+        isPublish: true,
+        sourceVersionId: requestVersionId
+      });
+    } finally {
+      runtime.dispose();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('refuses to send save requests when appDetail.type is unknown', async () => {
+    const { root, getSaveApp } = await renderProvider({ hasWritePer: true });
+    mocks.getAppDetailById.mockResolvedValueOnce({
+      _id: 'app-unknown',
+      type: UNKNOWN_ENUM_VALUE,
+      permission: { hasWritePer: true }
+    });
+    mocks.router.query = { appId: 'app-unknown', currentTab: 'appEdit' };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          AppContextProvider,
+          { openPublishedVersion: false },
+          React.createElement(() => null)
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // 通过未知类型应用直接挂载并触发 onSaveApp，验证不会发出保存请求。
+    let unknownSave: AppSaveHandler | undefined;
+    const CaptureUnknown = () => {
+      unknownSave = useContextSelector(AppContext, (value) => value.onSaveApp);
+      return null;
+    };
+    mocks.getAppDetailById.mockResolvedValueOnce({
+      _id: 'app-unknown-2',
+      type: UNKNOWN_ENUM_VALUE,
+      permission: { hasWritePer: true }
+    });
+    mocks.router.query = { appId: 'app-unknown-2', currentTab: 'appEdit' };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          AppContextProvider,
+          { openPublishedVersion: false },
+          React.createElement(CaptureUnknown)
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(getSaveApp).toBeDefined();
+    await expect(unknownSave!(saveData)).resolves.toBe(false);
+    expect(mocks.postPublishApp).not.toHaveBeenCalled();
+    expect(mocks.putAppById).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
 });

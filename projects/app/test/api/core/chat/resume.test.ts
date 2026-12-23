@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
 import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
@@ -10,11 +11,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
+import { StreamResumeCache } from '@fastgpt/dal/redis/lease/chat/streamResume';
+import { WorkflowStreamWriter } from '@fastgpt/service/core/workflow/stream/writer';
+import {
+  getWorkflowStreamMux,
+  resetWorkflowStreamMuxForTest
+} from '@fastgpt/service/core/workflow/stream/mux';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
+  chatSourceResponseOptions,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
+import { sseErrRes } from '@fastgpt/service/common/response';
+import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -30,16 +41,16 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import {
-  getStreamResumeMirror,
-  isStreamResumeMirrorRequested,
-  mirrorChatStream,
-  resetStreamResumeMirrorGuardForTest,
   getStreamResumeRedisKeys,
-  getStreamResumePostCompleteTtlSeconds,
-  getStreamResumeRedisMaxmemoryRatio,
-  getStreamResumeTtlSeconds,
-  STREAM_RESUME_TTL_TOUCH_INTERVAL_MS
+  getStreamResumeTtlSeconds
 } from '@fastgpt/service/core/chat/resume';
+
+const legacyStreamResumeCache = new StreamResumeCache({
+  logger: { error: vi.fn() },
+  streamTtlSeconds: getStreamResumeTtlSeconds(),
+  postCompleteTtlSeconds: 30,
+  ttlTouchIntervalMs: 1000
+});
 
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
   getChatGenerationStatuses: vi.fn(),
@@ -79,6 +90,10 @@ vi.mock('@fastgpt/service/core/chat/controller', () => ({
   getChatItems: vi.fn()
 }));
 
+vi.mock('@fastgpt/service/core/chat/nodeResponseStorage', () => ({
+  getChatItemResponseData: vi.fn()
+}));
+
 vi.mock('@fastgpt/service/core/chat/utils', async () => {
   const actual = await vi.importActual<typeof import('@fastgpt/service/core/chat/utils')>(
     '@fastgpt/service/core/chat/utils'
@@ -101,6 +116,10 @@ const appSource = {
 };
 const keyOfStream = `stream:resume:data:${teamId}:${ChatSourceTypeEnum.app}:${appId}:${chatId}`;
 const rawKeyOfStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
+
+const initialRedisClient = getRedisRuntime().getCommandConnection();
+const originalMockRedisCall = initialRedisClient.call;
+const originalMockRedisDuplicate = initialRedisClient.duplicate;
 
 const createStreamEntry = (id: string, raw: string): StreamEntry => [id, ['raw', raw]];
 
@@ -178,13 +197,22 @@ const setupRedisStreamMock = ({
 
 const invokeStreamingHandler = async (
   query: Record<string, string>,
-  { headers: reqHeaders }: { headers?: Record<string, string> } = {}
+  {
+    headers: reqHeaders,
+    onWrite,
+    onWriteReturn
+  }: {
+    headers?: Record<string, string>;
+    onWrite?: (chunk: string) => void;
+    onWriteReturn?: (chunk: string, emitDrain: () => void) => boolean;
+  } = {}
 ) => {
   const headers: Record<string, string> = {};
   const chunks: string[] = [];
   let statusCode = 200;
   let jsonPayload: any;
   let closeHandler: (() => void) | undefined;
+  const resEmitter = new EventEmitter();
 
   const req = {
     query,
@@ -193,7 +221,8 @@ const invokeStreamingHandler = async (
       if (event === 'close') {
         closeHandler = callback;
       }
-    })
+    }),
+    off: vi.fn()
   } as any;
 
   const res = {
@@ -203,7 +232,16 @@ const invokeStreamingHandler = async (
     flushHeaders: vi.fn(),
     write: vi.fn((data: string) => {
       chunks.push(data);
-      return true;
+      onWrite?.(data);
+      return onWriteReturn ? onWriteReturn(data, () => resEmitter.emit('drain')) : true;
+    }),
+    once: vi.fn((event: string, listener: (...args: any[]) => void) => {
+      resEmitter.once(event, listener);
+      return res;
+    }),
+    off: vi.fn((event: string, listener: (...args: any[]) => void) => {
+      resEmitter.off(event, listener);
+      return res;
     }),
     end: vi.fn(() => {
       res.writableEnded = true;
@@ -696,15 +734,10 @@ describe('stream resume api', () => {
       } as any);
 
       const redis = getRedisRuntime().getCommandConnection() as any;
-      const usedMemory = Math.ceil(getStreamResumeRedisMaxmemoryRatio() * 100) + 1;
-      redis.info = vi.fn().mockResolvedValue(`used_memory:${usedMemory}\r\nmaxmemory:100\r\n`);
-
-      await getStreamResumeMirror({
-        resumeRequestHeaderValue: 'true',
-        teamId,
-        ...appSource,
-        chatId
-      });
+      await legacyStreamResumeCache.setUnavailable(
+        { teamId, ...appSource, chatId },
+        { reason: StreamResumeUnavailableReasonEnum.memoryPressure }
+      );
 
       redis.call = vi.fn();
       redis.duplicate = vi.fn();
@@ -787,15 +820,10 @@ describe('stream resume api', () => {
       chatMocks.existsByScope.mockResolvedValue(true);
 
       const redis = getRedisRuntime().getCommandConnection() as any;
-      const usedMemory = Math.ceil(getStreamResumeRedisMaxmemoryRatio() * 100) + 1;
-      redis.info = vi.fn().mockResolvedValue(`used_memory:${usedMemory}\r\nmaxmemory:100\r\n`);
-
-      await getStreamResumeMirror({
-        resumeRequestHeaderValue: 'true',
-        teamId,
-        ...appSource,
-        chatId
-      });
+      await legacyStreamResumeCache.setUnavailable(
+        { teamId, ...appSource, chatId },
+        { reason: StreamResumeUnavailableReasonEnum.memoryPressure }
+      );
 
       redis.call = vi.fn();
       redis.duplicate = vi.fn();
@@ -1020,7 +1048,6 @@ describe('stream resume api', () => {
         activeLeases.delete(release);
         await release();
       }
-      resetStreamResumeMirrorGuardForTest();
       vi.useRealTimers();
     });
 
@@ -1031,7 +1058,6 @@ describe('stream resume api', () => {
       fakeTimers?: boolean;
       wireXrange?: boolean;
     } = {}) => {
-      resetStreamResumeMirrorGuardForTest();
       if (fakeTimers) vi.useFakeTimers();
 
       const actualLease = await vi.importActual<
@@ -1064,18 +1090,37 @@ describe('stream resume api', () => {
           })
         : vi.fn();
 
+      const legacyLeaseCache = new ChatGenerationLeaseCache();
+      // 模拟滚动升级期间旧 Pod 写入的不含 runId 租约，覆盖传统 StreamResumeCache 镜像防串轮契约。
       const startRound = async (responseChatItemId: string, leaseToken: string) => {
-        const lease = await actualLease.tryStartChatGenerationLease({
-          ...appSource,
-          chatId,
-          responseChatItemId,
-          leaseToken
+        const leaseValue = JSON.stringify({
+          token: leaseToken,
+          recovery: { responseChatItemId }
         });
-        expect(lease).toBeDefined();
+        const acquisition = await legacyLeaseCache.tryAcquire({
+          params: { ...appSource, chatId },
+          token: leaseValue,
+          ttlMs: actualLease.CHAT_GENERATION_LEASE_TTL_MS
+        });
+        if (!acquisition.acquired) {
+          const parsed: unknown = JSON.parse(acquisition.occupiedValue ?? '{}');
+          const recovery =
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'recovery' in parsed &&
+            typeof parsed.recovery === 'object' &&
+            parsed.recovery !== null
+              ? (parsed.recovery as { responseChatItemId?: string; reusePreviousAi?: true })
+              : undefined;
+          throw new ChatGeneratingConflictError(recovery ?? {});
+        }
         const trackedRelease = async () => {
           if (!activeLeases.has(trackedRelease)) return;
           activeLeases.delete(trackedRelease);
-          await lease!.release();
+          await legacyLeaseCache.release({
+            params: { ...appSource, chatId },
+            token: leaseValue
+          });
         };
         activeLeases.add(trackedRelease);
         return trackedRelease;
@@ -1086,7 +1131,10 @@ describe('stream resume api', () => {
         frames: string[],
         options?: { shrink?: boolean }
       ) => {
-        const mirror = mirrorChatStream({ teamId, ...appSource, chatId, ownerToken });
+        const mirror = legacyStreamResumeCache.createMirror(
+          { teamId, ...appSource, chatId },
+          { ownerToken }
+        );
         expect(await mirror.ready).toBe(true);
         for (const frame of frames) {
           await mirror.enqueueRaw(frame);
@@ -1192,14 +1240,11 @@ describe('stream resume api', () => {
 
       redis.eval.mockRejectedValueOnce(new Error('redis init failed'));
       const evalCallsBeforeInit = redis.eval.mock.calls.length;
-      const mirror2 = await getStreamResumeMirror({
-        resumeRequestHeaderValue: 'true',
-        generationToken: 'round-2-token',
-        teamId,
-        ...appSource,
-        chatId
-      });
-      expect(mirror2).toBeUndefined();
+      const mirror2 = legacyStreamResumeCache.createMirror(
+        { teamId, ...appSource, chatId },
+        { ownerToken: 'round-2-token' }
+      );
+      expect(await mirror2.ready).toBe(false);
       expect(redis.eval.mock.calls.length).toBe(evalCallsBeforeInit + 1);
 
       const resumePromise = invokeStreamingHandler(
@@ -1390,182 +1435,487 @@ describe('stream resume api', () => {
   });
 });
 
-describe('stream resume helpers', () => {
+describe('stream resume via WorkflowStreamMux (runId lease)', () => {
+  const createMuxAuthResult = (
+    overrides: Partial<Awaited<ReturnType<typeof authChatTargetCrud>>> = {}
+  ): Awaited<ReturnType<typeof authChatTargetCrud>> => ({
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: appId,
+    teamId,
+    tmbId: '507f1f77bcf86cd799439013',
+    uid: '507f1f77bcf86cd799439013',
+    isRoot: false,
+    canWrite: true,
+    authType: AuthUserTypeEnum.token,
+    ...chatSourceResponseOptions[ChatSourceTypeEnum.app],
+    ...overrides
+  });
+
+  const startMuxResume = (
+    authOverrides: Partial<Awaited<ReturnType<typeof authChatTargetCrud>>> = {}
+  ) => {
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce(createMuxAuthResult(authOverrides));
+    const liveReady = Promise.withResolvers<void>();
+    const liveMarker = `event: ${StreamResumePhaseEvent}\ndata: ${StreamResumePhaseEnum.live}`;
+    const promise = invokeStreamingHandler(
+      { teamId, appId, chatId },
+      {
+        headers: { accept: 'text/event-stream' },
+        onWrite: (chunk) => {
+          if (chunk.includes(liveMarker)) {
+            liveReady.resolve();
+          }
+        }
+      }
+    );
+    return { promise, liveReady: liveReady.promise };
+  };
+
   beforeEach(async () => {
     vi.clearAllMocks();
+    await resetWorkflowStreamMuxForTest();
+    const redis = getRedisRuntime().getCommandConnection();
+    redis.call = originalMockRedisCall;
+    redis.duplicate = originalMockRedisDuplicate;
+    await redis.flushdb();
     chatMocks.overrides.existsByScope = chatMocks.existsByScope;
     chatMocks.overrides.markAsRead = chatMocks.markAsRead;
-
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    await redis.flushdb();
-    redis.call = vi.fn(async () => '1-0');
+    chatMocks.existsByScope.mockResolvedValue(true);
+    chatMocks.markAsRead.mockResolvedValue(true);
+    vi.mocked(getChatItemResponseData).mockResolvedValue([]);
+    vi.mocked(authChatTargetCrud).mockResolvedValue(createMuxAuthResult());
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    resetStreamResumeMirrorGuardForTest();
+  afterEach(async () => {
+    await resetWorkflowStreamMuxForTest();
   });
 
-  it('should mirror raw response writes to redis stream in order and throttle ttl refreshes', async () => {
-    vi.useFakeTimers();
-    try {
-      const redis = getRedisRuntime().getCommandConnection() as any;
-      redis.eval.mockClear?.();
+  it('replays history then streams live events via WorkflowStreamMux without DEL, supporting concurrent tabs and dynamic moderation stripping', async () => {
+    const runId = 'run-mux-1';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
 
-      const mirror = mirrorChatStream({
-        teamId,
-        ...appSource,
-        chatId
-      });
+    let leaseActive = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      leaseActive
+        ? { status: ChatGenerateStatusEnum.generating, token: 'worker-token-2', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
 
-      await mirror.enqueueRaw('event: answer\n');
-      await mirror.enqueueRaw('data: hello\n\n');
-
-      await mirror.flush();
-
-      const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
-      const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
-      const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
-
-      expect(redis._storage.getStreamEntries(rawStream).map(([, fields]: any) => fields)).toEqual([
-        ['raw', 'event: answer\n', 'token', expect.any(String)],
-        ['raw', 'data: hello\n\n', 'token', expect.any(String)]
-      ]);
-      const activeAfterFirst = JSON.parse((await redis.get(rawActive)) ?? '{}');
-      expect(activeAfterFirst).toEqual({
-        updatedAt: expect.any(Number),
-        token: expect.any(String)
-      });
-      // 第 1 次写入触发 touch（args[2]='1'），紧邻的第 2 次写入被节流（args[2]='0'）
-      const appendCalls = redis.eval.mock.calls.filter(([script]: [string]) =>
-        script.includes('redis.call("XADD", KEYS[2]')
-      );
-      expect(appendCalls).toHaveLength(2);
-      expect(appendCalls[0]?.[6]).toBe('1');
-      expect(appendCalls[1]?.[6]).toBe('0');
-
-      vi.advanceTimersByTime(STREAM_RESUME_TTL_TOUCH_INTERVAL_MS);
-      await mirror.enqueueRaw('event: done\ndata: [DONE]\n\n');
-      await mirror.flush();
-
-      const appendCallsAfterTick = redis.eval.mock.calls.filter(([script]: [string]) =>
-        script.includes('redis.call("XADD", KEYS[2]')
-      );
-      expect(appendCallsAfterTick).toHaveLength(3);
-      expect(appendCallsAfterTick[2]?.[6]).toBe('1');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('should set short ttl after shrinkTTLAfterComplete', async () => {
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
-    const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
-    const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
-    const mirror = mirrorChatStream({ teamId, ...appSource, chatId });
-    await mirror.enqueueRaw('data: x\n\n');
-    await mirror.flush();
-    await mirror.shrinkTTLAfterComplete();
-    expect(await redis.ttl(rawStream)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
-    expect(await redis.ttl(rawActive)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
-  });
-
-  it('should clear old redis mirror when mirror starts (before first chunk)', async () => {
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    const { keyOfStream } = getStreamResumeRedisKeys({
-      teamId,
-      ...appSource,
-      chatId
-    });
-    const rawStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
-
-    await redis.set(rawStream, 'legacy');
-
-    const mirror = mirrorChatStream({
-      teamId,
-      ...appSource,
-      chatId
-    });
-
-    await mirror.flush();
-
-    expect(await redis.get(rawStream)).toBeFalsy();
-    expect(redis._storage.getStreamEntries(rawStream)).toEqual([]);
-  });
-
-  it('uses the fixed system defaults for stream recovery', () => {
-    expect(getStreamResumeTtlSeconds()).toBe(300);
-    expect(getStreamResumePostCompleteTtlSeconds()).toBe(30);
-    expect(getStreamResumeRedisMaxmemoryRatio()).toBe(0.5);
-  });
-
-  it('caches memory pressure for five seconds and blocks at the fixed 50% watermark', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.info = vi.fn().mockResolvedValue('used_memory:49\r\nmaxmemory:100\r\n');
-    const request = { resumeRequestHeaderValue: '1', teamId, ...appSource, chatId };
-
-    expect(await getStreamResumeMirror(request)).toBeDefined();
-    redis.info.mockResolvedValue('used_memory:50\r\nmaxmemory:100\r\n');
-    vi.advanceTimersByTime(4_999);
-    expect(await getStreamResumeMirror(request)).toBeDefined();
-    expect(redis.info).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(1);
-    expect(await getStreamResumeMirror(request)).toBeUndefined();
-    expect(redis.info).toHaveBeenCalledTimes(2);
-  });
-
-  it('should require the opt-in header before creating a mirror', async () => {
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.info = vi.fn().mockResolvedValue('used_memory:10\r\nmaxmemory:100\r\n');
-
-    const withoutHeader = await getStreamResumeMirror({
-      resumeRequestHeaderValue: undefined,
-      teamId,
-      ...appSource,
-      chatId
-    });
-    const withHeader = await getStreamResumeMirror({
-      resumeRequestHeaderValue: '1',
-      teamId,
-      ...appSource,
-      chatId
-    });
-
-    expect(withoutHeader).toBeUndefined();
-    expect(withHeader).toBeDefined();
-    expect(redis.info).toHaveBeenCalledTimes(1);
-  });
-
-  it('should skip creating a mirror when redis memory usage crosses the watermark', async () => {
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    const usedMemory = Math.ceil(getStreamResumeRedisMaxmemoryRatio() * 100) + 1;
-    redis.set.mockClear?.();
-    redis.info = vi.fn().mockResolvedValue(`used_memory:${usedMemory}\r\nmaxmemory:100\r\n`);
-
-    const mirror = await getStreamResumeMirror({
-      resumeRequestHeaderValue: 'true',
-      teamId,
-      ...appSource,
-      chatId
-    });
-
-    expect(mirror).toBeUndefined();
-    expect(redis.info).toHaveBeenCalledTimes(1);
-    expect(redis.set).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${getStreamResumeRedisKeys({ teamId, ...appSource, chatId }).keyOfUnavailable}`,
-      JSON.stringify({
-        reason: StreamResumeUnavailableReasonEnum.memoryPressure
+    await writer.emitStarted();
+    writer.writeSse({
+      event: 'flowNodeResponse',
+      data: JSON.stringify({
+        nodeId: 'n1',
+        moduleName: 'LLM',
+        moderationRecords: [{ stage: 'output', verdict: 'block' }]
       }),
-      'PX',
-      getStreamResumeTtlSeconds() * 1000
+      immediate: true
+    });
+    await writer.flush();
+
+    const adminTab = startMuxResume({ canWrite: true });
+    const guestTab = startMuxResume({ canWrite: false });
+
+    // 确定性等待两路均完成 SUBSCRIBE + XRANGE 追平并切入 live 阶段，不依赖固定 setTimeout
+    await Promise.all([adminTab.liveReady, guestTab.liveReady]);
+
+    writer.writeSse({ event: 'answer', data: '{"delta":"live"}', immediate: true });
+    await writer.flush();
+    leaseActive = false;
+    await writer.finish({ status: 'completed', doneEvent: 'answer' });
+
+    const [adminRes, guestRes] = await Promise.all([adminTab.promise, guestTab.promise]);
+    const adminBody = adminRes.chunks.join('');
+    const guestBody = guestRes.chunks.join('');
+
+    expect(adminBody).toContain(
+      `event: ${StreamResumePhaseEvent}\ndata: ${StreamResumePhaseEnum.catchup}`
+    );
+    expect(adminBody).toContain(
+      `event: ${StreamResumePhaseEvent}\ndata: ${StreamResumePhaseEnum.live}`
+    );
+    expect(adminBody).toContain('"moderationRecords"');
+    expect(adminBody).toContain('{"delta":"live"}');
+    expect(adminBody).toContain('data: [DONE]');
+
+    // 无写权限订阅者动态剥离 moderationRecords，且不删流、不影响管理员标签页
+    expect(guestBody).not.toContain('"moderationRecords"');
+    expect(guestBody).toContain('{"delta":"live"}');
+    expect(guestBody).toContain('data: [DONE]');
+
+    // 读者永不 DEL Stream key（仍留存至 30s TTL 自然过期）
+    const redis = getRedisRuntime().getCommandConnection();
+    expect(await redis.exists(`${FASTGPT_REDIS_PREFIX}wf:stream:${runId}:${epoch}`)).toBe(1);
+    expect(
+      await redis.ttl(`${FASTGPT_REDIS_PREFIX}wf:stream:${runId}:${epoch}`)
+    ).toBeLessThanOrEqual(30);
+  });
+
+  it('does not treat Worker CAS lease ownerId/token transition as roundChanged when runId remains identical', async () => {
+    const runId = 'run-cas-rotate';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+
+    let token = 'http-token-1';
+    let generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token, runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+
+    await writer.emitStarted();
+
+    const resume = startMuxResume();
+    await resume.liveReady;
+
+    // Worker CAS 接管租约后继续流式推送并释放租约
+    token = 'worker-token-2';
+    writer.writeSse({ event: 'answer', data: '{"delta":"after-takeover"}', immediate: true });
+    await writer.flush();
+    generating = false;
+    await writer.finish({ status: 'completed', doneEvent: 'answer' });
+
+    const { chunks, res } = await resume.promise;
+    const body = chunks.join('');
+    expect(body).toContain('{"delta":"after-takeover"}');
+    expect(body).toContain('data: [DONE]');
+    expect(body).not.toContain(`event: ${StreamResumeCompletedEvent}`);
+    expect(res.end).toHaveBeenCalledOnce();
+  });
+
+  it('backfills DB flowResponses on terminal frame with subscriber permission filtering', async () => {
+    const runId = 'run-backfill-flow';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+
+    let generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-backfill', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+    vi.mocked(getChatItemResponseData).mockResolvedValueOnce([
+      {
+        id: 'node-1',
+        nodeId: 'n1',
+        moduleName: 'LLM',
+        moduleType: FlowNodeTypeEnum.chatNode,
+        moderationRecords: [{ stage: 'output', verdict: 'block' }]
+      } as Awaited<ReturnType<typeof getChatItemResponseData>>[number]
+    ]);
+
+    await writer.emitStarted();
+    const resume = startMuxResume({ canWrite: false, showCite: true });
+    await resume.liveReady;
+
+    generating = false;
+    await writer.finish({
+      status: 'completed',
+      doneEvent: 'answer',
+      shouldBackfillFlowResponses: true,
+      responseChatItemId: 'resp-backfill-1'
+    });
+
+    const { chunks } = await resume.promise;
+    const body = chunks.join('');
+    expect(getChatItemResponseData).toHaveBeenCalledWith({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chatId,
+      chatItemDataId: 'resp-backfill-1'
+    });
+    expect(body).toContain('event: flowResponses\n');
+    expect(body).not.toContain('moderationRecords');
+    expect(body.indexOf('event: flowResponses')).toBeLessThan(body.indexOf('data: [DONE]'));
+  });
+
+  it('sanitizes terminal error frames through sseErrRes instead of leaking raw error text', async () => {
+    const runId = 'run-sanitized-err';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+
+    let generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-err', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+
+    await writer.emitStarted();
+    const resume = startMuxResume();
+    await resume.liveReady;
+
+    generating = false;
+    await writer.finish({
+      status: 'error',
+      error: {
+        code: 400,
+        httpStatus: 400,
+        statusText: 'error',
+        message: 'Invalid model API key',
+        isUserError: true
+      }
+    });
+
+    await resume.promise;
+    expect(sseErrRes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        code: 400,
+        httpStatus: 400,
+        message: 'Invalid model API key'
+      })
     );
   });
 
-  it('should parse truthy stream resume request headers', () => {
-    expect(isStreamResumeMirrorRequested('YES')).toBe(true);
-    expect(isStreamResumeMirrorRequested('0')).toBe(false);
+  it('waits for lease release and emits StreamResumeCompletedEvent for non-streaming runs and unavailable markers', async () => {
+    // 1. streamResumeEnabled === false (non-streaming request)
+    let pollCount = 0;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+      pollCount += 1;
+      return pollCount === 1
+        ? {
+            status: ChatGenerateStatusEnum.generating,
+            token: 'tok-nonstream',
+            streamResumeEnabled: false
+          }
+        : { status: ChatGenerateStatusEnum.done };
+    });
+    vi.mocked(getChatItems).mockResolvedValue({
+      histories: [
+        {
+          dataId: 'ai-nonstream',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'non-stream-answer' } }],
+          time: new Date('2026-04-07T12:05:00.000Z')
+        }
+      ],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false
+    } as Awaited<ReturnType<typeof getChatItems>>);
+
+    const nonStreamRes = await invokeStreamingHandler(
+      { teamId, appId, chatId },
+      { headers: { accept: 'text/event-stream' } }
+    );
+    const nonStreamBody = nonStreamRes.chunks.join('');
+    expect(nonStreamBody).toContain(`event: ${StreamResumeCompletedEvent}`);
+    expect(nonStreamBody).toContain('non-stream-answer');
+    expect(nonStreamBody).toContain('data: [DONE]');
+
+    // 2. auxiliary generation marked unavailable (memoryPressure) while lease has runId
+    await legacyStreamResumeCache.setUnavailable(
+      { teamId, ...appSource, chatId },
+      { reason: StreamResumeUnavailableReasonEnum.memoryPressure, token: 'tok-mem' }
+    );
+    let memPollCount = 0;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+      memPollCount += 1;
+      return memPollCount === 1
+        ? {
+            status: ChatGenerateStatusEnum.generating,
+            token: 'tok-mem',
+            runId: 'run-mem-pressure',
+            epoch: 1
+          }
+        : { status: ChatGenerateStatusEnum.done };
+    });
+
+    const memRes = await invokeStreamingHandler(
+      { teamId, appId, chatId },
+      { headers: { accept: 'text/event-stream' } }
+    );
+    const memBody = memRes.chunks.join('');
+    expect(memBody).toContain(
+      `event: ${StreamResumePhaseEvent}\ndata: ${StreamResumePhaseEnum.catchup}`
+    );
+    expect(memBody).toContain(`event: ${StreamResumeUnavailableEvent}`);
+    expect(memBody).toContain(StreamResumeUnavailableReasonEnum.memoryPressure);
+    expect(memBody).toContain(`event: ${StreamResumeCompletedEvent}`);
+    expect(memBody).toContain('data: [DONE]');
+    expect(memRes.res.end).toHaveBeenCalledOnce();
   });
+
+  it('ignores tokenless stale unavailable markers when lease carries a round token, and preserves workflowTool responseAllData on outLink backfill', async () => {
+    // 1. Stale tokenless unavailable key MUST NOT block a new round that carries a lease token
+    await legacyStreamResumeCache.setUnavailable(
+      { teamId, ...appSource, chatId },
+      { reason: StreamResumeUnavailableReasonEnum.memoryPressure }
+    );
+    const runId = 'run-ignore-stale-unavail';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+    let generating = true;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () =>
+      generating
+        ? { status: ChatGenerateStatusEnum.generating, token: 'fresh-tok-1', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done }
+    );
+    chatMocks.appOverrides.findTypeById = vi.fn().mockResolvedValue(AppTypeEnum.workflowTool);
+    vi.mocked(getChatItemResponseData).mockResolvedValueOnce([
+      {
+        id: 'plugin-node-1',
+        nodeId: 'pn1',
+        moduleName: 'PluginStep',
+        moduleType: FlowNodeTypeEnum.code,
+        customOutputs: { secretInternalStep: 'preserved-for-workflowTool' }
+      } as Awaited<ReturnType<typeof getChatItemResponseData>>[number]
+    ]);
+
+    await writer.emitStarted();
+    const resume = startMuxResume({
+      canWrite: false,
+      showCite: true,
+      authType: AuthUserTypeEnum.outLink
+    });
+    await resume.liveReady;
+
+    generating = false;
+    await writer.finish({
+      status: 'completed',
+      doneEvent: 'answer',
+      shouldBackfillFlowResponses: true,
+      responseChatItemId: 'resp-plugin-1'
+    });
+
+    const { chunks } = await resume.promise;
+    const body = chunks.join('');
+    expect(body).not.toContain(`event: ${StreamResumeUnavailableEvent}`);
+    expect(body).toContain('event: flowResponses\n');
+    expect(body).toContain('preserved-for-workflowTool');
+    expect(body).toContain('data: [DONE]');
+  });
+
+  it('recovers cleanly from >256-frame multi-page catchup backpressure without overflowing, deadlocking, or emitting premature live phase', async () => {
+    const runId = 'run-resume-multipage-bp';
+    const epoch = 1;
+    const writer = new WorkflowStreamWriter({ runId, epoch, batchIntervalMs: 0 });
+
+    let leaseChecks = 0;
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+      leaseChecks += 1;
+      // First check sees active lease (enters Mux catchup); post-terminal release poll sees done
+      return leaseChecks === 1
+        ? { status: ChatGenerateStatusEnum.generating, token: 'tok-bp', runId, epoch }
+        : { status: ChatGenerateStatusEnum.done };
+    });
+
+    // Pre-populate 320 frames (> WORKFLOW_STREAM_SUBSCRIBER_MAX_QUEUED_FRAMES = 256, 4 XRANGE pages) + terminal
+    await writer.emitStarted();
+    for (let i = 1; i <= 320; i++) {
+      writer.writeSse({
+        event: 'answer',
+        data: JSON.stringify({ chunk: i }),
+        immediate: true
+      });
+      await writer.flush();
+    }
+    await writer.finish({ status: 'completed', doneEvent: 'answer' });
+
+    // Trigger backpressure every 25 writes and emit 'drain' asynchronously via setImmediate
+    // (slower than Redis XRANGE loop) to verify pause-aware catchup never hits 256-frame overflow.
+    let writeCount = 0;
+    let drainCount = 0;
+    expect(getWorkflowStreamMux()).toBeDefined();
+
+    const { chunks, res } = await invokeStreamingHandler(
+      { teamId, appId, chatId },
+      {
+        headers: { accept: 'text/event-stream' },
+        onWriteReturn: (_chunk, emitDrain) => {
+          writeCount += 1;
+          if (writeCount % 25 === 0) {
+            setImmediate(() => {
+              drainCount += 1;
+              emitDrain();
+            });
+            return false;
+          }
+          return true;
+        }
+      }
+    );
+
+    const body = chunks.join('');
+    expect(drainCount).toBeGreaterThanOrEqual(10);
+    expect(body).toContain('{"chunk":1}');
+    expect(body).toContain('{"chunk":320}');
+    expect(body).toContain('data: [DONE]');
+    expect(body).not.toContain(`event: ${StreamResumeUnavailableEvent}`);
+    // Stream already reached terminal during catchup → MUST NOT emit spurious resumePhase: live!
+    expect(body).not.toContain(
+      `event: ${StreamResumePhaseEvent}\ndata: ${StreamResumePhaseEnum.live}`
+    );
+    expect(res.end).toHaveBeenCalledOnce();
+  });
+
+  it.each(['overflow', 'gap', 'truncated'] as const)(
+    'falls back to StreamResumeUnavailableEvent and DB completion instead of silent truncation on %s',
+    async (mode) => {
+      const runId = `run-resume-fallback-${mode}`;
+      const epoch = 1;
+      let leasePoll = 0;
+      vi.mocked(getChatGenerationLeaseState).mockImplementation(async () => {
+        leasePoll += 1;
+        return leasePoll <= 2
+          ? { status: ChatGenerateStatusEnum.generating, token: `tok-${mode}`, runId, epoch }
+          : { status: ChatGenerateStatusEnum.done };
+      });
+      vi.mocked(getChatItems).mockResolvedValue({
+        histories: [
+          {
+            dataId: `ai-${mode}-complete`,
+            obj: ChatRoleEnum.AI,
+            value: [{ text: { content: `full-answer-from-db-after-${mode}` } }],
+            time: new Date('2026-04-07T12:10:00.000Z')
+          }
+        ],
+        total: 1,
+        hasMorePrev: false,
+        hasMoreNext: false
+      } as Awaited<ReturnType<typeof getChatItems>>);
+
+      const mux = getWorkflowStreamMux();
+      const subscribeSpy = vi.spyOn(mux, 'subscribe').mockImplementationOnce(async (opts) => {
+        const handle = {
+          pause: vi.fn(),
+          resume: vi.fn(),
+          unsubscribe: vi.fn().mockResolvedValue(undefined)
+        };
+        opts.onSubscription?.(handle);
+        if (mode === 'overflow') {
+          opts.onOverflow?.();
+        } else if (mode === 'gap') {
+          opts.onGap?.({ expectedSeq: 0, actualSeq: 182 });
+        } else {
+          opts.onFrame({
+            id: '1-0',
+            seq: 0,
+            kind: 'terminal',
+            payload: { status: 'completed', doneEvent: 'answer', truncated: true }
+          });
+        }
+        return handle;
+      });
+
+      try {
+        const { chunks, res } = await invokeStreamingHandler(
+          { teamId, appId, chatId },
+          { headers: { accept: 'text/event-stream' } }
+        );
+        const body = chunks.join('');
+        expect(body).toContain(`event: ${StreamResumeUnavailableEvent}`);
+        expect(body).toContain(StreamResumeUnavailableReasonEnum.mirrorUnavailable);
+        expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+        expect(body).toContain(`full-answer-from-db-after-${mode}`);
+        expect(body).toContain('data: [DONE]');
+        expect(res.end).toHaveBeenCalledOnce();
+      } finally {
+        subscribeSpy.mockRestore();
+      }
+    }
+  );
 });

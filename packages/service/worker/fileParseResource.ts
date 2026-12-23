@@ -7,7 +7,8 @@ const FILE_PARSE_MEMORY_RESERVE_RATIO = 0.25;
 const FILE_PARSE_MIN_MEMORY_RESERVE_BYTES = 256 * MIB;
 const FILE_PARSE_MAX_MEMORY_RESERVE_BYTES = GIB;
 
-const lightweightExtensions = new Set(['txt', 'md', 'csv']);
+const lightweightExtensions = new Set(['csv']);
+const plainTextExtensions = new Set(['txt', 'md']);
 const documentExtensions = new Set(['doc', 'wps', 'docm', 'rtf', 'odt']);
 const presentationExtensions = new Set([
   'docx',
@@ -100,6 +101,9 @@ export const getFileParseMemoryRule = (extension: string): FileParseMemoryRule =
 
   if (lightweightExtensions.has(normalizedExtension)) {
     return { baseBytes: 32 * MIB, multiplier: 1.5 };
+  }
+  if (plainTextExtensions.has(normalizedExtension)) {
+    return { baseBytes: 32 * MIB, multiplier: 5 };
   }
   if (normalizedExtension === 'html') {
     return { baseBytes: 32 * MIB, multiplier: 2 };

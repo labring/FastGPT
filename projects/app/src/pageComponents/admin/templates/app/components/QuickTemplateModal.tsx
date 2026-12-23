@@ -34,7 +34,8 @@ const QuickTemplateModal = ({
 
     templates.forEach((template) => {
       if (template.isQuickTemplate) {
-        initialState[template.type].push(template.templateId);
+        // 保留当前界面未展示类型（含未知类型）的快捷模板配置，避免崩溃或在保存时误清空。
+        (initialState[template.type] ??= []).push(template.templateId);
       }
     });
 

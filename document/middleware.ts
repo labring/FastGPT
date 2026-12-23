@@ -1,6 +1,10 @@
 import { createI18nMiddleware } from 'fumadocs-core/i18n';
 import { defaultHomePath, i18n } from '@/lib/i18n';
-import { getFastGPTDocsOriginForLocale, resolveDocsSiteVariant } from '@/lib/docs-locale';
+import {
+  DOCS_INDEXNOW_KEYS,
+  getFastGPTDocsOriginForLocale,
+  resolveDocsSiteVariant
+} from '@/lib/docs-locale';
 import docLastModifiedData from '@/data/doc-last-modified.json';
 import { type NextRequest, NextResponse } from 'next/server';
 
@@ -152,7 +156,8 @@ const exactMap: Record<string, string> = {
   '/guide/plugins/design_plugin': '/plugin/intro',
   '/guide/plugins/dev_system_tool': '/plugin/system-tool-development',
   '/guide/build/tools/system-plugins/dev_system_tool': '/plugin/system-tool-development',
-  '/guide/build/tools/system-plugins/how_to_submit_system_plugin': '/plugin/system-tool-development',
+  '/guide/build/tools/system-plugins/how_to_submit_system_plugin':
+    '/plugin/system-tool-development',
   '/guide/build/tools/system-plugins/bing_search_plugin': '/plugin/team-installation',
   '/guide/build/tools/system-plugins/doc2x_plugin_guide': '/plugin/team-installation',
   '/guide/build/tools/system-plugins/google_search_plugin_guide': '/plugin/team-installation',
@@ -321,6 +326,7 @@ const PRODUCTION_HOST_LOCALES: Record<string, 'zh-CN' | 'en'> = {
   'doc.tryfastgpt.ai': 'en'
 };
 const CANONICAL_PRODUCTION_HOSTS = new Set(['doc.fastgpt.cn', 'doc.fastgpt.io']);
+const KNOWN_INDEXNOW_PATHS = new Set(Object.values(DOCS_INDEXNOW_KEYS).map((key) => `/${key}.txt`));
 
 function resolveContainerOwnerLocale(): 'zh-CN' | 'en' | undefined {
   const variant = resolveDocsSiteVariant({
@@ -508,6 +514,45 @@ export default function middleware(request: NextRequest) {
   const ownerLocale = hostLocale ?? resolveContainerOwnerLocale();
   const isOwnerMode = ownerLocale !== undefined;
 
+  // Serve the active canonical host's isolated IndexNow key only when both build variant and Host match.
+  if (KNOWN_INDEXNOW_PATHS.has(pathname)) {
+    const containerLocale = resolveContainerOwnerLocale();
+    const expectedHost =
+      containerLocale === 'zh-CN'
+        ? 'doc.fastgpt.cn'
+        : containerLocale === 'en'
+          ? 'doc.fastgpt.io'
+          : undefined;
+    const expectedKey =
+      containerLocale === 'zh-CN'
+        ? DOCS_INDEXNOW_KEYS.cn
+        : containerLocale === 'en'
+          ? DOCS_INDEXNOW_KEYS.io
+          : undefined;
+
+    if (
+      expectedHost !== undefined &&
+      expectedKey !== undefined &&
+      host === expectedHost &&
+      pathname === `/${expectedKey}.txt`
+    ) {
+      return new NextResponse(expectedKey, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600, stale-while-revalidate=86400'
+        }
+      });
+    }
+    return new NextResponse('Not Found', {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=0, must-revalidate'
+      }
+    });
+  }
+
   // Redirect root discovery and search index endpoints on legacy domains to their canonical owner host,
   // while passing canonical and preview root endpoints straight through untouched.
   if (
@@ -515,9 +560,7 @@ export default function middleware(request: NextRequest) {
       pathname
     )
   ) {
-    const canonicalRootPath = /^\/static\.json/i.test(pathname)
-      ? pathname
-      : pathname.toLowerCase();
+    const canonicalRootPath = /^\/static\.json/i.test(pathname) ? pathname : pathname.toLowerCase();
     if (isLegacyProductionHost && hostLocale !== undefined) {
       return permanentRedirect(
         createRootRedirectUrl({
@@ -623,10 +666,7 @@ export default function middleware(request: NextRequest) {
       !isOwnerMode &&
       (!hasLangPrefix || hasLegacyLocalePrefix || hasDocsPrefix || mappedBase !== rawBase);
 
-    if (
-      requiresOwnerMdRedirect ||
-      requiresPreviewMdRedirect
-    ) {
+    if (requiresOwnerMdRedirect || requiresPreviewMdRedirect) {
       return permanentRedirect(
         createRedirectUrl({ target: `${mappedBase}.md`, request, lang, ownerLocale })
       );
@@ -659,17 +699,14 @@ export default function middleware(request: NextRequest) {
       const requestHeaders = new Headers(request.headers);
       requestHeaders.set('x-pathname', pathname);
       return applyDiscoveryHeaders({
-        response: NextResponse.rewrite(
-          createRewriteUrl(`/${ownerLocale}${finalPath}`, request),
-          { request: { headers: requestHeaders } }
-        ),
+        response: NextResponse.rewrite(createRewriteUrl(`/${ownerLocale}${finalPath}`, request), {
+          request: { headers: requestHeaders }
+        }),
         lang: ownerLocale,
         isOwnerMode: true
       });
     }
-    return permanentRedirect(
-      createRedirectUrl({ target: finalPath, request, lang, ownerLocale })
-    );
+    return permanentRedirect(createRedirectUrl({ target: finalPath, request, lang, ownerLocale }));
   }
 
   // Non-/docs paths still consult the same maps so that direct hits on old
@@ -694,13 +731,8 @@ export default function middleware(request: NextRequest) {
       (hasLangPrefix || hasLegacyLocalePrefix || mapped !== pathWithoutLang) &&
       knownSlugsByLocale[ownerLocale].has(mapped);
 
-    if (
-      requiresCrossHostRedirect ||
-      requiresSameHostRedirect
-    ) {
-      return permanentRedirect(
-        createRedirectUrl({ target: mapped, request, lang, ownerLocale })
-      );
+    if (requiresCrossHostRedirect || requiresSameHostRedirect) {
+      return permanentRedirect(createRedirectUrl({ target: mapped, request, lang, ownerLocale }));
     }
 
     if (prefersMarkdown) {

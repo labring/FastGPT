@@ -244,11 +244,12 @@ describe('ParentIdSchema', () => {
       expect(ParentIdSchema.parse(validHex)).toBe(validHex);
     });
 
-    it('24-char uppercase / mixed-case hex string', () => {
+    it('24-char uppercase / mixed-case hex string (normalized to lowercase)', () => {
       const upper = 'ABCDEF0123456789ABCDEF01';
       const mixed = 'AbCdEf0123456789abcdef01';
-      expect(ParentIdSchema.parse(upper)).toBe(upper);
-      expect(ParentIdSchema.parse(mixed)).toBe(mixed);
+      const lower = 'abcdef0123456789abcdef01';
+      expect(ParentIdSchema.parse(upper)).toBe(lower);
+      expect(ParentIdSchema.parse(mixed)).toBe(lower);
     });
 
     it('empty string (root sentinel)', () => {

@@ -18,15 +18,16 @@ import {
   normalizeLegacyMcpHeaderSecret
 } from '../../../app/mcp';
 import { getSecretValue } from '../../../../common/secret/utils';
-import { resolveToolInputValues } from '../../../app/tool/secretConfig';
+import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
-import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import type { HttpToolConfigReadType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
+import { getOptionalToolInput } from '../utils/toolInput';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
 import {
   getWorkflowContext,
@@ -37,7 +38,7 @@ import {
 import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
-  HttpToolSetRuntimeConfigSchema,
+  HttpToolSetRuntimeConfigReadSchema,
   McpToolSetRuntimeConfigSchema
 } from '@fastgpt/global/core/workflow/type/node';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../resource/service';
@@ -54,6 +55,7 @@ import { prepareSystemToolInvoke } from '../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getWorkflowAppId } from '../utils/source';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '../../../plugin/teamPluginPolicy';
@@ -62,17 +64,12 @@ import {
   projectPluginModelContent
 } from '../ai/agentLoopCore/domain/toolContent';
 
-type SystemInputConfigType = {
-  type: SystemToolSecretInputTypeEnum;
-  value: StoreSecretValueType;
-};
-
 export const isPluginAnswerType = (type: string): type is 'answer' | 'fastAnswer' =>
   type === 'answer' || type === 'fastAnswer';
 
 type RunToolProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.toolData]?: McpToolDataType;
-  [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
+  [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
   [key: string]: any;
 }>;
 
@@ -101,7 +98,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
   const appId = getWorkflowAppId(runningAppInfo);
 
   const systemToolId = toolConfig?.systemTool?.toolId;
-  let toolInput: Record<string, any> = {};
+  let toolInput: Record<string, any> | undefined;
   /** MCP 执行失败通过 isError 返回，保留原结果供详情和模型读取，不构造重复的 rawError。 */
   const isStopping = () => isWorkflowStopping(workflowContext);
   const getMcpResponse = (result: any): RunToolResponse => {
@@ -113,7 +110,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       data: { [NodeOutputKeyEnum.rawResponse]: result },
       ...(errorText !== undefined ? { error: { [NodeOutputKeyEnum.errorText]: errorText } } : {}),
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(toolInput),
         toolRes: result,
         moduleLogo: avatar,
         ...(errorText !== undefined ? { errorText } : {})
@@ -169,7 +166,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     headerSecret,
     customHeaders
   }: {
-    tool: HttpToolConfigType;
+    tool: HttpToolConfigReadType;
     apiSchemaStr?: string;
     baseUrl?: string;
     headerSecret?: StoreSecretValueType | null;
@@ -207,7 +204,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       return getNodeErrResponse({
         error: errorMsg,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          toolInput,
+          ...getOptionalToolInput(toolInput),
           toolRes: errorMsg,
           moduleLogo: avatar
         }
@@ -217,7 +214,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return {
       data: { [NodeOutputKeyEnum.rawResponse]: data, ...(typeof data === 'object' ? data : {}) },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(toolInput),
         toolRes: data,
         moduleLogo: avatar
       },
@@ -240,6 +237,12 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     source: string;
     toolId: string;
   }) => {
+    if (isDebugToolSource(source)) {
+      return assertDebugToolSourceAccess({
+        tmbId: String(runningUserInfo.tmbId),
+        source
+      });
+    }
     if (!isTeamPluginSource(source)) return source;
 
     await assertTeamPluginSourceAccess({
@@ -279,29 +282,25 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const toolDetail = await systemToolRepo.getSystemToolDetail({
         pluginId: toolConfig.systemTool.toolId,
-        source: toolSource,
+        source: runtimeToolSource,
         version: tool.version ?? version,
         fallbackLatestVersion: true
       });
       const inputList = jsonSchema2SecretInput({ jsonSchema: toolDetail.secretSchema });
 
-      const inputConfigParams = await (async () => {
-        switch (params.system_input_config?.type) {
-          case SystemToolSecretInputTypeEnum.team:
-            return Promise.reject(new Error('This is not supported yet'));
-          case SystemToolSecretInputTypeEnum.manual:
-            const val = params.system_input_config.value || {};
-            return resolveToolInputValues({
-              value: val,
-              inputList,
-              resolveReference
-            });
-          case SystemToolSecretInputTypeEnum.system:
-          default:
-            if (isDebugToolSource(runtimeToolSource)) return {};
-            return tool.secretsVal ?? {};
-        }
-      })();
+      const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
+        systemInputConfig: params.system_input_config,
+        teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
+        toolId: toolConfig.systemTool.toolId,
+        runtimeToolSource,
+        toolSecretsVal: tool.secretsVal,
+        inputList,
+        resolveReference
+      });
+      const rawToolInput = Object.fromEntries(
+        Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
+      );
+      toolInput = rawToolInput;
       const boundToolInput = Object.fromEntries(
         (props.node.inputs ?? []).flatMap((input) => {
           if (
@@ -318,7 +317,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return [[input.key, input.value]];
         })
       );
-      const preparedInvoke = prepareSystemToolInvoke({
+      const preparedInvoke = await prepareSystemToolInvoke({
         appId,
         chatId,
         uId,
@@ -331,9 +330,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         permissions: tool.permissions,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
-        rawToolInput: Object.fromEntries(
-          Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
-        ),
+        rawToolInput,
         boundToolInput
       });
       toolInput = preparedInvoke.toolInput;
@@ -390,7 +387,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             [DispatchNodeResponseKeyEnum.answerText]: answerText,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              toolInput,
+              ...getOptionalToolInput(toolInput),
               moduleLogo: avatar,
               finishReason: 'close'
             }
@@ -408,7 +405,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           return {
             data: res.error,
             [DispatchNodeResponseKeyEnum.nodeResponse]: {
-              toolInput,
+              ...getOptionalToolInput(toolInput),
               toolRes: res.error,
               moduleLogo: avatar
             },
@@ -426,7 +423,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         return getNodeErrResponse({
           error: res.error,
           [DispatchNodeResponseKeyEnum.nodeResponse]: {
-            toolInput,
+            ...getOptionalToolInput(toolInput),
             error: res.error,
             moduleLogo: avatar
           }
@@ -435,9 +432,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const usagePoints = computedSystemToolUsage({
         tool,
-        useSystemKey:
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.team &&
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.manual
+        useSystemKey
       });
       props.usagePush([
         {
@@ -465,7 +460,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         data: projected.workflowResult as Record<string, any>,
         [DispatchNodeResponseKeyEnum.answerText]: answerText,
         [DispatchNodeResponseKeyEnum.nodeResponse]: {
-          toolInput,
+          ...getOptionalToolInput(toolInput),
           toolRes: projected.workflowResult,
           moduleLogo: avatar,
           totalPoints: usagePoints
@@ -534,7 +529,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         versionId: version,
         app
       });
-      const toolSetData = HttpToolSetRuntimeConfigSchema.safeParse(
+      const toolSetData = HttpToolSetRuntimeConfigReadSchema.safeParse(
         workflow.nodes[0]?.toolConfig?.httpToolSet
       ).data;
       const toolList = await getHTTPToolList(app, workflow);
@@ -543,7 +538,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       }
 
       const httpTool = getToolNameCandidates(toolName)
-        .map((name) => toolList?.find((tool: HttpToolConfigType) => tool.name === name))
+        .map((name) => toolList?.find((tool: HttpToolConfigReadType) => tool.name === name))
         .find(Boolean);
       if (!httpTool) {
         throw new Error(`HTTP tool ${toolName} not found`);
@@ -597,7 +592,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     return getNodeErrResponse({
       error,
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
-        toolInput,
+        ...getOptionalToolInput(toolInput),
         moduleLogo: avatar
       }
     });

@@ -11,12 +11,10 @@ import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/traini
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   CollectionTrainingStatusEnum,
@@ -67,9 +65,7 @@ const getDatasetCollectionsRaw = () =>
 it.skipIf(!redisUrl)(
   'retains paused QA items and indexed data after 30 days for both paused_unpaid and paused_capacity',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
+    const redis = await openTrainingQueue(redisUrl);
     vi.mocked(checkTeamAIPoints).mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
     vi.mocked(checkDatasetIndexLimit).mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
 
@@ -157,7 +153,7 @@ it.skipIf(!redisUrl)(
       vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
         teamLimitMocks.originalCheckDatasetIndexLimit!(params)
       );
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );
@@ -228,10 +224,7 @@ it.skipIf(!redisUrl)(
 it.skipIf(!redisUrl)(
   'recovers a paid pause in reconciliation after the payment wake fails',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
 
     try {
       const { scope } = await createDatasetCollectionFixture();
@@ -285,7 +278,7 @@ it.skipIf(!redisUrl)(
       ).toEqual(expect.any(String));
     } finally {
       vi.mocked(checkTeamAIPoints).mockReset();
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );
@@ -293,10 +286,7 @@ it.skipIf(!redisUrl)(
 it.skipIf(!redisUrl)(
   'resumes an unpaid document through manual retry when the balance is sufficient',
   async () => {
-    if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-    await closeRedisRuntime();
-    configureRedisRuntime({ redisUrl });
-    if (vi.isMockFunction(bullMQ.getQueue)) bullMQ.getQueue.mockRestore();
+    const redis = await openTrainingQueue(redisUrl);
 
     try {
       const { scope, root } = await createDatasetCollectionFixture();
@@ -340,7 +330,7 @@ it.skipIf(!redisUrl)(
           ?.training
       ).not.toHaveProperty('pausedAt');
     } finally {
-      await closeRedisRuntime();
+      await redis.close();
     }
   }
 );

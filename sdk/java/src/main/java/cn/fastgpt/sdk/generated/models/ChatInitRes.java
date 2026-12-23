@@ -1006,7 +1006,7 @@ public final class ChatInitRes {
     private WorkflowBuilderVariantAppChatConfigTtsConfig() {}
 
     /**
-     * 语音播报方式：关闭、浏览器播报或模型播报
+     * 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none
      * Allowed values: "none", "web", "model".
      */
     @JsonProperty("type")
@@ -2906,7 +2906,7 @@ public final class ChatInitRes {
 
     /**
      * 应用类型
-     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin".
+     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -3970,7 +3970,7 @@ public final class ChatInitRes {
     private ChatAgentHelperVariantAppChatConfigTtsConfig() {}
 
     /**
-     * 语音播报方式：关闭、浏览器播报或模型播报
+     * 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none
      * Allowed values: "none", "web", "model".
      */
     @JsonProperty("type")
@@ -5870,7 +5870,7 @@ public final class ChatInitRes {
 
     /**
      * 应用类型
-     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin".
+     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -6934,7 +6934,7 @@ public final class ChatInitRes {
     private Variant3VariantAppChatConfigTtsConfig() {}
 
     /**
-     * 语音播报方式：关闭、浏览器播报或模型播报
+     * 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none
      * Allowed values: "none", "web", "model".
      */
     @JsonProperty("type")
@@ -8834,7 +8834,7 @@ public final class ChatInitRes {
 
     /**
      * 应用类型
-     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin".
+     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -9886,7 +9886,7 @@ public final class ChatInitRes {
     private Variant4VariantAppChatConfigTtsConfig() {}
 
     /**
-     * 语音播报方式：关闭、浏览器播报或模型播报
+     * 语音播报方式：关闭、浏览器播报或模型播报；未知历史值降级为 none
      * Allowed values: "none", "web", "model".
      */
     @JsonProperty("type")
@@ -11786,7 +11786,7 @@ public final class ChatInitRes {
 
     /**
      * 应用类型
-     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin".
+     * Allowed values: "folder", "toolFolder", "simple", "chatAgent", "advanced", "plugin", "toolSet", "httpToolSet", "hidden", "tool", "httpPlugin", "unknown".
      */
     @JsonProperty("type")
     public String type() {

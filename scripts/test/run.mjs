@@ -82,7 +82,9 @@ const buildIncrementalWorkspaceCommand = ({
   scope,
   selectedTests,
   changedCoverageFiles,
-  disableCoverage = false
+  disableCoverage = false,
+  shard,
+  needsMongo
 }) => {
   const config = SCOPE_CONFIGS[scope];
   if (config === undefined) {
@@ -95,6 +97,31 @@ const buildIncrementalWorkspaceCommand = ({
       : ['--coverage.enabled=false'];
 
   return wrapWithMongoIfNeeded({
+    needsMongo: needsMongo ?? config.needsMongo,
+    command: 'pnpm',
+    args: [
+      '--dir',
+      config.dir,
+      'exec',
+      'vitest',
+      'run',
+      '-c',
+      config.configFile,
+      // 先按同一份选测列表过滤，交给 Vitest 分片。分片为空时让 CI 报错。
+      ...(shard ? [`--shard=${shard}`] : ['--passWithNoTests']),
+      ...coverageArgs,
+      ...selectedTests
+    ]
+  });
+};
+
+const buildShardedWorkspaceCommand = ({ scope, shard, disableCoverage = false }) => {
+  const config = SCOPE_CONFIGS[scope];
+  if (config === undefined) {
+    throw new Error(`Sharded execution is not supported for scope: ${scope}`);
+  }
+  const coverageArgs = disableCoverage ? ['--coverage.enabled=false'] : [];
+  return wrapWithMongoIfNeeded({
     needsMongo: config.needsMongo,
     command: 'pnpm',
     args: [
@@ -105,9 +132,8 @@ const buildIncrementalWorkspaceCommand = ({
       'run',
       '-c',
       config.configFile,
-      '--passWithNoTests',
-      ...coverageArgs,
-      ...selectedTests
+      `--shard=${shard}`,
+      ...coverageArgs
     ]
   });
 };
@@ -132,6 +158,7 @@ const readScopePlanFromFile = ({ planFileValue, scope }) => {
  *   testFilesValue?: string;
  *   coverageFilesValue?: string;
  *   noCoverageValue?: string;
+ *   shardValue?: string;
  * }} [options]
  */
 export const resolveTestPlan = ({
@@ -141,7 +168,8 @@ export const resolveTestPlan = ({
   planFileValue,
   testFilesValue,
   coverageFilesValue,
-  noCoverageValue
+  noCoverageValue,
+  shardValue
 } = {}) => {
   if (args.length > 0) {
     if (modeValue || scopeValue || planFileValue || testFilesValue) {
@@ -203,6 +231,7 @@ export const resolveTestPlan = ({
 
   // 1. 若通过测试计划文件或显式测试文件清单进入差量模式，仅针对单个 workspace 精确执行。
   const trimmedPlanFile = planFileValue?.trim();
+  const trimmedShard = shardValue?.trim();
   const explicitTestFiles = parseListValue(testFilesValue);
 
   if (trimmedPlanFile || explicitTestFiles.length > 0) {
@@ -230,7 +259,9 @@ export const resolveTestPlan = ({
             scope: targetScope,
             selectedTests: scopePlan.selectedTests,
             changedCoverageFiles: scopePlan.changedCoverageFiles ?? [],
-            disableCoverage
+            disableCoverage,
+            shard: trimmedShard,
+            needsMongo: scopePlan.needsMongo
           })
         ];
       }
@@ -241,15 +272,30 @@ export const resolveTestPlan = ({
           scope: targetScope,
           selectedTests: explicitTestFiles,
           changedCoverageFiles: parseListValue(coverageFilesValue),
+          shard: trimmedShard,
           disableCoverage
         })
       ];
     }
   }
 
+  if (trimmedShard) {
+    if (selectedWorkspaces.length !== 1 || unitScopes.includes('repo') || mode !== 'unit') {
+      throw new Error('FASTGPT_TEST_SHARD requires a single unit workspace FASTGPT_TEST_SCOPE');
+    }
+    return [
+      buildShardedWorkspaceCommand({
+        scope: selectedWorkspaces[0],
+        shard: trimmedShard,
+        disableCoverage
+      })
+    ];
+  }
+
   const plan = [];
 
-  // 2. 全量 workspace 测试仅在包含 Mongo 依赖包时启动共享 MongoMemoryReplSet。
+  // 2. 全量 workspace 测试仅在包含 Mongo 依赖包时启动共享 MongoMemoryReplSet；
+  //    纯无库多包并发执行以充分利用多核，含 Mongo 包维持 --concurrency=1 防止争抢单一测试库。
   if (selectedWorkspaces.length > 0) {
     const needsMongo = selectedWorkspaces.some(scopeRequiresMongo);
     plan.push(
@@ -261,8 +307,9 @@ export const resolveTestPlan = ({
           'turbo',
           'run',
           'test',
-          '--concurrency=1',
-          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`)
+          ...(needsMongo ? ['--concurrency=1'] : []),
+          ...selectedWorkspaces.map((scope) => `--filter=${workspaceFilters[scope]}`),
+          ...(disableCoverage ? ['--', '--coverage.enabled=false'] : [])
         ]
       })
     );
@@ -271,15 +318,7 @@ export const resolveTestPlan = ({
   if (unitScopes.includes('repo')) {
     plan.push({
       command: 'pnpm',
-      args: [
-        'exec',
-        'vitest',
-        'run',
-        '--config',
-        'vitest.config.mts',
-        '--coverage',
-        '--passWithNoTests'
-      ]
+      args: ['exec', 'vitest', 'run', '--config', 'vitest.config.mts', '--passWithNoTests']
     });
   }
 
@@ -325,7 +364,8 @@ const run = async () => {
     planFileValue: process.env.FASTGPT_TEST_PLAN_FILE,
     testFilesValue: process.env.FASTGPT_TEST_FILES,
     coverageFilesValue: process.env.FASTGPT_TEST_COVERAGE_FILES,
-    noCoverageValue: process.env.FASTGPT_TEST_NO_COVERAGE
+    noCoverageValue: process.env.FASTGPT_TEST_NO_COVERAGE,
+    shardValue: process.env.FASTGPT_TEST_SHARD
   });
 
   if (plan.length === 0) {

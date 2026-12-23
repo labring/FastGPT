@@ -3,12 +3,16 @@
  *
  * 集中验证有特殊规则的默认模板、诊断的最小场景和一份完整工作流。
  */
+import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
+import { createWorkflowEditor } from '@fastgpt/workflow-core/editor/runtime';
 import { describe, expect, it } from 'vitest';
 import type { Edge, Node } from '@xyflow/react';
+import type { TFunction } from 'next-i18next';
 import type {
   FlowNodeItemType,
   FlowNodeTemplateType
 } from '@fastgpt/global/core/workflow/type/node';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { CanonicalWorkflowData } from '@fastgpt/global/core/workflow/migration/schema';
 import {
   FlowNodeInputTypeEnum,
@@ -18,13 +22,13 @@ import {
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { getExecutionBranchKeys } from '@fastgpt/workflow-core/edge/validation';
 import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
-import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import { migrateStoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
 import type { WorkflowEnvironment } from '@fastgpt/global/core/workflow/editor/types';
 import { nodeTemplate2FlowNode } from '@/web/core/workflow/utils';
@@ -265,7 +269,6 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'classify|classify_question_empty|agents',
       'classify|model_required|modelId',
-      'classify|required_input_empty|modelId',
       'classify|required_input_empty|userChatInput'
     ]
   },
@@ -273,7 +276,6 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'classify|classify_question_value_empty|agents',
       'classify|model_required|modelId',
-      'classify|required_input_empty|modelId',
       'classify|required_input_empty|userChatInput'
     ]
   },
@@ -283,8 +285,7 @@ const EXPECTED_ISSUES: Record<string, { nodes: string[]; config?: string[] }> = 
     nodes: [
       'extract|context_extract_empty|extractKeys',
       'extract|model_required|modelId',
-      'extract|required_input_empty|content',
-      'extract|required_input_empty|modelId'
+      'extract|required_input_empty|content'
     ]
   },
   'code:tool_call_empty': {
@@ -983,6 +984,86 @@ describe('workflow issue rules', () => {
     runtime.dispose();
   });
 
+  it.each([
+    { value: ['', ''], missing: false },
+    { value: undefined, missing: false },
+    { value: null, missing: false },
+    { value: [], missing: false },
+    { value: [''], missing: false },
+    { value: ['', null], missing: false },
+    { value: ['start', ''], missing: true }
+  ])('手填字符串允许留空 $value', ({ value, missing }) => {
+    const store = uiWorkflow2StoreWorkflow(connectedNode(VariableUpdateNode, 'update'));
+    const canonical = migrateStoreWorkflow({ ...store, chatConfig: {} });
+    setValue({
+      canonical,
+      nodeId: 'update',
+      key: NodeInputKeyEnum.updateList,
+      value: [
+        {
+          variable: ['start', NodeOutputKeyEnum.userChatInput],
+          value,
+          valueType: WorkflowIOValueTypeEnum.string,
+          renderType: FlowNodeInputTypeEnum.input
+        }
+      ]
+    });
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const issues = runtime.getWorkflowIssues().issues.filter((issue) => issue.nodeId === 'update');
+    runtime.dispose();
+    expect(issues.map((issue) => issue.code)).toEqual(missing ? ['required_input_empty'] : []);
+  });
+
+  it.each([
+    { type: 'internal', valueType: 'number', row: { numberOperator: 'clear' }, missing: false },
+    { type: 'internal', valueType: 'arrayString', row: { arrayMode: 'clear' }, missing: false },
+    {
+      type: 'internal',
+      valueType: 'number',
+      row: { numberOperator: '=', value: ['', ''] },
+      missing: true
+    },
+    {
+      type: 'internal',
+      valueType: 'number',
+      row: { renderType: 'reference', numberOperator: 'clear' },
+      missing: true
+    },
+    { type: 'password', valueType: 'string', row: { value: ['', ''] }, missing: true },
+    { type: 'file', valueType: 'string', row: { value: ['', ''] }, missing: true },
+    {
+      type: 'internal',
+      valueType: 'any',
+      row: { valueType: 'string', value: ['', ''] },
+      missing: false
+    }
+  ])('只允许匹配目标的清空操作 %j', ({ type, valueType, row, missing }) => {
+    const store = uiWorkflow2StoreWorkflow(connectedNode(VariableUpdateNode, 'update'));
+    const canonical = migrateStoreWorkflow({
+      ...store,
+      chatConfig: {
+        variables: [{ key: 'target', label: 'Target', description: '', type, valueType }]
+      }
+    });
+    setValue({
+      canonical,
+      nodeId: 'update',
+      key: NodeInputKeyEnum.updateList,
+      value: [
+        {
+          variable: [VARIABLE_NODE_ID, 'target'],
+          valueType,
+          renderType: FlowNodeInputTypeEnum.input,
+          ...row
+        }
+      ]
+    });
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const issues = runtime.getWorkflowIssues().issues.filter((issue) => issue.nodeId === 'update');
+    runtime.dispose();
+    expect(issues.map((issue) => issue.code)).toEqual(missing ? ['required_input_empty'] : []);
+  });
+
   it.each([0, 2])('reports both missing update fields with %i rows', (rowCount) => {
     const store = uiWorkflow2StoreWorkflow(connectedNode(VariableUpdateNode, 'update'));
     const canonical = migrateStoreWorkflow({ ...store, chatConfig: {} });
@@ -1158,6 +1239,32 @@ describe('workflow issue rules', () => {
     const result = runRuntime(canonical);
     expect(result.nodes).toContain('agent|sandbox_skill_unavailable|skills');
   });
+  it('distinguishes a malformed dataset query reference from an empty query in both views', () => {
+    const graph = connectedNode(DatasetSearchModule, 'search');
+    const canonical = migrateStoreWorkflow({ ...uiWorkflow2StoreWorkflow(graph), chatConfig: {} });
+    const key = NodeInputKeyEnum.datasetSearchInput;
+    const query = inputOf({ canonical, nodeId: 'search', key });
+    query.selectedType = FlowNodeInputTypeEnum.reference;
+    query.required = true;
+    for (const [value, code] of [
+      ['old text', 'invalid_reference'],
+      ['', 'required_input_empty']
+    ] as const) {
+      query.value = value;
+      const nodes = canonical.nodes.map((data) => ({
+        id: data.nodeId,
+        position: { x: 0, y: 0 },
+        data: { ...data, id: data.nodeId }
+      }));
+      const { issueMap } = checkWorkflowBeforeRunOrPublish({ nodes, edges: canonical.edges });
+      expect(
+        issueMap.search.filter((issue) => issue.inputKey === key).map((issue) => issue.code)
+      ).toEqual([code]);
+      expect([...runRuntime(canonical).nodes].filter((issue) => issue.endsWith('|' + key))).toEqual(
+        ['search|' + code + '|' + key]
+      );
+    }
+  });
   it('checks an inactive sequential tool and an empty model reference', () => {
     const store = uiWorkflow2StoreWorkflow({
       nodes: [startNode(), named(HttpNode468, 'http'), named(AiChatModule, 'chat')],
@@ -1178,6 +1285,113 @@ describe('workflow issue rules', () => {
     expect(result.nodes).toContain('http|tool_waiting_config|system_input_config');
     expect(result.nodes).toContain('chat|model_required|modelId');
   });
+  it('resolves special empty-label field names consistently between editor and publish checks', () => {
+    const store = uiWorkflow2StoreWorkflow({
+      nodes: [startNode(), named(DatasetConcatModule, 'concat'), named(FormInputNode, 'form')],
+      edges: [
+        edge({ source: 'start', target: 'concat', index: 0 }),
+        edge({ source: 'concat', target: 'form', index: 1 })
+      ]
+    });
+    const canonical = migrateStoreWorkflow({ ...store, chatConfig: {} });
+    setValue({
+      canonical,
+      nodeId: 'form',
+      key: NodeInputKeyEnum.userInputForms,
+      value: [
+        {
+          key: 'city',
+          label: '城市',
+          type: FlowNodeInputTypeEnum.select,
+          listInputType: FlowNodeInputTypeEnum.reference,
+          listReference: []
+        },
+        {
+          key: 'region',
+          label: '',
+          type: FlowNodeInputTypeEnum.select,
+          listInputType: FlowNodeInputTypeEnum.reference,
+          listReference: []
+        },
+        {
+          key: 'confirmField',
+          label: 'common:Confirm',
+          type: FlowNodeInputTypeEnum.select,
+          listInputType: FlowNodeInputTypeEnum.reference,
+          listReference: []
+        }
+      ]
+    });
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const runtimeIssues = runtime.getWorkflowIssues().issues;
+    runtime.dispose();
+
+    const concatIssue = runtimeIssues.find(
+      (issue) => issue.nodeId === 'concat' && issue.inputKey === NodeInputKeyEnum.datasetQuoteList
+    );
+    expect(concatIssue?.params).toEqual({ inputNameKey: 'common:core.workflow.Dataset quote' });
+
+    const formIssues = runtimeIssues.filter(
+      (issue) =>
+        issue.nodeId === 'form' &&
+        issue.code === 'required_input_empty' &&
+        issue.inputKey === NodeInputKeyEnum.userInputForms
+    );
+    expect(formIssues.map((issue) => issue.params)).toEqual([
+      { inputName: '城市' },
+      { inputName: 'region' },
+      { inputName: 'common:Confirm' }
+    ]);
+
+    const nodes = canonical.nodes.map((data) => ({
+      id: data.nodeId,
+      position: { x: 0, y: 0 },
+      data: { ...data, id: data.nodeId }
+    }));
+    const publishT = ((key: string, params?: Record<string, unknown>) =>
+      params?.inputName ? `${key}:${String(params.inputName)}` : key) as TFunction;
+    const publishIssues = checkWorkflowBeforeRunOrPublish({
+      nodes,
+      edges: canonical.edges,
+      t: publishT
+    }).issueMap;
+    expect(
+      publishIssues.concat?.find((issue) => issue.inputKey === NodeInputKeyEnum.datasetQuoteList)
+        ?.params
+    ).toEqual(concatIssue?.params);
+    expect(
+      publishIssues.form
+        ?.filter(
+          (issue) =>
+            issue.code === 'required_input_empty' &&
+            issue.inputKey === NodeInputKeyEnum.userInputForms
+        )
+        .map((issue) => issue.params)
+    ).toEqual(formIssues.map((issue) => issue.params));
+  });
+
+  it('does not treat arbitrary .value inputs on other nodes as variable-update row fields', () => {
+    const store = uiWorkflow2StoreWorkflow(connectedNode(AssignedAnswerModule, 'answer'));
+    const canonical = migrateStoreWorkflow({ ...store, chatConfig: {} });
+    const customInput: FlowNodeInputItemType = {
+      key: 'data.value',
+      label: '',
+      canEdit: true,
+      required: true,
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.string,
+      value: ''
+    };
+    nodeOf(canonical, 'answer').inputs.push(customInput);
+    const runtime = createWorkflowEditor(canonical, { getEnvironment: () => defaultEnvironment });
+    const issue = runtime
+      .getWorkflowIssues()
+      .issues.find((item) => item.nodeId === 'answer' && item.inputKey === 'data.value');
+    runtime.dispose();
+
+    expect(issue?.params).toEqual({ inputName: 'data.value' });
+  });
+
   it.each(corpus)('$name', (fixture) => {
     check(fixture);
   });

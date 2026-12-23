@@ -3,11 +3,13 @@ import { z } from 'zod';
 import { LOGO_ICON } from '../../../../common/system/constants';
 import { SourceMemberSchema } from '../../../../support/user/type';
 import {
-  AgentSkillCategorySchema,
-  AgentSkillCreationStatusSchema,
+  AgentSkillCategoryReadSchema,
+  AgentSkillCategoryWriteSchema,
+  AgentSkillCreationStatusReadSchema,
   AgentSkillListItemSchema,
-  AgentSkillSourceSchema,
-  AgentSkillTypeSchema,
+  AgentSkillSourceReadSchema,
+  AgentSkillTypeReadSchema,
+  AgentSkillTypeWriteSchema,
   SkillPackageSchema
 } from '../../../../core/ai/skill/type';
 import { SkillPermissionSchema } from '../../../../support/permission/skill/controller.schema';
@@ -21,7 +23,12 @@ import {
 } from '../../../../support/permission/collaborator.schema';
 import { AppListSortSchema } from '../../../../core/app/constants';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
-import { FolderAccessModeSchema, ParentIdSchema } from '../../../../common/parentFolder/type';
+import { strictEnum } from '../../../../common/zod/enum';
+import {
+  FolderAccessModeSchema,
+  FolderPathTypeWriteSchema,
+  ParentIdSchema
+} from '../../../../common/parentFolder/type';
 import {
   PaginationPageSizeLimit,
   PaginationPageSizeSchema,
@@ -42,10 +49,14 @@ const NullableParentIdSchema = ParentIdSchema.meta({
  * Tags: ['Skill', 'Read']
  * ============================================================================ */
 const ListSkillsV2FiltersSchema = z.object({
-  source: z.enum(['store', 'mine']).optional().describe('技能来源: store=系统技能, mine=我的技能'),
+  source: strictEnum(['store', 'mine'] as const, {
+    reason: '技能列表来源筛选入参决定系统库与团队库查询隔离，非法值必须返回 400'
+  })
+    .optional()
+    .describe('技能来源: store=系统技能, mine=我的技能'),
   searchKey: z.string().optional().describe('搜索关键词'),
-  category: AgentSkillCategorySchema.optional().describe('技能分类'),
-  type: AgentSkillTypeSchema.optional().describe('技能类型过滤'),
+  category: AgentSkillCategoryWriteSchema.optional().describe('技能分类'),
+  type: AgentSkillTypeWriteSchema.optional().describe('技能类型过滤'),
   sort: AppListSortSchema.optional(),
   withAppCount: BoolSchema.optional().meta({
     example: false,
@@ -94,8 +105,8 @@ export const ListSkillsResponseItemSchema = AgentSkillListItemSchema.omit({
   avatar: z
     .preprocess((value) => value ?? undefined, z.string().default(LOGO_ICON))
     .meta({ description: '技能头像' }),
-  source: AgentSkillSourceSchema,
-  type: AgentSkillTypeSchema,
+  source: AgentSkillSourceReadSchema,
+  type: AgentSkillTypeReadSchema,
   createTime: z.string(),
   updateTime: z.string(),
   permission: SkillPermissionSchema,
@@ -113,7 +124,7 @@ export const CreateSkillBodySchema = z.object({
   parentId: NullableParentIdSchema,
   name: z.string().trim().min(1).describe('技能名称'),
   description: z.string().optional().describe('技能描述'),
-  category: z.array(AgentSkillCategorySchema).optional().describe('技能分类'),
+  category: z.array(AgentSkillCategoryWriteSchema).optional().describe('技能分类'),
   avatar: z.string().optional().describe('技能头像'),
   inheritPermission: InheritPermissionSchema
 });
@@ -126,7 +137,7 @@ export const UpdateSkillBodySchema = z.object({
   skillId: IdSchema,
   name: z.string().optional(),
   description: z.string().optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   avatar: z.string().optional(),
   parentId: ParentIdSchema.describe('移动到指定文件夹，null 表示根目录，undefined 表示不移动')
 });
@@ -287,17 +298,17 @@ export type UpdateSkillCollaboratorResponse = z.infer<typeof UpdateSkillCollabor
 
 export const GetSkillDetailResponseSchema = z.object({
   _id: ObjectIdSchema,
-  source: AgentSkillSourceSchema,
-  type: AgentSkillTypeSchema.optional(),
+  source: AgentSkillSourceReadSchema,
+  type: AgentSkillTypeReadSchema.optional(),
   parentId: ObjectIdSchema.nullable().optional(),
   inheritPermission: z.boolean().optional(),
   name: z.string(),
   description: z.string(),
-  category: z.array(AgentSkillCategorySchema),
+  category: z.array(AgentSkillCategoryReadSchema),
   avatar: z
     .preprocess((value) => value ?? undefined, z.string().default(LOGO_ICON))
     .meta({ description: '技能头像' }),
-  creationStatus: AgentSkillCreationStatusSchema.optional(),
+  creationStatus: AgentSkillCreationStatusReadSchema.optional(),
   creationError: z.string().optional(),
   teamId: ObjectIdSchema.optional(),
   tmbId: ObjectIdSchema.optional(),
@@ -385,7 +396,7 @@ export type CreateSkillFolderResponse = z.infer<typeof CreateSkillFolderResponse
 
 export const GetSkillFolderPathQuerySchema = z.object({
   sourceId: z.string().optional(),
-  type: z.enum(['current', 'parent'])
+  type: FolderPathTypeWriteSchema
 });
 export type GetSkillFolderPathQuery = z.infer<typeof GetSkillFolderPathQuerySchema>;
 

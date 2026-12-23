@@ -1,5 +1,9 @@
 import type { ParentTreePathItemType } from '@fastgpt/global/common/parentFolder/type';
-import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import type {
+  APIFileItemReadType,
+  APIFileItemType
+} from '@fastgpt/global/core/dataset/apiDataset/type';
+import { isKnownApiFileItem } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { GetApiDatasetSyncStateResponse } from '@fastgpt/global/openapi/core/dataset/apiDataset/api';
 
@@ -36,7 +40,7 @@ export const buildApiDatasetSyncIndex = (
       } else {
         syncingFolderIds.add(col.sourceId);
       }
-    } else {
+    } else if (col.type === DatasetCollectionTypeEnum.apiFile) {
       existingFileIds.add(col.sourceId);
     }
   }
@@ -78,7 +82,7 @@ export const resolveApiFileAncestorPath = ({
   searchKey,
   ancestorPathBySourceId
 }: {
-  item: APIFileItemType;
+  item: APIFileItemReadType;
   currentParentId: string;
   currentPaths: ParentTreePathItemType[];
   searchKey: string;
@@ -106,12 +110,23 @@ export const getApiDatasetItemState = ({
   isSelected,
   resolvedAncestorPath
 }: {
-  item: APIFileItemType;
+  item: APIFileItemReadType;
   syncIndex: ApiDatasetSyncIndex;
   isSelectAll: boolean;
   isSelected: boolean;
   resolvedAncestorPath: ParentTreePathItemType[] | null;
 }) => {
+  if (!isKnownApiFileItem(item)) {
+    return {
+      isPausedFolder: false,
+      isExists: false,
+      canSelectItem: false,
+      isChecked: false,
+      isIndeterminate: false,
+      canEnter: false
+    };
+  }
+
   const canHaveDerivedOrFolderState = item.type === 'folder' || Boolean(item.hasChild);
   const isPausedFolder = canHaveDerivedOrFolderState && syncIndex.pausedFolderIds.has(item.id);
   const isSyncedFolder = canHaveDerivedOrFolderState && syncIndex.syncingFolderIds.has(item.id);
@@ -152,15 +167,15 @@ export const buildSelectionAfterDeselectAll = ({
   syncIndex,
   resolveAncestorPath
 }: {
-  fileList: APIFileItemType[];
+  fileList: APIFileItemReadType[];
   excludeItemId: string;
   syncIndex: ApiDatasetSyncIndex;
-  resolveAncestorPath: (item: APIFileItemType) => ParentTreePathItemType[] | null;
+  resolveAncestorPath: (item: APIFileItemReadType) => ParentTreePathItemType[] | null;
 }): { file: APIFileItemType; ancestorIds: string[] }[] => {
   const result: { file: APIFileItemType; ancestorIds: string[] }[] = [];
 
   for (const file of fileList) {
-    if (file.id === excludeItemId) continue;
+    if (file.id === excludeItemId || !isKnownApiFileItem(file)) continue;
     const resolvedAncestorPath = resolveAncestorPath(file);
     const { isExists, canSelectItem } = getApiDatasetItemState({
       item: file,
@@ -186,7 +201,7 @@ export const buildEnteredFolderPaths = ({
   item,
   resolvedAncestorPath
 }: {
-  item: APIFileItemType;
+  item: APIFileItemReadType;
   resolvedAncestorPath: ParentTreePathItemType[];
 }): ParentTreePathItemType[] => [
   ...resolvedAncestorPath,

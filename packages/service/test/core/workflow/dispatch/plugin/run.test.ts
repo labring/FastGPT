@@ -330,6 +330,10 @@ describe('dispatchRunPlugin', () => {
           isEntry: true,
           inputs: [
             {
+              key: 'code',
+              renderTypeList: ['password']
+            },
+            {
               key: 'query',
               defaultValue: 'default query',
               renderTypeList: ['input']
@@ -407,7 +411,7 @@ describe('dispatchRunPlugin', () => {
         tmbId: 'member'
       },
       query: [{ text: { content: '' } }],
-      params: { internal: 'external value' },
+      params: { code: '09', internal: 'external value' },
       histories: [],
       timezone: 'Asia/Shanghai',
       uid: 'user',
@@ -433,6 +437,7 @@ describe('dispatchRunPlugin', () => {
     );
     expect(childWorkflowProps.runtimeNodes[0].inputs).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ key: 'code', value: '09' }),
         expect.objectContaining({ key: 'internal', value: 'internal default' })
       ])
     );
@@ -442,6 +447,7 @@ describe('dispatchRunPlugin', () => {
     );
     expect(result[DispatchNodeResponseKeyEnum.nodeResponse]).toMatchObject({
       moduleLogo: 'system-avatar',
+      toolInput: { code: '***' },
       childResponseCount: 1
     });
     expect(nodeSummary).toMatchObject({ llmInputTokens: 0, llmOutputTokens: 0 });
@@ -661,5 +667,78 @@ describe('dispatchRunPlugin', () => {
       'Recursive workflow invocation'
     );
     expect(runWorkflowMock).not.toHaveBeenCalled();
+  });
+
+  it('omits empty toolInput in nodeResponse while preserving empty pluginOutput object', async () => {
+    getSystemToolWorkflowRuntimeMock.mockResolvedValueOnce({
+      id: 'commercial-workflow-tool',
+      name: 'Workflow Tool',
+      avatar: 'plugin.svg',
+      nodes: [],
+      edges: [],
+      chatConfig: { variables: [] },
+      currentCost: 0
+    });
+    runWorkflowMock.mockResolvedValueOnce({
+      flowUsages: [],
+      assistantResponses: [],
+      runTimes: 1,
+      workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
+        {
+          id: 'pluginOutputResponse',
+          nodeId: 'pluginOutputNode',
+          moduleName: 'Plugin Output',
+          moduleType: FlowNodeTypeEnum.pluginOutput,
+          pluginOutput: {}
+        }
+      ])
+    });
+
+    const result = await dispatchRunPlugin({
+      node: {
+        nodeId: 'toolNode',
+        name: 'Tool',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        pluginId: 'commercial-workflow-tool',
+        inputs: [],
+        outputs: []
+      },
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        name: 'app',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      runningUserInfo: {
+        username: 'user-1',
+        teamName: 'team',
+        memberName: 'member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'member'
+      },
+      externalProvider: {},
+      stream: false,
+      query: [],
+      params: {},
+      histories: [],
+      timezone: 'Asia/Shanghai',
+      uid: 'user-1',
+      chatId: 'chat-1',
+      responseChatItemId: 'response',
+      variableContext: await createVariableState(),
+      usagePush: vi.fn(),
+      runtimeNodes: [],
+      runtimeNodesMap: new Map(),
+      runtimeEdges: [],
+      nodeSummary: createNodeSummary()
+    });
+
+    const nodeResponse = result[DispatchNodeResponseKeyEnum.nodeResponse];
+    expect(nodeResponse).toBeDefined();
+    expect('toolInput' in (nodeResponse ?? {})).toBe(false);
+    expect(nodeResponse?.pluginOutput).toEqual({});
   });
 });

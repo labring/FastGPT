@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { ReadFileCaller } from '../../metrics/readFileWorker';
 import type { ReadFileResponse } from '../../../worker/readFile/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
@@ -83,6 +84,7 @@ export const readFileContentBySource = async ({
   teamId,
   tmbId,
   source,
+  caller,
   customPdfParse = false,
   sangforFileParseConfig,
   usageId,
@@ -95,6 +97,7 @@ export const readFileContentBySource = async ({
   teamId: string;
   tmbId: string;
   source: FileSource;
+  caller?: ReadFileCaller;
   customPdfParse?: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   usageId?: string;
@@ -113,6 +116,7 @@ export const readFileContentBySource = async ({
     tmbId,
     extension: resolveFileSourceDeclaredExtension(source.metadata),
     source,
+    caller,
     encoding: source.metadata.encoding ?? '',
     customPdfParse,
     sangforFileParseConfig,
@@ -130,6 +134,7 @@ const readFileContent = async ({
   extension: rawExtension,
   buffer: initialBuffer,
   source,
+  caller,
   encoding: initialEncoding,
   customPdfParse,
   sangforFileParseConfig,
@@ -145,6 +150,7 @@ const readFileContent = async ({
   extension: string;
   buffer?: Buffer;
   source?: FileSource;
+  caller?: ReadFileCaller;
   encoding: string;
   customPdfParse: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
@@ -221,15 +227,22 @@ const readFileContent = async ({
 
   const systemParse = () =>
     source
-      ? readRawContentFromSource({ source, imageKeyOptions, signal })
+      ? readRawContentFromSource({
+          source,
+          caller,
+          imageKeyOptions,
+          signal,
+          ...(getFormatText === false ? { getFormatText: false } : {})
+        })
       : readRawContentFromBuffer({
           extension,
           encoding: initialEncoding,
           buffer: initialBuffer!,
-          imageKeyOptions
+          imageKeyOptions,
+          ...(getFormatText === false ? { getFormatText: false } : {})
         });
 
-  const reportPdfParseUsage = (pages: number) => {
+  const reportPdfParseUsage = async (pages: number) => {
     if (onPdfParseUsage) {
       onPdfParseUsage({
         moduleName: i18nT('account_usage:pdf_enhanced_parse'),
@@ -239,7 +252,7 @@ const readFileContent = async ({
       return;
     }
 
-    createPdfParseUsage({
+    await createPdfParseUsage({
       teamId,
       tmbId,
       pages,
@@ -284,7 +297,7 @@ const readFileContent = async ({
 
     const text = await parseMarkdownImages(response.markdown);
 
-    reportPdfParseUsage(response.pages);
+    await reportPdfParseUsage(response.pages);
 
     return {
       rawText: text,
@@ -303,7 +316,7 @@ const readFileContent = async ({
     }).parsePDF(buffer);
     const text = await parseMarkdownImages(rawText);
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -341,7 +354,7 @@ const readFileContent = async ({
         : undefined
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -374,7 +387,7 @@ const readFileContent = async ({
         : undefined
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,
@@ -391,7 +404,7 @@ const readFileContent = async ({
       sangforFileParseConfig
     });
 
-    reportPdfParseUsage(pages);
+    await reportPdfParseUsage(pages);
 
     return {
       rawText: text,

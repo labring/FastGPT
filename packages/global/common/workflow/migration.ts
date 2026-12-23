@@ -5,11 +5,14 @@ import {
   CanonicalWorkflowDataSchema
 } from '../../core/workflow/migration/schema';
 import { SelectedToolItemTypeSchema } from '../../core/app/formEdit/type';
+import { AppTTSConfigTypeReadSchema, normalizeChatConfigTtsForRead } from '../../core/app/type';
 import { isSystemOrCommercialToolId } from '../../core/app/tool/utils';
+import { isPlainRecord } from '../system/utils';
 import type { LegacyWorkflowDataInput } from '../../core/workflow/migration/legacy/schema';
 import { normalizeAgentToolInputs } from '../../core/workflow/migration/agentToolInput';
+import { migrateLegacyVariableUpdates } from '../../core/workflow/migration/legacy/variableUpdate';
 import { migrateLegacyWorkflowStructureToCurrent } from '../../core/workflow/migration/legacy/workflow';
-import { migrateLegacyWorkflowStructureData } from '../../core/workflow/migration/legacy/structure';
+import { legacySystemConfigNodeType } from '../../core/workflow/migration/legacy/systemConfig';
 import { migrateWorkflowSecretValues } from '../../core/workflow/migration/secret';
 import {
   FlowNodeInputTypeEnum,
@@ -136,17 +139,84 @@ const EditorAgentToolListSchema = z.array(
   ])
 );
 
+/** 来源只由旧图导入调用方提供，不进入保存结构，重开草稿时不再使用。 */
+type WorkflowImportOptions = { sourceVersion?: string };
+
+/**
+ * 存量版本读取与模板加载进入严格迁移前的读侧 TTS 归一化：
+ * 将顶层 `chatConfig.ttsConfig.type` 与历史 `userGuide` 系统配置节点的 `tts` 输入中的未知模式
+ * 统一降级为 `'none'`，不合成缺省值，也不放宽创建/更新/发布等写入入口的严格校验。
+ */
+export const normalizeStoredWorkflowTtsForRead = <T extends LegacyWorkflowDataInput>(
+  workflow: T
+): T => {
+  const nextChatConfig = normalizeChatConfigTtsForRead(workflow.chatConfig);
+  let nodesChanged = false;
+  const nextNodes = Array.isArray(workflow.nodes)
+    ? workflow.nodes.map((node) => {
+        if (
+          !isPlainRecord(node) ||
+          node.flowNodeType !== legacySystemConfigNodeType ||
+          !Array.isArray(node.inputs)
+        ) {
+          return node;
+        }
+        let inputsChanged = false;
+        const nextInputs = node.inputs.map((input) => {
+          if (
+            !isPlainRecord(input) ||
+            input.key !== NodeInputKeyEnum.tts ||
+            !isPlainRecord(input.value)
+          ) {
+            return input;
+          }
+          const nextType = AppTTSConfigTypeReadSchema.parse(input.value.type);
+          if (nextType === input.value.type) return input;
+          inputsChanged = true;
+          return {
+            ...input,
+            value: {
+              ...input.value,
+              type: nextType
+            }
+          };
+        });
+        if (!inputsChanged) return node;
+        nodesChanged = true;
+        return {
+          ...node,
+          inputs: nextInputs
+        };
+      })
+    : workflow.nodes;
+
+  if (nextChatConfig === workflow.chatConfig && !nodesChanged) {
+    return workflow;
+  }
+
+  return {
+    ...workflow,
+    ...(nodesChanged ? { nodes: nextNodes } : {}),
+    ...(nextChatConfig !== workflow.chatConfig ? { chatConfig: nextChatConfig } : {})
+  };
+};
+
 /** 将外部工作流迁移为持久化结构，Agent 工具仅保留可保存的配置。 */
-export const migrateWorkflowToCurrent = (input: LegacyWorkflowDataInput): CanonicalWorkflowData =>
-  migrateWorkflow(input, StoredAgentToolListSchema);
+export const migrateWorkflowToCurrent = (
+  input: LegacyWorkflowDataInput,
+  options?: WorkflowImportOptions
+): CanonicalWorkflowData => migrateWorkflow(input, StoredAgentToolListSchema, options);
 
 /** 将工作流载入编辑器，保留接口回填的 Agent 工具详情供卡片与资源校验使用。 */
-export const migrateWorkflowForEditor = (input: LegacyWorkflowDataInput): CanonicalWorkflowData =>
-  migrateWorkflow(input, EditorAgentToolListSchema);
+export const migrateWorkflowForEditor = (
+  input: LegacyWorkflowDataInput,
+  options?: WorkflowImportOptions
+): CanonicalWorkflowData => migrateWorkflow(input, EditorAgentToolListSchema, options);
 
 const migrateWorkflow = (
   input: LegacyWorkflowDataInput,
-  agentToolListSchema: z.ZodType<unknown[]>
+  agentToolListSchema: z.ZodType<unknown[]>,
+  options?: WorkflowImportOptions
 ): CanonicalWorkflowData => {
   // V1 工作流已不再支持，普通入口只接受 V2/current 数据。
   if (isLegacyV1Workflow(input.nodes)) {
@@ -154,15 +224,7 @@ const migrateWorkflow = (
   }
 
   const workflow = migrateWorkflowSecretValues(
-    migrateLegacyWorkflowStructureToCurrent(
-      migrateWorkflowSecretValues(
-        migrateLegacyWorkflowStructureData({
-          nodes: input.nodes,
-          edges: input.edges,
-          chatConfig: input.chatConfig
-        })
-      )
-    )
+    migrateLegacyWorkflowStructureToCurrent(input, options?.sourceVersion)
   );
 
   const nodes = workflow.nodes.map((rawNode) => {
@@ -222,6 +284,7 @@ const migrateWorkflow = (
     nodes,
     referenceSnapshots: input.referenceSnapshots
   });
+  if (options?.sourceVersion) migrateLegacyVariableUpdates(canonical, options.sourceVersion);
   normalizeWorkflowSnapshotArrayReferences(canonical);
   return canonical;
 };

@@ -2,13 +2,14 @@ import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import {
+  DatasetCollectionDataProcessModeWriteSchema,
   DatasetCollectionSchema,
+  DatasetDataIndexItemReadSchema,
   DatasetDataIndexItemSchema,
+  DatasetDataIndexStatusReadSchema,
   DatasetDataItemSchema,
   UpdateDatasetDataPropsSchema
 } from '../../../../core/dataset/type';
-import { DatasetCollectionDataProcessModeEnum } from '../../../../core/dataset/constants';
-import { DatasetDataIndexStatusEnum } from '../../../../core/dataset/data/constants';
 import { createPaginationSchema, PaginationResponseSchema } from '../../../api';
 import {
   createOptionalOutLinkChatTargetInputSchema,
@@ -102,7 +103,7 @@ export const CreateDatasetDataIndexBodySchema = DatasetDataIndexContentSchema.ex
 });
 export type CreateDatasetDataIndexBody = z.infer<typeof CreateDatasetDataIndexBodySchema>;
 export const DatasetDataIndexResponseSchema = z.object({
-  index: DatasetDataIndexItemSchema
+  index: DatasetDataIndexItemReadSchema
 });
 export type DatasetDataIndexResponse = z.infer<typeof DatasetDataIndexResponseSchema>;
 
@@ -266,7 +267,7 @@ export const PushDataBodySchema = z.object({
   data: z.array(PushDataChunkSchema).max(200).meta({
     description: '数据列表，最多 200 条；q/a 中内嵌 Base64 图片会转存为私有对象，保留传入分块边界'
   }),
-  trainingType: z.enum(DatasetCollectionDataProcessModeEnum).optional().meta({
+  trainingType: DatasetCollectionDataProcessModeWriteSchema.optional().meta({
     description: '训练类型'
   }),
   indexSize: z.number().optional().meta({
@@ -286,7 +287,7 @@ export const PushDataBodySchema = z.object({
     description: '可选的训练账单 ID；不传时自动创建'
   }),
 
-  trainingMode: z.enum(DatasetCollectionDataProcessModeEnum).optional().meta({
+  trainingMode: DatasetCollectionDataProcessModeWriteSchema.optional().meta({
     description: '训练类型',
     deprecated: true
   })
@@ -321,10 +322,9 @@ export const GetDataListItemSchema = z.object({
   imageSize: z.number().optional().meta({ description: '图片大小（字节）' }),
   imagePreviewUrl: z.string().optional().meta({ description: '图片预览 URL' }),
   chunkIndex: z.number().optional().meta({ description: '块索引' }),
-  indexStatus: z
-    .enum(DatasetDataIndexStatusEnum)
-    .optional()
-    .meta({ description: '索引状态，字段缺失表示已索引的历史数据' }),
+  indexStatus: DatasetDataIndexStatusReadSchema.optional().meta({
+    description: '索引状态，字段缺失表示已索引的历史数据'
+  }),
   indexErrorMsg: z.string().optional().meta({ description: '索引错误信息' }),
   updated: z.boolean().optional().meta({ description: '是否已更新' })
 });
@@ -343,20 +343,3 @@ export type GetDatasetDataListBody = z.infer<typeof GetDatasetDataListBodySchema
 
 export const GetDatasetDataListResponseSchema = PaginationResponseSchema(GetDataListItemSchema);
 export type GetDatasetDataListResponse = z.infer<typeof GetDatasetDataListResponseSchema>;
-
-/* ============================================================================
- * API: 获取数据列表（已废弃，使用 v2/list）
- * Route: POST /api/core/dataset/data/list
- * @deprecated
- * ============================================================================ */
-export const GetDatasetDataListLegacyBodySchema = createPaginationSchema({
-  collectionId: ObjectIdSchema.meta({
-    example: '68ad85a7463006c963799a06',
-    description: '集合 ID'
-  }),
-  searchText: z.string().optional().meta({
-    example: 'FastGPT',
-    description: '搜索关键词'
-  })
-});
-export type GetDatasetDataListLegacyBody = z.infer<typeof GetDatasetDataListLegacyBodySchema>;

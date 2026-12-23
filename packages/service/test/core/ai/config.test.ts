@@ -127,7 +127,7 @@ describe('AI config user OpenAI account', () => {
   });
 
   it('omits AI Proxy scope headers and selects SSRF-protected axios only for team custom endpoints', async () => {
-    const [{ getAiproxyScopeHeaders, getModelRequestClient, openaiBaseUrl }, axiosModule] =
+    const [{ getAiproxyScopeHeaders, getModelRequestClient, getOpenaiBaseUrl }, axiosModule] =
       await Promise.all([importConfig(), import('@fastgpt/service/common/api/axios')]);
 
     expect(
@@ -137,7 +137,7 @@ describe('AI config user OpenAI account', () => {
           tmbId: 'tmb-1',
           requestUrl: 'https://custom.example.com/v1'
         } as any,
-        openaiBaseUrl
+        getOpenaiBaseUrl()
       )
     ).toEqual({});
 
@@ -151,5 +151,24 @@ describe('AI config user OpenAI account', () => {
     expect(
       getModelRequestClient({ scope: 'system', requestUrl: 'https://api.example.com/v1' })
     ).toBe(axiosModule.axiosWithoutSSRF);
+  });
+
+  it('sets OpenAI SDK default maxRetries to 0 for system, team, custom endpoint, and userKey clients', async () => {
+    const { getAIApi } = await importConfig();
+
+    expect(getAIApi().ai.maxRetries).toBe(0);
+    expect(getAIApi({ model: { scope: 'system' } }).ai.maxRetries).toBe(0);
+    expect(getAIApi({ model: { scope: 'team', tmbId: 'tmb-1' } }).ai.maxRetries).toBe(0);
+    expect(
+      getAIApi({
+        model: { scope: 'team', tmbId: 'tmb-1', requestUrl: 'https://custom.example.com/v1' }
+      }).ai.maxRetries
+    ).toBe(0);
+    expect(
+      getAIApi({
+        model: { scope: 'system' },
+        userKey: { key: 'user-key', baseUrl: 'https://user.example.com/v1' }
+      }).ai.maxRetries
+    ).toBe(0);
   });
 });

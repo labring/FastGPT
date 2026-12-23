@@ -22,6 +22,7 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 
 const mocks = vi.hoisted(() => ({
   checkDockerSandboxDiskQuota: vi.fn(),
@@ -103,6 +104,15 @@ describe('sandbox extractZip API', () => {
       getRuntimePaths: () => ({
         workspaceRoot: '/workspace',
         sessionWorkDirectory: '/workspace/sessions/chat-1'
+      }),
+      getEventContext: () => ({
+        sandboxId: 'sandbox-1',
+        instanceId: 'remote-1',
+        claimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        teamId: 'team-1',
+        userId: 'user-1'
       }),
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
       opensandbox: {
@@ -282,6 +292,9 @@ describe('sandbox extractZip API', () => {
   });
 
   it('rejects extraction before invoking execd when Docker disk quota is exceeded', async () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
     mocks.checkDockerSandboxDiskQuota.mockResolvedValueOnce({
       enabled: true,
       exceeded: true,
@@ -289,11 +302,28 @@ describe('sandbox extractZip API', () => {
       limitBytes: 1024
     });
 
-    await expect(handler(createReq('bundle.zip'))).rejects.toThrowError(
-      new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
-    );
-    expect(mocks.execute).not.toHaveBeenCalled();
-    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
+    try {
+      await expect(handler(createReq('bundle.zip'))).rejects.toThrowError(
+        new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+      );
+      expect(recordSpy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sandboxId: 'sandbox-1',
+          instanceId: 'remote-1',
+          claimName: 'claim-1',
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: '507f1f77bcf86cd799439011',
+          teamId: 'team-1',
+          userId: 'user-1',
+          usedBytes: 2048,
+          limitBytes: 1024
+        })
+      );
+      expect(mocks.execute).not.toHaveBeenCalled();
+      expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
+    } finally {
+      recordSpy.mockRestore();
+    }
   });
 
   it('maps disk-full extraction failures (ENOSPC, unzip code 50, Docker SIGXFSZ) to agentSandboxDiskQuotaExceeded', async () => {
@@ -414,7 +444,9 @@ describe('sandbox extractZip API', () => {
           cause: new CommandExecutionError(`f: ${cmd}`, { command: cmd, started, cause })
         });
       });
-      const err = await handler(createReq('uploads/archive.zip')).catch((e) => e);
+      const err = await Promise.resolve(handler(createReq('uploads/archive.zip'))).catch(
+        (e: unknown) => e
+      );
       expect(err).toMatchObject({
         name: 'UserError',
         message: SkillErrEnum.archiveExtractionFailed,

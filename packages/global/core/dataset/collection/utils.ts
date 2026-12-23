@@ -1,5 +1,5 @@
 import { DatasetCollectionTypeEnum } from '../constants';
-import { type DatasetCollectionSchemaType } from '../type';
+import type { DatasetCollectionSchemaType, DatasetCollectionTypeRead } from '../type';
 
 export const getCollectionSourceData = (
   collection?: Pick<
@@ -18,12 +18,12 @@ export const getCollectionSourceData = (
   };
 };
 
-export const checkCollectionIsFolder = (type: DatasetCollectionTypeEnum) => {
+export const checkCollectionIsFolder = (type: DatasetCollectionTypeRead) => {
   return type === DatasetCollectionTypeEnum.folder || type === DatasetCollectionTypeEnum.virtual;
 };
 
-export const collectionCanSync = (type: DatasetCollectionTypeEnum) => {
-  return [DatasetCollectionTypeEnum.link, DatasetCollectionTypeEnum.apiFile].includes(type);
+export const collectionCanSync = (type: DatasetCollectionTypeRead) => {
+  return type === DatasetCollectionTypeEnum.link || type === DatasetCollectionTypeEnum.apiFile;
 };
 
 /** 缺省（undefined）视为 true，以兼容存量 API 知识库集合；仅显式 false 停止拉取新增直属子级。 */

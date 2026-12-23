@@ -121,7 +121,10 @@ describe('password/updateRoot API', () => {
       session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
     });
     expect(response.data).not.toHaveProperty('refreshToken');
-    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
+    expect(rekeyUserSession).toHaveBeenCalledWith({
+      sessionId: 'current-session',
+      passwordUpdateTime: expect.any(Date)
+    });
     await expect(
       injectRepo(UserRepoToken).existsByIdAndPassword({ id: rootUser._id, password: newPsw })
     ).resolves.toBe(true);

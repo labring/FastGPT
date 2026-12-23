@@ -47,6 +47,8 @@ export type ChatMongoDoc = {
   summary?: ChatSummaryMongoDoc;
   searchKey?: string;
   deleteTime?: Date | null;
+  /** 仅跨事务硬删期间存在，同一批会话共用一个不可复用的清理 ID。 */
+  cleanupId?: string;
   hasBeenRead?: boolean;
   /** @deprecated */
   userId?: Types.ObjectId;
@@ -162,6 +164,7 @@ const ChatMongoSchema = new Schema<ChatMongoDoc>(
       default: () => ({ llmInputTokens: 0, llmOutputTokens: 0 })
     },
     searchKey: String,
+    cleanupId: { type: String, select: false },
     deleteTime: {
       type: Date,
       default: null,
@@ -182,7 +185,7 @@ const ChatMongoSchema = new Schema<ChatMongoDoc>(
 
 /**
  * Chat MongoDB 纯声明式集合定义（主库 `main`，零导入副作用）。
- * 100% 原位冻结全部 16 个存量索引（含 partialFilterExpression 与 unique 选项），确保升级期零重建与零漂移。
+ * 清理补偿使用部分索引，不为普通会话增加索引项。
  */
 export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
   name: ChatCollectionName,
@@ -195,10 +198,16 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
       key: { sourceType: 1, appId: 1, chatId: 1 },
       options: { unique: true }
     },
+    {
+      key: { cleanupId: 1 },
+      options: {
+        name: 'fg_chats_pending_cleanup',
+        partialFilterExpression: { cleanupId: { $exists: true } }
+      }
+    },
     // timer, clear history
     { key: { updateTime: -1, teamId: 1 } },
-    { key: { teamId: 1, updateTime: -1 } },
-    // 过期清理需要在相同更新时间下继续扫描，保留旧索引以便滚动升级。
+    // 过期清理按 (teamId, updateTime, _id) 游标扫描，并前缀覆盖旧 (teamId, updateTime) 索引。
     { key: { teamId: 1, updateTime: -1, _id: -1 }, options: { name: 'fg_chats_retention_cursor' } },
     // get user history(Cookie)
     {
@@ -210,15 +219,6 @@ export const chatMongoCollection = defineMongoCollection<ChatMongoDoc>({
       options: {
         partialFilterExpression: {
           outLinkUid: { $exists: true }
-        }
-      }
-    },
-    // 当前分享历史改用 publishSource；保留旧索引供旧版本读取，不登记自动清理。
-    {
-      key: { shareId: 1, outLinkUid: 1, updateTime: -1 },
-      options: {
-        partialFilterExpression: {
-          shareId: { $exists: true }
         }
       }
     },

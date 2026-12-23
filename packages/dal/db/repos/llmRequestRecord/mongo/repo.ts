@@ -1,6 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { buildEqOrInFilter, isMongoDocExpiredByProjectedNow } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -21,6 +21,11 @@ const LLM_REQUEST_RECORD_PROJECTION = {
   response: 1,
   createdAt: 1,
   expiredTime: 1
+} as const;
+
+const LLM_REQUEST_RECORD_PROJECTION_WITH_NOW = {
+  ...LLM_REQUEST_RECORD_PROJECTION,
+  __dbNow: '$$NOW'
 } as const;
 
 /** LLMRequestRecord 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
@@ -81,18 +86,23 @@ export class MongoLLMRequestRecordRepository
       return null;
     }
 
+    // 先执行 ReadSchema 校验再按同次查询投影 $$NOW 过滤过期，确保损坏日期仍 fail-fast 且历史无 expiredTime 文档保留。
     const doc = await this.model
       .findOne(
         {
           teamId: teamOid,
           requestId
         },
-        LLM_REQUEST_RECORD_PROJECTION,
+        LLM_REQUEST_RECORD_PROJECTION_WITH_NOW,
         readOpts
       )
       .lean();
 
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && isMongoDocExpiredByProjectedNow(doc, parsed.expiredTime)) {
+      return null;
+    }
+    return parsed;
   }
 
   async findByTeamAndRequestIds({
@@ -123,7 +133,7 @@ export class MongoLLMRequestRecordRepository
           teamId: teamOid,
           requestId: buildEqOrInFilter(uniqueRequestIds)
         },
-        LLM_REQUEST_RECORD_PROJECTION,
+        LLM_REQUEST_RECORD_PROJECTION_WITH_NOW,
         {
           ...readOpts,
           // 对齐复合唯一索引 { teamId: 1, requestId: 1 }，保持批量读取顺序确定且无内存 SORT。
@@ -132,6 +142,14 @@ export class MongoLLMRequestRecordRepository
       )
       .lean();
 
-    return this.parseList(docs);
+    // 逐行先过 parseList（保留 Warn & Skip 语义）再按同次投影 $$NOW 过滤过期，避免损坏记录静默跳过告警或越权返回过期行。
+    const activeRecords: LLMRequestRecordDTO[] = [];
+    for (const doc of docs) {
+      const [parsed] = this.parseList([doc]);
+      if (parsed !== undefined && !isMongoDocExpiredByProjectedNow(doc, parsed.expiredTime)) {
+        activeRecords.push(parsed);
+      }
+    }
+    return activeRecords;
   }
 }

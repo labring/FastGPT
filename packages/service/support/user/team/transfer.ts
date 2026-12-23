@@ -1,8 +1,18 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OrgRepoToken } from '@fastgpt/dal/db/repos/org/repo';
+import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -27,7 +37,10 @@ import {
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/service';
 import { memberGroupService } from '../../permission/memberGroup/service';
-import { clearMemberModelsCache } from '../../permission/model/cache';
+import {
+  clearMemberModelsCache,
+  runWithMemberModelsCacheBudgetRecovery
+} from '../../permission/model/cache';
 import { orgService } from '../../permission/org/service';
 import { resourcePermissionService } from '../../permission/resourcePermissionService';
 
@@ -42,6 +55,27 @@ const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
 const COLLECTION_ACL_BATCH_SIZE = 500;
 /** 离职资源与集合 ACL 批量交接的事务超时（180s）；大集合量级下后续待拆分为 BullMQ 异步长尾。 */
 export const TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS = 180_000;
+
+/**
+ * 团队成员资源交接事务参与的仓储集合（覆盖 `execute` 及其全部被调函数内直接或通过会话断言触及的仓储）。
+ * 交接结束时 `clearMemberModelsCache` 会在同方言 `activeTx` 内直接写入 `TmpDataRepoToken`，因此必须显式声明。
+ */
+export const TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS = [
+  TeamMemberRepoToken,
+  MemberGroupRepoToken,
+  GroupMemberRepoToken,
+  AppRepoToken,
+  OutLinkRepoToken,
+  DatasetRepoToken,
+  DatasetCollectionRepoToken,
+  AgentSkillRepoToken,
+  OpenApiRepoToken,
+  McpKeyRepoToken,
+  OrgRepoToken,
+  OrgMemberRepoToken,
+  ResourcePermissionRepoToken,
+  TmpDataRepoToken
+] as const;
 
 export type TransferTeamMemberResourcesParams = {
   teamId: string;
@@ -359,8 +393,10 @@ export async function transferTeamMemberResources({
   if (tx !== undefined) {
     return execute(tx);
   }
-  return runInTransaction(execute, {
-    dialect: 'mongo',
-    timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
-  });
+  return runWithMemberModelsCacheBudgetRecovery(() =>
+    runInTransaction(execute, {
+      repos: TRANSFER_TEAM_MEMBER_RESOURCES_TX_REPOS,
+      timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+    })
+  );
 }

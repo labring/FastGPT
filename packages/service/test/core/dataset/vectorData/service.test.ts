@@ -120,6 +120,27 @@ describe('getDatasetVectorSearchData', () => {
     expect(result).toHaveLength(9);
     expect(maxActive).toBe(4);
   });
+
+  it('normalizes uppercase 24-hex teamId and datasetIds when loading vector routing data', async () => {
+    const teamId = String(new Types.ObjectId());
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId,
+        tmbId: String(new Types.ObjectId()),
+        name: 'hex-case',
+        type: DatasetTypeEnum.dataset
+      }
+    });
+    const datasetId = String(dataset._id);
+    mocks.count.mockResolvedValueOnce(12);
+
+    const result = await getDatasetVectorSearchData({
+      teamId: teamId.toUpperCase(),
+      datasetIds: [datasetId.toUpperCase(), datasetId]
+    });
+    expect(result).toEqual([{ datasetId, rows: 12, pgIndex: 'none' }]);
+    expect(mocks.count).toHaveBeenCalledExactlyOnceWith({ teamId, datasetId });
+  });
 });
 
 describe('removeDatasetVectorIndexes', () => {

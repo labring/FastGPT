@@ -1,8 +1,10 @@
 import { defineRepoToken } from '../../container';
 import { MongoAppRepository } from './mongo/repo';
+import { OceanBaseAppRepository } from './oceanbase/repo';
 import type { AppRepository } from './repo.type';
 
-/** App 领域仓储 DI Token（Phase 1A 先接入 MongoDB，Phase 1B 补齐 OceanBase）。 */
+/** App 领域仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎）。 */
 export const AppRepoToken = defineRepoToken<AppRepository>('AppRepository', {
-  mongo: (runtime) => new MongoAppRepository(runtime)
+  mongo: (runtime) => new MongoAppRepository(runtime),
+  oceanbase: (runtime) => new OceanBaseAppRepository(runtime)
 });

@@ -43,5 +43,7 @@
   "support_wallet_amount": "金额",
   "yes": "是",
   "no": "否",
-  "yuan": "{{amount}}元"
+  "yuan": "{{amount}}元",
+  "unsupported_bill_status": "不支持的订单状态",
+  "unsupported_bill_type": "不支持的订单类型"
 }

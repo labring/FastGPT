@@ -6,33 +6,80 @@ import { DevApiTagsMap } from '../../../openapi/tag';
 import {
   ChangeDatasetOwnerBodySchema,
   ChangeDatasetOwnerResponseSchema,
+  CreateDatasetBodySchema,
   GetDatasetCollaboratorListQuerySchema,
   GetDatasetCollaboratorListResponseSchema,
+  GetDatasetListBodySchema,
+  GetDatasetPathsQuerySchema,
   UpdateDatasetCollaboratorBodySchema,
   UpdateDatasetCollaboratorResponseSchema,
   PostDatasetSyncBodySchema,
-  SearchDatasetTestBodySchema
+  SearchDatasetTestBodySchema,
+  SearchDatasetTestResponseSchema
 } from '../../../openapi/core/dataset/api';
-import { CreateCollectionByFileIdBodySchema } from '../../../openapi/core/dataset/collection/createApi';
+import {
+  CreateCollectionBodySchema,
+  CreateCollectionByFileIdBodySchema
+} from '../../../openapi/core/dataset/collection/createApi';
+import { GetPreviewChunksBodySchema } from '../../../openapi/core/dataset/file/api';
 import {
   SearchDatasetBodySchema,
   type SearchDatasetBody
 } from '../../../openapi/core/dataset/search/api';
 import {
+  BatchCollectionTagModeEnum,
+  BatchSetCollectionTagsBodySchema,
+  BatchUpsertTagsBodySchema,
+  CreateDatasetCollectionTagBodySchema
+} from '../../../openapi/core/dataset/collection/tagApi';
+import { DatasetSearchResultSchema } from '../../../core/dataset/search/type';
+import {
   ChangeCollectionOwnerBodySchema,
   ChangeCollectionOwnerResponseSchema,
+  DatasetCollectionsListItemSchema,
   DeleteCollectionBodySchema,
   GetCollectionCollaboratorListQuerySchema,
   GetCollectionCollaboratorListResponseSchema,
+  GetCollectionTrainingDetailResponseSchema,
+  ListCollectionV2BodySchema,
   ResumeCollectionInheritPermissionBodySchema,
+  SyncCollectionResponseSchema,
+  TrainingCountsSchema,
   UpdateCollectionCollaboratorBodySchema,
   UpdateCollectionCollaboratorResponseSchema
 } from '../../../openapi/core/dataset/collection/api';
 import {
+  CreateDatasetDataIndexBodySchema,
+  GetDatasetDataListResponseSchema,
+  InsertDataBodySchema,
+  PushDataBodySchema,
+  UpdateDatasetDataIndexBodySchema
+} from '../../../openapi/core/dataset/data/api';
+import {
+  GetDatasetTrainingErrorResponseSchema,
+  GetTrainingDataDetailResponseSchema,
+  GetTrainingErrorResponseSchema
+} from '../../../openapi/core/dataset/training/api';
+import {
+  CollectionTrainingStatusSchema,
+  CreateDatasetDataPropsSchema,
+  DatasetCollectionItemSchema,
+  DatasetDataIndexItemReadSchema,
+  DatasetDataIndexItemSchema,
+  DatasetDataItemSchema,
   DatasetItemSchema,
   DatasetListItemSchema,
-  DatasetSchema
+  DatasetSchema,
+  DatasetTagSchema,
+  UpdateDatasetDataPropsSchema
 } from '../../../core/dataset/type';
+import { APIFileItemReadSchema, APIFileItemSchema } from '../../../core/dataset/apiDataset/type';
+import {
+  CollectionTrainingStatusEnum,
+  DatasetCollectionTagTypeEnum
+} from '../../../core/dataset/constants';
+import { DatasetDataIndexTypeEnum } from '../../../core/dataset/data/constants';
+import { UNKNOWN_ENUM_VALUE } from '../../../common/zod/enum';
 
 const objectId = '68ad85a7463006c963799a05';
 
@@ -69,30 +116,44 @@ it('documents legacy scheduling fields in the collection training error response
 
 it('preserves the chunk status contract in System OpenAPI', () => {
   const paths = apiDocOpenAPIDocument.paths;
-  const state = {
-    properties: {
-      indexStatus: {
-        enum: [
-          'indexing',
-          'indexed',
-          'error',
-          'rebuildIndexPending',
-          'rebuildIndexRunning',
-          'rebuildIndexFailed',
-          'rebuildSynonymPending',
-          'rebuildSynonymRunning',
-          'rebuildSynonymFailed'
-        ]
-      }
-    }
-  };
+  const knownStatuses = [
+    'indexing',
+    'indexed',
+    'error',
+    'rebuildIndexPending',
+    'rebuildIndexRunning',
+    'rebuildIndexFailed',
+    'rebuildSynonymPending',
+    'rebuildSynonymRunning',
+    'rebuildSynonymFailed'
+  ];
   expect(paths?.['/core/dataset/data/v2/list']?.post?.responses?.[200]).toMatchObject({
     content: {
-      'application/json': { schema: { properties: { list: { items: state } } } }
+      'application/json': {
+        schema: {
+          properties: {
+            list: {
+              items: {
+                properties: {
+                  indexStatus: { enum: [...knownStatuses, UNKNOWN_ENUM_VALUE] }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   });
   expect(paths?.['/core/dataset/data/detail']?.get?.responses?.[200]).toMatchObject({
-    content: { 'application/json': { schema: state } }
+    content: {
+      'application/json': {
+        schema: {
+          properties: {
+            indexStatus: { enum: [...knownStatuses, UNKNOWN_ENUM_VALUE] }
+          }
+        }
+      }
+    }
   });
 });
 
@@ -170,6 +231,150 @@ describe('structured dataset search OpenAPI', () => {
   );
 
   it.each([
+    { enabled: false, modelId: 'rerank-model' },
+    { enabled: false, weight: 0.5 },
+    { enabled: false, candidateNum: 20 }
+  ])('rejects rerank parameters when rerank.enabled is false: %j', (rerank) => {
+    expect(
+      SearchDatasetBodySchema.safeParse({
+        scope: { datasetIds: [objectId] },
+        query: { text: 'question' },
+        rerank
+      }).success
+    ).toBe(false);
+  });
+
+  it('strips unknown extension fields on both rerank union branches without rejecting', () => {
+    const disabledParsed = SearchDatasetBodySchema.parse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      rerank: { enabled: false, extraField: 'x' }
+    });
+    expect(disabledParsed.rerank).toEqual({ enabled: false });
+    expect(disabledParsed.rerank).not.toHaveProperty('extraField');
+
+    const enabledParsed = SearchDatasetBodySchema.parse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      rerank: { enabled: true, extraField: 'x' }
+    });
+    expect(enabledParsed.rerank).toEqual({ enabled: true, weight: 0.5 });
+    expect(enabledParsed.rerank).not.toHaveProperty('extraField');
+  });
+
+  it('rejects unknown search/tag write enums, preserves defaults, and degrades searchMode on read', () => {
+    // Search body defaults, strips unknown forward-compat fields on touched objects, and strictly rejects invalid enums
+    const defaultedSearch = SearchDatasetBodySchema.parse({
+      scope: {
+        datasetIds: [objectId],
+        filter: {
+          tags: {
+            and: [{ tag: 'department', op: '$eq', value: 'support', futureMeta: 'ignored' }]
+          }
+        }
+      },
+      query: { text: 'question' },
+      retrieval: { futureOption: true },
+      futureTopLevel: 'ignored'
+    });
+    expect(defaultedSearch.retrieval).toEqual({ mode: 'embedding', embeddingWeight: 0.5 });
+    expect(defaultedSearch.usageScene).toBe('search');
+    expect(defaultedSearch).not.toHaveProperty('futureTopLevel');
+    expect(defaultedSearch.scope.filter?.tags?.and?.[0]).toEqual({
+      tag: 'department',
+      op: '$eq',
+      value: 'support'
+    });
+
+    const invalidMode = SearchDatasetBodySchema.safeParse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      retrieval: { mode: 'futureRecall' }
+    });
+    expect(invalidMode.success).toBe(false);
+    if (!invalidMode.success) {
+      expect(invalidMode.error.issues[0]?.path).toEqual(['retrieval', 'mode']);
+    }
+
+    const invalidScene = SearchDatasetBodySchema.safeParse({
+      scope: { datasetIds: [objectId] },
+      query: { text: 'question' },
+      usageScene: 'futureScene'
+    });
+    expect(invalidScene.success).toBe(false);
+    if (!invalidScene.success) {
+      expect(invalidScene.error.issues[0]?.path).toEqual(['usageScene']);
+    }
+
+    const invalidOp = SearchDatasetBodySchema.safeParse({
+      scope: {
+        datasetIds: [objectId],
+        filter: { tags: { and: [{ tag: 'department', op: '$futureOp', value: 'support' }] } }
+      },
+      query: { text: 'question' }
+    });
+    expect(invalidOp.success).toBe(false);
+    if (!invalidOp.success) {
+      expect(invalidOp.error.issues[0]?.path).toEqual(['scope', 'filter', 'tags', 'and', 0, 'op']);
+    }
+
+    // Tag write APIs reject unknown tagType and batch mode while keeping omitted defaults
+    const invalidCreateTag = CreateDatasetCollectionTagBodySchema.safeParse({
+      datasetId: objectId,
+      tag: 'priority',
+      tagType: 'boolean'
+    });
+    expect(invalidCreateTag.success).toBe(false);
+    if (!invalidCreateTag.success) {
+      expect(invalidCreateTag.error.issues[0]?.path).toEqual(['tagType']);
+    }
+    expect(
+      CreateDatasetCollectionTagBodySchema.parse({ datasetId: objectId, tag: 'priority' }).tagType
+    ).toBeUndefined();
+
+    const invalidBatchUpsert = BatchUpsertTagsBodySchema.safeParse({
+      datasetId: objectId,
+      tags: [{ tag: 'priority', tagType: 'boolean' }]
+    });
+    expect(invalidBatchUpsert.success).toBe(false);
+    if (!invalidBatchUpsert.success) {
+      expect(invalidBatchUpsert.error.issues[0]?.path).toEqual(['tags', 0, 'tagType']);
+    }
+
+    const invalidBatchMode = BatchSetCollectionTagsBodySchema.safeParse({
+      datasetId: objectId,
+      collectionIds: [objectId],
+      mode: 'replace',
+      tags: []
+    });
+    expect(invalidBatchMode.success).toBe(false);
+    if (!invalidBatchMode.success) {
+      expect(invalidBatchMode.error.issues[0]?.path).toEqual(['mode']);
+    }
+    expect(
+      BatchSetCollectionTagsBodySchema.parse({
+        datasetId: objectId,
+        collectionIds: [objectId],
+        tags: []
+      }).mode
+    ).toBe(BatchCollectionTagModeEnum.add);
+
+    // Search result degrades unknown searchMode to unknown
+    expect(
+      DatasetSearchResultSchema.parse({
+        list: [],
+        meta: {
+          durationMs: 12,
+          searchMode: 'futureSearchMode',
+          similarity: 0,
+          usingSimilarityFilter: true,
+          usingReRank: false
+        }
+      }).meta.searchMode
+    ).toBe(UNKNOWN_ENUM_VALUE);
+  });
+
+  it.each([
     ['DevAPI', openAPIDocument],
     ['System OpenAPI', apiDocOpenAPIDocument]
   ] as const)('documents grouped input and a valid request example in %s', (_, document) => {
@@ -202,7 +407,6 @@ describe('structured dataset search OpenAPI', () => {
         },
         retrieval: { properties: { mode: { default: 'embedding' } } },
         rerank: {
-          default: { enabled: false },
           oneOf: expect.arrayContaining([
             expect.objectContaining({
               properties: expect.objectContaining({
@@ -230,6 +434,7 @@ describe('structured dataset search OpenAPI', () => {
       }
     });
     expect(SearchDatasetBodySchema.safeParse(media.example).success).toBe(true);
+    expect(media.schema).not.toHaveProperty(['properties', 'rerank', 'default']);
     expect(media.schema).not.toHaveProperty([
       'properties',
       'result',
@@ -359,8 +564,11 @@ describe('SearchDatasetTestBodySchema', () => {
     const media = body.content['application/json'];
     const schema = media.schema!;
     if ('$ref' in schema) throw new Error('Unexpected body schema reference');
-    expect(schema.anyOf?.map((branch) => branch.title)).toEqual(['文本检索', '图片检索']);
-    const [text, images] = schema.anyOf!;
+    const branches = (schema.anyOf ?? []).filter(
+      (branch): branch is Exclude<typeof branch, { $ref: string }> => !('$ref' in branch)
+    );
+    expect(branches.map((branch) => branch.title)).toEqual(['文本检索', '图片检索']);
+    const [text, images] = branches;
     expect(Object.keys(text.properties!)[0]).toBe('text');
     expect(text.required).toEqual(expect.arrayContaining(['text', 'datasetId']));
     expect(text.required).not.toContain('queryImageUrls');
@@ -658,5 +866,465 @@ describe('Dataset OpenAPI contracts', () => {
       ChangeCollectionOwnerBodySchema.parse({ collectionId: objectId, ownerId: objectId })
     ).toEqual({ collectionId: objectId, ownerId: objectId });
     expect(ChangeCollectionOwnerResponseSchema.parse(undefined)).toBeUndefined();
+  });
+
+  it('enforces strict write enums while degrading unknown read enums safely', () => {
+    const now = new Date('2026-01-01T00:00:00.000Z');
+    const permission = {
+      role: 4,
+      isOwner: true,
+      hasManagePer: true,
+      hasWritePer: true,
+      hasReadPer: true,
+      hasManageRole: true,
+      hasWriteRole: true,
+      hasReadRole: true
+    };
+
+    // Strict write inputs reject unknown values
+    expect(
+      CreateDatasetBodySchema.safeParse({
+        parentId: null,
+        type: 'futureDatasetType',
+        name: 'n',
+        intro: ''
+      }).success
+    ).toBe(false);
+    expect(GetDatasetListBodySchema.safeParse({ type: 'futureDatasetType' }).success).toBe(false);
+    expect(GetDatasetPathsQuerySchema.safeParse({ type: 'futurePathType' }).success).toBe(false);
+    expect(
+      SearchDatasetTestBodySchema.safeParse({
+        datasetId: objectId,
+        text: 'hi',
+        searchMode: 'futureSearchMode'
+      }).success
+    ).toBe(false);
+    expect(
+      ListCollectionV2BodySchema.safeParse({
+        datasetId: objectId,
+        sortBy: 'futureColumn',
+        sortOrder: 'sideways'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateCollectionBodySchema.safeParse({
+        datasetId: objectId,
+        name: 'n',
+        type: 'file'
+      }).success
+    ).toBe(false);
+    expect(
+      GetPreviewChunksBodySchema.safeParse({
+        datasetId: objectId,
+        type: 'futureSource',
+        sourceId: 's1',
+        overlapRatio: 0.2
+      }).success
+    ).toBe(false);
+
+    // Dataset & collection read schemas degrade unknown enum fields without crashing
+    expect(
+      DatasetListItemSchema.parse({
+        _id: objectId,
+        tmbId: objectId,
+        createTime: now,
+        updateTime: now,
+        name: 'ds',
+        intro: '',
+        type: 'futureDatasetType',
+        permission,
+        inheritPermission: true
+      }).type
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedDetail = DatasetItemSchema.parse({
+      _id: objectId,
+      parentId: null,
+      teamId: objectId,
+      tmbId: objectId,
+      updateTime: now,
+      inheritPermission: true,
+      name: 'ds',
+      intro: '',
+      type: 'futureDatasetType',
+      status: 'futureStatus',
+      permissionSyncStatus: 'futureSyncStatus',
+      hasTrainingTask: false,
+      chunkSettings: {
+        trainingType: 'futureProcessMode',
+        chunkSplitMode: 'futureSplitMode'
+      },
+      permission
+    });
+    expect(parsedDetail.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedDetail.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedDetail.permissionSyncStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedDetail.chunkSettings?.trainingType).toBeUndefined();
+    expect(parsedDetail.chunkSettings?.chunkSplitMode).toBeUndefined();
+
+    // CollectionTrainingStatusSchema preserves undefined -> ready, degrades unknown -> unknown
+    expect(CollectionTrainingStatusSchema.parse({}).slowestTrainingStatus).toBe(
+      CollectionTrainingStatusEnum.ready
+    );
+    const parsedTrainingStatus = CollectionTrainingStatusSchema.parse({
+      slowestTrainingMode: 'futureMode',
+      slowestTrainingStatus: 'futureStatus',
+      pausedStatus: 'futurePause'
+    });
+    expect(parsedTrainingStatus.slowestTrainingMode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedTrainingStatus.slowestTrainingStatus).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedTrainingStatus.pausedStatus).toBeUndefined();
+
+    // Collection list & detail degrade unknown types safely
+    expect(
+      DatasetCollectionsListItemSchema.parse({
+        _id: objectId,
+        parentId: null,
+        tmbId: objectId,
+        name: 'col',
+        type: 'futureColType',
+        createTime: now,
+        updateTime: now,
+        trainingType: 'futureTrainingType',
+        permission,
+        dataAmount: 1
+      })
+    ).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      trainingType: undefined
+    });
+    expect(
+      DatasetCollectionItemSchema.parse({
+        _id: objectId,
+        teamId: objectId,
+        tmbId: objectId,
+        datasetId: objectId,
+        parentId: null,
+        name: 'col',
+        type: 'futureColType',
+        createTime: now,
+        updateTime: now,
+        sourceName: 'col',
+        permission,
+        indexAmount: 0,
+        dataset: {
+          _id: objectId,
+          parentId: null,
+          teamId: objectId,
+          tmbId: objectId,
+          createTime: now,
+          updateTime: now,
+          inheritPermission: true,
+          name: 'ds',
+          intro: '',
+          type: 'futureDatasetType'
+        }
+      })
+    ).toMatchObject({
+      type: UNKNOWN_ENUM_VALUE,
+      dataset: { type: UNKNOWN_ENUM_VALUE }
+    });
+
+    // TrainingCountsSchema folds multiple unknown modes into `unknown` and rejects malformed values
+    expect(TrainingCountsSchema.parse({ parse: 2, futureModeA: 1, futureModeB: 3 })).toMatchObject({
+      parse: 2,
+      index: 0,
+      [UNKNOWN_ENUM_VALUE]: 4
+    });
+    expect(TrainingCountsSchema.safeParse({ futureMode: 'bad' }).success).toBe(false);
+    expect(TrainingCountsSchema.safeParse(null).success).toBe(false);
+    expect(
+      GetCollectionTrainingDetailResponseSchema.parse({
+        trainingType: 'futureProcessMode',
+        advancedTraining: { customPdfParse: false, imageIndex: false, autoIndexes: false },
+        queuedCounts: { futureMode: 2 },
+        trainingCounts: {},
+        errorCounts: { futureModeA: 1, futureModeB: 2 },
+        trainedCount: 5
+      })
+    ).toMatchObject({
+      trainingType: undefined,
+      queuedCounts: { [UNKNOWN_ENUM_VALUE]: 2 },
+      errorCounts: { [UNKNOWN_ENUM_VALUE]: 3 }
+    });
+    expect(SyncCollectionResponseSchema.parse('futureSyncResult')).toBe(UNKNOWN_ENUM_VALUE);
+
+    // Search test response degrades unknown searchMode and score type
+    expect(
+      SearchDatasetTestResponseSchema.parse({
+        list: [
+          {
+            id: objectId,
+            datasetId: objectId,
+            collectionId: objectId,
+            q: 'hello',
+            updateTime: now,
+            sourceName: 'doc',
+            chunkIndex: 0,
+            indexStatus: 'futureChunkStatus',
+            score: [{ type: 'futureScoreType', value: 0.9, index: 0 }]
+          }
+        ],
+        duration: '0.1s',
+        limit: 1000,
+        searchMode: 'futureSearchMode',
+        usingReRank: false,
+        similarity: 0.5
+      })
+    ).toMatchObject({
+      searchMode: UNKNOWN_ENUM_VALUE,
+      list: [
+        {
+          indexStatus: UNKNOWN_ENUM_VALUE,
+          score: [{ type: UNKNOWN_ENUM_VALUE, value: 0.9, index: 0 }]
+        }
+      ]
+    });
+
+    // Tag defaults nullish to string and degrades unknown non-nullish to unknown
+    expect(DatasetTagSchema.parse({ _id: objectId, tag: 't1' }).tagType).toBe(
+      DatasetCollectionTagTypeEnum.string
+    );
+    expect(DatasetTagSchema.parse({ _id: objectId, tag: 't1', tagType: null }).tagType).toBe(
+      DatasetCollectionTagTypeEnum.string
+    );
+    expect(
+      DatasetTagSchema.parse({ _id: objectId, tag: 't1', tagType: 'futureTagType' }).tagType
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    // APIFileItem splits strict write from fallback read
+    const baseApiFile = {
+      id: 'f1',
+      rawId: 'f1',
+      name: 'Node',
+      type: 'futureNodeType',
+      createTime: now,
+      updateTime: now
+    };
+    expect(APIFileItemSchema.safeParse(baseApiFile).success).toBe(false);
+    expect(APIFileItemReadSchema.parse(baseApiFile).type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(APIFileItemReadSchema.safeParse({ ...baseApiFile, type: '' }).success).toBe(false);
+
+    // Data index splits strict write from fallback read; DataItem preserves undefined vs unknown
+    expect(
+      DatasetDataIndexItemSchema.safeParse({
+        type: 'futureIndexType',
+        dataId: 'd1',
+        text: 'abc'
+      }).success
+    ).toBe(false);
+    expect(
+      DatasetDataIndexItemSchema.parse({
+        dataId: 'd1',
+        text: 'abc'
+      }).type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      UpdateDatasetDataPropsSchema.safeParse({
+        dataId: objectId,
+        q: 'hi',
+        indexes: [{ type: 'futureIndexType', text: 'abc' }]
+      }).success
+    ).toBe(false);
+    expect(
+      CreateDatasetDataPropsSchema.safeParse({
+        teamId: objectId,
+        tmbId: objectId,
+        datasetId: objectId,
+        collectionId: objectId,
+        q: 'hi',
+        indexes: [{ type: 'futureIndexType', text: 'abc' }]
+      }).success
+    ).toBe(false);
+    // All 4 real HTTP write body schemas reject unknown index types while defaulting omitted type to custom
+    expect(
+      CreateDatasetDataIndexBodySchema.safeParse({
+        dataId: objectId,
+        type: 'futureIndex',
+        text: 'abc'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateDatasetDataIndexBodySchema.parse({
+        dataId: objectId,
+        text: 'abc'
+      }).type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      UpdateDatasetDataIndexBodySchema.safeParse({
+        dataId: objectId,
+        indexDataId: 'v1',
+        type: 'futureIndex',
+        text: 'abc'
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateDatasetDataIndexBodySchema.parse({
+        dataId: objectId,
+        indexDataId: 'v1',
+        text: 'abc'
+      }).type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      InsertDataBodySchema.safeParse({
+        collectionId: objectId,
+        q: 'hi',
+        indexes: [{ type: 'futureIndex', text: 'abc' }]
+      }).success
+    ).toBe(false);
+    expect(
+      InsertDataBodySchema.parse({
+        collectionId: objectId,
+        q: 'hi',
+        indexes: [{ text: 'abc' }]
+      }).indexes?.[0]?.type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      PushDataBodySchema.safeParse({
+        collectionId: objectId,
+        data: [{ q: 'hi', indexes: [{ type: 'futureIndex', text: 'abc' }] }]
+      }).success
+    ).toBe(false);
+    expect(
+      PushDataBodySchema.parse({
+        collectionId: objectId,
+        data: [{ q: 'hi', indexes: [{ text: 'abc' }] }]
+      }).data[0]?.indexes?.[0]?.type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+
+    // Detail/read index contract defaults only nullish to custom and degrades explicit unknown to unknown
+    expect(
+      DatasetDataIndexItemReadSchema.parse({
+        dataId: 'd1',
+        text: 'legacy'
+      }).type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      DatasetDataIndexItemReadSchema.parse({
+        type: null,
+        dataId: 'd1',
+        text: 'legacy-null'
+      }).type
+    ).toBe(DatasetDataIndexTypeEnum.custom);
+    expect(
+      DatasetDataIndexItemReadSchema.parse({
+        type: 'futureIndexType',
+        dataId: 'd1',
+        text: 'abc'
+      }).type
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedDataItem = DatasetDataItemSchema.parse({
+      id: objectId,
+      teamId: objectId,
+      datasetId: objectId,
+      collectionId: objectId,
+      q: 'hi',
+      updateTime: now,
+      sourceName: 'src',
+      chunkIndex: 0,
+      indexes: [
+        { dataId: 'v1', type: 'futureIndex', text: 'future' },
+        { dataId: 'v2', text: 'legacy' }
+      ],
+      indexStatus: 'futureStatus',
+      isOwner: true
+    });
+    expect(parsedDataItem.indexes.map((item) => item.type)).toEqual([
+      UNKNOWN_ENUM_VALUE,
+      DatasetDataIndexTypeEnum.custom
+    ]);
+    expect(parsedDataItem.indexStatus).toBe(UNKNOWN_ENUM_VALUE);
+
+    // Data list & training error response schemas degrade unknown statuses/modes/collection types
+    expect(
+      GetDatasetDataListResponseSchema.parse({
+        total: 2,
+        list: [
+          {
+            _id: objectId,
+            datasetId: objectId,
+            collectionId: objectId,
+            createTime: now,
+            indexStatus: 'futureStatus'
+          },
+          {
+            _id: objectId,
+            datasetId: objectId,
+            collectionId: objectId,
+            createTime: now
+          }
+        ]
+      }).list.map((item) => item.indexStatus)
+    ).toEqual([UNKNOWN_ENUM_VALUE, undefined]);
+
+    expect(
+      GetTrainingDataDetailResponseSchema.parse({
+        _id: objectId,
+        datasetId: objectId,
+        collectionId: objectId,
+        mode: 'future_mode'
+      })?.mode
+    ).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedTrainingError = GetTrainingErrorResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          _id: objectId,
+          teamId: objectId,
+          tmbId: objectId,
+          datasetId: objectId,
+          collectionId: objectId,
+          expireAt: now,
+          lockTime: now,
+          mode: 'future_mode',
+          q: 'q',
+          a: 'a',
+          chunkIndex: 0,
+          weight: 0,
+          indexes: [{ type: 'futureIndex', text: 'idx' }],
+          retryCount: 0
+        }
+      ]
+    });
+    expect(parsedTrainingError.list[0]?.mode).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedTrainingError.list[0]?.indexes[0]?.type).toBe(UNKNOWN_ENUM_VALUE);
+
+    const parsedDatasetTrainingError = GetDatasetTrainingErrorResponseSchema.parse({
+      total: 1,
+      list: [
+        {
+          collection: {
+            _id: objectId,
+            collectionId: objectId,
+            name: 'Future Col',
+            type: 'futureColType'
+          },
+          items: [
+            {
+              _id: objectId,
+              teamId: objectId,
+              tmbId: objectId,
+              datasetId: objectId,
+              collectionId: objectId,
+              expireAt: now,
+              lockTime: now,
+              mode: 'future_mode',
+              q: 'q',
+              a: 'a',
+              chunkIndex: 0,
+              weight: 0,
+              indexes: [],
+              retryCount: 0
+            }
+          ],
+          errorCount: 1,
+          hasMoreItems: false
+        }
+      ]
+    });
+    expect(parsedDatasetTrainingError.list[0]?.collection.type).toBe(UNKNOWN_ENUM_VALUE);
+    expect(parsedDatasetTrainingError.list[0]?.items[0]?.mode).toBe(UNKNOWN_ENUM_VALUE);
   });
 });

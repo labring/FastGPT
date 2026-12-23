@@ -391,17 +391,18 @@ describe('parseFileContentFromUrls (external fetch)', () => {
       return { ...result, sourceMetadata: { ...materialized.metadata, extension, encoding } };
     });
     mockVerifyS3DownloadAccess.mockReset();
+    const body = Buffer.from('short-link-file');
     global.s3BucketMap = {
       ...(global.s3BucketMap ?? {}),
       [S3Buckets.private]: {
         client: {
           getObjectMetadata: vi.fn().mockResolvedValue({
-            contentLength: 64,
+            contentLength: body.length,
             contentType: 'application/octet-stream',
             metadata: {}
           }),
           downloadObject: vi.fn().mockResolvedValue({
-            body: Readable.from([Buffer.from('short-link-file')])
+            body: Readable.from([body])
           })
         }
       } as any

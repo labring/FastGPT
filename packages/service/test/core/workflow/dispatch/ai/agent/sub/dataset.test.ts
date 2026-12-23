@@ -1,6 +1,12 @@
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type {
+  EmbeddingModelDataType,
+  RerankModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
 import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -8,18 +14,22 @@ const {
   createLLMResponseMock,
   defaultSearchDatasetDataMock,
   filterDatasetsByTmbIdMock,
-  loadWorkflowDatasetResourceMock,
-  getDatasetSearchVlmModelMock,
+  loadWorkflowDatasetResourcesMock,
+  loadWorkflowAutoRerankModelResourceMock,
+  findFirstDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
+  getTeamModelHandleOverrideMock,
   resolveReadableCollectionIdsMock
 } = vi.hoisted(() => ({
   countPromptTokensMock: vi.fn(),
   createLLMResponseMock: vi.fn(),
   defaultSearchDatasetDataMock: vi.fn(),
   filterDatasetsByTmbIdMock: vi.fn(),
-  loadWorkflowDatasetResourceMock: vi.fn(),
-  getDatasetSearchVlmModelMock: vi.fn(),
+  loadWorkflowDatasetResourcesMock: vi.fn(),
+  loadWorkflowAutoRerankModelResourceMock: vi.fn(),
+  findFirstDatasetSearchVlmModelMock: vi.fn(),
   formatModelChars2PointsMock: vi.fn(),
+  getTeamModelHandleOverrideMock: vi.fn(),
   resolveReadableCollectionIdsMock: vi.fn()
 }));
 
@@ -28,12 +38,13 @@ vi.mock('@fastgpt/service/core/dataset/search', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search/vlm', () => ({
-  getDatasetSearchVlmModel: getDatasetSearchVlmModelMock
+  findFirstDatasetSearchVlmModel: findFirstDatasetSearchVlmModelMock
 }));
 
 vi.mock('@fastgpt/service/core/workflow/resource/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/resource/service')>()),
-  loadWorkflowDatasetResource: loadWorkflowDatasetResourceMock
+  loadWorkflowDatasetResources: loadWorkflowDatasetResourcesMock,
+  loadWorkflowAutoRerankModelResource: loadWorkflowAutoRerankModelResourceMock
 }));
 
 vi.mock('@fastgpt/service/core/dataset/utils', () => ({
@@ -56,8 +67,9 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => {
           };
         if (type === 'embedding') {
           return {
-            model: 'embedding-model',
-            name: 'Embedding Model',
+            modelId: modelId ?? 'embedding-model-id',
+            model: model ?? modelId ?? 'embedding-model',
+            name: model === 'text-embedding-3' ? 'Text Embedding 3' : 'Embedding Model',
             config: {}
           };
         }
@@ -92,7 +104,8 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => {
   });
   return {
     getSystemModelHandle: async () => createHandle(),
-    getTeamModelHandle: async () => createHandle()
+    getTeamModelHandle: async (params?: { teamId?: string }) =>
+      (await getTeamModelHandleOverrideMock(params)) ?? createHandle()
   };
 });
 
@@ -142,8 +155,9 @@ describe('dispatchAgentDatasetSearch', () => {
   it.each([true, false])(
     'gates mapping fields and instructions with the deployment feature (%s)',
     async (enabled) => {
-      const previous = serviceEnv.DATASET_SYNONYM_ENABLED;
-      serviceEnv.DATASET_SYNONYM_ENABLED = enabled;
+      const mutableServiceEnv = serviceEnv as { DATASET_SYNONYM_ENABLED: boolean };
+      const previous = mutableServiceEnv.DATASET_SYNONYM_ENABLED;
+      mutableServiceEnv.DATASET_SYNONYM_ENABLED = enabled;
       countPromptTokensMock.mockResolvedValue(0);
       const quote = {
         id: 'chunk',
@@ -167,7 +181,13 @@ describe('dispatchAgentDatasetSearch', () => {
           tmbId: 'tmb_1',
           llmModel: llmModelData('gpt-main'),
           datasetParams: {
-            datasets: [{ datasetId: 'dataset_1' }],
+            datasets: [
+              {
+                datasetId: 'dataset_1',
+                name: 'Dataset 1',
+                vectorModel: { model: 'embedding-model' }
+              }
+            ],
             similarity: 0.4,
             limit: 5000,
             searchMode: DatasetSearchModeEnum.embedding,
@@ -193,22 +213,31 @@ describe('dispatchAgentDatasetSearch', () => {
           expect(response.cites[0]).not.toHaveProperty('synonymMappings');
         }
       } finally {
-        serviceEnv.DATASET_SYNONYM_ENABLED = previous;
+        mutableServiceEnv.DATASET_SYNONYM_ENABLED = previous;
       }
     }
   );
 
   beforeEach(() => {
     vi.clearAllMocks();
-    getDatasetSearchVlmModelMock.mockResolvedValue({
+    findFirstDatasetSearchVlmModelMock.mockReturnValue({
       model: 'vlm-model',
       name: 'vlm-model name',
       config: { vision: true }
     });
-    loadWorkflowDatasetResourceMock.mockResolvedValue({
-      vectorModel: 'embedding-model',
-      vlmModel: 'vlm-model'
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValue({
+      modelId: 'rerank-model',
+      name: 'Rerank Model',
+      config: {}
     });
+    loadWorkflowDatasetResourcesMock.mockImplementation(
+      async ({ datasetIds }: { datasetIds: string[] }) =>
+        datasetIds.map((_id) => ({
+          _id,
+          vectorModel: 'embedding-model',
+          vlmModel: 'vlm-model'
+        }))
+    );
     filterDatasetsByTmbIdMock.mockImplementation(async ({ datasetIds }) => datasetIds);
     resolveReadableCollectionIdsMock.mockResolvedValue(undefined);
     countPromptTokensMock.mockResolvedValue(100);
@@ -639,7 +668,7 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(result).toEqual({
       response: 'No authorized dataset selected'
     });
-    expect(loadWorkflowDatasetResourceMock).not.toHaveBeenCalled();
+    expect(loadWorkflowDatasetResourcesMock).not.toHaveBeenCalled();
     expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
   });
 
@@ -708,6 +737,434 @@ describe('dispatchAgentDatasetSearch', () => {
         })
       ])
     );
+  });
+
+  it('normalizes and deduplicates uppercase 24-hex datasetIds in agent dataset search', async () => {
+    const datasetId = '6b23a389681a1ecb8ac18a73';
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 2,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: 'hello' }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [datasetId.toUpperCase(), datasetId].map((id) => ({
+          datasetId: id,
+          name: 'dataset',
+          vectorModel: { model: 'text-embedding-3-small' }
+        })),
+        searchMode: DatasetSearchModeEnum.embedding,
+        authTmbId: true
+      }
+    });
+
+    expect(filterDatasetsByTmbIdMock).toHaveBeenCalledWith({
+      datasetIds: [datasetId],
+      tmbId: 'tmb_1'
+    });
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [datasetId]
+      })
+    );
+  });
+
+  const createAgentMultiEmbeddingTestCatalog = () => {
+    const embedA: EmbeddingModelDataType = {
+      modelId: 'embed-a',
+      model: 'bge-m3',
+      name: 'Embedding Model',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+    };
+    const embedB: EmbeddingModelDataType = {
+      modelId: 'embed-b',
+      model: 'text-embedding-3',
+      name: 'Text Embedding 3',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+    };
+    const embedDisabled: EmbeddingModelDataType = {
+      modelId: 'embed-disabled',
+      model: 'disabled-embed',
+      name: 'Disabled Embed',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.embedding,
+      scope: ModelScopeEnum.system,
+      isActive: false,
+      config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+    };
+    const defaultRerank: RerankModelDataType = {
+      modelId: 'rerank-model',
+      model: 'bge-reranker',
+      name: 'Rerank Model',
+      provider: 'Cohere',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    };
+    const modelHandle = createModelHandle({
+      models: [embedA, embedB, embedDisabled, defaultRerank],
+      configuredDefaultModelIds: {
+        embedding: embedA.modelId,
+        rerank: defaultRerank.modelId
+      },
+      revision: 1,
+      version: 'test-agent-multi-embedding'
+    });
+    return { embedA, embedB, embedDisabled, defaultRerank, modelHandle };
+  };
+
+  it('auto-enables default rerank and bills each embedding model separately in multi-embedding agent search', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, defaultRerank, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(defaultRerank);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 25,
+      embeddingUsages: [
+        { model: embedA, inputTokens: 10 },
+        { model: embedB, inputTokens: 15 }
+      ],
+      reRankInputTokens: 20,
+      usingSimilarityFilter: true,
+      usingReRank: true
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['cross-model query'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankWeight: 1,
+        datasetModels: [
+          { datasetId: 'dataset_1', model: embedA },
+          { datasetId: 'dataset_2', model: embedB }
+        ]
+      })
+    );
+    expect(result.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ modelId: 'embed-a', inputTokens: 10 }),
+        expect.objectContaining({ modelId: 'embed-b', inputTokens: 15 }),
+        expect.objectContaining({
+          moduleName: 'account_usage:rerank',
+          modelId: 'rerank-model',
+          inputTokens: 20
+        })
+      ])
+    );
+    expect(result.nodeResponse).toMatchObject({
+      embeddingModel: 'Embedding Model, Text Embedding 3',
+      embeddingTokens: 25,
+      searchUsingReRank: true,
+      rerankModel: 'Rerank Model',
+      rerankWeight: 1,
+      reRankInputTokens: 20
+    });
+  });
+
+  it('passes isAutoReRank=true in mixedRecall multi-embedding agent search and omits similarity when usingSimilarityFilter is false', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, defaultRerank, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(defaultRerank);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 25,
+      embeddingUsages: [
+        { model: embedA, inputTokens: 10 },
+        { model: embedB, inputTokens: 15 }
+      ],
+      reRankInputTokens: 20,
+      usingSimilarityFilter: false,
+      usingReRank: true
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['cross-model mixed query'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        similarity: 0.99,
+        usingReRank: false,
+        rerankCandidateNum: 10
+      }
+    });
+
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        searchMode: DatasetSearchModeEnum.mixedRecall,
+        usingReRank: true,
+        isAutoReRank: true,
+        rerankWeight: 1,
+        rerankCandidateNum: undefined
+      })
+    );
+    expect(result.nodeResponse).toMatchObject({
+      searchUsingReRank: true,
+      rerankModel: 'Rerank Model',
+      rerankWeight: 1,
+      similarity: undefined
+    });
+  });
+
+  it('propagates isAnonymousVisitor to loadWorkflowAutoRerankModelResource in agent dataset search', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockRejectedValueOnce(
+      new Error('dataset:search_default_rerank_unauthorized')
+    );
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['anonymous agent query'] }),
+      teamId: 'team_1',
+      tmbId: 'owner_tmb',
+      isAnonymousVisitor: true,
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'KB 1',
+            vectorModel: { modelId: embedA.modelId, model: embedA.model }
+          },
+          {
+            datasetId: 'dataset_2',
+            name: 'KB 2',
+            vectorModel: { modelId: embedB.modelId, model: embedB.model }
+          }
+        ],
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.4,
+        usingReRank: false
+      }
+    });
+
+    expect(loadWorkflowAutoRerankModelResourceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appTeamId: 'team_1',
+        userInfo: { teamId: 'team_1', tmbId: 'owner_tmb', isAnonymousVisitor: true }
+      })
+    );
+    expect(result.errorMessage).toContain('Failed to search dataset:');
+    expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+  });
+
+  it('allows fullTextRecall with a disabled secondary dataset embedding model while blocking embedding/mixedRecall, skips auto-rerank for pure-image, and settles billed usage once when aborted', async () => {
+    countPromptTokensMock.mockResolvedValue(0);
+    const { embedA, embedB, embedDisabled, modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    const datasetPair = [
+      {
+        datasetId: 'dataset_1',
+        name: 'KB 1',
+        vectorModel: { modelId: embedA.modelId, model: embedA.model }
+      },
+      {
+        datasetId: 'dataset_2',
+        name: 'KB 2',
+        vectorModel: { modelId: embedB.modelId, model: embedB.model }
+      }
+    ];
+
+    // 1. 第 2 个知识库的向量模型停用：embedding 与 mixedRecall 提前报错阻断，不调用 defaultSearchDatasetData。
+    for (const mode of [DatasetSearchModeEnum.embedding, DatasetSearchModeEnum.mixedRecall]) {
+      defaultSearchDatasetDataMock.mockClear();
+      getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+      loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+        { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+        { _id: 'dataset_2', vectorModelId: embedDisabled.modelId, vectorModel: embedDisabled.model }
+      ]);
+      const disabledResult = await dispatchAgentDatasetSearch({
+        args: JSON.stringify({ query: ['keyword'] }),
+        teamId: 'team_1',
+        tmbId: 'tmb_1',
+        llmModel: llmModelData('gpt-main'),
+        datasetParams: {
+          datasets: datasetPair,
+          similarity: 0.4,
+          limit: 5000,
+          searchMode: mode,
+          usingReRank: false
+        }
+      });
+      expect(disabledResult.errorMessage).toContain('Failed to search dataset:');
+      expect(defaultSearchDatasetDataMock).not.toHaveBeenCalled();
+    }
+
+    // 2. 第 2 个知识库的向量模型停用：fullTextRecall 顺利进入召回且不触发自动重排。
+    loadWorkflowAutoRerankModelResourceMock.mockClear();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedDisabled.modelId, vectorModel: embedDisabled.model }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+    const fullTextRes = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['keyword'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false
+      }
+    });
+    expect(fullTextRes.errorMessage).toBeUndefined();
+    expect(loadWorkflowAutoRerankModelResourceMock).not.toHaveBeenCalled();
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: ['dataset_1', 'dataset_2'],
+        model: embedA,
+        datasetModels: undefined,
+        searchMode: DatasetSearchModeEnum.fullTextRecall
+      })
+    );
+    expect(fullTextRes.nodeResponse).toMatchObject({
+      embeddingModel: embedA.name,
+      searchMode: DatasetSearchModeEnum.fullTextRecall
+    });
+
+    // 3. 纯图片查询不触发自动文本重排
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 5,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['https://example.com/only-image.png'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+    expect(loadWorkflowAutoRerankModelResourceMock).not.toHaveBeenCalled();
+
+    // 4. 中途 stopSignal 取消：仅结算已消耗的 embedding usage 一次
+    const stopController = new AbortController();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'dataset_1', vectorModelId: embedA.modelId, vectorModel: embedA.model },
+      { _id: 'dataset_2', vectorModelId: embedB.modelId, vectorModel: embedB.model }
+    ]);
+    defaultSearchDatasetDataMock.mockImplementationOnce(async () => {
+      stopController.abort('cancelled');
+      return {
+        searchRes: [],
+        embeddingTokens: 11,
+        embeddingUsages: [{ model: embedA, inputTokens: 11 }],
+        reRankInputTokens: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      };
+    });
+    const stoppedRes = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['abort test'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      stopSignal: stopController.signal,
+      datasetParams: {
+        datasets: datasetPair,
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+    expect(stoppedRes.usages).toEqual([
+      expect.objectContaining({ modelId: 'embed-a', inputTokens: 11 })
+    ]);
   });
 });
 

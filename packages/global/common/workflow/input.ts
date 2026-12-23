@@ -45,11 +45,14 @@ export const parseSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSn
       datasetId,
       ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
       ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
-      ...(parsed.data.vectorModel?.model !== undefined
+      ...(parsed.data.vectorModel?.modelId !== undefined ||
+      parsed.data.vectorModel?.model !== undefined
         ? {
             vectorModel: {
-              modelId: parsed.data.vectorModel.modelId,
-              model: parsed.data.vectorModel.model
+              ...(parsed.data.vectorModel.modelId !== undefined
+                ? { modelId: parsed.data.vectorModel.modelId }
+                : {}),
+              model: parsed.data.vectorModel.model ?? ''
             }
           }
         : {}),
@@ -59,6 +62,24 @@ export const parseSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSn
 
   return snapshots;
 };
+
+/**
+ * 将历史持久化或未知形态的选库配置在读取边界通过 `StoredSelectedDatasetSchema` 规范化为 `SelectedDatasetType[]`。
+ * 缺失的展示字段与 `vectorModel` 在边界补齐安全缺省值，避免组件和测试通过类型断言绕过契约校验。
+ */
+export const normalizeSelectedDatasets = (value: unknown): SelectedDatasetType[] =>
+  parseSelectedDatasetSnapshots(value).map((snapshot) => ({
+    datasetId: snapshot.datasetId,
+    name: snapshot.name ?? snapshot.datasetId,
+    avatar: snapshot.avatar ?? '',
+    vectorModel: {
+      ...(snapshot.vectorModel?.modelId !== undefined
+        ? { modelId: snapshot.vectorModel.modelId }
+        : {}),
+      model: snapshot.vectorModel?.model ?? ''
+    },
+    ...(snapshot.error !== undefined ? { error: snapshot.error } : {})
+  }));
 
 /**
  * 归一手动知识库选择值，兼容历史单对象，并过滤引用元组、嵌套数组和缺少有效 ID 的项。

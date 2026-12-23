@@ -53,25 +53,30 @@ describe('dataset archive ticket', () => {
     });
   });
 
-  it('atomically consumes a legacy JSON ticket and rejects a ticket for another member', async () => {
+  it('atomically consumes a plain JSON ticket and rejects a ticket for another member', async () => {
     const payload = JSON.stringify({
       tmbId: 'member-1',
       teamId: 'team-1',
       datasetId: 'dataset-1',
+      datasetName: 'Knowledge Base',
       manifest
     });
     const redis = { set: vi.fn(), getAndDelete: vi.fn().mockResolvedValue(payload) };
 
     await expect(
       consumeDatasetArchiveTicket({ tmbId: 'member-1', ticket: 'ticket-1', redis })
-    ).resolves.toMatchObject({ tmbId: 'member-1', datasetId: 'dataset-1' });
+    ).resolves.toMatchObject({
+      tmbId: 'member-1',
+      datasetId: 'dataset-1',
+      datasetName: 'Knowledge Base'
+    });
     await expect(
       consumeDatasetArchiveTicket({ tmbId: 'member-2', ticket: 'ticket-1', redis })
     ).resolves.toBeUndefined();
     expect(redis.getAndDelete).toHaveBeenCalledTimes(2);
   });
 
-  it('consumes a compressed ticket created before dataset names were stored', async () => {
+  it('rejects a compressed ticket missing a dataset name', async () => {
     const payload = JSON.stringify({
       tmbId: 'member-1',
       teamId: 'team-1',
@@ -85,10 +90,10 @@ describe('dataset archive ticket', () => {
 
     await expect(
       consumeDatasetArchiveTicket({ tmbId: 'member-1', ticket: 'ticket-1', redis })
-    ).resolves.toMatchObject({ tmbId: 'member-1', datasetId: 'dataset-1', manifest });
+    ).resolves.toBeUndefined();
   });
 
-  it.each([null, 123, {}])(
+  it.each([undefined, null, 123, {}])(
     'rejects a ticket with an invalid dataset name: %j',
     async (datasetName) => {
       const redis = {

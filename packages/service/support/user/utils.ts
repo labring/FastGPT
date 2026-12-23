@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { type SourceMemberType } from '@fastgpt/global/support/user/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getTeamMemberMap } from './team/utils';
@@ -31,7 +32,7 @@ export const checkExportDatasetLimit = async ({
   });
 
   if (!allowed) {
-    return Promise.reject(`每个团队，每 ${limitMinutes} 分钟仅可导出一次。`);
+    return Promise.reject(new UserError(`每个团队，每 ${limitMinutes} 分钟仅可导出一次。`));
   }
 };
 
@@ -70,7 +71,7 @@ export const checkWebSyncLimit = async ({
   });
 
   if (!allowed) {
-    return Promise.reject(`每个团队，每 ${limitMinutes} 分钟仅使用一次同步功能。`);
+    return Promise.reject(new UserError(`每个团队，每 ${limitMinutes} 分钟仅使用一次同步功能。`));
   }
 };
 

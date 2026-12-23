@@ -754,5 +754,17 @@ export const auditLogMap = {
   [AuditEventEnum.DELETE_MODEL_CHANNEL]: {
     typeLabel: i18nT('account_team:delete_model_channel'),
     params: {} as AuditEventParamsType[AuditEventEnum.DELETE_MODEL_CHANNEL]
+  },
+  [AuditEventEnum.CREATE_TOOL_SECRET]: {
+    typeLabel: i18nT('account_team:create_tool_secret'),
+    params: {} as AuditEventParamsType[AuditEventEnum.CREATE_TOOL_SECRET]
+  },
+  [AuditEventEnum.UPDATE_TOOL_SECRET]: {
+    typeLabel: i18nT('account_team:update_tool_secret'),
+    params: {} as AuditEventParamsType[AuditEventEnum.UPDATE_TOOL_SECRET]
+  },
+  [AuditEventEnum.DELETE_TOOL_SECRET]: {
+    typeLabel: i18nT('account_team:delete_tool_secret'),
+    params: {} as AuditEventParamsType[AuditEventEnum.DELETE_TOOL_SECRET]
   }
 } as const;

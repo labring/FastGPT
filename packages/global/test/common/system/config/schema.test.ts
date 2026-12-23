@@ -28,6 +28,15 @@ import {
 } from '@fastgpt/global/common/system/config/registry';
 
 describe('Domain default config and overrides validation', () => {
+  it('requires a positive per-channel link count and defaults to 100', () => {
+    expect(getDomainDefaultConfig('resource').outLinkMaxCount).toBe(100);
+    for (const outLinkMaxCount of [0, -1, 1.5, null, '']) {
+      expect(() =>
+        parseDomainOverrides({ domain: 'resource', overrides: { outLinkMaxCount } })
+      ).toThrow(ZodError);
+    }
+  });
+
   it('defaults evaluation rows to 1000 and preserves explicit limits including zero', () => {
     expect(getDomainDefaultConfig('resource').evaluationMaxRows).toBe(1000);
     for (const evaluationMaxRows of [0, 1, 2000]) {

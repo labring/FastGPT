@@ -42,12 +42,14 @@ vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => {
   };
 });
 
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 import {
   assertDockerSandboxWorkspaceWritable,
   checkDockerSandboxDiskQuota,
   checkSandboxQuota,
   formatAgentDiskQuotaNotice,
   isDockerSandboxDiskSoftLimitEnabled,
+  rethrowSandboxDiskQuotaExceededError,
   syncDockerSandboxDiskQuota,
   type DockerDiskProbeClient
 } from '@fastgpt/service/core/ai/sandbox/application/quota';
@@ -335,5 +337,39 @@ describe('docker disk soft-limit quota (background Redis sync + foreground pure 
     });
     await expect(getSandboxFilesystemUsage(fsSandbox)).resolves.toBeNull();
     await expect(getSandboxFilesystemUsage(fsSandbox)).rejects.toThrow('statvfs failed');
+  });
+});
+
+describe('rethrowSandboxDiskQuotaExceededError', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('forwards full attribution context to recordSandboxDiskQuotaEvent on disk-full errors and rethrows non-disk errors untouched', () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
+    const context = {
+      sandboxId: 'sbx-enospc-1',
+      claimName: 'claim-enospc-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      teamId: 'team-1',
+      userId: 'user-1'
+    };
+    const diskFullErr = new Error('write /workspace/out.bin: no space left on device');
+
+    expect(() => rethrowSandboxDiskQuotaExceededError(diskFullErr, context)).toThrowError(
+      new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+    );
+    expect(recordSpy).toHaveBeenCalledExactlyOnceWith({
+      error: diskFullErr,
+      ...context
+    });
+
+    recordSpy.mockClear();
+    const otherErr = new Error('permission denied');
+    expect(() => rethrowSandboxDiskQuotaExceededError(otherErr, context)).toThrow(otherErr);
+    expect(recordSpy).not.toHaveBeenCalled();
   });
 });

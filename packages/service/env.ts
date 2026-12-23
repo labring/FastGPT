@@ -115,6 +115,14 @@ export const serviceEnv = createEnv({
     // ==================== 数据库与缓存 ====================
     // Redisg
     REDIS_URL: z.string().default('redis://default:mypassword@localhost:6379'),
+    STREAM_REDIS_URL: OptionalTrimmedStringSchema.meta({
+      description:
+        '可选独立流式通道 Redis 连接串，专供工作流实时流传输（Stream/PubSub）；未配置或与 REDIS_URL 相同时自动复用默认 Redis'
+    }),
+    STREAM_REDIS_UNBOUNDED_MAX_BYTES: IntSchema.min(0).optional().meta({
+      description:
+        '当流式 Redis 未配置 maxmemory（返回 0）时的绝对内存字节拒新阈值；设为 0 可关闭无上限 Redis 的固定字节拦截，未配置时独立流式 Redis 默认 1GiB、共享 Redis 默认 4GiB'
+    }),
 
     // 主业务数据库方言及连接配置（与下方 VectorDB 严格物理隔离）
     DB_DIALECT: strictEnum(['mongo', 'oceanbase'], {
@@ -133,7 +141,7 @@ export const serviceEnv = createEnv({
       ),
     MONGODB_LOG_URI: z.string().optional(),
     MONGO_DEPRECATE_INDEX: BoolSchema.default(true).meta({
-      description: '是否在 Mongo 索引同步阶段清理显式声明为 deprecated 的历史索引（默认开启）'
+      description: '是否在 Mongo 索引清理迁移任务中执行废弃索引删除（默认开启）'
     }),
 
     // OceanBase 主业务库（严禁回退复用向量库 OCEANBASE_URL / SEEKDB_URL）

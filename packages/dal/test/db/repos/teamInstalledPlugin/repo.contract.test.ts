@@ -1,6 +1,9 @@
 import { Types, type Model } from 'mongoose';
+import { sql, type Kysely } from 'kysely';
+import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   TeamPluginInstallSourceEnum,
   TeamPluginPolicyStatusEnum
@@ -15,25 +18,37 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import {
   MongoExplainStatsSchema,
+  assertOceanBaseExplainEntries,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
+  createOceanBaseExplainCapture,
   isMongoIndexScanStage,
-  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { OceanBaseTeamInstalledPluginRepository } from '../../../../db/repos/teamInstalledPlugin/oceanbase/repo';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
-import { TeamInstalledPluginDomainReadSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
+import {
+  TeamInstalledPluginDomainReadSchema,
+  UpsertTeamInstalledPluginWriteSchema
+} from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
 import {
   TeamInstalledPluginCollectionName,
   teamInstalledPluginMongoCollection,
   type TeamInstalledPluginMongoDoc
 } from '../../../../db/repos/teamInstalledPlugin/mongo/schema';
+import {
+  TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL,
+  TeamInstalledPluginTableName,
+  type TeamInstalledPluginDatabase
+} from '../../../../db/repos/teamInstalledPlugin/oceanbase/table';
 
-describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contract guards', () => {
+describe('TeamInstalledPluginRepository OceanBase DDL, schema purity & L0 SQL behavior', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -105,50 +120,87 @@ describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contra
     }
   });
 
-  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+  it('declares native OceanBase utf8mb4_bin DDL with fg_ index naming', () => {
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
+      'CREATE TABLE IF NOT EXISTS `team_installed_plugins`'
+    );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
+      '`plugin_id_key` VARBINARY(2048) GENERATED ALWAYS AS (CAST(`plugin_id` AS BINARY)) STORED NOT NULL'
+    );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
+      'UNIQUE KEY `fg_tip_team_plugin_uniq` (`team_id`, `plugin_id_key`)'
+    );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
+      'KEY `fg_tip_team_status_upd` (`team_id`, `status`, `update_time`)'
+    );
+    expect(TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL).toContain(
+      'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;'
+    );
+  });
+
+  it('compiles OceanBase Kysely queries and normalizes uppercase hex IDs without live DB', async () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const now = new Date('2026-11-30T10:00:00.000Z');
+    const mock = createMockOceanBaseKysely(async () => ({
+      rows: [
+        {
+          _id: id.toUpperCase(),
+          team_id: teamId.toUpperCase(),
+          plugin_type: null,
+          plugin_id: 'weather',
+          version: null,
+          etag: null,
+          install_source: null,
+          status: null,
+          package_source: null,
+          confirmed_permissions: ['read'],
+          permissions_confirmed_at: null,
+          installed_by_tmb_id: null,
+          installed_at: null,
+          updated_by_tmb_id: null,
+          updated_at: null,
+          deleted_by_tmb_id: null,
+          deleted_at: null,
+          create_time: now,
+          update_time: now,
+          installed: 1
+        }
+      ]
+    }));
+
     configureDbRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mock.db
     });
 
     const repo = injectRepo(TeamInstalledPluginRepoToken);
-
-    expect(() => repo.findById({ id: createEntityId(), teamId: createEntityId() })).toThrow(
-      DbConfigurationError
-    );
-    expect(() =>
-      repo.findByTeamAndPlugin({ teamId: createEntityId(), pluginId: 'weather' })
-    ).toThrow(/TeamInstalledPluginRepository/);
-    expect(() => repo.listByTeam({ teamId: createEntityId() })).toThrow(DbConfigurationError);
-    expect(() =>
-      repo.upsertInstalled({
-        data: {
-          teamId: createEntityId(),
-          pluginId: 'weather',
-          installSource: TeamPluginInstallSourceEnum.upload,
-          tmbId: 'tmb-1'
-        }
-      })
-    ).toThrow(DbConfigurationError);
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [teamInstalledPluginMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
-      }
+    const found = await repo.findByTeamAndPlugin({
+      teamId: teamId.toUpperCase(),
+      pluginId: 'weather'
     });
-
-    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+    expect(found).toEqual({
+      _id: id,
+      teamId,
+      pluginType: 'tool',
+      pluginId: 'weather',
+      confirmedPermissions: ['read'],
+      createTime: now,
+      updateTime: now,
+      installed: true
+    });
+    expect(mock.queries[0]?.parameters[0]).toBe(teamId);
+    expect(Buffer.isBuffer(mock.queries[0]?.parameters[1])).toBe(true);
+    expect(Buffer.from(mock.queries[0]?.parameters[1] as Buffer).toString('utf8')).toBe('weather');
   });
 });
 
-describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () => {
-  // Phase 1A 显式省略 oceanBaseTables / oceanBaseDdls，避免 CI 开启 SeekDB 强门禁时误报。
+describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + OceanBase/SeekDB)', () => {
   const backends = createContractBackends({
-    mongoCollections: [teamInstalledPluginMongoCollection]
+    mongoCollections: [teamInstalledPluginMongoCollection],
+    oceanBaseTables: [TeamInstalledPluginTableName],
+    oceanBaseDdls: [TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL]
   });
 
   for (const backend of backends) {
@@ -240,7 +292,7 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
               tmbId: 'tmb-1'
             }
           })
-        ).rejects.toThrow();
+        ).rejects.toBeInstanceOf(ZodError);
       });
 
       it('preserves existing _id and createTime on upsertInstalled conflict and clears stale delete/optional metadata', async () => {
@@ -324,38 +376,66 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(reinstalled.updatedAt).toEqual(t3);
       });
 
-      it('normalizes legacy null/missing fields, fails fast on single corrupted reads, and warns & skips in listByTeam', async () => {
+      it('normalizes legacy null/missing fields, degrades unknown enums, fails fast on corrupted rows, and warns & skips in listByTeam', async () => {
         const teamId = createEntityId();
         const legacyId = createEntityId();
-        const corruptedStatusId = createEntityId();
-        const corruptedDateId = createEntityId();
-        const badIsoDateId = createEntityId();
+        const futureEnumId = createEntityId();
+        const corruptedFirstId = createEntityId();
+        const corruptedSecondId = createEntityId();
+        const rawTable =
+          ctx.dialect === 'mongo'
+            ? TeamInstalledPluginCollectionName
+            : TeamInstalledPluginTableName;
 
         // 历史缺失/null 字段记录应安全归一
         await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(legacyId),
-            teamId: new Types.ObjectId(teamId),
-            pluginType: null,
-            pluginId: 'legacy-tool',
-            version: null,
-            etag: null,
-            installSource: null,
-            status: null,
-            packageSource: null,
-            confirmedPermissions: null,
-            permissionsConfirmedAt: null,
-            installedByTmbId: null,
-            installedAt: null,
-            updatedByTmbId: null,
-            updatedAt: null,
-            deletedByTmbId: null,
-            deletedAt: null,
-            createTime: null,
-            updateTime: null,
-            installed: null
-          }
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(legacyId),
+                  teamId: new Types.ObjectId(teamId),
+                  pluginType: null,
+                  pluginId: 'legacy-tool',
+                  version: null,
+                  etag: null,
+                  installSource: null,
+                  status: null,
+                  packageSource: null,
+                  confirmedPermissions: null,
+                  permissionsConfirmedAt: null,
+                  installedByTmbId: null,
+                  installedAt: null,
+                  updatedByTmbId: null,
+                  updatedAt: null,
+                  deletedByTmbId: null,
+                  deletedAt: null,
+                  createTime: null,
+                  updateTime: null,
+                  installed: null
+                }
+              : {
+                  _id: legacyId,
+                  team_id: teamId,
+                  plugin_type: null,
+                  plugin_id: 'legacy-tool',
+                  version: null,
+                  etag: null,
+                  install_source: null,
+                  status: null,
+                  package_source: null,
+                  confirmed_permissions: null,
+                  permissions_confirmed_at: null,
+                  installed_by_tmb_id: null,
+                  installed_at: null,
+                  updated_by_tmb_id: null,
+                  updated_at: null,
+                  deleted_by_tmb_id: null,
+                  deleted_at: null,
+                  create_time: null,
+                  update_time: null,
+                  installed: null
+                }
         });
 
         const normalized = await repo.findByTeamAndPlugin({ teamId, pluginId: 'legacy-tool' });
@@ -367,51 +447,100 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           confirmedPermissions: []
         });
 
-        // 写入两条损坏记录（非法 status 与非法字符串日期）
+        // 未来/未知枚举记录：status 降级为 'unknown'（供上游 fail-closed），installSource 降级为 undefined
         await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedStatusId),
-            teamId: new Types.ObjectId(teamId),
-            pluginId: 'bad-status-tool',
-            status: 'unknown-status'
-          }
-        });
-        await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(corruptedDateId),
-            teamId: new Types.ObjectId(teamId),
-            pluginId: 'bad-date-tool',
-            updateTime: 'not-a-date'
-          }
-        });
-        await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(badIsoDateId),
-            teamId: new Types.ObjectId(teamId),
-            pluginId: 'iso-string-date-tool',
-            updateTime: '2026-11-30T10:00:00.000Z'
-          }
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(futureEnumId),
+                  teamId: new Types.ObjectId(teamId),
+                  pluginId: 'future-enum-tool',
+                  installSource: 'future_source',
+                  status: 'suspended',
+                  installed: true
+                }
+              : {
+                  _id: futureEnumId,
+                  team_id: teamId,
+                  plugin_id: 'future-enum-tool',
+                  install_source: 'future_source',
+                  status: 'suspended',
+                  installed: 1
+                }
         });
 
-        await expect(repo.findById({ id: corruptedStatusId, teamId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
+        // 写入两条损坏记录（Mongo 验证非法的日期字段，OceanBase 验证损坏的 pluginType 与数组结构）
+        await ctx.insertRawRow({
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(corruptedFirstId),
+                  teamId: new Types.ObjectId(teamId),
+                  pluginId: 'bad-first-tool',
+                  updateTime: 'not-a-date'
+                }
+              : {
+                  _id: corruptedFirstId,
+                  team_id: teamId,
+                  plugin_id: 'bad-first-tool',
+                  plugin_type: 'corrupted_type'
+                }
+        });
+        await ctx.insertRawRow({
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(corruptedSecondId),
+                  teamId: new Types.ObjectId(teamId),
+                  pluginId: 'bad-second-tool',
+                  updateTime: '2026-11-30T10:00:00.000Z'
+                }
+              : {
+                  _id: corruptedSecondId,
+                  team_id: teamId,
+                  plugin_id: 'bad-second-tool',
+                  confirmed_permissions: JSON.stringify({ corrupted: true })
+                }
+        });
+
+        const degraded = await repo.findById({ id: futureEnumId, teamId });
+        expect(degraded).toEqual({
+          _id: futureEnumId,
+          teamId,
+          pluginType: 'tool',
+          pluginId: 'future-enum-tool',
+          status: UNKNOWN_ENUM_VALUE,
+          installed: true,
+          confirmedPermissions: []
+        });
+        expect(degraded?.installSource).toBeUndefined();
+
         await expect(
-          repo.findByTeamAndPlugin({ teamId, pluginId: 'bad-date-tool' })
+          repo.findByTeamAndPlugin({ teamId, pluginId: 'bad-first-tool' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         await expect(
-          repo.findByTeamAndPlugin({ teamId, pluginId: 'iso-string-date-tool' })
+          repo.findByTeamAndPlugin({ teamId, pluginId: 'bad-second-tool' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 列表读取 Warn & Skip：记录错误日志并跳过损坏行，正常返回健康行
+        // 写入边界仍严格拒绝非法 installSource
+        expect(
+          UpsertTeamInstalledPluginWriteSchema.safeParse({
+            teamId,
+            pluginId: 'invalid-write-source',
+            installSource: 'future_source',
+            tmbId: 'tmb-1'
+          }).success
+        ).toBe(false);
+
+        // 列表读取 Warn & Skip：记录错误日志并跳过损坏行，保留健康行与未知枚举降级行
         const errorSpy = vi.spyOn(getDbRuntime().getLogger(), 'error');
         try {
           const list = await repo.listByTeam({ teamId });
-          expect(list).toEqual([normalized]);
-          expect(errorSpy).toHaveBeenCalledTimes(3);
+          expect(list).toEqual([degraded, normalized]);
+          expect(errorSpy).toHaveBeenCalledTimes(2);
         } finally {
           errorSpy.mockRestore();
         }
@@ -449,20 +578,34 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(caught).toBeInstanceOf(DbUniqueConflictError);
         if (caught instanceof DbUniqueConflictError) {
           expect(caught.code).toBe('DB_UNIQUE_CONFLICT');
-          expect(caught.table).toBe(TeamInstalledPluginCollectionName);
+          expect(caught.table).toBe(
+            ctx.dialect === 'mongo'
+              ? TeamInstalledPluginCollectionName
+              : TeamInstalledPluginTableName
+          );
         }
 
-        // 原始集合 (teamId, pluginId) 唯一索引必须拦截重复写入
+        // 原始集合/表 (teamId, pluginId) 唯一索引必须拦截重复写入
         await expect(
           ctx.insertRawRow({
-            table: TeamInstalledPluginCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              teamId: new Types.ObjectId(teamId),
-              pluginId: 'alpha'
-            }
+            table:
+              ctx.dialect === 'mongo'
+                ? TeamInstalledPluginCollectionName
+                : TeamInstalledPluginTableName,
+            row:
+              ctx.dialect === 'mongo'
+                ? {
+                    _id: new Types.ObjectId(),
+                    teamId: new Types.ObjectId(teamId),
+                    pluginId: 'alpha'
+                  }
+                : {
+                    _id: createEntityId(),
+                    team_id: teamId,
+                    plugin_id: 'alpha'
+                  }
           })
-        ).rejects.toThrow();
+        ).rejects.toThrow(/duplicate|E11000/i);
 
         // 并发同 (teamId, pluginId) upsertInstalled 必须安全收敛至同一 _id 且库内仅 1 行
         const concurrentResults = await Promise.all(
@@ -532,23 +675,43 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
 
         // 历史版本（如 v4.14.10）仅写入 installed 布尔值、缺失 status 时，listByTeam 必须完整返回以保留兼容判定
         const legacyTeamId = createEntityId();
+        const rawTable =
+          ctx.dialect === 'mongo'
+            ? TeamInstalledPluginCollectionName
+            : TeamInstalledPluginTableName;
         await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(legacyTeamId),
-            pluginId: 'legacy-enabled',
-            installed: true
-          }
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(legacyTeamId),
+                  pluginId: 'legacy-enabled',
+                  installed: true
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: legacyTeamId,
+                  plugin_id: 'legacy-enabled',
+                  installed: 1
+                }
         });
         await ctx.insertRawRow({
-          table: TeamInstalledPluginCollectionName,
-          row: {
-            _id: new Types.ObjectId(),
-            teamId: new Types.ObjectId(legacyTeamId),
-            pluginId: 'legacy-disabled',
-            installed: false
-          }
+          table: rawTable,
+          row:
+            ctx.dialect === 'mongo'
+              ? {
+                  _id: new Types.ObjectId(),
+                  teamId: new Types.ObjectId(legacyTeamId),
+                  pluginId: 'legacy-disabled',
+                  installed: false
+                }
+              : {
+                  _id: createEntityId(),
+                  team_id: legacyTeamId,
+                  plugin_id: 'legacy-disabled',
+                  installed: 0
+                }
         });
 
         const legacyRows = await repo.listByTeam({ teamId: legacyTeamId });
@@ -566,40 +729,43 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         // 事务成功提交：读己之写 + markDeleted + afterCommit 触发一次
         const commitEvents: string[] = [];
         const txTeamId = createEntityId();
-        await runInTransaction(async (tx) => {
-          const inserted = await repo.upsertInstalled({
-            data: {
+        await runInTransaction(
+          async (tx) => {
+            const inserted = await repo.upsertInstalled({
+              data: {
+                teamId: txTeamId,
+                pluginId: 'tx-plugin',
+                installSource: TeamPluginInstallSourceEnum.marketplace,
+                tmbId: 'tmb-tx',
+                now: t1
+              },
+              tx
+            });
+            const readInTx = await repo.findByTeamAndPlugin({
               teamId: txTeamId,
               pluginId: 'tx-plugin',
-              installSource: TeamPluginInstallSourceEnum.marketplace,
-              tmbId: 'tmb-tx',
-              now: t1
-            },
-            tx
-          });
-          const readInTx = await repo.findByTeamAndPlugin({
-            teamId: txTeamId,
-            pluginId: 'tx-plugin',
-            tx,
-            useReadReplica: true
-          });
-          expect(readInTx?._id).toBe(inserted._id);
+              tx,
+              useReadReplica: true
+            });
+            expect(readInTx?._id).toBe(inserted._id);
 
-          const deletedInTx = await repo.markDeleted({
-            data: {
-              teamId: txTeamId,
-              pluginId: 'tx-plugin',
-              deletedByTmbId: 'tmb-tx',
-              now: t2
-            },
-            tx
-          });
-          expect(deletedInTx?.status).toBe(TeamPluginPolicyStatusEnum.deleted);
+            const deletedInTx = await repo.markDeleted({
+              data: {
+                teamId: txTeamId,
+                pluginId: 'tx-plugin',
+                deletedByTmbId: 'tmb-tx',
+                now: t2
+              },
+              tx
+            });
+            expect(deletedInTx?.status).toBe(TeamPluginPolicyStatusEnum.deleted);
 
-          tx.afterCommit(() => {
-            commitEvents.push(`committed:${inserted._id}`);
-          });
-        });
+            tx.afterCommit(() => {
+              commitEvents.push(`committed:${inserted._id}`);
+            });
+          },
+          { dialect: ctx.dialect }
+        );
         expect(commitEvents).toHaveLength(1);
         expect(
           (await repo.findByTeamAndPlugin({ teamId: txTeamId, pluginId: 'tx-plugin' }))?.status
@@ -609,23 +775,69 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         const abortHook = vi.fn();
         const rollbackTeamId = createEntityId();
         await expect(
-          runInTransaction(async (tx) => {
-            await repo.upsertInstalled({
-              data: {
-                teamId: rollbackTeamId,
-                pluginId: 'rollback-plugin',
-                installSource: TeamPluginInstallSourceEnum.upload,
-                tmbId: 'tmb-rollback'
-              },
-              tx
-            });
-            tx.afterCommit(abortHook);
-            throw new Error('simulated tx abort');
-          })
+          runInTransaction(
+            async (tx) => {
+              await repo.upsertInstalled({
+                data: {
+                  teamId: rollbackTeamId,
+                  pluginId: 'rollback-plugin',
+                  installSource: TeamPluginInstallSourceEnum.upload,
+                  tmbId: 'tmb-rollback'
+                },
+                tx
+              });
+              tx.afterCommit(abortHook);
+              throw new Error('simulated tx abort');
+            },
+            { dialect: ctx.dialect }
+          )
         ).rejects.toThrow('simulated tx abort');
 
         expect(abortHook).not.toHaveBeenCalled();
         expect(await repo.listByTeam({ teamId: rollbackTeamId })).toEqual([]);
+      });
+
+      it('rejects foreign-dialect tx sessions fail-fast even on invalid IDs or empty inputs', async () => {
+        const foreignManaged = createManagedDbSession({
+          dialect: ctx.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+          datasource: 'main',
+          nativeTx: { engine: 'foreign-mock' }
+        });
+        const foreignTx = foreignManaged.session;
+        try {
+          await expect(
+            repo.findById({ id: 'invalid', teamId: 'invalid', tx: foreignTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.findByTeamAndPlugin({ teamId: 'invalid', pluginId: '', tx: foreignTx })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(repo.listByTeam({ teamId: 'invalid', tx: foreignTx })).rejects.toThrow(
+            DbConfigurationError
+          );
+          await expect(
+            repo.upsertInstalled({
+              data: {
+                teamId: createEntityId(),
+                pluginId: 'x',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-1'
+              },
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+          await expect(
+            repo.markDeleted({
+              data: {
+                teamId: createEntityId(),
+                pluginId: 'x',
+                deletedByTmbId: 'tmb-1'
+              },
+              tx: foreignTx
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          foreignManaged.dispose('aborted');
+        }
       });
 
       it('rolls back on real replset write conflict (112) inside active tx and converges cleanly on retry', async () => {
@@ -863,13 +1075,12 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           return;
         }
         const teamId = createEntityId();
-        const client = (
-          getDbRuntime().bindMongoModel(teamInstalledPluginMongoCollection).db as {
-            getClient: () => {
-              startSession: () => Promise<{ endSession: () => Promise<void> }>;
-            };
-          }
-        ).getClient();
+        const client = getDbRuntime()
+          .bindMongoModel<
+            TeamInstalledPluginMongoDoc,
+            Model<TeamInstalledPluginMongoDoc>
+          >(teamInstalledPluginMongoCollection)
+          .db.getClient();
 
         const sessions = await Promise.all([
           client.startSession(),
@@ -903,11 +1114,453 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           await Promise.all(sessions.map((s) => s.endSession().catch(() => undefined)));
         }
       });
+
+      it('keeps upsertInstalled and markDeleted write and read-back atomic under interleaved concurrent writes', async () => {
+        const teamId = createEntityId();
+        const t1 = new Date('2026-11-30T11:00:00.000Z');
+        const t2 = new Date('2026-11-30T11:05:00.000Z');
+        const t3 = new Date('2026-11-30T11:10:00.000Z');
+        const created = await repo.upsertInstalled({
+          data: {
+            teamId,
+            pluginId: 'atomic-plugin',
+            version: '1.0.0',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-1',
+            now: t1
+          }
+        });
+
+        if (ctx.dialect === 'oceanbase') {
+          const proto: {
+            fetchRowByIdFromExecutor: (
+              executor: Kysely<TeamInstalledPluginDatabase>,
+              id: string
+            ) => Promise<unknown>;
+          } = Object.getPrototypeOf(new OceanBaseTeamInstalledPluginRepository());
+          const originalFetch = proto.fetchRowByIdFromExecutor.bind(repo);
+          let triggered = false;
+          let concurrentSettledBeforeRead = false;
+          let concurrentSettled = false;
+          let concurrentPromise: Promise<unknown> | undefined;
+          const spy = vi
+            .spyOn(proto, 'fetchRowByIdFromExecutor')
+            .mockImplementation(async (executor, id) => {
+              if (!triggered) {
+                triggered = true;
+                concurrentPromise = repo
+                  .upsertInstalled({
+                    data: {
+                      teamId,
+                      pluginId: 'atomic-plugin',
+                      version: '2.0.0',
+                      installSource: TeamPluginInstallSourceEnum.upload,
+                      tmbId: 'tmb-2',
+                      now: t2
+                    }
+                  })
+                  .then(
+                    () => undefined,
+                    () => undefined
+                  )
+                  .finally(() => {
+                    concurrentSettled = true;
+                  });
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                concurrentSettledBeforeRead = concurrentSettled;
+              }
+              return originalFetch(executor, id);
+            });
+
+          try {
+            const updated = await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'atomic-plugin',
+                version: '1.1.0',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-1',
+                now: t2
+              }
+            });
+            expect(triggered).toBe(true);
+            expect(concurrentSettledBeforeRead).toBe(false);
+            expect(updated._id).toBe(created._id);
+            expect(updated.version).toBe('1.1.0');
+            await concurrentPromise;
+            expect(concurrentSettled).toBe(true);
+          } finally {
+            spy.mockRestore();
+          }
+          expect(
+            (await repo.findByTeamAndPlugin({ teamId, pluginId: 'atomic-plugin' }))?.version
+          ).toBe('2.0.0');
+
+          const deleteProto: {
+            fetchRowByTeamAndPluginFromExecutor: (
+              executor: Kysely<TeamInstalledPluginDatabase>,
+              teamId: string,
+              pluginId: unknown
+            ) => Promise<unknown>;
+          } = Object.getPrototypeOf(new OceanBaseTeamInstalledPluginRepository());
+          const originalDeleteFetch = deleteProto.fetchRowByTeamAndPluginFromExecutor.bind(repo);
+          let deleteTriggered = false;
+          let deleteConcurrentSettledBeforeRead = false;
+          let deleteConcurrentSettled = false;
+          let deleteConcurrentPromise: Promise<unknown> | undefined;
+          const deleteSpy = vi
+            .spyOn(deleteProto, 'fetchRowByTeamAndPluginFromExecutor')
+            .mockImplementation(async (executor, normalizedTeamId, pluginIdKey) => {
+              if (!deleteTriggered) {
+                deleteTriggered = true;
+                deleteConcurrentPromise = repo
+                  .upsertInstalled({
+                    data: {
+                      teamId: normalizedTeamId,
+                      pluginId: 'atomic-plugin',
+                      version: '3.0.0',
+                      installSource: TeamPluginInstallSourceEnum.upload,
+                      tmbId: 'tmb-2',
+                      now: t3
+                    }
+                  })
+                  .then(
+                    () => undefined,
+                    () => undefined
+                  )
+                  .finally(() => {
+                    deleteConcurrentSettled = true;
+                  });
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                deleteConcurrentSettledBeforeRead = deleteConcurrentSettled;
+              }
+              return originalDeleteFetch(executor, normalizedTeamId, pluginIdKey);
+            });
+
+          try {
+            const marked = await repo.markDeleted({
+              data: {
+                teamId,
+                pluginId: 'atomic-plugin',
+                deletedByTmbId: 'tmb-1',
+                now: t3
+              }
+            });
+            expect(deleteTriggered).toBe(true);
+            expect(deleteConcurrentSettledBeforeRead).toBe(false);
+            expect(marked?.installed).toBe(false);
+            expect(marked?.status).toBe(TeamPluginPolicyStatusEnum.deleted);
+            await deleteConcurrentPromise;
+            expect(deleteConcurrentSettled).toBe(true);
+          } finally {
+            deleteSpy.mockRestore();
+          }
+          const final = await repo.findByTeamAndPlugin({ teamId, pluginId: 'atomic-plugin' });
+          expect(final?.installed).toBe(true);
+          expect(final?.version).toBe('3.0.0');
+          return;
+        }
+
+        const updated = await repo.upsertInstalled({
+          data: {
+            teamId,
+            pluginId: 'atomic-plugin',
+            version: '1.1.0',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-1',
+            now: t2
+          }
+        });
+        expect(updated.version).toBe('1.1.0');
+        const marked = await repo.markDeleted({
+          data: { teamId, pluginId: 'atomic-plugin', deletedByTmbId: 'tmb-1', now: t3 }
+        });
+        expect(marked?.installed).toBe(false);
+      });
+
+      it('preserves NO-PAD trailing-space semantics for pluginId uniqueness, lookup, sort, and delete', async () => {
+        const teamId = createEntityId();
+        const now = new Date('2026-11-30T12:00:00.000Z');
+        const base = await repo.upsertInstalled({
+          data: {
+            teamId,
+            pluginId: 'plugin-nopad',
+            installSource: TeamPluginInstallSourceEnum.marketplace,
+            tmbId: 'tmb-1',
+            now
+          }
+        });
+        const spaced = await repo.upsertInstalled({
+          data: {
+            teamId,
+            pluginId: 'plugin-nopad ',
+            installSource: TeamPluginInstallSourceEnum.marketplace,
+            tmbId: 'tmb-1',
+            now
+          }
+        });
+        expect(spaced._id).not.toBe(base._id);
+
+        expect((await repo.findByTeamAndPlugin({ teamId, pluginId: 'plugin-nopad' }))?._id).toBe(
+          base._id
+        );
+        expect((await repo.findByTeamAndPlugin({ teamId, pluginId: 'plugin-nopad ' }))?._id).toBe(
+          spaced._id
+        );
+        expect((await repo.listByTeam({ teamId })).map((item) => item.pluginId)).toEqual([
+          'plugin-nopad',
+          'plugin-nopad '
+        ]);
+
+        const deletedBase = await repo.markDeleted({
+          data: { teamId, pluginId: 'plugin-nopad', deletedByTmbId: 'tmb-1', now }
+        });
+        expect(deletedBase?._id).toBe(base._id);
+        expect(
+          (await repo.findByTeamAndPlugin({ teamId, pluginId: 'plugin-nopad ' }))?.installed
+        ).toBe(true);
+      });
+
+      if (backend.dialect === 'oceanbase') {
+        it('uses fg_ and PRIMARY index plans without TABLE FULL SCAN on OceanBase core queries', async () => {
+          const obDb = getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+            datasource: 'main'
+          }) as Kysely<TeamInstalledPluginDatabase>;
+          const teamId = createEntityId();
+          const target = await repo.upsertInstalled({
+            data: {
+              teamId,
+              pluginId: 'weather',
+              version: '1.0.0',
+              installSource: TeamPluginInstallSourceEnum.upload,
+              confirmedPermissions: ['user:read'],
+              tmbId: 'tmb-1',
+              now: new Date()
+            }
+          });
+
+          await obDb
+            .insertInto(TeamInstalledPluginTableName)
+            .values(
+              Array.from({ length: 80 }, (_, i) => ({
+                _id: createEntityId(),
+                team_id: createEntityId(),
+                plugin_type: 'tool',
+                plugin_id: `noise-plugin-${i}`,
+                version: '1.0.0',
+                etag: null,
+                install_source: 'upload',
+                status: TeamPluginPolicyStatusEnum.installed,
+                package_source: null,
+                confirmed_permissions: null,
+                permissions_confirmed_at: null,
+                installed_by_tmb_id: null,
+                installed_at: null,
+                updated_by_tmb_id: null,
+                updated_at: null,
+                deleted_by_tmb_id: null,
+                deleted_at: null,
+                create_time: new Date(),
+                update_time: new Date(),
+                installed: 1
+              }))
+            )
+            .execute();
+          await sql`ANALYZE TABLE team_installed_plugins`.execute(obDb);
+
+          const capture = createOceanBaseExplainCapture({
+            executor: obDb,
+            repoToken: TeamInstalledPluginRepoToken
+          });
+
+          const findByIdCaptured = await capture.captureNonTx(() =>
+            repo.findById({ id: target._id, teamId })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: findByIdCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'teamInstalledPlugin.findById',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \? and `team_id` = \?/,
+                label: 'findById'
+              }
+            ]
+          });
+
+          const findByTeamAndPluginCaptured = await capture.captureNonTx(() =>
+            repo.findByTeamAndPlugin({ teamId, pluginId: 'weather' })
+          );
+          await assertOceanBaseExplainEntries({
+            captured: findByTeamAndPluginCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'teamInstalledPlugin.findByTeamAndPlugin',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
+                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                label: 'findByTeamAndPlugin'
+              }
+            ]
+          });
+
+          const listByTeamCaptured = await capture.captureNonTx(() => repo.listByTeam({ teamId }));
+          await assertOceanBaseExplainEntries({
+            captured: listByTeamCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'teamInstalledPlugin.listByTeam',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
+                sqlIncludes: /order by `plugin_id_key` asc/,
+                label: 'listByTeam'
+              }
+            ]
+          });
+
+          const upsertCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'weather',
+                version: '2.0.0',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                confirmedPermissions: ['user:read'],
+                tmbId: 'tmb-1',
+                now: new Date(),
+                _id: createEntityId()
+              },
+              tx
+            });
+          });
+          await assertOceanBaseExplainEntries({
+            captured: upsertCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'teamInstalledPlugin.upsertInstalled',
+            rules: [
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
+                sqlIncludes: /for update/,
+                label: 'upsertInstalled(lock)'
+              },
+              {
+                sqlPrefix: 'update',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \?/,
+                label: 'upsertInstalled(update)'
+              },
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'PRIMARY' }],
+                sqlIncludes: /where `_id` = \?/,
+                label: 'upsertInstalled(readback)'
+              }
+            ]
+          });
+
+          const markDeletedCaptured = await capture.captureRolledBackTx(async (tx) => {
+            await repo.markDeleted({
+              data: {
+                teamId,
+                pluginId: 'weather',
+                deletedByTmbId: 'tmb-1',
+                now: new Date()
+              },
+              tx
+            });
+          });
+          await assertOceanBaseExplainEntries({
+            captured: markDeletedCaptured,
+            explainQueries: capture.explainQueries,
+            label: 'teamInstalledPlugin.markDeleted',
+            rules: [
+              {
+                sqlPrefix: 'update',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
+                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                label: 'markDeleted(update)'
+              },
+              {
+                sqlPrefix: 'select',
+                scans: [{ table: TeamInstalledPluginTableName, index: 'fg_tip_team_plugin_uniq' }],
+                sqlIncludes: /where `team_id` = \? and `plugin_id_key` = /,
+                label: 'markDeleted(readback)'
+              }
+            ]
+          });
+        });
+
+        it('round-trips backslash and JSON values under NO_BACKSLASH_ESCAPES', async () => {
+          const teamId = createEntityId();
+          const pluginId = 'plugin\\nbs_%!';
+          const version = '1.0\\"x';
+          const packageSource = { uploadedFileName: 'file\\"name.zip' };
+          const confirmedPermissions = ['perm\\1'];
+
+          await runInTransaction(
+            async (tx) => {
+              const db = getOceanBaseExecutor({ datasource: 'main', tx });
+              const modeRow = await sql<{ mode: string }>`
+                SELECT @@SESSION.sql_mode AS mode
+              `.execute(db);
+              const originalMode = modeRow.rows[0]?.mode ?? '';
+              try {
+                await sql`
+                  SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')
+                `.execute(db);
+                const created = await repo.upsertInstalled({
+                  data: {
+                    teamId,
+                    pluginId,
+                    version,
+                    installSource: TeamPluginInstallSourceEnum.upload,
+                    packageSource,
+                    confirmedPermissions,
+                    tmbId: 'tmb\\1',
+                    now: new Date()
+                  },
+                  tx
+                });
+                expect(created).toMatchObject({
+                  teamId,
+                  pluginId,
+                  version,
+                  packageSource,
+                  confirmedPermissions,
+                  installedByTmbId: 'tmb\\1'
+                });
+                const found = await repo.findByTeamAndPlugin({ teamId, pluginId, tx });
+                expect(found).toMatchObject({ _id: created._id, version, packageSource });
+                expect(
+                  (await repo.listByTeam({ teamId, tx })).map((item) => item.pluginId)
+                ).toEqual([pluginId]);
+                const deleted = await repo.markDeleted({
+                  data: { teamId, pluginId, deletedByTmbId: 'tmb\\1', now: new Date() },
+                  tx
+                });
+                expect(deleted).toMatchObject({
+                  status: TeamPluginPolicyStatusEnum.deleted,
+                  installed: false,
+                  deletedByTmbId: 'tmb\\1'
+                });
+              } finally {
+                await sql`SET SESSION sql_mode = ${originalMode}`.execute(db);
+              }
+            },
+            { dialect: 'oceanbase' }
+          );
+        });
+      }
     });
   }
 });
 
-describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase mixed mode', () => {
+describe('TeamInstalledPluginRepository MongoDB indexes & query plans', () => {
   afterEach(async () => {
     await closeDbRuntime();
   });
@@ -1033,47 +1686,5 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
     } finally {
       await harness.close();
     }
-  });
-
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    await runPhase1AHybridVerification({
-      collections: [teamInstalledPluginMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(TeamInstalledPluginRepoToken);
-        const teamId = createEntityId();
-
-        const committed = await runInTransaction(
-          async (mongoTx) =>
-            repo.upsertInstalled({
-              data: {
-                teamId,
-                pluginId: 'hybrid-plugin',
-                installSource: TeamPluginInstallSourceEnum.upload,
-                tmbId: 'tmb-hybrid'
-              },
-              tx: mongoTx
-            }),
-          { dialect: 'mongo' }
-        );
-
-        expect(getOceanBaseTxCalls()).toBe(0);
-        expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.upsertInstalled({
-            data: {
-              teamId,
-              pluginId: 'hybrid-reject',
-              installSource: TeamPluginInstallSourceEnum.upload,
-              tmbId: 'tmb-hybrid'
-            },
-            tx: obTx
-          })
-        );
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.findById({ id: committed._id, teamId, tx: obTx })
-        );
-      }
-    });
   });
 });

@@ -3,9 +3,14 @@ import { FolderAccessModeSchema, ParentIdSchema } from '../../../../common/paren
 import { AppListSortEnum, AppListSortSchema, AppTypeEnum } from '../../../../core/app/constants';
 import {
   AppChatConfigTypeSchema,
+  AppStorageVersionOptionalReadSchema,
+  AppTTSConfigReadSchema,
   AppTTSConfigTypeSchema,
   AppScheduledTriggerConfigTypeSchema,
   AppSchemaTypeSchema,
+  AppTypeReadSchema,
+  AppTypeWriteSchema,
+  isKnownAppType,
   type AppDetailType,
   type AppListItemType
 } from '../../../../core/app/type';
@@ -26,12 +31,14 @@ import {
   OpenAPIFlowNodeInputItemTypeSchema,
   OpenAPIFlowNodeOutputItemTypeSchema,
   OpenAPIToolRefSchema,
+  OpenAPIStoreNodeItemReadSchema,
   OpenAPIStoreNodeItemTypeSchema,
   PersistedOpenAPIStoreNodeItemTypeSchema
 } from '../../workflow/node';
 import { StoreEdgeItemTypeSchema } from '../../../../core/workflow/type/edge';
 import { WorkflowReferenceSnapshotsSchema } from '../../../../core/workflow/type/io';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
 import {
   createPaginationSchema,
   PaginationPageSizeLimit,
@@ -59,22 +66,17 @@ const emptyObjectToUndefined = (value: unknown) => {
   return value;
 };
 
-const appTypeValues = new Set(Object.values(AppTypeEnum));
-
 const preprocessListAppType = (value: unknown) => {
-  const isAppType = (item: unknown): item is AppTypeEnum =>
-    typeof item === 'string' && appTypeValues.has(item as AppTypeEnum);
-
   if (value === '') {
     return undefined;
   }
 
   if (Array.isArray(value)) {
-    const validTypes = value.filter(isAppType);
+    const validTypes = value.filter(isKnownAppType);
     return validTypes.length > 0 ? validTypes : undefined;
   }
 
-  return isAppType(value) ? value : undefined;
+  return isKnownAppType(value) ? value : undefined;
 };
 
 export const OpenAPIAppScheduledTriggerConfigSchema = optionalNullToUndefined(
@@ -218,6 +220,15 @@ export const OpenAPIAppChatConfigSchema = AppChatConfigTypeSchema.extend({
   description: '应用对话运行配置，例如欢迎语、变量、语音和定时触发配置'
 });
 
+/** 读响应专用对话配置：未知语音播报模式安全降级为 none，避免误启用播报。 */
+export const OpenAPIAppChatConfigReadSchema = OpenAPIAppChatConfigSchema.extend({
+  ttsConfig: optionalNullToUndefined(AppTTSConfigReadSchema).meta({
+    description: '语音播报配置'
+  })
+}).meta({
+  description: '应用对话运行配置（读响应归一化）'
+});
+
 /** 普通客户端新写入稳定 modelId，同时在迁移期接收存量 model 配置。 */
 export const AppChatConfigInputSchema = OpenAPIAppChatConfigSchema.extend({
   questionGuide: optionalNullToUndefined(AppQuestionGuideInputSchema).meta({
@@ -334,7 +345,7 @@ export const CreateAppBodyBaseSchema = z.object({
     example: '应用介绍',
     description: '应用介绍'
   }),
-  type: z.enum(AppTypeEnum).meta({
+  type: AppTypeWriteSchema.meta({
     example: AppTypeEnum.workflow,
     description: '应用类型'
   }),
@@ -352,7 +363,7 @@ export const CreateAppBodyBaseSchema = z.object({
     example: [],
     description: '应用连线'
   }),
-  chatConfig: AppChatConfigInputSchema.strict().optional().meta({
+  chatConfig: AppChatConfigInputSchema.optional().meta({
     description: '聊天配置'
   }),
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional().meta({
@@ -436,7 +447,7 @@ export const ListAppBodySchema = z
     type: z
       .preprocess(
         preprocessListAppType,
-        z.union([z.enum(AppTypeEnum), z.array(z.enum(AppTypeEnum))]).optional()
+        z.union([AppTypeWriteSchema, z.array(AppTypeWriteSchema)]).optional()
       )
       .optional()
       .meta({
@@ -524,7 +535,7 @@ export const AppListItemSchema = z
     name: z.string().meta({ example: '客服应用', description: '应用名称' }),
     avatar: AppSchemaTypeSchema.shape.avatar.meta({ description: '应用头像' }),
     intro: z.string().meta({ description: '应用介绍' }),
-    type: z.enum(AppTypeEnum).meta({ example: AppTypeEnum.workflow, description: '应用类型' }),
+    type: AppTypeReadSchema.meta({ example: AppTypeEnum.workflow, description: '应用类型' }),
     createTime: z.coerce.date().meta({ description: '创建时间' }),
     updateTime: z.coerce.date().meta({ description: '更新时间' }),
     pluginData: AppSchemaTypeSchema.shape.pluginData,
@@ -560,12 +571,22 @@ export const ListAppV2ResponseSchema = PaginationResponseSchema(AppListItemSchem
 export type ListAppV2ResponseType = z.infer<typeof ListAppV2ResponseSchema>;
 
 export const GetReferencedAppsQuerySchema = z.object({
-  resourceType: z.enum(['agent', 'tool', 'dataset', 'skill']).meta({
+  resourceType: strictEnum(['agent', 'tool', 'dataset', 'skill'] as const, {
+    reason: '资源反查查询入参决定权限鉴权与引用反查分支，仅允许已知资源类型'
+  }).meta({
     description: '目标资源类型: agent (应用), tool (工具), dataset (知识库), skill (技能)'
   }),
   resourceId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',
     description: '目标资源 ID 或包含该类资源的文件夹 ID'
+  }),
+  offset: IntSchema.nonnegative().optional().meta({
+    description: '可读引用应用的分页偏移量，传入时启用分页，默认从 0 开始',
+    example: 0
+  }),
+  pageSize: IntSchema.positive().max(100).optional().meta({
+    description: '启用分页时每页条数，默认 20，最大 100',
+    example: 20
   })
 });
 export type GetReferencedAppsQuery = z.infer<typeof GetReferencedAppsQuerySchema>;
@@ -579,7 +600,11 @@ export type GetReferencedAppsQuery = z.infer<typeof GetReferencedAppsQuerySchema
  * ============================================================================ */
 
 export const GetAppDetailQuerySchema = z.object({
-  appId: AppIdSchema
+  appId: AppIdSchema,
+  version: z.literal('published').optional().meta({
+    example: 'published',
+    description: '读取当前发布版本的编排内容，省略时读取草稿'
+  })
 });
 export type GetAppDetailQueryType = z.infer<typeof GetAppDetailQuerySchema>;
 
@@ -591,8 +616,8 @@ export const GetAppDetailResponseSchema = AppSchemaTypeSchema.extend({
   }),
   teamId: ObjectIdSchema.meta({ description: '应用所属团队 ID' }),
   tmbId: ObjectIdSchema.meta({ description: '创建应用的团队成员 ID' }),
-  type: z.enum(AppTypeEnum).meta({ example: AppTypeEnum.workflow, description: '应用类型' }),
-  version: z.enum(['v1', 'v2']).optional().meta({
+  type: AppTypeReadSchema.meta({ example: AppTypeEnum.workflow, description: '应用类型' }),
+  version: AppStorageVersionOptionalReadSchema.meta({
     example: 'v2',
     description: '应用编排版本，v2 表示当前工作流编排结构'
   }),
@@ -604,12 +629,12 @@ export const GetAppDetailResponseSchema = AppSchemaTypeSchema.extend({
     description: '创建应用时使用的模板 ID'
   }),
   updateTime: z.coerce.date().meta({ description: '最后更新时间' }),
-  nodes: z.array(OpenAPIStoreNodeItemTypeSchema).default([]).meta({ description: '应用节点配置' }),
+  nodes: z.array(OpenAPIStoreNodeItemReadSchema).default([]).meta({ description: '应用节点配置' }),
   edges: z.array(StoreEdgeItemTypeSchema).default([]).meta({
     description: '应用连线'
   }),
   pluginData: AppSchemaTypeSchema.shape.pluginData,
-  chatConfig: OpenAPIAppChatConfigSchema.default({}).meta({
+  chatConfig: OpenAPIAppChatConfigReadSchema.default({}).meta({
     description: '应用对话运行配置'
   }),
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.default([]).meta({
@@ -623,6 +648,9 @@ export const GetAppDetailResponseSchema = AppSchemaTypeSchema.extend({
   }),
   publishedVersionId: ObjectIdSchema.optional().meta({
     description: '当前最新正式发布 Version ID'
+  }),
+  versionId: ObjectIdSchema.optional().meta({
+    description: '本次详情实际载入的编排版本 ID；历史未迁移应用或无写权限时省略'
   }),
   inheritPermission: BoolSchema.optional().meta({
     description: '是否继承父级文件夹权限'
@@ -668,10 +696,10 @@ export const UpdateAppBodySchema = z
       description: '新的父级应用/文件夹 ID；传入该字段表示移动应用'
     }),
     name: z.string().optional().meta({ example: '客服应用', description: '应用名称' }),
-    type: z
-      .enum(AppTypeEnum)
-      .optional()
-      .meta({ example: AppTypeEnum.workflow, description: '应用类型' }),
+    type: AppTypeWriteSchema.optional().meta({
+      example: AppTypeEnum.workflow,
+      description: '应用类型'
+    }),
     avatar: z.string().nullish().meta({ description: '应用头像' }),
     intro: z.string().nullish().meta({ description: '应用介绍' }),
     nodes: z.never().optional(),

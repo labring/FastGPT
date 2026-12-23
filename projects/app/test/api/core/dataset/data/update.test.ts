@@ -6,7 +6,7 @@ const {
   mockAuthDatasetData,
   mockUpdateDatasetDataByIndexes,
   mockUpdateDatasetDataSystemIndexes,
-  mockPushGenerateVectorUsage,
+  mockCreateVectorUsageRecorder,
   mockAddAuditLog,
   mockReplaceS3KeysToPreviewUrls,
   mockGetAuthorizedModelIds,
@@ -15,7 +15,7 @@ const {
   mockAuthDatasetData: vi.fn(),
   mockUpdateDatasetDataByIndexes: vi.fn(),
   mockUpdateDatasetDataSystemIndexes: vi.fn(),
-  mockPushGenerateVectorUsage: vi.fn(),
+  mockCreateVectorUsageRecorder: vi.fn(),
   mockAddAuditLog: vi.fn(),
   mockReplaceS3KeysToPreviewUrls: vi.fn(),
   mockGetAuthorizedModelIds: vi.fn(),
@@ -56,7 +56,7 @@ vi.mock('@/service/core/dataset/data/data', () => ({
 }));
 
 vi.mock('@/service/support/wallet/usage/push', () => ({
-  pushGenerateVectorUsage: mockPushGenerateVectorUsage
+  createVectorUsageRecorder: mockCreateVectorUsageRecorder
 }));
 
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
@@ -74,6 +74,7 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
 }));
 
 import handler from '@/pages/api/core/dataset/data/update';
+import { Call } from '@test/utils/request';
 
 const dataId = '68ad85a7463006c963799a05';
 
@@ -119,6 +120,7 @@ const buildAuthResult = () => ({
 describe('PUT /api/core/dataset/data/update', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateVectorUsageRecorder.mockReturnValue(vi.fn());
     mockGetAuthorizedModelIds.mockResolvedValue(new Set<string>());
     mockAuthDatasetData.mockResolvedValue(buildAuthResult());
     mockReplaceS3KeysToPreviewUrls.mockImplementation(
@@ -129,7 +131,7 @@ describe('PUT /api/core/dataset/data/update', () => {
   });
 
   it('should keep legacy indexes update API compatible while rebuilding system image embedding indexes', async () => {
-    const result = await handler({
+    const result = await Call(handler, {
       body: {
         dataId,
         q: 'new question',
@@ -145,9 +147,10 @@ describe('PUT /api/core/dataset/data/update', () => {
           }
         ]
       }
-    } as any);
+    });
 
     expect(mockUpdateDatasetDataByIndexes).toHaveBeenCalledWith({
+      recordUsage: expect.any(Function),
       dataId,
       q: 'new question',
       a: 'new answer',
@@ -176,10 +179,10 @@ describe('PUT /api/core/dataset/data/update', () => {
         ]
       })
     );
-    expect(mockPushGenerateVectorUsage).toHaveBeenCalledWith({
+    expect(mockCreateVectorUsageRecorder).toHaveBeenCalledWith({
       teamId: 'team-id',
       tmbId: 'tmb-id',
-      inputTokens: 12,
+
       model: mockEmbeddingModel
     });
     expect(result).toEqual({
@@ -194,14 +197,14 @@ describe('PUT /api/core/dataset/data/update', () => {
   });
 
   it('should pass an explicit empty question to the index update path', async () => {
-    await handler({
+    await Call(handler, {
       body: {
         dataId,
         q: '',
         a: '',
         indexes: []
       }
-    } as any);
+    });
 
     expect(mockUpdateDatasetDataByIndexes).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -216,14 +219,15 @@ describe('PUT /api/core/dataset/data/update', () => {
   });
 
   it('should pass image context when rebuilding generated indexes', async () => {
-    await handler({
+    await Call(handler, {
       body: {
         dataId,
         q: 'new question ![new](dataset/team/new.png)'
       }
-    } as any);
+    });
 
     expect(mockUpdateDatasetDataSystemIndexes).toHaveBeenCalledWith({
+      recordUsage: expect.any(Function),
       dataId,
       q: 'new question ![new](dataset/team/new.png)',
       a: 'old answer',
@@ -237,14 +241,14 @@ describe('PUT /api/core/dataset/data/update', () => {
   });
 
   it('should pass datasetId filter to replaceS3KeysToPreviewUrls to prevent signing foreign keys', async () => {
-    await handler({
+    await Call(handler, {
       body: {
         dataId,
         q: 'question',
         a: 'answer',
         indexes: []
       }
-    } as any);
+    });
 
     expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
       documentQuoteTexts: ['question', 'answer'],

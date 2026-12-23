@@ -5,7 +5,10 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import {
   API_FILE_FILE_COMMIT_TIMEOUT_MS,
+  COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+  cloneCollectionTagLabels,
   createApiFileCollectionsBatch,
+  resolveCollectionCreateTxRepos,
   bulkInsertFolderCollections,
   bulkMoveCollectionsParent,
   type BulkMoveCollectionParentItem,
@@ -48,7 +51,10 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { lockDatasetCollectionPermissionState } from '../../../support/permission/collection/datasetSwitch';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
-import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import {
+  isKnownApiFileItem,
+  isPermissionSyncDataset
+} from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 
@@ -226,7 +232,7 @@ export const createApiDatasetCollection = async ({
     };
   }): Promise<CreateApiCollectionV2ResponseType> => {
   const effectiveSyncAll = Boolean(syncAll);
-  const sanitizedApiFiles = apiFiles;
+  const sanitizedApiFiles = apiFiles.filter(isKnownApiFileItem);
 
   if (!effectiveSyncAll && sanitizedApiFiles.length === 0) {
     return { successCount: 0, failedCount: 0 };
@@ -277,7 +283,7 @@ export const createApiDatasetCollection = async ({
     explicitSeeds: Array<Pick<APIFileItemType, 'id' | 'type'>>;
   }> => {
     if (effectiveSyncAll) {
-      const rootItems = await cachedListFiles(startId);
+      const rootItems = (await cachedListFiles(startId)).filter(isKnownApiFileItem);
       const rootSeeds: ApiFileTreeSeed[] = rootItems.map((item) => ({
         ...item,
         serverParentId: null,
@@ -306,7 +312,11 @@ export const createApiDatasetCollection = async ({
         const detail = await details.get(item.id)!;
         if (!detail.success)
           throw new UserError('Legacy API file source verification failed', detail.message);
-        if (detail.data.id !== item.id || (item.type === 'file' && detail.data.type !== 'file')) {
+        if (
+          !isKnownApiFileItem(detail.data) ||
+          detail.data.id !== item.id ||
+          (item.type === 'file' && detail.data.type !== 'file')
+        ) {
           throw new UserError(
             'Legacy API file source type has changed',
             '文件类型与远端不一致，请刷新后重试'
@@ -377,7 +387,9 @@ export const createApiDatasetCollection = async ({
       for (const ancestorId of path) {
         const listParentId = currentParentId === null ? startId : currentParentId;
         const levelItems = await cachedListFiles(listParentId);
-        const matchedAncestor = levelItems.find((candidate) => candidate.id === ancestorId);
+        const matchedAncestor = levelItems.find(
+          (candidate) => candidate.id === ancestorId && isKnownApiFileItem(candidate)
+        );
         if (!matchedAncestor) {
           throw new UserError(
             `Remote ancestor directory not found: ${ancestorId}`,
@@ -400,7 +412,9 @@ export const createApiDatasetCollection = async ({
       }
 
       const leafLevelItems = await cachedListFiles(currentParentId);
-      const matchedItem = leafLevelItems.find((candidate) => candidate.id === item.id);
+      const matchedItem = leafLevelItems.find(
+        (candidate) => candidate.id === item.id && isKnownApiFileItem(candidate)
+      );
       if (!matchedItem) {
         throw new UserError(
           `Remote file not found under ancestor path: ${item.id}`,
@@ -424,10 +438,11 @@ export const createApiDatasetCollection = async ({
 
   const { treeSeeds, explicitSeeds } = await buildImportSeeds();
 
-  // 2a. 拉 server 树（父先子后）。拉取失败直接抛出，本轮不写任何数据
+  // 2a. 拉 server 树（父先子后）。拉取失败直接抛出，本轮不写任何数据；导入场景跳过未知高版本节点分支。
   const nodes = await buildApiFileTree({
     request: cachedRequest,
-    seeds: treeSeeds
+    seeds: treeSeeds,
+    onUnknownNode: 'skip'
   });
 
   // 2b. 摊平成待落库记录：folder 只出目录记录；带子文档的 file 出「同名目录 + 正文」两条，
@@ -635,7 +650,10 @@ export const createApiDatasetCollection = async ({
     // ACL 迁移必须先于 parentId 写入（要读变更前的父级），两者同一事务
     const correctionResult = await runInTransaction(
       (tx) => bulkMoveCollectionsParent({ teamId, items: corrections, tx }),
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      {
+        repos: [DatasetRepoToken, DatasetCollectionRepoToken, ResourcePermissionRepoToken],
+        timeoutScope: 'commit'
+      }
     );
 
     if (correctionResult.failedIds.length) {
@@ -694,6 +712,12 @@ export const createApiDatasetCollection = async ({
         })
       };
     };
+    // 事务前快照标签入参并据此声明完整 repos，防止外层固定 Mongo 事务在回调内撞方言冲突。
+    const requestedTags = cloneCollectionTagLabels(body.tags);
+    const txRepos = resolveCollectionCreateTxRepos({
+      baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
+      tagLists: [requestedTags]
+    });
     let createdCollectionIds: string[] = [];
     try {
       const result = await runInTransaction(
@@ -712,6 +736,7 @@ export const createApiDatasetCollection = async ({
             })),
             createCollectionParams: {
               ...body,
+              tags: requestedTags,
               teamId,
               tmbId,
               type: DatasetCollectionTypeEnum.apiFile,
@@ -721,7 +746,7 @@ export const createApiDatasetCollection = async ({
             tx
           }),
         // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        { dialect: 'mongo', timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
+        { repos: txRepos, timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS, timeoutScope: 'commit' }
       );
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;

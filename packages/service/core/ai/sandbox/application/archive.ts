@@ -23,11 +23,9 @@ import {
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
-import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   GIB_BYTES,
   MIB_BYTES,
-  SANDBOX_PROVIDER,
   SandboxInstanceStatusEnum
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
@@ -77,10 +75,17 @@ import {
   getSessionVolumeConfig
 } from '../infrastructure/volume/service';
 import { sanitizeSandboxError } from '../utils';
+import { extractSandboxErrorDiagnostic } from '../observability/diagnostic';
+import {
+  isSandboxErrorRecorded,
+  recordSandboxLifecycleOperationFailed,
+  recordSandboxLifecycleRecoveryFailed
+} from '../observability/events';
+import type { SandboxMetricStage } from '../observability/metrics';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
-import { canResumeSandboxOperation } from './lifecycle/utils';
+import { assertKnownSandboxSourceType, canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteOpenSandboxContainer } from './resource';
 import type { OwnedSandboxResource } from './runtime/type';
 
@@ -97,44 +102,54 @@ type ArchiveCandidateSnapshot = Pick<SandboxInstanceDTO, 'status' | 'lastActiveA
 type SandboxArchiveSingleResult =
   | { status: 'success'; resource: SandboxInstanceDTO }
   | { status: 'skipped'; reason: string }
-  | { status: 'failed'; error: string };
+  | { status: 'failed'; error: string; cause?: unknown };
+
+type ObserveStageFn = <R>(stage: SandboxMetricStage, fn: () => Promise<R>) => Promise<R>;
 
 /** 归档临时连接不刷新运行态 `lastActiveAt`，直接以现有 `claimName` 确保容器可用。 */
 async function connectSandboxForArchive({
   resource,
   assertValid,
   signal,
-  operationId
+  operationId,
+  observeStage
 }: {
   resource: SandboxInstanceDTO;
   assertValid: () => void;
   signal: AbortSignal;
   operationId?: string;
+  observeStage: ObserveStageFn;
 }): Promise<OpenSandboxClient> {
   const claimName = getSessionVolumeClaimName(resource.storage);
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
-  const vmConfig = await getSessionVolumeConfig(claimName, {
-    storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
-  });
+  const sourceType = assertKnownSandboxSourceType(resource);
+  const vmConfig = await observeStage('ensure_volume', () =>
+    getSessionVolumeConfig(claimName, {
+      storageSize: getInitialSandboxVolumeStorageSize(sourceType)
+    })
+  );
   const sandbox = createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId,
-    sourceType: resource.sourceType,
+    sourceType,
     volumes: vmConfig.volumes,
     createConfig: { metadata: { archive: 'true' } }
   });
   assertValid();
-  await sandbox.ensureRunning({ signal, operationId });
+  await observeStage('provider_ensure', () => sandbox.ensureRunning({ signal, operationId }));
   return sandbox;
 }
 
 /** 仅删除 Mongo 中明确登记的 workspace PVC，不按前缀猜测其他 generation。 */
-async function deleteSandboxVolumeResource(resource: SandboxInstanceDTO) {
+async function deleteSandboxVolumeResource(
+  resource: SandboxInstanceDTO,
+  observeStage: ObserveStageFn
+) {
   const claimName = getSessionVolumeClaimName(resource.storage);
   if (!claimName) return;
-  await deleteSessionVolume(claimName);
+  await observeStage('volume_delete', () => deleteSessionVolume(claimName));
 }
 
 /**
@@ -199,10 +214,10 @@ export type RestorableSandboxArchiveInfo = {
 };
 
 /**
- * 校验已持久化归档元数据是否满足 `.tar.zst` 冷归档恢复所需字段（单一事实源，供恢复入口与 4180 旧资源清理共同复用）：
+ * 校验已持久化归档元数据是否满足 `.tar.zst` 冷归档恢复所需字段：
  * - 仅要求恢复实际依赖的 `format === 'tar.zst'`、非负整数 `sizeBytes` 与非空 `objectKey`；
  * - 兼容仅缺展示用 `archivedAt` 或日志用 `generation` 的历史存量归档，并在合法时原样保留两者以便检查点回写不丢字段；
- * - 新增归档上传与 4180 迁移写入仍由 `SandboxArchiveInfoWriteSchema` 要求完整元数据。
+ * - 新增归档上传由 `SandboxArchiveInfoWriteSchema` 要求完整元数据。
  */
 export function parseRestorableSandboxArchive(
   archive?: SandboxArchiveInfoReadDTO | null
@@ -278,8 +293,9 @@ export async function archiveSandboxResourceWithinLease(params: {
   lease: RedisLeaseContext;
   expected?: ArchiveCandidateSnapshot;
   now?: Date;
+  eventOperation?: 'archive' | 'recover';
 }): Promise<SandboxArchiveSingleResult> {
-  const { lease, expected } = params;
+  const { lease, expected, eventOperation = 'archive' } = params;
   const current = params.resource;
   // 带派发/扫盘快照约束时优先校验候选资格，避免他人提前归档被误计为本轮成功或放行已状态漂移的实例。
   if (expected) {
@@ -326,21 +342,24 @@ export async function archiveSandboxResourceWithinLease(params: {
         {
           fromPhase: 'claimed',
           toPhase: 'archiveUploaded',
-          run: async ({ resource: claimed, operationId, assertValid }) => {
+          run: async ({ resource: claimed, operationId, assertValid, observeStage }) => {
             sandbox = await connectSandboxForArchive({
               resource: claimed,
               assertValid,
               signal: lease.signal,
-              operationId
+              operationId,
+              observeStage
             });
             assertValid();
-            const archiveInfo = await createAndUploadWorkspaceArchive({
-              sandbox,
-              sandboxId: claimed.sandboxId,
-              signal: lease.signal,
-              assertValid,
-              expiredTime: addHours(new Date(), SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS)
-            });
+            const archiveInfo = await observeStage('archive_upload', () =>
+              createAndUploadWorkspaceArchive({
+                sandbox: sandbox!,
+                sandboxId: claimed.sandboxId,
+                signal: lease.signal,
+                assertValid,
+                expiredTime: addHours(new Date(), SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS)
+              })
+            );
             return {
               storage: {
                 ...(claimed.storage ?? {}),
@@ -382,6 +401,7 @@ export async function archiveSandboxResourceWithinLease(params: {
         {
           fromPhase: 'archiveUploaded',
           toPhase: 'providerDeleted',
+          metricStage: 'provider_delete',
           run: async ({ resource: claimed, lease: stepLease }) => {
             reachedArchiveUploaded = true;
             if (sandbox) {
@@ -399,8 +419,8 @@ export async function archiveSandboxResourceWithinLease(params: {
         {
           fromPhase: 'providerDeleted',
           toPhase: 'volumeDeleted',
-          run: async ({ resource: claimed }) => {
-            await deleteSandboxVolumeResource(claimed);
+          run: async ({ resource: claimed, observeStage }) => {
+            await deleteSandboxVolumeResource(claimed, observeStage);
           }
         }
       ],
@@ -416,6 +436,7 @@ export async function archiveSandboxResourceWithinLease(params: {
     const completed = await runSandboxLifecycleOperation({
       resource: current,
       lease,
+      eventOperation,
       definition,
       claim: { type: 'claim', matchLastActiveAt: Boolean(expected) }
     });
@@ -434,13 +455,29 @@ export async function archiveSandboxResourceWithinLease(params: {
     ) {
       await sandbox.stop().catch(() => undefined);
     }
-    const errorText = getErrText(error);
-    logger.error('Failed to archive sandbox', {
-      sandboxId: current.sandboxId,
-      provider: current.provider,
-      error
-    });
-    return { status: 'failed', error: errorText };
+    const diagnostic = extractSandboxErrorDiagnostic(error);
+    // 生命周期执行器内抛出的错误已记录过稳定错误日志与事件，此处仅兜底 runner 之外的异常。
+    if (!isSandboxErrorRecorded(error)) {
+      if (eventOperation === 'recover') {
+        recordSandboxLifecycleRecoveryFailed({
+          resource: current,
+          phase: current.operation?.phase,
+          previousStatus: current.operation?.previousStatus,
+          error,
+          diagnostic
+        });
+      } else {
+        recordSandboxLifecycleOperationFailed({
+          operation: 'archive',
+          resource: current,
+          phase: current.operation?.phase,
+          previousStatus: current.operation?.previousStatus,
+          error,
+          diagnostic
+        });
+      }
+    }
+    return { status: 'failed', error: diagnostic.message, cause: error };
   } finally {
     if (sandbox) await disconnectSandbox(sandbox);
   }
@@ -542,12 +579,16 @@ async function archiveSandboxCandidates(params: {
             sandboxId: candidate.sandboxId,
             expected: { status: candidate.status, lastActiveAt: candidate.lastActiveAt }
           }).catch((error): SandboxArchiveSingleResult => {
-            logger.error('Failed to execute sandbox archive task', {
-              sandboxId: candidate.sandboxId,
-              provider: SANDBOX_PROVIDER,
-              error
-            });
-            return { status: 'failed', error: getErrText(error) };
+            const diagnostic = extractSandboxErrorDiagnostic(error);
+            if (!isSandboxErrorRecorded(error)) {
+              recordSandboxLifecycleOperationFailed({
+                operation: 'archive',
+                error,
+                diagnostic,
+                context: { sandboxId: candidate.sandboxId }
+              });
+            }
+            return { status: 'failed', error: diagnostic.message, cause: error };
           });
           onResult?.(result);
         },
@@ -900,19 +941,20 @@ export async function restoreArchivedSandboxWithinLease(params: {
           {
             fromPhase: 'volumeAssigned',
             toPhase: 'archiveInstalled',
-            run: async ({ resource: claimed, operationId, assertValid }) => {
+            run: async ({ resource: claimed, operationId, assertValid, observeStage }) => {
               const claimName = getSessionVolumeClaimName(claimed.storage);
               if (!claimName) {
                 throw new Error(
                   `OpenSandbox ${claimed.sandboxId} has no assigned workspace claimName`
                 );
               }
+              const sourceType = assertKnownSandboxSourceType(claimed);
 
               const storageSize = (() => {
                 if (!isAgentSandboxDynamicPvcResizeEnabled()) {
-                  return getInitialSandboxVolumeStorageSize(claimed.sourceType);
+                  return getInitialSandboxVolumeStorageSize(sourceType);
                 }
-                const maxGi = getAgentSandboxStorageSizeGi(claimed.sourceType);
+                const maxGi = getAgentSandboxStorageSizeGi(sourceType);
                 if (archive.sizeBytes <= 0) return `${SANDBOX_PVC_RESIZE_INITIAL_GI}Gi`;
                 // 按常见 `.tar.zst` 4× 解压比 + 8% 文件系统开销 + 200MiB 余量预估初卷；极端高压缩比由解压 ENOSPC 重试兜底。
                 const neededBytes = archive.sizeBytes * 4 * 1.08 + 200 * MIB_BYTES;
@@ -922,23 +964,29 @@ export async function restoreArchivedSandboxWithinLease(params: {
                 );
                 return `${targetGi}Gi`;
               })();
-              const vmConfig = await getSessionVolumeConfig(claimName, { storageSize });
+              const vmConfig = await observeStage('ensure_volume', () =>
+                getSessionVolumeConfig(claimName, { storageSize })
+              );
               assertValid();
               sandbox = createRuntimeOpenSandboxClient({
                 sandboxId: claimed.sandboxId,
-                sourceType: claimed.sourceType,
+                sourceType,
                 volumes: vmConfig.volumes,
                 createConfig: params.createConfig
               });
-              await sandbox.ensureRunning({ signal: lease.signal, operationId });
+              await observeStage('provider_ensure', () =>
+                sandbox!.ensureRunning({ signal: lease.signal, operationId })
+              );
               assertValid();
-              await restoreWorkspaceArchive({
-                sandbox,
-                sandboxId: claimed.sandboxId,
-                archive,
-                signal: lease.signal,
-                assertValid
-              });
+              await observeStage('archive_restore', () =>
+                restoreWorkspaceArchive({
+                  sandbox: sandbox!,
+                  sandboxId: claimed.sandboxId,
+                  archive,
+                  signal: lease.signal,
+                  assertValid
+                })
+              );
               return sandbox.id ? { instanceId: sandbox.id } : undefined;
             }
           }

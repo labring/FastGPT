@@ -1,8 +1,12 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
-import type { SessionData } from '@fastgpt/dal/redis/session/account/schema';
+import type { SessionData, SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
 import { UserSessionTokenService } from './tokenService';
 import type {
   SessionCredentials,
@@ -21,11 +25,14 @@ export const userSessionTokenService = new UserSessionTokenService({
 });
 
 /** 枚举用户当前活跃设备会话，刷新辅助 Key 不计入登录数量。 */
-const listUserSessions = (userId: string) => sessionTokenCache.listByUser(String(userId));
+const listUserSessions = (userId: string) =>
+  sessionTokenCache.listByUser(normalizeEntityId(String(userId)));
 
 export const delUserAllSession = async (userId: string, whiteList?: (string | undefined)[]) => {
   // 全设备下线只需 sessionId，不反序列化 value，避免单条脏数据阻断改密/退出/禁用踢人。
-  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(
+    normalizeEntityId(String(userId))
+  );
   const whiteListSet = new Set(whiteList?.filter((item): item is string => Boolean(item)));
   const targetSessionIds = sessionIds.filter((sessionId) => !whiteListSet.has(sessionId));
 
@@ -33,7 +40,9 @@ export const delUserAllSession = async (userId: string, whiteList?: (string | un
 };
 
 export const getUserSessionCount = async (userId: string) => {
-  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(
+    normalizeEntityId(String(userId))
+  );
   return sessionIds.length;
 };
 
@@ -78,16 +87,17 @@ export const createUserSession = async ({
   device?: SessionDeviceInfo;
   oauth?: OAuthSessionMetadata;
 }): Promise<SessionCredentials> => {
+  const normalizedUserId = normalizeEntityId(String(userId));
   const credentials = await userSessionTokenService.create({
-    userId: String(userId),
-    teamId: String(teamId),
-    tmbId: String(tmbId),
+    userId: normalizedUserId,
+    teamId: normalizeEntityId(String(teamId)),
+    tmbId: normalizeEntityId(String(tmbId)),
     isRoot,
     ip,
     ...(device ? { device } : {}),
     ...(oauth ? { oauth } : {})
   });
-  void delRedundantSession(userId);
+  void delRedundantSession(normalizedUserId);
   return credentials;
 };
 
@@ -112,16 +122,61 @@ export const delUserSession = async (sessionId?: string) => {
   await sessionTokenCache.delete(sessionId);
 };
 
+/** 普通续期和切团队不得推进凭证时间。历史会话以及未改过密码的设备使用原登录时间。 */
+export const getSessionCredentialTime = (
+  session: Pick<SessionTokenData, 'createdAt' | 'passwordVerifiedAt'>
+) => session.passwordVerifiedAt ?? session.createdAt;
+
+/** 比较由服务端签发的认证时间；无密码更新时间的历史账号没有改密失效边界。 */
+export const isSessionPasswordStale = (credentialTime: number, passwordUpdateTime?: Date) =>
+  passwordUpdateTime !== undefined && credentialTime < passwordUpdateTime.getTime();
+
 /**
- * 认证后的改密 / 切团队复用稳定会话并递增上下文版本。
- * 调用方需持有用户锁并先验证当前会话与目标成员，避免跨数据库安全操作交错。
+ * 切团队时在用户锁内、首次业务写入前复核凭证。换签沿用同一快照，避免校验与 CAS 使用不同版本。
  */
-export const rekeyUserSession = ({
-  sessionId,
-  teamId,
-  tmbId
+export const getTeamSwitchSession = async ({
+  userId,
+  sessionId
 }: {
+  userId: string;
   sessionId: string;
-  teamId?: string;
-  tmbId?: string;
-}): Promise<SessionCredentials> => userSessionTokenService.rekey({ sessionId, teamId, tmbId });
+}) => {
+  const normalizedUserId = normalizeEntityId(String(userId));
+  const data = await sessionTokenCache.get(sessionId);
+  if (!data || normalizeEntityId(String(data.userId)) !== normalizedUserId)
+    throw new Error(SessionErrEnum.revoked);
+  const user = await injectRepo(UserRepoToken).findSessionIdentityById({ id: normalizedUserId });
+  if (!user || isSessionPasswordStale(getSessionCredentialTime(data), user.passwordUpdateTime)) {
+    await sessionTokenCache.delete(sessionId);
+    throw new Error(SessionErrEnum.revoked);
+  }
+  return data;
+};
+
+/** 只有刚提交改密的设备可以推进凭证时间，切团队必须传入写前复核过的快照。 */
+export const rekeyUserSession = async (
+  params:
+    | { sessionId: string; passwordUpdateTime: Date }
+    | { sessionId: string; data: SessionTokenData; teamId: string; tmbId: string }
+): Promise<SessionCredentials> => {
+  // Redis 原子替换脚本要求 next.userId 与旧记录逐字相等，历史大写 userId 需原样保留，仅归一可变更的 teamId/tmbId。
+  if ('data' in params) {
+    return userSessionTokenService.rekey({
+      ...params,
+      teamId: normalizeEntityId(String(params.teamId)),
+      tmbId: normalizeEntityId(String(params.tmbId))
+    });
+  }
+  const { sessionId, passwordUpdateTime } = params;
+  const data = await sessionTokenCache.get(sessionId);
+  if (!data) throw new Error(SessionErrEnum.revoked);
+  return userSessionTokenService.rekey({
+    sessionId,
+    data: {
+      ...data,
+      teamId: normalizeEntityId(String(data.teamId)),
+      tmbId: normalizeEntityId(String(data.tmbId)),
+      passwordVerifiedAt: passwordUpdateTime.getTime()
+    }
+  });
+};

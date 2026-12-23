@@ -10,24 +10,31 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 
-const createSandboxInstance = () =>
-  ({
+const createSandboxInstance = () => {
+  const opensandbox = {
+    sandboxId: 'sbx-write-1',
+    workspaceClaimName: 'claim-write-1',
+    sourceType: ChatSourceTypeEnum.app,
+    writeFiles: vi.fn(async (files: { path: string; data: string }[]) =>
+      files.map((file) => ({
+        path: file.path,
+        bytesWritten: Buffer.byteLength(file.data),
+        error: null
+      }))
+    )
+  };
+  return {
     ensureAvailable: vi.fn(async () => undefined),
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     resolveRuntimePath: vi.fn((path: string) => path),
-    opensandbox: {
-      sandboxId: 'sbx-write-1',
-      workspaceClaimName: 'claim-write-1',
-      sourceType: ChatSourceTypeEnum.app,
-      writeFiles: vi.fn(async (files: { path: string; data: string }[]) =>
-        files.map((file) => ({
-          path: file.path,
-          bytesWritten: Buffer.byteLength(file.data),
-          error: null
-        }))
-      )
-    }
-  }) as any;
+    getEventContext: vi.fn(() => ({
+      sandboxId: opensandbox.sandboxId,
+      claimName: opensandbox.workspaceClaimName,
+      sourceType: opensandbox.sourceType
+    })),
+    opensandbox
+  } as any;
+};
 
 describe('sandboxWriteFileTool', () => {
   let enqueueSpy: ReturnType<typeof vi.spyOn>;
@@ -77,10 +84,6 @@ describe('sandboxWriteFileTool', () => {
 
     await expect(
       sandboxWriteFileTool.execute({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app',
-        userId: 'user',
-        chatId: 'chat',
         sandboxInstance: sandbox,
         params: { path: '/workspace/a.txt', content: 'hello' }
       })
@@ -93,10 +96,6 @@ describe('sandboxWriteFileTool', () => {
 
     await expect(
       sandboxWriteFileTool.execute({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app',
-        userId: 'user',
-        chatId: 'chat',
         sandboxInstance: sandbox,
         params: { path: '/workspace/a.txt', content: 'hello' }
       })

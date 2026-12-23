@@ -11,10 +11,12 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
+import { clearMemberModelsCache } from '../model/cache';
 
 export type MemberGroupServiceDeps = {
   memberGroupRepo?: MemberGroupRepository;
   groupMemberRepo?: GroupMemberRepository;
+  invalidateMemberModelsCache?: (params: { teamId: string; tx?: DbSession }) => Promise<unknown>;
 };
 
 /**
@@ -24,10 +26,17 @@ export type MemberGroupServiceDeps = {
 export class MemberGroupService {
   private readonly memberGroupRepo: MemberGroupRepository;
   private readonly groupMemberRepo: GroupMemberRepository;
+  private readonly invalidateMemberModelsCache: (params: {
+    teamId: string;
+    tx?: DbSession;
+  }) => Promise<unknown>;
 
   constructor(deps: MemberGroupServiceDeps = {}) {
     this.memberGroupRepo = deps.memberGroupRepo ?? injectRepo(MemberGroupRepoToken);
     this.groupMemberRepo = deps.groupMemberRepo ?? injectRepo(GroupMemberRepoToken);
+    this.invalidateMemberModelsCache =
+      deps.invalidateMemberModelsCache ??
+      (({ teamId, tx }) => clearMemberModelsCache({ teamId, tx }));
   }
 
   /** 获取团队默认全员组身份摘要；若尚未初始化则在仓储层幂等创建并按业务键回读权威记录。 */
@@ -128,6 +137,7 @@ export class MemberGroupService {
       toTmbId,
       tx
     });
+    await this.invalidateMemberModelsCache({ teamId, tx });
 
     return groups.map(({ name }) => ({ kind: 'group', name }));
   }

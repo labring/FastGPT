@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import type { AppEntityType } from '@fastgpt/global/core/app/type';
@@ -41,6 +42,7 @@ import { appLogKeysService } from './logs/logKeysService';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
 import { appRecordService } from './record/service';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -63,8 +65,10 @@ import {
 } from '@fastgpt/global/common/workflow/input';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { deleteChatResourcesBySource } from '../chat/delete';
+import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from './syncDeleteLimit';
 
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
+const EVALUATION_JOB_REMOVE_CONCURRENCY = 10;
 
 /**
  * 在更新应用前，对工作流节点数据进行格式化和安全处理。
@@ -75,10 +79,12 @@ const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
  */
 export const beforeUpdateAppFormat = async ({
   nodes,
-  teamId
+  teamId,
+  tmbId
 }: {
   nodes?: StoreNodeItemType[];
   teamId?: string;
+  tmbId?: string;
 }) => {
   if (!nodes) return;
 
@@ -196,7 +202,8 @@ export const beforeUpdateAppFormat = async ({
               versionId: selectedTool.version,
               source: selectedTool.source,
               lang: selectedTool.metadataLocale ?? 'en',
-              teamId
+              teamId,
+              ...(tmbId ? { tmbId } : {})
             });
             const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
             const configInputs = Object.keys(selectedTool.config)
@@ -242,25 +249,30 @@ export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id tmbId';
+  tx?: DbSession;
 }): Promise<AppOwnerRefDTO[]>;
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id type deleteTime';
+  tx?: DbSession;
 }): Promise<AppReferenceSourceNodeDTO[]>;
 export async function findAppAndAllChildren(params: {
   teamId: string;
   appId: string;
   fields: '_id type avatar';
+  tx?: DbSession;
 }): Promise<AppDeleteNodeDTO[]>;
 export async function findAppAndAllChildren({
   teamId,
   appId,
-  fields
+  fields,
+  tx
 }: {
   teamId: string;
   appId: string;
   fields: '_id tmbId' | '_id type deleteTime' | '_id type avatar';
+  tx?: DbSession;
 }): Promise<AppOwnerRefDTO[] | AppReferenceSourceNodeDTO[] | AppDeleteNodeDTO[]> {
   const appRepo = injectRepo(AppRepoToken);
   const normalizedTeamId = String(teamId);
@@ -283,10 +295,12 @@ export async function findAppAndAllChildren({
       return apps;
     };
 
-    const [app, childApps] = await Promise.all([findRoot(), walk(normalizedAppId)]);
+    // 活跃事务内严禁同会话并发查询；先查根节点不存在即可提前返回。
+    const app = await findRoot();
     if (!app) {
       return Promise.reject('Dataset not found');
     }
+    const childApps = await walk(normalizedAppId);
 
     return [app, ...childApps];
   };
@@ -294,29 +308,37 @@ export async function findAppAndAllChildren({
   switch (fields) {
     case '_id tmbId':
       return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner' }),
+        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'owner', tx }),
         findChildren: (parentId) =>
-          appRepo.listSubtreeNodesByParent({ teamId: normalizedTeamId, parentId, view: 'owner' })
+          appRepo.listSubtreeNodesByParent({
+            teamId: normalizedTeamId,
+            parentId,
+            view: 'owner',
+            tx
+          })
       });
     case '_id type deleteTime':
       return collectSubtree({
         findRoot: () =>
-          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource' }),
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'referenceSource', tx }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({
             teamId: normalizedTeamId,
             parentId,
-            view: 'referenceSource'
+            view: 'referenceSource',
+            tx
           })
       });
     case '_id type avatar':
       return collectSubtree({
-        findRoot: () => appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup' }),
+        findRoot: () =>
+          appRepo.findSubtreeNodeById({ id: normalizedAppId, view: 'deleteCleanup', tx }),
         findChildren: (parentId) =>
           appRepo.listSubtreeNodesByParent({
             teamId: normalizedTeamId,
             parentId,
-            view: 'deleteCleanup'
+            view: 'deleteCleanup',
+            tx
           })
       });
   }
@@ -473,7 +495,79 @@ export const cleanupAppDirectRefs = async ({
 };
 
 /**
- * 立即移除一些重要的 app 资源
+ * 统计同步删除应用即时清理将影响的父应用与子/关联行总量（仅统计实际删除或解除绑定的行）。
+ * 事务内顺序读取，避免同一 DbSession 并发查询触发 Mongo/OceanBase 单连接冲突。
+ */
+const countDeleteAppsImmediateAffectedRows = async ({
+  teamId,
+  appIds,
+  workflowToolAppIds,
+  tx
+}: {
+  teamId: string;
+  appIds: string[];
+  workflowToolAppIds: readonly string[];
+  tx: DbSession;
+}): Promise<number> => {
+  let total = toUniqueEntityIds(appIds).length;
+
+  if (workflowToolAppIds.length > 0) {
+    total += await injectRepo(SystemPluginToolRepoToken).countByAssociatedPluginIds({
+      associatedPluginIds: workflowToolAppIds,
+      tx
+    });
+  }
+
+  total += await injectRepo(AppRecordRepoToken).countByTeamAndAppIds({ teamId, appIds, tx });
+
+  const openApiImpact = await injectRepo(OpenApiRepoToken).countAppCleanupImpactByApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total +=
+    openApiImpact.appKeyCount + openApiImpact.appKeyTagCount + openApiImpact.personalKeyCount;
+
+  total += await injectRepo(OutLinkRepoToken).countByTeamAndApps({ teamId, appIds, tx });
+
+  const chatFavImpact = await injectRepo(ChatFavouriteAppRepoToken).countByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += chatFavImpact.favouriteCount + chatFavImpact.favouriteTagCount;
+
+  const chatSettingImpact = await injectRepo(ChatSettingRepoToken).countQuickAppsByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += chatSettingImpact.settingCount + chatSettingImpact.quickAppCount;
+
+  const mcpKeyImpact = await injectRepo(McpKeyRepoToken).countByTeamAndApps({
+    teamId,
+    appIds,
+    tx
+  });
+  total += mcpKeyImpact.keyCount + mcpKeyImpact.appRefCount;
+
+  return total;
+};
+
+/**
+ * 有界并发移除待删应用关联的评测任务队列作业。
+ * 评测 ID 不受行数上限约束，统一通过 p-limit 限制同时在途的 removeJob 调用数。
+ */
+const removeEvaluationJobs = async (evalIds: readonly string[]) => {
+  if (evalIds.length === 0) return;
+  const limit = pLimit(EVALUATION_JOB_REMOVE_CONCURRENCY);
+  await Promise.all(evalIds.map((evalId) => limit(() => removeEvaluationJob(evalId))));
+};
+
+/**
+ * 立即移除一些重要的 app 资源。
+ * 传入显式 `tx` 时在写前校验实际影响的父子行总量，超限抛错零写入；
+ * 异步团队注销（`onDelAllApp`）不传 `tx`，保持原有后台全量清理语义。
  */
 export const deleteAppsImmediate = async ({
   teamId,
@@ -484,32 +578,66 @@ export const deleteAppsImmediate = async ({
   appIds: string[];
   tx?: DbSession;
 }) => {
+  const normalizedTeamId = String(teamId);
+  const rawAppIds = appIds.map((id) => String(id));
+  // 显式事务同步路径先规范化并去重，后续查询与清理统一复用该集合；无事务异步路径保持原有入参处理。
+  const normalizedAppIds = tx === undefined ? rawAppIds : toUniqueEntityIds(rawAppIds);
+
+  // 父应用数量是第一道上限：超限时必须在任何仓储分批查询（含工作流应用查询）前拒绝。
+  if (tx !== undefined && normalizedAppIds.length > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+    throw new SyncDeleteLimitExceededError({
+      operation: 'deleteAppsImmediate',
+      actualRows: normalizedAppIds.length
+    });
+  }
+
   // 解除工作流插件与系统工具的关联
   const workflowToolAppIds = await injectRepo(AppRepoToken).listWorkflowToolIdsByTeamAndIds({
-    teamId: String(teamId),
-    ids: appIds.map(String),
+    teamId: normalizedTeamId,
+    ids: normalizedAppIds,
     tx
   });
+
+  if (tx !== undefined) {
+    const affectedRows = await countDeleteAppsImmediateAffectedRows({
+      teamId: normalizedTeamId,
+      appIds: normalizedAppIds,
+      workflowToolAppIds,
+      tx
+    });
+    if (affectedRows > MAX_SYNC_DELETE_AFFECTED_ROWS) {
+      throw new SyncDeleteLimitExceededError({
+        operation: 'deleteAppsImmediate',
+        actualRows: affectedRows
+      });
+    }
+  }
 
   await cleanupWorkflowToolSystemToolAssociation(workflowToolAppIds, tx);
 
   // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({
-    teamId: String(teamId),
-    appIds: appIds.map((id) => String(id)),
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
     tx
   });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
-  await cleanupAppDirectRefs({ teamId, appIds, tx });
+  await cleanupAppDirectRefs({ teamId: normalizedTeamId, appIds: normalizedAppIds, tx });
 
-  // 终止运行中的评测任务
+  // 终止运行中的评测任务；有显式事务时延迟到提交后移除，避免标记失败或回滚时提前取消可用评测任务。
   const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
-    teamId: String(teamId),
-    appIds: appIds.map((id) => String(id)),
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
     tx
   });
-  await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
+  if (tx !== undefined) {
+    if (evalIds.length > 0) {
+      tx.afterCommit(() => removeEvaluationJobs(evalIds));
+    }
+  } else {
+    await removeEvaluationJobs(evalIds);
+  }
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {
@@ -532,7 +660,7 @@ export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string 
         parentId = parentApp.parentId;
       }
     },
-    { repos: [AppRepoToken], timeoutScope: 'commit' }
+    { repos: [AppRepoToken] }
   ).catch((err) => {
     logger.error('Failed to update parent folder updateTime', { error: err });
   });

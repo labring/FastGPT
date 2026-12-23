@@ -207,4 +207,12 @@ describe('CountLimitService (DI unit tests)', () => {
       tx: undefined
     });
   });
+
+  it('strictly validates CountLimitTypeEnum and preserves .enum keys aligned with CountLimitConfig', () => {
+    expect(CountLimitTypeEnum.parse(CountLimitTypeEnum.enum['notice:LackOfPoints'])).toBe(
+      'notice:LackOfPoints'
+    );
+    expect(Object.keys(CountLimitConfig).sort()).toEqual([...CountLimitTypeEnum.options].sort());
+    expect(CountLimitTypeEnum.safeParse('notice:unknown').success).toBe(false);
+  });
 });

@@ -56,7 +56,8 @@ vi.mock('@fastgpt/dal/db/container', async () => {
     actual,
     tokenName: 'DatasetRepository',
     overrides: {
-      findById: mockFindDataset
+      findById: mockFindDataset,
+      findRebuildTask: vi.fn().mockResolvedValue(undefined)
     }
   });
   return createDalRepoContainerMock({
@@ -312,7 +313,7 @@ describe('authDatasetCollection', () => {
 
     await expect(
       authDatasetCollection({
-        mockReq,
+        req: mockReq,
         authToken: true,
         collectionId,
         per: ReadPermissionVal
@@ -328,7 +329,7 @@ describe('authDatasetCollection', () => {
     });
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: ReadPermissionVal
@@ -360,7 +361,7 @@ describe('authDatasetCollection', () => {
     mockGetTmbPermission.mockResolvedValue(ReadPermissionVal);
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: OwnerPermissionVal
@@ -396,7 +397,7 @@ describe('authDatasetCollection', () => {
     mockResolveCollectionPermission.mockResolvedValue(ReadRoleVal);
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: ReadPermissionVal
@@ -405,7 +406,7 @@ describe('authDatasetCollection', () => {
 
     await expect(
       authDatasetCollection({
-        mockReq,
+        req: mockReq,
         authToken: true,
         collectionId,
         per: ManagePermissionVal
@@ -435,7 +436,7 @@ describe('authDatasetCollection', () => {
     mockGetTmbPermission.mockResolvedValue(ReadPermissionVal);
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: ReadPermissionVal
@@ -475,7 +476,7 @@ describe('authDatasetCollection', () => {
     // 没有 dataset ACL：root 在 Dataset 读门槛就被拒，连 collection 层都到不了
     await expect(
       authDatasetCollection({
-        mockReq,
+        req: mockReq,
         authToken: true,
         collectionId,
         per: ReadPermissionVal
@@ -486,7 +487,7 @@ describe('authDatasetCollection', () => {
     // 有 dataset ACL read：能进知识库，但 collection 维度仍只按文件 ACL，root 不短路
     mockGetTmbPermission.mockResolvedValue(ReadPermissionVal);
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: ReadPermissionVal
@@ -497,7 +498,7 @@ describe('authDatasetCollection', () => {
 
     await expect(
       authDatasetCollection({
-        mockReq,
+        req: mockReq,
         authToken: true,
         collectionId,
         per: ManagePermissionVal
@@ -554,7 +555,7 @@ describe('authDatasetCollection', () => {
     });
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: OwnerPermissionVal
@@ -594,7 +595,7 @@ describe('authDatasetCollection', () => {
     mockResolveCollectionPermission.mockResolvedValue(ReadRoleVal);
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: ReadPermissionVal
@@ -604,7 +605,7 @@ describe('authDatasetCollection', () => {
 
     await expect(
       authDatasetCollection({
-        mockReq,
+        req: mockReq,
         authToken: true,
         collectionId,
         per: OwnerPermissionVal
@@ -633,7 +634,7 @@ describe('authDatasetCollection', () => {
     mockResolveCollectionPermission.mockResolvedValue(ReadRoleVal);
 
     const result = await authDatasetCollection({
-      mockReq,
+      req: mockReq,
       authToken: true,
       collectionId,
       per: OwnerPermissionVal
@@ -671,7 +672,12 @@ describe('authDataset isRoot', () => {
       apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
     });
 
-    const result = await authDataset({ req: mockReq, datasetId, per: ReadPermissionVal });
+    const result = await authDataset({
+      req: mockReq,
+      authToken: true,
+      datasetId,
+      per: ReadPermissionVal
+    });
 
     expect(result.isRoot).toBe(false);
     expect(result.permission.isOwner).toBe(false);
@@ -685,7 +691,12 @@ describe('authDataset isRoot', () => {
       inheritPermission: false
     });
 
-    const result = await authDataset({ req: mockReq, datasetId, per: OwnerPermissionVal });
+    const result = await authDataset({
+      req: mockReq,
+      authToken: true,
+      datasetId,
+      per: OwnerPermissionVal
+    });
 
     expect(result.isRoot).toBe(true);
     expect(result.permission.isOwner).toBe(true);
@@ -718,7 +729,7 @@ describe('authDatasetCollectionCreate', () => {
 
     await expect(
       authDatasetCollectionCreate({
-        mockReq,
+        req: mockReq,
         authToken: true,
         datasetId
       })
@@ -738,7 +749,7 @@ describe('authDatasetCollectionCreate', () => {
 
     await expect(
       authDatasetCollectionCreate({
-        mockReq,
+        req: mockReq,
         authToken: true,
         datasetId,
         parentId: collectionId
@@ -756,7 +767,12 @@ describe('authDatasetCollectionCreate', () => {
     });
     mockGetTmbPermission.mockResolvedValue(WritePermissionVal);
     await expect(
-      authDatasetCollectionCreate({ mockReq, authToken: true, datasetId, parentId: collectionId })
+      authDatasetCollectionCreate({
+        req: mockReq,
+        authToken: true,
+        datasetId,
+        parentId: collectionId
+      })
     ).rejects.toBe(CommonErrEnum.invalidParams);
   });
 
@@ -771,7 +787,7 @@ describe('authDatasetCollectionCreate', () => {
 
     await expect(
       authDatasetCollectionCreate({
-        mockReq,
+        req: mockReq,
         authToken: true,
         datasetId,
         parentId: collectionId
@@ -806,7 +822,7 @@ describe('authCollectionFile', () => {
     });
 
     const result = await authCollectionFile({
-      mockReq,
+      req: mockReq,
       authToken: true,
       fileId: `dataset/${datasetId}/demo.pdf`,
       per: OwnerPermissionVal
@@ -826,7 +842,7 @@ describe('authCollectionFile', () => {
 
     await expect(
       authCollectionFile({
-        mockReq,
+        req: mockReq,
         authToken: true,
         fileId: `dataset/${datasetId}/secret.pdf`,
         per: OwnerPermissionVal
@@ -883,7 +899,7 @@ describe('authDatasetData imageId signing binding', () => {
     });
 
     const result = await authDatasetData({
-      mockReq,
+      req: mockReq,
       authToken: true,
       dataId,
       per: ReadPermissionVal
@@ -908,7 +924,7 @@ describe('authDatasetData imageId signing binding', () => {
     });
 
     const result = await authDatasetData({
-      mockReq,
+      req: mockReq,
       authToken: true,
       dataId,
       per: ReadPermissionVal
@@ -936,7 +952,7 @@ describe('authDatasetData imageId signing binding', () => {
 
     await expect(
       authDatasetData({
-        mockReq,
+        req: mockReq,
         authToken: true,
         dataId,
         per: ReadPermissionVal
@@ -961,7 +977,7 @@ describe('authDatasetData imageId signing binding', () => {
     });
 
     const result = await authDatasetData({
-      mockReq,
+      req: mockReq,
       authToken: true,
       dataId,
       per: ReadPermissionVal

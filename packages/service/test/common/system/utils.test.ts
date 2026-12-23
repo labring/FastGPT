@@ -7,7 +7,11 @@ import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 // 优先采纳 global.systemInstanceConfig 并缓存，从而走 ?? serviceEnv 兜底分支。
 (global as any).systemInstanceConfig = { security: {} };
 
-import { checkUrlSafety, isInternalAddress } from '@fastgpt/service/common/system/utils';
+import {
+  checkUrlSafety,
+  isInternalAddress,
+  isInternalResolvedIP
+} from '@fastgpt/service/common/system/utils';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 
 import dns from 'dns/promises';
@@ -524,6 +528,17 @@ describe('SSRF Protection - isInternalAddress', () => {
       vi.mocked(dns.resolve6).mockRejectedValue(new Error('No AAAA records'));
 
       expect(await isInternalAddress('http://metadata-proxy.example.com/')).toBe(true);
+    });
+
+    test('CHECK_INTERNAL_IP=false 时始终阻止 IPv6 link-local 字面量、DNS 解析与二次校验', async () => {
+      expect(await isInternalAddress('http://[fe80::1]/')).toBe(true);
+      expect(await isInternalAddress('http://[febf::1]:8080/')).toBe(true);
+      expect(isInternalResolvedIP('fe80::1')).toBe(true);
+      expect(isInternalResolvedIP('febf:ffff::1')).toBe(true);
+
+      vi.mocked(dns.resolve4).mockRejectedValue(new Error('No A records'));
+      vi.mocked(dns.resolve6).mockResolvedValue(['fe80::1']);
+      expect(await isInternalAddress('http://link-local-v6.example.com/')).toBe(true);
     });
   });
 });

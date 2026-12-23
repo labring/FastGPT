@@ -4,6 +4,11 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { BoolSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
+  DatasetModelIssueSchema,
+  DatasetModelSlotWriteSchema,
+  ModelIssueStatusWriteSchema
+} from '@fastgpt/global/core/ai/model/issue';
+import {
   APIFileServerSchema,
   ApiDatasetServerPatchSchema,
   DingtalkServerSchema,
@@ -19,10 +24,12 @@ import {
   ParagraphChunkAIModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import {
+  DatasetSchema,
   ChunkSettingsSchema,
   sangforFileParseConfigSchema
 } from '@fastgpt/global/core/dataset/type';
 import {
+  DatasetVectorIndexStateOptionalReadSchema,
   DatasetVectorIndexStateSchema,
   type DatasetVectorData
 } from '@fastgpt/global/core/dataset/vectorData/type';
@@ -152,9 +159,9 @@ const DatasetSangforFileParseConfigReadSchema = z.object({
 
 /** 向量局部索引生命周期元数据读模型（未知状态降级为 undefined）。 */
 export const DatasetVectorDataReadSchema = z.object({
-  pgIndex: optionalFallbackEnum(DatasetVectorIndexStateSchema.enum),
+  pgIndex: DatasetVectorIndexStateOptionalReadSchema,
   pgIndexCheckedAt: optionalNullToUndefined(PersistedDateSchema),
-  openGaussIndex: optionalFallbackEnum(DatasetVectorIndexStateSchema.enum),
+  openGaussIndex: DatasetVectorIndexStateOptionalReadSchema,
   openGaussIndexCheckedAt: optionalNullToUndefined(PersistedDateSchema)
 });
 export type DatasetVectorDataDTO = z.infer<typeof DatasetVectorDataReadSchema>;
@@ -186,9 +193,11 @@ export const DatasetReadSchema = z.object({
   vlmModel: optionalNullToUndefined(z.string()),
   vlmModelId: optionalNullToUndefined(z.string()),
   websiteConfig: tolerantLegacyObjectField(DatasetWebsiteConfigReadSchema),
+  websiteRebuildPending: optionalNullToUndefined(z.boolean()),
   chunkSettings: optionalNullToUndefined(DatasetChunkSettingsReadSchema),
   sangforFileParseConfig: optionalNullToUndefined(DatasetSangforFileParseConfigReadSchema),
   inheritPermission: nullishToDefault(z.boolean(), true),
+  collectionPermissionTask: DatasetSchema.shape.collectionPermissionTask,
   collectionPermissionEnabled: optionalNullToUndefined(z.boolean()),
   vectorData: optionalNullToUndefined(DatasetVectorDataReadSchema),
   apiDatasetServer: optionalNullToUndefined(DatasetApiDatasetServerReadSchema),
@@ -204,8 +213,31 @@ export const DatasetReadSchema = z.object({
 });
 export type DatasetDTO = z.infer<typeof DatasetReadSchema>;
 
+const DatasetModelIssueWriteSchema = DatasetModelIssueSchema.extend({
+  status: ModelIssueStatusWriteSchema,
+  slot: DatasetModelSlotWriteSchema
+});
+export type DatasetModelIssueWriteInput = z.input<typeof DatasetModelIssueWriteSchema>;
+export const DatasetModelIssueListWriteSchema = DatasetModelIssueWriteSchema.array();
+
+export const DatasetModelIssueCandidateReadSchema = DatasetReadSchema.pick({
+  _id: true,
+  tmbId: true,
+  name: true,
+  avatar: true,
+  type: true,
+  parentId: true,
+  inheritPermission: true,
+  apiDatasetServer: true,
+  updateTime: true
+}).extend({
+  modelIssues: optionalNullToUndefined(DatasetModelIssueSchema.array())
+});
+export type DatasetModelIssueCandidateDTO = z.infer<typeof DatasetModelIssueCandidateReadSchema>;
+
 /** 写权限同步加锁后返回的知识库配置窄 Read Schema。 */
 export const DatasetPermissionLockReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   apiDatasetServer: true
 });
 /** 写权限同步加锁后返回的知识库配置窄 DTO。 */
@@ -240,6 +272,11 @@ export type DatasetSearchTargetDTO = z.infer<typeof DatasetSearchTargetReadSchem
 export const DatasetIdReadSchema = DatasetReadSchema.pick({
   _id: true
 });
+export const DatasetSyncScheduleReadSchema = DatasetIdReadSchema.extend({
+  nextSyncAt: PersistedDateSchema.nullish()
+});
+export type DatasetSyncSchedule = z.infer<typeof DatasetSyncScheduleReadSchema>;
+
 export type DatasetIdDTO = z.infer<typeof DatasetIdReadSchema>;
 
 /** 仅含主键与父级引用的窄 Read Schema（供团队删库找根节点使用，隔离无关脏字段）。 */
@@ -384,8 +421,9 @@ export const DatasetTransferItemReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTransferItemDTO = z.infer<typeof DatasetTransferItemReadSchema>;
 
-/** Collection 权限开关最小窄 Read Schema（仅投影 `_id`/`collectionPermissionEnabled`，隔离无关脏字段）。 */
+/** Collection 权限开关最小窄 Read Schema（仅投影开关与切换方向，隔离无关脏字段）。 */
 export const DatasetCollectionPermissionFlagReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   collectionPermissionEnabled: true
 });
@@ -395,6 +433,7 @@ export type DatasetCollectionPermissionFlagDTO = z.infer<
 
 /** 仅读取外部来源配置的窄 Read Schema（仅投影 `_id`/`apiDatasetServer`）。 */
 export const DatasetApiServerReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   apiDatasetServer: true
 });
@@ -410,6 +449,7 @@ export type DatasetPermissionSyncTargetDTO = z.infer<typeof DatasetPermissionSyn
 
 /** 成员离职交接与锁库所需的集合权限元信息窄 Read Schema（仅消费托管标志，隔离无关外部配置脏字段）。 */
 export const DatasetCollectionPermissionMetaReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
   _id: true,
   collectionPermissionEnabled: true
 }).extend({
@@ -428,10 +468,15 @@ export const DatasetTypeApiServerReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetTypeApiServerDTO = z.infer<typeof DatasetTypeApiServerReadSchema>;
 
-/** 配置更新事务锁后决策所需的窄 Read Schema（仅投影 `_id`/`type`/`collectionPermissionEnabled`/`apiDatasetServer`）。 */
+/** 配置更新事务锁后决策所需的权限、模型及分块配置。 */
 export const DatasetPermissionUpdateLockReadSchema = DatasetReadSchema.pick({
+  collectionPermissionTask: true,
+  chunkSettings: true,
   _id: true,
   type: true,
+  agentModelId: true,
+  vlmModelId: true,
+  vectorModelId: true,
   collectionPermissionEnabled: true,
   apiDatasetServer: true
 });
@@ -442,8 +487,7 @@ export const DatasetCollectionPermissionStateReadSchema = DatasetReadSchema.pick
   _id: true,
   parentId: true,
   type: true,
-  inheritPermission: true,
-  collectionPermissionEnabled: true
+  inheritPermission: true
 }).extend({
   apiDatasetServer: DatasetPermissionSyncFlagServerReadSchema
 });
@@ -466,19 +510,13 @@ export const DatasetIndexModelRefReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetIndexModelRefDTO = z.infer<typeof DatasetIndexModelRefReadSchema>;
 
-/** 检索视觉模型引用窄 Read Schema。 */
-export const DatasetVlmModelRefReadSchema = DatasetReadSchema.pick({
-  _id: true,
-  vlmModelId: true,
-  vlmModel: true
-});
-export type DatasetVlmModelRefDTO = z.infer<typeof DatasetVlmModelRefReadSchema>;
-
 /** 切换向量模型窄 Read Schema。 */
 export const DatasetEmbeddingSwitchReadSchema = DatasetReadSchema.pick({
   _id: true,
   name: true,
   avatar: true,
+  type: true,
+  agentModelId: true,
   vectorModelId: true,
   vectorModel: true,
   vlmModelId: true,
@@ -550,6 +588,11 @@ export type DatasetModelReplacementRowDTO = DatasetModelReferenceSlotRowDTO & {
   type?: DatasetTypeEnum;
 };
 
+export type DatasetModelIssueScanRowDTO = DatasetModelReferenceSlotRowDTO & {
+  teamId: string;
+  modelIssues?: z.infer<typeof DatasetModelIssueSchema>[];
+};
+
 /** 知识库列表权限范围条件（DB 无关）。 */
 export type DatasetAccessScope =
   | { kind: 'all' }
@@ -593,6 +636,7 @@ export const CreateDatasetWriteSchema = z.object({
   vectorModelId: z.string().optional(),
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
+  modelIssues: DatasetModelIssueListWriteSchema.optional(),
   vectorModel: z.string().optional(),
   agentModel: z.string().optional(),
   vlmModel: z.string().optional(),
@@ -624,8 +668,10 @@ export const UpdateDatasetConfigWriteSchema = z.object({
   agentModelId: z.string().optional(),
   vlmModelId: z.string().optional(),
   clearVlmModel: z.boolean().optional(),
+  modelIssues: DatasetModelIssueListWriteSchema.optional(),
   websiteConfig: DatasetWebsiteConfigWriteSchema.optional(),
   chunkSettings: ChunkSettingsSchema.optional(),
+  websiteRebuildPending: z.literal(true).optional(),
   externalReadUrl: z.string().optional(),
   autoSync: z.boolean().optional(),
   syncAll: z.boolean().optional(),
@@ -635,8 +681,87 @@ export const UpdateDatasetConfigWriteSchema = z.object({
 });
 export type UpdateDatasetConfigWriteInput = z.input<typeof UpdateDatasetConfigWriteSchema>;
 
+/** 仅供权限切换内部使用。普通详情和列表只解析 enable，绝不暴露待生效的外部配置。 */
+export const CollectionPermissionTaskSchema = z.object({
+  enable: z.boolean(),
+  progress: z.object({
+    runId: z.string().min(1),
+    actorTmbId: EntityIdStringSchema.optional(),
+    step: z.number().int().nonnegative(),
+    cursor: EntityIdStringSchema.optional(),
+    offset: z.number().int().nonnegative().optional(),
+    building: z.boolean().optional(),
+    source: z.string().optional(),
+    managed: z.object({ patch: ApiDatasetServerPatchSchema }).optional()
+  })
+});
+export type CollectionPermissionTask = z.infer<typeof CollectionPermissionTaskSchema>;
+export const CollectionPermissionTaskRowSchema = DatasetReadSchema.pick({ _id: true }).extend({
+  teamId: EntityIdSchema,
+  collectionPermissionTask: CollectionPermissionTaskSchema
+});
+export type CollectionPermissionTaskRow = z.infer<typeof CollectionPermissionTaskRowSchema>;
+
+/** 每库串行准备。仅跨批文档同时保留两个游标，整篇就绪时不再保留 dataId。 */
+const rebuildBase = z.object({
+  runId: z.string().min(1),
+  step: z.number().int().nonnegative(),
+  tmbId: EntityIdStringSchema,
+  vectorModelId: EntityIdStringSchema,
+  collectionId: EntityIdStringSchema.optional(),
+  dataId: EntityIdStringSchema.optional(),
+  affectedDataCount: z.number().int().nonnegative()
+});
+export const DatasetRebuildTaskSchema = z
+  .discriminatedUnion('kind', [
+    rebuildBase.extend({ kind: z.literal('embedding'), disableImageIndex: z.boolean() }),
+    rebuildBase.extend({ kind: z.literal('synonym'), synonymVersion: z.number().int().positive() })
+  ])
+  .refine((task) => !task.dataId || !!task.collectionId);
+export type DatasetRebuildTask = z.infer<typeof DatasetRebuildTaskSchema>;
+export const DatasetRebuildRowSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  rebuildTask: DatasetRebuildTaskSchema.and(z.object({ updatedAt: PersistedDateSchema }))
+});
+type RebuildScope = { teamId: string; datasetId: string };
+
 /** 知识库领域完整公开仓储契约（DB 无关）。 */
 export type DatasetRepository = {
+  /** 主库扫描未删除且停滞至少指定毫秒数的任务，无序、无事务。 */
+  iterateRebuildTasks: (
+    staleAfterMs: number
+  ) => AsyncGenerator<z.infer<typeof DatasetRebuildRowSchema>>;
+  /** 主库读取，可传事务。无任务或已软删返回 undefined，非法 ID 和损坏的断点抛错。 */
+  findRebuildTask: (
+    params: RebuildScope & Pick<DbReadOptions, 'tx'>
+  ) => Promise<(DatasetRebuildTask & { updatedAt: Date }) | undefined>;
+  /** 业务写入与进度在同一事务。无操作、已软删或版本不符返回 false，非法作用域 ID 抛错。 */
+  advanceRebuildTask: (
+    params: RebuildScope & {
+      expected?: DatasetRebuildTask;
+      next?: DatasetRebuildTask;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  /** 与索引写入同事务。非法作用域 ID 抛错，已软删、重建中或向量模型已变返回 false。 */
+  lockForIndexWrite: (
+    params: RebuildScope & { vectorModelId?: string } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /** 只扫描长期没有推进的任务，事务提交时仍需校验任务编号和步数。 */
+  iteratePermissionTasks: (staleAfterMs: number) => AsyncGenerator<CollectionPermissionTaskRow>;
+  /** 创建、推进、完成共用一次条件写。expected 缺失只允许创建，next 缺失表示完成。 */
+  advancePermissionTask: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      expected?: CollectionPermissionTask;
+      next?: CollectionPermissionTask;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /** 只返回已标记的删除根节点，包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: () => AsyncGenerator<{ _id: string; teamId: string }>;
   /** 按主键查询完整知识库；支持可选团队限定与仅未软删除筛选。 */
   findById: (
     params: { id: string; teamId?: string; activeOnly?: boolean } & DbReadOptions
@@ -851,7 +976,7 @@ export type DatasetRepository = {
   /** 锁住知识库文档并递增 `collectionPermissionVersion`，仅返回集合权限开关标志。 */
   lockCollectionPermissionFlag: (
     params: { datasetId: string; teamId: string } & DbWriteOptions
-  ) => Promise<DatasetCollectionPermissionFlagDTO | null>;
+  ) => Promise<(DatasetCollectionPermissionFlagDTO & { rebuilding?: boolean }) | null>;
 
   /** 仅读取单个知识库的集合权限开关标志（隔离无关脏字段）。 */
   findCollectionPermissionFlag: (
@@ -893,18 +1018,21 @@ export type DatasetRepository = {
     params: { datasetId: string; teamId: string } & DbWriteOptions
   ) => Promise<DatasetPermissionUpdateLockDTO | null>;
 
-  /** 按团队与父级列表批量读取直接子知识库的集合权限开关与托管状态（供跨树同步按层展开）。 */
+  /** 按团队与父级列表批量读取直接子知识库的继承与托管状态（供跨树同步按层展开）。 */
   listCollectionPermissionStatesByParents: (
     params: { teamId: string; parentIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetCollectionPermissionStateDTO[]>;
 
-  /** 筛出指定团队与 ID 集合中开启了外部文件权限同步托管的知识库 ID 集合。 */
-  findPermissionSyncManagedIds: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
-  ) => Promise<Set<string>>;
-
-  /** 列举全库开启自动同步且未软删除的知识库 ID（供调度对账使用）。 */
-  listActiveAutoSyncIds: (params?: DbReadOptions) => Promise<string[]>;
+  /** 主库中启用自动同步的有效计划；给定 ID 时只核对这批调度。 */
+  iterateAutoSyncSchedules: (ids?: readonly string[]) => AsyncGenerator<DatasetSyncSchedule>;
+  /** 按旧时间推进计划，避免覆盖期间关闭、重开或已被其他实例处理的计划。 */
+  advanceAutoSync: (
+    params: {
+      datasetId: string;
+      expected: Date | null;
+      next: Date;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
 
   /** 锁住知识库文档并递增 `syncScopeVersion`，返回最新 `syncAll` 标记。 */
   bumpSyncScopeVersion: (
@@ -915,11 +1043,6 @@ export type DatasetRepository = {
   listActiveIndexModelRefsByIds: (
     params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
   ) => Promise<DatasetIndexModelRefDTO[]>;
-
-  /** 批量查询指定团队内知识库的视觉模型引用（不附加软删除过滤，与历史语义一致）。 */
-  listVlmModelRefsByIds: (
-    params: { teamId: string; datasetIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetVlmModelRefDTO[]>;
 
   /** 读取切换向量模型所需的知识库窄快照（支持按批量替换模式控制是否投影历史模型名字段）。 */
   findActiveForEmbeddingSwitch: (
@@ -939,17 +1062,18 @@ export type DatasetRepository = {
       excludeFolder?: boolean;
       vectorModelId: string;
       disableImageIndex?: boolean;
+      modelIssues?: DatasetModelIssueWriteInput[];
     } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 流式读取活跃非目录知识库的模型引用槽位，支持按模型 ID 大小写不敏感收敛候选集。 */
   iterateModelReferences: (
-    params: { teamId: string; modelIds?: readonly string[] } & DbReadOptions
+    params: { teamId: string; modelIds?: readonly string[]; sortById?: boolean } & DbReadOptions
   ) => AsyncGenerator<DatasetModelReferenceSlotRowDTO>;
 
   /** 流式读取模型批量替换所需的活跃非目录知识库槽位与审计元信息。 */
   iterateModelReplacementRows: (
-    params: { teamId: string } & DbReadOptions
+    params: { teamId: string; modelIds?: readonly string[] } & DbReadOptions
   ) => AsyncGenerator<DatasetModelReplacementRowDTO>;
 
   /** 按团队与主键重新读取单条知识库的模型替换槽位与审计元信息（供写冲突重试）。 */
@@ -965,10 +1089,29 @@ export type DatasetRepository = {
       expected: {
         agentModelId: DatasetModelSlotExpectedState;
         vlmModelId: DatasetModelSlotExpectedState;
+        vectorModelId?: DatasetModelSlotExpectedState;
       };
       next: { agentModelId?: string; vlmModelId?: string };
+      modelIssues?: DatasetModelIssueWriteInput[];
     } & DbWriteOptions
   ) => Promise<boolean>;
+
+  listModelIssueCandidates: (
+    params: { teamId: string } & DbReadOptions
+  ) => Promise<DatasetModelIssueCandidateDTO[]>;
+  findModelIssueScanPage: (params: {
+    teamId?: string;
+    afterDatasetId?: string;
+    modelIds: readonly string[];
+    existingOnly: boolean;
+    limit: number;
+  }) => Promise<DatasetModelIssueScanRowDTO[]>;
+  updateModelIssuesIfCurrent: (params: {
+    expected: DatasetModelIssueScanRowDTO;
+    handledModelIds: readonly string[];
+    issues: DatasetModelIssueWriteInput[];
+    existingOnly: boolean;
+  }) => Promise<void>;
 
   /** 读取单个活跃知识库的向量局部索引生命周期元数据。 */
   findActiveVectorData: (
@@ -998,6 +1141,14 @@ export type DatasetRepository = {
   /** 局部更新知识库基础属性与第三方配置（含 VLM `$unset` 与按叶路径局部合并 `apiDatasetServerPatch`）。 */
   updateConfigById: (
     params: { id: string; data: UpdateDatasetConfigWriteInput } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /**
+   * 按团队、站点和更新时间认领一次重建，与旧集合标记在同一事务提交。
+   * 非法 ID 抛错。未命中、已软删、非站点、版本过期或无待办时返回 false。
+   */
+  consumeWebsiteRebuild: (
+    params: { datasetId: string; teamId: string; updateTime: Date } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 移动知识库或目录：更新 `parentId`、`updateTime` 以及可选的 `ancestorIds` 与 `inheritPermission`。 */
@@ -1044,10 +1195,12 @@ export type DatasetRepository = {
     params: { teamId: string; tmbId: string } & DbReadOptions
   ) => Promise<DatasetTransferItemDTO[]>;
 
-  /** 转移单个知识库所有权，并按需同步更新 `inheritPermission`。 */
+  /** 转移单个知识库所有权，并按需同步更新 `inheritPermission`；传入 `teamId`/`fromTmbId` 时执行原子 CAS 校验。 */
   transferOwnerById: (
     params: {
       id: string;
+      teamId?: string;
+      fromTmbId?: string;
       newOwnerTmbId: string;
       inheritPermission?: boolean;
     } & DbWriteOptions

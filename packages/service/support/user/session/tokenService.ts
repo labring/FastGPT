@@ -246,15 +246,15 @@ export class UserSessionTokenService {
    */
   async rekey({
     sessionId,
+    data,
     teamId,
     tmbId
   }: {
     sessionId: string;
+    data: SessionTokenData;
     teamId?: string;
     tmbId?: string;
   }) {
-    const data = await this.cache.get(sessionId);
-    if (!data) throw new Error(SessionErrEnum.revoked);
     const now = this.now();
     if (now >= data.refreshExpiresAt || now >= data.absoluteExpiresAt)
       throw new Error(SessionErrEnum.refreshExpired);

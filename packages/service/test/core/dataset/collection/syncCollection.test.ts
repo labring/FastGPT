@@ -8,6 +8,7 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { CollectionWithDatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import {
@@ -18,40 +19,42 @@ import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
-  createCollection: vi.fn(),
-  delCollection: vi.fn(),
   enqueueTraining: vi.fn(),
-  getApiRequest: vi.fn()
+  ensureTraining: vi.fn(),
+  getApiRequest: vi.fn(),
+  upload: vi.fn(),
+  getModelData: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/dataset/read', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/read')>()),
   readDatasetSourceRawText: mocks.read
 }));
-vi.mock('@fastgpt/service/core/dataset/collection/controller', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/collection/controller')>()),
-  createCollectionAndInsertData: mocks.createCollection,
-  delCollection: mocks.delCollection
-}));
 vi.mock('@fastgpt/service/core/dataset/training/runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/training/runtime')>()),
   enqueueDatasetTrainingBatch: mocks.enqueueTraining
 }));
+vi.mock('@fastgpt/service/core/dataset/training/orchestration', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@fastgpt/service/core/dataset/training/orchestration')
+  >()),
+  ensureDatasetCollectionTraining: mocks.ensureTraining
+}));
+vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()),
+  getTeamModelHandle: vi.fn().mockResolvedValue({
+    getModelData: mocks.getModelData
+  })
+}));
+vi.mock('@fastgpt/service/common/s3/sources/dataset', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/s3/sources/dataset')>()),
+  getS3DatasetSource: () => ({
+    upload: mocks.upload
+  })
+}));
 vi.mock('@fastgpt/service/core/dataset/apiDataset/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/apiDataset/index')>()),
   getApiDatasetRequest: mocks.getApiRequest
-}));
-vi.mock('@fastgpt/service/support/permission/collection/collaborator', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@fastgpt/service/support/permission/collection/collaborator')
-  >()),
-  getCollectionCollaborators: vi.fn().mockResolvedValue([])
-}));
-vi.mock('@fastgpt/service/support/permission/collection/controller', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('@fastgpt/service/support/permission/collection/controller')
-  >()),
-  carryOverCollectionPermission: vi.fn()
 }));
 
 const ids = {
@@ -142,14 +145,13 @@ const readStored = () =>
 beforeEach(async () => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.read.mockResolvedValue({ title: 'Doc', rawText });
-  mocks.createCollection.mockImplementation(async ({ createCollectionParams }: any) => ({
-    collectionId: String(ids.collection),
-    results: { insertLen: 1 },
-    createCollectionParams
-  }));
-  await injectRepo(DatasetCollectionRepoToken).deleteByDatasets({
+  mocks.upload.mockResolvedValue('dataset/test/parse-source.txt');
+  mocks.ensureTraining.mockResolvedValue(undefined);
+  mocks.enqueueTraining.mockResolvedValue(undefined);
+  mocks.getModelData.mockReturnValue({ modelId: 'model-id' });
+  await injectRepo(DatasetCollectionRepoToken).deleteByIds({
     teamId: ids.team,
-    datasetIds: [ids.dataset]
+    collectionIds: [ids.collection]
   });
 });
 
@@ -181,38 +183,44 @@ describe('syncCollection updateTime 预筛', () => {
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
   });
 
-  it('没有 hashRawText 时只改名/不推进时间，下一轮仍会重新拉正文', async () => {
+  it('没有 hashRawText 时重新提交解析且不推进时间，下一轮仍会重新拉正文', async () => {
     await seedCollection({ hashRawText: undefined });
 
     await expect(
       syncCollection(makeCollection({ hashRawText: undefined }), { apiFileUpdateTime: remoteTime })
-    ).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
+    ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
 
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureTraining).toHaveBeenCalledTimes(1);
     const stored = await readStored();
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBeUndefined();
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBeUndefined();
   });
 
-  it('正文变化时重建集合并带上本次远端时间', async () => {
-    await seedCollection();
+  it('正文变化时提交重解析并移除旧时间标记，保留其他 metadata', async () => {
+    await seedCollection({ metadata: { ...pairedMetadata(), other: 'keep' } });
     mocks.read.mockResolvedValue({ title: 'Renamed', rawText: 'changed raw text' });
 
     await expect(syncCollection(makeCollection(), { apiFileUpdateTime: remoteTime })).resolves.toBe(
       DatasetCollectionSyncResultEnum.success
     );
 
-    expect(mocks.createCollection).toHaveBeenCalledWith(
+    expect(mocks.ensureTraining).toHaveBeenCalledWith(
       expect.objectContaining({
-        createCollectionParams: expect.objectContaining({
-          name: 'Renamed',
-          metadata: expect.objectContaining(pairedMetadata())
+        collectionId: ids.collection,
+        parsePayload: expect.objectContaining({
+          clearBeforePromote: true,
+          pendingName: 'Renamed'
         })
-      })
+      }),
+      expect.anything()
     );
     expect(mocks.enqueueTraining).toHaveBeenCalledTimes(1);
+    const stored = await readStored();
+    expect(stored?.metadata).toEqual({ other: 'keep' });
   });
 
-  it('重建时本轮没有有效远端时间：删除旧时间标记并保留其他 metadata', async () => {
+  it('正文变化且本轮没有有效远端时间：同样移除旧时间标记', async () => {
     await seedCollection({
       metadata: { ...pairedMetadata(), other: 'keep' }
     });
@@ -225,16 +233,17 @@ describe('syncCollection updateTime 预筛', () => {
       )
     ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
 
-    const { createCollectionParams } = mocks.createCollection.mock.calls[0][0];
-    expect(createCollectionParams.metadata).toEqual({ other: 'keep' });
+    const stored = await readStored();
+    expect(stored?.metadata).toEqual({ other: 'keep' });
   });
 
-  it('重建时用本轮远端时间替换旧时间标记', async () => {
+  it('正文变化后重解析落地，下一轮同正文用本轮远端时间回填标记', async () => {
     const nextTime = new Date('2024-12-01T00:00:00.000Z');
+    const changed = 'changed raw text';
     await seedCollection({
       metadata: { ...pairedMetadata(), other: 'keep' }
     });
-    mocks.read.mockResolvedValue({ title: 'Doc', rawText: 'changed raw text' });
+    mocks.read.mockResolvedValue({ title: 'Doc', rawText: changed });
 
     await expect(
       syncCollection(
@@ -243,8 +252,20 @@ describe('syncCollection updateTime 预筛', () => {
       )
     ).resolves.toBe(DatasetCollectionSyncResultEnum.success);
 
-    const { createCollectionParams } = mocks.createCollection.mock.calls[0][0];
-    expect(createCollectionParams.metadata).toEqual({
+    // 模拟 Worker 完成重解析并落地新正文 hash
+    await connectionMongo.connection
+      .collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(ids.collection) }, { $set: { hashRawText: hashStr(changed) } });
+    const landed = await readStored();
+
+    await expect(
+      syncCollection(makeCollection({ metadata: landed?.metadata }), {
+        apiFileUpdateTime: nextTime
+      })
+    ).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
+
+    const stored = await readStored();
+    expect(stored?.metadata).toEqual({
       other: 'keep',
       ...pairedMetadata(nextTime.getTime())
     });
@@ -264,11 +285,12 @@ describe('syncCollection updateTime 预筛', () => {
     expect(stored?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(sourceKey);
   });
 
-  it.each([
-    ['非自定义 provider', { apiDatasetServer: { yuqueServer: { userId: 'u' } } as const }],
+  it.each<[string, { apiDatasetServer?: ApiDatasetServerType; hashRawText?: string }]>([
+    ['非自定义 provider', { apiDatasetServer: { yuqueServer: { userId: 'u' } } }],
     ['缺少 hashRawText', { hashRawText: undefined }]
   ])('%s 不做时间预筛', async (_label, overrides) => {
-    await seedCollection();
+    // 显式覆盖时才去掉种子 hash，否则保持默认已落地 hash
+    await seedCollection('hashRawText' in overrides ? { hashRawText: overrides.hashRawText } : {});
     await syncCollection(makeCollection(overrides), { apiFileUpdateTime: remoteTime });
     expect(mocks.read).toHaveBeenCalledTimes(1);
   });

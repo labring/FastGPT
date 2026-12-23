@@ -10,6 +10,7 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
+import { resolveAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
 import type { DatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/type';
 import { findFirstDatasetSearchVlmModel } from '@fastgpt/service/core/dataset/search/vlm';
@@ -26,7 +27,8 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { createUsage, pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
+import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { buildDatasetSearchUsageItems } from './search';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -47,6 +49,7 @@ const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
 export const createInvokeDatasetSearchRuntime = ({
   authorizedDatasetIds = [],
   authorizedModelIds = [],
+  autoRerankAuthorization,
   hasVerifiedMember = false,
   isAnonymousVisitor = false,
   modelHandle,
@@ -55,6 +58,7 @@ export const createInvokeDatasetSearchRuntime = ({
 }: {
   authorizedDatasetIds?: string[];
   authorizedModelIds?: string[];
+  autoRerankAuthorization?: InvokeSessionType['autoRerankAuthorization'];
   hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   modelHandle?: ModelHandle;
@@ -121,7 +125,7 @@ export const createInvokeDatasetSearchRuntime = ({
         return Array.from(new Set([...uncheckedReadable, ...snapshotCollectionIds]));
       }
     },
-    resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
+    resolveModels: async ({ actor, datasets, rerank, queryExtension, allowAutoRerank = false }) => {
       const handle = modelHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
       const hasUncheckedDataset = datasets.some(
         (dataset) => !isAuthorizedDataset(String(dataset._id))
@@ -153,18 +157,19 @@ export const createInvokeDatasetSearchRuntime = ({
           (rerank.enabled && !isPreAuthorizedRerankModel) ||
           (queryExtension.enabled && !isPreAuthorizedExtensionModel));
 
-      const modelActor = needMemberModelAuth
-        ? actor.isRoot
+      const loadMemberModelAuth = async () => {
+        const nextActor = actor.isRoot
           ? actor
           : {
               ...actor,
               teamPermission: (await getTmbInfoByTmbId({ tmbId: actor.tmbId })).permission
-            }
-        : undefined;
-      const authorizedIds =
-        needMemberModelAuth && modelActor
-          ? await getAuthorizedModelIds({ actor: modelActor, handle })
-          : undefined;
+            };
+        const nextAuthorizedIds = await getAuthorizedModelIds({ actor: nextActor, handle });
+        return { modelActor: nextActor, authorizedIds: nextAuthorizedIds };
+      };
+      const initialMemberAuth = needMemberModelAuth ? await loadMemberModelAuth() : undefined;
+      const modelActor = initialMemberAuth?.modelActor;
+      const authorizedIds = initialMemberAuth?.authorizedIds;
 
       const embeddings = datasets.map((dataset) => {
         const isSnapshotDataset = isAuthorizedDataset(String(dataset._id));
@@ -174,7 +179,7 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       });
 
-      const rerankModel = rerank.enabled
+      const explicitRerankModel = rerank.enabled
         ? isPreAuthorizedRerankModel
           ? handle.getModelData({ modelId: rerank.modelId }, { type: 'rerank' })
           : handle.getModelData(
@@ -198,8 +203,8 @@ export const createInvokeDatasetSearchRuntime = ({
 
       if (!allowMemberAclFallback) {
         const hasUnauthorizedResolvedModel =
-          (rerankModel &&
-            !authorizedModelIdSet.has(normalizeEntityId(rerankModel.modelId.trim()))) ||
+          (explicitRerankModel &&
+            !authorizedModelIdSet.has(normalizeEntityId(explicitRerankModel.modelId.trim()))) ||
           (extensionModel &&
             !authorizedModelIdSet.has(normalizeEntityId(extensionModel.modelId.trim())));
         if (hasUnauthorizedResolvedModel) {
@@ -208,7 +213,7 @@ export const createInvokeDatasetSearchRuntime = ({
       }
 
       const modelIdsToAuth = [
-        isPreAuthorizedRerankModel ? undefined : rerankModel?.modelId,
+        isPreAuthorizedRerankModel ? undefined : explicitRerankModel?.modelId,
         isPreAuthorizedExtensionModel ? undefined : extensionModel?.modelId
       ].filter((id): id is string => Boolean(id));
 
@@ -221,9 +226,47 @@ export const createInvokeDatasetSearchRuntime = ({
         });
       }
 
+      // 跨 Embedding 模型未显式开启重排时严格解析全局系统默认 Rerank：
+      // 1. 优先命中通用模型快照白名单或当前工具静态库组专用的 `autoRerankAuthorization`（绝不扩大通用模型权限）；
+      // 2. 未命中且允许成员 ACL 回退时仅校验该全局默认模型的使用权，绝不回退次选模型；未配置或无权限直接报错。
+      const requestedDatasetIds = datasets.map((dataset) => normalizeEntityId(String(dataset._id)));
+      const isScopedAutoRerankAuthorized = (normalizedModelId: string) => {
+        if (authorizedModelIdSet.has(normalizedModelId)) {
+          return true;
+        }
+        if (
+          !autoRerankAuthorization ||
+          normalizeEntityId(autoRerankAuthorization.modelId.trim()) !== normalizedModelId ||
+          requestedDatasetIds.length < 2
+        ) {
+          return false;
+        }
+        return autoRerankAuthorization.datasetGroups.some((group) => {
+          const groupSet = new Set(group.map((id) => normalizeEntityId(id.trim())));
+          return requestedDatasetIds.every((id) => groupSet.has(id));
+        });
+      };
+      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      const autoRerankModel =
+        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+          ? await resolveAutoRerankModel({
+              modelHandle: handle,
+              isSnapshotAuthorized: isScopedAutoRerankAuthorized,
+              loadMemberAuth: allowMemberAclFallback
+                ? async () => {
+                    const memberAuth = initialMemberAuth ?? (await loadMemberModelAuth());
+                    return {
+                      actor: memberAuth.modelActor,
+                      authorizedIds: memberAuth.authorizedIds
+                    };
+                  }
+                : undefined
+            })
+          : undefined;
+
       return {
         embeddings,
-        rerank: rerankModel,
+        rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
         imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
       };
@@ -262,6 +305,7 @@ export const searchDatasetForInvoke = ({
       ...createInvokeDatasetSearchRuntime({
         authorizedDatasetIds: session.authorizedDatasetIds,
         authorizedModelIds: session.authorizedModelIds,
+        autoRerankAuthorization: session.autoRerankAuthorization,
         hasVerifiedMember: session.hasVerifiedMember,
         isAnonymousVisitor: session.isAnonymousVisitor,
         modelHandle
@@ -302,7 +346,7 @@ export const searchDatasetForInvoke = ({
             return;
           }
 
-          await createUsage({
+          await submitNewUsage({
             teamId: session.teamId,
             tmbId: session.tmbId,
             appName: toolName,

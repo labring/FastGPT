@@ -2,7 +2,7 @@ name: Preview Pro Images
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     branches: ['*']
     paths:
       - 'pro'
@@ -20,7 +20,11 @@ on:
       - '.github/workflows/preview-pro.yml'
 
 concurrency:
-  group: 'preview-pro-${{ github.event.pull_request.number || github.run_id }}'
+  group: >-
+    preview-pro-${{
+      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
+      github.event.pull_request.number || github.run_id
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -28,7 +32,9 @@ permissions:
 
 jobs:
   detect_changes:
-    if: ${{ contains(fromJSON('["COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) }}
+    if: >-
+      github.event.action != 'closed' &&
+      contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -50,8 +56,13 @@ jobs:
               pull_number: pullNumber,
               per_page: 100
             });
-            const fileNames = changedFiles.map((file) => file.filename);
-            const hasPath = (paths) => fileNames.some((fileName) =>
+            // 列表截断时检查实际的 Pro gitlink，并保守构建依赖主仓的镜像。
+            const pr = context.payload.pull_request;
+            const incomplete = Number.isInteger(pr.changed_files)
+              ? changedFiles.length !== pr.changed_files
+              : changedFiles.length >= 3000;
+            const fileNames = changedFiles.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
+            const hasPath = (paths) => incomplete || fileNames.some((fileName) =>
               paths.some((targetPath) => fileName === targetPath || fileName.startsWith(`${targetPath}/`))
             );
 
@@ -76,7 +87,7 @@ jobs:
               'tsconfig.json'
             ]);
             const proEntry = changedFiles.find((file) => file.filename === 'pro');
-            const hasProChange = Boolean(proEntry);
+            const hasProChange = incomplete || Boolean(proEntry);
 
             let baseProSha = '';
             let headProSha = '';
@@ -125,13 +136,14 @@ jobs:
               echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
               exit 1
             fi
-            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --recursive -- pro
+            git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
+              submodule update --init --recursive -- pro
           fi
 
       - name: Diff pro submodule changes
         if: steps.pr_files.outputs.has_pro_change == 'true'
         env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           BASE_PRO_SHA: ${{ steps.pr_files.outputs.base_pro_sha }}
           HEAD_PRO_SHA: ${{ steps.pr_files.outputs.head_pro_sha }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
@@ -145,12 +157,13 @@ jobs:
 
           for sha in "${BASE_PRO_SHA}" "${HEAD_SHA}"; do
             if ! git -C pro cat-file -e "${sha}^{commit}" 2>/dev/null; then
-              git -C pro fetch origin "${sha}"
+              git -C pro -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
+                fetch origin "${sha}"
             fi
           done
 
           CHANGED_LIST="${RUNNER_TEMP_DIR}/pro-changed-files.txt"
-          git -C pro diff --name-only "${BASE_PRO_SHA}" "${HEAD_SHA}" > "${CHANGED_LIST}"
+          git -C pro diff --no-renames --name-only "${BASE_PRO_SHA}" "${HEAD_SHA}" > "${CHANGED_LIST}"
 
       - name: Build preview image matrix
         id: preview_matrix
@@ -264,8 +277,8 @@ jobs:
               echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
               exit 1
             fi
-            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --recursive -- pro
+            git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
+              submodule update --init --recursive -- pro
           fi
 
       - name: Set up Docker Buildx

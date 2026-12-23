@@ -1,8 +1,12 @@
 import { WorkflowBuilderPreviewInteractiveSchema } from '../../../builder/type';
+import { WorkflowTimeGranularityValues } from '../../../constants';
 import { FlowNodeInputTypeEnum } from '../../../../../core/workflow/node/constant';
-import { WorkflowIOValueTypeEnum } from '../../../../../core/workflow/constants';
 import { AppFileSelectConfigTypeSchema } from '../../../../app/type/config.schema';
-import { ReferenceArrayValueTypeSchema } from '../../../type/io';
+import {
+  FlowNodeInputTypeWriteSchema,
+  ReferenceArrayValueTypeSchema,
+  WorkflowIOValueTypeWriteSchema
+} from '../../../type/io';
 import z from 'zod';
 import {
   optionalFallbackEnum,
@@ -46,9 +50,7 @@ export type UserSelectInteractive = z.infer<typeof UserSelectInteractiveSchema>;
 export const UserInputFormItemSchema = AppFileSelectConfigTypeSchema.omit({
   customPdfParse: true
 }).extend({
-  type: strictEnum(FlowNodeInputTypeEnum, {
-    reason: 'Interactive user input form control type discriminator'
-  }),
+  type: FlowNodeInputTypeWriteSchema,
   key: z.string(),
   label: z.string(),
   value: z
@@ -63,7 +65,7 @@ export const UserInputFormItemSchema = AppFileSelectConfigTypeSchema.omit({
   required: z.boolean(),
 
   // timePointSelect & timeRangeSelect
-  timeGranularity: optionalFallbackEnum(['day', 'hour', 'minute', 'second']),
+  timeGranularity: optionalFallbackEnum(WorkflowTimeGranularityValues),
   timeRangeStart: z.string().optional(),
   timeRangeEnd: z.string().optional(),
 
@@ -80,9 +82,7 @@ export type UserInputFormItemType = z.infer<typeof UserInputFormItemSchema>;
 
 /** 画布表单输入节点编辑器配置项（在运行时展示项基础上扩展输出端口类型与动态选项引用配置）。 */
 export const FormInputConfigItemSchema = UserInputFormItemSchema.extend({
-  valueType: strictEnum(WorkflowIOValueTypeEnum, {
-    reason: 'Workflow editor form input output port valueType contract'
-  }),
+  valueType: WorkflowIOValueTypeWriteSchema,
   listInputType: strictEnum([FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference], {
     reason: 'Workflow editor form option source mode'
   })
@@ -106,11 +106,26 @@ export const UserInputInteractiveSchema = z.object({
 });
 export type UserInputInteractive = z.infer<typeof UserInputInteractiveSchema>;
 
+/** 面向客户端的表单交互载荷：额外声明已弃用的只读兼容字段 params.submitted（由出站读边界按 status !== 'pending' 派生，数据库不双写）。 */
+const ClientUserInputInteractiveSchema = z.object({
+  type: z.literal('userInput'),
+  params: UserInputInteractiveSchema.shape.params.extend({
+    submitted: z.boolean().optional().meta({
+      deprecated: true,
+      description:
+        '已弃用的只读兼容字段：当卡片 status !== "pending" 时在出站边界自动派生为 true，数据库不双写；请迁移使用顶层 status'
+    })
+  })
+});
+
 // 欠费暂停交互
 export const PaymentPauseInteractiveSchema = z.object({
   type: z.literal('paymentPause'),
   params: z.object({
-    description: z.string().optional()
+    // 与用户选择/表单保持一致，兼容存量持久化快照中的 null 说明，同时保持缺省可选语义。
+    description: z
+      .preprocess((value) => (value === null ? '' : value), z.string().optional())
+      .optional()
   })
 });
 export type PaymentPauseInteractive = z.infer<typeof PaymentPauseInteractiveSchema>;
@@ -134,7 +149,7 @@ const ClientInteractiveCardMetaShape = {
 /** 写入 SSE event=interactive、历史 API 与公开 OpenAPI 的扁平客户端展示卡片结构。 */
 export const ClientInteractiveCardSchema = z.discriminatedUnion('type', [
   UserSelectInteractiveSchema.extend(ClientInteractiveCardMetaShape),
-  UserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
+  ClientUserInputInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   PaymentPauseInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   AgentAskInteractiveSchema.extend(ClientInteractiveCardMetaShape),
   WorkflowBuilderPreviewInteractiveSchema.extend(ClientInteractiveCardMetaShape)

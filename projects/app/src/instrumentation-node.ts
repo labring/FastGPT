@@ -20,11 +20,10 @@ export async function registerNodeInstrumentation() {
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { ensureDefaultInstanceConfigInitialized },
-      { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
+      { getInitConfig, initSystemPluginTags, initAppTemplateTypes },
       { initVectorStore },
       { initSystemUser },
       { startCron },
-      { reconcileDatasetTrainingDocuments },
       { preLoadWorker },
       { loadInstalledModels, loadSystemModels },
       { trackTimerProcess },
@@ -56,7 +55,6 @@ export async function registerNodeInstrumentation() {
       import('@fastgpt/service/common/vectorDB/controller'),
       import('@fastgpt/service/support/user/systemUser'),
       import('@/service/common/system/cron'),
-      import('@/service/core/dataset/training/documentReconcile'),
       import('@fastgpt/service/worker/preload'),
       import('@fastgpt/service/core/ai/model/catalog/service'),
       import('@fastgpt/service/common/middle/tracks/processor'),
@@ -93,11 +91,6 @@ export async function registerNodeInstrumentation() {
     await runInitializationStep({
       step: 'system-start-callback',
       action: () => systemStartCb(),
-      logger
-    });
-    await runInitializationStep({
-      step: 'init-global-variables',
-      action: () => initGlobalVariables(),
       logger
     });
 
@@ -295,12 +288,6 @@ export async function registerNodeInstrumentation() {
       await runInitializationStep({
         step: 'start-cron',
         action: () => startCron(),
-        logger,
-        getErrText
-      });
-      runBackgroundInitializationStep({
-        step: 'reconcile-dataset-training',
-        action: reconcileDatasetTrainingDocuments,
         logger,
         getErrText
       });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getAgentToolSource,
+  getSystemToolSecretToolId,
   getTeamPluginSource,
   getToolIdentityKey,
   getToolNameCandidates,
@@ -462,5 +464,56 @@ describe('getToolNameCandidates', () => {
 
   it('should preserve leading slash name before fallback', () => {
     expect(getToolNameCandidates('/test')).toEqual(['/test', 'test']);
+  });
+});
+
+describe('getSystemToolSecretToolId and getAgentToolSource', () => {
+  it('resolves toolId from toolConfig before falling back to pluginId or id', () => {
+    expect(
+      getSystemToolSecretToolId({
+        pluginId: 'fallback-plugin',
+        id: 'fallback-id',
+        toolConfig: {
+          systemTool: { toolId: 'systemTool-dalle3', source: 'teamId:t1' }
+        }
+      })
+    ).toBe('systemTool-dalle3');
+
+    expect(
+      getSystemToolSecretToolId({
+        id: 'fallback-id',
+        toolConfig: {
+          systemToolSet: { toolId: 'systemTool-github', source: 'system' }
+        }
+      })
+    ).toBe('systemTool-github');
+
+    expect(getSystemToolSecretToolId({ pluginId: 'systemTool-search', id: 'node-id' })).toBe(
+      'systemTool-search'
+    );
+    expect(getSystemToolSecretToolId({ id: 'systemTool-legacy' })).toBe('systemTool-legacy');
+  });
+
+  it('resolves source from top-level source or toolConfig fallback', () => {
+    expect(
+      getAgentToolSource({
+        source: 'teamId:top',
+        toolConfig: { systemTool: { toolId: 'systemTool-a', source: 'teamId:nested' } }
+      })
+    ).toBe('teamId:top');
+
+    expect(
+      getAgentToolSource({
+        toolConfig: { systemTool: { toolId: 'systemTool-a', source: 'teamId:nested' } }
+      })
+    ).toBe('teamId:nested');
+
+    expect(
+      getAgentToolSource({
+        toolConfig: {
+          systemToolSet: { toolId: 'systemTool-set', source: 'teamId:set' }
+        }
+      })
+    ).toBe('teamId:set');
   });
 });

@@ -844,16 +844,13 @@ describe('S3BaseBucket Multipart helpers', () => {
         })
       ).rejects.toMatchObject({ Code: 'NoSuchUpload' });
 
+      const records = await findTtlDocs({ bucketName: 'fastgpt-private', minioKey: fileKey });
+      expect(records).toMatchObject([{ deleting: true }]);
       expect(addDeleteJob).toHaveBeenCalledWith({
         bucketName: 'fastgpt-private',
-        key: fileKey
+        key: fileKey,
+        ttlId: String(records[0]._id)
       });
-      expect(
-        await findTtlDocs({
-          bucketName: 'fastgpt-private',
-          minioKey: fileKey
-        })
-      ).toEqual([]);
     } finally {
       global.s3BucketMap = originalBucketMap;
     }

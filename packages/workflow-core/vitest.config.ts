@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
+import { isTestCiEnv, isTestCoverageEnabled } from '../../test/vitestWorkers';
 
 export default defineConfig({
   resolve: {
@@ -8,10 +9,11 @@ export default defineConfig({
     }
   },
   test: {
+    isolate: false,
     include: ['test/**/*.test.ts'],
     coverage: {
-      enabled: true,
-      reporter: ['text', 'text-summary', 'json-summary'],
+      enabled: isTestCoverageEnabled(),
+      reporter: isTestCiEnv() ? ['json-summary'] : ['text', 'text-summary', 'json-summary'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/type.ts', 'src/**/schema.ts', 'src/index.ts']
     }

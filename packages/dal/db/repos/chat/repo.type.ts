@@ -17,7 +17,12 @@ import type {
   AppLogSearchType
 } from '@fastgpt/global/core/app/logs/type';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
+import {
+  NullableDisplayStringSchema,
+  nullishToDefault,
+  omitUndefinedFields,
+  PersistedDateSchema
+} from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 批量删除或按 chatId 分片更新的最大批次大小。 */
@@ -173,6 +178,7 @@ export type ChatAuthCheckDTO = z.infer<typeof ChatAuthCheckReadSchema>;
  */
 export const ChatPublishSourceGuardReadSchema = z
   .object({
+    cleanupId: EntityIdStringSchema.optional(),
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     publishSource: optionalNullToUndefined(ChatRawPublishSourceReadSchema),
@@ -243,6 +249,7 @@ export type ChatLogPushDTO = z.infer<typeof ChatLogPushReadSchema>;
 /** 会话批量硬删前归属校验窄读模型。 */
 export const ChatAccessRecordReadSchema = z
   .object({
+    cleanupId: EntityIdStringSchema.optional(),
     chatId: z.string(),
     teamId: EntityIdSchema,
     tmbId: OptionalStringifiedIdSchema,
@@ -290,62 +297,48 @@ export const ChatHistoryStatusItemReadSchema = z
 export type ChatHistoryStatusItemDTO = z.infer<typeof ChatHistoryStatusItemReadSchema>;
 
 /** 应用日志分页行窄读模型（对旧类型宽容兼容，防 `parseList` 丢弃历史合法行）。 */
-export const ChatAppLogRowReadSchema = z
-  .object({
-    _id: TolerantEntityIdStringSchema,
-    chatId: nullishToDefault(z.string(), ''),
-    title: z.string().nullish(),
-    customTitle: z.string().nullish(),
-    source: ChatSourceReadSchema,
-    sourceName: z.string().nullish(),
-    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
-    updateTime: TolerantRequiredDateSchema,
-    createTime: TolerantOptionalDateSchema,
-    errorCount: z.number().finite().nullish().catch(undefined),
-    outLinkUid: z.string().nullish(),
-    tmbId: NullableEntityIdStringSchema,
-    appVersionId: OptionalStringifiedIdSchema,
-    originIp: z.unknown().optional()
-  })
-  .transform(({ _id, chatId, source, updateTime, ...rest }) => ({
-    _id,
-    chatId,
-    source,
-    updateTime,
-    ...omitUndefinedFields(rest)
-  }));
+const ChatLogFields = z.object({
+  _id: TolerantEntityIdStringSchema,
+  chatId: nullishToDefault(z.string(), ''),
+  title: NullableDisplayStringSchema,
+  customTitle: NullableDisplayStringSchema,
+  source: ChatSourceReadSchema,
+  sourceName: NullableDisplayStringSchema,
+  publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
+  createTime: TolerantOptionalDateSchema,
+  errorCount: z.number().finite().nullish().catch(undefined),
+  outLinkUid: NullableDisplayStringSchema,
+  tmbId: NullableEntityIdStringSchema,
+  appVersionId: OptionalStringifiedIdSchema
+});
+export const ChatAppLogRowReadSchema = ChatLogFields.extend({
+  updateTime: TolerantRequiredDateSchema,
+  originIp: z.unknown().optional()
+}).transform(({ _id, chatId, source, updateTime, ...rest }) => ({
+  _id,
+  chatId,
+  source,
+  updateTime,
+  ...omitUndefinedFields(rest)
+}));
 export type ChatAppLogRowDTO = z.infer<typeof ChatAppLogRowReadSchema>;
 
 /** 应用日志流式导出行窄读模型（`updateTime`/`createTime` 均宽容可空，确保历史行零丢失）。 */
-export const ChatAppLogExportRowReadSchema = z
-  .object({
-    _id: TolerantEntityIdStringSchema,
-    chatId: nullishToDefault(z.string(), ''),
-    title: z.string().nullish(),
-    customTitle: z.string().nullish(),
-    source: ChatSourceReadSchema,
-    sourceName: z.string().nullish(),
-    publishSource: optionalNullToUndefined(ChatPublishSourceReadSchema).catch(undefined),
-    updateTime: TolerantOptionalDateSchema,
-    createTime: TolerantOptionalDateSchema,
-    errorCount: z.number().finite().nullish().catch(undefined),
-    outLinkUid: z.string().nullish(),
-    tmbId: NullableEntityIdStringSchema,
-    appVersionId: OptionalStringifiedIdSchema,
-    variables: PlainRecordSchema.nullish().catch(undefined),
-    metadata: z
-      .object({
-        originIp: z.unknown().optional()
-      })
-      .nullish()
-      .catch(undefined)
-  })
-  .transform(({ _id, chatId, source, ...rest }) => ({
-    _id,
-    chatId,
-    source,
-    ...omitUndefinedFields(rest)
-  }));
+export const ChatAppLogExportRowReadSchema = ChatLogFields.extend({
+  updateTime: TolerantOptionalDateSchema,
+  variables: PlainRecordSchema.nullish().catch(undefined),
+  metadata: z
+    .object({
+      originIp: z.unknown().optional()
+    })
+    .nullish()
+    .catch(undefined)
+}).transform(({ _id, chatId, source, ...rest }) => ({
+  _id,
+  chatId,
+  source,
+  ...omitUndefinedFields(rest)
+}));
 export type ChatAppLogExportRowDTO = z.infer<typeof ChatAppLogExportRowReadSchema>;
 
 /** Pro Workflow Builder 任务槽与目标哈希任务窄投影读模型。 */
@@ -381,6 +374,13 @@ export type ChatExpiredCleanupItemDTO = z.infer<typeof ChatExpiredCleanupItemRea
 // ---------------------------------------------------------------------------
 // 领域入参 & 写契约（DB 无关，写边界严格校验）
 // ---------------------------------------------------------------------------
+
+export const ChatCleanupBatchSchema = z.object({
+  cleanupId: EntityIdStringSchema,
+  sourceId: EntityIdSchema,
+  sourceType: nullishToDefault(ChatSourceTypeSchema, ChatSourceTypeEnum.app)
+});
+export type ChatCleanupBatch = z.infer<typeof ChatCleanupBatchSchema>;
 
 export type ChatSourceScope = {
   sourceType: ChatSourceTypeEnum;
@@ -426,6 +426,8 @@ export type ChatAppLogFilter = {
     id: string;
   };
 };
+
+export type ChatAppLogExportFilter = Omit<ChatAppLogFilter, 'cursor'> & { cursor?: never };
 
 export type ChatAppLogSort = {
   updateTime?: 1 | -1;
@@ -503,26 +505,6 @@ export const FinalizeChatRoundWriteSchema = z.object({
   errorCountDelta: z.number().int().nonnegative()
 });
 export type FinalizeChatRoundWriteInput = z.input<typeof FinalizeChatRoundWriteSchema>;
-
-export const UpsertPushChatRoundWriteSchema = z.object({
-  sourceType: ChatSourceTypeSchema,
-  sourceId: EntityIdStringSchema,
-  chatId: ChatIdSchema.min(1),
-  teamId: EntityIdStringSchema,
-  tmbId: EntityIdStringSchema,
-  appVersionId: EntityIdStringSchema.optional(),
-  variableList: LooseVariableListSchema.optional(),
-  welcomeText: z.string().optional(),
-  variables: PlainRecordSchema,
-  pluginInputs: LoosePluginInputsSchema.optional(),
-  outLinkUid: z.string().optional(),
-  metadata: PlainRecordSchema,
-  now: PersistedDateSchema,
-  llmInputTokensDelta: z.number(),
-  llmOutputTokensDelta: z.number(),
-  errorCountDelta: z.number().int().nonnegative()
-});
-export type UpsertPushChatRoundWriteInput = z.input<typeof UpsertPushChatRoundWriteSchema>;
 
 export const UpdateInteractiveChatRoundWriteSchema = z.object({
   sourceType: ChatSourceTypeSchema,
@@ -667,12 +649,6 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
-  upsertPushRound: (
-    params: {
-      data: UpsertPushChatRoundWriteInput;
-    } & DbWriteOptions
-  ) => Promise<void>;
-
   updateInteractiveRound: (
     params: {
       data: UpdateInteractiveChatRoundWriteInput;
@@ -698,6 +674,9 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
+  /** 在活跃事务内锁住目标父会话行，串行化同一会话的反馈读取、写入、聚合与标志同步。 */
+  lockForFeedbackUpdate: (params: ChatRecordScope & { tx: DbSession }) => Promise<boolean>;
+
   syncFeedbackFlags: (
     params: ChatRecordScope & {
       flags: SyncFeedbackFlagsWriteInput;
@@ -711,14 +690,29 @@ export type ChatRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /** 只对需要跨事务的会话标删，保留原逻辑键直到子表和文件登记完成。 */
+  markCleanupBatch: (
+    params: ChatCleanupBatch & { chatIds: string[]; scope?: ChatOwnerAccessScope; tx: DbSession }
+  ) => Promise<number>;
+  listCleanupBatch: (
+    params: ChatCleanupBatch & { tx?: DbSession }
+  ) => Promise<ChatAccessRecordDTO[]>;
+  iteratePendingCleanups: (staleAfterMs: number) => AsyncIterable<ChatCleanupBatch>;
+
   deleteBySource: (
     params: ChatSourceScope & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       chatIds?: readonly string[];
       scope?: ChatOwnerAccessScope;
     } & DbWriteOptions
   ) => Promise<number>;
 
   // ---- 应用日志分页、统计与流式导出 ----
+  /**
+   * 分页查询应用日志。使用 `filter.cursor` 游标续页时，须从首页起显式传入
+   * `sort: { updateTime: -1, _id: -1 }`；携带 `filter.cursor` 但未显式指定该排序时抛 `RangeError`。
+   */
   listAppLogsPage: (
     params: {
       filter: ChatAppLogFilter;
@@ -734,9 +728,10 @@ export type ChatRepository = {
     } & DbReadOptions
   ) => Promise<number>;
 
+  /** 单次流式导出应用日志（不支持 `filter.cursor` 分段续取）。 */
   openAppLogExportStream: (
     params: {
-      filter: ChatAppLogFilter;
+      filter: ChatAppLogExportFilter;
       needVersionName: boolean;
       needVariables: boolean;
       limit?: number;

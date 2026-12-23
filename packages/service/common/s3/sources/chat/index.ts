@@ -1,3 +1,4 @@
+import { collectStorageObjectKeyViolations } from '@fastgpt-sdk/storage';
 import { S3PrivateBucket } from '../../buckets/private';
 import { S3Sources } from '../../contracts/type';
 import {
@@ -15,7 +16,6 @@ import { S3Buckets } from '../../config/constants';
 import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
 import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
-import type { ChatS3SourceType } from './type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createUploadConstraints } from '../../utils/uploadConstraints';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
@@ -31,7 +31,7 @@ const getChatFileScope = ({
   chatId,
   uId
 }: {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId?: string;
   uId?: string;
@@ -50,7 +50,7 @@ const getChatFileS3Key = ({
   uId,
   filename
 }: {
-  sourceType: ChatS3SourceType;
+  sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
   uId: string;
@@ -210,25 +210,40 @@ export class S3ChatSource extends S3PrivateBucket {
 
   /**
    * 构造指定 Chat 作用域待清理的全部 S3 前缀（规范末尾 `/` 并去重，同时兼容历史未编码与旧 app 路径）。
+   * - 提前过滤超出 SDK 限制（如 >800 UTF-8 字节、含控制字符）的非法前缀，避免写入 s3_ttls 后在 Worker 中永久失败循环；
+   * - 若任意标识段含 `/` 或 `%`（如 `room/`、`project%20a`），未编码原始前缀可能映射到另一会话目录（如 `room`、`project a`），
+   *   此时仅登记规范编码路径，排除存在归属歧义的原始路径候选。
    */
   private getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
     const { sourceType, sourceId, chatId, uId } = DelChatFileByPrefixSchema.parse(params);
     const toSafePrefix = (raw: string) => {
       const normalized = raw.endsWith('/') ? raw : `${raw}/`;
-      return S3TtlPrefixKeySchema.safeParse(normalized).success ? normalized : undefined;
+      return S3TtlPrefixKeySchema.safeParse(normalized).success &&
+        !collectStorageObjectKeyViolations(normalized).length
+        ? normalized
+        : undefined;
     };
 
-    const rawPrefix = [S3Sources.chat, sourceType, sourceId, uId, chatId].filter(Boolean).join('/');
+    const rawSegments = [sourceId, uId, chatId].filter((segment): segment is string =>
+      Boolean(segment)
+    );
+    // 含路径分隔符或百分号转义的原始段可能折叠到另一会话的规范目录，仅保留编码前缀。
+    const canIncludeRawPrefix = rawSegments.every(
+      (segment) => !segment.includes('/') && !segment.includes('%')
+    );
+
     const encodedPrefix = getChatFilePrefix({ sourceType, sourceId, chatId, uId });
-    const candidates = [encodedPrefix, rawPrefix];
+    const candidates = [encodedPrefix];
+    if (canIncludeRawPrefix) {
+      candidates.push([S3Sources.chat, sourceType, ...rawSegments].join('/'));
+    }
 
     if (sourceType === ChatSourceTypeEnum.app) {
-      const rawLegacyPrefix = [S3Sources.chat, sourceId, uId, chatId].filter(Boolean).join('/');
-      const legacyPrefix = [S3Sources.chat, sourceId, uId, chatId]
-        .filter((segment): segment is string => Boolean(segment))
-        .map(encodeS3ObjectKeySegment)
-        .join('/');
-      candidates.push(legacyPrefix, rawLegacyPrefix);
+      const legacyPrefix = [S3Sources.chat, ...rawSegments].map(encodeS3ObjectKeySegment).join('/');
+      candidates.push(legacyPrefix);
+      if (canIncludeRawPrefix) {
+        candidates.push([S3Sources.chat, ...rawSegments].join('/'));
+      }
     }
 
     return [
@@ -243,6 +258,9 @@ export class S3ChatSource extends S3PrivateBucket {
   /**
    * 在当前事务内批量登记多条 Chat 作用域前缀的立即删除 Outbox（private + public 双桶），
    * 合并写入与 `afterCommit` 冲刷，避免大批次删除在事务内串行写库。
+   *
+   * 明确边界：单/批量会话统一按前缀批量删除，不考虑固定/可复用 `chatId` 删除后立即以同 ID 重建并上传新附件时、
+   * 旧删除任务因队列丢失补投或确认失败重放而误删同目录下新文件的场景；不为此引入事务前列举快照或时间截断逻辑。
    */
   async scheduleChatFilesDeletionByPrefixes({
     items,
@@ -304,7 +322,7 @@ export class S3ChatSource extends S3PrivateBucket {
   }
 
   getToolFilePrefix(params: {
-    sourceType: ChatS3SourceType;
+    sourceType: ChatSourceTypeEnum;
     sourceId: string;
     chatId: string;
     uId: string;

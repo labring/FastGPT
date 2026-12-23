@@ -41,7 +41,10 @@ export const filterDatasetDataByMaxTokens = async (
   maxTokens: number
 ) => {
   const startTime = Date.now();
-  const tokenList = await countPromptTokensBatch(data.map((item) => item.q + item.a));
+  const tokenList = await countPromptTokensBatch(
+    data.map((item) => item.q + item.a),
+    'dataset_recall'
+  );
   const tokensScoreFilter = data.map((item, index) => ({
     ...item,
     tokens: tokenList[index] || 0

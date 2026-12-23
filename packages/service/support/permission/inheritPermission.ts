@@ -2,8 +2,9 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import type { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
+import { clearMemberModelsCache } from './model/cache';
 import {
   assertDbSession,
   resourcePermissionService,
@@ -63,6 +64,9 @@ export async function syncCollaborators({
     collaborators: newResourceCollaborators,
     tx
   });
+  if (resourceType === PerResourceTypeEnum.model) {
+    await clearMemberModelsCache({ teamId: normalizedTeamId, tx });
+  }
   return newResourceCollaborators;
 }
 

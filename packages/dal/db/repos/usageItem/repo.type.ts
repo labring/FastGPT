@@ -105,14 +105,10 @@ export type UsageItemDomainDTO = z.infer<typeof UsageItemDomainReadSchema>;
 
 /** 窄投影契约：仅读取补齐训练明细去重键，隔离无关历史脏字段。 */
 export const UsageItemTrainingKeyReadSchema = UsageItemDomainBaseReadSchema.pick({
+  usageId: true,
   itemType: true,
   modelId: true
-}).transform((doc) =>
-  omitUndefinedFields({
-    itemType: doc.itemType,
-    modelId: doc.modelId
-  })
-);
+}).transform(({ usageId, ...key }) => ({ usageId, ...omitUndefinedFields(key) }));
 export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
 
 /**
@@ -150,6 +146,7 @@ export const IncrementUsageItemWriteSchema = z.object({
   itemType: UsageItemTypeSchema,
   modelId: NonEmptyUsageModelIdWriteSchema.optional(),
   /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
+  occurredAt: PersistedDateSchema.optional(),
   upsertName: z.string().min(1).optional(),
   amountDelta: z.number().finite(),
   inputTokensDelta: z.number().finite().optional(),
@@ -170,11 +167,15 @@ export type UsageItemRepository = {
   listByUsageIds: (
     params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageItemDomainDTO[]>;
-  listTrainingKeysByUsageId: (
-    params: { teamId: string; usageId: string } & DbReadOptions
+  /**
+   * 按团队批量读取训练明细键。非法团队、空输入或无匹配返回空数组，账单 ID 过滤非法值后规范化去重。
+   * 明细无软删标志，结果无序、不分页。可传事务，补齐明细时与父账单写入共用事务。
+   */
+  listTrainingKeysByUsageIds: (
+    params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageItemTrainingKeyDTO[]>;
   incrementOne: (params: { data: IncrementUsageItemWriteInput } & DbWriteOptions) => Promise<void>;
   bulkIncrement: (
     params: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions
-  ) => Promise<void>;
+  ) => Promise<number>;
 };

@@ -2,6 +2,7 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "paths": {
+      "ioredis": ["../../dal/node_modules/ioredis"],
       "@/*": ["../../../projects/app/src/*"],
       "@fastgpt-sdk/storage/access-link": ["../../../sdk/storage/src/access-link/index.ts"],
       "@fastgpt-sdk/storage": ["../../../sdk/storage/src/index.ts"],
@@ -13,6 +14,12 @@
       "@test/*": ["../../../test/*"]
     }
   },
-  "include": ["**/*.test.ts", "../**/*.ts", "../**/*.tsx", "../../test/**/*.ts"],
+  "include": [
+    "**/*.test.ts",
+    "../**/*.ts",
+    "../**/*.tsx",
+    "../../test/**/*.ts",
+    "../../../test/globalSetup.ts"
+  ],
   "exclude": ["node_modules"]
 }

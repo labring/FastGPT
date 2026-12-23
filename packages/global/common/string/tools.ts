@@ -15,31 +15,30 @@ export const hashStr = (str: string) => {
   return crypto.createHash('sha256').update(str).digest('hex');
 };
 
-/* simple text, remove chinese space and extra \n */
-export const simpleText = (text = '') => {
-  text = text.trim();
-  // `[^\S\r\n]` \u662f\u201c\u9664\u6362\u884c\u5916\u7684\u7a7a\u767d\u201d\uff1b`[\s&&[^\n]]` \u7684\u4ea4\u96c6\u5199\u6cd5\u53ea\u5728 v \u6807\u5fd7\u4e0b\u6210\u7acb\uff0c
-  // \u666e\u901a\u6b63\u5219\u4f1a\u628a\u672b\u5c3e\u7684 `]` \u5f53\u5b57\u9762\u91cf\uff0c\u53cd\u800c\u4f1a\u5220\u6389\u6b63\u6587\u91cc\u7684 `]]`\u3002
-  // Matching the character on the right consumes it, so the next run of blanks
-  // has no Chinese character in front of it any more and only every second
-  // gap is closed. Look ahead instead of capturing, so every gap is seen.
-  text = text.replace(/(?<=[\u4e00-\u9fa5])[^\S\r\n]+(?=[\u4e00-\u9fa5])/g, '');
-  text = text.replace(/\r\n|\r/g, '\n');
-  text = text.replace(/\n{3,}/g, '\n\n');
-  // \u53ea\u538b\u7f29\u6b63\u6587\u5b57\u7b26\u4e4b\u95f4\u7684\u591a\u4f59\u7a7a\u767d\uff0c\u4fdd\u7559\u884c\u9996\u7f29\u8fdb\u548c Markdown \u786c\u6362\u884c\u6240\u9700\u7684\u884c\u5c3e\u7a7a\u683c\u3002
-  text = text.replace(/(?<=\S)[^\S\r\n]{2,}(?=\S)/g, ' ');
-  text = text.replace(/[\x00-\x08]/g, ' ');
+// 只压缩正文字符之间的连续空白，保留行首缩进和 Markdown 硬换行所需的行尾空格；
+// 用捕获左侧字符 + 前瞻右侧字符代替后行断言以兼容 iOS < 16.4。
+const SIMPLE_TEXT_INLINE_WS_REG = /(\S)[^\S\r\n]{2,}(?=\S)/g;
+const SIMPLE_TEXT_CONTROL_REG = /[\x00-\x08]/g;
 
+/** 统一换行和行内空白（不含首尾 trim），供 `simpleText` 与 Markdown 分块清理共用。 */
+export const normalizeSimpleText = (text = '') => {
+  if (text.includes('\r')) text = text.replace(/\r\n|\r/g, '\n');
+  if (text.includes('\n\n\n')) text = text.replace(/\n{3,}/g, '\n\n');
+  text = text.replace(SIMPLE_TEXT_INLINE_WS_REG, '$1 ');
+  text = text.replace(SIMPLE_TEXT_CONTROL_REG, ' ');
   return text;
 };
 
+/** 统一换行和行内空白，保留汉字之间的分隔。 */
+export const simpleText = (text = '') => normalizeSimpleText(text.trim());
+
 /** 隐藏错误文本中的 URL 地址和 ns- 标识，保留 JSON 字段及转义边界。 */
 export const replaceSensitiveText = (text: string) => {
-  // 1. URL 脱敏保留 JSON 的引号和转义边界，避免吞掉同一行后续的错误字段。
-  text = text.replace(/(?<=https?:\/\/)[^\s"\\]+/g, 'xxx');
-  // 2. nx-xxx 全部替换成xxx。只替换以 ns- 开头的完整片段，
-  // 不能把 tokens-per-minute、dns-server 这类普通单词里的 ns- 也换掉。
-  text = text.replace(/(?<![\w-])ns-[\w-]+/g, 'xxx');
+  // 1. URL 脱敏保留 JSON 的引号和转义边界，避免吞掉同一行后续的错误字段（避免后行断言以兼容 iOS < 16.4）。
+  text = text.replace(/(https?:\/\/)[^\s"\\]+/g, '$1xxx');
+  // 2. ns-xxx 全部替换成 xxx。只替换以 ns- 开头的完整片段，
+  // 不能把 tokens-per-minute、dns-server 这类普通单词里的 ns- 也换掉；捕获前导边界代替负向后行断言以兼容 iOS < 16.4。
+  text = text.replace(/(^|[^\w-])ns-[\w-]+/g, '$1xxx');
 
   return text;
 };

@@ -1,3 +1,4 @@
+import { sql, type Kysely } from 'kysely';
 import { Mongoose, Schema, Types, type Model, type PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -5,19 +6,25 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbUniqueConflictError,
+  hasDbErrorCode
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
+  assertOceanBaseExplainEntries,
+  createOceanBaseExplainCapture,
   assertLegacyMongoIndexUpgradeInPlace,
-  assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
+  createMockOceanBaseKysely,
   createMongoTestHarness,
   inspectMongoExplainResult,
-  runPhase1AHybridVerification,
+  withOceanBaseNoBackslashEscapesInTx,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -36,6 +43,11 @@ import {
   usageMongoCollection,
   type UsageMongoDoc
 } from '../../../../db/repos/usage/mongo/schema';
+import {
+  USAGE_OCEANBASE_DDL,
+  UsageTableName,
+  type UsageDatabase
+} from '../../../../db/repos/usage/oceanbase/table';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -424,127 +436,147 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
     }
   });
 
-  it('fails closed in pure OceanBase mode across all repository methods including early-return branches', async () => {
+  it('declares native OceanBase utf8mb4_bin DDL, falls back on null CONVERT_TZ, and enforces session/runtime guards', async () => {
+    expect(USAGE_OCEANBASE_DDL).toContain('CREATE TABLE IF NOT EXISTS `usages`');
+    expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_team_tmb_src_time`');
+    expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_team_time_id`');
+    expect(USAGE_OCEANBASE_DDL).toContain('KEY `fg_usages_time_id`');
+    expect(USAGE_OCEANBASE_DDL).toContain('DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;');
+
+    const { db, queries } = createMockOceanBaseKysely((q) => {
+      // 模拟无 IANA 时区名表场景：CONVERT_TZ 返回 bucket_key: null，触发 15 分钟 UTC 切片重分桶降级
+      if (q.sql.includes('CONVERT_TZ')) {
+        return { rows: [{ bucket_key: null, total_points: 10 }] };
+      }
+      if (q.sql.includes('quarter_slot')) {
+        return {
+          rows: [
+            { utc_hour: '2026-11-01 04', quarter_slot: 2, total_points: 7 },
+            { utc_hour: '2026-11-02 04', quarter_slot: 2, total_points: 11 }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db
+    });
+
     const repo = injectRepo(UsageRepoToken);
+    const boundCreateMany = repo.createMany.bind(repo);
+    const boundListOwners = repo.listOwnersByIds.bind(repo);
+    const boundFindTeamPage = repo.findTeamPage.bind(repo);
+    const boundFindTeamExportPage = repo.findTeamExportPage.bind(repo);
+    const boundAggregateDashboard = repo.aggregateTeamDashboardPoints.bind(repo);
+    const boundAggregateAdmin = repo.aggregateAdminCostPoints.bind(repo);
     const validId = createEntityId();
     const now = new Date();
+    const dstBuckets = await boundAggregateDashboard({
+      teamId: validId,
+      scope: { kind: 'all' },
+      dateStart: new Date('2026-10-31T00:00:00.000Z'),
+      dateEnd: new Date('2026-11-03T00:00:00.000Z'),
+      timezone: 'America/New_York',
+      granularity: 'day'
+    });
+    expect(queries.some((q) => q.sql.includes('CONVERT_TZ'))).toBe(true);
+    expect(queries.some((q) => q.sql.includes('quarter_slot'))).toBe(true);
+    expect(dstBuckets).toEqual([{ date: new Date('2026-11-01T00:00:00.000Z'), totalPoints: 18 }]);
 
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () =>
+    const wrongDialect = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
+    });
+    const wrongDatasource = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'log',
+      nativeTx: db
+    });
+    try {
+      for (const badTx of [wrongDialect.session, wrongDatasource.session]) {
+        await expect(
           repo.create({
-            data: {
-              teamId: validId,
-              tmbId: validId,
-              source: UsageSourceEnum.api,
-              totalPoints: 0
-            }
-          }),
-        () => repo.createMany({ items: [] }),
-        () =>
+            data: { teamId: validId, tmbId: validId, source: UsageSourceEnum.api, totalPoints: 0 },
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(boundCreateMany({ items: [], tx: badTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
           repo.claimTrainingBill({
             teamId: validId,
             usageId: validId,
             datasetId: validId,
-            trainingCollectionId: validId
-          }),
-        () =>
+            trainingCollectionId: validId,
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
           repo.incrementPoints({
             teamId: validId,
             usageId: validId,
-            totalPointsDelta: 1
-          }),
-        () => repo.bulkIncrementPoints({ items: [] }),
-        () => repo.listOwnersByIds({ usageIds: [] }),
-        () =>
-          repo.findTeamPage({
-            teamId: 'invalid-id',
-            scope: { kind: 'none' },
-            dateStart: now,
-            dateEnd: now
-          }),
-        () =>
-          repo.findTeamExportPage({
-            teamId: 'invalid-id',
-            scope: { kind: 'none' },
-            dateStart: now,
-            dateEnd: now
-          }),
-        () =>
-          repo.aggregateTeamDashboardPoints({
-            teamId: 'invalid-id',
-            scope: { kind: 'none' },
-            dateStart: now,
-            dateEnd: now
-          }),
-        () =>
-          repo.aggregateAdminCostPoints({
-            startTime: now,
-            sources: []
+            totalPointsDelta: 1,
+            tx: badTx
           })
-      ],
-      expectedMessagePattern: /UsageRepository/
-    });
-  });
-
-  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const now = new Date();
-
-    await runPhase1AHybridVerification({
-      collections: [usageMongoCollection],
-      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
-        const repo = injectRepo(UsageRepoToken);
-        const createdId = await runInTransaction(
-          async (tx) => {
-            const created = await repo.create({
-              data: {
-                teamId,
-                tmbId,
-                appName: 'Hybrid App',
-                source: UsageSourceEnum.api,
-                totalPoints: 10
-              },
-              tx
-            });
-            const matched = await repo.incrementPoints({
-              teamId,
-              usageId: created._id,
-              totalPointsDelta: 5,
-              bumpVersion: true,
-              touchTime: false,
-              tx
-            });
-            expect(matched).toBe(true);
-            return created._id;
-          },
-          { repos: [UsageRepoToken] }
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.bulkIncrementPoints({ items: [], tx: badTx })).rejects.toThrow(
+          DbConfigurationError
         );
-        expect(getOceanBaseTxCalls()).toBe(0);
-
-        const page = await repo.findTeamPage({
-          teamId,
-          scope: { kind: 'all' },
-          dateStart: new Date(now.getTime() - DAY_MS),
-          dateEnd: new Date(now.getTime() + DAY_MS)
-        });
-        expect(page.total).toBe(1);
-        expect(page.list[0]).toMatchObject({ _id: createdId, totalPoints: 15 });
-
-        await assertRejectsOceanBaseTx((obTx) =>
-          repo.create({
-            data: {
-              teamId,
-              tmbId,
-              source: UsageSourceEnum.api,
-              totalPoints: 1
-            },
-            tx: obTx
+        await expect(boundListOwners({ usageIds: [], tx: badTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          boundFindTeamPage({
+            teamId: 'invalid-id',
+            scope: { kind: 'none' },
+            dateStart: now,
+            dateEnd: now,
+            tx: badTx
           })
-        );
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          boundFindTeamExportPage({
+            teamId: 'invalid-id',
+            scope: { kind: 'none' },
+            dateStart: now,
+            dateEnd: now,
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          boundAggregateDashboard({
+            teamId: 'invalid-id',
+            scope: { kind: 'none' },
+            dateStart: now,
+            dateEnd: now,
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          boundAggregateAdmin({ startTime: now, sources: [], tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
       }
-    });
+    } finally {
+      wrongDialect.dispose('aborted');
+      wrongDatasource.dispose('aborted');
+    }
+
+    await closeDbRuntime();
+    await expect(boundCreateMany({ items: [] })).rejects.toThrow(DbConfigurationError);
+    await expect(boundListOwners({ usageIds: [] })).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundFindTeamPage({
+        teamId: 'invalid-id',
+        scope: { kind: 'none' },
+        dateStart: now,
+        dateEnd: now
+      })
+    ).rejects.toThrow(DbConfigurationError);
   });
 });
 
@@ -634,7 +666,9 @@ describe('UsageRepository legacy upgrade & index parity', () => {
 });
 
 const backends = createContractBackends({
-  mongoCollections: [usageMongoCollection]
+  mongoCollections: [usageMongoCollection],
+  oceanBaseTables: [UsageTableName],
+  oceanBaseDdls: [USAGE_OCEANBASE_DDL]
 });
 
 describe.each(backends)('UsageRepository contract ($name)', (backend) => {
@@ -643,13 +677,19 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
   const getUsageModel = (): Model<UsageMongoDoc> =>
     getDbRuntime('mongo').bindMongoModel<UsageMongoDoc, Model<UsageMongoDoc>>(usageMongoCollection);
 
+  const getOceanBaseDb = () =>
+    getDbRuntime('oceanbase').getOceanBaseExecutorResolver()({
+      datasource: 'main',
+      useReadReplica: false
+    }) as Kysely<UsageDatabase>;
+
   beforeAll(async () => {
     ctx = await backend.setup();
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await backend.teardown();
-  });
+  }, 60_000);
 
   afterEach(async () => {
     await ctx.clearAll();
@@ -687,10 +727,21 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     });
     expect(created).not.toHaveProperty('list');
 
-    const rawDoc = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(fixedId) });
-    expect(rawDoc?.time).toEqual(explicitTime);
-    expect(rawDoc?.list).toEqual([]);
-    expect(rawDoc?.__v).toBe(0);
+    if (ctx.dialect === 'mongo') {
+      const rawDoc = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(fixedId) });
+      expect(rawDoc?.time).toEqual(explicitTime);
+      expect(rawDoc?.list).toEqual([]);
+      expect(rawDoc?.__v).toBe(0);
+    } else {
+      const rawRow = await getOceanBaseDb()
+        .selectFrom(UsageTableName)
+        .selectAll()
+        .where('_id', '=', fixedId)
+        .executeTakeFirstOrThrow();
+      expect(rawRow.time).toEqual(explicitTime);
+      expect(rawRow.list_json).toBeNull();
+      expect(rawRow.version).toBe(0);
+    }
 
     await expect(
       repo.create({
@@ -720,67 +771,78 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     });
     expect(bulkIds).toHaveLength(chunkedCount);
     expect(new Set(bulkIds).size).toBe(chunkedCount);
-    const sampleBulkDoc = await getUsageModel().collection.findOne({
-      _id: new Types.ObjectId(bulkIds[0])
-    });
-    expect(sampleBulkDoc?.list).toEqual([]);
-    expect(sampleBulkDoc?.__v).toBe(0);
 
-    // 对照旧 Mongoose UsageSchema 默认落盘样本：单条与批量写入均保持 list: [] 与 __v: 0 形状一致
-    const legacyModelName = `LegacyShapeProbe_${fixedId}`;
-    const legacyShapeModel = getUsageModel().db.model(
-      legacyModelName,
-      buildLegacyUsageSchema(),
-      UsageCollectionName
-    );
-    const [legacyCreated] = await legacyShapeModel.create([
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        totalPoints: 2.5
-      }
-    ]);
-    const legacyInserted = await legacyShapeModel.insertMany([
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: 0
-      }
-    ]);
-    const dalCreated = await repo.create({
-      data: {
-        teamId,
-        tmbId,
-        source: UsageSourceEnum.api,
-        totalPoints: 2.5
-      }
-    });
-    const [dalBulkId] = await repo.createMany({
-      items: [
+    if (ctx.dialect === 'mongo') {
+      const sampleBulkDoc = await getUsageModel().collection.findOne({
+        _id: new Types.ObjectId(bulkIds[0])
+      });
+      expect(sampleBulkDoc?.list).toEqual([]);
+      expect(sampleBulkDoc?.__v).toBe(0);
+
+      // 对照旧 Mongoose UsageSchema 默认落盘样本：单条与批量写入均保持 list: [] 与 __v: 0 形状一致
+      const legacyModelName = `LegacyShapeProbe_${fixedId}`;
+      const legacyShapeModel = getUsageModel().db.model(
+        legacyModelName,
+        buildLegacyUsageSchema(),
+        UsageCollectionName
+      );
+      const [legacyCreated] = await legacyShapeModel.create([
         {
-          teamId,
-          tmbId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          totalPoints: 2.5
+        }
+      ]);
+      const legacyInserted = await legacyShapeModel.insertMany([
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
           source: UsageSourceEnum.training,
           totalPoints: 0
         }
-      ]
-    });
-    const [rawLegacyCreated, rawLegacyBulk, rawDalCreated, rawDalBulk] = await Promise.all([
-      getUsageModel().collection.findOne({ _id: legacyCreated._id }),
-      getUsageModel().collection.findOne({ _id: legacyInserted[0]._id }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalCreated._id) }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalBulkId) })
-    ]);
-    expect(Object.keys(rawDalCreated ?? {}).sort()).toEqual(
-      Object.keys(rawLegacyCreated ?? {}).sort()
-    );
-    expect(Object.keys(rawDalBulk ?? {}).sort()).toEqual(Object.keys(rawLegacyBulk ?? {}).sort());
-    expect(rawDalCreated?.list).toEqual(rawLegacyCreated?.list);
-    expect(rawDalBulk?.list).toEqual(rawLegacyBulk?.list);
-    expect(rawDalCreated?.__v).toBe(rawLegacyCreated?.__v);
-    expect(rawDalBulk?.__v).toBe(rawLegacyBulk?.__v);
+      ]);
+      const dalCreated = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.api,
+          totalPoints: 2.5
+        }
+      });
+      const [dalBulkId] = await repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            totalPoints: 0
+          }
+        ]
+      });
+      const [rawLegacyCreated, rawLegacyBulk, rawDalCreated, rawDalBulk] = await Promise.all([
+        getUsageModel().collection.findOne({ _id: legacyCreated._id }),
+        getUsageModel().collection.findOne({ _id: legacyInserted[0]._id }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalCreated._id) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalBulkId) })
+      ]);
+      expect(Object.keys(rawDalCreated ?? {}).sort()).toEqual(
+        Object.keys(rawLegacyCreated ?? {}).sort()
+      );
+      expect(Object.keys(rawDalBulk ?? {}).sort()).toEqual(Object.keys(rawLegacyBulk ?? {}).sort());
+      expect(rawDalCreated?.list).toEqual(rawLegacyCreated?.list);
+      expect(rawDalBulk?.list).toEqual(rawLegacyBulk?.list);
+      expect(rawDalCreated?.__v).toBe(rawLegacyCreated?.__v);
+      expect(rawDalBulk?.__v).toBe(rawLegacyBulk?.__v);
+    } else {
+      const sampleRow = await getOceanBaseDb()
+        .selectFrom(UsageTableName)
+        .selectAll()
+        .where('_id', '=', bulkIds[0]!)
+        .executeTakeFirstOrThrow();
+      expect(sampleRow.version).toBe(0);
+      expect(sampleRow.list_json).toBeNull();
+    }
 
     const rollbackTeamId = createEntityId();
     await expect(
@@ -800,9 +862,18 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         { repos: [UsageRepoToken] }
       )
     ).rejects.toThrow('force rollback');
-    expect(
-      await getUsageModel().countDocuments({ teamId: new Types.ObjectId(rollbackTeamId) })
-    ).toBe(0);
+    if (ctx.dialect === 'mongo') {
+      expect(
+        await getUsageModel().countDocuments({ teamId: new Types.ObjectId(rollbackTeamId) })
+      ).toBe(0);
+    } else {
+      const rollbackCount = await getOceanBaseDb()
+        .selectFrom(UsageTableName)
+        .select((eb) => eb.fn.countAll<string>().as('count'))
+        .where('team_id', '=', rollbackTeamId)
+        .executeTakeFirstOrThrow();
+      expect(Number(rollbackCount.count)).toBe(0);
+    }
   });
 
   it('atomically claims eligible training bills matching exact baseline predicates, leaves rejected docs untouched, and hits _id index', async () => {
@@ -827,257 +898,517 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const wrongSourceId = createEntityId();
     const matchingDatasetId = createEntityId();
 
-    await getUsageModel().collection.insertMany([
-      {
-        _id: new Types.ObjectId(decimalZeroId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: Types.Decimal128.fromString('0'),
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(stringZeroId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: '0.0',
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(nullCollectionId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: 0,
-        trainingCollectionId: null,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(nullDatasetId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: 0,
-        datasetId: null,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(nullPointsId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: null,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(missingPointsId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(nonZeroId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: Types.Decimal128.fromString('0.5'),
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(corruptedPointsId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: 'corrupted',
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(wrongSourceId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        totalPoints: 0,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(matchingDatasetId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        datasetId: new Types.ObjectId(datasetId),
-        totalPoints: 0,
-        time: initialTime
-      }
-    ]);
-
-    // 并发竞争认领同一张合法账单：仅允许 1 个调用方成功
-    const [race1, race2] = await Promise.all([
-      repo.claimTrainingBill({
-        teamId,
-        usageId: decimalZeroId,
-        datasetId,
-        trainingCollectionId: collectionA
-      }),
-      repo.claimTrainingBill({
-        teamId,
-        usageId: decimalZeroId,
-        datasetId,
-        trainingCollectionId: collectionB
-      })
-    ]);
-    expect([race1, race2].filter(Boolean)).toHaveLength(1);
-
-    // 与基线精确条件对照：显式 null 字段、字符串零、缺失/null/非零/损坏积分、错源、错库、错队均拒绝且文档保持原状
-    const rejectedIds = [
-      stringZeroId,
-      nullCollectionId,
-      nullDatasetId,
-      nullPointsId,
-      missingPointsId,
-      nonZeroId,
-      corruptedPointsId,
-      wrongSourceId
-    ];
-    for (const badId of rejectedIds) {
-      const before = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(badId) });
-      const baselineMatchCount = await getUsageModel().collection.countDocuments({
-        _id: new Types.ObjectId(badId),
-        teamId: new Types.ObjectId(teamId),
-        source: UsageSourceEnum.training,
-        totalPoints: 0,
-        trainingCollectionId: { $exists: false },
-        $or: [{ datasetId: new Types.ObjectId(datasetId) }, { datasetId: { $exists: false } }]
-      });
-      expect(baselineMatchCount).toBe(0);
-      expect(
-        await repo.claimTrainingBill({
-          teamId,
-          usageId: badId,
-          datasetId,
-          trainingCollectionId: collectionA
-        })
-      ).toBe(false);
-      const after = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(badId) });
-      expect(after).toEqual(before);
-    }
-
-    // 错 datasetId / 错 teamId 拒绝且不改动文档，随后正确参数认领成功
-    const matchingBefore = await getUsageModel().collection.findOne({
-      _id: new Types.ObjectId(matchingDatasetId)
-    });
-    expect(
-      await repo.claimTrainingBill({
-        teamId,
-        usageId: matchingDatasetId,
-        datasetId: otherDatasetId,
-        trainingCollectionId: collectionA
-      })
-    ).toBe(false);
-    expect(
-      await repo.claimTrainingBill({
-        teamId: otherTeamId,
-        usageId: matchingDatasetId,
-        datasetId,
-        trainingCollectionId: collectionA
-      })
-    ).toBe(false);
-    expect(
-      await getUsageModel().collection.findOne({ _id: new Types.ObjectId(matchingDatasetId) })
-    ).toEqual(matchingBefore);
-
-    expect(
-      await repo.claimTrainingBill({
-        teamId,
-        usageId: matchingDatasetId,
-        datasetId,
-        trainingCollectionId: collectionA
-      })
-    ).toBe(true);
-
-    // 验证 claimTrainingBill 查询走 _id_ 主键索引，绝不 COLLSCAN
-    const rawExplain = await getUsageModel()
-      .find(
+    if (ctx.dialect === 'mongo') {
+      await getUsageModel().collection.insertMany([
+        {
+          _id: new Types.ObjectId(decimalZeroId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: Types.Decimal128.fromString('0'),
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(stringZeroId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: '0.0',
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(nullCollectionId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: 0,
+          trainingCollectionId: null,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(nullDatasetId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: 0,
+          datasetId: null,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(nullPointsId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: null,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(missingPointsId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(nonZeroId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: Types.Decimal128.fromString('0.5'),
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(corruptedPointsId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: 'corrupted',
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(wrongSourceId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          totalPoints: 0,
+          time: initialTime
+        },
         {
           _id: new Types.ObjectId(matchingDatasetId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          datasetId: new Types.ObjectId(datasetId),
+          totalPoints: 0,
+          time: initialTime
+        }
+      ]);
+
+      // 并发竞争认领同一张合法账单：仅允许 1 个调用方成功
+      const [race1, race2] = await Promise.all([
+        repo.claimTrainingBill({
+          teamId,
+          usageId: decimalZeroId,
+          datasetId,
+          trainingCollectionId: collectionA
+        }),
+        repo.claimTrainingBill({
+          teamId,
+          usageId: decimalZeroId,
+          datasetId,
+          trainingCollectionId: collectionB
+        })
+      ]);
+      expect([race1, race2].filter(Boolean)).toHaveLength(1);
+
+      // 与基线精确条件对照：显式 null 字段、字符串零、缺失/null/非零/损坏积分、错源、错库、错队均拒绝且文档保持原状
+      const rejectedIds = [
+        stringZeroId,
+        nullCollectionId,
+        nullDatasetId,
+        nullPointsId,
+        missingPointsId,
+        nonZeroId,
+        corruptedPointsId,
+        wrongSourceId
+      ];
+      for (const badId of rejectedIds) {
+        const before = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(badId) });
+        const baselineMatchCount = await getUsageModel().collection.countDocuments({
+          _id: new Types.ObjectId(badId),
           teamId: new Types.ObjectId(teamId),
           source: UsageSourceEnum.training,
           totalPoints: 0,
           trainingCollectionId: { $exists: false },
           $or: [{ datasetId: new Types.ObjectId(datasetId) }, { datasetId: { $exists: false } }]
-        },
-        { _id: 1 }
-      )
-      .explain('executionStats');
-    const inspected = inspectMongoExplainResult(rawExplain);
-    expect(inspected.hasCollscan).toBe(false);
-    expect(inspected.hasStage('IDHACK') || inspected.usesIndex('_id_')).toBe(true);
+        });
+        expect(baselineMatchCount).toBe(0);
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: badId,
+            datasetId,
+            trainingCollectionId: collectionA
+          })
+        ).toBe(false);
+        const after = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(badId) });
+        expect(after).toEqual(before);
+      }
+
+      // 错 datasetId / 错 teamId 拒绝且不改动文档，随后正确参数认领成功
+      const matchingBefore = await getUsageModel().collection.findOne({
+        _id: new Types.ObjectId(matchingDatasetId)
+      });
+      expect(
+        await repo.claimTrainingBill({
+          teamId,
+          usageId: matchingDatasetId,
+          datasetId: otherDatasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(false);
+      expect(
+        await repo.claimTrainingBill({
+          teamId: otherTeamId,
+          usageId: matchingDatasetId,
+          datasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(false);
+      expect(
+        await getUsageModel().collection.findOne({ _id: new Types.ObjectId(matchingDatasetId) })
+      ).toEqual(matchingBefore);
+
+      expect(
+        await repo.claimTrainingBill({
+          teamId,
+          usageId: matchingDatasetId,
+          datasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(true);
+
+      // 验证 claimTrainingBill 查询走 _id_ 主键索引，绝不 COLLSCAN
+      const rawExplain = await getUsageModel()
+        .find(
+          {
+            _id: new Types.ObjectId(matchingDatasetId),
+            teamId: new Types.ObjectId(teamId),
+            source: UsageSourceEnum.training,
+            totalPoints: 0,
+            trainingCollectionId: { $exists: false },
+            $or: [{ datasetId: new Types.ObjectId(datasetId) }, { datasetId: { $exists: false } }]
+          },
+          { _id: 1 }
+        )
+        .explain('executionStats');
+      const inspected = inspectMongoExplainResult(rawExplain);
+      expect(inspected.hasCollscan).toBe(false);
+      expect(inspected.hasStage('IDHACK') || inspected.usesIndex('_id_')).toBe(true);
+    } else {
+      const unclaimedId = createEntityId();
+      const alreadyClaimedId = createEntityId();
+      await Promise.all([
+        repo.create({
+          data: {
+            _id: unclaimedId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            totalPoints: 0,
+            time: initialTime
+          }
+        }),
+        repo.create({
+          data: {
+            _id: alreadyClaimedId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            trainingCollectionId: createEntityId(),
+            totalPoints: 0,
+            time: initialTime
+          }
+        }),
+        repo.create({
+          data: {
+            _id: nonZeroId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            totalPoints: 0.5,
+            time: initialTime
+          }
+        }),
+        repo.create({
+          data: {
+            _id: wrongSourceId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.api,
+            totalPoints: 0,
+            time: initialTime
+          }
+        }),
+        repo.create({
+          data: {
+            _id: matchingDatasetId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            datasetId,
+            totalPoints: 0,
+            time: initialTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: nullPointsId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.training,
+            total_points: null,
+            explicit_null_mask: 1 << 4,
+            time: initialTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: nullCollectionId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.training,
+            total_points: 0,
+            training_collection_id: null,
+            explicit_null_mask: 1 << 3,
+            time: initialTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: nullDatasetId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.training,
+            total_points: 0,
+            dataset_id: null,
+            explicit_null_mask: 1 << 2,
+            time: initialTime
+          }
+        })
+      ]);
+
+      const [race1, race2] = await Promise.all([
+        repo.claimTrainingBill({
+          teamId,
+          usageId: unclaimedId,
+          datasetId,
+          trainingCollectionId: collectionA
+        }),
+        repo.claimTrainingBill({
+          teamId,
+          usageId: unclaimedId,
+          datasetId,
+          trainingCollectionId: collectionB
+        })
+      ]);
+      expect([race1, race2].filter(Boolean)).toHaveLength(1);
+
+      for (const badId of [
+        alreadyClaimedId,
+        nonZeroId,
+        wrongSourceId,
+        nullPointsId,
+        nullCollectionId,
+        nullDatasetId
+      ]) {
+        expect(
+          await repo.claimTrainingBill({
+            teamId,
+            usageId: badId,
+            datasetId,
+            trainingCollectionId: collectionA
+          })
+        ).toBe(false);
+      }
+
+      expect(
+        await repo.claimTrainingBill({
+          teamId,
+          usageId: matchingDatasetId,
+          datasetId: otherDatasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(false);
+      expect(
+        await repo.claimTrainingBill({
+          teamId: otherTeamId,
+          usageId: matchingDatasetId,
+          datasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(false);
+      expect(
+        await repo.claimTrainingBill({
+          teamId,
+          usageId: matchingDatasetId,
+          datasetId,
+          trainingCollectionId: collectionA
+        })
+      ).toBe(true);
+      expect(
+        await repo.claimTrainingBill({
+          teamId,
+          usageId: matchingDatasetId,
+          datasetId,
+          trainingCollectionId: collectionB
+        })
+      ).toBe(false);
+    }
   });
 
-  it('increments points via native $inc matching baseline semantics, preserves TypeMismatch error 14, and supports optional teamId in bulk writes', async () => {
+  it('increments points atomically, honors bumpVersion/touchTime, and supports optional teamId/occurredAt in bulk writes', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
     const tmbId = createEntityId();
     const initialTime = buildRecentDate(4, 'T06:00:00.000Z');
+    const occurredAt = new Date(initialTime.getTime() + 60 * 60 * 1000);
 
     const decimalId = createEntityId();
     const missingPointsId = createEntityId();
-    const stringId = createEntityId();
-    const baselineStringId = createEntityId();
-    const nullId = createEntityId();
     const idOnlyBillId = createEntityId();
-    await getUsageModel().collection.insertMany([
-      {
-        _id: new Types.ObjectId(decimalId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: Types.Decimal128.fromString('10.25'),
-        time: initialTime,
-        __v: 0
-      },
-      {
-        _id: new Types.ObjectId(missingPointsId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(stringId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: '7',
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(baselineStringId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: '7',
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(nullId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.training,
-        totalPoints: null,
-        time: initialTime
-      },
-      {
-        _id: new Types.ObjectId(idOnlyBillId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        totalPoints: 10,
-        time: initialTime
+    const occurredAtBillId = createEntityId();
+
+    if (ctx.dialect === 'mongo') {
+      const stringId = createEntityId();
+      const baselineStringId = createEntityId();
+      const nullId = createEntityId();
+      await getUsageModel().collection.insertMany([
+        {
+          _id: new Types.ObjectId(decimalId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: Types.Decimal128.fromString('10.25'),
+          time: initialTime,
+          __v: 0
+        },
+        {
+          _id: new Types.ObjectId(missingPointsId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(stringId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: '7',
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(baselineStringId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: '7',
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(nullId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.training,
+          totalPoints: null,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(idOnlyBillId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          totalPoints: 10,
+          time: initialTime
+        },
+        {
+          _id: new Types.ObjectId(occurredAtBillId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          totalPoints: 5,
+          time: initialTime
+        }
+      ]);
+
+      // 对字符串 "7" 与 null 加 1：与基线原生 $inc 一致抛出 Mongo 错误 14（TypeMismatch），且 BSON 保持原值
+      let baselineErrCode: number | undefined;
+      try {
+        await getUsageModel().collection.updateOne(
+          { _id: new Types.ObjectId(baselineStringId), teamId: new Types.ObjectId(teamId) },
+          { $inc: { totalPoints: 1 } }
+        );
+      } catch (error) {
+        baselineErrCode = (error as { code?: number }).code;
       }
-    ]);
+      let dalErrCode: number | undefined;
+      try {
+        await repo.incrementPoints({
+          teamId,
+          usageId: stringId,
+          totalPointsDelta: 1
+        });
+      } catch (error) {
+        dalErrCode = (error as { code?: number }).code;
+      }
+      expect(baselineErrCode).toBe(14);
+      expect(dalErrCode).toBe(14);
+      await expect(
+        repo.incrementPoints({
+          teamId,
+          usageId: nullId,
+          totalPointsDelta: 1
+        })
+      ).rejects.toMatchObject({ code: 14 });
+      const [rawStrDoc, rawBaselineStrDoc, rawNullDoc] = await Promise.all([
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(stringId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(baselineStringId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(nullId) })
+      ]);
+      expect(rawStrDoc?.totalPoints).toBe('7');
+      expect(rawBaselineStrDoc?.totalPoints).toBe('7');
+      expect(rawNullDoc?.totalPoints).toBeNull();
+    } else {
+      await Promise.all([
+        repo.create({
+          data: {
+            _id: decimalId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.training,
+            totalPoints: 10.25,
+            time: initialTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: missingPointsId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.training,
+            total_points: null,
+            time: initialTime,
+            version: 0
+          }
+        }),
+        repo.create({
+          data: {
+            _id: idOnlyBillId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.api,
+            totalPoints: 10,
+            time: initialTime
+          }
+        }),
+        repo.create({
+          data: {
+            _id: occurredAtBillId,
+            teamId,
+            tmbId,
+            source: UsageSourceEnum.api,
+            totalPoints: 5,
+            time: initialTime
+          }
+        })
+      ]);
+    }
 
     // 跨租户 teamId 不匹配时返回 false 且不修改文档
     expect(
@@ -1088,7 +1419,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       })
     ).toBe(false);
 
-    // 零积分 + bumpVersion: true + touchTime: false：仅递增 __v 持锁，保持原 time 不变
+    // 零积分 + bumpVersion: true + touchTime: false：仅递增版本号持锁，保持原 time 不变
     expect(
       await repo.incrementPoints({
         teamId,
@@ -1098,50 +1429,23 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         touchTime: false
       })
     ).toBe(true);
-    const lockedDoc = await getUsageModel().collection.findOne({
-      _id: new Types.ObjectId(decimalId)
-    });
-    expect(Number(String(lockedDoc?.totalPoints))).toBe(10.25);
-    expect(lockedDoc?.__v).toBe(1);
-    expect(lockedDoc?.time).toEqual(initialTime);
-
-    // 对字符串 "7" 与 null 加 1：与基线原生 $inc 一致抛出 Mongo 错误 14（TypeMismatch），且 BSON 保持原值
-    let baselineErrCode: number | undefined;
-    try {
-      await getUsageModel().collection.updateOne(
-        { _id: new Types.ObjectId(baselineStringId), teamId: new Types.ObjectId(teamId) },
-        { $inc: { totalPoints: 1 } }
-      );
-    } catch (error) {
-      baselineErrCode = (error as { code?: number }).code;
-    }
-    let dalErrCode: number | undefined;
-    try {
-      await repo.incrementPoints({
-        teamId,
-        usageId: stringId,
-        totalPointsDelta: 1
+    if (ctx.dialect === 'mongo') {
+      const lockedDoc = await getUsageModel().collection.findOne({
+        _id: new Types.ObjectId(decimalId)
       });
-    } catch (error) {
-      dalErrCode = (error as { code?: number }).code;
+      expect(Number(String(lockedDoc?.totalPoints))).toBe(10.25);
+      expect(lockedDoc?.__v).toBe(1);
+      expect(lockedDoc?.time).toEqual(initialTime);
+    } else {
+      const lockedRow = await getOceanBaseDb()
+        .selectFrom(UsageTableName)
+        .selectAll()
+        .where('_id', '=', decimalId)
+        .executeTakeFirstOrThrow();
+      expect(lockedRow.total_points).toBe(10.25);
+      expect(lockedRow.version).toBe(1);
+      expect(lockedRow.time).toEqual(initialTime);
     }
-    expect(baselineErrCode).toBe(14);
-    expect(dalErrCode).toBe(14);
-    await expect(
-      repo.incrementPoints({
-        teamId,
-        usageId: nullId,
-        totalPointsDelta: 1
-      })
-    ).rejects.toMatchObject({ code: 14 });
-    const [rawStrDoc, rawBaselineStrDoc, rawNullDoc] = await Promise.all([
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(stringId) }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(baselineStringId) }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(nullId) })
-    ]);
-    expect(rawStrDoc?.totalPoints).toBe('7');
-    expect(rawBaselineStrDoc?.totalPoints).toBe('7');
-    expect(rawNullDoc?.totalPoints).toBeNull();
 
     // 批量更新：支持传入 teamId（按 teamId+_id）与省略 teamId（按 _id 对齐 pushUsageItemsTimer 基线），返回真实 matchedCount
     expect(await repo.bulkIncrementPoints({ items: [] })).toBe(0);
@@ -1157,24 +1461,62 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         },
         // 省略 teamId：按 _id 命中 idOnlyBillId
         { usageId: idOnlyBillId, totalPointsDelta: 5 },
-        // 显式传错 teamId 与不存在的父账单不命中，matchedCount 必须如实反映仅命中 3 条
+        // occurredAt 按 GREATEST/$max 将 time 推进到指定时间
+        { teamId, usageId: occurredAtBillId, totalPointsDelta: 2, occurredAt, touchTime: false },
+        // 显式传错 teamId 与不存在的父账单不命中，matchedCount 必须如实反映仅命中 4 条
         { teamId: otherTeamId, usageId: decimalId, totalPointsDelta: 99 },
         { teamId, usageId: createEntityId(), totalPointsDelta: 99 }
       ]
     });
-    expect(bulkMatchedCount).toBe(3);
+    expect(bulkMatchedCount).toBe(4);
 
-    const [docA, docMissing, docIdOnly] = await Promise.all([
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(decimalId) }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(missingPointsId) }),
-      getUsageModel().collection.findOne({ _id: new Types.ObjectId(idOnlyBillId) })
-    ]);
-    expect(Number(String(docA?.totalPoints))).toBe(12);
-    expect(docA?.__v).toBe(2);
-    expect((docA?.time as Date).getTime()).toBeGreaterThan(initialTime.getTime());
-    expect(docMissing?.totalPoints).toBe(3);
-    expect(docMissing?.__v).toBe(1);
-    expect(docIdOnly?.totalPoints).toBe(15);
+    if (ctx.dialect === 'mongo') {
+      const [docA, docMissing, docIdOnly, docOccurredAt] = await Promise.all([
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(decimalId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(missingPointsId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(idOnlyBillId) }),
+        getUsageModel().collection.findOne({ _id: new Types.ObjectId(occurredAtBillId) })
+      ]);
+      expect(Number(String(docA?.totalPoints))).toBe(12);
+      expect(docA?.__v).toBe(2);
+      expect((docA?.time as Date).getTime()).toBeGreaterThan(initialTime.getTime());
+      expect(docMissing?.totalPoints).toBe(3);
+      expect(docMissing?.__v).toBe(1);
+      expect(docIdOnly?.totalPoints).toBe(15);
+      expect(docOccurredAt?.totalPoints).toBe(7);
+      expect((docOccurredAt?.time as Date).getTime()).toBe(occurredAt.getTime());
+    } else {
+      const [rowA, rowMissing, rowIdOnly, rowOccurredAt] = await Promise.all([
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', decimalId)
+          .executeTakeFirstOrThrow(),
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', missingPointsId)
+          .executeTakeFirstOrThrow(),
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', idOnlyBillId)
+          .executeTakeFirstOrThrow(),
+        getOceanBaseDb()
+          .selectFrom(UsageTableName)
+          .selectAll()
+          .where('_id', '=', occurredAtBillId)
+          .executeTakeFirstOrThrow()
+      ]);
+      expect(rowA.total_points).toBe(12);
+      expect(rowA.version).toBe(2);
+      expect(rowA.time.getTime()).toBeGreaterThan(initialTime.getTime());
+      expect(rowMissing.total_points).toBe(3);
+      expect(rowMissing.version).toBe(1);
+      expect(rowIdOnly.total_points).toBe(15);
+      expect(rowOccurredAt.total_points).toBe(7);
+      expect(rowOccurredAt.time.getTime()).toBe(occurredAt.getTime());
+    }
 
     // 跨分片批量更新（501 条）在活跃事务内串行有序提交
     const chunkedIds = await repo.createMany({
@@ -1199,12 +1541,22 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       { repos: [UsageRepoToken] }
     );
     expect(chunkedMatchedCount).toBe(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
-    expect(
-      await getUsageModel().countDocuments({
-        _id: { $in: chunkedIds.map((id) => new Types.ObjectId(id)) },
-        totalPoints: 3
-      })
-    ).toBe(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+    if (ctx.dialect === 'mongo') {
+      expect(
+        await getUsageModel().countDocuments({
+          _id: { $in: chunkedIds.map((id) => new Types.ObjectId(id)) },
+          totalPoints: 3
+        })
+      ).toBe(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+    } else {
+      const updatedRows = await getOceanBaseDb()
+        .selectFrom(UsageTableName)
+        .select('total_points')
+        .where('_id', 'in', chunkedIds)
+        .execute();
+      expect(updatedRows).toHaveLength(DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1);
+      expect(updatedRows.every((row) => row.total_points === 3)).toBe(true);
+    }
   });
 
   it('lists actual parent bill owners by usageIds across chunks so callers can distinguish matched, cross-tenant, and missing parents', async () => {
@@ -1257,77 +1609,163 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const dayEnd = buildRecentDate(5, 'T23:59:59.999Z');
     const insideTime = buildRecentDate(5, 'T12:00:00.000Z');
 
-    // 插入含历史 Decimal128 + 内嵌 list 的记录、正常记录、未知来源记录、非数字积分记录与真正无法解析 tmbId 的损坏记录
+    // 插入含历史 Decimal128/内嵌 list 的记录、正常记录、未知来源记录、null/非数字积分记录与真正无法解析 tmbId 的损坏记录
     const id1 = new Types.ObjectId();
     const id2 = new Types.ObjectId();
     const unknownSourceId = new Types.ObjectId();
     const corruptedPointsId = new Types.ObjectId();
     const corruptedTmbId = new Types.ObjectId();
     const id3 = new Types.ObjectId();
-    await getUsageModel().collection.insertMany([
-      {
-        _id: id1,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbA),
-        source: UsageSourceEnum.api,
-        appName: 'App.[Alpha]',
-        totalPoints: Types.Decimal128.fromString('1.5'),
-        time: insideTime,
-        list: [
-          {
-            moduleName: 'Legacy Chat',
-            amount: Types.Decimal128.fromString('1.5'),
-            inputTokens: 100,
-            cacheReadTokens: 0
+
+    if (ctx.dialect === 'mongo') {
+      await getUsageModel().collection.insertMany([
+        {
+          _id: id1,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbA),
+          source: UsageSourceEnum.api,
+          appName: 'App.[Alpha]',
+          totalPoints: Types.Decimal128.fromString('1.5'),
+          time: insideTime,
+          list: [
+            {
+              moduleName: 'Legacy Chat',
+              amount: Types.Decimal128.fromString('1.5'),
+              inputTokens: 100,
+              cacheReadTokens: 0
+            }
+          ]
+        },
+        {
+          _id: id2,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbB),
+          source: UsageSourceEnum.fastgpt,
+          appName: 'App.[Alpha] Pro',
+          totalPoints: '2.5',
+          time: insideTime
+        },
+        {
+          _id: unknownSourceId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbA),
+          source: 'legacy_custom_source',
+          appName: 'App.[Alpha]',
+          totalPoints: 3,
+          time: insideTime
+        },
+        {
+          _id: corruptedPointsId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbA),
+          source: UsageSourceEnum.api,
+          appName: 'App.[Alpha] NonNumericPoints',
+          totalPoints: 'corrupted-not-a-number',
+          time: insideTime
+        },
+        {
+          _id: corruptedTmbId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: 'corrupted-tmb-id',
+          source: UsageSourceEnum.api,
+          appName: 'App.[Alpha] CorruptedTmb',
+          totalPoints: 2,
+          time: insideTime
+        },
+        {
+          _id: id3,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbA),
+          source: UsageSourceEnum.api,
+          appName: 'App.[Alpha]',
+          totalPoints: 4,
+          time: insideTime
+        }
+      ]);
+    } else {
+      await Promise.all([
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: id1.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbA,
+            source: UsageSourceEnum.api,
+            app_name: 'App.[Alpha]',
+            total_points: 1.5,
+            time: insideTime,
+            list_json: JSON.stringify([
+              {
+                moduleName: 'Legacy Chat',
+                amount: 1.5,
+                inputTokens: 100,
+                cacheReadTokens: 0
+              }
+            ])
           }
-        ]
-      },
-      {
-        _id: id2,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbB),
-        source: UsageSourceEnum.fastgpt,
-        appName: 'App.[Alpha] Pro',
-        totalPoints: '2.5',
-        time: insideTime
-      },
-      {
-        _id: unknownSourceId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbA),
-        source: 'legacy_custom_source',
-        appName: 'App.[Alpha]',
-        totalPoints: 3,
-        time: insideTime
-      },
-      {
-        _id: corruptedPointsId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbA),
-        source: UsageSourceEnum.api,
-        appName: 'App.[Alpha] NonNumericPoints',
-        totalPoints: 'corrupted-not-a-number',
-        time: insideTime
-      },
-      {
-        _id: corruptedTmbId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: 'corrupted-tmb-id',
-        source: UsageSourceEnum.api,
-        appName: 'App.[Alpha] CorruptedTmb',
-        totalPoints: 2,
-        time: insideTime
-      },
-      {
-        _id: id3,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbA),
-        source: UsageSourceEnum.api,
-        appName: 'App.[Alpha]',
-        totalPoints: 4,
-        time: insideTime
-      }
-    ]);
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: id2.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbB,
+            source: UsageSourceEnum.fastgpt,
+            app_name: 'App.[Alpha] Pro',
+            total_points: 2.5,
+            time: insideTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: unknownSourceId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbA,
+            source: 'legacy_custom_source',
+            app_name: 'App.[Alpha]',
+            total_points: 3,
+            time: insideTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: corruptedPointsId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbA,
+            source: UsageSourceEnum.api,
+            app_name: 'App.[Alpha] NonNumericPoints',
+            total_points: null,
+            time: insideTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: corruptedTmbId.toHexString(),
+            team_id: teamId,
+            tmb_id: 'corrupted-tmb-id',
+            source: UsageSourceEnum.api,
+            app_name: 'App.[Alpha] CorruptedTmb',
+            total_points: 2,
+            time: insideTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: id3.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbA,
+            source: UsageSourceEnum.api,
+            app_name: 'App.[Alpha]',
+            total_points: 4,
+            time: insideTime
+          }
+        })
+      ]);
+    }
 
     const filter = {
       teamId,
@@ -1349,21 +1787,42 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       { repos: [UsageRepoToken] }
     );
     expect(pageInTx.total).toBe(6);
-    expect(pageInTx.list.map((row) => row._id)).toEqual([
-      id3.toHexString(),
-      unknownSourceId.toHexString(),
-      id2.toHexString(),
-      id1.toHexString()
-    ]);
-    expect(pageInTx.list[1]).toMatchObject({
-      _id: unknownSourceId.toHexString(),
-      source: UNKNOWN_ENUM_VALUE,
-      totalPoints: 3
-    });
-    expect(pageInTx.list[3].totalPoints).toBe(1.5);
-    expect(pageInTx.list[3].list).toEqual([
-      { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
-    ]);
+    if (ctx.dialect === 'mongo') {
+      expect(pageInTx.list.map((row) => row._id)).toEqual([
+        id3.toHexString(),
+        unknownSourceId.toHexString(),
+        id2.toHexString(),
+        id1.toHexString()
+      ]);
+      expect(pageInTx.list[1]).toMatchObject({
+        _id: unknownSourceId.toHexString(),
+        source: UNKNOWN_ENUM_VALUE,
+        totalPoints: 3
+      });
+      expect(pageInTx.list[3].totalPoints).toBe(1.5);
+      expect(pageInTx.list[3].list).toEqual([
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+      ]);
+    } else {
+      // SQL DOUBLE NULL 归约为 0，故 corruptedPointsId 在 DomainRead 中也合法，仅 corruptedTmbId 被 Warn & Skip
+      expect(pageInTx.list.map((row) => row._id)).toEqual([
+        id3.toHexString(),
+        corruptedPointsId.toHexString(),
+        unknownSourceId.toHexString(),
+        id2.toHexString(),
+        id1.toHexString()
+      ]);
+      expect(pageInTx.list[1].totalPoints).toBe(0);
+      expect(pageInTx.list[2]).toMatchObject({
+        _id: unknownSourceId.toHexString(),
+        source: UNKNOWN_ENUM_VALUE,
+        totalPoints: 3
+      });
+      expect(pageInTx.list[4].totalPoints).toBe(1.5);
+      expect(pageInTx.list[4].list).toEqual([
+        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100 }
+      ]);
+    }
 
     // 验证空来源 [] 与 scope: none 严格短路返回 0
     expect(await repo.findTeamPage({ ...filter, sources: [] })).toEqual({ total: 0, list: [] });
@@ -1433,24 +1892,82 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     expect(exportPage3.items.map((row) => row._id)).toEqual([id2.toHexString(), id1.toHexString()]);
     expect(exportPage3.nextCursor).toBeUndefined();
 
-    // 补充同时间窗口的他队样本，确保优化器按选择性命中复合索引而非仅按 time_1 扫描
-    const otherTeamId = new Types.ObjectId();
-    await getUsageModel().collection.insertMany(
-      Array.from({ length: 20 }, () => ({
-        teamId: otherTeamId,
-        tmbId: new Types.ObjectId(),
-        source: UsageSourceEnum.fastgpt,
-        appName: 'Other Team',
-        totalPoints: 1,
-        time: insideTime
-      }))
-    );
+    // 补充同时间窗口的他队样本，确保优化器按选择性命中索引
+    if (ctx.dialect === 'mongo') {
+      const otherTeamId = new Types.ObjectId();
+      await getUsageModel().collection.insertMany(
+        Array.from({ length: 20 }, () => ({
+          teamId: otherTeamId,
+          tmbId: new Types.ObjectId(),
+          source: UsageSourceEnum.fastgpt,
+          appName: 'Other Team',
+          totalPoints: 1,
+          time: insideTime
+        }))
+      );
 
-    // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
-    const { explain } = await captureAndExplainMongoQuery({
-      model: getUsageModel(),
-      method: 'find',
-      run: () =>
+      // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
+      const { explain } = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'find',
+        run: () =>
+          repo.findTeamPage({
+            teamId,
+            scope: { kind: 'self', tmbId: tmbA },
+            sources: [UsageSourceEnum.api],
+            dateStart: dayStart,
+            dateEnd: dayEnd
+          })
+      });
+      expect(explain.hasCollscan).toBe(false);
+      expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+    } else {
+      const obDb = getOceanBaseDb();
+      const otherTeamId = createEntityId();
+      const olderNoiseTime = buildRecentDate(20);
+      await repo.createMany({
+        items: [
+          ...Array.from({ length: 20 }, () => ({
+            teamId: otherTeamId,
+            tmbId: createEntityId(),
+            source: UsageSourceEnum.fastgpt,
+            appName: 'Other Team',
+            totalPoints: 1,
+            time: insideTime
+          })),
+          // 注入更早窗口的多租户背景噪声，确保选择性窗口管理聚合走 `fg_usages_time_id` 范围扫描。
+          ...Array.from({ length: 60 }, () => ({
+            teamId: createEntityId(),
+            tmbId: createEntityId(),
+            source: UsageSourceEnum.fastgpt,
+            appName: 'Older Noise',
+            totalPoints: 1,
+            time: olderNoiseTime
+          }))
+        ]
+      });
+      await sql.raw(`ANALYZE TABLE \`${UsageTableName}\``).execute(obDb);
+
+      const { captureNonTx, captureRolledBackTx, explainQueries } =
+        createOceanBaseExplainCapture<UsageDatabase>({
+          executor: obDb,
+          repoToken: UsageRepoToken
+        });
+
+      const teamIndexes = ['fg_usages_team_time_id', 'fg_usages_team_tmb_src_time'] as const;
+      const usageExplainRules = (
+        sqlPrefix: 'select' | 'update' | 'delete',
+        index: string | readonly string[],
+        label: string,
+        count = 1
+      ) =>
+        Array.from({ length: count }, (_, idx) => ({
+          sqlPrefix,
+          label: `${label}${count > 1 ? ` #${idx + 1}` : ''}`,
+          scans: [{ table: UsageTableName, index }]
+        }));
+
+      const pageCaptured = await captureNonTx(() =>
         repo.findTeamPage({
           teamId,
           scope: { kind: 'self', tmbId: tmbA },
@@ -1458,9 +1975,152 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           dateStart: dayStart,
           dateEnd: dayEnd
         })
-    });
-    expect(explain.hasCollscan).toBe(false);
-    expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      );
+      await assertOceanBaseExplainEntries({
+        captured: pageCaptured,
+        explainQueries,
+        rules: usageExplainRules('select', teamIndexes, 'usage.findTeamPage', 2),
+        label: 'usage.findTeamPage'
+      });
+
+      const exportPage1Captured = await captureNonTx(() =>
+        repo.findTeamExportPage({
+          teamId,
+          scope: { kind: 'self', tmbId: tmbA },
+          sources: [UsageSourceEnum.api],
+          dateStart: dayStart,
+          dateEnd: dayEnd,
+          limit: 10
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: exportPage1Captured,
+        explainQueries,
+        rules: usageExplainRules('select', teamIndexes, 'usage.findTeamExportPage page 1'),
+        label: 'usage.findTeamExportPage page 1'
+      });
+
+      // 真实游标次页查询 EXPLAIN：允许优化器在「team 复合索引范围扫描」或「PRIMARY 逆序范围扫描」二选一，
+      // 但两者均须显式拒绝全表扫描，主键路径额外核验范围键、游标上界与 LIMIT。
+      const exportPage2Captured = await captureNonTx(() =>
+        repo.findTeamExportPage({
+          ...filter,
+          cursor: exportPage1.nextCursor,
+          limit: 2
+        })
+      );
+      const exportPage2Plans = await explainQueries(exportPage2Captured);
+      expect(exportPage2Plans).toHaveLength(1);
+      const exportPage2Entry = exportPage2Plans[0]!;
+      const exportPage2Sql = exportPage2Entry.sql;
+      const exportPage2Plan = exportPage2Entry.plan;
+      expect(exportPage2Plan, exportPage2Sql).not.toMatch(/TABLE FULL SCAN/i);
+      expect(exportPage2Sql).toMatch(/_id`?\s*<\s*(\?|'[0-9a-f]{24}')/i);
+      expect(exportPage2Sql).toMatch(/order by\s+.*_id`?\s+desc/i);
+      expect(exportPage2Sql).toMatch(/limit\s+(\?|3)/i);
+      expect(exportPage2Captured[0]?.parameters).toContain(exportPage1.nextCursor);
+      if (exportPage2Plan.match(/usages\(fg_usages_team_/i)) {
+        expect(exportPage2Plan, exportPage2Sql).toMatch(
+          /usages\(fg_usages_team_(?:time_id|tmb_src_time)\)/i
+        );
+      } else {
+        expect(exportPage2Plan, exportPage2Sql).toMatch(
+          /TABLE RANGE SCAN\s*\|\s*usages\(Reverse\)/i
+        );
+        expect(exportPage2Plan, exportPage2Sql).toContain('range_key([usages._id])');
+        expect(exportPage2Plan, exportPage2Sql).toMatch(/limit\(3\)/i);
+      }
+
+      const ownerCaptured = await captureNonTx(() =>
+        repo.listOwnersByIds({ usageIds: [id1.toHexString()] })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: ownerCaptured,
+        explainQueries,
+        rules: usageExplainRules('select', 'PRIMARY', 'usage.listOwnersByIds'),
+        label: 'usage.listOwnersByIds'
+      });
+
+      const teamDashCaptured = await captureNonTx(() =>
+        repo.aggregateTeamDashboardPoints({
+          teamId,
+          scope: { kind: 'self', tmbId: tmbA },
+          sources: [UsageSourceEnum.api],
+          dateStart: dayStart,
+          dateEnd: dayEnd,
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: teamDashCaptured,
+        explainQueries,
+        rules: usageExplainRules('select', teamIndexes, 'usage.aggregateTeamDashboardPoints'),
+        label: 'usage.aggregateTeamDashboardPoints'
+      });
+
+      // 选择性窗口命中 fg_usages_time_id 范围扫描
+      const aggSelectiveCaptured = await captureNonTx(() =>
+        repo.aggregateAdminCostPoints({
+          startTime: dayStart,
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: aggSelectiveCaptured,
+        explainQueries,
+        rules: usageExplainRules('select', 'fg_usages_time_id', 'usage.aggregateAdminCostPoints'),
+        label: 'usage.aggregateAdminCostPoints'
+      });
+
+      const claimCaptured = await captureRolledBackTx((tx) =>
+        repo.claimTrainingBill({
+          teamId,
+          usageId: id1.toHexString(),
+          datasetId: createEntityId(),
+          trainingCollectionId: createEntityId(),
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: claimCaptured,
+        explainQueries,
+        rules: usageExplainRules('update', 'PRIMARY', 'usage.claimTrainingBill'),
+        label: 'usage.claimTrainingBill'
+      });
+
+      const incCaptured = await captureRolledBackTx((tx) =>
+        repo.incrementPoints({
+          teamId,
+          usageId: id1.toHexString(),
+          totalPointsDelta: 0,
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: incCaptured,
+        explainQueries,
+        rules: usageExplainRules('update', 'PRIMARY', 'usage.incrementPoints'),
+        label: 'usage.incrementPoints'
+      });
+
+      const bulkIncCaptured = await captureRolledBackTx((tx) =>
+        repo.bulkIncrementPoints({
+          items: [
+            { teamId, usageId: id1.toHexString(), totalPointsDelta: 1 },
+            { teamId, usageId: id2.toHexString(), totalPointsDelta: 1 }
+          ],
+          tx
+        })
+      );
+      await assertOceanBaseExplainEntries({
+        captured: bulkIncCaptured,
+        explainQueries,
+        rules: usageExplainRules('update', 'PRIMARY', 'usage.bulkIncrementPoints', 2),
+        label: 'usage.bulkIncrementPoints'
+      });
+    }
   });
 
   it('aggregates team dashboard and admin cost buckets across fixed offsets, IANA DST timezones, day/month/quarter, and heterogeneous totalPoints', async () => {
@@ -1478,74 +2138,127 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const prevMonthDay2StartPlus8 = new Date(`${baseYear}-${prevMonth}-02T00:00:00.000+08:00`);
     const prevMonthDay2MidPlus8 = new Date(`${baseYear}-${prevMonth}-02T12:00:00.000+08:00`);
 
-    await getUsageModel().collection.insertMany([
-      // 落入 day 1 (+08:00)：混合 number + Decimal128 + 数字串 + null + 坏串 + bool(true 应归 0)
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: 10,
-        time: prevMonthStartPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: Types.Decimal128.fromString('2.5'),
-        time: prevMonthDay1EndPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: '3.5',
-        time: prevMonthDay1EndPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: null,
-        time: prevMonthDay1EndPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: 'not-a-number',
-        time: prevMonthDay1EndPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Dash',
-        totalPoints: true,
-        time: prevMonthDay1EndPlus8
-      },
-      // 落入 day 2 (+08:00)：仅 1ms 之差必须跨天
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.fastgpt,
-        appName: 'Dash',
-        totalPoints: 20,
-        time: prevMonthDay2StartPlus8
-      },
-      {
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.fastgpt,
-        appName: 'Dash',
-        totalPoints: 5.9,
-        time: prevMonthDay2MidPlus8
-      }
-    ]);
+    if (ctx.dialect === 'mongo') {
+      await getUsageModel().collection.insertMany([
+        // 落入 day 1 (+08:00)：混合 number + Decimal128 + 数字串 + null + 坏串 + bool(true 应归 0)
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: 10,
+          time: prevMonthStartPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: Types.Decimal128.fromString('2.5'),
+          time: prevMonthDay1EndPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: '3.5',
+          time: prevMonthDay1EndPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: null,
+          time: prevMonthDay1EndPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: 'not-a-number',
+          time: prevMonthDay1EndPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Dash',
+          totalPoints: true,
+          time: prevMonthDay1EndPlus8
+        },
+        // 落入 day 2 (+08:00)：仅 1ms 之差必须跨天
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.fastgpt,
+          appName: 'Dash',
+          totalPoints: 20,
+          time: prevMonthDay2StartPlus8
+        },
+        {
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.fastgpt,
+          appName: 'Dash',
+          totalPoints: 5.9,
+          time: prevMonthDay2MidPlus8
+        }
+      ]);
+    } else {
+      await Promise.all([
+        repo.createMany({
+          items: [
+            {
+              teamId,
+              tmbId,
+              source: UsageSourceEnum.api,
+              appName: 'Dash',
+              totalPoints: 10,
+              time: prevMonthStartPlus8
+            },
+            {
+              teamId,
+              tmbId,
+              source: UsageSourceEnum.api,
+              appName: 'Dash',
+              totalPoints: 2.5,
+              time: prevMonthDay1EndPlus8
+            },
+            {
+              teamId,
+              tmbId,
+              source: UsageSourceEnum.fastgpt,
+              appName: 'Dash',
+              totalPoints: 20,
+              time: prevMonthDay2StartPlus8
+            },
+            {
+              teamId,
+              tmbId,
+              source: UsageSourceEnum.fastgpt,
+              appName: 'Dash',
+              totalPoints: 5.9,
+              time: prevMonthDay2MidPlus8
+            }
+          ]
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: createEntityId(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.api,
+            app_name: 'Dash',
+            total_points: null,
+            time: prevMonthDay1EndPlus8
+          }
+        })
+      ]);
+    }
 
     const day1Date = new Date(`${baseYear}-${prevMonth}-01T00:00:00.000Z`);
     const day2Date = new Date(`${baseYear}-${prevMonth}-02T00:00:00.000Z`);
@@ -1738,27 +2451,42 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       ]);
     }
 
-    // 捕获真实 aggregateAdminCostPoints 聚合管道并验证命中 time_1 索引
-    let capturedPipeline: PipelineStage[] | undefined;
-    const aggSpy = vi.spyOn(getUsageModel(), 'aggregate');
-    try {
-      await repo.aggregateAdminCostPoints({
-        startTime: prevMonthStartPlus8,
-        timezone: '+08:00',
+    if (ctx.dialect === 'mongo') {
+      // 捕获真实 aggregateAdminCostPoints 聚合管道并验证命中 time_1 索引
+      let capturedPipeline: PipelineStage[] | undefined;
+      const aggSpy = vi.spyOn(getUsageModel(), 'aggregate');
+      try {
+        await repo.aggregateAdminCostPoints({
+          startTime: prevMonthStartPlus8,
+          timezone: '+08:00',
+          granularity: 'day'
+        });
+        capturedPipeline = aggSpy.mock.calls[0]?.[0];
+      } finally {
+        aggSpy.mockRestore();
+      }
+      expect(capturedPipeline).toBeDefined();
+      const aggExplain = await getUsageModel()
+        .aggregate(capturedPipeline!)
+        .explain('executionStats');
+      const inspectedAgg = inspectMongoExplainResult(aggExplain);
+      expect(inspectedAgg.hasCollscan).toBe(false);
+      expect(inspectedAgg.usesIndex('time_1')).toBe(true);
+    } else {
+      // 验证极端正偏移 +14:00 跨日聚合（TIMESTAMPADD 下推，绕开 CONVERT_TZ +14:00 限制）
+      const plus14Buckets = await repo.aggregateTeamDashboardPoints({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart: prevMonthStartPlus8,
+        dateEnd: prevMonthDay2MidPlus8,
+        timezone: '+14:00',
         granularity: 'day'
       });
-      capturedPipeline = aggSpy.mock.calls[0]?.[0];
-    } finally {
-      aggSpy.mockRestore();
+      expect(plus14Buckets.reduce((sum, item) => sum + item.totalPoints, 0)).toBeCloseTo(38.4, 10);
     }
-    expect(capturedPipeline).toBeDefined();
-    const aggExplain = await getUsageModel().aggregate(capturedPipeline!).explain('executionStats');
-    const inspectedAgg = inspectMongoExplainResult(aggExplain);
-    expect(inspectedAgg.hasCollscan).toBe(false);
-    expect(inspectedAgg.usesIndex('time_1')).toBe(true);
   });
 
-  it('matches baseline native $sum on [3, "7", 0], preserves default $exists predicates across list/dashboard/export, and keeps legacy source:null rows exportable', async () => {
+  it('preserves default predicates and nullable source handling identically across dashboard, list, and export', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -1775,142 +2503,753 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const missingSourceId = new Types.ObjectId();
     const nullSourceId = new Types.ObjectId();
 
-    await getUsageModel().collection.insertMany([
-      {
-        _id: numThreeId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Valid 3',
-        totalPoints: 3,
-        time: bucketTime
-      },
-      {
-        _id: strSevenId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'String 7',
-        totalPoints: '7',
-        time: bucketTime
-      },
-      {
-        _id: numZeroId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        appName: 'Zero',
-        totalPoints: 0,
-        time: bucketTime
-      },
-      // 缺少 appName 字段的 6 分记录：基线默认筛选要求 appName: { $exists: true }，应返回 0 条
-      {
-        _id: missingAppNameId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: UsageSourceEnum.api,
-        totalPoints: 6,
-        time: bucketTime
-      },
-      // 缺少 source 字段的记录：基线默认筛选要求 source: { $exists: true }，应返回 0 条
-      {
-        _id: missingSourceId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        appName: 'Missing source',
-        totalPoints: 9,
-        time: bucketTime
-      },
-      // source 显式为 null：基线 { source: { $exists: true } } 命中且导出保留
-      {
-        _id: nullSourceId,
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        source: null,
-        appName: 'Legacy null source',
-        totalPoints: 0,
-        time: bucketTime
-      }
-    ]);
+    if (ctx.dialect === 'mongo') {
+      await getUsageModel().collection.insertMany([
+        {
+          _id: numThreeId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Valid 3',
+          totalPoints: 3,
+          time: bucketTime
+        },
+        {
+          _id: strSevenId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'String 7',
+          totalPoints: '7',
+          time: bucketTime
+        },
+        {
+          _id: numZeroId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          appName: 'Zero',
+          totalPoints: 0,
+          time: bucketTime
+        },
+        // 缺少 appName 字段的 6 分记录：基线默认筛选要求 appName: { $exists: true }，应返回 0 条
+        {
+          _id: missingAppNameId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: UsageSourceEnum.api,
+          totalPoints: 6,
+          time: bucketTime
+        },
+        // 缺少 source 字段的记录：基线默认筛选要求 source: { $exists: true }，应返回 0 条
+        {
+          _id: missingSourceId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          appName: 'Missing source',
+          totalPoints: 9,
+          time: bucketTime
+        },
+        // source 显式为 null：基线 { source: { $exists: true } } 命中且导出保留
+        {
+          _id: nullSourceId,
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          source: null,
+          appName: 'Legacy null source',
+          totalPoints: 0,
+          time: bucketTime
+        }
+      ]);
 
-    const baselineTeamWhere = {
-      teamId: new Types.ObjectId(teamId),
-      time: { $gte: dateStart, $lte: dateEnd },
-      source: { $exists: true },
-      appName: { $exists: true }
+      const baselineTeamWhere = {
+        teamId: new Types.ObjectId(teamId),
+        time: { $gte: dateStart, $lte: dateEnd },
+        source: { $exists: true },
+        appName: { $exists: true }
+      };
+
+      const [baselineTeamAgg] = await getUsageModel()
+        .collection.aggregate([
+          { $match: baselineTeamWhere },
+          { $group: { _id: null, totalPoints: { $sum: '$totalPoints' } } }
+        ])
+        .toArray();
+      const teamBuckets = await repo.aggregateTeamDashboardPoints({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        timezone: 'UTC',
+        granularity: 'day'
+      });
+      expect(baselineTeamAgg?.totalPoints).toBe(3);
+      expect(teamBuckets).toEqual([{ date: dateStart, totalPoints: 3 }]);
+
+      const [baselineAdminAgg] = await getUsageModel()
+        .collection.aggregate([
+          { $match: { time: { $gte: dateStart } } },
+          { $group: { _id: null, totalPoints: { $sum: '$totalPoints' } } }
+        ])
+        .toArray();
+      const adminBuckets = await repo.aggregateAdminCostPoints({
+        startTime: dateStart,
+        timezone: 'UTC',
+        granularity: 'day'
+      });
+      expect(baselineAdminAgg?.totalPoints).toBe(18);
+      expect(adminBuckets).toEqual([{ date: dateStart, totalPoints: 18 }]);
+
+      const baselineCount = await getUsageModel().collection.countDocuments(baselineTeamWhere);
+      expect(baselineCount).toBe(4);
+
+      const page = await repo.findTeamPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd
+      });
+      expect(page.total).toBe(baselineCount);
+      expect(page.list).toHaveLength(baselineCount);
+      expect(page.list[0]).toMatchObject({
+        _id: nullSourceId.toHexString(),
+        source: UNKNOWN_ENUM_VALUE
+      });
+      expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
+      expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
+
+      const exportPage = await repo.findTeamExportPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        limit: 10
+      });
+      expect(exportPage.items).toHaveLength(baselineCount);
+      expect(exportPage.items.map((item) => item._id)).toEqual([
+        nullSourceId.toHexString(),
+        numZeroId.toHexString(),
+        strSevenId.toHexString(),
+        numThreeId.toHexString()
+      ]);
+      expect(exportPage.items[0]).toMatchObject({
+        _id: nullSourceId.toHexString(),
+        source: '',
+        appName: 'Legacy null source',
+        totalPoints: 0
+      });
+    } else {
+      await Promise.all([
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: numThreeId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.api,
+            app_name: 'Valid 3',
+            total_points: 3,
+            time: bucketTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: numZeroId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.api,
+            app_name: 'Zero',
+            total_points: 0,
+            time: bucketTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: nullSourceId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: null,
+            explicit_null_mask: 1 << 0,
+            app_name: 'Legacy null source',
+            total_points: 0,
+            time: bucketTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: missingSourceId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: null,
+            explicit_null_mask: 0,
+            app_name: 'Missing source',
+            total_points: 5,
+            time: bucketTime
+          }
+        }),
+        ctx.insertRawRow({
+          table: UsageTableName,
+          row: {
+            _id: missingAppNameId.toHexString(),
+            team_id: teamId,
+            tmb_id: tmbId,
+            source: UsageSourceEnum.api,
+            app_name: null,
+            explicit_null_mask: 0,
+            total_points: 3,
+            time: bucketTime
+          }
+        })
+      ]);
+
+      expect(
+        await repo.aggregateTeamDashboardPoints({
+          teamId,
+          scope: { kind: 'all' },
+          dateStart,
+          dateEnd,
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      ).toEqual([{ date: dateStart, totalPoints: 3 }]);
+
+      expect(
+        await repo.aggregateAdminCostPoints({
+          startTime: dateStart,
+          timezone: 'UTC',
+          granularity: 'day'
+        })
+      ).toEqual([{ date: dateStart, totalPoints: 11 }]);
+
+      const page = await repo.findTeamPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd
+      });
+      expect(page.total).toBe(3);
+      expect(page.list[0]).toMatchObject({
+        _id: nullSourceId.toHexString(),
+        source: UNKNOWN_ENUM_VALUE
+      });
+      expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
+      expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
+
+      const exportPage = await repo.findTeamExportPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        limit: 10
+      });
+      expect(exportPage.items).toHaveLength(3);
+      expect(exportPage.items[0]).toMatchObject({
+        _id: nullSourceId.toHexString(),
+        source: '',
+        appName: 'Legacy null source',
+        totalPoints: 0
+      });
+    }
+  });
+
+  it('enforces 360-day TTL, explicit null totalPoints TypeMismatch, and line-1 createMany session guard on OceanBase', async () => {
+    if (ctx.dialect !== 'oceanbase') {
+      return;
+    }
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const expiredId = createEntityId();
+    const explicitNullPointsId = createEntityId();
+    const expiredTime = new Date(Date.now() - 361 * DAY_MS);
+    const recentTime = buildRecentDate(1);
+
+    await ctx.insertRawRow({
+      table: UsageTableName,
+      row: {
+        _id: expiredId,
+        team_id: teamId,
+        tmb_id: tmbId,
+        source: UsageSourceEnum.training,
+        app_name: 'Expired App',
+        total_points: 0,
+        time: expiredTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: UsageTableName,
+      row: {
+        _id: explicitNullPointsId,
+        team_id: teamId,
+        tmb_id: tmbId,
+        source: UsageSourceEnum.api,
+        app_name: 'Null Points App',
+        total_points: null,
+        explicit_null_mask: 1 << 4,
+        time: recentTime
+      }
+    });
+
+    const rangeStart = new Date(Date.now() - 400 * DAY_MS);
+    const rangeEnd = new Date(Date.now() + DAY_MS);
+    expect(await repo.listOwnersByIds({ usageIds: [expiredId] })).toEqual([]);
+    expect(
+      (
+        await repo.findTeamPage({
+          teamId,
+          scope: { kind: 'all' },
+          dateStart: rangeStart,
+          dateEnd: rangeEnd
+        })
+      ).total
+    ).toBe(1);
+    expect(
+      (
+        await repo.findTeamExportPage({
+          teamId,
+          scope: { kind: 'all' },
+          dateStart: rangeStart,
+          dateEnd: rangeEnd
+        })
+      ).items.map((item) => item._id)
+    ).toEqual([explicitNullPointsId]);
+    expect(
+      await repo.aggregateTeamDashboardPoints({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart: rangeStart,
+        dateEnd: rangeEnd,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([
+      { date: new Date(`${recentTime.toISOString().slice(0, 10)}T00:00:00.000Z`), totalPoints: 0 }
+    ]);
+    expect(
+      await repo.aggregateAdminCostPoints({
+        startTime: rangeStart,
+        timezone: 'UTC',
+        granularity: 'day'
+      })
+    ).toEqual([
+      { date: new Date(`${recentTime.toISOString().slice(0, 10)}T00:00:00.000Z`), totalPoints: 0 }
+    ]);
+    expect(
+      await repo.claimTrainingBill({
+        teamId,
+        usageId: expiredId,
+        datasetId: createEntityId(),
+        trainingCollectionId: createEntityId()
+      })
+    ).toBe(false);
+    expect(
+      await repo.incrementPoints({
+        teamId,
+        usageId: expiredId,
+        totalPointsDelta: 5
+      })
+    ).toBe(false);
+    const expiredAfter = await getOceanBaseDb()
+      .selectFrom(UsageTableName)
+      .select('time')
+      .where('_id', '=', expiredId)
+      .executeTakeFirstOrThrow();
+    expect(expiredAfter.time.getTime()).toBeLessThan(Date.now() - 360 * DAY_MS);
+
+    // 显式 null totalPoints 累加拒绝修改并携带 code 14（供结算隔离坏单）
+    let nullIncError: unknown;
+    try {
+      await repo.incrementPoints({
+        teamId,
+        usageId: explicitNullPointsId,
+        totalPointsDelta: 5
+      });
+    } catch (err) {
+      nullIncError = err;
+    }
+    expect(hasDbErrorCode(nullIncError, 14)).toBe(true);
+    const nullAfter = await getOceanBaseDb()
+      .selectFrom(UsageTableName)
+      .select('total_points')
+      .where('_id', '=', explicitNullPointsId)
+      .executeTakeFirstOrThrow();
+    expect(nullAfter.total_points).toBeNull();
+
+    // createMany 外方言会话 + 非法非空载荷首行抛 DbConfigurationError（而非 ZodError）
+    const foreignManaged = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    try {
+      await expect(
+        repo.createMany({
+          // @ts-expect-error 故意传入非法非空载荷，验证首行先拒绝外方言会话而非抛 ZodError
+          items: [{}],
+          tx: foreignManaged.session
+        })
+      ).rejects.toThrow(DbConfigurationError);
+    } finally {
+      foreignManaged.dispose('aborted');
+    }
+
+    // 27,307 汉字（81,921 字节）appName 写后回读无截断
+    const longAppName = '用'.repeat(27_307);
+    const longCreated = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        source: UsageSourceEnum.fastgpt,
+        appName: longAppName,
+        totalPoints: 1.5,
+        time: recentTime
+      }
+    });
+    const longPage = await repo.findTeamPage({
+      teamId,
+      scope: { kind: 'self', tmbId },
+      dateStart: new Date(recentTime.getTime() - 1000),
+      dateEnd: new Date(recentTime.getTime() + 1000)
+    });
+    expect(longPage.list.find((row) => row._id === longCreated._id)?.appName).toBe(longAppName);
+
+    // 5,001 个成员 ID 严格按单语句参数预算分片（<= 1,500），保持全局计数、分页、游标导出与分桶聚合等价
+    const largeTeamId = createEntityId();
+    const memberIds = Array.from({ length: 5_001 }, () => createEntityId());
+    const t0 = new Date(recentTime.getTime() - 2 * DAY_MS);
+    const t1 = new Date(recentTime.getTime() - DAY_MS);
+    const largeRows = [
+      { _id: '690000000000000000000001', tmbId: memberIds[0]!, totalPoints: 10, time: t0 },
+      { _id: '690000000000000000000002', tmbId: memberIds[1_234]!, totalPoints: 20, time: t0 },
+      { _id: '690000000000000000000003', tmbId: memberIds[2_500]!, totalPoints: 30, time: t1 },
+      { _id: '690000000000000000000004', tmbId: memberIds[5_000]!, totalPoints: 40, time: t1 }
+    ];
+    await repo.createMany({
+      items: largeRows.map((row) => ({
+        _id: row._id,
+        teamId: largeTeamId,
+        tmbId: row.tmbId,
+        source: UsageSourceEnum.fastgpt,
+        appName: 'Large Team',
+        totalPoints: row.totalPoints,
+        time: row.time
+      }))
+    });
+
+    const captureMaxParams = async (fn: () => Promise<unknown>): Promise<number> => {
+      const executor = getOceanBaseDb().getExecutor();
+      const spy = vi.spyOn(executor, 'executeQuery');
+      let maxParams = 0;
+      try {
+        await fn();
+        for (const call of spy.mock.calls) {
+          const count = call[0]?.parameters.length ?? 0;
+          if (count > maxParams) maxParams = count;
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      return maxParams;
     };
 
-    // 1) 与基线原生 $sum 对照：3 + "7" + 0 + 0(nullSource) = 3（不含缺 appName 的 6 与缺 source 的 9，也不把 "7" 转成 7）
-    const [baselineTeamAgg] = await getUsageModel()
-      .collection.aggregate([
-        { $match: baselineTeamWhere },
-        { $group: { _id: null, totalPoints: { $sum: '$totalPoints' } } }
-      ])
-      .toArray();
-    const teamBuckets = await repo.aggregateTeamDashboardPoints({
-      teamId,
-      scope: { kind: 'all' },
-      dateStart,
-      dateEnd,
-      timezone: 'UTC',
-      granularity: 'day'
+    const largeFilter = {
+      teamId: largeTeamId,
+      scope: { kind: 'members' as const, ids: memberIds },
+      dateStart: new Date(t0.getTime() - 1000),
+      dateEnd: new Date(t1.getTime() + 1000)
+    };
+    const page1Max = await captureMaxParams(async () => {
+      const page1 = await repo.findTeamPage({ ...largeFilter, offset: 0, limit: 2 });
+      expect(page1.total).toBe(4);
+      expect(page1.list.map((r) => r._id)).toEqual([
+        '690000000000000000000004',
+        '690000000000000000000003'
+      ]);
+      const page2 = await repo.findTeamPage({ ...largeFilter, offset: 2, limit: 2 });
+      expect(page2.total).toBe(4);
+      expect(page2.list.map((r) => r._id)).toEqual([
+        '690000000000000000000002',
+        '690000000000000000000001'
+      ]);
     });
-    expect(baselineTeamAgg?.totalPoints).toBe(3);
-    expect(teamBuckets).toEqual([{ date: dateStart, totalPoints: 3 }]);
+    expect(page1Max).toBeLessThanOrEqual(1_500);
 
-    // Admin 全局看板（无 appName/source $exists 条件）：3 + 0 + 6 + 9 + 0 = 18（不含 "7"）
-    const [baselineAdminAgg] = await getUsageModel()
-      .collection.aggregate([
-        { $match: { time: { $gte: dateStart } } },
-        { $group: { _id: null, totalPoints: { $sum: '$totalPoints' } } }
-      ])
-      .toArray();
-    const adminBuckets = await repo.aggregateAdminCostPoints({
-      startTime: dateStart,
-      timezone: 'UTC',
-      granularity: 'day'
+    const exportMax = await captureMaxParams(async () => {
+      const exp1 = await repo.findTeamExportPage({ ...largeFilter, limit: 2 });
+      expect(exp1.items.map((r) => r._id)).toEqual([
+        '690000000000000000000004',
+        '690000000000000000000003'
+      ]);
+      expect(exp1.nextCursor).toBe('690000000000000000000003');
+      const exp2 = await repo.findTeamExportPage({
+        ...largeFilter,
+        cursor: exp1.nextCursor,
+        limit: 2
+      });
+      expect(exp2.items.map((r) => r._id)).toEqual([
+        '690000000000000000000002',
+        '690000000000000000000001'
+      ]);
+      expect(exp2.nextCursor).toBeUndefined();
     });
-    expect(baselineAdminAgg?.totalPoints).toBe(18);
-    expect(adminBuckets).toEqual([{ date: dateStart, totalPoints: 18 }]);
+    expect(exportMax).toBeLessThanOrEqual(1_500);
 
-    // 2) 列表与导出默认筛选与基线命中数完全一致（4 条：排除 missingAppName 与 missingSource，包含 nullSource）
-    const baselineCount = await getUsageModel().collection.countDocuments(baselineTeamWhere);
-    expect(baselineCount).toBe(4);
+    const aggMax = await captureMaxParams(async () => {
+      const buckets = await repo.aggregateTeamDashboardPoints({
+        ...largeFilter,
+        timezone: 'UTC',
+        granularity: 'day'
+      });
+      expect(buckets.reduce((sum, b) => sum + b.totalPoints, 0)).toBe(100);
+      expect(buckets.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(aggMax).toBeLessThanOrEqual(1_500);
 
-    const page = await repo.findTeamPage({
-      teamId,
-      scope: { kind: 'all' },
-      dateStart,
-      dateEnd
-    });
-    expect(page.total).toBe(baselineCount);
-    expect(page.list).toHaveLength(baselineCount);
-    expect(page.list[0]).toMatchObject({
-      _id: nullSourceId.toHexString(),
-      source: UNKNOWN_ENUM_VALUE
-    });
-    expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
-    expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
+    // 验证 createMany 空与非空调用均仅解析一次执行器（无首行校验后丢弃执行器）
+    const activeRuntime = getDbRuntime('oceanbase');
+    const resolveSpy = vi.spyOn(activeRuntime, 'getOceanBaseExecutorResolver');
+    try {
+      await repo.createMany({ items: [] });
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      resolveSpy.mockClear();
+      await repo.createMany({
+        items: [
+          {
+            teamId: largeTeamId,
+            tmbId: memberIds[0]!,
+            source: UsageSourceEnum.fastgpt,
+            appName: 'Single Resolve',
+            totalPoints: 1,
+            time: recentTime
+          }
+        ]
+      });
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
 
-    const exportPage = await repo.findTeamExportPage({
-      teamId,
-      scope: { kind: 'all' },
-      dateStart,
-      dateEnd,
-      limit: 10
+  it('matches appName with Unicode case folding (Greek sigma, Turkish dotted I) and special characters identically across list, export, and dashboard', async () => {
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const sampleTime = buildRecentDate(1, 'T12:00:00.000Z');
+    const dateStart = new Date(sampleTime.getTime() - 60_000);
+    const dateEnd = new Date(sampleTime.getTime() + 60_000);
+
+    const greekUpperId = createEntityId();
+    const greekFinalId = createEntityId();
+    const greekLowerId = createEntityId();
+    const turkishDottedId = createEntityId();
+    const turkishCombiningId = createEntityId();
+    const specialCharsId = createEntityId();
+
+    await repo.createMany({
+      items: [
+        {
+          _id: greekUpperId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'greek-Σ',
+          totalPoints: 11,
+          time: sampleTime
+        },
+        {
+          _id: greekFinalId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'greek-ς',
+          totalPoints: 13,
+          time: sampleTime
+        },
+        {
+          _id: greekLowerId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'greek-σ',
+          totalPoints: 17,
+          time: sampleTime
+        },
+        {
+          _id: turkishDottedId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'turkish-İ',
+          totalPoints: 41,
+          time: sampleTime
+        },
+        {
+          _id: turkishCombiningId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'turkish-i\u0307',
+          totalPoints: 53,
+          time: sampleTime
+        },
+        {
+          _id: specialCharsId,
+          teamId,
+          tmbId,
+          source: UsageSourceEnum.fastgpt,
+          appName: 'App.%_!\\End',
+          totalPoints: 7,
+          time: sampleTime
+        }
+      ]
     });
-    expect(exportPage.items).toHaveLength(baselineCount);
-    expect(exportPage.items.map((item) => item._id)).toEqual([
-      nullSourceId.toHexString(),
-      numZeroId.toHexString(),
-      strSevenId.toHexString(),
-      numThreeId.toHexString()
-    ]);
-    expect(exportPage.items[0]).toMatchObject({
-      _id: nullSourceId.toHexString(),
-      source: '',
-      appName: 'Legacy null source',
-      totalPoints: 0
-    });
+
+    const assertAcrossReadPaths = async (
+      projectName: string,
+      expectedIds: string[],
+      expectedPoints: number
+    ) => {
+      const sortedExpectedIds = [...expectedIds].sort().reverse();
+      const page = await repo.findTeamPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        projectName
+      });
+      expect(page.total).toBe(sortedExpectedIds.length);
+      expect(page.list.map((row) => row._id)).toEqual(sortedExpectedIds);
+
+      const exported = await repo.findTeamExportPage({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        projectName,
+        limit: 10
+      });
+      expect(exported.items.map((row) => row._id)).toEqual(sortedExpectedIds);
+      expect(exported.nextCursor).toBeUndefined();
+
+      const dashboard = await repo.aggregateTeamDashboardPoints({
+        teamId,
+        scope: { kind: 'all' },
+        dateStart,
+        dateEnd,
+        projectName,
+        timezone: 'UTC',
+        granularity: 'day'
+      });
+      const totalDashboardPoints = dashboard.reduce((sum, bucket) => sum + bucket.totalPoints, 0);
+      expect(totalDashboardPoints).toBe(expectedPoints);
+    };
+
+    await assertAcrossReadPaths('greek-Σ', [greekUpperId, greekFinalId, greekLowerId], 41);
+    await assertAcrossReadPaths('turkish-İ', [turkishDottedId], 41);
+    await assertAcrossReadPaths('App.%_!\\End', [specialCharsId], 7);
+    await assertAcrossReadPaths('app.%_!\\end', [specialCharsId], 7);
+  });
+
+  it('stores and matches backslash appName losslessly under OceanBase NO_BACKSLASH_ESCAPES', async () => {
+    if (ctx.dialect !== 'oceanbase') {
+      return;
+    }
+    const repo = injectRepo(UsageRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const recentTime = new Date(Date.now() - 60_000);
+    const dateStart = new Date(recentTime.getTime() - 60_000);
+    const dateEnd = new Date(recentTime.getTime() + 60_000);
+
+    await runInTransaction(
+      async (tx) => {
+        await withOceanBaseNoBackslashEscapesInTx({
+          tx,
+          run: async () => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                source: UsageSourceEnum.fastgpt,
+                appName: 'App\\1',
+                totalPoints: 2,
+                time: recentTime
+              },
+              tx
+            });
+            await repo.createMany({
+              items: [
+                {
+                  teamId,
+                  tmbId,
+                  source: UsageSourceEnum.fastgpt,
+                  appName: 'App\\\\1',
+                  totalPoints: 3,
+                  time: recentTime
+                }
+              ],
+              tx
+            });
+
+            const matched = await repo.findTeamPage({
+              teamId,
+              scope: { kind: 'all' },
+              dateStart,
+              dateEnd,
+              projectName: 'App\\1',
+              tx
+            });
+            expect(matched.total).toBe(1);
+            expect(matched.list.map((r) => r.appName)).toEqual(['App\\1']);
+
+            const rawAll = await repo.findTeamPage({
+              teamId,
+              scope: { kind: 'all' },
+              dateStart,
+              dateEnd,
+              tx
+            });
+            expect(rawAll.list.map((r) => r.appName).sort()).toEqual(['App\\1', 'App\\\\1']);
+
+            const exactSingle = await repo.findTeamPage({
+              teamId,
+              scope: { kind: 'all' },
+              dateStart,
+              dateEnd,
+              projectName: 'App\\\\1',
+              tx
+            });
+            expect(exactSingle.list.map((r) => r.appName)).toEqual(['App\\\\1']);
+
+            const exportedSingle = await repo.findTeamExportPage({
+              teamId,
+              scope: { kind: 'all' },
+              dateStart,
+              dateEnd,
+              projectName: 'App\\1',
+              limit: 10,
+              tx
+            });
+            expect(exportedSingle.items.map((r) => r.appName)).toEqual(['App\\1']);
+
+            const dashSingle = await repo.aggregateTeamDashboardPoints({
+              teamId,
+              scope: { kind: 'all' },
+              dateStart,
+              dateEnd,
+              projectName: 'App\\1',
+              timezone: 'UTC',
+              granularity: 'day',
+              tx
+            });
+            expect(dashSingle.reduce((sum, b) => sum + b.totalPoints, 0)).toBe(2);
+          }
+        });
+      },
+      { repos: [UsageRepoToken] }
+    );
   });
 });

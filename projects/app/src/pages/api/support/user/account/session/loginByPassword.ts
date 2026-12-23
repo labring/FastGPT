@@ -9,6 +9,7 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
 import {
   assertPasswordLoginUser,
+  COMPLETE_PASSWORD_LOGIN_TX_REPOS,
   completePasswordLogin,
   finishPasswordLogin
 } from '@fastgpt/service/support/user/account/login/service';
@@ -47,6 +48,9 @@ async function handler(
     return resolveLoginVerification({ username });
   })();
 
+  const userIdForLock = await injectRepo(UserRepoToken).findIdByUsername({ username });
+  const userIdForPolicy = userIdForLock ?? undefined;
+
   const runLogin = () =>
     passwordVerificationService.withVerifiedCredentials(
       {
@@ -56,11 +60,12 @@ async function handler(
         purpose: 'login',
         // 验证码材料先在事务内确认，再执行账号策略守卫；这样受限账号不会绕过
         // 登录频率限制和验证码门槛，同时不会通过密码正确性暴露账号分类。
-        beforeFindUserByCredentials: ({ username }) => assertUserPasswordAvailable(username)
+        beforeFindUserByCredentials: ({ username, tx }) =>
+          assertUserPasswordAvailable(username, { userId: userIdForPolicy, tx })
       },
       async ({ user, tx }) => {
         if (loginVerification?.status === 'supported') {
-          await assertPasswordLoginUser({ user });
+          await assertPasswordLoginUser({ user, tx });
           return createLoginChallenge({
             userId: String(user._id),
             username: user.username,
@@ -79,10 +84,10 @@ async function handler(
           fastgpt_sem,
           tx
         });
-      }
+      },
+      { repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS }
     );
 
-  const userIdForLock = await injectRepo(UserRepoToken).findIdByUsername({ username });
   const loginResult = userIdForLock
     ? await withUserLock(userIdForLock, runLogin)
     : await runLogin();

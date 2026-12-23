@@ -899,7 +899,15 @@ export const formatAuditSummary = ({
     case AuditEventEnum.UPDATE_APP_PUBLISH_CHANNEL:
     case AuditEventEnum.DELETE_APP_PUBLISH_CHANNEL: {
       const channelName = asNonEmptyString(processed.channelName);
-      return channelName ? t('account_team:audit_detail_publish_channel', { channelName }) : '-';
+      const channel = channelName
+        ? t('account_team:audit_detail_publish_channel', { channelName })
+        : '-';
+      if (typeof processed.authProxy !== 'boolean') return channel;
+
+      const status = processed.authProxy
+        ? t('account_team:audit_status_enabled')
+        : t('account_team:audit_status_disabled');
+      return `${channel}\n${t('common:support.openapi.Auth proxy')} · ${status}`;
     }
 
     case AuditEventEnum.CREATE_EVALUATION:
@@ -1047,6 +1055,25 @@ export const formatAuditSummary = ({
           : '-';
       }
       return targetLines.join('\n');
+    }
+
+    case AuditEventEnum.CREATE_TOOL_SECRET:
+    case AuditEventEnum.UPDATE_TOOL_SECRET:
+    case AuditEventEnum.DELETE_TOOL_SECRET: {
+      const secretName = typeof metadata?.secretName === 'string' ? metadata.secretName : '';
+      const pluginId = typeof metadata?.pluginId === 'string' ? metadata.pluginId : '';
+      const header = [secretName, pluginId].filter(Boolean).join(' · ');
+      const lines: string[] = header ? [header] : [];
+      if (metadata?.rotatedSecret === true) {
+        lines.push(t('account_team:audit_detail_tool_secret_rotated'));
+      }
+      const targetLines = formatCollaboratorTargetLines(metadata, t);
+      if (targetLines.length > 0) {
+        lines.push(...targetLines);
+      } else if (metadata?.collaboratorsUpdated === true && metadata?.sharedCount === 0) {
+        lines.push(t('account_team:audit_detail_tool_secret_share_cleared'));
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
     }
 
     default:

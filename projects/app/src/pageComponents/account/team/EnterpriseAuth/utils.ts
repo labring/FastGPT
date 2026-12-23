@@ -75,7 +75,7 @@ export const shouldShowEnterpriseAuthContactBusinessModal = ({
  * 判断当前成员是否可以发起或继续企业认证。
  *
  * 团队 owner 和团队管理员才有企业认证操作入口；statusCanManage 来自服务端状态接口，
- * 用于在服务端明确拒绝时兜底收紧权限，同时兼容旧接口未返回该字段的场景。
+ * 用于在服务端明确拒绝时兜底收紧权限，加载态未返回该字段时先按角色放行。
  */
 export const canManageEnterpriseAuth = ({
   statusCanManage,

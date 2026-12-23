@@ -35,7 +35,8 @@ import {
   inspectSessionVolume,
   listSessionVolumes,
   parseSandboxIdFromVolumeClaimName,
-  resizeSessionVolume
+  resizeSessionVolume,
+  VolumeManagerError
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 
 describe('sandbox volume service', () => {
@@ -188,7 +189,11 @@ describe('sandbox volume service', () => {
   });
 
   it('deletes session volume and treats 404 as success', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: true, status: 204, text: async () => '' }));
+    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      ok: true,
+      status: 204,
+      text: async () => ''
+    }));
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(deleteSessionVolume('fastgpt-session-a')).resolves.toBeUndefined();
@@ -380,7 +385,7 @@ describe('sandbox volume service', () => {
   });
 
   it('resizes PVC, unwraps JSON error envelopes, and omits raw upstream 502 bodies', async () => {
-    const fetchMock = vi.fn(async () => ({
+    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
       ok: true,
       status: 200,
       json: async () => ({
@@ -455,5 +460,30 @@ describe('sandbox volume service', () => {
     } finally {
       timeoutSpy.mockRestore();
     }
+  });
+
+  it('wraps non-2xx responses and transport errors in VolumeManagerError with statusCode and cause', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      text: async () => JSON.stringify({ error: 'pvc quota full' })
+    });
+    const httpErr = await ensureSessionVolume('fastgpt-session-vm-err-0').catch((err) => err);
+    expect(httpErr).toBeInstanceOf(VolumeManagerError);
+    expect((httpErr as VolumeManagerError).statusCode).toBe(503);
+    expect((httpErr as VolumeManagerError).message).toBe(
+      'volume-manager error: 503 pvc quota full'
+    );
+
+    const rootCause = new TypeError('fetch failed');
+    fetchMock.mockRejectedValueOnce(rootCause);
+    const transportErr = await ensureSessionVolume('fastgpt-session-vm-err-0').catch((err) => err);
+    expect(transportErr).toBeInstanceOf(VolumeManagerError);
+    expect((transportErr as VolumeManagerError).statusCode).toBeUndefined();
+    expect((transportErr as VolumeManagerError).cause).toBe(rootCause);
+    expect((transportErr as VolumeManagerError).message).toBe('volume-manager error: fetch failed');
   });
 });

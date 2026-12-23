@@ -1,3 +1,4 @@
+import z from 'zod';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
@@ -19,7 +20,7 @@ export const AppVersionPath: OpenAPIPath = {
     post: {
       summary: '发布或保存应用版本',
       description:
-        '保存应用版本，支持自动保存、普通保存和发布；returnWorkflow 为 true 时返回本次保存后的工作流快照，供客户端建立同步基线',
+        '自动保存或手动保存只需满足草稿结构约束。正式发布执行全图校验，失败时保留当前线上版本。returnWorkflow 为 true 时返回本次保存后的工作流快照',
       tags: [DevApiTagsMap.appVersion],
       requestParams: {
         query: PublishAppQuerySchema
@@ -39,6 +40,10 @@ export const AppVersionPath: OpenAPIPath = {
               schema: PublishAppResponseSchema
             }
           }
+        },
+        400: {
+          description: '草稿结构无效或未通过工作流发布校验',
+          content: { 'application/json': { schema: z.null() } }
         }
       }
     }

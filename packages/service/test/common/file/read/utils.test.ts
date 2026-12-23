@@ -113,8 +113,8 @@ const {
 }));
 
 vi.mock('@fastgpt/service/worker/function', () => ({
-  readRawContentFromBuffer: (...args: any[]) => mockReadRawContentFromBuffer(...args),
-  readRawContentFromSource: (...args: any[]) => mockReadRawContentFromSource(...args)
+  readRawContentFromBuffer: mockReadRawContentFromBuffer,
+  readRawContentFromSource: mockReadRawContentFromSource
 }));
 
 vi.mock('@fastgpt/service/common/api/axios', () => ({
@@ -331,8 +331,7 @@ describe('readFileContentByBuffer', () => {
 
     mockReadRawContentFromBuffer.mockResolvedValueOnce({
       rawText: 'raw-text-with-|',
-      formatText: '| escaped\\|cell |',
-      imageList: []
+      formatText: '| escaped\\|cell |'
     });
 
     const result = await readFileContentByBuffer({
@@ -1165,8 +1164,9 @@ describe('readFileContentBySource', () => {
         metadata: { filename },
         materialize: vi.fn()
       };
-      await readFileContentBySource({ teamId, tmbId, source });
+      await readFileContentBySource({ teamId, tmbId, source, caller: 'chat' });
       expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+        caller: 'chat',
         source,
         imageKeyOptions: undefined
       });
@@ -1250,6 +1250,23 @@ describe('readFileContentBySource', () => {
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
       source,
       imageKeyOptions: undefined
+    });
+  });
+
+  it('显式关闭 getFormatText 时将其透传给 worker，避免 CSV 额外生成 Markdown 表格', async () => {
+    const source = {
+      kind: 's3' as const,
+      sizeBytes: 12,
+      metadata: { filename: 'data.csv', extension: 'csv' },
+      materialize: vi.fn()
+    };
+
+    await readFileContentBySource({ teamId, tmbId, source, getFormatText: false });
+
+    expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      source,
+      imageKeyOptions: undefined,
+      getFormatText: false
     });
   });
 

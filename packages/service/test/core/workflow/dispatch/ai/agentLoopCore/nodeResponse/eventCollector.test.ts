@@ -38,15 +38,16 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
     const { collector, nodeResponses } = createCollector();
 
     const event = {
-      type: 'llm_request_end',
+      type: 'llm_request_end' as const,
       requestIndex: 1,
       modelName: 'GPT-4',
       requestId: 'req_1',
-      finishReason: 'stop',
+      finishReason: 'stop' as const,
       answerText: 'answer',
       reasoningText: 'reason',
       usages: [
         {
+          moduleName: 'chat:master_agent_call',
           modelId: '507f1f77bcf86cd799439011',
           inputTokens: 10,
           outputTokens: 5,
@@ -54,7 +55,7 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
         }
       ],
       seconds: 0.2
-    } as const;
+    };
     collector.emitEvent(event);
     collector.emitEvent(event);
 
@@ -140,6 +141,7 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
       callId: 'call_search',
       usages: [
         {
+          moduleName: 'Search',
           totalPoints: 2
         }
       ],
@@ -162,6 +164,7 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
         response: 'compressed',
         modelName: 'GPT-4',
         usage: {
+          moduleName: 'chat:tool_response_compress',
           modelId: '507f1f77bcf86cd799439011',
           inputTokens: 8,
           outputTokens: 2,
@@ -222,10 +225,51 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
     ]);
   });
 
+  it('omits empty toolInput in fallback tool response when plugin fails before caching while keeping non-empty arguments', () => {
+    const { collector, nodeResponses } = createCollector();
+
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: toolCall({
+        id: 'call_load_failed_empty',
+        name: 'no_arg_plugin',
+        args: '{}'
+      }),
+      response: 'Plugin resource unavailable',
+      errorMessage: 'Plugin resource unavailable',
+      seconds: 0.1
+    });
+    collector.emitEvent({
+      type: 'tool_run_end',
+      call: toolCall({
+        id: 'call_load_failed_with_args',
+        name: 'arg_plugin',
+        args: '{"city":"Shanghai"}'
+      }),
+      response: 'Plugin resource unavailable',
+      errorMessage: 'Plugin resource unavailable',
+      seconds: 0.2
+    });
+
+    expect(nodeResponses).toHaveLength(2);
+    expect('toolInput' in nodeResponses[0]).toBe(false);
+    expect(nodeResponses[0]).toMatchObject({
+      id: 'call_load_failed_empty',
+      errorText: 'Plugin resource unavailable',
+      toolRes: 'Plugin resource unavailable'
+    });
+    expect(nodeResponses[1]).toMatchObject({
+      id: 'call_load_failed_with_args',
+      toolInput: { city: 'Shanghai' },
+      errorText: 'Plugin resource unavailable',
+      toolRes: 'Plugin resource unavailable'
+    });
+  });
+
   it('deduplicates context compression responses by checkpoint without request ids', () => {
     const { collector, nodeResponses } = createCollector();
     const event = {
-      type: 'after_message_compress',
+      type: 'after_message_compress' as const,
       modelName: 'GPT-4',
       usages: [
         {
@@ -236,7 +280,7 @@ describe('createAgentLoopCoreNodeResponseEventCollector', () => {
       requestIds: [],
       seconds: 0.1,
       contextCheckpoint: '<context_checkpoint>same</context_checkpoint>'
-    } as const;
+    };
 
     collector.emitEvent(event);
     collector.emitEvent({ ...event, seconds: 0.2 });

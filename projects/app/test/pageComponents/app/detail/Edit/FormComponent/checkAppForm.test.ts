@@ -15,7 +15,7 @@ import {
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import type { TFunction } from 'next-i18next';
-import * as resourceChecks from '@/web/core/workflow/check/resource';
+import * as resourceChecks from '@fastgpt/workflow-core/validation/resource';
 import { agentForm2AppWorkflow } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 
 afterEach(() => vi.restoreAllMocks());
@@ -192,7 +192,7 @@ describe('checkAppFormResourceIssues', () => {
       });
       expect(sandboxCheck).toHaveBeenCalledOnce();
       expect(resourceCheck).toHaveBeenCalledOnce();
-      expect(result).toBe('common:core.workflow.check.model_required_short');
+      expect(result).toEqual({ error: 'common:core.workflow.check.model_required_short' });
     });
 
     it('should prioritize sandbox error if sandbox is unavailable', async () => {
@@ -206,7 +206,7 @@ describe('checkAppFormResourceIssues', () => {
         enableSandbox: true,
         t: mockT
       });
-      expect(result).toBe('系统未配置虚拟机');
+      expect(result).toEqual({ error: '系统未配置虚拟机' });
     });
 
     it('should prioritize resource error when tool has permissionDenied', async () => {
@@ -224,7 +224,7 @@ describe('checkAppFormResourceIssues', () => {
         enableSandbox: true,
         t: mockT
       });
-      expect(result).toBe('无权限访问该资源，请检查权限');
+      expect(result).toEqual({ error: '无权限访问该资源，请检查权限' });
     });
 
     it('should return undefined when all validations pass', async () => {
@@ -272,7 +272,7 @@ describe('checkAppFormResourceIssues', () => {
         enableSandbox: true,
         t: mockT
       });
-      expect(result).toBeUndefined();
+      expect(result).toEqual({ hasUpcomingModelDeprecation: false });
       expect(getWorkflowModelCheckData).toHaveBeenLastCalledWith({
         nodes: expect.arrayContaining([
           expect.objectContaining({ id: 'start' }),
@@ -293,7 +293,7 @@ describe('checkAppFormResourceIssues', () => {
         enableSandbox: true,
         t: mockT
       });
-      expect(result).toBeDefined();
+      expect(result).toHaveProperty('error');
     });
   });
 });

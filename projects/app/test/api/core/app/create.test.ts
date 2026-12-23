@@ -11,7 +11,8 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { answerGraph, startNode } from '#fastgpt/app/test/utils/workflowFixture';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { CreateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import {
   OwnerRoleVal,
@@ -20,10 +21,20 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import * as deletedModelService from '@fastgpt/service/core/ai/model/deleted';
 import {
   countAppDocs,
   findAppById,
@@ -44,13 +55,61 @@ import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
+import { addModelTestModel, getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 type EmptyRequestParams = Record<string, never>;
 
 describe('create api', () => {
+  it('keeps an incomplete imported workflow editable without granting it a live version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const appId = await createapi.onCreateApp({
+      name: 'Incomplete import',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      nodes: [startNode]
+    });
+    expect((await findAppById(appId))?.publishedVersionId).toBeUndefined();
+    expect(await findOneAppVersionDoc({ appId })).toMatchObject({
+      isPublish: false,
+      nodes: [{ nodeId: 'start' }]
+    });
+  });
+
+  it('initializes issues for the models in an app’s first published version', async () => {
+    const {
+      members: [creator]
+    } = await getFakeUsers(1);
+    const models = getCachedSystemModelHandle()!.getAllModels();
+    onTestFinished(() => setModelTestSnapshot({ models }));
+    const model = {
+      ...getModelTestDefaults().llm!,
+      modelId: String(new Types.ObjectId()),
+      model: 'app-create-deprecating-model',
+      isUpcomingDeprecation: true
+    };
+    addModelTestModel(model);
+    const id = await createapi.onCreateApp({
+      name: 'initial-published-model-issue',
+      type: AppTypeEnum.workflow,
+      teamId: creator.teamId,
+      tmbId: creator.tmbId,
+      ...answerGraph(),
+      chatConfig: { questionGuide: { open: true, modelId: model.modelId } }
+    });
+    const app = await findAppById(id);
+    expect(app?.publishedVersionId).toBeDefined();
+    const initial = await findOneAppVersionDoc({ appId: id, _id: app?.publishedVersionId });
+    expect(initial?.nodes[0].outputs).toMatchObject([{ key: NodeOutputKeyEnum.userChatInput }]);
+    expect(app?.modelIssues).toEqual([{ modelId: model.modelId, status: 'upcoming_deprecation' }]);
+  });
+
   it('should return 200 when create app success', async () => {
     const users = await getFakeUsers(2);
     await updateOneResourcePermissionDoc({
@@ -130,14 +189,6 @@ describe('create api', () => {
     expect(res4.data).toBeDefined();
   });
 
-  const workflowStart = {
-    nodeId: 'start',
-    flowNodeType: FlowNodeTypeEnum.workflowStart,
-    name: 'Start',
-    inputs: [],
-    outputs: []
-  };
-
   it.each([
     {
       message: 'Circular workflow parent: loop',
@@ -152,10 +203,10 @@ describe('create api', () => {
         }
       ]
     },
-    { message: 'Duplicate workflow node id: start', nodes: [workflowStart, workflowStart] },
+    { message: 'Duplicate workflow node id: start', nodes: [startNode, startNode] },
     {
       message: 'Workflow edge references a missing node: start -> removed',
-      nodes: [workflowStart],
+      nodes: [startNode],
       edges: [
         {
           source: 'start',
@@ -193,8 +244,8 @@ describe('create api', () => {
       tags: [],
       workflow: {
         nodes: [
-          workflowStart,
-          { ...workflowStart, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
+          startNode,
+          { ...startNode, nodeId: 'answer', flowNodeType: FlowNodeTypeEnum.answerNode }
         ],
         edges: [
           validEdge,
@@ -785,11 +836,9 @@ describe('commercial template app creation avatar lifecycle', () => {
     const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
       order.push('refreshAvatar');
     });
-    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
-      ...baseAvatarSource,
-      copyAvatar: copyAvatarSpy,
-      refreshAvatar: refreshAvatarSpy
-    }));
+    vi.spyOn(baseAvatarSource, 'copyAvatar').mockImplementation(copyAvatarSpy);
+    vi.spyOn(baseAvatarSource, 'refreshAvatar').mockImplementation(refreshAvatarSpy);
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
     const origRunInTransaction = dalTransaction.runInTransaction;
     let inQuotaLock = false;
     const lockSpy = vi
@@ -839,7 +888,133 @@ describe('commercial template app creation avatar lifecycle', () => {
     } finally {
       txSpy.mockRestore();
       lockSpy.mockRestore();
-      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+      vi.mocked(baseAvatarSource.copyAvatar).mockRestore();
+      vi.mocked(baseAvatarSource.refreshAvatar).mockRestore();
+    }
+  });
+
+  it('omits AIModelRepoToken when no model IDs are missing and routes missing-model lookup through OceanBase in hybrid mode', async () => {
+    const { owner } = await getFakeUsers(1);
+    const missingModelId = String(new Types.ObjectId());
+    const sourceAvatar = `/api/system/img/avatar/${owner.teamId}/hybrid-src.png`;
+    const baseAvatarSource = getS3AvatarSource();
+    const copyAvatarSpy = vi.spyOn(baseAvatarSource, 'copyAvatar');
+    vi.mocked(getS3AvatarSource).mockReturnValue(baseAvatarSource);
+    const deletedSpy = vi.spyOn(deletedModelService, 'findDeletedModelSummaries');
+    const origRunInTransaction = dalTransaction.runInTransaction;
+    const txSpy = vi
+      .spyOn(dalTransaction, 'runInTransaction')
+      .mockImplementation(origRunInTransaction);
+
+    try {
+      // 1. 空白应用与 httpToolSet 无缺失模型引用：不把 AIModelRepoToken 纳入 repos，也不触发已删模型点查。
+      await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'Blank App Without Model Lookup',
+        type: AppTypeEnum.simple,
+        nodes: []
+      });
+      await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'HttpToolSet Without Model Lookup',
+        type: AppTypeEnum.httpToolSet,
+        nodes: []
+      });
+      expect(deletedSpy).not.toHaveBeenCalled();
+      const appCreateCalls = txSpy.mock.calls.filter((call) =>
+        call[1]?.repos?.includes(AppVersionRepoToken)
+      );
+      expect(appCreateCalls).toHaveLength(2);
+      for (const call of appCreateCalls) {
+        expect(call[1]?.repos).not.toContain(AIModelRepoToken);
+      }
+
+      // 2. 混合模式下携带缺失模型引用（需 AIModelRepoToken）与 S3 copyAvatar：
+      // AIModelRepoToken 已适配 OceanBase，头像复制后事务应统一路由至主方言并在 OB 内查询已删模型。
+      const { db, queries } = createMockOceanBaseKysely((query) => {
+        if (query.sql.toLowerCase().includes('count(*)')) {
+          return { rows: [{ total: 0 }] };
+        }
+        return { rows: [], numAffectedRows: 0n };
+      });
+      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+      const formatSpy = vi
+        .spyOn(appController, 'beforeUpdateAppFormat')
+        .mockResolvedValue(undefined);
+      const authParentSpy = vi
+        .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+        .mockImplementation(async (_opts, fn) =>
+          fn({ signal: new AbortController().signal, assertValid: () => undefined })
+        );
+      const mockModelCatalog = await import('@fastgpt/service/core/ai/model/catalog/service');
+      const mockModelAuth = await import('@fastgpt/service/support/permission/model/auth');
+      const modelHandleSpy = vi
+        .spyOn(mockModelCatalog, 'getTeamModelHandle')
+        .mockResolvedValue(getCachedSystemModelHandle()!);
+      const authorizedModelIdsSpy = vi
+        .spyOn(mockModelAuth, 'getAuthorizedModelIds')
+        .mockResolvedValue(new Set());
+      const mockResourcePerm = await import('@fastgpt/service/support/permission/app/resource');
+      const filterSpy = vi
+        .spyOn(mockResourcePerm, 'filterAuthorizedAppResources')
+        .mockResolvedValue([{ type: 'model', id: missingModelId }]);
+
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        oceanBaseExecutorResolver: () => db,
+        transactionRunner: async ({ execute }) => execute(db),
+        fallbackMongo: {
+          mainWriteUrl: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/fastgpt',
+          mongoModelBinder: mongoDeps.mongoModelBinder,
+          transactionRunner: mongoDeps.transactionRunner
+        }
+      });
+
+      try {
+        const hybridCallStart = txSpy.mock.calls.length;
+        const appId = await createapi.onCreateApp({
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          name: 'Hybrid Missing Model Lookup',
+          type: AppTypeEnum.workflow,
+          avatar: sourceAvatar,
+          copyAvatar: true,
+          nodes: [startNode]
+        });
+        expect(typeof appId).toBe('string');
+        expect(copyAvatarSpy).toHaveBeenCalledTimes(1);
+        expect(deletedSpy).toHaveBeenCalledTimes(1);
+        const appCreateCall = txSpy.mock.calls
+          .slice(hybridCallStart)
+          .find((call) => call[1]?.repos?.includes(AIModelRepoToken));
+        expect(appCreateCall).toBeDefined();
+        expect(appCreateCall?.[1]?.repos).toEqual([
+          AppRepoToken,
+          ResourcePermissionRepoToken,
+          AppVersionRepoToken,
+          AIModelRepoToken,
+          S3TtlRepoToken
+        ]);
+        expect(queries.some((query) => query.sql.toLowerCase().includes('from `ai_models`'))).toBe(
+          true
+        );
+      } finally {
+        filterSpy.mockRestore();
+        authorizedModelIdsSpy.mockRestore();
+        modelHandleSpy.mockRestore();
+        formatSpy.mockRestore();
+        authParentSpy.mockRestore();
+        await closeDbRuntime();
+        configureDalRuntime({ dialect: 'mongo' });
+      }
+    } finally {
+      txSpy.mockRestore();
+      deletedSpy.mockRestore();
+      copyAvatarSpy.mockRestore();
     }
   });
 });

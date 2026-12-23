@@ -49,9 +49,7 @@ async function handler(req: ApiRequestProps): Promise<SyncCollectionResponseType
   const result = SyncCollectionResponseSchema.parse(await syncCollection(collection));
 
   // 内容同步只拉正文，外部文件权限可能同时变了：按该文件当前的记录入队一轮定向权限同步。
-  // 正文变化时 syncCollection 会以新 _id 重建 collection，所以必须按 apiFileId 重查，
-  // 不能用入参里的旧 id。链接类没有外部权限来源，不入队。
-  // 入队是旁路：失败只告警（函数内部吞掉），不影响内容同步结果。
+  // 链接类没有外部权限来源，不入队；入队是旁路：失败只告警（函数内部吞掉），不影响内容同步结果。
   if (collection.apiFileId && isPermissionSyncDataset(collection.dataset.apiDatasetServer)) {
     const syncedId = await injectRepo(DatasetCollectionRepoToken).findIdByApiFileId({
       teamId: String(collection.teamId),

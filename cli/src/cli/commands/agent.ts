@@ -13,8 +13,7 @@ import {
   optionalNonEmptyOption,
   parseWorkflowTimeoutMs,
   resolveWorkflowAppId,
-  resolveWorkflowDir,
-  resolveWorkflowLocale
+  resolveWorkflowDir
 } from './shared/workflow-options';
 
 /** 注册 FastGPT Agent 全部命令：生命周期、目录、版本历史、对话日志，以及工作流拉取/保存/发布/测试。 */
@@ -75,7 +74,6 @@ export function createAgentCommandSpecs(): CliCommandSpec[] {
         container.workflowSyncService.pull({
           client: requireActiveClient(client, 'agent pull'),
           dir: resolveWorkflowDir(options, container.env),
-          locale: resolveWorkflowLocale(options, container.env),
           appId: resolveWorkflowAppId(positional, options),
           versionId: optionalNonEmptyOption(options, 'versionId'),
           force: options.force === true,

@@ -1,5 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoDocExpiredByProjectedNow } from '../../../mongo/query';
 import type { MongoTxOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -39,6 +40,11 @@ const S3_UPLOAD_SESSION_PROJECTION = {
   usedAt: 1,
   revokedAt: 1,
   multipart: 1
+} as const;
+
+const S3_UPLOAD_SESSION_PROJECTION_WITH_NOW = {
+  ...S3_UPLOAD_SESSION_PROJECTION,
+  __dbNow: '$$NOW'
 } as const;
 
 /** S3UploadSession 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
@@ -147,11 +153,16 @@ export class MongoS3UploadSessionRepository
       return null;
     }
 
+    // 按唯一键读取后先做 ReadSchema 校验再按同次查询投影的 $$NOW 判活，避免损坏日期被条件过滤掩盖且消除宿主机时钟漂移窗口。
     const doc = await this.model
-      .findOne({ tokenHash }, S3_UPLOAD_SESSION_PROJECTION, readOpts)
+      .findOne({ tokenHash }, S3_UPLOAD_SESSION_PROJECTION_WITH_NOW, readOpts)
       .lean();
 
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && isMongoDocExpiredByProjectedNow(doc, parsed.expiresAt)) {
+      return null;
+    }
+    return parsed;
   }
 
   async markUsed({
@@ -182,24 +193,33 @@ export class MongoS3UploadSessionRepository
       leaseMs
     });
 
+    // 与读路径统一使用服务端 $$NOW 校验 expiresAt，防止 TTL 后台尚未清理的已过期会话通过完成权占用复活。
+    const activeExpiresExpr = {
+      $and: [{ $eq: [{ $type: '$expiresAt' }, 'date'] }, { $gt: ['$expiresAt', '$$NOW'] }]
+    };
     const filter =
       parsed.leaseMs !== undefined
         ? {
             tokenHash: parsed.tokenHash,
             $expr: {
-              $or: [
-                { $eq: ['$multipart.status', 'active'] },
+              $and: [
+                activeExpiresExpr,
                 {
-                  $and: [
-                    { $eq: ['$multipart.status', 'completing'] },
+                  $or: [
+                    { $eq: ['$multipart.status', 'active'] },
                     {
-                      $or: [
-                        // 历史缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时允许自愈回收。
-                        { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                      $and: [
+                        { $eq: ['$multipart.status', 'completing'] },
                         {
-                          $lte: [
-                            '$multipart.completingAt',
-                            { $subtract: ['$$NOW', parsed.leaseMs] }
+                          $or: [
+                            // 历史缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时允许自愈回收。
+                            { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                            {
+                              $lte: [
+                                '$multipart.completingAt',
+                                { $subtract: ['$$NOW', parsed.leaseMs] }
+                              ]
+                            }
                           ]
                         }
                       ]
@@ -209,7 +229,11 @@ export class MongoS3UploadSessionRepository
               ]
             }
           }
-        : { tokenHash: parsed.tokenHash, 'multipart.status': 'active' };
+        : {
+            tokenHash: parsed.tokenHash,
+            'multipart.status': 'active',
+            $expr: activeExpiresExpr
+          };
 
     // 使用聚合更新管道写入数据库服务端 $$NOW 与 $literal fencing token，
     // 消除多实例宿主机时钟偏差并防止以 `$` 开头的 token 被解析为字段路径。

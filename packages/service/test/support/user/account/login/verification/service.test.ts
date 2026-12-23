@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import {
@@ -10,6 +12,7 @@ import {
   getDataId,
   verification
 } from '@fastgpt/service/support/tmpData/verification';
+import { COMPLETE_PASSWORD_LOGIN_TX_REPOS } from '@fastgpt/service/support/user/account/login/service';
 import {
   consumeLoginVerification,
   createLoginChallenge,
@@ -47,12 +50,14 @@ vi.mock('@fastgpt/service/common/rateLimit/interface/accountVerification', () =>
 
 /** 旧库值只用于验证已退役的开关不能覆盖 Pro 当前配置。 */
 const setLegacyLogin2faEnabled = async (enabled?: boolean) => {
-  await MongoSystemConfigs.deleteMany({ type: SystemConfigsTypeEnum.fastgpt });
+  const legacyCollection = connectionMongo.connection.collection('systemconfigs');
+  await legacyCollection.deleteMany({ type: SystemConfigsTypeEnum.fastgpt });
   if (enabled === undefined) return;
 
-  await MongoSystemConfigs.create({
+  await legacyCollection.insertOne({
     type: SystemConfigsTypeEnum.fastgpt,
-    value: { feConfigs: { login2faEnabled: enabled } }
+    value: { feConfigs: { login2faEnabled: enabled } },
+    createTime: new Date()
   });
 };
 
@@ -182,14 +187,22 @@ describe('login verification service', () => {
       ttlPreset: 'medium'
     });
 
+    const consumeManySpy = vi.spyOn(verification, 'consumeManyInTransaction');
     const handler = vi.fn(async ({ challenge: material }: { challenge: { userId: string } }) => {
       expect(material.userId).toBe('user-id');
       return { loggedIn: true };
     });
 
     await expect(
-      consumeLoginVerification({ challenge: challenge.challenge, code }, handler)
+      consumeLoginVerification(
+        { challenge: challenge.challenge, code, repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS },
+        handler
+      )
     ).resolves.toEqual({ loggedIn: true });
+    expect(consumeManySpy).toHaveBeenCalledWith(expect.any(Array), expect.any(Function), {
+      repos: COMPLETE_PASSWORD_LOGIN_TX_REPOS
+    });
+    consumeManySpy.mockRestore();
     expect(handler).toHaveBeenCalledTimes(1);
     expect(mocks.withUserLock).toHaveBeenCalledWith('user-id', expect.any(Function));
     expect(mocks.assertCodeVerificationConsumeRateLimit).toHaveBeenCalledWith({
@@ -306,5 +319,76 @@ describe('login verification service', () => {
     });
 
     await expect(resolveLoginVerification({ username: 'user@example.com' })).rejects.toThrow();
+  });
+
+  it('fails closed before callback in hybrid mode when COMPLETE_PASSWORD_LOGIN_TX_REPOS are declared', async () => {
+    mocks.getProConfig.mockResolvedValue({ enabled: true });
+    const challenge = await createLoginChallenge({
+      userId: '507f1f77bcf86cd799439011',
+      username: 'hybrid-verify@example.com',
+      channel: 'email',
+      target: 'hybrid-verify@example.com',
+      language: 'zh-CN'
+    });
+    const challengeHash = hashStr(challenge.challenge);
+    await verification.upsert({
+      scene: 'login',
+      type: 'code',
+      key: getCodeVerificationKey({ account: challengeHash, code: '123456' }),
+      data: { code: '123456', issueId: 'hybrid-issue' },
+      ttlPreset: 'medium'
+    });
+
+    const handler = vi.fn(async () => 'unreachable');
+
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        // TmpData 与 COMPLETE_PASSWORD_LOGIN_TX_REPOS 均已支持 OceanBase；混入 Mongo-only 仓储验证混合模式在回调前拒绝，仅桩化事务外 getLoginChallenge 读取。
+        const getSpy = vi.spyOn(verification, 'get').mockResolvedValueOnce({
+          userId: '507f1f77bcf86cd799439011',
+          username: 'hybrid-verify@example.com',
+          method: 'code',
+          channel: 'email',
+          target: 'hybrid-verify@example.com',
+          language: 'zh-CN'
+        });
+        try {
+          const attempt = consumeLoginVerification(
+            {
+              challenge: challenge.challenge,
+              code: '123456',
+              repos: [...COMPLETE_PASSWORD_LOGIN_TX_REPOS, DatasetRepoToken]
+            },
+            handler
+          );
+          await expect(attempt).rejects.toThrow(DbConfigurationError);
+          await expect(attempt).rejects.toThrow(
+            'Cannot mix oceanbase-capable and mongo-only repositories'
+          );
+          expect(hasCallbackExecuted()).toBe(false);
+          expect(handler).not.toHaveBeenCalled();
+          expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(mockOb.queries).toHaveLength(0);
+        } finally {
+          getSpy.mockRestore();
+        }
+      }
+    );
+
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({ scene: 'login', type: 'loginChallenge', key: challengeHash })
+      })
+    ).resolves.toBe(1);
+    await expect(
+      getTmpDataCollection().countDocuments({
+        dataId: getDataId({
+          scene: 'login',
+          type: 'code',
+          key: getCodeVerificationKey({ account: challengeHash, code: '123456' })
+        })
+      })
+    ).resolves.toBe(1);
   });
 });

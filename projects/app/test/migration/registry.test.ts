@@ -26,17 +26,57 @@ describe('validateSystemMigrationRegistry', () => {
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.backgroundMigrations).toContain(task);
     expect(plan.startupMigrations).not.toContain(task);
-    expect(
-      tasks.find(({ id }) => id === '20261210_migrate_chat_interactive_checkpoints')
-    ).toMatchObject({
+    const interactiveTask = tasks.find(
+      ({ id }) => id === '20261210_migrate_chat_interactive_checkpoints'
+    );
+    expect(interactiveTask).toMatchObject({
       version: '4.19.0',
       requiresLegacyMongo: true,
-      delay: true,
-      progressSteps: [{ key: 'scan' }, { key: 'validation' }]
+      manual: true,
+      progressSteps: [{ key: 'scan' }]
     });
+    expect(interactiveTask?.delay).toBeUndefined();
+    expect(plan.backgroundMigrations).toContain(interactiveTask);
+    expect(plan.startupMigrations).not.toContain(interactiveTask);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 
+  it('switches model indexes before startup and runs reference repair independently', () => {
+    const { startupMigrations, backgroundMigrations } = createSystemMigrationPlan(systemMigrations);
+    expect(
+      startupMigrations.find(({ id }) => id === '20261209_cleanup_mongo_indexes')
+    ).toMatchObject({
+      version: '4.19.0',
+      requiresLegacyMongo: true,
+      blockStartup: true
+    });
+    expect(
+      backgroundMigrations.find(
+        ({ id }) => id === '20261208_cleanup_invalid_models_and_init_issues'
+      )
+    ).toMatchObject({
+      version: '4.19.0',
+      independent: true,
+      blockStartup: false,
+      requiresLegacyMongo: true
+    });
+    expect(systemMigrations.map(({ id }) => id)).not.toContain('20261123_cleanup_mongo_indexes');
+    expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
+  });
+
+  it('appends user external account backfill as an independent v4.19.0 task', () => {
+    const task = systemMigrations.find(({ id }) => id === '20261203_backfill_user_external_accounts');
+    expect(task).toMatchObject({
+      id: '20261203_backfill_user_external_accounts',
+      version: '4.19.0',
+      independent: true,
+      progressSteps: [{ key: 'users' }, { key: 'validation' }]
+    });
+    expect(task).not.toHaveProperty('dependsOn');
+    expect(task).not.toHaveProperty('blockStartup');
+    expect(task).not.toHaveProperty('manual');
+    expect(task).not.toHaveProperty('delay');
+  });
   it('rejects delayed manual execution', () => {
     expect(() =>
       validateSystemMigrationRegistry([

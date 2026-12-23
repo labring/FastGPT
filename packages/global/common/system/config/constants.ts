@@ -13,36 +13,3 @@ export enum SystemConfigsTypeEnum {
   modelStatusProbe = 'modelStatusProbe',
   moderationPolicy = 'moderationPolicy'
 }
-
-export const SystemConfigsTypeMap = {
-  [SystemConfigsTypeEnum.proEnv]: { label: 'Pro 环境能力' },
-  [SystemConfigsTypeEnum.subPlans]: { label: '订阅套餐' },
-  [SystemConfigsTypeEnum.langfuse]: { label: 'Langfuse 追踪' },
-  [SystemConfigsTypeEnum.fastgpt]: {
-    label: 'fastgpt'
-  },
-  [SystemConfigsTypeEnum.fastgptPro]: {
-    label: 'fastgptPro'
-  },
-  [SystemConfigsTypeEnum.systemMsgModal]: {
-    label: 'systemMsgModal'
-  },
-  [SystemConfigsTypeEnum.license]: {
-    label: 'license'
-  },
-  [SystemConfigsTypeEnum.operationalAd]: {
-    label: 'operationalAd'
-  },
-  [SystemConfigsTypeEnum.activityAd]: {
-    label: 'activityAd'
-  },
-  [SystemConfigsTypeEnum.instanceId]: {
-    label: '部署实例 ID'
-  },
-  [SystemConfigsTypeEnum.modelStatusProbe]: {
-    label: '模型状态探测'
-  },
-  [SystemConfigsTypeEnum.moderationPolicy]: {
-    label: '内容审核策略'
-  }
-};

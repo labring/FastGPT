@@ -160,13 +160,19 @@ export const ChatItemTimeReadSchema = z.object({
 });
 export type ChatItemTimeDTO = z.infer<typeof ChatItemTimeReadSchema>;
 
-/** 节点详情历史内联回退窄 Read Schema（精确保留 `responseData` 键存在性与 `null`/数组形态）。 */
+/** 历史内联 `responseData` 读取模式（`quoteAuth` 仅投影引文鉴权所需最小子字段）。 */
+export const ChatItemInlineResponseReadModeSchema = strictEnum(['full', 'quoteAuth'] as const, {
+  reason: '历史内联节点响应读取模式决定投影范围，不可静默降级'
+});
+export type ChatItemInlineResponseReadMode = z.infer<typeof ChatItemInlineResponseReadModeSchema>;
+
+/** 节点详情历史内联回退窄 Read Schema（精确保留 `responseData` 键存在性与 `null`/数组形态，坏非数组值降级为缺失）。 */
 export const ChatItemInlineResponseReadSchema = z
   .object({
     _id: EntityIdSchema,
     dataId: optionalNullToUndefined(z.string()),
     obj: ChatItemRoleSchema,
-    responseData: z.array(z.unknown()).nullish()
+    responseData: z.array(z.unknown()).nullish().catch(undefined)
   })
   .transform(({ _id, dataId, obj, responseData }) => ({
     _id,
@@ -514,6 +520,8 @@ export type ChatItemRepository = {
    */
   deleteBySource: (
     params: ChatItemSourceScope & {
+      /** 指定时只删一页实际记录，调用方负责继续清理。 */
+      limit?: number;
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;
@@ -549,10 +557,11 @@ export type ChatItemRepository = {
     } & DbReadOptions
   ) => Promise<ChatItemTimeDTO | null>;
 
-  /** 按 `dataId` 查询 AI 消息的历史内联 `responseData`（精确区分字段缺失与空数组/`null`）。 */
+  /** 按 `dataId` 查询 AI 消息的历史内联 `responseData`（精确区分字段缺失与空数组/`null`，支持 `mode: 'quoteAuth'` 窄投影）。 */
   findAiInlineResponseByDataId: (
     params: ChatItemChatScope & {
       dataId: string;
+      mode?: ChatItemInlineResponseReadMode;
     } & DbReadOptions
   ) => Promise<ChatItemInlineResponseDTO | null>;
 

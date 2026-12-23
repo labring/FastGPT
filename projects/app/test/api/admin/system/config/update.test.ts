@@ -18,6 +18,12 @@ import {
   UpdateDomainConfigResponseSchema,
   type UpdateDomainConfigResponse
 } from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { spyOnRunInTransaction } from '@test/utils/dalTransactionSpy';
 
 vi.hoisted(() => vi.resetModules());
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -67,18 +73,35 @@ import { getDomainConfigForAdmin } from '@fastgpt/service/common/system/systemIn
 const isUpdateDomainConfigResponse = (value: unknown): value is UpdateDomainConfigResponse =>
   UpdateDomainConfigResponseSchema.safeParse(value).success;
 
+const createAuditSpy = () => vi.spyOn(auditUtils, 'addAuditLog');
+let auditSpy: ReturnType<typeof createAuditSpy> | undefined;
+
 const callUpdate = async (request: { body: unknown }): Promise<UpdateDomainConfigResponse> => {
-  const result: unknown = await Reflect.apply(handler, undefined, [request]);
-  if (!isUpdateDomainConfigResponse(result)) {
-    throw new Error('Unexpected updateDomainConfig response');
+  const activeAuditSpy = auditSpy;
+  if (!activeAuditSpy) throw new Error('Audit spy is not initialized');
+  const auditResultsBefore = activeAuditSpy.mock.results.length;
+  try {
+    const result: unknown = await Reflect.apply(handler, undefined, [request]);
+    if (!isUpdateDomainConfigResponse(result)) {
+      throw new Error('Unexpected updateDomainConfig response');
+    }
+    return result;
+  } finally {
+    // 等待 post-commit 异步审计落库，避免用例结束清理与在途写入交错污染后续用例计数。
+    const pendingAudits: Promise<unknown>[] = [];
+    for (const entry of activeAuditSpy.mock.results.slice(auditResultsBefore)) {
+      const value: unknown = entry.value;
+      if (value instanceof Promise) pendingAudits.push(value);
+    }
+    await Promise.allSettled(pendingAudits);
   }
-  return result;
 };
 
 describe('instance config update API', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    auditSpy = createAuditSpy();
     mocks.edition = 'pro';
     mocks.initSystemConfig.mockRejectedValue(new Error('Runtime apply unavailable'));
     mocks.syncSiteAvatarLifecycle.mockResolvedValue(undefined);
@@ -212,6 +235,156 @@ describe('instance config update API', () => {
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
+  it('routes the full SystemInstanceConfig + S3Ttl transaction group to OceanBase in hybrid runtime when only site.name changes', async () => {
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
+
+    const siteRow = {
+      _id: '0123456789abcdef01234567',
+      legacy_id: null,
+      domain: 'site',
+      schema_version: 1,
+      revision: 2,
+      overrides: { name: 'Initial site name' },
+      overrides_json_type: 'OBJECT',
+      explicit_default_paths: [],
+      explicit_default_paths_json_type: 'ARRAY',
+      updated_by: null,
+      updated_by_json_type: null,
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+      updated_at: new Date('2026-01-01T00:00:00.000Z')
+    };
+    const mockOb = createMockOceanBaseKysely(async (compiled) => {
+      const lowered = compiled.sql.trim().toLowerCase();
+      if (lowered.startsWith('select') && lowered.includes('`system_instance_configs`')) {
+        return { rows: [siteRow] };
+      }
+      if (lowered.startsWith('update') && lowered.includes('`system_instance_configs`')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 1n };
+      }
+      return { rows: [] };
+    });
+    const txSpy = spyOnRunInTransaction();
+    await closeDbRuntime();
+    try {
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl:
+          process.env.FASTGPT_TEST_OCEANBASE_URI ||
+          'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
+        requireLegacyMongo: true,
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: async ({ execute }) => execute(mockOb.db)
+      });
+
+      const response = await callUpdate({
+        body: {
+          items: [{ domain: 'site', expectedRevision: 2, overrides: { name: 'Hybrid rename' } }]
+        }
+      });
+
+      expect(response.results[0]).toMatchObject({
+        domain: 'site',
+        revision: 2,
+        effectiveConfig: { name: 'Hybrid rename' }
+      });
+      expect(txSpy.calls).toHaveLength(1);
+      expect(txSpy.calls[0]?.repos).toEqual([SystemInstanceConfigRepoToken, S3TtlRepoToken]);
+      expect(txSpy.calls[0]?.callbackRan).toBe(true);
+      expect(txSpy.calls[0]?.error).toBeUndefined();
+      expect(txSpy.calls[0]?.options.timeoutScope).toBeUndefined();
+      expect(txSpy.calls[0]?.options.writeDurability).toBe('majority');
+      expect(mocks.syncSiteAvatarLifecycle).toHaveBeenCalledTimes(1);
+      expect(mocks.initSystemConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      txSpy.restore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
+  });
+
+  it('rolls back the OceanBase SystemInstanceConfig + S3Ttl transaction in hybrid runtime when afterWrite fails', async () => {
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
+
+    const siteRow = {
+      _id: '0123456789abcdef01234567',
+      legacy_id: null,
+      domain: 'site',
+      schema_version: 1,
+      revision: 2,
+      overrides: { name: 'Initial site name' },
+      overrides_json_type: 'OBJECT',
+      explicit_default_paths: [],
+      explicit_default_paths_json_type: 'ARRAY',
+      updated_by: null,
+      updated_by_json_type: null,
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+      updated_at: new Date('2026-01-01T00:00:00.000Z')
+    };
+    const mockOb = createMockOceanBaseKysely((compiled) => {
+      const lowered = compiled.sql.trim().toLowerCase();
+      if (lowered.startsWith('select') && lowered.includes('`system_instance_configs`')) {
+        return { rows: [siteRow] };
+      }
+      if (lowered.startsWith('update') && lowered.includes('`system_instance_configs`')) {
+        return { rows: [], numAffectedRows: 1n, numChangedRows: 1n };
+      }
+      return { rows: [] };
+    });
+    const txSpy = spyOnRunInTransaction();
+    await closeDbRuntime();
+    try {
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl:
+          process.env.FASTGPT_TEST_OCEANBASE_URI ||
+          'mysql://root@127.0.0.1:2881/fastgpt_hybrid_boundary',
+        requireLegacyMongo: true,
+        oceanBaseExecutorResolver: () => mockOb.db,
+        transactionRunner: async ({ execute }) => execute(mockOb.db)
+      });
+      mocks.syncSiteAvatarLifecycle.mockRejectedValueOnce(new Error('hybrid TTL write failed'));
+
+      await expect(
+        callUpdate({
+          body: {
+            items: [{ domain: 'site', expectedRevision: 2, overrides: { name: 'Hybrid rename' } }]
+          }
+        })
+      ).rejects.toThrow('hybrid TTL write failed');
+
+      expect(txSpy.calls).toHaveLength(1);
+      expect(txSpy.calls[0]?.repos).toEqual([SystemInstanceConfigRepoToken, S3TtlRepoToken]);
+      expect(txSpy.calls[0]?.callbackRan).toBe(true);
+      expect(txSpy.calls[0]?.error).toBeInstanceOf(Error);
+      expect(txSpy.calls[0]?.options.timeoutScope).toBeUndefined();
+      expect(txSpy.calls[0]?.options.writeDurability).toBe('majority');
+      expect(mocks.syncSiteAvatarLifecycle).toHaveBeenCalledTimes(1);
+      expect(mocks.initSystemConfig).not.toHaveBeenCalled();
+    } finally {
+      txSpy.restore();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
+
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
+      revision: 2,
+      overrides: { name: 'Initial site name' }
+    });
+  });
+
   it('awaits initSystemConfig before returning so immediate getInitData reads the refreshed snapshot', async () => {
     let releaseReload!: () => void;
     let reloaded = false;
@@ -256,7 +429,7 @@ describe('instance config update API', () => {
           items: [{ domain: 'proEnv', expectedRevision: 0, overrides: { teamMode: 'multi' } }]
         }
       } as any)
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(ApiRequestInputParseError);
     expect(await countSystemInstanceConfigDocs({ domain: 'proEnv' })).toBe(0);
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });

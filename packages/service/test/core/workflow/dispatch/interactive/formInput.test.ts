@@ -1,3 +1,4 @@
+import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NodeInputKeyEnum,
@@ -71,7 +72,7 @@ describe('dispatchFormInput', () => {
     mockCreateGetChatFileURL.mockReset();
   });
 
-  it('opens a JSON-persisted form without a current value and resumes with the submitted value', async () => {
+  it('恢复表单时仅遮盖详情中的密码字段，同值普通字段和下游输入保留原值', async () => {
     const params = JSON.parse(
       JSON.stringify({
         description: 'Fill form',
@@ -84,7 +85,14 @@ describe('dispatchFormInput', () => {
             valueType: WorkflowIOValueTypeEnum.string,
             required: false,
             defaultValue: 'Alice'
-          }
+          },
+          ...['code', 'long', 'numeric'].map((key) => ({
+            key,
+            label: key,
+            type: FlowNodeInputTypeEnum.password,
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: false
+          }))
         ]
       })
     );
@@ -103,15 +111,25 @@ describe('dispatchFormInput', () => {
     expect(interactive.params.inputForm[0]).not.toHaveProperty('value');
     expect(interactive.params.inputForm[0]).not.toHaveProperty('valueType');
 
+    const values = { name: '🔒abc🐱', code: '09', long: '🔒abc🐱', numeric: 12345 };
+    const content = JSON.stringify({
+      ...values,
+      code: { secret: encryptSecret(values.code) },
+      long: { secret: encryptSecret(values.long) }
+    });
     const resumed = await dispatchFormInput({
       ...props,
       node: { nodeId: 'form', isEntry: true },
       checkpointContext: createFormInputResumeContext('form', interactive.params),
-      query: [{ text: { content: JSON.stringify({ name: 'Bob' }) } }]
+      query: [{ text: { content } }]
     } as any);
-    expect(resumed.data).toEqual({
-      name: 'Bob',
-      [NodeOutputKeyEnum.formInputResult]: { name: 'Bob' }
+    expect(resumed.data).toEqual({ ...values, [NodeOutputKeyEnum.formInputResult]: values });
+    expect(resumed[DispatchNodeResponseKeyEnum.toolResponse]).toEqual(values);
+    expect(resumed[DispatchNodeResponseKeyEnum.nodeResponse]?.formInputResult).toEqual({
+      name: '🔒abc🐱',
+      code: '***',
+      long: '🔒***🐱',
+      numeric: '***'
     });
     expect(params.userInputForms[0]).toEqual({
       ...interactive.params.inputForm[0],
@@ -489,7 +507,7 @@ describe('dispatchFormInput', () => {
     const outputMod = await import('@fastgpt/service/core/plugin/moderation/output');
     const spy = vi
       .spyOn(outputMod, 'checkOutputTextModeration')
-      .mockImplementation(async ({ text, targetField }) => {
+      .mockImplementation(async ({ text = '', targetField }) => {
         if (text === 'toxic-desc' || text === 'toxic-val') {
           return {
             isPass: false,

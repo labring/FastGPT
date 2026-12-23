@@ -655,7 +655,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
   /**
    * 搜索模式
-   * Allowed values: "embedding", "fullTextRecall", "mixedRecall".
+   * Allowed values: "embedding", "fullTextRecall", "mixedRecall", "unknown".
    */
   @JsonProperty("searchMode")
   public String searchMode() {
@@ -1339,7 +1339,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -1529,7 +1529,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -1645,7 +1645,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -1884,7 +1884,7 @@ public final class ChatRecordsGetResponseDataResItem {
     private ChatRecordsGetResponseDataResItemHistoryPreviewItem() {}
 
     /**
-     * Allowed values: "System", "Human", "AI".
+     * Allowed values: "System", "Human", "AI", "unknown".
      */
     @JsonProperty("obj")
     public String obj() {
@@ -1926,7 +1926,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -2116,7 +2116,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 索引状态，字段缺失表示已索引的历史数据
-     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed".
+     * Allowed values: "indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown".
      */
     @JsonProperty("indexStatus")
     public String indexStatus() {
@@ -2232,7 +2232,7 @@ public final class ChatRecordsGetResponseDataResItem {
 
     /**
      * 评分类型
-     * Allowed values: "embedding", "fullText", "reRank", "rrf".
+     * Allowed values: "embedding", "fullText", "reRank", "rrf", "unknown".
      */
     @JsonProperty("type")
     public String type() {

@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { findOneSystemInstanceConfigDoc } from '@test/utils/systemInstanceConfigFixture';
 import { markDomainSecrets } from '@fastgpt/global/common/system/config/permission';
 
@@ -148,24 +148,19 @@ const storedSubPlans = {
 };
 
 const seedStoredSubPlans = async () => {
-  await MongoSystemConfigs.create(
-    [
-      {
-        type: SystemConfigsTypeEnum.fastgpt,
-        value: { subPlans: structuredClone(storedSubPlans) },
-        // 与保存写入的新记录拉开时间差，保证按 createTime 取最新时不会歧义
-        createTime: new Date(Date.now() - 60_000)
-      }
-    ],
-    { ordered: true }
-  );
+  await connectionMongo.connection.collection('systemconfigs').insertOne({
+    type: SystemConfigsTypeEnum.fastgpt,
+    value: { subPlans: structuredClone(storedSubPlans) },
+    // 与保存写入的新记录拉开时间差，保证按 createTime 取最新时不会歧义
+    createTime: new Date(Date.now() - 60_000)
+  });
 };
 
 const readLatestSubPlans = async () => {
-  const doc = await MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
-    .sort({ createTime: -1 })
-    .lean();
-  return doc?.value?.subPlans as Record<string, unknown> | undefined;
+  const doc = await connectionMongo.connection
+    .collection('systemconfigs')
+    .findOne({ type: SystemConfigsTypeEnum.fastgpt }, { sort: { createTime: -1 } });
+  return (doc?.value as { subPlans?: Record<string, unknown> } | undefined)?.subPlans;
 };
 
 beforeAll(async () => {

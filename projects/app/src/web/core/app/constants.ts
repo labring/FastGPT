@@ -1,3 +1,4 @@
+import { DEFAULT_OUT_LINK_QPM } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type AppDetailType } from '@fastgpt/global/core/app/type';
 import type {
@@ -23,7 +24,7 @@ export const defaultApp: AppDetailType = {
   inheritPermission: false
 };
 
-export const defaultOutLinkForm: OutLinkEditType = {
+export const defaultOutLinkForm: Omit<OutLinkEditType, 'app'> = {
   name: '',
   showRunningStatus: true,
   showSkillReferences: false,
@@ -31,7 +32,7 @@ export const defaultOutLinkForm: OutLinkEditType = {
   showFullText: false,
   canDownloadSource: false,
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
 };
@@ -39,7 +40,7 @@ export const defaultOutLinkForm: OutLinkEditType = {
 export const defaultFeishuOutLinkForm: OutLinkEditType<FeishuAppType> = {
   name: '',
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
 };
@@ -47,9 +48,34 @@ export const defaultFeishuOutLinkForm: OutLinkEditType<FeishuAppType> = {
 export const defaultDingtalkOutlinkForm: OutLinkEditType<DingtalkAppType> = {
   name: '',
   limit: {
-    QPM: 100,
+    QPM: DEFAULT_OUT_LINK_QPM,
     maxUsagePoints: -1
   }
+};
+
+// 表单提交会聚焦第一个错误字段，覆盖主题默认的蓝色焦点样式，保留可见的错误和焦点指示。
+export const publishFormStyles = {
+  '& [aria-invalid="true"]:focus': {
+    borderColor: 'red.600',
+    boxShadow: '0 0 0 2.4px rgba(244, 69, 46, 0.15)'
+  }
+};
+
+/** 必填文本不能只含空白，避免提交时 trim 后才被接口拒绝。 */
+export const requiredTextRules = { required: true, pattern: /\S/ };
+
+// 微信积分可清空，只有空串表示未填。纯空白不能被 Number 转成有效的 0。
+export const parseLimitNumber = (value: unknown) => {
+  if (value === '' || value === undefined) return undefined;
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+};
+
+export const maxUsagePointsRules = {
+  required: true,
+  min: -1,
+  max: 10000000,
+  validate: (value: unknown) => value === undefined || Number.isFinite(value)
 };
 
 export enum TTSTypeEnum {

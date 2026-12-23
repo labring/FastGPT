@@ -5,7 +5,9 @@ import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/
 import { Box, Button } from '@chakra-ui/react';
 import { useBoolean } from 'ahooks';
 import { SystemToolSecretInputTypeMap } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { getAgentToolSource, getSystemToolSecretToolId } from '@fastgpt/global/core/app/tool/utils';
 import SecretInputModal, {
+  parseToolParamsFormValue,
   type SecretReferenceList,
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
@@ -13,10 +15,13 @@ import { useFieldActions } from '@/web/core/workflow/editor/react/useField';
 import { useNode } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowOverlayValue } from '@/web/core/workflow/editor/session/workflowSession';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
+import { AppContext } from '@/pageComponents/app/detail/context';
+import { useContextSelector } from 'use-context-selector';
 import { ReferSelector, useReference } from '../nodes/render/RenderInput/templates/Reference';
 
 const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInputItemType[] }) => {
   const { t } = useSafeTranslation();
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   // nodeId 是可选 prop：hook 必须无条件调用，空 id 时 useNode / useField 返回 undefined。
   const nodeData = useNode(nodeId ?? '', (node) => node?.data);
   const inputFieldActions = useFieldActions({
@@ -40,7 +45,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
   const [isOpen, { setTrue, setFalse }] = useBoolean(false);
 
   const activeButtonText = useMemo(() => {
-    const val = inputConfig?.value as ToolParamsFormType;
+    const val = parseToolParamsFormValue(inputConfig?.value, inputList);
     if (!val) {
       return t('workflow:tool_active_config');
     }
@@ -48,7 +53,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
     return t('workflow:tool_active_config_type', {
       type: t(SystemToolSecretInputTypeMap[val.type]?.text)
     });
-  }, [inputConfig?.value, t]);
+  }, [inputConfig?.value, inputList, t]);
 
   /** 提交密钥配置：只改这一个输入记录的值，走字段句柄而不是整节点 patch。 */
   const onSubmit = (data: ToolParamsFormType) => {
@@ -76,6 +81,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
       {isOpen && (
         <WorkflowFieldScope nodeId={nodeId} fieldKey={NodeInputKeyEnum.systemInputConfig}>
           <SecretInputModal
+            appId={appId}
             referenceList={referenceList as SecretReferenceList}
             renderReference={({ list, value, onSelect }) => (
               <ReferSelector list={list} value={value} onSelect={onSelect} />
@@ -86,8 +92,9 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
             secretCost={nodeData?.systemKeyCost}
             courseUrl={courseUrl}
             readmeUrl={nodeData?.readmeUrl}
-            parentId={nodeData?.pluginId}
-            source={nodeData?.source}
+            parentId={nodeData ? getSystemToolSecretToolId(nodeData) : undefined}
+            source={nodeData ? getAgentToolSource(nodeData) : undefined}
+            version={nodeData?.version}
             onClose={setFalse}
             onSubmit={onSubmit}
           />

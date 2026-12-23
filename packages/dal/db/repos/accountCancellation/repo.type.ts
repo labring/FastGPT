@@ -2,7 +2,7 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { AccountCancellationStatusSchema } from '@fastgpt/global/support/user/account/cancellation/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbReadOptions, DbSession } from '../../types';
 
 /** AccountCancellation 读路径归一化基准 Schema（兼容历史缺省或 null `notificationStatus`）。 */
 export const AccountCancellationReadSchema = z.object({
@@ -32,6 +32,9 @@ export const UpdateAccountCancellationStatusWriteSchema = z.object({
 });
 
 export const AccountCancellationReminderBitSchema = z.number().int().positive();
+
+export type FinalizationScanParams = DbReadOptions &
+  ({ status: 'pending'; requestedBefore: Date } | { status: 'finalizing' });
 
 export type AccountCancellationRepository = {
   findByUserId: (params: {
@@ -77,9 +80,8 @@ export type AccountCancellationRepository = {
     useReadReplica?: boolean;
   }) => Promise<AccountCancellationDTO[]>;
   markPendingReminderBit: (params: { id: string; bit: number; tx?: DbSession }) => Promise<boolean>;
-  findDuePendingOrFinalizing: (params: {
-    pendingRequestedBefore: Date;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<AccountCancellationDTO[]>;
+  /** 按批读取到期候选或已认领申请，逐条消费，不在应用内累积整轮结果。 */
+  iterateFinalizationCandidates: (
+    params: FinalizationScanParams
+  ) => AsyncGenerator<AccountCancellationDTO>;
 };

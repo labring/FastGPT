@@ -51,20 +51,43 @@ export type CreateMongoIndexCleanupMigrationOptions = {
   prerequisiteWaitTimeoutMs?: number;
 };
 
-const formatCleanupErrorMessage = (error: unknown, fallback: string): string =>
-  getErrText(error, fallback).slice(0, systemMigrationLimits.maxErrorMessageLength) || fallback;
+const cleanupErrorMessages = {
+  waitAborted: 'Migration aborted while waiting for required indexes',
+  skipDisabled:
+    'Skipped because MONGO_DEPRECATE_INDEX is disabled; enable it or drop manually and retry',
+  deferred: 'Deprecated MongoDB index cleanup is deferred while MONGO_DEPRECATE_INDEX is disabled',
+  inspectFailed: 'Failed to inspect deprecated MongoDB index',
+  dropFailed: 'Failed to drop deprecated MongoDB index',
+  replacementNotReady: 'Required replacement MongoDB index is not ready yet; keeping legacy index',
+  cleanupFailed: 'Some deprecated MongoDB indexes failed to clean up',
+  indexStillExists: 'Deprecated MongoDB index still exists after cleanup',
+  validateFailed: 'Failed to validate deprecated MongoDB index cleanup',
+  validationFailed: 'Deprecated MongoDB index cleanup validation failed'
+};
+
+type CleanupErrorMessage = (key: keyof typeof cleanupErrorMessages, error?: unknown) => string;
+
+const defaultErrorMessage: CleanupErrorMessage = (key, error) => {
+  const fallback = cleanupErrorMessages[key];
+  return (
+    getErrText(error, fallback).slice(0, systemMigrationLimits.maxErrorMessageLength) || fallback
+  );
+};
 
 /** 支持 AbortSignal 的轮询等待，任务中止或租约丢失时立即唤醒，不阻塞进程退出。 */
-const waitAbortable = (milliseconds: number, signal: AbortSignal): Promise<void> =>
+const waitAbortable = (
+  milliseconds: number,
+  { signal, abortMessage }: { signal: AbortSignal; abortMessage: string }
+): Promise<void> =>
   new Promise((resolve, reject) => {
     if (signal.aborted) {
-      reject(signal.reason ?? new Error('Migration aborted while waiting for required indexes'));
+      reject(signal.reason ?? new Error(abortMessage));
       return;
     }
 
     const onAbort = () => {
       clearTimeout(timer);
-      reject(signal.reason ?? new Error('Migration aborted while waiting for required indexes'));
+      reject(signal.reason ?? new Error(abortMessage));
     };
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
@@ -118,7 +141,10 @@ export const createMongoIndexCleanupMigration = ({
   pollIntervalMs = DEFAULT_PREREQUISITE_POLL_INTERVAL_MS,
   prerequisiteWaitTimeoutMs = DEFAULT_PREREQUISITE_WAIT_TIMEOUT_MS
 }: CreateMongoIndexCleanupMigrationOptions) => {
-  return async (context: SystemMigrationContext): Promise<SystemMigrationResultData> => {
+  return async (
+    context: SystemMigrationContext,
+    errorMessage: CleanupErrorMessage = defaultErrorMessage
+  ): Promise<SystemMigrationResultData> => {
     const totalCount = entries.length;
     const apply = isCleanupEnabled();
 
@@ -185,24 +211,17 @@ export const createMongoIndexCleanupMigration = ({
             });
           } else {
             // 现网仍存在待退役的旧索引，但开关已关闭：不删除也不假成功，保留可执行/可重试状态待开启开关或手工清理后复验。
-            await recordCleanupFailure(
-              entry,
-              'Skipped because MONGO_DEPRECATE_INDEX is disabled; enable it or drop manually and retry'
-            );
+            await recordCleanupFailure(entry, errorMessage('skipDisabled'));
           }
         } catch (error) {
           context.signal.throwIfAborted();
-          await recordCleanupFailure(
-            entry,
-            formatCleanupErrorMessage(error, 'Failed to inspect deprecated MongoDB index')
-          );
+          await recordCleanupFailure(entry, errorMessage('inspectFailed', error));
         }
       }
 
       if (cleanupFailures.length > 0) {
         await context.fail({
-          message:
-            'Deprecated MongoDB index cleanup is deferred while MONGO_DEPRECATE_INDEX is disabled',
+          message: errorMessage('deferred'),
           failedRecords: cleanupFailures
         });
       }
@@ -287,10 +306,7 @@ export const createMongoIndexCleanupMigration = ({
           }
         } catch (error) {
           context.signal.throwIfAborted();
-          await recordCleanupFailure(
-            entry,
-            formatCleanupErrorMessage(error, 'Failed to drop deprecated MongoDB index')
-          );
+          await recordCleanupFailure(entry, errorMessage('dropFailed', error));
         }
       }
 
@@ -313,11 +329,12 @@ export const createMongoIndexCleanupMigration = ({
         );
 
         const deadline = Date.now() + Math.max(0, prerequisiteWaitTimeoutMs);
+        const abortMessage = errorMessage('waitAborted');
         while (pendingEntries.length > 0 && Date.now() < deadline) {
           const remainingMs = Math.max(0, deadline - Date.now());
           const sleepMs = Math.min(Math.max(1, pollIntervalMs), remainingMs);
           if (sleepMs > 0) {
-            await waitAbortable(sleepMs, context.signal);
+            await waitAbortable(sleepMs, { signal: context.signal, abortMessage });
           }
 
           const nextPending: DeprecatedMongoIndexMigrationEntry[] = [];
@@ -337,10 +354,7 @@ export const createMongoIndexCleanupMigration = ({
               }
             } catch (error) {
               context.signal.throwIfAborted();
-              await recordCleanupFailure(
-                entry,
-                formatCleanupErrorMessage(error, 'Failed to drop deprecated MongoDB index')
-              );
+              await recordCleanupFailure(entry, errorMessage('dropFailed', error));
             }
           }
 
@@ -365,17 +379,14 @@ export const createMongoIndexCleanupMigration = ({
               datasource: entry.datasource
             }
           );
-          await recordCleanupFailure(
-            entry,
-            'Required replacement MongoDB index is not ready yet; keeping legacy index'
-          );
+          await recordCleanupFailure(entry, errorMessage('replacementNotReady'));
         }
       }
     }
 
     if (cleanupFailures.length > 0) {
       await context.fail({
-        message: 'Some deprecated MongoDB indexes failed to clean up',
+        message: errorMessage('cleanupFailed'),
         failedRecords: cleanupFailures
       });
     }
@@ -418,7 +429,7 @@ export const createMongoIndexCleanupMigration = ({
                 datasource: entry.datasource
               },
               reason: {
-                message: 'Deprecated MongoDB index still exists after cleanup'
+                message: errorMessage('indexStillExists')
               }
             });
           }
@@ -432,10 +443,7 @@ export const createMongoIndexCleanupMigration = ({
               datasource: entry.datasource
             },
             reason: {
-              message: formatCleanupErrorMessage(
-                error,
-                'Failed to validate deprecated MongoDB index cleanup'
-              )
+              message: errorMessage('validateFailed', error)
             }
           });
         }
@@ -443,7 +451,7 @@ export const createMongoIndexCleanupMigration = ({
 
       if (validationFailures.length > 0) {
         await context.fail({
-          message: 'Deprecated MongoDB index cleanup validation failed',
+          message: errorMessage('validationFailed'),
           failedRecords: validationFailures
         });
       }

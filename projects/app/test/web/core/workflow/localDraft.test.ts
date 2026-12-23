@@ -75,12 +75,60 @@ describe('workflow local draft', () => {
     expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
   });
 
+  it('recovers a valid legacy un-suffixed draft and cleans it on scoped save or snapshot removal', () => {
+    const legacyDraft: WorkflowLocalDraft = {
+      version: 1,
+      ...scope,
+      savedAt: Date.now(),
+      restoreAfterLogin: true,
+      data: draftData
+    };
+    window.localStorage.setItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY, JSON.stringify(legacyDraft));
+
+    expect(checkWorkflowLocalDraft(scope.tmbId)).toEqual({
+      status: 'matched',
+      draft: legacyDraft,
+      route: '/app/detail?appId=app-1'
+    });
+    expect(readWorkflowLocalDraft(scope)).toEqual(legacyDraft);
+
+    const updated = saveWorkflowLocalDraft({ ...scope, data: { ...draftData, nodes: [] } });
+    expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
+    expect(readWorkflowLocalDraft(scope)).toEqual(updated);
+
+    window.localStorage.clear();
+    window.localStorage.setItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY, JSON.stringify(legacyDraft));
+    removeWorkflowLocalDraft(legacyDraft);
+    expect(window.localStorage.getItem(WORKFLOW_LOCAL_DRAFT_STORAGE_KEY)).toBeNull();
+  });
+
   it('replaces the previous same-app draft when an edit removes every node', () => {
     saveWorkflowLocalDraft({ ...scope, data: draftData });
     const empty = saveWorkflowLocalDraft({ ...scope, data: { ...draftData, nodes: [] } });
 
     expect(empty?.data.nodes).toEqual([]);
     expect(readWorkflowLocalDraft(scope)).toEqual(empty);
+  });
+
+  it('trims dangling edges without mutating the canvas and never replaces a readable draft with a parent cycle', () => {
+    const data = {
+      ...draftData,
+      edges: [
+        {
+          source: 'node-1',
+          sourceHandle: 'node-1-source-right',
+          target: 'removed',
+          targetHandle: 'removed-target-left'
+        }
+      ]
+    };
+    const saved = saveWorkflowLocalDraft({ ...scope, data });
+    expect(saved?.data).toEqual(draftData);
+    expect(data.edges).toHaveLength(1);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = { ...draftData, nodes: [{ ...draftData.nodes[0], parentNodeId: 'node-1' }] };
+    expect(saveWorkflowLocalDraft({ ...scope, data: broken })).toBeUndefined();
+    expect(readWorkflowLocalDraft(scope)).toEqual(saved);
   });
 
   it('keeps the previous draft when replacing storage fails', () => {

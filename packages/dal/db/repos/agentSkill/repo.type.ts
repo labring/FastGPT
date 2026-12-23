@@ -9,15 +9,20 @@ import {
   type AgentSkillSourceEnum
 } from '@fastgpt/global/core/ai/skill/constants';
 import {
-  AgentSkillCategorySchema,
-  AgentSkillCreationStatusSchema,
-  AgentSkillSourceSchema,
-  AgentSkillTypeSchema,
+  AgentSkillCategoryReadSchema,
+  AgentSkillCategoryWriteSchema,
+  AgentSkillCreationStatusReadSchema,
+  AgentSkillCreationStatusWriteSchema,
+  AgentSkillSourceReadSchema,
+  AgentSkillSourceWriteSchema,
+  AgentSkillTypeReadSchema,
+  AgentSkillTypeWriteSchema,
   RuntimeSkillMetadataSchema
 } from '@fastgpt/global/core/ai/skill/type';
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
+import { RuntimeSkillMetadataWriteSchema } from '../_shared/agentSkill';
 
 /** 子 Skill 运行时元数据读路径归一化 Schema（兼容历史缺省或 `null` 描述）。 */
 const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
@@ -33,22 +38,22 @@ const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
 export const AgentSkillReadSchema = z.object({
   _id: EntityIdSchema,
   parentId: nullishToDefault(EntityIdSchema.nullable(), null),
-  type: nullishToDefault(AgentSkillTypeSchema, AgentSkillTypeEnum.skill),
+  type: nullishToDefault(AgentSkillTypeReadSchema, AgentSkillTypeEnum.skill),
   inheritPermission: nullishToDefault(z.boolean(), true),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceReadSchema,
   name: z.string(),
   description: nullishToDefault(z.string(), ''),
   avatar: optionalNullToUndefined(z.string()),
   teamId: optionalNullToUndefined(EntityIdSchema),
   tmbId: optionalNullToUndefined(EntityIdSchema),
-  category: nullishToDefault(z.array(AgentSkillCategorySchema), () => []),
+  category: nullishToDefault(z.array(AgentSkillCategoryReadSchema), () => []),
   createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   updateTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
   deleteTime: nullishToDefault(PersistedDateSchema.nullable(), null),
   currentVersionId: optionalNullToUndefined(EntityIdSchema),
   currentRuntimeSkills: nullishToDefault(z.array(AgentSkillRuntimeSkillReadSchema), () => []),
   creationStatus: nullishToDefault(
-    AgentSkillCreationStatusSchema,
+    AgentSkillCreationStatusReadSchema,
     AgentSkillCreationStatusEnum.ready
   ),
   creationError: optionalNullToUndefined(z.string())
@@ -173,18 +178,18 @@ export type AgentSkillAvatarSnapshotDTO = z.infer<typeof AgentSkillAvatarSnapsho
 export const CreateAgentSkillWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   parentId: EntityIdStringSchema.nullable().optional(),
-  type: AgentSkillTypeSchema.optional(),
+  type: AgentSkillTypeWriteSchema.optional(),
   inheritPermission: z.boolean().optional(),
-  source: AgentSkillSourceSchema,
+  source: AgentSkillSourceWriteSchema,
   name: z.string().min(1),
   description: z.string().optional(),
   avatar: z.string().optional(),
   teamId: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema.optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   currentVersionId: EntityIdStringSchema.optional(),
-  currentRuntimeSkills: z.array(RuntimeSkillMetadataSchema).optional(),
-  creationStatus: AgentSkillCreationStatusSchema.optional(),
+  currentRuntimeSkills: z.array(RuntimeSkillMetadataWriteSchema).optional(),
+  creationStatus: AgentSkillCreationStatusWriteSchema.optional(),
   creationError: z.string().optional(),
   createTime: PersistedDateSchema.optional(),
   updateTime: PersistedDateSchema.optional()
@@ -195,7 +200,7 @@ export type CreateAgentSkillWriteInput = z.input<typeof CreateAgentSkillWriteSch
 export const UpdateAgentSkillMetadataWriteSchema = z.object({
   name: z.string().optional(),
   description: z.string().optional(),
-  category: z.array(AgentSkillCategorySchema).optional(),
+  category: z.array(AgentSkillCategoryWriteSchema).optional(),
   avatar: z.string().optional(),
   updateTime: PersistedDateSchema.optional()
 });
@@ -209,6 +214,8 @@ export const BindAgentSkillCurrentVersionWriteSchema = z.object({
   runtimeSkills: z.array(RuntimeSkillMetadataSchema),
   /** 为 true 时同步将 `creationStatus` 转为 `ready` 并清理历史 `creationError` / `creationPayload`。 */
   markReady: z.boolean().optional(),
+  /** 为 true 时仅允许处于 `creating`/`failed` 且尚未绑定版本的个人 skill 原子绑定，防止异步创建任务覆盖未来版本状态或已有版本。 */
+  onlyInitialCreation: z.boolean().optional(),
   updateTime: PersistedDateSchema.optional()
 });
 export type BindAgentSkillCurrentVersionWriteInput = z.input<
@@ -225,7 +232,8 @@ export type ListActiveAgentSkillsQuery = {
   teamId?: string;
   /** 与 `teamId` 同用时同时匹配当前团队资源与全局 `system` 技能。 */
   allowSystem?: boolean;
-  source?: AgentSkillSourceEnum;
+  /** 精确限定单个或多个已知来源，用于在分页与计数前过滤未知跨版本来源。 */
+  source?: AgentSkillSourceEnum | readonly AgentSkillSourceEnum[];
   /** 精确限定结果集 ID（传入空数组或全非法 ID 时短路返回空）。 */
   ids?: readonly string[];
   /** 可读权限 ID 集合；与 `ids` 同时传入时求交集，绝不互相覆盖。 */
@@ -248,6 +256,11 @@ export type ListActiveAgentSkillsQuery = {
 
 /** AgentSkill 公开领域仓储契约（DB 无关，供业务服务与权限适配器消费）。 */
 export type AgentSkillRepository = {
+  /** 按游标返回已标记的删除根节点（可选限定 `teamId` 并在严格模式下校验结构字段），包含父节点已不存在的孤立记录。 */
+  iterateDeletionRoots: (params?: { teamId?: string }) => AsyncGenerator<{
+    _id: string;
+    teamId: string;
+  }>;
   create: (params: { data: CreateAgentSkillWriteInput } & DbWriteOptions) => Promise<AgentSkillDTO>;
 
   /**
@@ -334,9 +347,10 @@ export type AgentSkillRepository = {
   ) => Promise<AgentSkillTreeLinkDTO[]>;
 
   /**
-   * 按原递归顺序返回指定节点及其全部后代（防环、事务串行）。
+   * 按层批查并按统一顺序返回指定节点及其全部后代（直接子节点按 `_id` 升序，防环、事务串行）。
    * 显式传入 `fields` 时仅投影并解析 `_id` 与指定字段，隔离未消费的历史脏字段；
    * 省略 `fields` 时返回完整 `AgentSkillDTO`。
+   * `maxDepth` 默认 `null`（兼容存量超深树，仍保留 `visited` 防环）；需要上限保护时可显式传入非负整数（如 `defaultSubtreeMaxDepth`），超限抛错且绝不返回残缺子树。
    */
   findSubtree: {
     <TField extends AgentSkillField>(
@@ -345,6 +359,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields: readonly [TField, ...TField[]];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
     (
@@ -353,6 +368,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: undefined;
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<AgentSkillDTO[]>;
     (
@@ -361,6 +377,7 @@ export type AgentSkillRepository = {
         skillId: string;
         fields?: readonly AgentSkillField[];
         includeDeleted?: boolean;
+        maxDepth?: number | null;
       } & DbReadOptions
     ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
   };
@@ -380,9 +397,10 @@ export type AgentSkillRepository = {
     params: { teamId: string; includeDeleted?: boolean } & DbReadOptions
   ) => Promise<string[]>;
 
-  listPendingCreationSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
+  /** 统计指定团队下全部技能与目录数量（含已软删记录，供团队级联删除等待清理收尾）。 */
+  countByTeam: (params: { teamId: string } & DbReadOptions) => Promise<number>;
 
-  listMarkedDeletedPersonalSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
+  iteratePendingCreationSkills: (params?: DbReadOptions) => AsyncGenerator<AgentSkillScopeDTO>;
 
   existsActivePersonalSkillInFolders: (
     params: {
@@ -445,10 +463,17 @@ export type AgentSkillRepository = {
     params: { id: string; teamId?: string; updateTime?: Date } & DbWriteOptions
   ) => Promise<AgentSkillScopeDTO | null>;
 
+  /**
+   * 更新技能负责人与权限继承标记。
+   * - `fromTmbId === undefined`：兼容旧调用，不校验旧负责人；
+   * - `fromTmbId === null`：显式要求当前无负责人（缺失或 `null`）；
+   * - `typeof fromTmbId === 'string'`：要求当前负责人严格匹配该 ID。
+   */
   updateOwnerAndInheritPermission: (
     params: {
       id: string;
       teamId?: string;
+      fromTmbId?: string | null;
       tmbId: string;
       inheritPermission: boolean;
     } & DbWriteOptions
@@ -468,6 +493,15 @@ export type AgentSkillRepository = {
       ids: readonly string[];
       teamId?: string;
       deleteTime?: Date;
+    } & DbWriteOptions
+  ) => Promise<number>;
+
+  /** 按团队分批将未删除的 Skill 与目录标记为待删除，限制单批读写占用。 */
+  markDeletedByTeam: (
+    params: {
+      teamId: string;
+      deleteTime?: Date;
+      batchSize?: number;
     } & DbWriteOptions
   ) => Promise<number>;
 

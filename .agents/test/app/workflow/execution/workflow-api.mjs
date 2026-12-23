@@ -5,6 +5,19 @@ import { createScenario, success, poll, required } from '../../../support/scenar
 import { workflowDatabase } from './workflow-database.mjs';
 import { Blocked } from '../../../support/runtime.mjs';
 
+/**
+ * Pro 默认打开统计图。日志详情用例统一从表格视图开始，刷新后仍可定位会话。
+ */
+export async function openWorkflowLogs(page, appId) {
+  await page.addInitScript(() => {
+    localStorage.setItem('app_log_view_mode', JSON.stringify('table'));
+  });
+  await page.goto(`/app/detail?appId=${appId}&currentTab=logs`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 120000
+  });
+}
+
 /** 真实 HTTP 及沙盒链路：只按本轮 chatId 关联供应商记录和持久化详情。 */
 export async function runHttpWorkflow(c, { name, graph, variables }) {
   const appId = await c.create(name, graph);
@@ -34,9 +47,17 @@ export async function runHttpWorkflow(c, { name, graph, variables }) {
   return { call: calls[0], echo, observe, reply };
 }
 
+/**
+ * 独立拓扑用例逐项释放应用配额。连接和缓存仍在整批结束时关闭，
+ * 只把本项的应用删除与会话清理移到 gate 放行之后。
+ */
+export function workflowItemScenario(context) {
+  return workflowScenario(context, context.itemFinalizers);
+}
+
 /** 通过真实管理 API 创建并发布本轮独立图；绑定后的 JSON 和资源 ID 进入证据。 */
-export async function workflowScenario(context) {
-  const c = createScenario(context);
+export async function workflowScenario(context, appCleanups = context.cleanups) {
+  const c = createScenario(context, appCleanups);
   await c.sessionInfo('owner');
   const { db, ObjectId } = await workflowDatabase(context, c);
   const gateUrl = context.fixture.workflowRuntime?.gateUrl;
@@ -59,10 +80,12 @@ export async function workflowScenario(context) {
     assert.match(appId, /^[0-9a-f]{24}$/i);
     context.fixture.lifecycle.disposeApps.push(appId);
     // 在发布前登记，鉴权/资源预检导致发布失败时也必须回收刚创建的草稿。
-    context.cleanups.push(async () => {
+    appCleanups.push(async () => {
       if (c.resources.has('chats:' + appId)) return;
       success(await c.request({ method: 'DELETE', route: '/api/core/app/del?appId=' + appId }));
-      return { appId, deletedUnusedFixture: true };
+      const result = { appId, deletedUnusedFixture: true };
+      c.record('回收未发起聊天的测试应用', result);
+      return result;
     });
     c.record('本轮绑定工作流', { appId, name, graph });
     success(

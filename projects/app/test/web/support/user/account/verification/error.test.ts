@@ -35,17 +35,10 @@ describe('isAccountVerificationCodeError', () => {
 });
 
 describe('isAccountVerificationRateLimitError', () => {
-  it.each([
-    'common:error.send_auth_code_too_frequently',
-    'common:error.verify_code_too_frequently'
-  ])('recognizes legacy message %s', (message) => {
-    expect(isAccountVerificationRateLimitError(new Error(message))).toBe(true);
-  });
-
-  it('recognizes an error returned by the request client', () => {
+  it('recognizes a rate limit error returned by the request client', () => {
     expect(
       isAccountVerificationRateLimitError({
-        response: { data: { message: 'common:error.send_auth_code_too_frequently' } }
+        response: { data: { statusText: UserErrEnum.sendVerificationCodeTooFrequently } }
       })
     ).toBe(true);
   });

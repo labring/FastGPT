@@ -5,8 +5,7 @@ import { useRouter } from 'next/router';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { type TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
+import { isKnownAppType, type TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppTemplateListItemType } from '@fastgpt/global/openapi/core/app/template/api';
 import { createAppFromTemplate } from '@/pageComponents/dashboard/agent/utils/createAppFromTemplate';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -94,7 +93,7 @@ const TemplateMarket = ({
         parentId,
         avatar: template.avatar,
         name: template.name,
-        type: template.type as AppTypeEnum,
+        type: template.type,
         t
       }),
     {
@@ -114,7 +113,8 @@ const TemplateMarket = ({
   const TemplateCard = useCallback(
     ({ item }: { item: AppTemplateListItemType }) => {
       const { t } = useSafeTranslation();
-      const icon = appTypeTagMap[item.type as keyof typeof appTypeTagMap]?.icon;
+      const canUseTemplate = isKnownAppType(item.type);
+      const icon = isKnownAppType(item.type) ? appTypeTagMap[item.type]?.icon : 'common/info';
       const experienceUrl = getSafeExperienceUrl(item.experienceUrl);
 
       return (
@@ -144,7 +144,7 @@ const TemplateMarket = ({
             <Avatar src={item.avatar} borderRadius={'4px'} w={10} h={10} />
             <Box flex={1} />
             <Flex w={10} h={10} justifyContent={'center'} alignItems={'center'}>
-              <MyIcon name={icon as any} w={4} color={'myGray.900'} />
+              {icon && <MyIcon name={icon} w={4} color={'myGray.900'} />}
             </Flex>
           </HStack>
           <Box w={'100%'} minWidth={0}>
@@ -250,7 +250,11 @@ const TemplateMarket = ({
                 rounded={'sm'}
                 color={'primary.700'}
                 whiteSpace={'nowrap'}
-                onClick={() => onUseTemplate(item)}
+                isDisabled={!canUseTemplate}
+                onClick={() => {
+                  if (!canUseTemplate) return;
+                  onUseTemplate(item);
+                }}
               >
                 {t('app:templateMarket.Use')}
               </Button>

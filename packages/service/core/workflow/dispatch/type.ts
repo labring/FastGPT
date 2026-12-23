@@ -1,3 +1,5 @@
+import type { UserError } from '@fastgpt/global/common/error/utils';
+import type { ScheduleCursor } from '@fastgpt/global/core/workflow/checkpoint/type';
 import type {
   AIChatItemValueItemType,
   ChatHistoryItemResType,
@@ -19,11 +21,11 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
   apiVersion?: 'v1' | 'v2';
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
-  defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
   /** 可选传入当前作用域的断点运行期上下文；未传时由内核自动创建空上下文。 */
   checkpointContext?: WorkflowCheckpointContext;
   /** 画布单步调试模式下本轮待续跑的交互节点 ID 列表。 */
   debugResumeNodeIds?: string[];
+  debugSchedule?: ScheduleCursor;
   concatUsage?: (points: number) => any;
 };
 
@@ -43,6 +45,8 @@ export type RunWorkflowProps = WorkflowDispatchProps & {
 export type WorkflowRuntimeSummaryType = WorkflowRuntimeSummaryFields;
 
 export type WorkflowDebugResponse = {
+  schedule?: ScheduleCursor;
+  scheduleError?: string;
   memoryEdges: RuntimeEdgeItemType[];
   memoryNodes: RuntimeNodeItemType[];
   entryNodeIds: string[]; // Next step entry nodes
@@ -55,9 +59,10 @@ export type WorkflowDebugResponse = {
       interactiveResponse?: ClientInteractiveCard;
     }
   >;
-  skipNodeQueue?: { id: string; skippedNodeIdList: string[] }[]; // Cache
 };
 export type DispatchFlowResponse = {
+  /** 当前调度器主动拒绝执行时可直接展示的错误，不从子节点错误摘要推断。 */
+  scheduleError?: UserError;
   flowUsages: ChatNodeUsageType[];
   debugResponse: WorkflowDebugResponse;
   /** 暂停时向客户端展示的队首扁平交互卡片（零引擎运行态字段）。 */

@@ -240,7 +240,8 @@ describe('getClientToolPreviewNode', () => {
       appId: 'systemTool-weather',
       versionId: '',
       lang: 'en',
-      source: 'debug:tmbId:tmb-1'
+      source: 'debug:tmbId:tmb-1',
+      tmbId: 'tmb-1'
     });
 
     expect(mocks.getSystemToolDetail).toHaveBeenCalledWith({
@@ -256,6 +257,27 @@ describe('getClientToolPreviewNode', () => {
       type: 'object',
       default: businessValue
     });
+  });
+
+  it('rejects debug source preview when tmbId is missing or belongs to another member', async () => {
+    await expect(
+      getClientToolPreviewNode({
+        appId: 'systemTool-weather',
+        lang: 'en',
+        source: 'debug:tmbId:tmb-1'
+      })
+    ).rejects.toBe('plugin.debug_tmb_id_required');
+
+    await expect(
+      getClientToolPreviewNode({
+        appId: 'systemTool-weather',
+        lang: 'en',
+        source: 'debug:tmbId:tmb-1',
+        tmbId: 'tmb-2'
+      })
+    ).rejects.toBe('plugin.debug_source_forbidden');
+
+    expect(mocks.getSystemToolDetail).not.toHaveBeenCalled();
   });
 
   it('omits runtime schema fields from client preview response', async () => {

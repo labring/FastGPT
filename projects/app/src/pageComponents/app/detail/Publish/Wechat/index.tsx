@@ -1,4 +1,6 @@
+import CreateButton from '../components/CreateButton';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
+import UserBox from '@fastgpt/web/components/common/UserBox';
 import React, { useState } from 'react';
 import {
   Box,
@@ -136,26 +138,22 @@ const Wechat = ({
             </Link>
           )}
         </Flex>
-        <Button
-          variant={'primary'}
-          size={['sm', 'md']}
-          leftIcon={<MyIcon name={'common/addLight'} w="1.25rem" color="white" />}
-          {...(shareChatList.length >= 10
-            ? { isDisabled: true, title: t('common:core.app.share.Amount limit tip') }
-            : {})}
+        <CreateButton
+          count={shareChatList.length}
           onClick={() => {
-            setEditData(defaultOutLinkForm as any);
+            setEditData(defaultOutLinkForm);
             setIsEdit(false);
           }}
         >
           {t('common:add_new')}
-        </Button>
+        </CreateButton>
       </Flex>
 
       <FixedTableContainer mt={3} flex={'1 1 0'} h={0} maxH="none">
         <Table variant={'simple'} w={'100%'} fontSize={'sm'}>
           <Thead>
             <Tr>
+              <Th>{t('app:list_filter.creator')}</Th>
               <Th>{t('common:Name')}</Th>
               <Th>{t('publish:wechat.status')}</Th>
               <Th>{t('common:support.outlink.Usage points')}</Th>
@@ -166,6 +164,7 @@ const Wechat = ({
           <Tbody>
             {shareChatList.map((item) => (
               <Tr key={item._id}>
+                <Td>{item.sourceMember ? <UserBox sourceMember={item.sourceMember} /> : '-'}</Td>
                 <Td>{item.name}</Td>
                 <Td>{renderStatus(item.app)}</Td>
                 <Td>{Math.round(item.usagePoints)}</Td>

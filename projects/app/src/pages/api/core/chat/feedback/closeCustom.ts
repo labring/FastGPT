@@ -1,8 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import { authChatFeedbackManage } from '@/service/support/permission/auth/chatFeedback';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -19,22 +20,30 @@ async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackRespons
       bodySchema: CloseCustomFeedbackBodySchema
     }).body;
 
-  const authRes = await authChatTargetCrud({
+  const authRes = await authChatFeedbackManage({
     customUid,
     authProxy,
     req,
-    authToken: true,
-    authApiKey: true,
+    allowWrite: false,
     sourceType,
     sourceId,
     chatId,
     outLinkAuthData
   });
   const resolvedSourceId = authRes.sourceId;
+  const chatRepo = injectRepo(ChatRepoToken);
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   await runInTransaction(
     async (tx) => {
+      // 统一按父会话行锁串行化同会话并发反馈。
+      await chatRepo.lockForFeedbackUpdate({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        tx
+      });
+
       // 同一轮 Human/AI 共用 dataId，由仓储方法固定限定 AI 并单次原子移除目标下标元素及空洞。
       await chatItemRepo.removeCustomFeedbackAtIndex({
         sourceType,
@@ -53,7 +62,7 @@ async function handler(req: ApiRequestProps): Promise<CloseCustomFeedbackRespons
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [ChatItemRepoToken, ChatRepoToken] }
   );
 
   return CloseCustomFeedbackResponseSchema.parse(undefined);

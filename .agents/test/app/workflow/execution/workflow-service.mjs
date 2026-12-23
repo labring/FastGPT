@@ -37,13 +37,14 @@ export async function workflowService(context, c) {
     'packages/dal/db/runtime.ts',
     'packages/service/common/db/dalRuntime.ts',
     'packages/service/common/mongo/index.ts',
-    'projects/app/src/service/common/system/index.ts',
     'packages/service/common/s3/index.ts',
+    'projects/app/src/service/common/system/index.ts',
     'packages/global/core/workflow/runtime/utils.ts',
     'packages/global/common/workflow/runtime.ts',
     'packages/service/support/user/team/utils.ts',
     'packages/service/core/workflow/dispatch/context/resource.ts',
     'packages/service/core/app/resource/utils.ts',
+    'packages/service/core/workflow/checkpoint/context.ts',
     'packages/service/core/workflow/dispatch/context/index.ts',
     'packages/service/core/workflow/dispatch/context/file.ts',
     'packages/service/core/workflow/dispatch/context/variables.ts',
@@ -55,10 +56,7 @@ export async function workflowService(context, c) {
     'packages/service/core/workflow/resource/service.ts',
     'packages/service/core/ai/model/catalog/service.ts',
     'packages/service/support/permission/model/auth.ts',
-    'packages/service/support/permission/repository/resourcePermissionRepo.ts',
-    'packages/service/support/permission/model/cache.ts',
-    'packages/service/core/ai/model/schema.ts',
-    'packages/service/core/dataset/schema.ts'
+    'packages/service/support/permission/model/cache.ts'
   ];
   // 与主站 bundler 一样处理仅提供 ESM import 的插件 SDK，避免 CJS require 兼容错误；源码不变。
   const bundleDir = repo + 'local/tmp/workflow-integration';
@@ -210,10 +208,9 @@ export async function workflowService(context, c) {
   await stage('dal-runtime-configured');
   const system = load('projects/app/src/service/common/system/index.ts');
   await stage('system-module-loaded');
-  system.initGlobalVariables();
   await system.getInitConfig();
-  await stage('system-initialized');
   load('packages/service/common/s3/index.ts').initS3Buckets();
+  await stage('system-initialized');
   const runtime = {
     ...load('packages/global/core/workflow/runtime/utils.ts'),
     ...load('packages/global/common/workflow/runtime.ts')
@@ -223,7 +220,9 @@ export async function workflowService(context, c) {
     'packages/service/core/workflow/dispatch/context/resource.ts'
   );
   const { extractAppResources } = load('packages/service/core/app/resource/utils.ts');
-  const { runWithContext } = load('packages/service/core/workflow/dispatch/context/index.ts');
+  const { runWithContext, createWorkflowRuntimeControl, pushWorkflowCallFrame } = load(
+    'packages/service/core/workflow/dispatch/context/index.ts'
+  );
   const { prepareWorkflowFileContext } = load(
     'packages/service/core/workflow/dispatch/context/file.ts'
   );
@@ -262,7 +261,7 @@ export async function workflowService(context, c) {
       },
       runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
       chatId,
-      responseChatItemId: c.run + '-response',
+      responseChatItemId: chatId + '-response',
       histories: [],
       query: [{ type: 'text', text: { content: c.run } }],
       variables: {},
@@ -286,11 +285,11 @@ export async function workflowService(context, c) {
     };
   }
   /** 直接内核变体仍构建完整真实文件/变量与 DB writer；可调整非 HTTP 的预算和深度。 */
-  async function run({ appId, graph, chatId, control = {}, observe, execute }) {
-    const data = await props({ appId, graph, chatId });
+  async function run({ appId, graph, chatId, control = {}, observe, execute, extra }) {
+    const data = await props({ appId, graph, chatId, extra });
     const prepared = await prepareWorkflowFileContext({
       query: data.query,
-      histories: [],
+      histories: data.histories,
       scope: { sourceType: 'app', sourceId: appId, uid: data.uid, chatId },
       maxFileAmount: data.maxFileAmount,
       maxBytesPerFile: data.maxBytesPerFile
@@ -303,7 +302,7 @@ export async function workflowService(context, c) {
     let parent;
     const events = [];
     const workflowStreamResponse = (event) => {
-      events.push({ ...event, parentBudget: parent?.runtimeControl.maxRunTimes });
+      events.push({ ...event, parentBudget: parent?.runtimeControl.budget.remainingSteps });
       observe?.(event, parent);
     };
     const sink = createWorkflowEntryNodeResponseSink({
@@ -315,13 +314,16 @@ export async function workflowService(context, c) {
       nodeResponseWriteConfig: data.nodeResponseWriteConfig,
       apiVersion: 'v2'
     });
-    const runtimeControl = {
+    const runtimeControl = createWorkflowRuntimeControl({
       mode: 'chat',
-      maxRunTimes: 30,
-      workflowDispatchDeep: 0,
-      isToolCall: false,
-      ...control
-    };
+      appId,
+      maxRunTimes: control.maxRunTimes ?? 30
+    });
+    for (let i = 0; i < (control.workflowDispatchDeep ?? 0); i++) {
+      runtimeControl.callStack = pushWorkflowCallFrame(runtimeControl, { kind: 'container' });
+    }
+    if (control.remainingOperations !== undefined)
+      runtimeControl.budget.remainingOperations = control.remainingOperations;
     try {
       const result = await runWithContext(
         {
@@ -331,6 +333,7 @@ export async function workflowService(context, c) {
           memoryContext: WorkflowMemoryContext.fromHistories(data.histories, {
             rootSource: data.runningAppInfo
           }),
+          checkpointContext: data.checkpointContext,
           nodeResponseSink: sink,
           mcpClientMemory: {},
           fileContext: prepared.fileContext,

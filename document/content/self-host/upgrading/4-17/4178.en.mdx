@@ -1,0 +1,24 @@
+---
+title: V4.17.8
+description: FastGPT V4.17.8 release notes hardening Commercial admin audit log authorization and fixing multi-turn chat failures from expired local signed URLs.
+releaseTime: '2026-12-14'
+---
+
+## Upgrade guide
+
+### Image updates
+
+- Update the fastgpt-app (FastGPT main service) image tag to v4.17.8.
+- Update the fastgpt-pro (FastGPT commercial edition) image tag to v4.17.8.
+
+### Configuration
+
+This update requires no new environment variables or app upgrade scripts.
+
+## 🔒 Security fixes
+
+1. Hardened authorization on the Commercial edition admin system audit log list API: tightened access control from standard user authentication to root administrator authorization so only root administrators can query system audit logs.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where follow-up turns kept failing with upstream model `403` / `400 fetch object failed` errors after self-issued signed download short links expired—either when external API calls to `/api/v1/chat/completions` or `/api/v2/chat/completions` omitted `key`, or when Agent / ToolCall replayed historical message snapshots (`AI.inputContext`): inbound normalization now binds persistent S3 `key` values for verified same-chat private short links, Workflow and history hydration now preserve and re-sign media URLs in `AI.inputContext` by `key`, and outbound LLM message preparation locally drops expired self-issued signed download short links to unblock existing stuck conversations.

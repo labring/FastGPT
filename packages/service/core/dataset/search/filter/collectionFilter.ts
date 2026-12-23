@@ -1,5 +1,7 @@
 import json5 from 'json5';
 import safeRegex from 'safe-regex';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
   FROM_MIGRATION_CARRIER,
   type DatasetTagCompareOp
@@ -94,6 +96,11 @@ export function checkValue({
   storedVal: string | number | string[] | null | undefined;
   tagType: string;
 }): boolean {
+  // 未知或高版本标签类型无法确认比较语义，按 fail-closed 拒绝匹配（含 $empty/$notEmpty）。
+  if (tagType === UNKNOWN_ENUM_VALUE) {
+    return false;
+  }
+
   if (op === '$empty') {
     return tagType === 'array'
       ? !Array.isArray(storedVal) || storedVal.length === 0
@@ -228,28 +235,33 @@ export async function filterCollectionByKeyValueTags({
   }
   if (tagNames.size === 0) return undefined;
 
+  const normalizedTeamId = normalizeEntityId(String(teamId));
+  const normalizedDatasetIds = Array.from(
+    new Set(datasetIds.map((id) => normalizeEntityId(String(id))))
+  );
   const hasMigrationCondition = tagNames.has(FROM_MIGRATION_CARRIER);
   const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
   const tagDocs = await datasetCollectionTagV2Repo.findForCollectionFilter({
-    teamId,
-    datasetIds,
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
     tags: [...tagNames],
     includeMigrationCarrier: hasMigrationCondition,
     useReadReplica: true
   });
 
   const datasetTagMap = new Map<string, Map<string, { id: string; type: string }>>();
-  for (const dsId of datasetIds) {
+  for (const dsId of normalizedDatasetIds) {
     datasetTagMap.set(dsId, new Map());
   }
 
   const addToMap = (dsId: string, tagName: string, id: string, type: string) => {
-    const tagMap = datasetTagMap.get(dsId);
+    const normalizedDsId = normalizeEntityId(dsId);
+    const tagMap = datasetTagMap.get(normalizedDsId);
     if (tagMap) {
       tagMap.set(tagName, { id, type });
       return;
     }
-    datasetTagMap.set(dsId, new Map([[tagName, { id, type }]]));
+    datasetTagMap.set(normalizedDsId, new Map([[tagName, { id, type }]]));
   };
   for (const doc of tagDocs) {
     addToMap(String(doc.datasetId), doc.tag, String(doc._id), doc.tagType ?? 'string');
@@ -283,6 +295,10 @@ export async function filterCollectionByKeyValueTags({
       // 标签未在该知识库定义，等同于所有集合都未打该标签：否定/空值型条件应视为满足，
       // 与集合级「缺少该标签」保持一致，避免多知识库检索时静默丢掉整个知识库。
       return isAbsentAllowedOp(op);
+    }
+    // 已定义标签但类型无法识别时 fail-closed，避免 $ne/$empty 等否定操作符放行未打标集合。
+    if (tagInfo.type === UNKNOWN_ENUM_VALUE) {
+      return false;
     }
 
     const entry = tagsArr.find((t) => t.tagId === tagInfo.id);
@@ -340,11 +356,9 @@ export async function filterCollectionByKeyValueTags({
 
     let requiredAllTagIds: string[] | undefined;
     let anyTagIds: string[] | undefined;
-    let useTagIndexHint = false;
 
     if (positiveAndTagIds.length > 0) {
       requiredAllTagIds = positiveAndTagIds;
-      useTagIndexHint = true;
     } else if ($and.length === 0 && $or.length > 0) {
       const allOrPositive = $or.every((cond) => {
         const tagName = Object.keys(cond)[0];
@@ -359,7 +373,6 @@ export async function filterCollectionByKeyValueTags({
           .filter((id): id is string => Boolean(id));
         if (positiveOrTagIds.length > 0) {
           anyTagIds = positiveOrTagIds;
-          useTagIndexHint = true;
         }
       }
     }
@@ -440,12 +453,11 @@ export async function filterCollectionByKeyValueTags({
     }
 
     const collections = await injectRepo(DatasetCollectionRepoToken).listTagPrefilterCandidates({
-      teamId: String(teamId),
+      teamId: normalizedTeamId,
       datasetId: String(dsId),
       ...(requiredAllTagIds !== undefined ? { requiredAllTagIds } : {}),
       ...(anyTagIds !== undefined ? { anyTagIds } : {}),
       ...(andValueFilters.length > 0 ? { andValueFilters } : {}),
-      useTagIndexHint: useTagIndexHint && andValueFilters.length === 0,
       useReadReplica: true
     });
 

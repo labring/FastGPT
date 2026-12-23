@@ -38,7 +38,12 @@ vi.mock('@/web/core/app/api/httpTools', () => ({ postRunHTTPTool: mocks.postHTTP
 vi.mock('@/web/core/app/api/mcpTools', () => ({ postRunMCPTool: mocks.postMCP }));
 vi.mock('@/components/Markdown', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Tabs/LightRowTabs', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/EmptyTip', async () => {
+  const { createElement } = await import('react');
+  return {
+    default: ({ text }: { text?: string }) => createElement('div', { 'data-empty-tip': true }, text)
+  };
+});
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({
   default: ({ children }: any) => children
 }));
@@ -131,7 +136,7 @@ describe('toolset debug page schema consumers', () => {
   it.each(['mcp', 'http'])(
     'does not submit when the %s editor has no selected tool',
     async (source) => {
-      renderToStaticMarkup(
+      const html = renderToStaticMarkup(
         source === 'mcp'
           ? React.createElement(MCPDebug, { url: 'https://example.com/mcp', headerSecret: {} })
           : React.createElement(HTTPDebug, {
@@ -140,9 +145,26 @@ describe('toolset debug page schema consumers', () => {
               customHeaders: {}
             })
       );
+      if (source === 'http') {
+        expect(html).toContain('app:empty_tool_tips');
+      }
       await mocks.run({});
       expect(mocks.postHTTP).not.toHaveBeenCalled();
       expect(mocks.postMCP).not.toHaveBeenCalled();
     }
   );
+
+  it('shows unsupported tip instead of empty-list tip when an unsupported HTTP tool is selected', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(HTTPDebug, {
+        currentTool: undefined,
+        isUnsupportedTool: true,
+        baseUrl: 'https://example.com',
+        headerSecret: {},
+        customHeaders: {}
+      })
+    );
+    expect(html).toContain('app:http_toolset_unsupported_edit_tips');
+    expect(html).not.toContain('app:empty_tool_tips');
+  });
 });

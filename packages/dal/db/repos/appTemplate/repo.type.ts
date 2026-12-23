@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { AppTemplateUserGuideSchema } from '@fastgpt/global/core/app/type';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import {
+  AppTemplateUserGuideOptionalReadSchema,
+  AppTemplateUserGuideSchema
+} from '@fastgpt/global/core/app/type';
 import { UserTagsSchema, type UserTagsType } from '@fastgpt/global/support/user/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { WorkflowTemplateBasicType } from '@fastgpt/global/core/workflow/type';
@@ -10,29 +14,14 @@ import type { DbSession } from '../../types';
 /** 应用模板全量读取的默认及最大单批大小，防止单次游标查询负载过大。 */
 export const MAX_APP_TEMPLATE_LIST_LIMIT = 1000;
 
-export const AppTemplateUnsettableFieldSchema = z.enum([
-  'name',
-  'intro',
-  'avatar',
-  'author',
-  'tags',
-  'type',
-  'userGuide',
-  'workflow'
-]);
+export const AppTemplateUnsettableFieldSchema = strictEnum(
+  ['name', 'intro', 'avatar', 'author', 'tags', 'type', 'userGuide', 'workflow'] as const,
+  {
+    reason: '应用模板 $unset 字段白名单，写路径强校验禁止非法字段清理'
+  }
+);
 
 export type AppTemplateUnsettableField = z.output<typeof AppTemplateUnsettableFieldSchema>;
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide（含 content/link 为 null），共享 SSOT 类型枚举
-const AppTemplateUserGuideReadItemSchema = AppTemplateUserGuideSchema.extend({
-  content: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.content),
-  link: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.link)
-});
-
-// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide，降级为 undefined
-const AppTemplateUserGuideReadSchema = optionalNullToUndefined(
-  AppTemplateUserGuideReadItemSchema
-).catch(undefined);
 
 // 兼容历史空值 `null` 以及未来已下线的枚举标签，过滤保留仍有效的 UserTags
 const AppTemplateUserTagListReadSchema = optionalNullToUndefined(
@@ -69,7 +58,7 @@ export const AppTemplateReadSchema = z.object({
   hideTags: AppTemplateUserTagListReadSchema,
   recommendText: optionalNullToUndefined(z.string()),
   experienceUrl: optionalNullToUndefined(z.string()),
-  userGuide: AppTemplateUserGuideReadSchema,
+  userGuide: AppTemplateUserGuideOptionalReadSchema,
   isQuickTemplate: optionalNullToUndefined(z.boolean()),
   order: optionalNullToUndefined(z.number()),
   workflow: optionalNullToUndefined(AppTemplateWorkflowReadSchema)
@@ -88,6 +77,13 @@ export const AppTemplateIdReadSchema = AppTemplateReadSchema.pick({
 
 export type AppTemplateRecord = z.output<typeof AppTemplateReadSchema>;
 export type AppTemplateMetaRecord = z.output<typeof AppTemplateMetaReadSchema>;
+
+/** 按标签统计同步级联删除影响的模板父行与标签子行数量（供编排层写前限额校验）。 */
+export const AppTemplateDeleteImpactReadSchema = z.object({
+  templateCount: z.number().int().nonnegative(),
+  tagCount: z.number().int().nonnegative()
+});
+export type AppTemplateDeleteImpactDTO = z.output<typeof AppTemplateDeleteImpactReadSchema>;
 
 export const CreateAppTemplateWriteSchema = z.object({
   templateId: z.string(),
@@ -167,6 +163,25 @@ export type UpdateQuickAppTemplatesInput = z.input<typeof UpdateQuickAppTemplate
   tx?: DbSession;
 };
 
+/**
+ * 按标签级联删除模板的入参。
+ * 传入 `maxRows` 时限定为「调用方已在同一活跃 `tx` 内完成 `countByTag` 预检后的删除约束上限」，
+ * 必须同时传入该活跃 `tx`；这不是独立于预检的仓储侧计数校验契约：
+ * - OceanBase 仓储在锁定待删父行后按父子行累计复核，超限时抛 `DbBoundedDeleteBudgetError` 交由外层事务整体回滚；
+ * - Mongo 仓储保持直接按标签删除，不追加二次计数。
+ */
+export type DeleteAppTemplateByTagParams =
+  | {
+      tag: string;
+      maxRows?: undefined;
+      tx?: DbSession;
+    }
+  | {
+      tag: string;
+      maxRows: number;
+      tx: DbSession;
+    };
+
 export type AppTemplateRepository = {
   /**
    * 按 `order` 升序、`_id` 升序分批游标读取全量应用模板（单批上限 `MAX_APP_TEMPLATE_LIST_LIMIT`，
@@ -184,6 +199,12 @@ export type AppTemplateRepository = {
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<string[]>;
+
+  /**
+   * 按标签统计同步级联删除将展开的模板父行数及这些模板的全部标签子行总数，不拉取模板正文大字段。
+   * 统计口径需与 `deleteByTag` 一致（双引擎均返回非负整数）。
+   */
+  countByTag(input: { tag: string; tx?: DbSession }): Promise<AppTemplateDeleteImpactDTO>;
 
   /** 按 `templateId` 查询单条完整模板存储记录，不存在返回 `null`。 */
   findByTemplateId(input: {
@@ -221,6 +242,14 @@ export type AppTemplateRepository = {
     tx?: DbSession;
   }): Promise<AppTemplateMetaRecord | null>;
 
-  /** 级联删除包含指定分类标签 `tag` 的模板记录，返回删除条数。 */
-  deleteByTag(input: { tag: string; tx?: DbSession }): Promise<number>;
+  /**
+   * 级联删除包含指定分类标签 `tag` 的模板记录，返回删除的模板父行数。
+   * 调用方（Service）负责在同一事务内先以 `countByTag` 完成写前限额预检，再调用本方法；
+   * 传入正安全整数 `maxRows` 时限定为「同一事务已完成预检后的删除约束上限」，必须同时传入该活跃 `tx`：
+   * - OceanBase 仓储在锁定待删父行后按父子行累计复核受影响行数（跨页累计），超限时抛 `DbBoundedDeleteBudgetError`
+   *   交由外层事务整体回滚（零部分提交），防止预检后并发追加标签绕过限额；
+   * - Mongo 仓储保持按标签直接删除语义，不重复执行聚合计数；
+   * 未传 `maxRows` 时保留按页分批清理语义（无 `tx` 时每批独立提交）。
+   */
+  deleteByTag(input: DeleteAppTemplateByTagParams): Promise<number>;
 };

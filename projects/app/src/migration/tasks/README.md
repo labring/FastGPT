@@ -8,8 +8,9 @@
 
 | 任务 | 调度 | 职责 |
 | --- | --- | --- |
-| `20261210_migrate_chat_interactive_checkpoints` | 延迟自动（`delay`） | 后台自动分批将活跃末尾交互断点迁入 `chat_checkpoints`，并清理 `chatitems` 历史交互运行态字段与旧断点记忆以释放文档空间 |
+| `20261210_migrate_chat_interactive_checkpoints` | 管理员手动（`manual`） | 支持在线执行。确认旧版本（< 4.19）节点退出后按需手动启动；单遍按 `_id` 上界分批将 `chatitems` 历史旧交互卡片瘦身为纯展示结构（未回答旧卡统一落盘为 `expired`，不向 `chat_checkpoints` 重建活跃断点），并按 `__v` 版本校验清理旧断点与暂停 Agent 记忆以释放存储空间（若在线续跑在提交前读入旧记忆并于提交后写回，新增记忆保留、仅可能残余旧记忆键）。 |
 | `20261213_reconcile_dataset_storage` | 管理员手动（`manual`） | 支持在线执行。备份后确认旧节点退出、向量表及公私桶均由当前 Mongo 实例独占。逐项补建已完成分块中缺失的文本向量，不计入团队用量、不扣积分。按范围核对并登记孤儿向量删除。无匹配引用或有在途写入时保护向量。文件按页复查后按完整键批量补删，不可自动回滚。成功表示向量补写和文件补删已完成，孤儿向量已登记，由现有任务异步删除。 |
+| `20261203_backfill_user_external_accounts` | 独立自动（`independent`） | 启动后在后台独立分批扫描存量外部认证用户（微信、GitHub、Google、Microsoft、企业微信与 SSO），按用户名历史前缀与实例配置回填至 `user_external_accounts` 绑定表；不改写原 `username`，跳过歧义 `wecom-` 前缀交由下次登录 Lazy Backfill，结束后全量校验绑定完整性 |
 
 #### 向量修复范围
 
@@ -28,11 +29,22 @@
 - 删除成功后清理对应的下载别名。通用队列还会删除源文件的解析目录，可能波及同名文件或分块仍在使用的图片，因此这次存量迁移使用精确批删。恢复已删文件需要备份或存储版本。
 - 部分删除失败会中断任务。分页标记可能含文件名，重试时从文件阶段起点重新检查，已删除的对象自动跳过，结果只统计最后一次文件扫描。候选按原因分类，同时展示实际删除数和保留数。
 
+## 4.19.0 模型迁移
+
+| 任务 | 执行方式 | 作用 |
+| --- | --- | --- |
+| `20261208_cleanup_invalid_models_and_init_issues` | 独立执行 | 修复存量模型引用并初始化问题标记，失效索引模型统一指向已软删除的占位模型 |
+| `20261209_cleanup_mongo_indexes` | 启动阻塞 | 补建未删除模型的唯一索引，退役两条旧唯一索引 |
+
+App 等待索引切换完成，重新加载模型并启动业务服务。随后，存量模型引用回填进入独立后台队列。
+
 ## 废弃 MongoDB 索引按版本清理约定
 
 - 后续任意版本需要退役 MongoDB 索引时，统一按 Expand-Contract 两版本收缩：N 版移除 Schema/DAL 索引声明与查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增独立迁移任务并追加至 `systemMigrations` 末尾。
 - 所有版本复用 `projects/app/src/migration/mongoIndexCleanup.ts` 的 `createMongoIndexCleanupMigration`，固定包含 `cleanup` 与 `validation` 两阶段、采用幂等全量重跑，并严格按 `name + key + 完整 options` 匹配删除，同时遵循 `MONGO_DEPRECATE_INDEX` 开关。
 - 凡由新索引替代的退役项必须声明 `requiredIndexes`：迁移在删除前会通过 `hasMatchingMongoIndex` 持续轮询确认前置替代索引已提交完成、非隐藏且可供查询规划器使用（排除构建中与隐藏索引），未就绪或超时时保守保留旧索引并报错待重试，避免大表异步建索引期间回退全表扫描。
+
+本次模型唯一索引按确认的维护窗口一次性切换。先停止所有能写入 `ai_models` 或补建旧索引的旧版节点，再启动新版 App。`20261209_cleanup_mongo_indexes` 补建 `fg_ai_model_system_name` 和 `fg_ai_model_member_name`，确认就绪后精确退役 `scope_1_model_1` 和 `scope_1_tmbId_1_model_1`。旧索引仍存在且 `MONGO_DEPRECATE_INDEX=false`，或旧索引签名与预期不符时，迁移保留索引并等待运维修复。软删除后可重建同名模型。若需回滚到旧版唯一约束，使用升级前的数据库备份。
 
 ## 手动触发任务
 

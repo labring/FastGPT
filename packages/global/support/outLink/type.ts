@@ -1,5 +1,5 @@
 import z from 'zod';
-import { PublishChannelEnum } from './constant';
+import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from './constant';
 import type { OutLinkBrandConfigType } from './branding';
 import { BoolSchema } from '../../common/zod';
 import {
@@ -8,6 +8,13 @@ import {
   requiredFallbackEnum,
   strictEnum
 } from '../../common/zod/enum';
+
+export const OutLinkQpmWriteSchema = z.int().positive();
+export type OutLinkQpmWriteType = z.infer<typeof OutLinkQpmWriteSchema>;
+
+// 新建和编辑只允许正整数。兼容历史 QPM 为 0 等无效值，列表和运行时均按默认每分钟 100 次处理。
+export const OutLinkQpmReadSchema = OutLinkQpmWriteSchema.catch(DEFAULT_OUT_LINK_QPM);
+export type OutLinkQpmReadType = z.infer<typeof OutLinkQpmReadSchema>;
 
 /** 发布渠道写契约（不可静默降级的创建/写入边界）。 */
 export const PublishChannelWriteSchema = strictEnum(PublishChannelEnum, {
@@ -145,6 +152,24 @@ export const OffiAccountAppSchema = z.object({
 
 export type OffiAccountAppType = z.infer<typeof OffiAccountAppSchema>;
 
+/** 单应用 MCP 发布渠道的工具与调用身份配置。 */
+export const McpOutLinkAppSchema = z.object({
+  toolName: z.string().trim().min(1).max(100).meta({
+    example: 'customer_support',
+    description: 'MCP 工具名称'
+  }),
+  description: z.string().trim().min(1).max(2000).meta({
+    example: '回答客户售后问题',
+    description: 'MCP 工具描述'
+  }),
+  authProxy: z.boolean().optional().meta({
+    example: false,
+    description: '是否允许调用方代理团队成员执行此应用，默认关闭。仅应用所有者或团队 Owner 可开启。'
+  })
+});
+
+export type McpOutLinkAppType = z.infer<typeof McpOutLinkAppSchema>;
+
 export type OutlinkAppType =
   | FeishuAppType
   | WecomAppType
@@ -152,6 +177,7 @@ export type OutlinkAppType =
   | OffiAccountAppType
   | DingtalkAppType
   | WechatAppType
+  | McpOutLinkAppType
   | undefined;
 
 export type OutLinkSchemaType<T extends OutlinkAppType = undefined> = OutLinkBrandConfigType & {

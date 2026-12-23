@@ -33,11 +33,12 @@ import {
 import HeaderAuthForm, { AuthValueDisplay } from '@/components/common/secret/HeaderAuthForm';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
+import type { HttpToolSetNodeConfigType } from '@fastgpt/global/core/workflow/type/node';
 import {
-  HttpToolSetRuntimeConfigSchema,
-  type HttpToolSetNodeConfigType
-} from '@fastgpt/global/core/workflow/type/node';
-import { buildWorkflowCustomHeaders, type CustomHeaderItem } from './utils';
+  buildWorkflowCustomHeaders,
+  resolveHttpToolSetEditorState,
+  type CustomHeaderItem
+} from './utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 
 export type HttpToolsType = {
@@ -124,14 +125,10 @@ const SchemaConfigModal = ({
     return toolSetNode?.toolConfig?.httpToolSet;
   }, [appDetail.nodes]);
 
-  const editableToolSetData =
-    toolSetData && !('toolId' in toolSetData)
-      ? HttpToolSetRuntimeConfigSchema.safeParse(toolSetData).data
-      : undefined;
-  const editableApiSchemaStr =
-    editableToolSetData && 'apiSchemaStr' in editableToolSetData
-      ? editableToolSetData.apiSchemaStr
-      : undefined;
+  const editorState = useMemo(() => resolveHttpToolSetEditorState(toolSetData), [toolSetData]);
+  const isUnsupportedConfig = !isWorkflowNodeConfig && editorState.status === 'unsupported';
+  const editableToolSetData = editorState.status === 'editable' ? editorState.toolSet : undefined;
+  const editableApiSchemaStr = editableToolSetData?.apiSchemaStr;
 
   const { register, setValue, handleSubmit, watch } = useForm<HttpToolsType>({
     defaultValues: {
@@ -259,10 +256,17 @@ const SchemaConfigModal = ({
   );
   const { runAsync: onUpdateHttpTool, loading: isUpdatingHttpTool } = useRequest(
     async (data: HttpToolsType) => {
+      if (isUnsupportedConfig) {
+        toast({
+          title: t('app:http_toolset_unsupported_edit_tips'),
+          status: 'warning'
+        });
+        return false;
+      }
       const apiData = await str2OpenApiSchema(data.apiSchemaStr || '');
       const toolList = await pathData2ToolList(apiData.pathData);
 
-      return putUpdateHttpTool({
+      await putUpdateHttpTool({
         appId: appDetail._id,
         baseUrl: apiData.serverPath,
         toolList,
@@ -270,9 +274,11 @@ const SchemaConfigModal = ({
         headerSecret: data.headerSecret || {},
         customHeaders: data.customHeaders || '{}'
       });
+      return true;
     },
     {
-      onSuccess: () => {
+      onSuccess: (updated) => {
+        if (!updated) return;
         toast({
           title: t('common:update_success'),
           status: 'success'
@@ -350,7 +356,9 @@ const SchemaConfigModal = ({
             {t('common:Close')}
           </Button>
           <Button
-            isDisabled={isWorkflowNodeConfig ? !apiSchemaUrl.trim() : !apiSchemaStr}
+            isDisabled={
+              isWorkflowNodeConfig ? !apiSchemaUrl.trim() : isUnsupportedConfig || !apiSchemaStr
+            }
             onClick={handleSubmit((data) =>
               isWorkflowNodeConfig ? onSaveWorkflowConfig(data) : onUpdateHttpTool(data)
             )}

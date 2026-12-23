@@ -32,6 +32,9 @@ export const DatasetTrainingPath: OpenAPIPath = {
       responses: {
         200: {
           description: '更新成功'
+        },
+        409: {
+          description: '知识库正在准备索引重建，请在准备完成后重试'
         }
       }
     }

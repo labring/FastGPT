@@ -8,12 +8,16 @@ import {
   normalizeDatasetIdList,
   normalizeDatasetSelectValue
 } from '../../../common/workflow/input';
-import type { SelectedToolItemType } from './type';
+import type { AppFormEditFormType, SelectedToolItemType } from './type';
+import { ReasoningEffortLevelReadSchema } from '../../ai/model/schema';
+import type { ReasoningEffort } from '../../ai/llm/type';
 import { AgentToolInputModeEnum } from '../tool/constants';
 import { isSecretValueConfigured } from '../../../common/secret/utils';
 import { SecretRefValueSchema } from '../../../common/secret/type';
 import { normalizeToolInputValue } from '../tool/systemTool/codec';
 import { SystemToolSecretInputTypeEnum } from '../tool/systemTool/constants';
+import { isUnconfiguredSystemToolInputConfig } from '../tool/systemTool/secret';
+import { isTeamPluginSource } from '../tool/utils';
 import { PluginStatusEnum } from '../../plugin/type';
 
 const formRenderTypesMap: Record<string, boolean> = {
@@ -581,18 +585,42 @@ const hasConfiguredValue = (value: unknown): boolean => {
  */
 export const isToolInputValueConfigured = ({
   input,
-  value = input.value
+  value = input.value,
+  hasSystemSecret,
+  allowOptionalUnconfiguredSecret = false
 }: {
   input: Pick<
     FlowNodeInputItemType,
     'key' | 'renderTypeList' | 'selectedType' | 'value' | 'defaultValue' | 'inputList'
   >;
   value?: FlowNodeInputItemType['value'];
+  /** 传入 false 表示系统密钥未配置或已被管理员清除，绑定 type=system 应回退未激活态。 */
+  hasSystemSecret?: boolean;
+  /** 运行时注册场景允许仅含可选密钥字段的显式未激活工具继续暴露给模型。 */
+  allowOptionalUnconfiguredSecret?: boolean;
 }) => {
   const configuredValue = value ?? input.defaultValue;
   if (input.key === NodeInputKeyEnum.systemInputConfig && isRecord(configuredValue)) {
-    // 平台托管优先，旧数据残留的空 value 表不影响已激活状态。
-    if (configuredValue.type === SystemToolSecretInputTypeEnum.system) return true;
+    if (isUnconfiguredSystemToolInputConfig(configuredValue)) {
+      if (
+        allowOptionalUnconfiguredSecret &&
+        Array.isArray(input.inputList) &&
+        !input.inputList.some((config) => config.required === true)
+      ) {
+        return true;
+      }
+      return false;
+    }
+    // 平台托管优先，旧数据残留的空 value 表不影响已激活状态；若明确无系统密钥则回到未激活。
+    if (configuredValue.type === SystemToolSecretInputTypeEnum.system) {
+      return hasSystemSecret !== false;
+    }
+    // 托管命名密钥（个人/团队共享）：静态结构校验要求存在非空 secretId，是否存在或满足版本必填项由后端列表状态进一步校验。
+    if (configuredValue.type === SystemToolSecretInputTypeEnum.team) {
+      return (
+        typeof configuredValue.secretId === 'string' && configuredValue.secretId.trim().length > 0
+      );
+    }
 
     const configValue = configuredValue.value;
     if (!isRecord(configValue)) return false;
@@ -721,11 +749,15 @@ export const checkNeedsUserConfiguration = (toolTemplate: {
  * AI 生成字段不要求开发者填写；手动必填项、默认值和密钥激活沿用同一套配置规则。
  */
 export const getToolConfigStatus = ({
-  tool
+  tool,
+  allowOptionalUnconfiguredSecret = false
 }: {
   tool: {
     inputs?: FlowNodeTemplateType['inputs'];
+    hasSystemSecret?: boolean;
+    source?: string;
   };
+  allowOptionalUnconfiguredSecret?: boolean;
 }): {
   needConfig: boolean;
   status: 'noConfig' | 'waitingForConfig' | 'configured';
@@ -765,8 +797,13 @@ export const getToolConfigStatus = ({
   });
 
   // Check if all required fields are filled
+  const effectiveHasSystemSecret = isTeamPluginSource(tool.source) ? false : tool.hasSystemSecret;
   const allConfigured = configInputs.every((input) => {
-    return isToolInputValueConfigured({ input });
+    return isToolInputValueConfigured({
+      input,
+      hasSystemSecret: effectiveHasSystemSecret,
+      allowOptionalUnconfiguredSecret
+    });
   });
 
   return {
@@ -777,9 +814,92 @@ export const getToolConfigStatus = ({
 
 /** 先检查工具资源有效性，再推导配置完整性，供卡片、提示词和运行/发布校验共用。 */
 export const getAgentToolRuntimeStatus = (
-  tool: Pick<FlowNodeTemplateType, 'inputs' | 'status' | 'pluginData'>
+  tool: Pick<
+    FlowNodeTemplateType,
+    'inputs' | 'status' | 'pluginData' | 'hasSystemSecret' | 'source'
+  >,
+  options?: { allowOptionalUnconfiguredSecret?: boolean }
 ) => {
   if (tool.pluginData?.error) return 'invalid';
   if ((tool.status ?? tool.pluginData?.status) === PluginStatusEnum.Offline) return 'offline';
-  return getToolConfigStatus({ tool }).status;
+  return getToolConfigStatus({ tool, ...options }).status;
+};
+
+/**
+ * 拆解工作流节点中的思考等级：
+ * - `aiChatReasoningEffort` 始终为当前版本可展示的合法等级、`null`（跟随模型默认）或 `undefined`；
+ * - `rawAiChatReasoningEffort` 仅在持久化值为当前版本不认识的非空字符串（如未来等级 `'max'`）时保留原值，
+ *   确保用户仅编辑其他字段或触发离开自动保存时不会静默清空。
+ */
+export const splitPersistedReasoningEffort = (
+  rawValue: unknown
+): {
+  aiChatReasoningEffort: ReasoningEffort | undefined;
+  rawAiChatReasoningEffort?: string;
+} => {
+  const aiChatReasoningEffort = ReasoningEffortLevelReadSchema.parse(rawValue);
+  if (
+    aiChatReasoningEffort === undefined &&
+    typeof rawValue === 'string' &&
+    rawValue.trim().length > 0
+  ) {
+    return {
+      aiChatReasoningEffort: undefined,
+      rawAiChatReasoningEffort: rawValue
+    };
+  }
+  return { aiChatReasoningEffort };
+};
+
+/**
+ * 解析写回工作流节点时的思考等级：
+ * 用户显式设置合法等级或 `null`（跟随模型默认）时优先使用当前值；未显式修改（`undefined`）时回落到保留的原始未知等级。
+ */
+export const resolvePersistedReasoningEffort = (
+  aiSettings: Pick<
+    AppFormEditFormType['aiSettings'],
+    NodeInputKeyEnum.aiChatReasoningEffort | 'rawAiChatReasoningEffort'
+  >
+): ReasoningEffort | string | undefined => {
+  if (aiSettings.aiChatReasoningEffort !== undefined) {
+    return aiSettings.aiChatReasoningEffort;
+  }
+  return typeof aiSettings.rawAiChatReasoningEffort === 'string' &&
+    aiSettings.rawAiChatReasoningEffort.trim().length > 0
+    ? aiSettings.rawAiChatReasoningEffort
+    : undefined;
+};
+
+/**
+ * 将简单应用编辑器表单序列化为公开导出/复制对象：
+ * 若存在未改动的保留原始思考等级（如 `'max'`），恢复到公开字段 `aiChatReasoningEffort` 并剥离内部键 `rawAiChatReasoningEffort`。
+ */
+export const serializeAppFormForExport = (appForm: AppFormEditFormType) => {
+  const { rawAiChatReasoningEffort, ...publicAiSettings } = appForm.aiSettings;
+  const exportedReasoningEffort = resolvePersistedReasoningEffort({
+    aiChatReasoningEffort: publicAiSettings.aiChatReasoningEffort,
+    rawAiChatReasoningEffort
+  });
+
+  return {
+    ...appForm,
+    aiSettings: {
+      ...publicAiSettings,
+      ...(exportedReasoningEffort !== undefined
+        ? { [NodeInputKeyEnum.aiChatReasoningEffort]: exportedReasoningEffort }
+        : {})
+    }
+  };
+};
+
+/** 合并模型参数配置面板提交的改动：仅当用户显式修改思考等级（合法等级或 `null`）时清除保留的原始未知等级。 */
+export const mergeAiSettingsFromModal = (
+  current: AppFormEditFormType['aiSettings'],
+  patch: Partial<AppFormEditFormType['aiSettings']>
+): AppFormEditFormType['aiSettings'] => {
+  const next: AppFormEditFormType['aiSettings'] = { ...current, ...patch };
+  if (patch.aiChatReasoningEffort !== undefined) {
+    delete next.rawAiChatReasoningEffort;
+  }
+  return next;
 };

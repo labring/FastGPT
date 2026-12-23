@@ -16,7 +16,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
+import { rekeyAfterPasswordChange } from '@fastgpt/service/support/user/session/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import {
   IssuedSessionCredentialsSchema,
@@ -47,17 +47,16 @@ async function handler(
     // 开启 SSO 禁用密码策略后，受限 SSO 用户不允许继续维护平台密码。
     const user = await injectRepo(UserRepoToken).findUsernameById({ id: userId });
     if (!user) throw new Error('Failed to update password');
-    await assertUserPasswordAvailable(user.username);
+    await assertUserPasswordAvailable(user.username, { userId: String(user._id) });
 
-    await updatePassword({
+    const passwordUpdateTime = await updatePassword({
       sessionId: body.passwordChangeSession,
       userId,
       loginSessionId: sessionId,
       newPassword: body.newPsw
     });
 
-    await delUserAllSession(userId, [sessionId]);
-    const credentials = await rekeyUserSession({ sessionId });
+    const credentials = await rekeyAfterPasswordChange({ userId, sessionId, passwordUpdateTime });
     setCookie({ res, credentials, req });
     return credentials;
   });

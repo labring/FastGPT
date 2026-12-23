@@ -5,16 +5,34 @@ import {
   migrateLegacyHttpToolInputDefaultMode,
   migrateLegacyWorkflowToolInputDefaultMode
 } from './input';
+import { migrateLegacyWorkflowStructureData } from './structure';
+import { isPlainRecord } from '../../../../common/system/utils';
 import { migrateSystemConfigToChatConfig } from './systemConfig';
-import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../node/constant';
-import { NodeInputKeyEnum, NodeOutputKeyEnum, WorkflowIOValueTypeEnum } from '../../constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum,
+  FlowNodeTypeEnum,
+  workflowSystemVariables
+} from '../../node/constant';
+import {
+  NodeInputKeyEnum,
+  NodeOutputKeyEnum,
+  VARIABLE_NODE_ID,
+  WorkflowIOValueTypeEnum
+} from '../../constants';
 import { StoreSecretValueTypeSchema } from '../../../../common/secret/type';
 import { migrateSecretStoreToCurrent, migrateWorkflowSecretValues } from '../secret';
 import { getElseIFLabel } from '../../../../common/workflow/condition';
 import {
+  areWorkflowNodesInSameScope,
   getHandleId,
+  getWorkflowReferenceSourceNodes,
+  isWorkflowReferenceEdgeValid,
+  isWorkflowErrorBranchReachable,
+  isWorkflowReferenceItem,
   isValidReferenceValueFormat,
-  nodeInputIsReference
+  nodeInputIsReference,
+  filterSelectableWorkflowNodeOutputs
 } from '../../../../common/workflow/reference';
 
 // 这些旧插件没有持久化 catchError，但当前运行时需要显式开启错误分支。
@@ -29,7 +47,10 @@ const legacyCatchErrorPluginIds = new Set([
 ]);
 
 /** 将画布层曾承担的结构兼容集中到 migration。 */
-const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): CanonicalWorkflowData => {
+const migrateLegacyCanvasStructure = (
+  workflow: CanonicalWorkflowData,
+  startFiles?: { startId: string; chatIds: Set<string>; upload: boolean }
+): CanonicalWorkflowData => {
   const branchHandleMap = new Map<string, string>();
   const catchErrorNodeIds = new Set<string>();
   const nodes = workflow.nodes.map((node) => {
@@ -122,14 +143,22 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       ) {
         // 旧 Dataset Search 复用了 userChatInput；当前使用数组输入，展示 label 由画布 hydration 从模板补齐。
         const isReferenceValue = isValidReferenceValueFormat(input.value);
+        // 改名时保留通用迁移已确认的工具默认来源。已有搜索词、默认值或引用仍按原规则迁移。
+        const useAgentDefault =
+          input.selectedType === FlowNodeInputTypeEnum.agentGenerated &&
+          input.defaultToAgentGenerated === true &&
+          input.defaultValue === undefined &&
+          (input.value === undefined || (Array.isArray(input.value) && input.value.length === 0));
         return {
           ...input,
           key: NodeInputKeyEnum.datasetSearchInput,
           value: isReferenceValue ? [input.value] : input.value,
           valueType: WorkflowIOValueTypeEnum.arrayString,
-          selectedType: isReferenceValue
-            ? FlowNodeInputTypeEnum.reference
-            : FlowNodeInputTypeEnum.input
+          selectedType: useAgentDefault
+            ? FlowNodeInputTypeEnum.agentGenerated
+            : isReferenceValue
+              ? FlowNodeInputTypeEnum.reference
+              : FlowNodeInputTypeEnum.input
         };
       }
 
@@ -194,6 +223,115 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       });
   });
 
+  // 分支端口和异常边已确定，普通输出和异常输出共用同一组有效入边。
+  const buildReferenceGraph = () => {
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    const parentByNodeId = new Map<string, string>();
+    const incoming = new Map<string, typeof edges>();
+    for (const node of nodes) {
+      if (node.parentNodeId) parentByNodeId.set(node.nodeId, node.parentNodeId);
+    }
+    for (const edge of edges) {
+      if (
+        !isWorkflowReferenceEdgeValid({
+          source: byId.get(edge.source),
+          target: byId.get(edge.target),
+          sourceHandle: edge.sourceHandle
+        })
+      )
+        continue;
+      const list = incoming.get(edge.target) ?? [];
+      list.push(edge);
+      incoming.set(edge.target, list);
+    }
+    const getIncomingEdges = (id: string) => incoming.get(id) ?? [];
+    const getSources = (nodeId: string) =>
+      byId.size !== nodes.length
+        ? []
+        : getWorkflowReferenceSourceNodes({
+            nodeId,
+            getNodeById: (id) => byId.get(id),
+            getIncomingEdges
+          });
+    return { parentByNodeId, getIncomingEdges, getSources };
+  };
+  let referenceGraph: ReturnType<typeof buildReferenceGraph> | undefined;
+
+  /** 4.14.11 以前按元组首项区分手填和引用。仅为已声明的字符串变量恢复无歧义的来源。 */
+  const migrateVariableUpdates = (nodeId: string, updates: unknown[]) => {
+    let sources: CanonicalWorkflowData['nodes'] | undefined;
+    return updates.map((item: unknown) => {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        'renderType' in item ||
+        !('valueType' in item) ||
+        item.valueType !== WorkflowIOValueTypeEnum.string ||
+        !('variable' in item) ||
+        !isWorkflowReferenceItem(item.variable) ||
+        item.variable[0] !== VARIABLE_NODE_ID ||
+        !('value' in item) ||
+        !Array.isArray(item.value) ||
+        item.value.length !== 2
+      ) {
+        return item;
+      }
+
+      const [, key] = item.variable;
+      // 编辑器和运行时由系统变量覆盖同名应用变量，不能依据被覆盖的声明推断赋值模式。
+      if (workflowSystemVariables.some((variable) => variable.key === key)) return item;
+      const variables = workflow.chatConfig.variables?.filter((variable) => variable.key === key);
+      if (variables?.length !== 1 || variables[0].valueType !== item.valueType) return item;
+
+      const [sourceId, outputId] = item.value;
+      if (sourceId === '' && typeof outputId === 'string' && outputId !== '') {
+        return { ...item, renderType: FlowNodeInputTypeEnum.input };
+      }
+      if (!isWorkflowReferenceItem(item.value)) return item;
+
+      // 仅旧引用需要遍历图。沿用编辑器的可见范围，跳过失效端口和类型不明的输出。
+      const graph = (referenceGraph ??= buildReferenceGraph());
+      sources ??= graph.getSources(nodeId);
+      const source = sources.find((source) => source.nodeId === sourceId);
+      if (!source) return item;
+      const outputs = source.outputs.filter((output) => output.id === outputId);
+      if (outputs.length !== 1 || outputs[0].valueType !== item.valueType) return item;
+      if (!filterSelectableWorkflowNodeOutputs({ outputs, catchError: source.catchError }).length)
+        return item;
+      if (
+        outputs[0].type === FlowNodeOutputTypeEnum.error &&
+        !isWorkflowErrorBranchReachable({
+          sourceNodeId: source.nodeId,
+          targetNodeId: nodeId,
+          parentByNodeId: graph.parentByNodeId,
+          getIncomingEdges: graph.getIncomingEdges
+        })
+      )
+        return item;
+      return { ...item, renderType: FlowNodeInputTypeEnum.reference };
+    });
+  };
+
+  for (const node of nodes) {
+    if (startFiles?.chatIds.has(node.nodeId)) {
+      const graph = (referenceGraph ??= buildReferenceGraph());
+      const start = graph
+        .getSources(node.nodeId)
+        .find((source) => source.nodeId === startFiles.startId);
+      const input = node.inputs.find((input) => input.key === NodeInputKeyEnum.fileUrlList);
+      if (start && input && areWorkflowNodesInSameScope(start, node)) {
+        // 清空绑定会同时停用历史附件解析。JSON 文本保留绑定且运行时求值为 []。
+        if (startFiles.upload) input.selectedType = FlowNodeInputTypeEnum.reference;
+        else input.value = '[]';
+      }
+    }
+    if (node.flowNodeType !== FlowNodeTypeEnum.variableUpdate) continue;
+    for (const input of node.inputs) {
+      if (input.key === NodeInputKeyEnum.updateList && Array.isArray(input.value)) {
+        input.value = migrateVariableUpdates(node.nodeId, input.value);
+      }
+    }
+  }
   return { ...workflow, nodes, edges };
 };
 /**
@@ -201,10 +339,16 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
  * Agent 工具缺失 inputs 的补全由上层统一入口通过 resolver 处理。
  */
 export const migrateLegacyWorkflowStructureToCurrent = (
-  input: LegacyWorkflowDataInput
+  input: LegacyWorkflowDataInput,
+  sourceVersion?: string
 ): CanonicalWorkflowData => {
   // 先把输入收敛到只允许历史字段的边界，避免后续迁移函数处理任意脏数据。
-  const legacy = LegacyWorkflowDataSchema.parse(migrateWorkflowSecretValues(input));
+  const normalized = migrateLegacyWorkflowStructureData({
+    nodes: input.nodes,
+    edges: input.edges,
+    chatConfig: input.chatConfig
+  });
+  const legacy = LegacyWorkflowDataSchema.parse(migrateWorkflowSecretValues(normalized));
   // 废弃的系统配置节点需要先合并到 chatConfig，再从画布中移除。
   const workflow = migrateSystemConfigToChatConfig(legacy);
   // 工具节点由 selectedTools 边识别，后续输入迁移需要据此决定默认来源。
@@ -213,6 +357,92 @@ export const migrateLegacyWorkflowStructureToCurrent = (
       .filter((edge) => edge.targetHandle === NodeOutputKeyEnum.selectedTools)
       .map((edge) => edge.target)
   );
+
+  /** 4.14.6 连线会在手填模式写入开始节点引用，运行时仍解析元组。4.15.0 已按模式取值。 */
+  const getLegacyStartFileBindings = () => {
+    if (sourceVersion !== '4.14.6') return;
+
+    // 通用清洗会补空输出、id 和 static 类型。只采信导入包明确声明的输出。
+    const records = input.nodes.filter(isPlainRecord);
+    const starts = records.filter((node) => node.flowNodeType === FlowNodeTypeEnum.workflowStart);
+    if (starts.length !== 1) return;
+    const { nodeId: startId, outputs } = starts[0];
+    if (
+      typeof startId !== 'string' ||
+      startId === VARIABLE_NODE_ID ||
+      !Array.isArray(outputs) ||
+      !outputs.every(isPlainRecord)
+    )
+      return;
+    const files = outputs.filter(
+      (output) =>
+        output.id === NodeOutputKeyEnum.userFiles || output.key === NodeOutputKeyEnum.userFiles
+    );
+    const config = workflow.chatConfig.fileSelectConfig;
+    const upload = config?.canSelectFile === true || config?.canSelectImg === true;
+    if (upload) {
+      const [file] = files;
+      if (
+        files.length !== 1 ||
+        file.id !== NodeOutputKeyEnum.userFiles ||
+        file.key !== NodeOutputKeyEnum.userFiles ||
+        file.type !== FlowNodeOutputTypeEnum.static ||
+        file.valueType !== WorkflowIOValueTypeEnum.arrayString ||
+        file.invalid
+      )
+        return;
+    } else if (files.length) return;
+
+    // 在输入下标被移除前识别旧控件。显式选择、工具参数和手填内容沿用既有转换。
+    const chatIds = new Set<string>();
+    for (const node of records) {
+      if (
+        node.flowNodeType !== FlowNodeTypeEnum.chatNode ||
+        typeof node.nodeId !== 'string' ||
+        toolNodeIds.has(node.nodeId) ||
+        !Array.isArray(node.inputs)
+      )
+        continue;
+      const inputs = node.inputs
+        .filter(isPlainRecord)
+        .filter((input) => input.key === NodeInputKeyEnum.fileUrlList);
+      if (inputs.length !== 1) continue;
+      const [file] = inputs;
+      const { renderTypeList, value } = file;
+      if (
+        file.valueType !== WorkflowIOValueTypeEnum.arrayString ||
+        file.required ||
+        file.canEdit ||
+        file.defaultValue !== undefined ||
+        file.isToolParam ||
+        file.defaultToAgentGenerated ||
+        file.toolDescription ||
+        file.customJsonSchema
+      )
+        continue;
+      if (
+        file.selectedType === undefined &&
+        file.selectedTypeIndex === 1 &&
+        Array.isArray(renderTypeList) &&
+        renderTypeList.length === 2 &&
+        renderTypeList[0] === FlowNodeInputTypeEnum.reference &&
+        renderTypeList[1] === FlowNodeInputTypeEnum.input &&
+        Array.isArray(value) &&
+        value.length === 1 &&
+        isWorkflowReferenceItem(value[0]) &&
+        value[0][0] === startId &&
+        value[0][1] === NodeOutputKeyEnum.userFiles
+      ) {
+        chatIds.add(node.nodeId);
+      }
+    }
+    for (const edge of workflow.edges) {
+      if (edge.sourceHandle === NodeOutputKeyEnum.selectedTools) chatIds.delete(edge.target);
+    }
+    return { startId, chatIds, upload };
+  };
+  const startFiles = getLegacyStartFileBindings();
+
   const migrated = {
     ...workflow,
     nodes: workflow.nodes.map((node) => {
@@ -224,6 +454,10 @@ export const migrateLegacyWorkflowStructureToCurrent = (
           !!node.toolConfig?.systemTool ||
           !!node.pluginId?.startsWith('systemTool-') ||
           !!node.pluginId?.startsWith('commercial-'));
+      const hasSingleChildHistory =
+        !isTool &&
+        node.flowNodeType === FlowNodeTypeEnum.appModule &&
+        node.inputs.filter(({ key }) => key === NodeInputKeyEnum.history).length === 1;
       const inputs = node.inputs.map((input) => {
         const sourceInput = (() => {
           // toolParams 的全部输入均由 Agent 工具调用生成。
@@ -233,6 +467,25 @@ export const migrateLegacyWorkflowStructureToCurrent = (
               defaultToAgentGenerated: true,
               selectedType: FlowNodeInputTypeEnum.agentGenerated
             };
+          }
+
+          // 旧子应用未保存控件时，数字默认值会掩盖已有的系统历史引用。保留显式选择和工具参数。
+          if (
+            hasSingleChildHistory &&
+            input.key === NodeInputKeyEnum.history &&
+            input.valueType === WorkflowIOValueTypeEnum.chatHistory &&
+            input.selectedType === undefined &&
+            input.selectedTypeIndex === undefined &&
+            input.isToolParam !== true &&
+            input.defaultToAgentGenerated !== true &&
+            input.renderTypeList?.[0] === FlowNodeInputTypeEnum.numberInput &&
+            input.renderTypeList.includes(FlowNodeInputTypeEnum.reference) &&
+            isWorkflowReferenceItem(input.value) &&
+            input.value[0] === VARIABLE_NODE_ID &&
+            input.value[1] === 'histories' &&
+            !workflow.chatConfig.variables?.some((variable) => variable.key === 'histories')
+          ) {
+            return { ...input, selectedType: FlowNodeInputTypeEnum.reference };
           }
 
           // HTTP 468 的旧默认模式规则与普通工作流输入不同，先单独恢复再做通用归一。
@@ -295,6 +548,6 @@ export const migrateLegacyWorkflowStructureToCurrent = (
 
   // 所有历史规则完成后再做 canonical 校验，保证调用方只拿到当前结构。
   return CanonicalWorkflowDataSchema.parse(
-    migrateLegacyCanvasStructure(migrated as CanonicalWorkflowData)
+    migrateLegacyCanvasStructure(migrated as CanonicalWorkflowData, startFiles)
   );
 };

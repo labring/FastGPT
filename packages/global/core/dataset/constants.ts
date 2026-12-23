@@ -1,4 +1,11 @@
 import { i18nT } from '../../common/i18n/utils';
+import type { DatasetModelSlot } from '../ai/model/issue';
+
+export const datasetModelSlots = {
+  agent: 'agentModelId',
+  vlm: 'vlmModelId',
+  embedding: 'vectorModelId'
+} as const satisfies Record<DatasetModelSlot, string>;
 
 /* ------------ dataset -------------- */
 export enum DatasetTypeEnum {
@@ -53,6 +60,9 @@ export const ApiDatasetTypeMap: Record<
     courseUrl: '/guide/dataset/third-party/dingtalk_dataset'
   }
 };
+/** 知识库定时同步周期，Mongo 计划和 BullMQ 调度使用同一个间隔。 */
+export const datasetSyncIntervalMs = 24 * 60 * 60 * 1000;
+
 export const DatasetTypeMap: Record<
   `${DatasetTypeEnum}`,
   {

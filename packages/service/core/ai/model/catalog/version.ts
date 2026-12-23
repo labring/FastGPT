@@ -1,4 +1,5 @@
 import type { AIModelCatalogScope } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { systemVersionCache } from '@fastgpt/dal/redis/caches';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { SystemCacheKeyEnum } from '../../../../common/cache/type';
@@ -17,12 +18,12 @@ const flushingRefreshes = new Map<string, Promise<void>>();
 const mutationListeners = new Set<CatalogVersionMutationListener>();
 
 const getScopeKey = (scope: AIModelCatalogScope) =>
-  scope.scope === ModelScopeEnum.system ? 'system' : `team:${scope.teamId}`;
+  scope.scope === ModelScopeEnum.system ? 'system' : `team:${normalizeEntityId(scope.teamId)}`;
 
 const getVersionCacheArgs = (scope: AIModelCatalogScope) =>
   scope.scope === ModelScopeEnum.system
     ? { key: SystemCacheKeyEnum.aiModelCatalog }
-    : { key: SystemCacheKeyEnum.aiModelCatalog, id: scope.teamId };
+    : { key: SystemCacheKeyEnum.aiModelCatalog, id: normalizeEntityId(scope.teamId) };
 
 const getCatalogLogger = (scope: AIModelCatalogScope) =>
   getLogger(

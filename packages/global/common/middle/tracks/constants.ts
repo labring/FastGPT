@@ -34,8 +34,9 @@ export const TrackEnum = {
   freeAccountCleanup: 'freeAccountCleanup',
   auditLogCleanup: 'auditLogCleanup',
   chatHistoryCleanup: 'chatHistoryCleanup',
-  /** @deprecated Legacy Sandbox archive event. Use userSandboxMigration instead. */
+  /** @deprecated Legacy Sandbox archive event. */
   sandboxArchive: 'sandboxArchive',
+  /** @deprecated v4.18.0 Sandbox migration event (migration retired in v4.19.0). */
   userSandboxMigration: 'userSandboxMigration',
 
   // Workflow Builder 服务端链路事件，不接受客户端上报。

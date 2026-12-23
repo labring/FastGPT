@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { MyLLMModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
 import {
@@ -42,9 +42,8 @@ const makeModel = (modelId: string, vision = false): MyLLMModelItemType => ({
   name: modelId,
   provider: 'p',
   type: ModelTypeEnum.llm,
-  scope: 'system',
+  scope: ModelScopeEnum.system,
   isActive: true,
-  isCustom: false,
   config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 2000, vision }
 });
 const models = [
@@ -84,18 +83,17 @@ describe('getWorkflowModelCheckData', () => {
         nodes: [
           {
             data: {
-              id: 'agent',
-              nodeId: 'agent',
-              name: 'Agent',
               flowNodeType: FlowNodeTypeEnum.agent,
               inputs: [
                 {
                   key: NodeInputKeyEnum.aiModelId,
+                  label: 'model',
                   value: '{{selectedModel}}',
                   renderTypeList: [FlowNodeInputTypeEnum.hidden]
                 },
                 {
                   key: NodeInputKeyEnum.datasetParams,
+                  label: 'datasetParams',
                   renderTypeList: [FlowNodeInputTypeEnum.hidden],
                   value: {
                     datasets: [{ datasetId: 'dataset-id' }],
@@ -109,13 +107,13 @@ describe('getWorkflowModelCheckData', () => {
                   ? [
                       {
                         key: 'customModel',
+                        label: 'customModel',
                         value: staticModelId,
                         renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
                       }
                     ]
                   : [])
-              ],
-              outputs: []
+              ]
             }
           }
         ],
@@ -138,6 +136,63 @@ describe('getWorkflowModelCheckData', () => {
       }
     }
   );
+
+  it('loads autoRerankStatus only when a node statically binds multiple embedding models without explicit rerank', async () => {
+    mocks.catalog.mockResolvedValueOnce({
+      version: 'v1-auto-rerank',
+      data: {
+        models,
+        providers: [],
+        defaultModelIds: { llm: 'system' },
+        autoRerankStatus: 'unconfigured'
+      }
+    });
+
+    const data = await getWorkflowModelCheckData({
+      appId: 'app-1',
+      nodes: [
+        {
+          data: {
+            flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.datasetSelectList,
+                label: 'datasets',
+                renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+                value: [
+                  { datasetId: 'ds-a', vectorModel: { modelId: 'embed-a', model: 'bge-m3' } },
+                  {
+                    datasetId: 'ds-b',
+                    vectorModel: { modelId: 'embed-b', model: 'text-embedding-3' }
+                  }
+                ]
+              },
+              {
+                key: NodeInputKeyEnum.datasetSearchMode,
+                label: 'searchMode',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: 'embedding'
+              },
+              {
+                key: NodeInputKeyEnum.datasetSearchUsingReRank,
+                label: 'usingReRank',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: false
+              }
+            ]
+          }
+        }
+      ]
+    });
+
+    expect(mocks.catalog).toHaveBeenCalledOnce();
+    expect(mocks.summary).not.toHaveBeenCalled();
+    expect(data).toEqual({
+      references: [],
+      defaultModelIds: {},
+      autoRerankStatus: 'unconfigured'
+    });
+  });
 });
 
 describe('getModelSummary', () => {
@@ -324,7 +379,7 @@ describe('catalog consumers', () => {
     const teamModel: MyLLMModelItemType = {
       ...makeModel(systemModel.model),
       model: systemModel.model,
-      scope: 'team',
+      scope: ModelScopeEnum.team,
       tmbId: 'member'
     };
     mocks.catalog.mockResolvedValueOnce({
@@ -341,6 +396,7 @@ describe('catalog consumers', () => {
     )!.invalidCondition!;
     const legacyInput = {
       key: NodeInputKeyEnum.aiModel,
+      label: 'model',
       value: systemModel.model,
       renderTypeList: [FlowNodeInputTypeEnum.hidden]
     };

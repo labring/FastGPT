@@ -1,11 +1,16 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
 import { normalizeArrayResponse, normalizeListResponse } from '@/web/common/api/readBoundary';
-import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
+import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary';
+import {
+  normalizeDatasetDetail,
+  normalizeDatasetListItem,
+  normalizeSearchDatasetResponse
+} from '@/web/core/dataset/readBoundary';
 import type {
   GetPathProps,
   ParentTreePathItemType
 } from '@fastgpt/global/common/parentFolder/type';
-import type { DatasetItemType, DatasetSimpleItemType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
 import type {
   PostDatasetSyncParams,
   CreateDatasetBody,
@@ -44,12 +49,7 @@ export const getDatasets = async (data: GetDatasetListBody): Promise<GetDatasetL
       data,
       config: { maxQuantity: 1 }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
-        : {})
-    })
+    normalizeDatasetListItem
   );
 
 export const getDatasetsV2 = async (
@@ -65,12 +65,7 @@ export const getDatasetsV2 = async (
         cancelToken
       }
     }),
-    (item) => ({
-      ...item,
-      ...(item.sourceMember !== undefined
-        ? { sourceMember: normalizeSourceMember(item.sourceMember, 'dataset sourceMember') }
-        : {})
-    })
+    normalizeDatasetListItem
   );
 
 /**
@@ -79,16 +74,16 @@ export const getDatasetsV2 = async (
  */
 export const getAllDatasets = (data: GetDatasetListBody = {}) => getDatasets(data);
 
-export const getDatasetsByAppIdAndDatasetIds = (data: { appId: string; datasetIdList: string[] }) =>
-  POST<DatasetSimpleItemType[]>({ url: `/core/dataset/listByAppIdAndDatasetIds`, data });
-
-export const getDatasetPaths = (data: GetPathProps) => {
-  if (!data.sourceId) return Promise.resolve([]);
-  return GET<ParentTreePathItemType[]>({ url: '/core/dataset/paths', params: data });
+export const getDatasetPaths = async (data: GetPathProps): Promise<ParentTreePathItemType[]> => {
+  if (!data.sourceId) return [];
+  return normalizeArrayResponse(
+    await GET<ParentTreePathItemType[]>({ url: '/core/dataset/paths', params: data }),
+    (item) => normalizeFolderAccessModeItem(item, 'dataset path item')
+  );
 };
 
-export const getDatasetById = (id: string) =>
-  GET<DatasetItemType>({ url: `/core/dataset/detail?id=${id}` });
+export const getDatasetById = async (id: string): Promise<DatasetItemType> =>
+  normalizeDatasetDetail(await GET<DatasetItemType>({ url: `/core/dataset/detail?id=${id}` }));
 
 export const postCreateDataset = (data: CreateDatasetBody) =>
   POST<string>({ url: `/core/dataset/create`, data });
@@ -130,8 +125,7 @@ export const postChangeOwner = (data: ChangeDatasetOwnerBody) =>
 
 /* =========== collection permission switch ============ */
 /**
- * 开启知识库的数据集权限：服务端在同一请求内同步物化全部 collection 权限快照，
- * 物化成功后才置位开关，因此耗时较长且失败时开关保持关闭。
+ * 开启知识库的数据集权限：服务端分批生成全部文档权限，完成后才开启，中断由后台自动续跑。
  */
 export const postEnableCollectionPermission = (data: EnableCollectionPermissionBody) =>
   POST<EnableCollectionPermissionResponse>({
@@ -143,7 +137,7 @@ export const postEnableCollectionPermission = (data: EnableCollectionPermissionB
   });
 
 /**
- * 关闭知识库的数据集权限：服务端会删除全部 collection 协作者配置并重置为继承态，
+ * 关闭知识库的数据集权限：服务端先关闭再分批删除文档协作者配置并重置为继承态，
  * 属于不可回退的破坏性操作，调用方必须二次确认。
  */
 export const postDisableCollectionPermission = (data: DisableCollectionPermissionBody) =>
@@ -156,5 +150,7 @@ export const postDisableCollectionPermission = (data: DisableCollectionPermissio
   });
 
 /** 知识库页面使用统一搜索协议，旧搜索测试路由仅用于兼容已有调用。 */
-export const postDatasetSearch = (data: SearchDatasetBody) =>
-  POST<SearchDatasetResponse>({ url: '/core/dataset/search', data });
+export const postDatasetSearch = async (data: SearchDatasetBody): Promise<SearchDatasetResponse> =>
+  normalizeSearchDatasetResponse(
+    await POST<SearchDatasetResponse>({ url: '/core/dataset/search', data })
+  );

@@ -1,16 +1,12 @@
-import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
+import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import z from 'zod';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { UploadFileByBodySchema } from '../../contracts/type';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
 import { UploadExtensionRuleSchema } from '../../uploadPolicy/type';
 
-export const ChatS3SourceTypeSchema = z.enum(ChatSourceTypeEnum);
-export type ChatS3SourceType = z.infer<typeof ChatS3SourceTypeSchema>;
-
 export const ChatFileUploadSchema = z.object({
-  sourceType: ChatS3SourceTypeSchema,
+  sourceType: ChatSourceTypeSchema,
   sourceId: ObjectIdSchema,
   chatId: ChatIdSchema.nonempty(),
   uId: z.string().nonempty(),
@@ -28,7 +24,7 @@ export const ChatFileUploadSchema = z.object({
 export type CheckChatFileKeys = z.input<typeof ChatFileUploadSchema>;
 
 export const DelChatFileByPrefixSchema = z.object({
-  sourceType: ChatS3SourceTypeSchema,
+  sourceType: ChatSourceTypeSchema,
   sourceId: ObjectIdSchema,
   chatId: ChatIdSchema.nonempty().optional(),
   uId: z.string().nonempty().optional()
@@ -36,7 +32,7 @@ export const DelChatFileByPrefixSchema = z.object({
 export type DelChatFileByPrefixParams = z.input<typeof DelChatFileByPrefixSchema>;
 
 export const UploadChatFileSchema = z.object({
-  sourceType: ChatS3SourceTypeSchema,
+  sourceType: ChatSourceTypeSchema,
   sourceId: ObjectIdSchema,
   chatId: ChatIdSchema.nonempty(),
   uId: z.string().nonempty(),

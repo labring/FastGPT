@@ -12,6 +12,7 @@ import {
 import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { datasetQaTrainingService } from './qaService';
 import {
+  isPreparingDocument,
   findCollectionIdsWithRunnableDatasetIndex,
   pauseOwnedDatasetTrainingRun,
   pauseTeamActiveParseTrainingRuns,
@@ -284,6 +285,14 @@ export const resumeUnpaidDatasetTraining = async ({
   });
   const wake: string[] = [];
   for await (const document of paused) {
+    if (
+      await isPreparingDocument({
+        teamId: String(teamId),
+        datasetId: String(document.datasetId),
+        collectionId: String(document._id)
+      })
+    )
+      continue;
     // 校验本次读取到的暂停状态与 pausedAt，避免并发重暂停后被陈旧恢复误唤醒。
     const expectedStatus = isDatasetTrainingPausedStatus(document.training?.status)
       ? document.training.status

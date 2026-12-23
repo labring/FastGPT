@@ -1,5 +1,6 @@
 import z from 'zod';
 import { BoolSchema } from '../../../../../common/zod';
+import { fallbackEnum, strictEnum } from '../../../../../common/zod/enum';
 import {
   SystemToolChildDetailSchema,
   SystemToolDetailSchema,
@@ -7,10 +8,17 @@ import {
 } from '../../../../../core/app/tool/systemTool/type';
 import { SystemToolVersionSchema } from '../../../../../core/app/tool/systemTool/type/base';
 import {
-  TeamPluginInstallSourceSchema,
-  TeamPluginPolicyStatusSchema,
-  TeamPluginRegistrySourceSchema
+  TeamPluginInstallSourceReadSchema,
+  TeamPluginPolicyStatusEnum,
+  TeamPluginRegistrySourceReadSchema
 } from '../../../../../core/plugin/schema/type';
+
+/** 团队视角下插件策略状态读契约：平铺策略枚举与 `'system'`，避免 union 内 `.catch()` 吞掉 `'system'`。 */
+export const TeamPluginInstallStatusReadSchema = fallbackEnum([
+  TeamPluginPolicyStatusEnum.installed,
+  TeamPluginPolicyStatusEnum.deleted,
+  'system'
+] as const);
 
 /* ============================================================================
  * API: 获取团队插件列表
@@ -29,31 +37,32 @@ export const GetTeamSystemPluginListQuerySchema = z.object({
     example: false,
     description: '是否包含当前调试插件 source'
   }),
-  source: z.enum(['all', 'system', 'team']).optional().meta({
-    example: 'team',
-    description: '按插件注册来源筛选'
+  source: strictEnum(['all', 'system', 'team'] as const, {
+    reason: '团队插件列表来源筛选入参，非法筛选值须在 API 边界返回 400 而非静默放宽为全量'
   })
+    .optional()
+    .meta({
+      example: 'team',
+      description: '按插件注册来源筛选'
+    })
 });
 
 export type GetTeamSystemPluginListQueryType = z.infer<typeof GetTeamSystemPluginListQuerySchema>;
 
 export const TeamSystemPluginListItemSchema = SystemToolListItemSchema.extend({
   isPromoted: z.boolean().optional(),
-  registrySource: TeamPluginRegistrySourceSchema.optional().meta({
+  registrySource: TeamPluginRegistrySourceReadSchema.meta({
     example: 'team',
     description: '插件注册来源'
   }),
-  installSource: TeamPluginInstallSourceSchema.optional().meta({
+  installSource: TeamPluginInstallSourceReadSchema.meta({
     example: 'marketplace',
     description: '团队安装来源'
   }),
-  teamInstallStatus: z
-    .union([TeamPluginPolicyStatusSchema, z.literal('system')])
-    .optional()
-    .meta({
-      example: 'installed',
-      description: '当前团队视角下的插件策略状态'
-    }),
+  teamInstallStatus: TeamPluginInstallStatusReadSchema.optional().meta({
+    example: 'installed',
+    description: '当前团队视角下的插件策略状态'
+  }),
   confirmedPermissions: z
     .array(z.string())
     .optional()

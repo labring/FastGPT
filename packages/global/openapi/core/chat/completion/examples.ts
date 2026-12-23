@@ -416,16 +416,6 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
       ]
     },
     {
-      name: 'planStatus',
-      label: '计划生成状态',
-      description: '仅相关能力启用时发送；分别展示 generating 生成中和 updating 更新中。',
-      data: { planStatus: { status: 'generating' } },
-      variants: [
-        { label: '生成计划', data: { planStatus: { status: 'generating' } } },
-        { label: '更新计划', data: { planStatus: { status: 'updating' } } }
-      ]
-    },
-    {
       name: 'plan',
       label: 'Agent 计划',
       description: '使用 plan.planId 标识计划，steps[].id 标识步骤，步骤状态随运行更新。',
@@ -456,6 +446,52 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
           skillMdPath: '/skills/search/SKILL.md'
         }
       }
+    },
+    {
+      name: 'subAgentEvent',
+      label: '子 Agent 事件',
+      description:
+        '仅 detail=true 且开启运行状态时发送，按 toolCallPath 标识嵌套工具调用路径，透传 answer / fastAnswer / toolCall / toolParams / toolResponse / plan / skillCall 七类子事件。',
+      data: {
+        toolCallPath: ['call-subagent-1'],
+        event: 'answer',
+        responseValueId: 'sub-answer-1',
+        data: answerDelta('已检索到导演为新海诚。')
+      },
+      variants: [
+        {
+          label: '子 Agent 回答增量：answer',
+          data: {
+            toolCallPath: ['call-subagent-1'],
+            event: 'answer',
+            responseValueId: 'sub-answer-1',
+            data: answerDelta('已检索到导演为新海诚。')
+          }
+        },
+        {
+          label: '子 Agent 工具调用：toolCall',
+          data: {
+            toolCallPath: ['call-subagent-1'],
+            event: 'toolCall',
+            responseValueId: tool.id,
+            data: { tool }
+          }
+        },
+        {
+          label: '多层嵌套子 Agent 计划：plan',
+          data: {
+            toolCallPath: ['call-subagent-1', 'call-nested-2'],
+            event: 'plan',
+            data: {
+              plan: {
+                planId: 'sub-plan-1',
+                name: '核对演职员表',
+                steps: [{ id: 'step-1', name: '检索导演信息', status: 'in_progress' }]
+              }
+            }
+          }
+        }
+      ]
     },
     {
       name: 'sandboxStatus',

@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '../../string/entityId';
 import { ModelTypeEnum } from '../../../core/ai/constants';
 import { isSystemModel } from '../../../core/ai/model/utils';
 import type { AppChatConfigType } from '../../../core/app/type';
@@ -30,8 +31,12 @@ export const addModelNamesToWorkflow = ({
 }) => {
   const findModelName = ({ modelId, type }: { modelId: unknown; type: ModelTypeEnum }) => {
     if (typeof modelId !== 'string') return;
+    const normalizedModelId = normalizeEntityId(modelId);
     return models.find(
-      (item) => isSystemModel(item) && item.modelId === modelId && item.type === type
+      (item) =>
+        isSystemModel(item) &&
+        normalizeEntityId(item.modelId) === normalizedModelId &&
+        item.type === type
     )?.model;
   };
   const addConfigModelName = ({

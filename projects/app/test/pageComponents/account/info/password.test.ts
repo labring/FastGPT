@@ -9,8 +9,19 @@ describe('canManagePasswordFromAccountInfo', () => {
     expect(canManagePasswordFromAccountInfo({ username: 'root' })).toBe(true);
   });
 
-  it('does not expose password management for WeCom users', () => {
-    expect(canManagePasswordFromAccountInfo({ username: 'wecom-user' })).toBe(false);
+  it('relies on backend passwordAvailable for wecom-prefixed usernames so self-hosted WeCom SSO users are not misclassified', () => {
+    expect(
+      canManagePasswordFromAccountInfo({
+        username: 'wecom-user',
+        passwordAvailable: false
+      })
+    ).toBe(false);
+    expect(
+      canManagePasswordFromAccountInfo({
+        username: 'wecom-sso-user',
+        passwordAvailable: true
+      })
+    ).toBe(true);
   });
 
   it('exposes password management for regular accounts', () => {

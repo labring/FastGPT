@@ -26,11 +26,7 @@ import { useAgentSandboxCapability } from '../../hooks/useAgentSandboxCapability
 import { ChatAgentHelperTypeEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
-import {
-  getAgentToolSource,
-  getToolIdentityKey,
-  isSystemOrCommercialToolId
-} from '@fastgpt/global/core/app/tool/utils';
+import { getCanonicalKeyForTool } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
 import { isBuiltinPromptRefKey } from '@fastgpt/global/core/workflow/node/agent/promptRef/legacy';
 import { systemSubInfo } from '@fastgpt/global/core/workflow/node/agent/constants';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -43,7 +39,7 @@ import { AppContext } from '../../context';
 import { useChatTest } from '../../useChatTest';
 import type { Form2WorkflowFnType } from '../FormComponent/type';
 import { loadGeneratedTools } from './utils';
-import { checkAgentSandboxIssues } from '@/web/core/workflow/check/resource';
+import { checkAgentSandboxIssues } from '@fastgpt/workflow-core/validation/resource';
 import { WorkflowCheckIssueCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 
 type Props = {
@@ -193,14 +189,7 @@ const ChatTest = ({ appForm, setAppForm, setRenderEdit, form2WorkflowFn }: Props
   const chatAgentHelperMetadata = useMemo(
     () => ({
       systemPrompt: appForm.aiSettings.systemPrompt,
-      // 发送兼容键：同时兼容旧版固定 Pro 目录与新版 Pro V2 规范化解析，避免跨仓升级期拒收。
-      selectedTools: appForm.selectedTools.map((tool) => {
-        const source = getAgentToolSource(tool);
-        if (source) return getToolIdentityKey(tool.id, source);
-        return isSystemOrCommercialToolId(tool.id)
-          ? getToolIdentityKey(tool.id, 'system')
-          : tool.id;
-      }),
+      selectedTools: appForm.selectedTools.map((tool) => getCanonicalKeyForTool(tool) || tool.id),
       selectedDatasets: appForm.dataset.datasets.map((dataset) => dataset.datasetId),
       selectedAgentSkills: canUseSandbox ? appForm.selectedAgentSkills || [] : [],
       fileUpload: appForm.chatConfig.fileSelectConfig?.canSelectFile || false,

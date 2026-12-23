@@ -30,15 +30,21 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox
   createRuntimeOpenSandboxClient: mocks.createRuntimeOpenSandboxClient,
   disconnectSandbox: mocks.disconnectSandbox
 }));
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service', () => ({
-  buildVolumeConfig: (claimName: string) => ({
-    volumes: [{ name: 'workspace', pvc: { claimName }, mountPath: '/home/sandbox' }]
-  }),
-  ensureSessionVolume: mocks.ensureSessionVolume,
-  inspectSessionVolume: mocks.inspectSessionVolume,
-  resizeSessionVolume: mocks.resizeSessionVolume,
-  deleteSessionVolume: mocks.deleteSessionVolume
-}));
+vi.mock(
+  '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service')
+    >()),
+    buildVolumeConfig: (claimName: string) => ({
+      volumes: [{ name: 'workspace', pvc: { claimName }, mountPath: '/home/sandbox' }]
+    }),
+    ensureSessionVolume: mocks.ensureSessionVolume,
+    inspectSessionVolume: mocks.inspectSessionVolume,
+    resizeSessionVolume: mocks.resizeSessionVolume,
+    deleteSessionVolume: mocks.deleteSessionVolume
+  })
+);
 vi.mock('@fastgpt/service/core/ai/sandbox/application/ideAgent', () => ({
   getSandboxFilesystemUsage: mocks.getSandboxFilesystemUsage,
   invalidateIdeAgentPasswordCache: mocks.invalidateIdeAgentPasswordCache

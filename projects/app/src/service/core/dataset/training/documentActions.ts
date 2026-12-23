@@ -1,7 +1,15 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import {
+  lockDatasetCollectionForChunkWrite,
+  lockDatasetForIndexWrite
+} from '@fastgpt/service/core/dataset/training/orchestration';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { documentIndexTrainingModes } from '@fastgpt/dal/db/repos/datasetData/repo.type';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -16,7 +24,13 @@ import {
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
+import {
+  cleanupDatasetParseChunksByRun,
+  scheduleParseRawTextDeletion
+} from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   enqueueDatasetTrainingBatch,
@@ -24,6 +38,8 @@ import {
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { deleteDatasetData } from '@/service/core/dataset/data/data';
+
+const logger = getLogger(LogCategories.MODULE.DATASET.TRAINING);
 
 type TrainingScope = { teamId: string; datasetId: string; collectionId: string };
 
@@ -118,6 +134,7 @@ const retryDocumentTrainingItems = async ({
   const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return runInTransaction(
     async (tx) => {
+      await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
       const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
       const collection = await datasetCollectionRepo.lockTrainingForRetry({
         teamId: String(teamId),
@@ -128,10 +145,17 @@ const retryDocumentTrainingItems = async ({
         tx
       });
       if (!collection?.training) return false;
+      // 同步原地替换待清空窗口（clearBeforePromote=true）禁止在异常列表编辑历史失败分块，避免写入成功后被清旧抹除；
+      // 无编辑的重试（含失败态 parse 恢复重试）仍正常放行。
+      if (editFields && collection.training.parse?.clearBeforePromote) {
+        throw new ApiHttpError(409, 'Collection is currently syncing, please retry later');
+      }
 
+      // 带 parseRunId 的失败态代表已提交批次发生完整性损坏，严禁原地重试以免重复写入已转正数据。
       const retryParse =
         (!taskId || taskId.toLowerCase() === collectionId.toLowerCase()) &&
-        collection.training.parse?.status === 'error';
+        collection.training.parse?.status === 'error' &&
+        !collection.training.parse.parseRunId;
       if (retryParse) {
         await datasetCollectionRepo.retryTrainingParse({
           teamId: String(teamId),
@@ -233,7 +257,16 @@ const retryDocumentTrainingItems = async ({
       });
       return retryParse || dataModifiedCount > 0 || qaMatchedCount > 0;
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        S3TtlRepoToken
+      ],
+      timeoutScope: 'commit'
+    }
   );
 };
 
@@ -282,18 +315,13 @@ export const retryDatasetDocumentTrainingWork = async ({
 };
 
 /** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
-export const cancelDocumentTrainingTask = async (
+const executeCancelDocumentTrainingTask = async (
   { scope, taskId }: { scope: TrainingScope; taskId: string },
-  tx?: DbSession
+  tx: DbSession
 ): Promise<boolean> => {
-  if (!tx) {
-    return runInTransaction((tx) => cancelDocumentTrainingTask({ scope, taskId }, tx), {
-      dialect: 'mongo'
-    });
-  }
   const { teamId, datasetId, collectionId } = scope;
-  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  const datasetDataRepo = injectRepo(DatasetDataRepoToken);
   const cancelIndex = cancelParse
     ? null
     : await datasetDataRepo.findTrainingTaskById({
@@ -322,7 +350,23 @@ export const cancelDocumentTrainingTask = async (
     return false;
   }
 
-  const updated = await injectRepo(DatasetCollectionRepoToken).cancelTrainingTask({
+  // 排除重复取消后再加锁，以免刷新文档时间。取消解析仍允许退出同步清旧窗口。
+  if (cancelParse) {
+    await lockDatasetForIndexWrite({ teamId, datasetId }, tx);
+  } else {
+    await lockDatasetCollectionForChunkWrite({ ...scope, tx });
+  }
+  const datasetCollectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const parseAdmission = cancelParse
+    ? await datasetCollectionRepo.findTrainingAdmissionById({
+        id: String(collectionId),
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        tx
+      })
+    : null;
+
+  const updated = await datasetCollectionRepo.cancelTrainingTask({
     teamId: String(teamId),
     datasetId: String(datasetId),
     collectionId: String(collectionId),
@@ -330,6 +374,33 @@ export const cancelDocumentTrainingTask = async (
     tx
   });
   if (!updated) return false;
+
+  if (cancelParse) {
+    await scheduleParseRawTextDeletion({
+      key: parseAdmission?.training?.parse?.rawTextS3Key,
+      fileId: parseAdmission?.fileId,
+      datasetId: String(datasetId),
+      tx
+    });
+    const cancelledParseRunId = parseAdmission?.training?.parse?.parseRunId;
+    if (cancelledParseRunId) {
+      tx.afterCommit(() => {
+        // 仅按被取消的 parseRunId 清理暂存分块，避免取消后立即触发的新同步批次被整集合清理误删。
+        void cleanupDatasetParseChunksByRun({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          parseRunId: cancelledParseRunId
+        }).catch((error) => {
+          logger.warn('Failed to cleanup cancelled staged parse chunks', {
+            collectionId,
+            parseRunId: cancelledParseRunId,
+            error
+          });
+        });
+      });
+    }
+  }
 
   if (cancelIndex) {
     if (isInitialIndex) {
@@ -356,4 +427,29 @@ export const cancelDocumentTrainingTask = async (
   }
   await settleDatasetTrainingRoundAfterWrite(scope, tx);
   return true;
+};
+
+/** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
+export const cancelDocumentTrainingTask = async (
+  { scope, taskId }: { scope: TrainingScope; taskId: string },
+  tx?: DbSession
+): Promise<boolean> => {
+  if (tx) {
+    return executeCancelDocumentTrainingTask({ scope, taskId }, tx);
+  }
+  const { collectionId } = scope;
+  const cancelParse = taskId.toLowerCase() === collectionId.toLowerCase();
+  return runInTransaction(
+    (activeTx) => executeCancelDocumentTrainingTask({ scope, taskId }, activeTx),
+    {
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        ...(cancelParse ? [] : [VectorTaskRepoToken]),
+        S3TtlRepoToken
+      ]
+    }
+  );
 };

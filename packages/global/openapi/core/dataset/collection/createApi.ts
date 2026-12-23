@@ -10,6 +10,8 @@ import { ParentIdSchema } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { APIFileItemSchema } from '../../../../core/dataset/apiDataset/type';
 import { BoolSchema } from '../../../../common/zod';
+import { strictEnum } from '../../../../common/zod/enum';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 
 /* ============================================================================
  * 公共基础 Schema
@@ -64,6 +66,12 @@ export type CreateCollectionWithResultResponseType = z.infer<
   typeof CreateCollectionWithResultResponseSchema
 >;
 
+// 异步创建集合 Response Schema（仅返回集合 ID，不返回同步写入长度）
+export const CreateAsyncCollectionResponseSchema = z.object({
+  collectionId: ObjectIdSchema.meta({ description: '新创建的集合 ID' })
+});
+export type CreateAsyncCollectionResponseType = z.infer<typeof CreateAsyncCollectionResponseSchema>;
+
 /* ============================================================================
  * API: 创建集合（通用）
  * Route: POST /core/dataset/collection/create
@@ -72,9 +80,9 @@ export const CreateCollectionBodySchema = z.object({
   datasetId: z.string().meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.optional().meta({ description: '父级目录 ID' }),
   name: z.string().meta({ description: '集合名称' }),
-  type: z
-    .enum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual])
-    .meta({ description: '集合类型（folder: 文件夹，virtual: 手动集合）' }),
+  type: strictEnum([DatasetCollectionTypeEnum.folder, DatasetCollectionTypeEnum.virtual] as const, {
+    reason: '通用集合创建接口仅允许创建文件夹或手动集合，非法类型须返回 400'
+  }).meta({ description: '集合类型（folder: 文件夹，virtual: 手动集合）' }),
   tags: CollectionTagsInputSchema,
   inheritPermission: CreateCollectionInheritPermissionSchema
 });
@@ -91,7 +99,7 @@ export type CreateCollectionResponseType = z.infer<typeof CreateCollectionRespon
  * API: 重新训练集合
  * Route: POST /core/dataset/collection/create/reTrainingCollection
  * ============================================================================ */
-// 重训沿用原集合的 inheritPermission（handler 里 `{ ...collection, ...data }`），不由请求覆盖。
+// 重训保留原集合及其权限，不接受客户端变更继承关系。
 export const ReTrainingCollectionBodySchema = DatasetCollectionStoreDataSchema.omit({
   inheritPermission: true
 }).extend({
@@ -100,7 +108,7 @@ export const ReTrainingCollectionBodySchema = DatasetCollectionStoreDataSchema.o
 export type ReTrainingCollectionBodyType = z.infer<typeof ReTrainingCollectionBodySchema>;
 
 export const ReTrainingCollectionResponseSchema = z.object({
-  collectionId: ObjectIdSchema.meta({ description: '新集合 ID' })
+  collectionId: ObjectIdSchema.meta({ description: '原集合 ID' })
 });
 export type ReTrainingCollectionResponseType = z.infer<typeof ReTrainingCollectionResponseSchema>;
 
@@ -204,15 +212,16 @@ export type CreateApiCollectionV2ResponseType = z.infer<typeof CreateApiCollecti
  * Content-Type: multipart/form-data
  * ============================================================================ */
 export const CreateImageCollectionBodySchema = ApiCreateCollectionRequestBaseSchema.extend({
-  collectionName: z.string().meta({ description: '集合名称' })
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  collectionName: z.string().trim().min(1).meta({ description: '集合名称' })
 });
 export type ImageCreateDatasetCollectionParams = z.infer<typeof CreateImageCollectionBodySchema>;
 
 // OpenAPI 文档专用：实际 data 字段的内容结构
 export const CreateImageCollectionDataSchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   parentId: ParentIdSchema.optional().meta({ description: '父级目录 ID' }),
-  collectionName: z.string().meta({ description: '集合名称' }),
+  collectionName: z.string().trim().min(1).meta({ description: '集合名称' }),
   tags: CollectionTagsInputSchema
 });
 export type CreateImageCollectionDataType = z.infer<typeof CreateImageCollectionDataSchema>;
@@ -231,8 +240,9 @@ export const CreateImageCollectionMultipartSchema = z.object({
 });
 
 /* ============================================================================
- * API: 导入备份 CSV 或 Excel 文件创建集合
+ * API: 导入备份 CSV 或 Excel 文件创建集合（V1 同步，已弃用；V2 异步）
  * Route: POST /core/dataset/collection/create/backup
+ * Route: POST /core/dataset/collection/create/backupV2
  * Content-Type: multipart/form-data
  * ============================================================================ */
 // handler 内 parse 用
@@ -254,8 +264,9 @@ export const CreateBackupCollectionMultipartSchema = z.object({
 });
 
 /* ============================================================================
- * API: 导入模板 CSV 或 Excel 文件创建集合
+ * API: 导入模板 CSV 或 Excel 文件创建集合（V1 同步，已弃用；V2 异步）
  * Route: POST /core/dataset/collection/create/template
+ * Route: POST /core/dataset/collection/create/templateV2
  * Content-Type: multipart/form-data
  * ============================================================================ */
 // handler 内 parse 用

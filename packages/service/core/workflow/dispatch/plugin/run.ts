@@ -1,3 +1,4 @@
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -18,6 +19,7 @@ import {
   getAppToolOutputError
 } from '../../../app/tool/runtime/utils';
 import { getNodeErrResponse, safePoints } from '../utils';
+import { getOptionalToolInput } from '../utils/toolInput';
 import { serverGetWorkflowToolRunUserQuery } from '../../../app/tool/workflowTool/utils';
 import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { RunWorkflowProps, WorkflowRuntimeSummaryType } from '../type';
@@ -176,6 +178,7 @@ export const runPluginWorkflow = async ({
     variables: rawVariables
   });
 
+  const maskedPasswords: Record<string, string> = {};
   const extraFiles = [
     ...queryFiles,
     ...workflowTool.nodes.flatMap((node) =>
@@ -251,6 +254,7 @@ export const runPluginWorkflow = async ({
           val ??= input.defaultValue;
           if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
             val = anyValueDecrypt(val);
+            if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
           } else if (
             input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
             Array.isArray(val)
@@ -296,7 +300,7 @@ export const runPluginWorkflow = async ({
     ...workflowResult,
     childrenPoints,
     outputFilterMap,
-    workflowToolVariables
+    workflowToolVariables: { ...workflowToolVariables, ...maskedPasswords }
   };
 };
 
@@ -544,7 +548,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,
         totalPoints: ownUsagePoints,
-        toolInput: workflowToolVariables,
+        ...getOptionalToolInput(workflowToolVariables),
         ...(isToolModerationBlocked
           ? { toolRes: MODERATION_BLOCKED_REPLACE_TEXT }
           : { pluginOutput }),

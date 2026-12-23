@@ -1,0 +1,41 @@
+---
+title: V4.18.2
+description: FastGPT V4.18.2 release notes covering model error handling, active-file security, SMS params, MCP pagination, and Dataset fixes.
+releaseTime: '2026-12-15'
+upgradeTags:
+  - CONFIG
+---
+
+## Upgrade guide
+
+### Image updates
+
+- Update the fastgpt-app (FastGPT main service) image tag to v4.18.2.
+
+### Configuration
+
+This update requires no new environment variables or app upgrade scripts.
+
+If you use commercial model deprecation SMS notifications, submit an updated Alibaba Cloud SMS template using the `${count}` and `${time}` variables after upgrading, and update the `modelDeprecation` SMS template code in Admin System Settings (the SMS channel no longer passes `${models}` or `${plannedDeprecationAt}`).
+
+## ⚙️ Improvements
+
+1. Improved classification, logging, and retry handling for non-retryable upstream model business errors (content moderation blocks, invalid image dimensions or aspect ratios, permanent image download URL failures, and input-too-long rejections): these errors are normalized to `ModelErrEnum` business errors, downgraded to warn-level logs, and excluded from unnecessary retries, while timeouts and 5xx errors remain retryable and auth, quota, and unavailable-model failures continue to log at error level. For authenticated internal Pro RPC model requests, retryability metadata is propagated via an internal response header.
+2. Improved client disconnect handling in `/api/proApi/*` and `/api/marketplace/*` proxies: proxy handlers now track client abort signals and terminate cleanly mid-stream, reducing streaming error log and alert noise caused by client disconnects.
+3. Improved error status mapping in the Sandbox preview `verifyTicket` endpoint: invalid preview sessions now map cleanly to HTTP `401` instead of logging 500 errors.
+4. Improved intro display on Workflow and loop start/end nodes: empty description placeholders are now hidden automatically when no description is set.
+5. Improved preview security for active files (HTML, SVG, XML, etc.) on same-origin deployments: active files served via App file download, avatar, and `/api/proApi/*` file proxy routes support sandboxed inline preview only when `site.publicUrl` is valid, an independent file domain (`storage.fileDomain` / `FILE_DOWNLOAD_PUBLIC_URL_PREFIX`) is isolated from site domains, and the request passes independent-domain verification; otherwise they force `Content-Disposition: attachment` while retaining `CSP sandbox` and other security headers. Regular files keep each endpoint's existing preview or download behavior.
+6. Improved filename context for audio and video attachments sent to multimodal models: outbound audio and video parts are now preceded by `[Attached audio: ...]` and `[Attached video: ...]` text anchors, and orphan anchors are stripped automatically when the target model does not support the media modality or when reusing chat history.
+7. Improved Chinese whitespace handling during Dataset document parsing, chunking, and manual data entry: single regular spaces, full-width spaces, and tabs between Chinese characters are now preserved, while consecutive inline whitespace continues to collapse into a single space.
+8. Improved admin model deprecation SMS notification parameters and template copy: the SMS channel now passes the deprecated model count (`${count}`) and date (`${time}`) instead of concatenating every model name, avoiding multi-segment SMS billing when deprecating multiple models at once; in-app notices and emails continue to list all affected models, and the Admin System Settings SMS template example has been updated accordingly.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where follow-up turns kept failing with upstream model `403` / `400 fetch object failed` errors after self-issued signed download short links expired—either when external API calls to `/api/v1/chat/completions` or `/api/v2/chat/completions` omitted `key`, or when Agent / ToolCall replayed historical message snapshots (`AI.inputContext`): inbound normalization now binds persistent S3 `key` values for verified same-chat private short links, Workflow and history hydration now preserve and re-sign media URLs in `AI.inputContext` by `key`, and outbound LLM message preparation locally drops expired self-issued signed download short links to unblock existing stuck conversations.
+2. Fixed an issue where PDF parsing failed immediately when LiteParse hit a Wasm runtime trap: parsing now falls back automatically to PDF.js when a Wasm trap occurs.
+3. Fixed an issue in the storage SDK where supplying both an explicit expiration time and a relative TTL when creating download links did not prioritize the explicit expiration time.
+4. Fixed Dataset text splitting (`textSplitter`) boundary handling at the end of character hard splits and preserved custom separator tails within their target segments.
+5. Fixed Dataset query rewriting (`queryExtension`) dropping escaped quotes when parsing model output, preventing JSON parse failures.
+6. Fixed an issue in the admin User Management view where status radio options in the edit modal and status values in the user detail modal displayed raw English enum values (`active`, `forbidden`, `inactive`): both now reuse localized status labels, including cancelled-account display and unknown-status fallback.
+7. Fixed an issue where MCP Toolkits did not follow `nextCursor` pagination when listing tools, causing tools on subsequent pages to be omitted: tool discovery now traverses pagination cursors automatically, dereferences `$ref` schemas across all pages, and guards against duplicate cursors and oversized payloads.
+8. Fixed an issue in Workflow interactive Form Input cards where special characters in field keys (such as double quotes, periods, or commas) caused form state cross-talk, and where consecutive form cards leaked prior state and broke required-field validation: internal form keys are now isolated by field index and form state resets per card instance.

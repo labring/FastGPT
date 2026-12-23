@@ -1,8 +1,10 @@
 import { defineRepoToken } from '../../container';
 import type { TimerLockRepository } from './repo.type';
 import { MongoTimerLockRepository } from './mongo/repo';
+import { OceanBaseTimerLockRepository } from './oceanbase/repo';
 
-/** TimerLock 仓储 DI Token（Phase 1A 仅提供 MongoDB 实现；未挂载伴生 Mongo 的纯 OceanBase 模式 fail-closed）。 */
+/** TimerLock 仓储 DI Token（支持 MongoDB 与 OceanBase 双引擎运行）。 */
 export const TimerLockRepoToken = defineRepoToken<TimerLockRepository>('TimerLockRepository', {
-  mongo: (runtime) => new MongoTimerLockRepository(runtime)
+  mongo: (runtime) => new MongoTimerLockRepository(runtime),
+  oceanbase: (runtime) => new OceanBaseTimerLockRepository(runtime)
 });

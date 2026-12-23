@@ -432,21 +432,6 @@
           "canEdit": true
         },
         {
-          "key": "system_addOutputParam",
-          "label": "system_addOutputParam",
-          "value": [
-            "Echo",
-            "system_addOutputParam"
-          ],
-          "valueType": "dynamic",
-          "renderTypeList": [
-            "reference",
-            "input"
-          ],
-          "selectedType": "reference",
-          "canEdit": true
-        },
-        {
           "key": "echo-text",
           "label": "echo-text",
           "value": [

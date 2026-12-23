@@ -9,6 +9,7 @@ import {
 } from '../../constants';
 import z from 'zod';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { defineTool } from './type';
 import { truncateSandboxToolOutput } from './utils';
 
@@ -23,7 +24,10 @@ const SandboxGrepToolSchema = z.object({
 });
 
 const RipgrepEventSchema = z.object({
-  type: z.enum(['match', 'context']),
+  type: strictEnum(['match', 'context'], {
+    reason:
+      'ripgrep --json 输出协议事件类型过滤器：仅接受 match/context 行，begin/end/summary 等其余事件须由 safeParse 拒绝跳过'
+  }),
   data: z
     .object({
       path: z.object({ text: z.string().optional() }).optional(),

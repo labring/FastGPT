@@ -57,8 +57,6 @@ function createServices(dir: string, fetchFn: CliFetchFn) {
   });
   const sync = createWorkflowSyncService({
     fileIo,
-    templateLoader,
-    env: {},
     readStdin: async () => ''
   });
   const baseClient = createFastGptHttpClient({
@@ -163,7 +161,6 @@ async function createSyncedServices() {
   await services.sync.pull({
     client: services.client,
     dir,
-    locale: 'en',
     appId: APP_ID,
     force: true
   });
@@ -182,7 +179,7 @@ describe('WorkflowSyncService', () => {
       .inputs.find(({ key }) => key === NodeInputKeyEnum.aiSystemPrompt)!;
     prompt.value = '{{$removed.result$}}';
     remote.workflow.referenceSnapshots = [snapshot];
-    await sync.pull({ client, dir, locale: 'en', force: true });
+    await sync.pull({ client, dir, force: true });
 
     const file = join(dir, 'workflow.json');
     const local = JSON.parse(await readFile(file, 'utf8'));
@@ -209,14 +206,33 @@ describe('WorkflowSyncService', () => {
 
     await writeFile(file, JSON.stringify({ ...local, referenceSnapshots: [] }));
     remote.workflow.referenceSnapshots = undefined;
-    await expect(sync.pull({ client, dir, locale: 'en' })).rejects.toThrow(
+    await expect(sync.pull({ client, dir })).rejects.toThrow(
       /Local workflow.json has unpushed modifications/
     );
     await sync.save({ client, dir });
     expect(remote.workflow.referenceSnapshots).toEqual([]);
   });
 
-  it('preserves stale optional references through save, publish and local execution', async () => {
+  it('saves an unfinished graph without dangling edges and protects the draft from illegal edits', async () => {
+    const { dir, client, sync, remote } = await createSyncedServices();
+    const file = join(dir, 'workflow.json');
+    const local = JSON.parse(await readFile(file, 'utf8'));
+    local.executionEdges[0].target.nodeId = 'deleted';
+    await writeFile(file, JSON.stringify(local));
+    await sync.save({ client, dir, dryRun: true });
+    expect(remote.saveCount).toBe(0);
+    await sync.save({ client, dir });
+    expect(remote.workflow.edges).toEqual([]);
+    expect(remote.workflow.nodes).toHaveLength(local.nodes.length);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(local);
+    await expect(sync.publish({ client, dir })).rejects.toThrow(/Workflow validation failed/);
+    local.nodes.push(local.nodes[0]);
+    await writeFile(file, JSON.stringify(local));
+    await expect(sync.save({ client, dir })).rejects.toThrow(/Duplicate workflow node id/);
+    expect(remote.saveCount).toBe(1);
+  });
+
+  it('preserves stale optional references for drafts and local execution but rejects publication', async () => {
     const { dir, client, local, sync, remote, debugRequests } = await createSyncedServices();
     const snapshots: NonNullable<WorkflowTemplateBasicType['referenceSnapshots']> = [
       { reference: ['deleted', 'output'], sourceLabel: 'Deleted node' }
@@ -233,7 +249,7 @@ describe('WorkflowSyncService', () => {
     };
     Object.assign(prompt, stalePrompt);
     remote.workflow.referenceSnapshots = snapshots;
-    await sync.pull({ client, dir, locale: 'en' });
+    await sync.pull({ client, dir });
     await local.configSet({
       dir,
       locale: 'en',
@@ -243,13 +259,16 @@ describe('WorkflowSyncService', () => {
     const onDisk = JSON.parse(await readFile(join(dir, 'workflow.json'), 'utf8'));
     expect(onDisk.referenceSnapshots).toEqual(snapshots);
 
-    for (const write of [sync.save, sync.publish]) {
-      await write({ client, dir });
-      const savedPrompt = remote.workflow.nodes
-        .find(({ nodeId }) => nodeId === 'chat')
-        ?.inputs.find(({ key }) => key === NodeInputKeyEnum.aiSystemPrompt);
-      expect(savedPrompt?.value).toEqual(snapshots[0].reference);
-      expect(remote.workflow.referenceSnapshots).toEqual(snapshots);
+    await sync.save({ client, dir });
+    const savedPrompt = remote.workflow.nodes
+      .find(({ nodeId }) => nodeId === 'chat')
+      ?.inputs.find(({ key }) => key === NodeInputKeyEnum.aiSystemPrompt);
+    expect(savedPrompt?.value).toEqual(snapshots[0].reference);
+    expect(remote.workflow.referenceSnapshots).toEqual(snapshots);
+    for (const dryRun of [true, false]) {
+      await expect(sync.publish({ client, dir, dryRun })).rejects.toThrow(
+        /Workflow validation failed/
+      );
     }
 
     await sync.debug({ client, dir, query: 'Hello' });
@@ -287,9 +306,7 @@ describe('WorkflowSyncService', () => {
       })
     );
     const { sync, client } = createServices(dir, fetchFn);
-    await expect(sync.pull({ client, dir, locale: 'en', appId: APP_ID })).rejects.toBeInstanceOf(
-      CliAuthError
-    );
+    await expect(sync.pull({ client, dir, appId: APP_ID })).rejects.toBeInstanceOf(CliAuthError);
   });
 
   it('executes pull -> local edit -> diff -> save -> publish and detects remote conflicts', async () => {
@@ -356,7 +373,7 @@ describe('WorkflowSyncService', () => {
     });
 
     const { local, sync, client } = createServices(dir, fetchFn);
-    const pullRes = await sync.pull({ client, dir, locale: 'en', appId: APP_ID });
+    const pullRes = await sync.pull({ client, dir, appId: APP_ID });
     expect(pullRes.changed).toBe(true);
 
     const diffBefore = await sync.diff({ client, dir });
@@ -371,7 +388,7 @@ describe('WorkflowSyncService', () => {
     });
 
     // 未 --force 时拉取有未推送改动的本地文件应报错
-    await expect(sync.pull({ client, dir, locale: 'en' })).rejects.toBeInstanceOf(CliArgumentError);
+    await expect(sync.pull({ client, dir })).rejects.toBeInstanceOf(CliArgumentError);
 
     const diffAfter = await sync.diff({ client, dir });
     expect((diffAfter.data as { inSync: boolean }).inSync).toBe(false);
@@ -401,7 +418,6 @@ describe('WorkflowSyncService', () => {
     const pullVersion = await sync.pull({
       client,
       dir,
-      locale: 'en',
       appId: APP_ID,
       versionId: VERSION_ID,
       force: true
@@ -560,7 +576,6 @@ describe('WorkflowSyncService', () => {
     await pullServices.sync.pull({
       client: pullServices.client,
       dir: pullDir,
-      locale: 'en',
       appId: APP_ID
     });
     await pullServices.local.metaSet({ dir: pullDir, locale: 'en', name: 'Renamed Locally' });
@@ -759,7 +774,7 @@ describe('WorkflowSyncService', () => {
       expect(remote.saveCount).toBe(1);
       expect(await readFile(statePath, 'utf8')).toBe(savedStateText);
 
-      await sync.pull({ client, dir, locale: 'en' });
+      await sync.pull({ client, dir });
       await local.configSet({
         dir,
         locale: 'en',

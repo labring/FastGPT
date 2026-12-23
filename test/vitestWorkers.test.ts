@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveTestMaxWorkers } from './vitestWorkers';
+import {
+  isTestCiEnv,
+  isTestCoverageEnabled,
+  isTruthyEnv,
+  resolveTestMaxWorkers
+} from './vitestWorkers';
 
 describe('resolveTestMaxWorkers', () => {
   it('uses CPU - 1 in CI', () => {
@@ -25,5 +30,25 @@ describe('resolveTestMaxWorkers', () => {
   it('falls back to the environment default for an invalid override', () => {
     expect(resolveTestMaxWorkers({ override: 'invalid', isCI: true, cpuCount: 10 })).toBe(9);
     expect(resolveTestMaxWorkers({ override: '0', isCI: false, cpuCount: 10 })).toBe(5);
+  });
+});
+
+describe('test coverage env helpers', () => {
+  it('parses truthy env flags consistently', () => {
+    expect(isTruthyEnv(undefined)).toBe(false);
+    expect(isTruthyEnv('')).toBe(false);
+    expect(isTruthyEnv('0')).toBe(false);
+    expect(isTruthyEnv(' false ')).toBe(false);
+    expect(isTruthyEnv('1')).toBe(true);
+    expect(isTruthyEnv('true')).toBe(true);
+  });
+
+  it('enables coverage on CI or explicit FASTGPT_TEST_COVERAGE', () => {
+    expect(isTestCiEnv({ CI: 'true' })).toBe(true);
+    expect(isTestCiEnv({ CI: 'false' })).toBe(false);
+    expect(isTestCoverageEnabled({})).toBe(false);
+    expect(isTestCoverageEnabled({ CI: 'true' })).toBe(true);
+    expect(isTestCoverageEnabled({ FASTGPT_TEST_COVERAGE: '1' })).toBe(true);
+    expect(isTestCoverageEnabled({ CI: '0', FASTGPT_TEST_COVERAGE: 'false' })).toBe(false);
   });
 });

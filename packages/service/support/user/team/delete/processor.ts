@@ -1,7 +1,9 @@
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { delUserAllSession } from '../../session';
@@ -17,13 +19,16 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { TeamDiscountCouponRepoToken } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
+import { deleteTeamAllSkills } from '../../../../core/ai/skill/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { clearMemberModelsCache } from '../../../permission/model/cache';
 import { withTeamLock } from '../../lock';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
@@ -33,11 +38,12 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
     const { teamId } = job.data;
     const startTime = Date.now();
 
-    // App/Dataset 使用独立队列删除，这类残留在 team-delete 重试耗尽前不应升级为 ERR。
+    // App/Dataset/Skill 使用独立队列删除，这类残留在 team-delete 重试耗尽前不应升级为 ERR。
     class TeamResourcesStillDeletingError extends Error {
       constructor(
         readonly remainingApps: number,
-        readonly remainingDatasets: number
+        readonly remainingDatasets: number,
+        readonly remainingSkills: number
       ) {
         super('Team resources are still being deleted');
       }
@@ -56,9 +62,10 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
         return;
       }
 
-      // 2. 先删除知识库和应用（它们内部有自己的队列）
+      // 2. 先删除知识库、应用和 Skill（它们内部有自己的队列）
       await deleteTeamAllDatasets(teamId);
       await onDelAllApp(teamId);
+      await deleteTeamAllSkills(teamId);
       await deleteEvaluationsByTeamId(teamId);
 
       // 删除图片(旧的了)
@@ -82,17 +89,21 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除优惠券
       await injectRepo(TeamDiscountCouponRepoToken).deleteByTeam({ teamId: String(teamId) });
 
-      await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({ teamId: String(teamId) });
       // 删除使用记录（不删除，等待自动过期）
       // 充值记录不删除
 
-      const [remainingApps, remainingDatasets] = await Promise.all([
+      const [remainingApps, remainingDatasets, remainingSkills] = await Promise.all([
         injectRepo(AppRepoToken).count({ teamId: String(teamId) }),
-        injectRepo(DatasetRepoToken).count({ teamId: String(teamId) })
+        injectRepo(DatasetRepoToken).count({ teamId: String(teamId) }),
+        injectRepo(AgentSkillRepoToken).countByTeam({ teamId: String(teamId) })
       ]);
-      if (remainingApps > 0 || remainingDatasets > 0) {
-        // App/Dataset worker 必须先完成，否则删除团队后 finalizer 无法再按 teamId 观察残留。
-        throw new TeamResourcesStillDeletingError(remainingApps, remainingDatasets);
+      if (remainingApps > 0 || remainingDatasets > 0 || remainingSkills > 0) {
+        // App/Dataset/Skill worker 必须先完成，否则删除团队后 finalizer 无法再按 teamId 观察残留。
+        throw new TeamResourcesStillDeletingError(
+          remainingApps,
+          remainingDatasets,
+          remainingSkills
+        );
       }
 
       // 6. 删除团队信息
@@ -114,6 +125,9 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await injectRepo(OrgRepoToken).deleteByTeam({ teamId: normalizedTeamId });
       await injectRepo(OrgMemberRepoToken).deleteByTeam({ teamId: normalizedTeamId });
 
+      // 清理团队模型权限缓存
+      await clearMemberModelsCache({ teamId: normalizedTeamId });
+
       // 7. 删除成员 session 和成员信息
       const teamMemberRepo = injectRepo(TeamMemberRepoToken);
       const memberUserIds = await teamMemberRepo.listUserIdsByTeam({ teamId: normalizedTeamId });
@@ -126,7 +140,20 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 8. 清理团队敏感信息
       await teamRepo.clearSensitiveFieldsById({ id: teamId });
 
-      await teamRepo.deleteById({ id: teamId });
+      // 以最终删除事务的快照为截止点。之前登记的先结清，之后晚到的由 Worker 按团队是否仍存在隔离。
+      await runInTransaction(
+        async (tx) => {
+          if (await injectRepo(UsageTaskRepoToken).hasPending(normalizedTeamId, tx)) {
+            throw new TeamResourcesStillDeletingError(0, 0, 0);
+          }
+          await injectRepo(TeamSubscriptionRepoToken).deleteByTeam({
+            teamId: normalizedTeamId,
+            tx
+          });
+          await teamRepo.deleteById({ id: teamId, tx });
+        },
+        { repos: [UsageTaskRepoToken, TeamSubscriptionRepoToken, TeamRepoToken] }
+      );
 
       logger.info('Team delete completed', {
         teamId,
@@ -141,7 +168,8 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
             teamId,
             attempts: maxAttempts,
             remainingApps: error.remainingApps,
-            remainingDatasets: error.remainingDatasets
+            remainingDatasets: error.remainingDatasets,
+            remainingSkills: error.remainingSkills
           });
         }
         throw error;

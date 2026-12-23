@@ -56,9 +56,11 @@ vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
   countGptMessagesTokens: mocks.countGptMessagesTokens
 }));
 
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
+  submitNewUsage: mocks.createUsage
+}));
 vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({
-  pushChatItemUsage: mocks.pushChatItemUsage,
-  createUsage: mocks.createUsage
+  pushChatItemUsage: mocks.pushChatItemUsage
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -300,7 +302,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
 
   describe('OpenAPI contract & schema validation', () => {
     it('registers /invoke/llm/chat/completions in OpenAPI document and validates standard OpenAI fields', () => {
-      expect(openAPIDocument.paths['/invoke/llm/chat/completions']?.post).toBeDefined();
+      expect(openAPIDocument.paths?.['/invoke/llm/chat/completions']?.post).toBeDefined();
 
       const parsed = InvokeChatCompletionsBodySchema.safeParse({
         model: ACTIVE_SYSTEM_LLM_ID,
@@ -1213,6 +1215,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
 
       expect(mocks.countGptMessagesTokens).toHaveBeenCalledTimes(2);
       expect(mocks.countGptMessagesTokens).toHaveBeenNthCalledWith(2, {
+        source: 'invoke_usage_fallback',
         messages: [
           {
             role: 'assistant',
@@ -1325,6 +1328,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
 
       expect(mocks.countGptMessagesTokens).toHaveBeenCalledTimes(2);
       expect(mocks.countGptMessagesTokens).toHaveBeenNthCalledWith(2, {
+        source: 'invoke_usage_fallback',
         messages: [
           {
             role: 'assistant',
@@ -1681,7 +1685,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       mocks.getTeamModelHandle.mockResolvedValue(
         createModelHandle({
           models: [cachePricedModel],
-          defaultModels: { llm: ACTIVE_SYSTEM_LLM_ID },
+          defaultModels: { llm: cachePricedModel },
           configuredDefaultModelIds: {},
           revision: 1,
           version: 'cache-price-test'
@@ -1756,7 +1760,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       mocks.getTeamModelHandle.mockResolvedValue(
         createModelHandle({
           models: [cachePricedModel],
-          defaultModels: { llm: ACTIVE_SYSTEM_LLM_ID },
+          defaultModels: { llm: cachePricedModel },
           configuredDefaultModelIds: {},
           revision: 1,
           version: 'cache-price-test'
@@ -2064,7 +2068,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       mocks.getTeamModelHandle.mockResolvedValueOnce(
         createModelHandle({
           models: [oSeriesDefaultModel],
-          defaultModels: { llm: ACTIVE_SYSTEM_LLM_ID },
+          defaultModels: { llm: oSeriesDefaultModel },
           configuredDefaultModelIds: {},
           revision: 1,
           version: 'o-series-default'
@@ -2109,7 +2113,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       mocks.getTeamModelHandle.mockResolvedValueOnce(
         createModelHandle({
           models: [legacyDefaultModel],
-          defaultModels: { llm: ACTIVE_SYSTEM_LLM_ID },
+          defaultModels: { llm: legacyDefaultModel },
           configuredDefaultModelIds: {},
           revision: 1,
           version: 'legacy-default'

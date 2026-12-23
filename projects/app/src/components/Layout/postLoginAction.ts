@@ -2,7 +2,7 @@ import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import type { UserStatusReadType } from '@fastgpt/global/support/user/type';
 
 /**
- * 仅平台密码可用的 inactive 账号能通过设置密码完成激活；旧版用户信息未下发能力标志时沿用原行为。
+ * 仅平台密码可用的 inactive 账号能通过设置密码完成激活；能力标志未显式置为 false 时默认允许提示。
  */
 export const shouldPromptAccountActivation = ({
   status,

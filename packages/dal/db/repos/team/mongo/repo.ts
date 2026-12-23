@@ -1,5 +1,6 @@
 import type { FilterQuery } from 'mongoose';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
@@ -20,6 +21,7 @@ import {
   TeamAuditDisplayReadSchema,
   TeamAvatarReadSchema,
   TeamBasicDisplayReadSchema,
+  TeamClaimedBalanceReadSchema,
   TeamExternalProviderReadSchema,
   TeamIdReadSchema,
   TeamInformTargetReadSchema,
@@ -45,6 +47,7 @@ import {
   type UpdateTeamProfileWriteInput,
   type UpdateTeamSettingsWriteInput
 } from '../repo.type';
+import { NonNegativeIntDeltaSchema, PositiveIntDeltaSchema } from '../../_shared/team';
 import { teamMongoCollection, type TeamMongoDoc } from './schema';
 
 const TEAM_ID_PROJECTION = { _id: 1 } as const;
@@ -52,6 +55,7 @@ const TEAM_NAME_PROJECTION = { _id: 1, name: 1 } as const;
 const TEAM_AVATAR_PROJECTION = { _id: 1, avatar: 1 } as const;
 const TEAM_AUDIT_DISPLAY_PROJECTION = { _id: 1, name: 1, avatar: 1 } as const;
 const TEAM_BASIC_DISPLAY_PROJECTION = { _id: 1, name: 1, avatar: 1, ownerId: 1 } as const;
+const TEAM_BALANCE_PROJECTION = { _id: 0, balance: 1 } as const;
 const TEAM_OWNER_PROJECTION = { _id: 1, ownerId: 1 } as const;
 const TEAM_OWNER_NAME_PROJECTION = { _id: 1, name: 1, ownerId: 1 } as const;
 const TEAM_EXTERNAL_PROVIDER_PROJECTION = {
@@ -80,7 +84,29 @@ const ACTIVE_TEAM_FILTER: FilterQuery<TeamMongoDoc> = {
   $or: [{ deleteTime: { $exists: false } }, { deleteTime: null }]
 };
 
-const normalizeTeamDoc = (doc: unknown) => normalizeMongoNumericFields(doc, ['balance']);
+const TEAM_WECOM_NUMERIC_FIELDS = ['licenseCapacity', 'licensePendingCapacity'] as const;
+
+const normalizeTeamDoc = (doc: unknown): unknown => {
+  const topNormalized = normalizeMongoNumericFields(doc, ['balance']);
+  if (!isPlainRecord(topNormalized) || !isPlainRecord(topNormalized.meta)) {
+    return topNormalized;
+  }
+  const rawWecom = topNormalized.meta.wecom;
+  if (!isPlainRecord(rawWecom)) {
+    return topNormalized;
+  }
+  const normalizedWecom = normalizeMongoNumericFields(rawWecom, TEAM_WECOM_NUMERIC_FIELDS);
+  if (normalizedWecom === rawWecom) {
+    return topNormalized;
+  }
+  return {
+    ...topNormalized,
+    meta: {
+      ...topNormalized.meta,
+      wecom: normalizedWecom
+    }
+  };
+};
 
 /** `teams` 领域仓储的 MongoDB 实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTeamRepository
@@ -93,6 +119,18 @@ export class MongoTeamRepository
       readSchema: TeamReadSchema,
       runtime
     });
+  }
+
+  async *iterateMarkedDeletionIds() {
+    const cursor = this.model
+      .find(
+        { deleteTime: { $type: 'date' } },
+        TEAM_ID_PROJECTION,
+        this.readOpts({ forcePrimary: true })
+      )
+      .lean()
+      .cursor({ batchSize: 100 });
+    for await (const row of this.iterateRows(cursor, TeamIdReadSchema)) yield row._id;
   }
 
   protected override readOpts({
@@ -1081,6 +1119,34 @@ export class MongoTeamRepository
     return res.matchedCount > 0;
   }
 
+  async claimPositiveBalanceToZero({
+    id,
+    tx
+  }: { id: string } & DbWriteOptions): Promise<number | null> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const before = await this.model
+      .findOneAndUpdate(
+        { _id: idOid, balance: { $gt: 0 } },
+        { $set: { balance: 0 } },
+        {
+          ...txOpts,
+          projection: TEAM_BALANCE_PROJECTION,
+          returnDocument: 'before'
+        }
+      )
+      .lean();
+    if (!before) {
+      return null;
+    }
+    // 复用 normalizeTeamDoc 归一化存量 Decimal128/Long/Int32；命中但无法解析为有限正数时抛错回滚事务，避免误清零。
+    return this.parseRow(normalizeTeamDoc(before), TeamClaimedBalanceReadSchema).balance;
+  }
+
   async incrementBalanceById({
     id,
     amount,
@@ -1115,12 +1181,13 @@ export class MongoTeamRepository
     return res.matchedCount > 0;
   }
 
-  async incrementWecomLicenseCapacityById({
+  async reserveWecomLicensePendingCapacityById({
     id,
     delta,
     tx
   }: { id: string; delta: number } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const validDelta = PositiveIntDeltaSchema.parse(delta);
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return false;
@@ -1128,7 +1195,94 @@ export class MongoTeamRepository
 
     const res = await this.model.updateOne(
       { _id: idOid },
-      { $inc: { 'meta.wecom.licenseCapacity': delta } },
+      { $inc: { 'meta.wecom.licensePendingCapacity': validDelta } },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async releaseWecomLicensePendingCapacityById({
+    id,
+    delta,
+    tx
+  }: { id: string; delta: number } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const validDelta = PositiveIntDeltaSchema.parse(delta);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      [
+        {
+          $set: {
+            'meta.wecom.licensePendingCapacity': {
+              $max: [
+                0,
+                {
+                  $subtract: [{ $ifNull: ['$meta.wecom.licensePendingCapacity', 0] }, validDelta]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async incrementWecomLicenseCapacityById({
+    id,
+    delta,
+    releasePendingDelta = 0,
+    tx
+  }: {
+    id: string;
+    delta: number;
+    releasePendingDelta?: number;
+  } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const validReleaseDelta = NonNegativeIntDeltaSchema.parse(releasePendingDelta);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    if (validReleaseDelta === 0) {
+      const res = await this.model.updateOne(
+        { _id: idOid },
+        { $inc: { 'meta.wecom.licenseCapacity': delta } },
+        txOpts
+      );
+      return res.matchedCount > 0;
+    }
+
+    // 同一原子写操作内完成“已入账席位增加 + 在途席位下限归零扣减”，避免历史未预占记录或手工修正导致负数。
+    const res = await this.model.updateOne(
+      { _id: idOid },
+      [
+        {
+          $set: {
+            'meta.wecom.licenseCapacity': {
+              $add: [{ $ifNull: ['$meta.wecom.licenseCapacity', 0] }, delta]
+            },
+            'meta.wecom.licensePendingCapacity': {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    { $ifNull: ['$meta.wecom.licensePendingCapacity', 0] },
+                    validReleaseDelta
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
       txOpts
     );
     return res.matchedCount > 0;

@@ -11,6 +11,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import { getMyAppsV2 } from '@/web/core/app/api';
 import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 
 const SelectAppModal = ({
@@ -78,6 +79,7 @@ const SelectAppModal = ({
                 // 分页游标仍按服务端原始列表计算，过滤项保留固定行高避免虚拟窗口错位。
                 return <Box key={item._id} h={'40px'} flexShrink={0} aria-hidden />;
               }
+              const isKnownType = isKnownAppType(item.type);
               const isFolder = item.type === AppTypeEnum.folder;
               const isSelected = selectedApp?.id === item._id;
 
@@ -90,10 +92,14 @@ const SelectAppModal = ({
                   py={1.5}
                   minH={'40px'}
                   borderRadius={'md'}
-                  cursor={'pointer'}
+                  cursor={isKnownType ? 'pointer' : 'not-allowed'}
+                  opacity={isKnownType ? 1 : 0.5}
                   bg={isSelected ? 'primary.50' : undefined}
-                  _hover={{ bg: isSelected ? 'primary.50' : 'myGray.100' }}
+                  _hover={
+                    isKnownType ? { bg: isSelected ? 'primary.50' : 'myGray.100' } : undefined
+                  }
                   onClick={() => {
+                    if (!isKnownType) return;
                     if (isFolder) {
                       setParentId(item._id);
                     } else {

@@ -8,7 +8,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import type { StoreNodeItemReadType } from '@fastgpt/global/core/workflow/type/node';
 import {
   getSelectedInputRenderType,
   nodeInputIsReference
@@ -43,7 +43,6 @@ import {
   SelectedAgentSkillItemTypeSchema,
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType,
-  type StoredSelectedAgentSkillItemType,
   type SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
 import { authSkillByTmbId } from '../../support/permission/skill/auth';
@@ -60,7 +59,7 @@ import { storeSecretValue } from '../../common/secret/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import z from 'zod';
 
-type DetailWorkflowNode = StoreNodeItemType;
+type DetailWorkflowNode = StoreNodeItemReadType;
 
 /**
  * 重写应用工作流节点并填充资源详情；工作流外部引用只返回摘要，ToolSet source app 保留自有鉴权配置。
@@ -171,7 +170,8 @@ export async function rewriteAppWorkflowToDetail({
         versionId,
         lang: metadataLocale ?? 'en',
         source,
-        teamId
+        teamId,
+        ...(viewerTmbId ? { tmbId: viewerTmbId } : {})
       });
 
       return {
@@ -188,10 +188,10 @@ export async function rewriteAppWorkflowToDetail({
       };
     }
   };
-  type AgentSkillSnapshot = StoredSelectedAgentSkillItemType & Partial<SelectedAgentSkillItemType>;
   const AgentSkillSnapshotSchema = SelectedAgentSkillItemTypeSchema.partial().extend({
     skillId: StoredSelectedAgentSkillItemTypeSchema.shape.skillId
   });
+  type AgentSkillSnapshot = z.infer<typeof AgentSkillSnapshotSchema>;
 
   /**
    * 通用外部资源快照解析驱动：

@@ -264,3 +264,40 @@ Add `FASTGPT_BASE_URL: http://fastgpt-app:3000` to the `fastgpt-plugin` environm
 With native tool calling in v4.14.19, the Tool calling node sets `tool_choice` to `none` by default on the seventh request after six consecutive rounds with tool calls and no answer text. Multiple calls in one round count once. Answer text resets the counter. For a long task, split it across two Tool calling nodes, pass the first node’s AI Response Content to the second, and check each stage in the debugger.
 
 In v4.16.2 through v4.17.4, the next request triggers this guard after five consecutive rounds with no answer text and the same tool names, in the same order, with matching argument-string lengths for each tool. Different argument values of the same length still count as a repeat.
+
+---
+
+### Why does an Agent see only `JSON structural summary` after calling a document parser?
+
+In v4.17.6 through v4.18.1, fastAgent uses the model’s context window to determine how much of a tool result to send without compression. For large JSON results, it may keep only the structure and selected values. The `markdown` key alone does not tell you whether the model received the full text or whether parsing failed.
+
+You cannot adjust this threshold in the MinerU parser settings. Try a model with a larger context window, or import the document into a Dataset and retrieve passages relevant to each question.
+
+---
+
+### Can I see the global variable values for each turn in Chat logs?
+
+In v4.17.6 through v4.18.1, the variable columns in a log export cannot reconstruct values turn by turn. The export selects non-password variables from the currently published App configuration and reads their saved values for each Session. If a model number changes from 100 to 200 in one Session, its column shows only 200. If the last saved value is the number `0` or the boolean `false`, the exported cell is blank.
+
+If execution details are available for a **Variable Update** node, check the values it wrote in that turn. You can include a non-sensitive model number in each question. Exports include at most 100 messages per Session. For a complete history, record the number alongside each message in your own system.
+
+---
+
+### Why does an AI Chat node show “This model has been removed” after I copy a workflow to another environment?
+
+In v4.17.6 through v4.18.1, the **AI Chat** node references the selected model by `modelId`. A model recreated under the same name in the target environment may have a different ID. The message appears if the node still references the original ID and the target team’s model catalog cannot resolve it.
+
+When importing JSON, FastGPT can also use the `model` identifier in the file to match a system model of the same type. If no match is found, the selection may be empty.
+
+Select an available model in each affected node. Image, audio, or video inputs that the new model does not support may turn off automatically. Check these options and the reasoning settings, test the workflow, then save and publish it.
+
+---
+
+### How many folders can I create in the Dataset list?
+
+In the self-hosted versions below, the default limit when creating folders from the Dataset list is 1,000 per team. This total spans all levels and excludes folders inside individual Datasets.
+
+The default maximum depth is four levels below the root. Changing it also affects creating and moving App folders, Skill folders, and ordinary folders inside a Dataset.
+
+- In v4.18.0 and v4.18.1, go to **Admin → System settings → Limits & Concurrency** and adjust **Dataset Folder Limit** and **Max Folder Depth**.
+- In v4.17.6 and v4.17.7, use `DATASET_FOLDER_MAX_AMOUNT` for the count limit and `MAX_FOLDER_DEPTH` for the depth limit.

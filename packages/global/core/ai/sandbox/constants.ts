@@ -101,8 +101,8 @@ export const expectedOperationByStatus = {
   (typeof sandboxOperationTypeList)[number] | undefined
 >;
 
-/** 判断实例是否处于计入 Quota 的活跃状态。 */
-export const isSandboxActiveStatus = (status: (typeof sandboxInstanceStatusList)[number]) =>
+/** 判断实例是否处于计入 Quota 的活跃状态（跨版本未知状态保守返回 false）。 */
+export const isSandboxActiveStatus = (status: string) =>
   sandboxActiveStatusList.some((activeStatus) => activeStatus === status);
 
 export const sandboxSourceTypeList = [
@@ -110,6 +110,56 @@ export const sandboxSourceTypeList = [
   ChatSourceTypeEnum.workflowBuilder,
   ChatSourceTypeEnum.skillEdit
 ] as const;
+
+export type SandboxLifecycleControllabilityIssue =
+  | 'status'
+  | 'sourceType'
+  | 'operationType'
+  | 'previousStatus';
+
+/**
+ * 校验沙盒实例的关键生命周期枚举是否全部属于当前版本已知集合（保留缺省 `operation` 与缺省 `operation.previousStatus` 的合法语义）：
+ * - 返回 `null` 表示所有存在字段均已知，可进入生命周期管控与运维操作；
+ * - 否则返回首个未知/非法字段标识，供服务端 fail-closed 抛错与前端隐藏运维操作按钮共享单一事实源。
+ */
+export const getSandboxLifecycleUncontrollableField = (resource: {
+  status: string;
+  sourceType: string;
+  operation?: {
+    type: string;
+    previousStatus?: string;
+  };
+}): SandboxLifecycleControllabilityIssue | null => {
+  if (!sandboxInstanceStatusList.some((value) => value === resource.status)) {
+    return 'status';
+  }
+  if (!sandboxSourceTypeList.some((value) => value === resource.sourceType)) {
+    return 'sourceType';
+  }
+  if (
+    resource.operation !== undefined &&
+    !sandboxOperationTypeList.some((value) => value === resource.operation?.type)
+  ) {
+    return 'operationType';
+  }
+  if (
+    resource.operation?.previousStatus !== undefined &&
+    !sandboxStableStatusList.some((value) => value === resource.operation?.previousStatus)
+  ) {
+    return 'previousStatus';
+  }
+  return null;
+};
+
+/** 判断沙盒实例是否允许执行暂停、归档、删除或恢复等生命周期管控动作（前后端共用）。 */
+export const isSandboxLifecycleControllable = (resource: {
+  status: string;
+  sourceType: string;
+  operation?: {
+    type: string;
+    previousStatus?: string;
+  };
+}): boolean => getSandboxLifecycleUncontrollableField(resource) === null;
 
 export const sandboxRemoteStateList = [
   'UnExist',
@@ -120,6 +170,8 @@ export const sandboxRemoteStateList = [
   'Error'
 ] as const;
 
+export const openSandboxRuntimeList = ['docker', 'kubernetes'] as const;
+
 /** 普通 App Chat 中 Sandbox 不可用的产品态原因。 */
 export enum SandboxUnavailableReasonEnum {
   appDisabled = 'appDisabled',
@@ -129,6 +181,36 @@ export enum SandboxUnavailableReasonEnum {
 
 /** Chat Test 保存本轮实际 Sandbox 开关的 metadata key。 */
 export const APP_SANDBOX_ENABLED_CHAT_METADATA_KEY = 'appSandboxEnabled';
+
+// ---- 沙盒异常事件域枚举（级别、时间范围、保留天数与关键词上限统一复用 common/opsEvent） ----
+export const SandboxEventOperationValues = [
+  'provision',
+  'restore',
+  'archive',
+  'stop',
+  'delete',
+  'recover',
+  'reconcile',
+  'runtime',
+  'self_heal',
+  'pvc_resize',
+  'admission'
+] as const;
+
+export const SandboxErrorCategoryValues = [
+  'pod_ready_timeout',
+  'volume_error',
+  'provider_5xx',
+  'provider_4xx',
+  'provider_transport',
+  'container_unavailable',
+  'archive_error',
+  'quota_exceeded',
+  'lease_conflict',
+  'disk_full',
+  'orphan_reconciled',
+  'unknown'
+] as const;
 
 // ---- sandboxId 生成 ----
 /** 为 v2 Sandbox 生成带 sourceType 前缀的稳定物理资源 ID。 */

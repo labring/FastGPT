@@ -1,6 +1,12 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import type { AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
-import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import {
+  normalizeChatConfigTtsForRead,
+  type AppTemplateSchemaType
+} from '@fastgpt/global/core/app/type';
+import {
+  migrateWorkflowToCurrent,
+  normalizeStoredWorkflowTtsForRead
+} from '@fastgpt/global/common/workflow/migration';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { WorkflowReferenceSnapshotSchema } from '@fastgpt/global/core/workflow/type/io';
 
@@ -19,7 +25,7 @@ export const migrateAppTemplateWorkflowToCurrent = (
     const migrated = migrateWorkflowToCurrent({
       nodes: [],
       edges: [],
-      chatConfig: template.workflow.chatConfig
+      chatConfig: normalizeChatConfigTtsForRead(template.workflow.chatConfig)
     });
 
     return {
@@ -44,12 +50,14 @@ export const migrateAppTemplateWorkflowToCurrent = (
     const parsed = WorkflowReferenceSnapshotSchema.safeParse(snapshot);
     return parsed.success ? [parsed.data] : [];
   });
-  const migrated = migrateWorkflowToCurrent({
-    nodes: Array.isArray(workflow.nodes) ? workflow.nodes : [],
-    edges: workflow.edges,
-    chatConfig: workflow.chatConfig,
-    referenceSnapshots
-  });
+  const migrated = migrateWorkflowToCurrent(
+    normalizeStoredWorkflowTtsForRead({
+      nodes: Array.isArray(workflow.nodes) ? workflow.nodes : [],
+      edges: workflow.edges,
+      chatConfig: workflow.chatConfig,
+      referenceSnapshots
+    })
+  );
 
   return {
     ...template,

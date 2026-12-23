@@ -5,11 +5,16 @@ import {
   reconcileDatasetTraining
 } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { collectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import {
   CollectionTrainingStatusEnum,
   TrainingModeEnum
@@ -30,12 +35,13 @@ import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 it('reclaims the old synonym version on reconciliation while a QA error remains', async () => {
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
-  serviceEnv.DATASET_SYNONYM_ENABLED = true;
+  Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
   try {
     const { collection, scope } = await createDatasetCollectionFixture();
     const { teamId, datasetId, collectionId } = scope;
@@ -93,21 +99,17 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
       usageId: training.usageId
     });
   } finally {
-    serviceEnv.DATASET_SYNONYM_ENABLED = previousSynonymEnabled;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
   }
 });
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', async () => {
-  if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-  await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  vi.mocked(bullMQ.getQueue).mockRestore();
-  vi.mocked(bullMQ.getWorker).mockRestore();
+  const redis = await openTrainingQueue(redisUrl);
   mockGetVectors.mockClear();
   const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
-  serviceEnv.DATASET_SYNONYM_ENABLED = true;
+  Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
 
   try {
     const { root, scope } = await createDatasetCollectionFixture();
@@ -206,7 +208,69 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
         .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
     ).toBe(1);
   } finally {
-    serviceEnv.DATASET_SYNONYM_ENABLED = previousSynonymEnabled;
-    await closeRedisRuntime();
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
+    await redis.close();
+  }
+});
+
+it('commits reconciliation on companion Mongo when synonym is disabled and fails closed before callback when enabled in mixed mode', async () => {
+  const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+  const origRunInTransaction = dalTransaction.runInTransaction;
+  const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+  const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+
+  try {
+    const { collection, scope } = await createDatasetCollectionFixture();
+    const training = { status: 'active', revision: 1, usageId: String(new Types.ObjectId()) };
+    await connectionMongo.connection
+      .db!.collection('dataset_collections')
+      .updateOne({ _id: new Types.ObjectId(collection._id) }, { $set: { training } });
+
+    await closeDbRuntime();
+    const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => connectionMongo });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => mockOb.db,
+      transactionRunner: oceanBaseTxSpy,
+      fallbackMongo: {
+        mainWriteUrl: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt',
+        mongoModelBinder: mongoDeps.mongoModelBinder,
+        transactionRunner: mongoDeps.transactionRunner
+      }
+    });
+
+    // 1. 启用同义词：必须在进入回调前 fail-closed 拒绝，且训练状态不被清除
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+    let callbackExecuted = false;
+    vi.spyOn(dalTransaction, 'runInTransaction').mockImplementationOnce((callback, options) =>
+      origRunInTransaction(async (tx) => {
+        callbackExecuted = true;
+        return callback(tx);
+      }, options)
+    );
+    await expect(reconcileDatasetTraining(scope.collectionId)).rejects.toThrow(
+      DbConfigurationError
+    );
+    expect(callbackExecuted).toBe(false);
+    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
+    ).toMatchObject({
+      status: 'active',
+      usageId: training.usageId
+    });
+
+    // 2. 关闭同义词：走伴生 Mongo 正常收尾清除训练状态
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+    await reconcileDatasetTraining(scope.collectionId);
+    expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    expect(
+      (await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId }))?.training
+    ).toBeUndefined();
+  } finally {
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
+    await closeDbRuntime();
+    configureDalRuntime({ dialect: 'mongo' });
   }
 });

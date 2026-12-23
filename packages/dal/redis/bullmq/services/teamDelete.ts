@@ -1,3 +1,4 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bullMQ, type BullMQBinding } from '../binding';
 import { addOrRequeueFailedJob } from '../job-recovery';
 import { QueueNames } from '../names';
@@ -31,12 +32,13 @@ export class TeamDeleteMQService {
 
   /** 投递幂等的 Team 删除任务，并延迟一秒让请求先完成。 */
   addJob(data: TeamDeleteJobData) {
+    const teamId = normalizeEntityId(String(data.teamId));
     return addOrRequeueFailedJob({
       queue: this.getQueue(),
       name: 'delete_team',
-      data,
+      data: { teamId },
       opts: {
-        jobId: String(data.teamId),
+        jobId: teamId,
         delay: 1000
       }
     });

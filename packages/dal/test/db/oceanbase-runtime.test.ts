@@ -7,7 +7,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbTransactionTimeoutError } from '@fastgpt/dal/db/errors';
 import {
   buildOceanBaseMysqlPoolOptions,
+  buildOceanBaseReadConsistencySql,
+  buildOceanBaseSessionInitSql,
   buildOceanBaseSessionTimeoutsSql,
+  buildOceanBaseTransactionConsistencySql,
   createOceanBaseKyselyLogger,
   createOceanBaseRuntimeDeps,
   DEFAULT_OCEANBASE_CONNECT_TIMEOUT_MS,
@@ -16,7 +19,10 @@ import {
   DEFAULT_OCEANBASE_POOL_LIMIT,
   DEFAULT_OCEANBASE_QUEUE_LIMIT,
   extractOceanBaseQueryMeta,
-  normalizeOceanBaseTopologyUrls
+  normalizeOceanBaseTopologyUrls,
+  OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL,
+  OCEANBASE_READ_CONSISTENCY_QUERY_SQL,
+  OCEANBASE_STRONG_READ_CONSISTENCY_SQL
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { AppRegistrationRepoToken } from '@fastgpt/dal/db/repos/appRegistration/repo';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
@@ -559,13 +565,48 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
       })
     ).toThrow(DbConfigurationError);
 
-    // 4. OceanBase 会话超时 SQL 单位为微秒
+    // 4. OceanBase 会话超时与初始化 SQL 单位为微秒，并移除 NO_BACKSLASH_ESCAPES
     expect(buildOceanBaseSessionTimeoutsSql({ queryTimeoutMs: 30_000, trxTimeoutMs: 60_000 })).toBe(
       'SET SESSION ob_query_timeout = 30000000, SESSION ob_trx_timeout = 60000000'
+    );
+    expect(buildOceanBaseSessionInitSql({ queryTimeoutMs: 30_000, trxTimeoutMs: 60_000 })).toBe(
+      "SET SESSION ob_query_timeout = 30000000, SESSION ob_trx_timeout = 60000000, SESSION sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', COALESCE(@@SESSION.sql_mode, ''), ','), ',NO_BACKSLASH_ESCAPES,', ','))"
     );
     expect(() =>
       buildOceanBaseSessionTimeoutsSql({ queryTimeoutMs: -5, trxTimeoutMs: 60_000 })
     ).toThrow(DbConfigurationError);
+    expect(() =>
+      buildOceanBaseSessionInitSql({ queryTimeoutMs: -5, trxTimeoutMs: 60_000 })
+    ).toThrow(DbConfigurationError);
+
+    // 4b. 事务一致性 SQL 构建：默认事务不带额外语句，snapshot/majority 映射到强一致主会话与 REPEATABLE READ
+    expect(buildOceanBaseReadConsistencySql('STRONG')).toBe(OCEANBASE_STRONG_READ_CONSISTENCY_SQL);
+    expect(buildOceanBaseReadConsistencySql('WEAK')).toBe(
+      "SET SESSION ob_read_consistency = 'WEAK'"
+    );
+    expect(OCEANBASE_READ_CONSISTENCY_QUERY_SQL).toBe(
+      'SELECT @@session.ob_read_consistency AS readConsistency'
+    );
+    expect(buildOceanBaseTransactionConsistencySql({})).toEqual([]);
+    expect(
+      buildOceanBaseTransactionConsistencySql({
+        readConsistency: 'default',
+        writeDurability: 'default'
+      })
+    ).toEqual([]);
+    expect(buildOceanBaseTransactionConsistencySql({ writeDurability: 'majority' })).toEqual([
+      OCEANBASE_STRONG_READ_CONSISTENCY_SQL
+    ]);
+    expect(buildOceanBaseTransactionConsistencySql({ readConsistency: 'snapshot' })).toEqual([
+      OCEANBASE_STRONG_READ_CONSISTENCY_SQL,
+      OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL
+    ]);
+    expect(
+      buildOceanBaseTransactionConsistencySql({
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    ).toEqual([OCEANBASE_STRONG_READ_CONSISTENCY_SQL, OCEANBASE_CONSISTENT_SNAPSHOT_ISOLATION_SQL]);
 
     // 5. readReplica 日志回调在上报中显式透传 readReplica: true
     const operationCompleted = vi.fn();
@@ -928,6 +969,107 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
       await server.close();
     }
   }, 20_000);
+
+  it('strips NO_BACKSLASH_ESCAPES on new and post-reset loopback connections and fails closed when it remains active', async () => {
+    const stripMode = (raw: string): string =>
+      raw
+        .split(',')
+        .map((token) => token.trim())
+        .filter((token) => token.length > 0 && token.toUpperCase() !== 'NO_BACKSLASH_ESCAPES')
+        .join(',');
+
+    // 1. 新建连接与 COM_RESET_CONNECTION 后的复用连接均须剥离 NO_BACKSLASH_ESCAPES 并保留其余 mode
+    const initialMode = 'NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES,NO_ZERO_DATE';
+    const sqlModeByConn = new Map<number, string>();
+    const initSqlHits: number[] = [];
+    const expectedInitSql = buildOceanBaseSessionInitSql({
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    const stripServer = await startLoopbackMysqlServer({
+      onResetCommand: (event) => {
+        sqlModeByConn.set(event.connId, initialMode);
+        event.writeOk();
+      },
+      onQuery: (event) => {
+        if (!sqlModeByConn.has(event.connId)) {
+          sqlModeByConn.set(event.connId, initialMode);
+        }
+        if (event.sqlText === expectedInitSql) {
+          initSqlHits.push(event.connId);
+          sqlModeByConn.set(event.connId, stripMode(sqlModeByConn.get(event.connId) ?? ''));
+          event.writeOk();
+          return true;
+        }
+        if (event.sqlText === 'SELECT @@SESSION.sql_mode AS sqlMode') {
+          event.writeSingleRow('sqlMode', sqlModeByConn.get(event.connId) ?? '');
+          return true;
+        }
+        return false;
+      }
+    });
+
+    const stripDeps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: stripServer.uri,
+      maxConnections: 1,
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    try {
+      const db = stripDeps.oceanBaseExecutorResolver({ datasource: 'main' });
+      await sql`SELECT 1`.execute(db);
+      expect(initSqlHits).toHaveLength(1);
+      expect(sqlModeByConn.get(initSqlHits[0]!)).toBe('STRICT_TRANS_TABLES,NO_ZERO_DATE');
+
+      // resetOnRelease=true 触发 COM_RESET_CONNECTION 恢复 initialMode，下一次借用必须重新执行初始化并剥离
+      await sql`SELECT 1`.execute(db);
+      expect(initSqlHits).toHaveLength(2);
+      expect(initSqlHits[1]).toBe(initSqlHits[0]);
+      expect(sqlModeByConn.get(initSqlHits[1]!)).toBe('STRICT_TRANS_TABLES,NO_ZERO_DATE');
+    } finally {
+      await stripDeps.closeHandler();
+      await stripServer.close();
+    }
+
+    // 2. 服务端强制保留 NO_BACKSLASH_ESCAPES 时，必须在业务查询发出前销毁连接并抛 DbConfigurationError
+    const observedQueries: string[] = [];
+    const lockedServer = await startLoopbackMysqlServer({
+      onResetCommand: (event) => {
+        event.writeOk();
+      },
+      onQuery: (event) => {
+        observedQueries.push(event.sqlText);
+        if (event.sqlText === expectedInitSql) {
+          event.writeOk();
+          return true;
+        }
+        if (event.sqlText === 'SELECT @@SESSION.sql_mode AS sqlMode') {
+          event.writeSingleRow('sqlMode', 'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES');
+          return true;
+        }
+        return false;
+      }
+    });
+    const lockedDeps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: lockedServer.uri,
+      maxConnections: 1,
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 10_000
+    });
+    try {
+      const db = lockedDeps.oceanBaseExecutorResolver({ datasource: 'main' });
+      await expect(sql`SELECT 1`.execute(db)).rejects.toMatchObject({
+        name: DbConfigurationError.name,
+        message: expect.stringContaining('NO_BACKSLASH_ESCAPES')
+      });
+      expect(observedQueries).toEqual([expectedInitSql, 'SELECT @@SESSION.sql_mode AS sqlMode']);
+      // 确认客户端在抛错前已主动销毁物理连接（而不是归还连接池继续持有）。
+      await expect.poll(() => lockedServer.getActiveConnectionCount(), { timeout: 2_000 }).toBe(0);
+    } finally {
+      await lockedDeps.closeHandler();
+      await lockedServer.close();
+    }
+  });
 });
 
 const withDatabaseNameInUrl = (
@@ -1195,17 +1337,27 @@ type LoopbackMysqlResetEvent = {
   closeWithRst: () => void;
 };
 
+type LoopbackMysqlQueryEvent = {
+  connId: number;
+  sqlText: string;
+  writeSingleRow: (columnName: string, value: string) => void;
+  writeOk: () => void;
+};
+
 /**
  * 启动基于真实 `mysql2.createServer` 的本地 loopback MySQL 协议服务端，
  * 用于在不依赖外部 SeekDB 时端到端验证真实 `mysql2` Pool / PoolConnection / TCP socket / `COM_RESET_CONNECTION` 行为。
  */
 const startLoopbackMysqlServer = async ({
-  onResetCommand
+  onResetCommand,
+  onQuery
 }: {
   onResetCommand?: (event: LoopbackMysqlResetEvent) => void;
+  onQuery?: (event: LoopbackMysqlQueryEvent) => boolean;
 } = {}): Promise<{
   uri: string;
   closeConnectionWithFin: (connId: number) => void;
+  getActiveConnectionCount: () => number;
   close: () => Promise<void>;
 }> => {
   let nextConnId = 1;
@@ -1269,7 +1421,7 @@ const startLoopbackMysqlServer = async ({
             name: columnName,
             orgName: columnName,
             characterSet: 33,
-            columnLength: 20,
+            columnLength: Math.max(20, value.length),
             columnType: 0xfd,
             flags: 0,
             decimals: 0
@@ -1319,11 +1471,29 @@ const startLoopbackMysqlServer = async ({
       Reflect.set(conn, 'sequenceId', 0);
     };
 
-    conn.on('stmt_prepare', () => {
+    const dispatchQuery = (sqlText: string): boolean =>
+      onQuery?.({
+        connId,
+        sqlText,
+        writeSingleRow: (columnName, value) => {
+          writeSingleTextColumnRow(conn, columnName, value);
+          Reflect.set(conn, 'sequenceId', 0);
+        },
+        writeOk: writeOkAndResetSeq
+      }) === true;
+
+    // mysql2.createServer 会把 SET 语句路由到 stmt_prepare 事件而非 query 事件，需统一分发至 onQuery。
+    conn.on('stmt_prepare', (sqlText: string) => {
+      if (dispatchQuery(sqlText)) {
+        return;
+      }
       writeOkAndResetSeq();
     });
 
     conn.on('query', (sqlText: string) => {
+      if (dispatchQuery(sqlText)) {
+        return;
+      }
       if (/connection_id\(\)/i.test(sqlText)) {
         writeSingleTextColumnRow(conn, 'cid', String(connId));
         Reflect.set(conn, 'sequenceId', 0);
@@ -1392,6 +1562,7 @@ const startLoopbackMysqlServer = async ({
         closeSocketFin(target);
       }
     },
+    getActiveConnectionCount: () => serverConnections.size,
     close: async () => {
       for (const conn of serverConnections.values()) {
         closeSocketRst(conn);
@@ -1465,11 +1636,18 @@ describeLiveOceanBase(
         });
 
         const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
-        const varsRes = await sql<{ qt: string | number; tt: string | number }>`
-        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+        const varsRes = await sql<{
+          qt: string | number;
+          tt: string | number;
+          sqlMode: string;
+        }>`
+        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt, @@session.sql_mode AS sqlMode
       `.execute(db);
         expect(Number(varsRes.rows[0]?.qt)).toBe(400_000);
         expect(Number(varsRes.rows[0]?.tt)).toBe(1_500_000);
+        expect(
+          (varsRes.rows[0]?.sqlMode ?? '').split(',').map((token) => token.trim().toUpperCase())
+        ).not.toContain('NO_BACKSLASH_ESCAPES');
         // 建连初始化 SET SESSION 绕过 Kysely.log，不产生伪查询打点
         expect(metricsCalls).toHaveLength(1);
         expect(metricsCalls[0]).toMatchObject({
@@ -2546,6 +2724,258 @@ describeLiveOceanBase(
       } finally {
         await closeDbRuntime();
         await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('supports snapshot/majority transactions with REPEATABLE READ snapshot, strong primary routing, 6235 conflict retry, WEAK restore, and no isolation leakage', async () => {
+      const mainDbName = buildWorkerIsolatedDatabaseName('fg_tx_consistency_main');
+      const readDbName = buildWorkerIsolatedDatabaseName('fg_tx_consistency_ro');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${mainDbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${readDbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, mainDbName);
+      const mainReadUrl = withDatabaseNameInUrl(liveOceanBaseUri, readDbName);
+      const deps = createOceanBaseRuntimeDeps({
+        mainWriteUrl,
+        mainReadUrl,
+        maxConnections: 1,
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      const writerPool = createPool({ uri: mainWriteUrl, connectionLimit: 1 }).promise();
+
+      try {
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          mainReadUrl,
+          ...deps
+        });
+        const mainDb = deps.oceanBaseExecutorResolver({
+          datasource: 'main',
+          useReadReplica: false
+        });
+        await sql`
+          CREATE TABLE \`tx_consistency_probe\` (
+            \`id\` VARCHAR(24) NOT NULL,
+            \`value\` VARCHAR(64) NOT NULL,
+            PRIMARY KEY (\`id\`)
+          ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+        `.execute(mainDb);
+        await sql`
+          INSERT INTO \`tx_consistency_probe\` (\`id\`, \`value\`) VALUES ('row-1', 'initial'), ('row-2', 'seed-2')
+        `.execute(mainDb);
+
+        // 1. snapshot + majority：事务内保持同一快照且固定在主写库强一致会话，写后读与提交落库正常
+        let signalWriter!: () => void;
+        const snapshotRead = new Promise<void>((resolve) => {
+          signalWriter = resolve;
+        });
+        const externalWrite = (async () => {
+          await snapshotRead;
+          await writerPool.query(
+            "UPDATE `tx_consistency_probe` SET `value` = 'committed-by-other' WHERE `id` = 'row-1'"
+          );
+        })();
+
+        const snapshotResult = await runInTransaction(
+          async (tx) => {
+            const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+              tx,
+              { dialect: 'oceanbase', datasource: 'main' }
+            )!;
+            const consistencyRes = await sql<{ rc: string }>`
+              SELECT @@session.ob_read_consistency AS rc
+            `.execute(trx);
+            const beforeRes = await sql<{ value: string }>`
+              SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-1'
+            `.execute(trx);
+            signalWriter();
+            await externalWrite;
+            const afterRes = await sql<{ value: string }>`
+              SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-1'
+            `.execute(trx);
+            await sql`
+              INSERT INTO \`tx_consistency_probe\` (\`id\`, \`value\`) VALUES ('row-tx', 'from-snapshot-tx')
+            `.execute(trx);
+            const ownWriteRes = await sql<{ value: string }>`
+              SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-tx'
+            `.execute(trx);
+            return {
+              readConsistency: consistencyRes.rows[0]?.rc,
+              before: beforeRes.rows[0]?.value,
+              after: afterRes.rows[0]?.value,
+              ownWrite: ownWriteRes.rows[0]?.value
+            };
+          },
+          { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+        );
+
+        expect(snapshotResult).toEqual({
+          readConsistency: 'STRONG',
+          before: 'initial',
+          after: 'initial',
+          ownWrite: 'from-snapshot-tx'
+        });
+        const committedRows = await sql<{ id: string; value: string }>`
+          SELECT \`id\`, \`value\` FROM \`tx_consistency_probe\` ORDER BY \`id\`
+        `.execute(mainDb);
+        expect(committedRows.rows).toEqual([
+          { id: 'row-1', value: 'committed-by-other' },
+          { id: 'row-2', value: 'seed-2' },
+          { id: 'row-tx', value: 'from-snapshot-tx' }
+        ]);
+
+        // 2. 默认事务在同一连接上仍按 READ COMMITTED 读取最新提交（SET TRANSACTION 不泄漏到后续事务）
+        let signalDefaultWriter!: () => void;
+        const defaultRead = new Promise<void>((resolve) => {
+          signalDefaultWriter = resolve;
+        });
+        const defaultExternalWrite = (async () => {
+          await defaultRead;
+          await writerPool.query(
+            "UPDATE `tx_consistency_probe` SET `value` = 'rc-updated' WHERE `id` = 'row-1'"
+          );
+        })();
+        const defaultResult = await runInTransaction(
+          async (tx) => {
+            const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+              tx,
+              { dialect: 'oceanbase', datasource: 'main' }
+            )!;
+            const beforeRes = await sql<{ value: string }>`
+              SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-1'
+            `.execute(trx);
+            signalDefaultWriter();
+            await defaultExternalWrite;
+            const afterRes = await sql<{ value: string }>`
+              SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-1'
+            `.execute(trx);
+            return { before: beforeRes.rows[0]?.value, after: afterRes.rows[0]?.value };
+          },
+          { timeoutMs: 10_000 }
+        );
+        expect(defaultResult).toEqual({ before: 'committed-by-other', after: 'rc-updated' });
+
+        // 3. snapshot 事务并发写冲突（OceanBase errno 6235）由 runInTransaction 自动重试收敛
+        let signalConflictWriter!: () => void;
+        const conflictRead = new Promise<void>((resolve) => {
+          signalConflictWriter = resolve;
+        });
+        const conflictWriter = (async () => {
+          await conflictRead;
+          await writerPool.query(
+            "UPDATE `tx_consistency_probe` SET `value` = 'other-before-conflict' WHERE `id` = 'row-2'"
+          );
+        })();
+        let conflictAttempts = 0;
+        const conflictWinner = await runInTransaction(
+          async (tx) => {
+            conflictAttempts += 1;
+            const attempt = conflictAttempts;
+            const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+              tx,
+              { dialect: 'oceanbase', datasource: 'main' }
+            )!;
+            if (attempt === 1) {
+              const readRes = await sql<{ value: string }>`
+                SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-2'
+              `.execute(trx);
+              expect(readRes.rows[0]?.value).toBe('seed-2');
+              signalConflictWriter();
+              await conflictWriter;
+            }
+            await sql`
+              UPDATE \`tx_consistency_probe\` SET \`value\` = ${`winner-${attempt}`} WHERE \`id\` = 'row-2'
+            `.execute(trx);
+            return `winner-${attempt}`;
+          },
+          { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+        );
+        expect(conflictAttempts).toBe(2);
+        expect(conflictWinner).toBe('winner-2');
+        const finalRow2 = await sql<{ value: string }>`
+          SELECT \`value\` FROM \`tx_consistency_probe\` WHERE \`id\` = 'row-2'
+        `.execute(mainDb);
+        expect(finalRow2.rows[0]?.value).toBe('winner-2');
+
+        // 4. 单连接复用：事务前会话为 WEAK 时，提交组与回滚组均在事务内切为 STRONG，结束后恢复 WEAK 且连接 ID/隔离级别不变
+        const seedConnRes = await sql<{ cid: string | number }>`
+          SELECT CONNECTION_ID() AS cid
+        `.execute(mainDb);
+        const seedConnectionId = String(seedConnRes.rows[0]?.cid);
+        await sql`SET SESSION ob_read_consistency = 'WEAK'`.execute(mainDb);
+
+        const weakCommitSession = await runInTransaction(
+          async (tx) => {
+            const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+              tx,
+              { dialect: 'oceanbase', datasource: 'main' }
+            )!;
+            const res = await sql<{ cid: string | number; rc: string; iso: string }>`
+              SELECT CONNECTION_ID() AS cid,
+                     @@session.ob_read_consistency AS rc,
+                     @@session.transaction_isolation AS iso
+            `.execute(trx);
+            return res.rows[0];
+          },
+          { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+        );
+        expect(String(weakCommitSession?.cid)).toBe(seedConnectionId);
+        expect(weakCommitSession?.rc).toBe('STRONG');
+        expect(weakCommitSession?.iso).toBe('READ-COMMITTED');
+
+        const afterWeakCommit = await sql<{ cid: string | number; rc: string; iso: string }>`
+          SELECT CONNECTION_ID() AS cid,
+                 @@session.ob_read_consistency AS rc,
+                 @@session.transaction_isolation AS iso
+        `.execute(mainDb);
+        expect(String(afterWeakCommit.rows[0]?.cid)).toBe(seedConnectionId);
+        expect(afterWeakCommit.rows[0]?.rc).toBe('WEAK');
+        expect(afterWeakCommit.rows[0]?.iso).toBe('READ-COMMITTED');
+
+        let weakRollbackSession: { cid?: string | number; rc?: string; iso?: string } | undefined;
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              const trx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
+                tx,
+                { dialect: 'oceanbase', datasource: 'main' }
+              )!;
+              const res = await sql<{ cid: string | number; rc: string; iso: string }>`
+                SELECT CONNECTION_ID() AS cid,
+                       @@session.ob_read_consistency AS rc,
+                       @@session.transaction_isolation AS iso
+              `.execute(trx);
+              weakRollbackSession = res.rows[0];
+              throw new Error('weak-rollback-check');
+            },
+            { readConsistency: 'snapshot', writeDurability: 'majority', timeoutMs: 10_000 }
+          )
+        ).rejects.toThrow('weak-rollback-check');
+        expect(String(weakRollbackSession?.cid)).toBe(seedConnectionId);
+        expect(weakRollbackSession?.rc).toBe('STRONG');
+        expect(weakRollbackSession?.iso).toBe('READ-COMMITTED');
+
+        const afterWeakRollback = await sql<{ cid: string | number; rc: string; iso: string }>`
+          SELECT CONNECTION_ID() AS cid,
+                 @@session.ob_read_consistency AS rc,
+                 @@session.transaction_isolation AS iso
+        `.execute(mainDb);
+        expect(String(afterWeakRollback.rows[0]?.cid)).toBe(seedConnectionId);
+        expect(afterWeakRollback.rows[0]?.rc).toBe('WEAK');
+        expect(afterWeakRollback.rows[0]?.iso).toBe('READ-COMMITTED');
+      } finally {
+        await closeDbRuntime();
+        await writerPool.end().catch(() => undefined);
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${mainDbName}\``).catch(() => undefined);
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${readDbName}\``).catch(() => undefined);
         await adminPool.end().catch(() => undefined);
       }
     }, 25_000);

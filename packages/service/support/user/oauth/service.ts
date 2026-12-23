@@ -50,6 +50,8 @@ type OAuthAccountIdentity = {
   teamId: string;
   tmbId: string;
   isRoot: boolean;
+  /** 浏览器批准时取原会话的凭证时间，兑换时取授权时间。 */
+  credentialTime?: number;
 };
 
 export type VerifyOAuthAccountFn = (
@@ -602,7 +604,8 @@ export class OAuthService {
         userId: grant.userId,
         teamId: grant.teamId,
         tmbId: grant.tmbId,
-        isRoot: grant.isRoot
+        isRoot: grant.isRoot,
+        credentialTime: grant.createdAt
       },
       clientId: client.clientId,
       source: client.source,
@@ -658,7 +661,8 @@ export class OAuthService {
         userId: poll.data.userId,
         teamId: poll.data.teamId,
         tmbId: poll.data.tmbId,
-        isRoot: poll.data.isRoot
+        isRoot: poll.data.isRoot,
+        credentialTime: poll.data.approvedAt ?? poll.data.createdAt
       },
       clientId: client.clientId,
       source: client.source,

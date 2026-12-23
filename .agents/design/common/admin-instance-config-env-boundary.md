@@ -1225,6 +1225,7 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 | `commercial.payment.alipay.publicCertContent` | 支付宝公钥证书 | — | ✅ | — | ✅ | 可编辑：`/admin/settings/pay` |
 | `resource.serviceRequestMaxContentLength` | 工作流 HTTP 节点响应体上限 (MB) | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |
 | `resource.maxFolderDepth` | 最大目录层级深度 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |
+| `resource.outLinkMaxCount` | 每发布渠道数量上限（每个应用按渠道类型独立计数，默认 100，必填正整数） | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |
 | `resource.appFolderMaxAmount` | 应用文件夹数量上限 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |
 | `resource.datasetFolderMaxAmount` | 知识库文件夹数量上限 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |
 | `resource.uploadFileMaxSize` | 单文件上传体积上限 (MB) | ✅ | ✅ | — | — | 可编辑：`/admin/settings/limits` |

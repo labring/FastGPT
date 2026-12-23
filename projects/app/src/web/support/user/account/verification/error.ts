@@ -1,14 +1,9 @@
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { getErrResponse, getErrText } from '@fastgpt/global/common/error/utils';
 
 const accountVerificationRateLimitStatusTexts = new Set<string>([
   UserErrEnum.sendVerificationCodeTooFrequently,
   UserErrEnum.verifyCodeTooFrequently
-]);
-const legacyAccountVerificationRateLimitErrors = new Set([
-  i18nT('common:error.send_auth_code_too_frequently'),
-  i18nT('common:error.verify_code_too_frequently')
 ]);
 const verificationCodeError = 'common:error.code_error';
 
@@ -17,14 +12,9 @@ export const isAccountVerificationCodeError = (error: unknown) =>
   getErrResponse(error)?.statusText === UserErrEnum.invalidVerificationCode ||
   getErrText(error) === verificationCodeError;
 
-/** 统一识别账号验证码发送与校验阶段的频控错误，并兼容旧版 message 返回。 */
-export const isAccountVerificationRateLimitError = (error: unknown) => {
-  const statusText = getErrResponse(error)?.statusText;
-  return (
-    accountVerificationRateLimitStatusTexts.has(statusText) ||
-    legacyAccountVerificationRateLimitErrors.has(getErrText(error))
-  );
-};
+/** 统一识别账号验证码发送与校验阶段的频控错误。 */
+export const isAccountVerificationRateLimitError = (error: unknown) =>
+  accountVerificationRateLimitStatusTexts.has(getErrResponse(error)?.statusText);
 
 /** 识别扫码或 OAuth 验证返回的账号与当前登录用户不一致的错误。 */
 export const isAccountVerificationAccountMismatchError = (error: unknown) =>

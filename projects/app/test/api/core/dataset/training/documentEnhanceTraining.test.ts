@@ -6,9 +6,7 @@ import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrain
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import modelErrs, { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import {
   CollectionTrainingStatusEnum,
@@ -81,20 +79,13 @@ it.skipIf(!redisUrl).each([
     expectedModes: ['image', 'image', 'image', 'auto']
   }
 ])('$scenario', async ({ enhancement, expectedModes }) => {
-  if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
-  await closeRedisRuntime();
-  configureRedisRuntime({ redisUrl });
-  if (vi.isMockFunction(bullMQ.getQueue)) vi.mocked(bullMQ.getQueue).mockRestore();
-  if (vi.isMockFunction(bullMQ.getWorker)) vi.mocked(bullMQ.getWorker).mockRestore();
+  const redis = await openTrainingQueue(redisUrl);
   const { license } = getTestInstanceConfig();
   const { frontendContext } = getSystemConfigRuntimeState();
   const previousLicense = license.data;
   const previousCommercialService = frontendContext.commercialService;
   setTestLicenseActive(true);
-  const originalConcatUsage = global.concatUsageHandler;
-  const concatUsage = vi.fn<typeof global.concatUsageHandler>().mockResolvedValue(undefined);
-  global.concatUsageHandler = concatUsage;
-
+  frontendContext.commercialService = true;
   try {
     const { root, collection, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
@@ -282,13 +273,20 @@ it.skipIf(!redisUrl).each([
         ])
       });
       expect(trained?.indexes).toHaveLength(2);
-      await vi.waitFor(() => {
-        expect(concatUsage).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            usageId: String(bills[0]._id),
-            itemType: UsageItemTypeEnum.training_vector
-          })
-        );
+      await vi.waitFor(async () => {
+        const pending = await connectionMongo.connection
+          .db!.collection('usage_tasks')
+          .find({ 'payload.usageId': String(bills[0]._id) })
+          .toArray();
+        if (enhancement === 'expiredLicense') {
+          expect(pending).toHaveLength(0);
+          return;
+        }
+        expect(pending).toHaveLength(1);
+        expect(pending[0]?.payload).toMatchObject({
+          detailMode: 'aggregate',
+          items: [{ itemType: UsageItemTypeEnum.training_vector }]
+        });
       });
       return;
     }
@@ -319,19 +317,21 @@ it.skipIf(!redisUrl).each([
         })
       ])
     });
-    await vi.waitFor(() => {
-      expect(concatUsage).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          usageId: String(bills[0]._id),
-          itemType: UsageItemTypeEnum.training_vector
-        })
-      );
+    await vi.waitFor(async () => {
+      const pending = await connectionMongo.connection
+        .db!.collection('usage_tasks')
+        .find({ 'payload.usageId': String(bills[0]._id) })
+        .toArray();
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.payload).toMatchObject({
+        detailMode: 'aggregate',
+        items: [{ itemType: UsageItemTypeEnum.training_vector }]
+      });
     });
   } finally {
     try {
-      await closeRedisRuntime();
+      await redis.close();
     } finally {
-      global.concatUsageHandler = originalConcatUsage;
       license.data = previousLicense;
       frontendContext.commercialService = previousCommercialService;
     }

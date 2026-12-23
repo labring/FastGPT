@@ -6,10 +6,17 @@ import {
   type AppVersionResourceMatcher,
   type AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
-import type { AppResourcesType, AppResourceType } from '@fastgpt/global/core/app/type';
+import type {
+  AppEntityType,
+  AppResourcesType,
+  AppResourceType
+} from '@fastgpt/global/core/app/type';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { normalizeEntityId, toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 
 type PublishedAppResource = { type: AppResourceType; id: string };
+type AppWithPublishedVersion = Pick<AppEntityType, '_id' | 'publishedVersionId'>;
 type MatchedPublishedApp = AppPublishedLookupSummaryDTO & {
   publishedResources?: PublishedAppResource[];
 };
@@ -60,6 +67,49 @@ export const findPublishedAppVersionId = async ({
     appId
   });
 
+/** 补齐当前页应用的展示字段，版本名使用扫描命中时的发布指针。 */
+export const findPublishedAppListInfo = async (
+  teamId: string,
+  page: readonly AppWithPublishedVersion[]
+) => {
+  const [apps, versionNames] = await Promise.all([
+    injectRepo(AppRepoToken).listPublishedAppsByTeam({ teamId, ids: page.map(({ _id }) => _id) }),
+    findPublishedAppVersionNames(page)
+  ]);
+  return apps.map(({ _id, name, avatar }) => ({
+    id: String(_id),
+    name,
+    avatar: avatar ?? undefined,
+    publishedVersionName: versionNames.get(String(_id))
+  }));
+};
+
+/** 批量读取已鉴权应用指向的发布版本名。历史未命名版本沿用版本历史的时间显示。 */
+export const findPublishedAppVersionNames = async (
+  apps: readonly AppWithPublishedVersion[]
+): Promise<Map<string, string>> => {
+  const versionIdsByApp = new Map(
+    apps.flatMap(({ _id, publishedVersionId }) =>
+      publishedVersionId
+        ? [[normalizeEntityId(String(_id)), normalizeEntityId(String(publishedVersionId))] as const]
+        : []
+    )
+  );
+  if (versionIdsByApp.size === 0) return new Map();
+
+  const versions = await injectRepo(AppVersionRepoToken).findListNamesByIds({
+    ids: [...versionIdsByApp.values()]
+  });
+  return new Map(
+    versions.flatMap(({ _id, appId, versionName, time }) => {
+      const id = normalizeEntityId(String(appId));
+      return versionIdsByApp.get(id) === normalizeEntityId(String(_id))
+        ? [[id, versionName || formatTime2YMDHM(time)]]
+        : [];
+    })
+  );
+};
+
 type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };
 
 /** 批量读取发布版本的模型资源快照。 */
@@ -69,7 +119,7 @@ export const findPublishedVersionModelResources = async (
   if (params.versionIds.length === 0) return new Map();
   const versions = await injectRepo(AppVersionRepoToken).findModelResourcesByIds({
     ids: params.versionIds,
-    modelIds: params.modelIds
+    modelIds: params.modelIds ? toUniqueNormalizedIds(params.modelIds) : undefined
   });
   return new Map(versions.map(({ _id, resources }) => [_id, resources]));
 };
@@ -80,7 +130,7 @@ export async function* iteratePublishedVersionModelResources(
 ): AsyncGenerator<AppResourcesType | undefined> {
   for await (const { resources } of injectRepo(AppVersionRepoToken).iterateModelResourcesByIds({
     ids: params.versionIds,
-    modelIds: params.modelIds
+    modelIds: params.modelIds ? toUniqueNormalizedIds(params.modelIds) : undefined
   })) {
     yield resources;
   }
@@ -182,20 +232,32 @@ export const findTeamAppsByPublishedResource = async ({
   ids: string | string[];
 }) => {
   const idList = Array.isArray(ids) ? ids : [ids];
+  // 24-hex 查询 ID 归一后命中持久化小写快照，计数键保留调用方传入的原始 ID 语义。
+  const requestedIdsByNormalized = new Map<string, Set<string>>();
+  idList.forEach((rawId) => {
+    const normalizedId = normalizeEntityId(rawId);
+    const requestedIds = requestedIdsByNormalized.get(normalizedId) ?? new Set<string>();
+    requestedIds.add(rawId);
+    requestedIdsByNormalized.set(normalizedId, requestedIds);
+  });
+
   const matched = await findMatchedTeamAppsByPublishedResources({
     teamId,
-    resourceIdsByType: new Map([[type, new Set(idList)]])
+    resourceIdsByType: new Map([[type, new Set(requestedIdsByNormalized.keys())]])
   });
 
   const counts = new Map<string, number>();
   matched.forEach((app) => {
-    const matchedResourceIds = new Set(
+    const matchedNormalizedIds = new Set(
       (app.publishedResources ?? [])
-        .filter((resource) => resource.type === type && idList.includes(resource.id))
-        .map((resource) => resource.id)
+        .filter((resource) => resource.type === type)
+        .map((resource) => normalizeEntityId(resource.id))
+        .filter((normalizedId) => requestedIdsByNormalized.has(normalizedId))
     );
-    matchedResourceIds.forEach((resourceId) => {
-      counts.set(resourceId, (counts.get(resourceId) ?? 0) + 1);
+    matchedNormalizedIds.forEach((normalizedId) => {
+      requestedIdsByNormalized.get(normalizedId)?.forEach((requestedId) => {
+        counts.set(requestedId, (counts.get(requestedId) ?? 0) + 1);
+      });
     });
   });
 
@@ -220,19 +282,21 @@ export const countTeamAppsByPublishedResourceGroups = async ({
   ownerResourceGroups.forEach(({ id, resources }) => {
     resourceIdsByGroup.set(id, resources);
   });
-  const getResourceKey = ({ type, id }: PublishedAppResource) => JSON.stringify([type, id]);
+  const getResourceKey = ({ type, id }: PublishedAppResource) =>
+    JSON.stringify([type, normalizeEntityId(id)]);
   const resourceGroupsByKey = new Map<string, Set<string>>();
   const resourceIdsByType = new Map<AppResourceType, Set<string>>();
 
   resourceIdsByGroup.forEach((resources, groupId) => {
     resources.forEach((resource) => {
-      const resourceKey = getResourceKey(resource);
+      const normalizedId = normalizeEntityId(resource.id);
+      const resourceKey = getResourceKey({ type: resource.type, id: normalizedId });
       const groupIds = resourceGroupsByKey.get(resourceKey) ?? new Set<string>();
       groupIds.add(groupId);
       resourceGroupsByKey.set(resourceKey, groupIds);
 
       const resourceIds = resourceIdsByType.get(resource.type) ?? new Set<string>();
-      resourceIds.add(resource.id);
+      resourceIds.add(normalizedId);
       resourceIdsByType.set(resource.type, resourceIds);
     });
   });

@@ -4,6 +4,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import * as sandboxEventsModule from '@fastgpt/service/core/ai/sandbox/observability/events';
 
 const mocks = vi.hoisted(() => ({
   assertDockerSandboxWorkspaceWritable: vi.fn(),
@@ -88,6 +89,7 @@ describe('sandbox upload API', () => {
     mocks.assertDockerSandboxWorkspaceWritable.mockResolvedValue(undefined);
     mocks.authSandboxRuntimeSession.mockResolvedValue({
       uid: 'user-1',
+      teamId: 'team-1',
       sourceType: ChatSourceTypeEnum.app,
       sourceId: '507f1f77bcf86cd799439011'
     });
@@ -104,6 +106,15 @@ describe('sandbox upload API', () => {
         createDirectories: mocks.createDirectories,
         writeFiles: mocks.writeFiles
       },
+      getEventContext: () => ({
+        sandboxId: 'sandbox-1',
+        instanceId: 'remote-1',
+        claimName: 'claim-1',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: '507f1f77bcf86cd799439011',
+        teamId: 'team-1',
+        userId: 'user-1'
+      }),
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
       resolveRuntimePath: (path: string) => `/workspace/sessions/chat-1/${path}`
     });
@@ -112,7 +123,7 @@ describe('sandbox upload API', () => {
   it('streams the raw request body to the sandbox after write auth', async () => {
     const req = createReq();
 
-    await expect(handler(req)).resolves.toEqual({
+    await expect(handler(req, {} as any)).resolves.toEqual({
       path: 'uploads/a.txt',
       bytesWritten: 4
     });
@@ -132,7 +143,16 @@ describe('sandbox upload API', () => {
       userId: 'user-1',
       chatId: 'chat-1'
     });
-    expect(mocks.assertDockerSandboxWorkspaceWritable).toHaveBeenCalledWith(expect.anything());
+    expect(mocks.assertDockerSandboxWorkspaceWritable).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sandboxId: 'sandbox-1',
+        instanceId: 'remote-1',
+        claimName: 'claim-1',
+        teamId: 'team-1',
+        userId: 'user-1'
+      })
+    );
     expect(mocks.createDirectories).toHaveBeenCalledWith(['/workspace/sessions/chat-1/uploads']);
     expect(mocks.writeFiles).toHaveBeenCalledWith([
       {
@@ -160,7 +180,7 @@ describe('sandbox upload API', () => {
     mocks.getAgentSandboxDiskBytes.mockReturnValue(3);
     const req = createReq();
 
-    await expect(handler(req)).rejects.toMatchObject({
+    await expect(handler(req, {} as any)).rejects.toMatchObject({
       statusCode: 413,
       message: 'File exceeds maximum allowed size'
     });
@@ -177,31 +197,57 @@ describe('sandbox upload API', () => {
     );
     const req = createReq();
 
-    await expect(handler(req)).rejects.toThrow('disk quota exceeded');
+    await expect(handler(req, {} as any)).rejects.toThrow('disk quota exceeded');
 
     expect(mocks.createDirectories).not.toHaveBeenCalled();
     expect(mocks.writeFiles).not.toHaveBeenCalled();
     expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 
-  it('maps ENOSPC write failure to agentSandboxDiskQuotaExceeded', async () => {
-    mocks.writeFiles.mockResolvedValueOnce([
-      {
-        path: '/workspace/sessions/chat-1/uploads/a.txt',
-        bytesWritten: 0,
-        error: new Error('write error: no space left on device')
-      }
-    ]);
+  it('maps ENOSPC on mkdir and write failure to agentSandboxDiskQuotaExceeded with full attribution context', async () => {
+    const recordSpy = vi
+      .spyOn(sandboxEventsModule, 'recordSandboxDiskQuotaEvent')
+      .mockImplementation(() => undefined);
+    const expectedContext = {
+      sandboxId: 'sandbox-1',
+      claimName: 'claim-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '507f1f77bcf86cd799439011',
+      teamId: 'team-1',
+      userId: 'user-1'
+    };
 
-    await expect(handler(createReq())).rejects.toThrowError(
-      new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
-    );
-    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sandboxId: 'sandbox-1',
-        workspaceClaimName: 'claim-1',
-        sourceType: ChatSourceTypeEnum.app
-      })
-    );
+    try {
+      mocks.createDirectories.mockRejectedValueOnce(
+        new Error('mkdir /workspace/sessions/chat-1/uploads: no space left on device')
+      );
+      await expect(handler(createReq(), {} as any)).rejects.toThrowError(
+        new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+      );
+      expect(recordSpy).toHaveBeenCalledWith(expect.objectContaining(expectedContext));
+
+      recordSpy.mockClear();
+      mocks.writeFiles.mockResolvedValueOnce([
+        {
+          path: '/workspace/sessions/chat-1/uploads/a.txt',
+          bytesWritten: 0,
+          error: new Error('write error: no space left on device')
+        }
+      ]);
+
+      await expect(handler(createReq(), {} as any)).rejects.toThrowError(
+        new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+      );
+      expect(recordSpy).toHaveBeenCalledWith(expect.objectContaining(expectedContext));
+      expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sandboxId: 'sandbox-1',
+          workspaceClaimName: 'claim-1',
+          sourceType: ChatSourceTypeEnum.app
+        })
+      );
+    } finally {
+      recordSpy.mockRestore();
+    }
   });
 });

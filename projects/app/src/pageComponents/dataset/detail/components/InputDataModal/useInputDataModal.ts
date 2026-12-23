@@ -12,9 +12,10 @@ import { defaultCollectionDetail } from '@/web/core/dataset/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { isDatasetDataSystemIndexType } from '@fastgpt/global/core/dataset/data/utils';
+import { isDatasetDataEditableIndexType } from '@fastgpt/global/core/dataset/data/utils';
 import type {
-  DatasetDataIndexItemType,
+  DatasetCollectionTypeRead,
+  DatasetDataIndexItemReadType,
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -27,7 +28,7 @@ export type InputDataType = Pick<DatasetDataItemType, 'indexStatus' | 'indexErro
   q: string;
   a: string;
   imagePreivewUrl?: string;
-  indexes: (Omit<DatasetDataIndexItemType, 'dataId'> & {
+  indexes: (Omit<DatasetDataIndexItemReadType, 'dataId'> & {
     // Backend index data id. New client-side rows do not have it until create succeeds.
     dataId?: string;
     // Stable client identity for optimistic rows and rapid edits.
@@ -50,8 +51,8 @@ const clearEditingIndexDelay = 600;
 
 const sortIndexesForDisplay = (indexes: InputDataIndexType[] = []) => {
   const getOrder = (index: InputDataIndexType) => {
-    // Keep editable indexes before the generated system indexes.
-    if (isDatasetDataSystemIndexType(index.type)) return 1;
+    // Keep editable indexes before read-only (system and unknown) indexes.
+    if (!isDatasetDataEditableIndexType(index.type)) return 1;
     return 0;
   };
 
@@ -59,7 +60,7 @@ const sortIndexesForDisplay = (indexes: InputDataIndexType[] = []) => {
 };
 
 const formatIndexesForForm = (
-  indexes: DatasetDataIndexItemType[] = [],
+  indexes: DatasetDataIndexItemReadType[] = [],
   previousIndexes: InputDataIndexType[] = []
 ) => {
   const previousIndexMap = previousIndexes.reduce<Record<string, InputDataIndexType>>(
@@ -85,20 +86,26 @@ const formatIndexesForForm = (
   );
 };
 
-const formatIndexesForRequest = (indexes: InputDataType['indexes'] = []) =>
-  indexes
-    .filter((item) => !isDatasetDataSystemIndexType(item.type) && !!item.text?.trim())
-    .map((item) => ({
-      // Strip UI-only fields before submitting to the import API.
-      type: item.type,
-      text: item.text.trim()
-    }));
+/** 仅提交可编辑的已知人工索引，过滤系统索引与高版本未知只读索引，避免被伪装为 custom 写回。 */
+export const formatIndexesForRequest = (indexes: InputDataType['indexes'] = []) =>
+  indexes.flatMap((item) => {
+    if (!isDatasetDataEditableIndexType(item.type) || !item.text?.trim()) {
+      return [];
+    }
+    return [
+      {
+        // Strip UI-only fields before submitting to the import API.
+        type: item.type,
+        text: item.text.trim()
+      }
+    ];
+  });
 
 const formatDataForForm = (
   data: Partial<
     Pick<InputDataType, 'q' | 'a' | 'imagePreivewUrl' | 'indexStatus' | 'indexErrorMsg'>
   > & {
-    indexes?: DatasetDataIndexItemType[];
+    indexes?: DatasetDataIndexItemReadType[];
   } = {},
   dataId?: string,
   previousIndexes?: InputDataIndexType[]
@@ -117,7 +124,7 @@ const getInitialTab = ({
   collectionType,
   hasAnswer
 }: {
-  collectionType: `${DatasetCollectionTypeEnum}`;
+  collectionType: DatasetCollectionTypeRead;
   hasAnswer?: boolean;
 }) => {
   if (collectionType === DatasetCollectionTypeEnum.images) return TabEnum.image;
@@ -407,11 +414,13 @@ export const useInputDataModal = ({
 
       const targetIndex = getValues().indexes[currentIndex];
       const text = targetIndex?.text?.trim() || '';
-      const type = targetIndex?.type || DatasetDataIndexTypeEnum.custom;
+      const rawType = targetIndex?.type;
 
-      if (isDatasetDataSystemIndexType(type)) {
+      // 系统索引与高版本未知索引保持只读，禁止提交为 custom 覆盖原值。
+      if (!isDatasetDataEditableIndexType(rawType)) {
         return;
       }
+      const type = rawType;
 
       if (!text) {
         if (!targetIndex?.dataId) {
@@ -554,7 +563,12 @@ export const useInputDataModal = ({
       }
 
       const targetIndex = getValues().indexes[currentIndex];
-      const indexDataId = targetIndex?.dataId;
+      if (!targetIndex || !isDatasetDataEditableIndexType(targetIndex.type)) {
+        deletingIntentClientIdsRef.current.delete(clientId);
+        setEditingIndexClientId((state) => (state === clientId ? undefined : state));
+        return;
+      }
+      const indexDataId = targetIndex.dataId;
       if (!indexDataId) {
         // Draft rows are not persisted, so deleting them is only a field-array operation.
         removeIndexes(currentIndex);

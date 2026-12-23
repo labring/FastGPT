@@ -23,10 +23,8 @@ import {
 } from '@/web/core/dataset/api/collection';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import { CollectionRoleList } from '@fastgpt/global/support/permission/collection/constant';
-import {
-  ApiDatasetTypeMap,
-  DatasetCollectionTypeEnum
-} from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
 
 /**
@@ -91,9 +89,10 @@ const CollectionFolderCard = ({
   const router = useRouter();
   const { toast } = useToast();
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
+  const permissionSwitch = useContextSelector(DatasetPageContext, (v) => v.permissionSwitch);
   const loadDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.loadDatasetDetail);
   const patchDatasetDetail = useContextSelector(DatasetPageContext, (v) => v.patchDatasetDetail);
-  const isApiDataset = Boolean(datasetDetail.type && ApiDatasetTypeMap[datasetDetail.type]);
+  const isApiDataset = isApiDatasetType(datasetDetail.type);
 
   const [isMoving, setIsMoving] = useState(false);
   const activeCollectionIdRef = useRef(collectionId);
@@ -185,7 +184,7 @@ const CollectionFolderCard = ({
       {folder && (
         <FolderSlideCard
           showIntro={false}
-          showCollaborator={datasetDetail.collectionPermissionEnabled === true}
+          showCollaborator={!permissionSwitch && datasetDetail.collectionPermissionEnabled === true}
           collaboratorReadOnly={datasetDetail.apiDatasetServer?.permissionSync === true}
           name={folder.name}
           onEdit={() =>

@@ -1,4 +1,5 @@
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
+import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   agentForm2AppWorkflow,
@@ -8,6 +9,8 @@ import {
 } from '@/pageComponents/app/detail/Edit/ChatAgent/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppTTSConfigType } from '@fastgpt/global/core/app/type';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
@@ -315,5 +318,92 @@ describe('agentForm2AppWorkflow model reference', () => {
       source: 'teamId:team-1'
     });
     expect(afterRemoveTeam.map((item) => item.name)).toEqual(['官方秘塔']);
+  });
+
+  it('omits unknown skill source when serializing selectedAgentSkills into workflow inputs', () => {
+    const workflow = agentForm2AppWorkflow(
+      {
+        ...getDefaultAppForm(),
+        selectedAgentSkills: [
+          {
+            skillId: '65f000000000000000000001',
+            source: AgentSkillSourceEnum.personal,
+            name: 'Personal',
+            description: 'desc'
+          },
+          {
+            skillId: '65f000000000000000000002',
+            source: UNKNOWN_ENUM_VALUE,
+            name: 'Unknown Source',
+            description: 'desc'
+          }
+        ]
+      },
+      (key: string) => key
+    );
+
+    const agentNode = workflow.nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.agent);
+    const skillsInput = agentNode?.inputs.find((input) => input.key === NodeInputKeyEnum.skills);
+    expect(skillsInput?.value).toEqual([
+      {
+        skillId: '65f000000000000000000001',
+        source: AgentSkillSourceEnum.personal,
+        name: 'Personal',
+        description: 'desc'
+      },
+      {
+        skillId: '65f000000000000000000002',
+        name: 'Unknown Source',
+        description: 'desc'
+      }
+    ]);
+  });
+
+  it('preserves unknown persisted aiChatReasoningEffort on unrelated edits in ChatAgent and applies explicit changes', () => {
+    const baseWorkflow = agentForm2AppWorkflow(getDefaultAppForm(), (key: string) => key);
+    const persistedNodes = baseWorkflow.nodes.map((node) =>
+      node.flowNodeType === FlowNodeTypeEnum.agent
+        ? {
+            ...node,
+            inputs: node.inputs.map((input) =>
+              input.key === NodeInputKeyEnum.aiChatReasoningEffort
+                ? { ...input, value: 'max' }
+                : input
+            )
+          }
+        : node
+    );
+
+    const restored = appWorkflow2AgentForm({ nodes: persistedNodes, chatConfig: {} });
+    expect(restored.aiSettings.aiChatReasoningEffort).toBeUndefined();
+    expect(restored.aiSettings.rawAiChatReasoningEffort).toBe('max');
+
+    const promptOnly = agentForm2AppWorkflow(
+      {
+        ...restored,
+        aiSettings: { ...restored.aiSettings, systemPrompt: 'Edited agent prompt' }
+      },
+      (key: string) => key
+    );
+    expect(
+      promptOnly.nodes
+        .find((node) => node.flowNodeType === FlowNodeTypeEnum.agent)
+        ?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort)?.value
+    ).toBe('max');
+
+    const explicitHigh = agentForm2AppWorkflow(
+      {
+        ...restored,
+        aiSettings: mergeAiSettingsFromModal(restored.aiSettings, {
+          aiChatReasoningEffort: 'high'
+        })
+      },
+      (key: string) => key
+    );
+    expect(
+      explicitHigh.nodes
+        .find((node) => node.flowNodeType === FlowNodeTypeEnum.agent)
+        ?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatReasoningEffort)?.value
+    ).toBe('high');
   });
 });

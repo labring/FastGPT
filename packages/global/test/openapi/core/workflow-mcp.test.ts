@@ -80,6 +80,26 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
     expect(result.nodeResponses.node1.response).toEqual({
       customNodeResult: { nested: true }
     });
+
+    for (const invalidType of ['paused', 'unknown', '', null, undefined, 1]) {
+      const invalid = WorkflowDebugResponseSchema.safeParse({
+        memoryEdges: [],
+        memoryNodes: [],
+        entryNodeIds: [],
+        nodeResponses: {
+          node1: {
+            nodeId: 'node1',
+            type: invalidType
+          }
+        },
+        newVariables: {},
+        usageId: 'usage_debug_123'
+      });
+      expect(invalid.success).toBe(false);
+      if (!invalid.success) {
+        expect(invalid.error.issues[0]?.path).toEqual(['nodeResponses', 'node1', 'type']);
+      }
+    }
   });
 
   it('accepts debug history whose interactive omits the optional description and strips internal parentToolCallId', () => {

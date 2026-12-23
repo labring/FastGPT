@@ -2,7 +2,6 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { NumSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
   AppResourceSchema,
   AppResourcesSchema,
@@ -11,6 +10,7 @@ import {
   type AppResourceType
 } from '@fastgpt/global/core/app/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeWriteSchema } from '@fastgpt/global/core/workflow/type/node';
 import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
 import {
   WorkflowReferenceSnapshotSchema,
@@ -157,6 +157,14 @@ export const AppVersionNameReadSchema = AppVersionReadSchema.pick({
 });
 export type AppVersionNameDTO = z.infer<typeof AppVersionNameReadSchema>;
 
+export const AppVersionListNameReadSchema = AppVersionReadSchema.pick({
+  _id: true,
+  appId: true,
+  versionName: true,
+  time: true
+});
+export type AppVersionListNameDTO = z.infer<typeof AppVersionListNameReadSchema>;
+
 /** 仅读取版本 ID 与资源快照的窄读契约（供写回事务权威重读、模型影响统计与只读资源反查统一复用）。 */
 export const AppVersionResourcesReadSchema = z.object({
   _id: EntityIdSchema,
@@ -195,9 +203,7 @@ export type AppVersionResourceMatcher = {
 };
 
 const StoredFlowNodeTypeWriteSchema = z.union([
-  strictEnum(FlowNodeTypeEnum, {
-    reason: '应用版本写契约校验合法工作流节点类型，拒绝任意非法类型写入'
-  }),
+  FlowNodeTypeWriteSchema,
   z.literal('userGuide'),
   z.literal('pluginConfig'),
   z.literal('lafModule')
@@ -307,7 +313,10 @@ export const PersistedAppVersionNodeWriteSchema = z
   });
 export type PersistedAppVersionNodeWriteInput = z.input<typeof PersistedAppVersionNodeWriteSchema>;
 
-/** 创建应用版本记录写契约（强校验写入成员与落库结构，保留可选字段省略语义）。 */
+/**
+ * 创建应用版本记录写契约（强校验写入成员与落库结构，保留可选字段省略语义）。
+ * - 自动保存草稿必须通过 `upsertAutoSave` 写入，普通 `create` 禁止传入 `isAutoSave: true` 以统一双引擎唯一草稿约束。
+ */
 export const CreateAppVersionWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema,
@@ -318,7 +327,7 @@ export const CreateAppVersionWriteSchema = z.object({
   chatConfig: PlainRecordSchema.optional(),
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional(),
   isPublish: z.boolean().optional(),
-  isAutoSave: z.boolean().optional(),
+  isAutoSave: z.literal(false).optional(),
   versionName: z.string().optional(),
   resources: AppResourcesSchema.optional()
 });
@@ -407,6 +416,9 @@ export type AppVersionRepository = {
   findNamesByIds: (
     params: { ids: readonly string[] } & DbReadOptions
   ) => Promise<AppVersionNameDTO[]>;
+  findListNamesByIds: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<AppVersionListNameDTO[]>;
   listNonAutoSaveNamesByAppId: (
     params: { appId: string } & DbReadOptions
   ) => Promise<AppVersionNameDTO[]>;

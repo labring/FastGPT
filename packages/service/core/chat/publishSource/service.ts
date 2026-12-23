@@ -35,7 +35,10 @@ export const updateChatPublishSource = async (
 ) => {
   const current = resolveCurrentChatPublishSource(params);
   const name = current.id ? getChatPublishSourceName({ name: params.sourceName }) : undefined;
-  const guarded = current.type === ChatSourceEnum.share || current.type === ChatSourceEnum.mcp;
+  const guarded =
+    current.type === ChatSourceEnum.share ||
+    current.type === ChatSourceEnum.mcp ||
+    current.type === ChatSourceEnum.mcpPublish;
   const apiRequest = current.type === ChatSourceEnum.api;
   const hasTestSandboxEnabled =
     current.type === ChatSourceEnum.test && typeof params.appSandboxEnabled === 'boolean';
@@ -74,6 +77,8 @@ export const updateChatPublishSource = async (
       ) {
         throw ChatErrEnum.unAuthChat;
       }
+      // 长会话硬删期间保留旧逻辑键，避免新一轮消息写入正在清理的子表。
+      if (chat.cleanupId) throw ChatErrEnum.chatIsGenerating;
       const matched = await chatRepo.compareAndSetPublishSource({
         data: {
           ...baseWriteData,

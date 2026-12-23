@@ -1,11 +1,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbError, DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgMemberRepoToken } from '@fastgpt/dal/db/repos/orgMember/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   clearTeamModelCatalogCache,
@@ -19,9 +22,12 @@ import {
   getAuthorizedModelIds
 } from '@fastgpt/service/support/permission/model/auth';
 import {
-  clearAllMemberModelsCache,
-  clearMemberModelsCache
+  clearMemberModelsCache,
+  MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS,
+  MemberModelsCacheDeleteBudgetError,
+  runWithMemberModelsCacheBudgetRecovery
 } from '@fastgpt/service/support/permission/model/cache';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { clearAIModelCollections } from '@test/utils/aiModelFixture';
 import {
   clearResourcePermissionCollection,
@@ -33,7 +39,7 @@ import {
   getTmpDataCollection,
   withTmpDataRepoOverride
 } from '@test/utils/tmpDataFixture';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const { createTmpDataContainerMock } = await import('@test/utils/tmpDataFixture');
@@ -77,6 +83,10 @@ const grant = (modelId: string, memberId: string) =>
   });
 const getModelIds = async (targetTeamId = teamId) =>
   (await getTeamModelHandle({ teamId: targetTeamId })).getAllModels().map((model) => model.modelId);
+const getMemberCacheDataId = (targetTeamId = teamId, targetTmbId = tmbId) =>
+  `${TmpDataEnum.MemberModels}--${normalizeEntityId(targetTeamId)}--${normalizeEntityId(targetTmbId)}`;
+const findMemberCacheDoc = (targetTeamId = teamId, targetTmbId = tmbId) =>
+  getTmpDataCollection().findOne({ dataId: getMemberCacheDataId(targetTeamId, targetTmbId) });
 
 beforeEach(async () => {
   await Promise.all([
@@ -89,6 +99,10 @@ beforeEach(async () => {
   ]);
   publishSystemModelHandle(undefined);
   clearTeamModelCatalogCache();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('authModels', () => {
@@ -316,7 +330,14 @@ describe('authModels', () => {
     await createModel({ ...owner, modelData: draft });
     const modelIds = await getModelIds();
     await authModels({ actor, modelIds, action: 'use' });
-    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: {
+        teamId,
+        tmbId,
+        modelIds
+      }
+    });
 
     await expect(
       runInTransaction(async (tx) => {
@@ -324,10 +345,250 @@ describe('authModels', () => {
         throw new Error('rollback cache delete');
       })
     ).rejects.toThrow('rollback cache delete');
-    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: {
+        modelIds
+      }
+    });
 
-    await runInTransaction((tx) => clearAllMemberModelsCache({ tx }));
-    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
+    await runInTransaction((tx) => clearMemberModelsCache({ teamId, tx }));
+    expect(await findMemberCacheDoc()).toBeNull();
+  });
+
+  it('immediately revokes cached model access on scoped, combined-filter, and case-insensitive ACL deletion', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const modelIds = await getModelIds();
+    await grant(created.modelId, tmbId);
+
+    // 预热成员缓存（精确按目标成员 dataId 断言）
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual([]);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: {
+        teamId,
+        tmbId,
+        modelIds
+      }
+    });
+
+    // 团队范围删除协作者 ACL 后，无需手动清缓存即可立即失效
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc()).toBeNull();
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual(modelIds);
+
+    // 组合参数：同时传 resourceType: model 与 excludeResourceType: model 时与仓储一致按包含优先触发失效
+    await grant(created.modelId, tmbId);
+    await clearMemberModelsCache({ teamId });
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual([]);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: { modelIds }
+    });
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        excludeResourceType: PerResourceTypeEnum.model
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc()).toBeNull();
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual(modelIds);
+
+    // 大小写实体 ID 一致性：小写预热 + 大写 teamId 撤权，原缓存准确失效
+    await grant(created.modelId, tmbId);
+    await clearMemberModelsCache({ teamId });
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual([]);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: { modelIds }
+    });
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId: teamId.toUpperCase(),
+        collaborator: { tmbId: tmbId.toUpperCase() },
+        resourceType: PerResourceTypeEnum.model
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc()).toBeNull();
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual(modelIds);
+
+    // 大写预热也必须归一为小写 dataId，并能被小写 teamId 清理
+    await grant(created.modelId, tmbId);
+    await clearMemberModelsCache({ teamId });
+    expect(
+      await authModels({
+        actor: { ...actor, teamId: teamId.toUpperCase(), tmbId: tmbId.toUpperCase() },
+        modelIds,
+        action: 'use'
+      })
+    ).toEqual([]);
+    expect(await findMemberCacheDoc()).toMatchObject({
+      dataId: getMemberCacheDataId(),
+      data: { teamId, tmbId, modelIds }
+    });
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc()).toBeNull();
+    expect(await authModels({ actor, modelIds, action: 'use' })).toEqual(modelIds);
+  });
+
+  it('scopes cache invalidation to affected teams only when deleteCollaboratorPermissions omits teamId', async () => {
+    const teamBId = new Types.ObjectId().toString();
+    const tmbBId = new Types.ObjectId().toString();
+    const otherTmbBId = new Types.ObjectId().toString();
+    const actorB = { ...actor, teamId: teamBId, tmbId: tmbBId };
+
+    const modelA = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const modelB = await createModel({
+      channelType: 'team',
+      teamId: teamBId,
+      tmbId: otherTmbBId,
+      modelData: { ...draft, model: 'team-b-model' }
+    });
+    const appResourceId = new Types.ObjectId().toString();
+    const groupA = await injectRepo(MemberGroupRepoToken).create({
+      data: { teamId, name: 'Team A Group' }
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: { groupId: groupA._id, tmbId, role: 'member' }
+    });
+
+    // 为团队 B 授予模型权限并预热缓存
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.model,
+      resourceId: modelB.modelId,
+      teamId: teamBId,
+      tmbId: tmbBId,
+      permission: ReadRoleVal
+    });
+    expect(await authModels({ actor: actorB, modelIds: [modelB.modelId], action: 'use' })).toEqual(
+      []
+    );
+    expect(await findMemberCacheDoc(teamBId, tmbBId)).toMatchObject({
+      dataId: getMemberCacheDataId(teamBId, tmbBId),
+      data: {
+        teamId: teamBId,
+        tmbId: tmbBId,
+        modelIds: [modelB.modelId]
+      }
+    });
+
+    // 1. A 组仅有 app ACL，省略 teamId 删除协作者时不得清理 B 团队缓存
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appResourceId,
+      teamId,
+      groupId: groupA._id,
+      permission: ReadRoleVal
+    });
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        collaborator: { groupId: groupA._id }
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc(teamBId, tmbBId)).toMatchObject({
+      dataId: getMemberCacheDataId(teamBId, tmbBId),
+      data: {
+        modelIds: [modelB.modelId]
+      }
+    });
+
+    // 2. A 组拥有团队 A 的 model ACL，省略 teamId 删除时仅失效团队 A，团队 B 缓存不受影响
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.model,
+      resourceId: modelA.modelId,
+      teamId,
+      groupId: groupA._id,
+      permission: ReadRoleVal
+    });
+    await clearMemberModelsCache({ teamId });
+    expect(await authModels({ actor, modelIds: [modelA.modelId], action: 'use' })).toEqual([]);
+    expect(await findMemberCacheDoc(teamId, tmbId)).toMatchObject({
+      dataId: getMemberCacheDataId(teamId, tmbId),
+      data: { modelIds: [modelA.modelId] }
+    });
+
+    expect(
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        collaborator: { groupId: groupA._id }
+      })
+    ).toBe(1);
+    expect(await findMemberCacheDoc(teamId, tmbId)).toBeNull();
+    expect(await authModels({ actor, modelIds: [modelA.modelId], action: 'use' })).toEqual([
+      modelA.modelId
+    ]);
+    expect(await findMemberCacheDoc(teamBId, tmbBId)).toMatchObject({
+      dataId: getMemberCacheDataId(teamBId, tmbBId),
+      data: {
+        modelIds: [modelB.modelId]
+      }
+    });
+  });
+
+  it('immediately invalidates cached model access on transferTmbPermissions and migrateOrgPermissions', async () => {
+    const recipientTmbId = new Types.ObjectId().toString();
+    const recipientActor = { ...actor, tmbId: recipientTmbId };
+    const first = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const second = await createModel({
+      ...owner,
+      tmbId: otherTmbId,
+      modelData: { ...draft, model: 'org-model' }
+    });
+    await grant(first.modelId, tmbId);
+
+    // 预热旧成员与接收人缓存
+    expect(await authModels({ actor, modelIds: [first.modelId], action: 'use' })).toEqual([]);
+    expect(
+      await authModels({ actor: recipientActor, modelIds: [first.modelId], action: 'use' })
+    ).toEqual([first.modelId]);
+
+    await resourcePermissionService.transferTmbPermissions({
+      teamId,
+      oldTmbId: tmbId,
+      newTmbId: recipientTmbId
+    });
+    expect(await authModels({ actor, modelIds: [first.modelId], action: 'use' })).toEqual([
+      first.modelId
+    ]);
+    expect(
+      await authModels({ actor: recipientActor, modelIds: [first.modelId], action: 'use' })
+    ).toEqual([]);
+
+    // 组织同步移除旧 org ACL 时立即失效
+    const oldOrgId = new Types.ObjectId().toHexString();
+    await injectRepo(OrgMemberRepoToken).createMany({
+      items: [{ teamId, tmbId, orgId: oldOrgId }]
+    });
+    await insertResourcePermissionDoc({
+      resourceType: PerResourceTypeEnum.model,
+      resourceId: second.modelId,
+      teamId,
+      orgId: oldOrgId,
+      permission: ReadRoleVal
+    });
+    await clearMemberModelsCache({ teamId });
+    expect(await authModels({ actor, modelIds: [second.modelId], action: 'use' })).toEqual([]);
+
+    await resourcePermissionService.migrateOrgPermissions({
+      teamId,
+      orgIdMap: new Map([[oldOrgId, undefined]])
+    });
+    expect(await authModels({ actor, modelIds: [second.modelId], action: 'use' })).toEqual([
+      second.modelId
+    ]);
   });
 });
 
@@ -380,6 +641,33 @@ describe('assertAuthModels', () => {
       message: ModelErrEnum.unExist,
       displayMessage: 'Model type mismatch: Custom'
     });
+  });
+
+  it('deduplicates resolved models across mixed-case 24-hex duplicates in assertAuthModels while preserving raw denied keys in authModels', async () => {
+    const first = await createModel({ ...owner, modelData: draft });
+    const second = await createModel({
+      ...owner,
+      modelData: { ...draft, model: 'second-model' }
+    });
+    const forbidden = await createModel({
+      ...owner,
+      tmbId: otherTmbId,
+      modelData: { ...draft, model: 'forbidden-model' }
+    });
+
+    const { models } = await assertAuthModels({
+      actor,
+      modelIds: [first.modelId, second.modelId, first.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(models.map((item) => item.modelId)).toEqual([first.modelId, second.modelId]);
+
+    const denied = await authModels({
+      actor,
+      modelIds: [first.modelId, forbidden.modelId.toUpperCase()],
+      action: 'grant'
+    });
+    expect(denied).toEqual([forbidden.modelId.toUpperCase()]);
   });
 });
 
@@ -434,5 +722,143 @@ describe('getAuthorizedModelIds', () => {
       await getAuthorizedModelIds({ actor: outLinkActor, handle, includeInactive: true })
     ).toEqual(new Set());
     expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(cached);
+  });
+
+  it('normalizes teamId and tmbId in member model cache across warmup and clearing', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    const upperActor = {
+      ...actor,
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase()
+    };
+
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+    expect(
+      await getTmpDataCollection().countDocuments({
+        dataId: new RegExp(`^my_models--${teamId}--${tmbId}$`, 'i')
+      })
+    ).toBe(1);
+    const cached = await getTmpDataCollection().findOne({
+      dataId: `my_models--${teamId}--${tmbId}`
+    });
+    expect(cached?.data).toMatchObject({ teamId, tmbId });
+
+    await grant(created.modelId, tmbId);
+    const clearedLower = await clearMemberModelsCache({ teamId });
+    expect(clearedLower.deletedCount).toBe(1);
+
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+    expect(await authModels({ actor: upperActor, modelIds: [created.modelId], handle })).toEqual(
+      []
+    );
+
+    const clearedUpper = await clearMemberModelsCache({ teamId: teamId.toUpperCase() });
+    expect(clearedUpper.deletedCount).toBe(1);
+  });
+
+  it('normalizes uppercase 24-hex modelIds when reading member model cache', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    await grant(created.modelId, tmbId);
+
+    // 模拟历史脏缓存中包含大写 24-hex modelId
+    await getTmpDataCollection().insertOne({
+      dataId: `my_models--${teamId}--${tmbId}`,
+      data: {
+        teamId,
+        tmbId,
+        modelIds: [created.modelId.toUpperCase()],
+        catalogVersion: handle.version,
+        hasManagePer: false
+      },
+      expireAt: new Date(Date.now() + 60_000)
+    });
+
+    const authorizedIds = await getAuthorizedModelIds({ actor, handle });
+    expect(authorizedIds.has(created.modelId)).toBe(true);
+    expect(await authModels({ actor, modelIds: [created.modelId.toUpperCase()], handle })).toEqual(
+      []
+    );
+  });
+
+  it('rolls back ACL revoke and cached entries when in-tx cache invalidation exceeds budget, then revokes cleanly after out-of-tx cleanup', async () => {
+    const created = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
+    const handle = await getTeamModelHandle({ teamId });
+    await grant(created.modelId, tmbId);
+
+    // 预热目标成员缓存，并灌入超过单事务预算的同队缓存记录
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+    const expireAt = new Date(Date.now() + 60_000);
+    await getTmpDataCollection().insertMany(
+      Array.from({ length: MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS }, (_, i) => ({
+        dataId: `my_models--${teamId}--overflow-${i}`,
+        data: { teamId, tmbId: `overflow-${i}`, modelIds: [created.modelId] },
+        expireAt
+      }))
+    );
+
+    // 超限后权限撤回与缓存删除共同回滚，旧权限仍命中
+    await expect(
+      runInTransaction(async (tx) => {
+        await resourcePermissionService.deleteCollaboratorPermissions({
+          teamId,
+          collaborator: { tmbId },
+          resourceType: PerResourceTypeEnum.model,
+          resourceIds: [created.modelId],
+          tx
+        });
+        await clearMemberModelsCache({ teamId, tx });
+      })
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DbError &&
+        error instanceof MemberModelsCacheDeleteBudgetError &&
+        error.code === 'DB_OPERATION_FAILED' &&
+        error.teamIds.length === 1 &&
+        error.teamIds[0] === normalizeEntityId(teamId)
+    );
+    expect(await getTmpDataCollection().countDocuments({ dataId: /^my_models--/ })).toBe(
+      MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS + 1
+    );
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([]);
+
+    // 事务外分批清理后再重试撤回，旧权限不再命中
+    expect((await clearMemberModelsCache({ teamId })).deletedCount).toBe(
+      MAX_IN_TX_MEMBER_MODELS_CACHE_DELETE_ROWS + 1
+    );
+    await runInTransaction(async (tx) => {
+      await resourcePermissionService.deleteCollaboratorPermissions({
+        teamId,
+        collaborator: { tmbId },
+        resourceType: PerResourceTypeEnum.model,
+        resourceIds: [created.modelId],
+        tx
+      });
+      await clearMemberModelsCache({ teamId, tx });
+    });
+    expect(await authModels({ actor, modelIds: [created.modelId], handle })).toEqual([
+      created.modelId
+    ]);
+  });
+
+  it('never replays DbTransactionOutcomeUnknownError or non-budget DbError in runWithMemberModelsCacheBudgetRecovery', async () => {
+    const unknownError = new DbTransactionOutcomeUnknownError(new Error('commit socket lost'));
+    const unknownFn = vi.fn().mockRejectedValue(unknownError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(unknownFn)).rejects.toBe(unknownError);
+    expect(unknownFn).toHaveBeenCalledTimes(1);
+
+    const genericDbError = new DbError({
+      code: 'DB_OPERATION_FAILED',
+      message: 'other operation failure'
+    });
+    const genericFn = vi.fn().mockRejectedValue(genericDbError);
+    await expect(runWithMemberModelsCacheBudgetRecovery(genericFn)).rejects.toBe(genericDbError);
+    expect(genericFn).toHaveBeenCalledTimes(1);
   });
 });

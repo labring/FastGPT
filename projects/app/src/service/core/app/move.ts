@@ -14,6 +14,7 @@ import { syncCollaborators } from '@fastgpt/service/support/permission/inheritPe
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { appResourceTreePermissionAdapter } from '@fastgpt/service/core/app/service';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { shouldInheritResourcePermission } from '@fastgpt/service/support/permission/resourcePermissionPolicy';
@@ -223,7 +224,7 @@ export const moveApp = async ({
       });
       await rewriteDescendantPaths();
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [AppRepoToken, ResourcePermissionRepoToken] }
   );
 
   updateParentFoldersUpdateTime({ parentId: app.parentId });

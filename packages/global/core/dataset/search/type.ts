@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
+import { strictEnum } from '../../../common/zod/enum';
 import { DatasetSearchModeEnum } from '../constants';
-import { SearchDataResponseItemSchema } from '../type';
+import {
+  DatasetSearchModeReadSchema,
+  DatasetSearchModeWriteSchema,
+  SearchDataResponseItemSchema
+} from '../type';
 
 const TagNameSchema = z
   .string()
@@ -15,38 +20,40 @@ const TagScalarSchema = z
 
 /** 公开筛选只接受确定的操作符和值，不承载工作流引用或任意数据库查询。 */
 export const DatasetSearchTagConditionSchema = z.discriminatedUnion('op', [
-  z.strictObject({
+  z.object({
     tag: TagNameSchema,
-    op: z.enum(['$empty', '$notEmpty']).meta({ description: '标签是否为空', example: '$notEmpty' })
+    op: strictEnum(['$empty', '$notEmpty'] as const, {
+      reason: '知识库公开检索标签筛选操作符为判别联合键且直接控制过滤范围，非法操作符须返回 400'
+    }).meta({ description: '标签是否为空', example: '$notEmpty' })
   }),
-  z.strictObject({
+  z.object({
     tag: TagNameSchema,
-    op: z
-      .enum(['$eq', '$ne', '$gt', '$lt', '$gte', '$lte'])
-      .meta({ description: '标量比较操作符', example: '$eq' }),
+    op: strictEnum(['$eq', '$ne', '$gt', '$lt', '$gte', '$lte'] as const, {
+      reason: '知识库公开检索标签筛选操作符为判别联合键且直接控制过滤范围，非法操作符须返回 400'
+    }).meta({ description: '标量比较操作符', example: '$eq' }),
     value: TagScalarSchema
   }),
-  z.strictObject({
+  z.object({
     tag: TagNameSchema,
-    op: z
-      .enum(['$contains', '$notContains'])
-      .meta({ description: '包含比较操作符', example: '$contains' }),
+    op: strictEnum(['$contains', '$notContains'] as const, {
+      reason: '知识库公开检索标签筛选操作符为判别联合键且直接控制过滤范围，非法操作符须返回 400'
+    }).meta({ description: '包含比较操作符', example: '$contains' }),
     value: z
       .union([z.string().min(1), z.array(z.string()).min(1)])
       .meta({ description: '匹配的文本或选项', example: 'support' })
   }),
-  z.strictObject({
+  z.object({
     tag: TagNameSchema,
-    op: z
-      .enum(['$startsWith', '$endsWith', '$regex'])
-      .meta({ description: '文本匹配操作符', example: '$startsWith' }),
+    op: strictEnum(['$startsWith', '$endsWith', '$regex'] as const, {
+      reason: '知识库公开检索标签筛选操作符为判别联合键且直接控制过滤范围，非法操作符须返回 400'
+    }).meta({ description: '文本匹配操作符', example: '$startsWith' }),
     value: z.string().min(1).meta({ description: '文本或正则表达式', example: 'support' })
   }),
-  z.strictObject({
+  z.object({
     tag: TagNameSchema,
-    op: z
-      .enum(['$is', '$isNot', '$in', '$notIn'])
-      .meta({ description: '数组比较操作符', example: '$in' }),
+    op: strictEnum(['$is', '$isNot', '$in', '$notIn'] as const, {
+      reason: '知识库公开检索标签筛选操作符为判别联合键且直接控制过滤范围，非法操作符须返回 400'
+    }).meta({ description: '数组比较操作符', example: '$in' }),
     value: z
       .array(z.string())
       .meta({ description: '匹配的选项列表', example: ['support', 'sales'] })
@@ -148,12 +155,13 @@ const MaxTokensSchema = z.number().int().min(1).meta({
   example: 25000
 });
 const ResultSimilaritySchema = WeightSchema.default(0).meta({
-  description: '沿用检索分数阈值语义；是否生效以 usingSimilarityFilter 为准',
+  description:
+    '沿用检索分数阈值语义；仅在显式开启重排或单索引模型语义检索时生效，跨模型自动重排时跳过阈值过滤，是否生效以 usingSimilarityFilter 为准',
   example: 0
 });
 
-/** 结构化 JSON 协议严格校验数值和布尔类型，拒绝字符串等隐式转换及未知配置。 */
-export const DatasetSearchParamsSchema = z.strictObject({
+/** 结构化 JSON 协议严格校验数值和布尔类型，拒绝字符串等隐式转换；顶层、retrieval 与标签条件按默认剥离未知字段以兼容滚动升级。 */
+export const DatasetSearchParamsSchema = z.object({
   scope: z
     .strictObject({
       datasetIds: z
@@ -161,7 +169,8 @@ export const DatasetSearchParamsSchema = z.strictObject({
         .min(1)
         .max(100)
         .meta({
-          description: '目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限',
+          description:
+            '目标知识库 ID，最多 100 个；服务端去重，逐个校验读取权限；支持不同索引模型的知识库联合检索，单次检索最多支持 10 种不同的索引模型',
           example: ['507f1f77bcf86cd799439011']
         }),
       filter: DatasetSearchFilterSchema.optional().meta({
@@ -184,11 +193,11 @@ export const DatasetSearchParamsSchema = z.strictObject({
     ])
     .meta({ description: '搜索内容', example: { text: '如何创建知识库？' } }),
   retrieval: z
-    .strictObject({
-      mode: z
-        .enum(DatasetSearchModeEnum)
-        .default(DatasetSearchModeEnum.embedding)
-        .meta({ description: 'embedding、fullTextRecall 或 mixedRecall', example: 'mixedRecall' }),
+    .object({
+      mode: DatasetSearchModeWriteSchema.default(DatasetSearchModeEnum.embedding).meta({
+        description: 'embedding、fullTextRecall 或 mixedRecall',
+        example: 'mixedRecall'
+      }),
       embeddingWeight: WeightSchema.default(0.5).meta({
         description: '混合检索中向量结果的融合权重',
         example: 0.5
@@ -198,10 +207,17 @@ export const DatasetSearchParamsSchema = z.strictObject({
     .meta({ description: '召回配置', example: { mode: 'mixedRecall', embeddingWeight: 0.5 } }),
   rerank: z
     .discriminatedUnion('enabled', [
-      z.strictObject({
-        enabled: z.literal(false).meta({ description: '关闭重排', example: false })
+      z.object({
+        enabled: z.literal(false).meta({
+          description:
+            '显式关闭重排（仅单索引模型或纯全文检索支持；跨不同索引模型非全文检索将报错）',
+          example: false
+        }),
+        modelId: z.never().optional(),
+        candidateNum: z.never().optional(),
+        weight: z.never().optional()
       }),
-      z.strictObject({
+      z.object({
         enabled: z.literal(true).meta({ description: '启用重排', example: true }),
         modelId: ModelIdSchema.optional(),
         candidateNum: z.number().int().min(10).max(100).optional().meta({
@@ -211,8 +227,12 @@ export const DatasetSearchParamsSchema = z.strictObject({
         weight: WeightSchema.default(0.5).meta({ description: '重排结果的融合权重', example: 0.5 })
       })
     ])
-    .default({ enabled: false })
-    .meta({ description: '重排配置；关闭时不能传模型或权重', example: { enabled: false } }),
+    .optional()
+    .meta({
+      description:
+        '重排配置。省略时单模型默认不重排，跨多索引模型联合检索（非全文检索且含文本查询）将自动使用系统默认重排模型融合（未配置默认重排模型或无使用权限时直接报错）；显式传入 enabled=false 仅支持单索引模型或纯全文检索，跨不同索引模型非全文检索将拒绝执行；关闭时不能传模型或权重',
+      example: { enabled: false }
+    }),
   queryExtension: z
     .discriminatedUnion('enabled', [
       z.strictObject({
@@ -263,16 +283,14 @@ export const DatasetSearchResultSchema = z.object({
   meta: z
     .object({
       durationMs: z.number().nonnegative().meta({ description: '搜索耗时，毫秒', example: 128 }),
-      searchMode: z
-        .enum(DatasetSearchModeEnum)
-        .meta({ description: '本次检索模式', example: 'mixedRecall' }),
-      maxTokens: z
-        .number()
-        .optional()
-        .meta({
-          description: '本次结果 token 预算；topk 模式下无 token 预算时省略',
-          example: 5000
-        }),
+      searchMode: DatasetSearchModeReadSchema.meta({
+        description: '本次检索模式',
+        example: 'mixedRecall'
+      }),
+      maxTokens: z.number().optional().meta({
+        description: '本次结果 token 预算；topk 模式下无 token 预算时省略',
+        example: 5000
+      }),
       similarity: z.number().meta({ description: '本次相似度阈值', example: 0 }),
       usingSimilarityFilter: z
         .boolean()

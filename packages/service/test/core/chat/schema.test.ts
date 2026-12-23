@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
-import { getSchemaDeprecatedMongoIndexes } from '@fastgpt/service/common/mongo';
 
 const chatCollection = coreMongoCollections.find((item) => item.name === 'chats');
 if (!chatCollection) {
@@ -43,17 +42,18 @@ describe('chat schema indexes', () => {
     expect(sourceAwareIndex?.[1]?.unique).toBe(true);
   });
 
-  it('declares cursor search index and deprecates the redundant prefix index', () => {
+  it('declares cursor search and retention indexes while excluding redundant prefix indexes', () => {
     expect(hasIndex(chatSchema.indexes(), { appId: 1, updateTime: -1, _id: -1 })).toBe(true);
     expect(hasIndex(chatSchema.indexes(), { appId: 1, updateTime: -1 })).toBe(false);
+    expect(hasIndex(chatSchema.indexes(), { teamId: 1, updateTime: -1, _id: -1 })).toBe(true);
+    expect(hasIndex(chatSchema.indexes(), { teamId: 1, updateTime: -1 })).toBe(false);
   });
 
-  it('keeps deprecated share data and its index while excluding retired chat indexes from schema declarations', () => {
+  it('keeps deprecated share field while excluding retired chat indexes from schema declarations', () => {
     expect(chatSchema.path('shareId')).toBeDefined();
     expect(hasIndex(chatSchema.indexes(), { shareId: 1, outLinkUid: 1, updateTime: -1 })).toBe(
-      true
+      false
     );
     expect(hasIndex(chatSchema.indexes(), { chatGenerateStatus: 1, updateTime: 1 })).toBe(false);
-    expect(getSchemaDeprecatedMongoIndexes(chatSchema)).toEqual([]);
   });
 });

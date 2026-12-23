@@ -7,6 +7,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import express from 'express';
 
 import { callTool, getTools } from './api/fastgpt';
+import { outLinkMcpRouter } from './outLink';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { configureLogger, getLogger, LogCategories } from './logger';
 import { mcpServerEnv } from './env';
@@ -16,6 +17,8 @@ const app = express();
 const logger = getLogger(LogCategories.MODULE.MCP.SERVER);
 
 const transportMap: Record<string, SSEServerTransport> = {};
+
+app.use(outLinkMcpRouter);
 
 app.get('/:key/sse', async (req, res) => {
   const { key } = req.params;

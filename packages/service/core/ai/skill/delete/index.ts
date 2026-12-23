@@ -1,64 +1,22 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { skillDeleteMQService, type AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
-import { getLogger, LogCategories } from '../../../../common/logger';
+import { recoverJobs } from '../../../../common/system/mqRecovery';
 import { agentSkillDeleteProcessor } from './processor';
 
 export type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 
-const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
+/** 删除任务涉及目录和文件清理，仍由原来的单并发 Worker 处理。 */
+export const initAgentSkillDeleteWorker = () =>
+  skillDeleteMQService.getWorker(agentSkillDeleteProcessor);
 
-/**
- * 初始化 Skill 删除 worker。
- *
- * 删除任务涉及对象存储、权限、版本和沙箱清理，单并发可以避免同一目录树重复清理时互相踩状态。
- */
-export const initAgentSkillDeleteWorker = () => {
-  const worker = skillDeleteMQService.getWorker(agentSkillDeleteProcessor);
-
-  resumeMarkedSkillDeleteJobs().catch((error) => {
-    logger.error('Failed to resume marked skill delete jobs', { error });
+/** 仅补已标记的个人技能删除树根，包括孤立子节点。 */
+export const resumeMarkedSkillDeleteJobs = (assertValid: () => void) =>
+  recoverJobs({
+    rows: injectRepo(AgentSkillRepoToken).iterateDeletionRoots(),
+    assertValid,
+    enqueue: ({ _id, teamId }) => addAgentSkillDeleteJob({ teamId, skillId: _id })
   });
-
-  return worker;
-};
-
-/**
- * worker 启动时补偿已经软删但未入队/未完成的 Skill 删除任务。
- *
- * 删除 API 是“先提交软删，再投递 BullMQ”。如果进程在两步之间退出，
- * 这里会把 deleteTime 不为空的删除子树根节点重新投递，避免不可见数据长期残留。
- */
-export async function resumeMarkedSkillDeleteJobs(): Promise<void> {
-  const markedSkills = await injectRepo(AgentSkillRepoToken).listMarkedDeletedPersonalSkills();
-
-  if (markedSkills.length === 0) return;
-
-  const markedIds = new Set(markedSkills.map((skill) => skill._id));
-  const rootMarkedSkills = markedSkills.filter((skill) => {
-    const parentId = skill.parentId ?? '';
-    return !parentId || !markedIds.has(parentId);
-  });
-
-  const results = await Promise.allSettled(
-    rootMarkedSkills.flatMap((skill) => {
-      if (!skill.teamId) {
-        return [];
-      }
-      return addAgentSkillDeleteJob({
-        teamId: skill.teamId,
-        skillId: skill._id
-      });
-    })
-  );
-
-  const failedCount = results.filter((result) => result.status === 'rejected').length;
-  logger.info('Marked skill delete jobs resumed', {
-    totalMarked: markedSkills.length,
-    rootCount: rootMarkedSkills.length,
-    failedCount
-  });
-}
 
 /**
  * 投递 Skill 删除任务。

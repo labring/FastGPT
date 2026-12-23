@@ -5,11 +5,14 @@ import { findDatasetIndexModelReferences } from './entity';
 import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import type {
   EmbeddingModelDataType,
+  LLMModelDataType,
   ModelReferenceType
 } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getTeamModelHandle } from '../ai/model/catalog/service';
+import { computeDatasetModelIssues, createReferenceModelLookup } from '../ai/model/issue';
 import type { DatasetModelAuthContext } from './collection/controller';
 import { getAuthorizedModelIds } from '../../support/permission/model/auth';
 
@@ -34,6 +37,30 @@ export const getDatasetModelReference = (
     modelId: id === undefined || id === null ? undefined : String(id),
     model: dataset[nameKey]
   };
+};
+
+/** 将已校验的初始槽位和模型问题写入新建知识库。 */
+export const buildDatasetModelFields = ({
+  agent,
+  embedding,
+  vlm,
+  isFolder = false
+}: {
+  agent: LLMModelDataType;
+  embedding: EmbeddingModelDataType;
+  vlm?: LLMModelDataType;
+  isFolder?: boolean;
+}) => {
+  const slots = {
+    vectorModelId: embedding.modelId,
+    agentModelId: agent.modelId,
+    ...(vlm && { vlmModelId: vlm.modelId })
+  };
+  if (isFolder) return slots;
+
+  const lookup = createReferenceModelLookup(vlm ? [embedding, agent, vlm] : [embedding, agent]);
+  const modelIssues = computeDatasetModelIssues(slots, lookup);
+  return { ...slots, ...(modelIssues.length > 0 && { modelIssues }) };
 };
 
 /**
@@ -93,7 +120,11 @@ export const assertAppDatasetIndexModelsAvailable = async ({
   tx?: DbSession;
 }) => {
   const datasetIds = Array.from(
-    new Set(resources.filter((resource) => resource.type === 'dataset').map(({ id }) => id))
+    new Set(
+      resources
+        .filter((resource) => resource.type === 'dataset')
+        .map(({ id }) => normalizeEntityId(String(id)))
+    )
   );
   const embeddingModels = new Map<string, EmbeddingModelDataType>();
   if (datasetIds.length === 0) return embeddingModels;
@@ -102,7 +133,7 @@ export const assertAppDatasetIndexModelsAvailable = async ({
 
   datasets.forEach((dataset) => {
     embeddingModels.set(
-      String(dataset._id),
+      normalizeEntityId(String(dataset._id)),
       modelHandle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
         type: 'embedding',
         authorizedIds
@@ -121,7 +152,7 @@ export const getAssertedDatasetEmbeddingModel = (
   embeddingModels: ReadonlyMap<string, EmbeddingModelDataType>,
   datasetId: string
 ) => {
-  const model = embeddingModels.get(datasetId);
+  const model = embeddingModels.get(normalizeEntityId(String(datasetId)));
   if (!model) throw new UserError(ModelErrEnum.unExist);
   return model;
 };

@@ -1,6 +1,13 @@
 import { useMemo, useState } from 'react';
 import { type DatasetTagType } from '@fastgpt/global/core/dataset/type';
-import { emptyTagRowValue, isTagRowComplete, type CollectionTagRow } from './tagForm';
+import {
+  canManageDatasetTag,
+  emptyTagRowValue,
+  hasUnknownCollectionTagRow,
+  isTagRowComplete,
+  isUnknownCollectionTagRow,
+  type CollectionTagRow
+} from './tagForm';
 
 /**
  * 设置标签 / 批量添加共用的表格行状态。
@@ -22,12 +29,20 @@ export const useCollectionTagRows = <T extends CollectionTagRow>({
   const [draftRows, setDraftRows] = useState<T[]>();
   const rows = draftRows ?? initialRows;
 
+  const hasUnknownRow = useMemo(() => hasUnknownCollectionTagRow(rows, tags), [rows, tags]);
+
   const hasIncompleteRow = useMemo(
     () => rows.some((row) => !isTagRowComplete(row, tags)),
     [rows, tags]
   );
 
-  const isAddDisabled = hasIncompleteRow || tags.length === 0 || rows.length >= tags.length;
+  const manageableTagCount = useMemo(() => tags.filter(canManageDatasetTag).length, [tags]);
+
+  const isAddDisabled =
+    hasIncompleteRow ||
+    hasUnknownRow ||
+    manageableTagCount === 0 ||
+    rows.length >= manageableTagCount;
 
   const updateRows = (updater: (current: T[]) => T[]) => {
     setDraftRows((prev) => updater(prev ?? rows));
@@ -39,12 +54,17 @@ export const useCollectionTagRows = <T extends CollectionTagRow>({
   };
 
   const handleDeleteRow = (id: string) => {
+    const target = rows.find((row) => row.id === id);
+    if (!target || isUnknownCollectionTagRow(target, tags)) return;
     updateRows((current) => current.filter((row) => row.id !== id));
     onRowDeleted?.();
   };
 
   const handleTagChange = (rowId: string, newTagId: string) => {
+    const target = rows.find((row) => row.id === rowId);
+    if (!target || isUnknownCollectionTagRow(target, tags)) return;
     const tagDoc = tags.find((tag) => String(tag._id) === newTagId);
+    if (tagDoc && !canManageDatasetTag(tagDoc)) return;
     updateRows((current) =>
       current.map((row) =>
         row.id === rowId
@@ -60,11 +80,14 @@ export const useCollectionTagRows = <T extends CollectionTagRow>({
   };
 
   const handleValueChange = (rowId: string, value: string | number | string[]) => {
+    const target = rows.find((row) => row.id === rowId);
+    if (!target || isUnknownCollectionTagRow(target, tags)) return;
     updateRows((current) => current.map((row) => (row.id === rowId ? { ...row, value } : row)));
   };
 
   return {
     rows,
+    hasUnknownRow,
     hasIncompleteRow,
     isAddDisabled,
     updateRows,

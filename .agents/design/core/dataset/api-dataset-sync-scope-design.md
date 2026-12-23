@@ -148,46 +148,16 @@ flowchart TD
   - 部分导入时，仍仅作用于用户显式选中的节点（`selectedDirIds`），自动补建的祖先目录保持 `inheritPermission: undefined`（默认继承），已存在节点不覆盖原 `inheritPermission`。
 
 ### 3.3 用户主动删除联动（`projects/app/src/pages/api/core/dataset/collection/delete.ts`）
+1. 删除接口按原规则校验显式入口的所有权，展开子树并按集合 ID 去重。仅显式入口写入审计。
+2. 在同一 Mongo 事务中写入集合删除标记，并按原同步规则更新同步范围。删除任意 API 节点时关闭对应知识库的 `syncAll` 并推进版本。正文优先关闭仍存活的派生目录的 `syncChildren`，其他情况按远端父级定位。移动过的文档仍按远端关系判断。没有 API 节点的本地子树不触发同步范围变化。
+3. 例如删除 `docA#dir` 中的正文 `docA` 后，列表立即隐藏正文，`docA#dir.syncChildren` 为 `false`。即使此时 Redis 不可用，下一轮同步也不会补回这份正文。同步任务自身淘汰过期文档时仅调用共享删除方法，不修改同步范围。
 
-1. 移除 `apiFileIds.includes(RootCollectionId)` 特判。
-2. `findCollectionAndChild` 补充投影字段 `parentId apiFileId`：
-   ```ts
-   fields: '_id teamId type datasetId fileId metadata parentId apiFileId'
-   ```
-3. 在进入 `mongoSessionRun` 前计算本次删除的**同步范围收口目标**（仅针对存在 `apiFileId` 的集合）：
-   - 令 `deletingIdSet = new Set(collections.map((c) => String(c._id)))`。
-   - 遍历 `collections`，筛选**边界 API 节点**：`Boolean(c.apiFileId)` 且（`!c.parentId` 或 `!deletingIdSet.has(String(c.parentId))`）。
-   - 若存在边界 API 节点的 `parentId` 非空：将 `String(c.parentId)` 加入 `disableSyncFolderIds`。
-   - 若存在边界 API 节点的 `parentId == null`：标记 `shouldDisableDatasetSyncAll = true`。
-4. 在**同一个 `mongoSessionRun` 事务**中原子执行：
-   - `delCollection({ collections, delImg: true, delFile: true, session })`
-   - 若 `disableSyncFolderIds.size > 0`：
-     ```ts
-     await MongoDatasetCollection.updateMany(
-       {
-         _id: { $in: [...disableSyncFolderIds] },
-         teamId,
-         datasetId: collection.datasetId,
-         type: DatasetCollectionTypeEnum.folder,
-         apiFileId: { $exists: true, $ne: null }
-       },
-       { $set: { syncChildren: false } },
-       { session }
-     );
-     ```
-   - 若 `shouldDisableDatasetSyncAll`：
-     ```ts
-     await MongoDataset.updateOne(
-       { _id: collection.datasetId, teamId },
-       { $set: { syncAll: false } },
-       { session }
-     );
-     ```
+#### 集合清理与升级
 
-**边界验证**：
-- 删掉 `docA#dir` 内的正文 `docA`：边界节点是 `docA`，其 `parentId` 是 `docA#dir` → `docA#dir.syncChildren` 置 `false`。
-- 删掉整个目录 `DirA`（含其内部所有子节点）：`DirA` 内子节点因 `parentId` 都在 `deletingIdSet` 内被忽略，边界节点只有 `DirA` → 仅 `DirA` 的直接父目录 `syncChildren` 置 `false`（若 `DirA` 在根，则 `Dataset.syncAll` 置 `false`）。
-- 删除非 API 知识库或用户自建无 `apiFileId` 文件夹：不会触发上述更新。
+- `dataset_collections.deleteTime` 是清理依据。标记时同时禁用召回、撤销训练轮次并释放 `externalFileId`。新建同源文档使用新集合 ID，旧任务只按标记 ID 清理。手动重训和同步更新保留原集合 ID 与源文件，解析暂存完成后分批清旧、分批转正。
+- 事务提交后按团队和知识库投递 `collectionDelete`。统一 MQ 补建任务从主库扫描标记，启动时检查一次，每轮结束后等待 10 分钟。投递失败或重复投递均以 Mongo 剩余记录为准。
+- 每轮选择最多 100 个标记集合，每个事务按真实分块 ID 处理最多 500 条，包含未生成向量的分块。向量和独立图片的删除登记与该批分块同时提交。QA 原文按 500 条清理。清空后在最后一个事务处理权限、旧解析图片、源文件及分块图片目录的删除登记，并物理删除集合。向量与 S3 的物理删除仍由各自的任务完成。
+- 历史集合无 `deleteTime` 时保持可用，无需回填。新增部分索引 `fg_dataset_col_pending_delete` 由启动同步补建。旧版应用和 Pro 无法识别标记，混部期间应避免由旧实例承接集合读写和同步。回滚前先用新版 Worker 清空待删集合，避免旧代码重新读到标记中的文档。
 
 ### 3.4 同步范围开关接口
 

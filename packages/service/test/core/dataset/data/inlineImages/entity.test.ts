@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
 import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
-import {
-  getOrCreateChunkImagePrefixId,
-  readChunkImagePrefixIdForRebuild
-} from '@fastgpt/service/core/dataset/collection/entity';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   countDatasetDataDocs,
@@ -60,16 +56,6 @@ describe('persistChunkImageReferences', () => {
     expect(await findOneDatasetDataDoc({ collectionId: scope.collectionId })).not.toHaveProperty(
       'relatedImgId'
     );
-  });
-
-  it('reads a newly initialized prefix inside rebuild transactions instead of a stale snapshot', async () => {
-    const { scope, collection } = await createDatasetCollectionFixture();
-    expect(collection.chunkImagePrefixId).toBeUndefined();
-    await getOrCreateChunkImagePrefixId(scope);
-    const current = await mongoSessionRun((session) =>
-      readChunkImagePrefixIdForRebuild({ ...scope, tx: bridgeClientSessionToDbSession(session) })
-    );
-    expect(current).toBe(scope.collectionId);
   });
 
   it('rolls back data and TTL removal together', async () => {

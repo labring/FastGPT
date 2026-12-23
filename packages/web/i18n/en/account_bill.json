@@ -43,5 +43,7 @@
   "support_wallet_amount": "Amount",
   "yes": "Yes",
   "no": "No",
-  "yuan": "¥{{amount}}"
+  "yuan": "¥{{amount}}",
+  "unsupported_bill_status": "Unsupported order status",
+  "unsupported_bill_type": "Unsupported order type"
 }

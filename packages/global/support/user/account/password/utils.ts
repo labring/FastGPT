@@ -1,4 +1,5 @@
 import { resolveAccountKindByUsername } from '../verification/utils';
+import type { PasswordAvailabilityReason } from './type';
 
 /**
  * 「禁止 SSO 用户使用平台密码」策略所需的 SSO 配置切片。
@@ -45,3 +46,22 @@ export const isPasswordAvailableForUsername = (
   username: string | undefined,
   sso?: SsoPasswordPolicyConfig
 ) => !(isSsoPasswordPolicyEnabled(sso) && isSsoUsername(username, sso));
+
+/**
+ * 仅依据用户名预判平台密码可用性原因（用于新增用户、改名预览等尚无绑定记录的场景）：
+ * - `wecom-` 前缀账号默认归属 SaaS 企业微信，始终不可使用平台密码；
+ * - 开启「禁止 SSO 用户使用密码」时，SSO 命名空间下的用户名不可用。
+ */
+export const resolvePasswordAvailabilityForUsername = (
+  username: string | undefined,
+  sso?: SsoPasswordPolicyConfig
+): PasswordAvailabilityReason => {
+  const normalized = username?.trim() ?? '';
+  if (normalized.startsWith('wecom-')) {
+    return 'wecom';
+  }
+  if (!isPasswordAvailableForUsername(normalized, sso)) {
+    return 'sso';
+  }
+  return 'available';
+};

@@ -19,6 +19,7 @@ import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import {
+  assertDebugToolSourceAccess,
   assertTeamPluginSourceAccess,
   getRawPluginIdFromSystemToolId
 } from '@fastgpt/service/core/plugin/teamPluginPolicy';
@@ -37,9 +38,14 @@ export async function handler(req: ApiRequestProps<pathBody, pathQuery>): Promis
     querySchema: GetToolPathQuerySchema
   });
   const lang = getLocale(req);
-  const { teamId } = isTeamPluginSource(source)
-    ? await authCert({ req, authToken: true })
-    : { teamId: undefined };
+  const { teamId, tmbId } =
+    isTeamPluginSource(source) || isDebugToolSource(source)
+      ? await authCert({ req, authToken: true })
+      : { teamId: undefined, tmbId: undefined };
+
+  if (isDebugToolSource(source)) {
+    await assertDebugToolSourceAccess({ tmbId, source });
+  }
 
   if (!pluginId) return GetToolPathResponseSchema.parse([]);
 
@@ -110,6 +116,7 @@ async function getToolPathItem({
       return source;
     }
 
+    // handler 入口已统一校验整个请求共用的调试来源归属，这里直接沿用已验来源。
     if (isDebugToolSource(source)) return source;
     return idSource === AppToolSourceEnum.commercial ? AppToolSourceEnum.commercial : 'system';
   })();

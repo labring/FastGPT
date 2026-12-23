@@ -32,6 +32,7 @@ export default defineConfig({
   },
   test: {
     ...base.test,
+    projects: undefined,
     env: {
       ...localEnv,
       NODE_ENV: 'test',
@@ -40,7 +41,6 @@ export default defineConfig({
       MONGODB_LOG_URI: 'mongodb://127.0.0.1:1/resource_integration_unconfigured',
       REDIS_URL: redis.toString(),
       PRO_URL: 'http://127.0.0.1:3311',
-      FE_DOMAIN: 'http://127.0.0.1:3310',
       MAX_FOLDER_DEPTH: '4',
       LOG_LEVEL: 'error'
     },

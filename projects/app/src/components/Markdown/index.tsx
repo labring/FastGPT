@@ -28,6 +28,7 @@ import {
   logMarkdownStreamDebug
 } from './stream';
 import { markdownComponents } from './components';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 
 /**
  * 文本渲染长度安全阈值。
@@ -91,6 +92,12 @@ const MarkdownRender = ({
     instanceIdRef.current = getMarkdownDebugInstanceId();
   }
 
+  const normalizedAllowedCitationIds = useMemo(
+    () =>
+      allowedCitationIds ? new Set(Array.from(allowedCitationIds, normalizeEntityId)) : undefined,
+    [allowedCitationIds]
+  );
+
   // 组装下发给自定义组件（A, Image, Code 等）的运行时上下文
   const renderContextValue = useMemo(
     () => ({
@@ -98,14 +105,14 @@ const MarkdownRender = ({
       autoPreviewHtmlCodeBlock,
       markdownClassName: className,
       chatAuthData,
-      allowedCitationIds,
+      allowedCitationIds: normalizedAllowedCitationIds,
       onOpenCiteModal,
       onSendQuestion,
       onEditQuestion,
       onQuickReplyClick
     }),
     [
-      allowedCitationIds,
+      normalizedAllowedCitationIds,
       autoPreviewHtmlCodeBlock,
       chatAuthData,
       className,

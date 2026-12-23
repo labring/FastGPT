@@ -3,6 +3,7 @@ import {
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
@@ -653,6 +654,27 @@ describe('skill edit runtime context and read-only query', () => {
       skillId: 'skill-1',
       existingInstance: null
     });
+  });
+
+  it('rejects unknown source, unknown type, or unknown creationStatus in getSkillEditRuntimeContext', async () => {
+    mocks.findActiveSkillById.mockResolvedValueOnce(
+      createMockSkill({ source: UNKNOWN_ENUM_VALUE })
+    );
+    await expect(
+      getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
+    ).rejects.toThrow(SkillErrEnum.unAuthSkill);
+
+    mocks.findActiveSkillById.mockResolvedValueOnce(createMockSkill({ type: UNKNOWN_ENUM_VALUE }));
+    await expect(
+      getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
+    ).rejects.toThrow(SkillErrEnum.unAuthSkill);
+
+    mocks.findActiveSkillById.mockResolvedValueOnce(
+      createMockSkill({ creationStatus: UNKNOWN_ENUM_VALUE })
+    );
+    await expect(
+      getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
+    ).rejects.toThrow(SkillErrEnum.noStorage);
   });
 
   it('returns only a running v3 instance owned by the requested team', async () => {

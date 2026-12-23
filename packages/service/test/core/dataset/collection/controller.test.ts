@@ -6,7 +6,11 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
@@ -369,6 +373,25 @@ describe('bulkInsertFolderCollections', () => {
         recoveryError
       })
     );
+  });
+
+  it('传入外部 tx 时批失败直接抛出异常且不执行事务外回查', async () => {
+    const docs = makeDocs(5);
+    const externalTx = createMockTx();
+    const txError = new Error('transient write conflict');
+    mockCreateMany.mockRejectedValueOnce(txError);
+
+    await expect(
+      bulkInsertFolderCollections({ teamId, tmbId, datasetId, docs, tx: externalTx })
+    ).rejects.toThrow(txError);
+
+    expect(mockCreateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tx: externalTx
+      })
+    );
+    expect(mockFindExistingIds).not.toHaveBeenCalled();
+    expect(mockWarn).not.toHaveBeenCalled();
   });
 
   it('inheritPermission=false 的目录落库独立态，ACL 只有 owner', async () => {
@@ -988,6 +1011,56 @@ describe('createCollections / createOneCollection', () => {
     expect(mockCreateOrGetCollectionTags).not.toHaveBeenCalled();
     expect(mockPermissionEnabled).not.toHaveBeenCalled();
     expect(mockCreateMany).not.toHaveBeenCalled();
+  });
+
+  it('无标签与带非空标签创建因包含 OB-capable ResourcePermissionRepoToken 均在混合模式下于回调前 fail-closed', async () => {
+    const mockOb = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const oceanBaseTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
+    const prevMongoUri = process.env.MONGODB_URI;
+    process.env.MONGODB_URI = prevMongoUri || 'mongodb://127.0.0.1:27017/fastgpt';
+
+    try {
+      await closeDbRuntime();
+      configureDalRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        transactionRunner: oceanBaseTxSpy
+      });
+
+      await expect(
+        createCollections({
+          collections: [{ ...collectionParams, name: 'tagless-mixed', tags: [] }]
+        })
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbConfigurationError &&
+          error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
+      );
+      expect(mockCreateOrGetCollectionTags).not.toHaveBeenCalled();
+      expect(mockCreateMany).not.toHaveBeenCalled();
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+
+      await expect(
+        createCollections({
+          collections: [{ ...collectionParams, name: 'tagged-mixed', tags: ['mixed-tag'] }]
+        })
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DbConfigurationError &&
+          error.message.includes('Cannot mix oceanbase-capable and mongo-only repositories')
+      );
+      expect(mockCreateOrGetCollectionTags).not.toHaveBeenCalled();
+      expect(mockCreateMany).not.toHaveBeenCalled();
+      expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevMongoUri === undefined) {
+        delete process.env.MONGODB_URI;
+      } else {
+        process.env.MONGODB_URI = prevMongoUri;
+      }
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
+    }
   });
 
   it('标签解析失败时不创建集合、ACL 或队列', async () => {

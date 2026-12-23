@@ -25,8 +25,11 @@ const LEGACY_COMMON_MONGO_ALIAS_RE = /^@fastgpt\/service\/common\/mongo(?:\/|\.[
 const RESOLVED_LEGACY_COMMON_MONGO_PATH_RE =
   /(?:^|\/)packages\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
 const AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE =
-  /^(?:packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/(?:20261210_migrate_chat_interactive_checkpoints|20261213_reconcile_dataset_storage)\/|packages\/service\/common\/system\/config\/schema\.ts$|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)|(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
+  /^(?:packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/(?:20261203_backfill_user_external_accounts|20261210_migrate_chat_interactive_checkpoints|20261213_reconcile_dataset_storage)\/|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)|(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
 const LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE = /\\(?:u|x|[\r\n\u2028\u2029])/;
+// 仅在源码包含相关路径关键字或字符串转义序列时再构建完整 TS AST，避免对数千个无关文件做无谓语法解析。
+const PRIVATE_DAL_IMPORT_PREFILTER_RE =
+  /dal|mongo|oceanbase|_catalog|_shared|testing|\\(?:u|x|[\r\n\u2028\u2029])/i;
 
 const stripQueryAndHash = (value) => value.replace(/[?#].*$/, '').replaceAll('\\', '/');
 const trimTrailingSlash = (value) => (value.length > 1 ? value.replace(/\/+$/, '') : value);
@@ -419,14 +422,18 @@ const findBlockedSpecifiersInSource = ({ filePath, content, ts, repoRoot, isBloc
  * @param {{ filePath: string; content: string; ts: typeof import('typescript'); repoRoot?: string }} params
  * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
  */
-export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts, repoRoot }) =>
-  findBlockedSpecifiersInSource({
+export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts, repoRoot }) => {
+  if (!PRIVATE_DAL_IMPORT_PREFILTER_RE.test(content)) {
+    return [];
+  }
+  return findBlockedSpecifiersInSource({
     filePath,
     content,
     ts,
     repoRoot,
     isBlocked: isBlockedPrivateDalRepoImport
   });
+};
 
 /**
  * 使用 TypeScript AST 扫描单份源码中违规回流导入存量 `@fastgpt/service/common/mongo` 的语句，

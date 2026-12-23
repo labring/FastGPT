@@ -55,8 +55,13 @@ import {
   runSandboxTools
 } from '@fastgpt/service/core/ai/sandbox/application/toolCall';
 
-const createSandboxInstance = () =>
-  ({
+const createSandboxInstance = () => {
+  const opensandbox: Record<string, any> = {
+    createDirectories: vi.fn(async () => undefined),
+    readFiles: vi.fn(async () => [{ content: 'a\nb\nc' }]),
+    deleteFiles: vi.fn(async () => [])
+  };
+  return {
     ensureAvailable: vi.fn(async () => undefined),
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     exec: vi.fn(async () => ({ stdout: 'out', stderr: '', exitCode: 0 })),
@@ -68,12 +73,16 @@ const createSandboxInstance = () =>
     resolveRuntimePath: vi.fn((path: string) =>
       path.startsWith('/') ? path : `/workspace/sessions/chat/${path}`
     ),
-    opensandbox: {
-      createDirectories: vi.fn(async () => undefined),
-      readFiles: vi.fn(async () => [{ content: 'a\nb\nc' }]),
-      deleteFiles: vi.fn(async () => [])
-    }
-  }) as any;
+    getEventContext: vi.fn(() => ({
+      sandboxId: opensandbox.sandboxId,
+      claimName: opensandbox.workspaceClaimName,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app',
+      userId: 'user'
+    })),
+    opensandbox
+  } as any;
+};
 
 describe('sandbox toolCall index', () => {
   const appSource = {
@@ -161,9 +170,6 @@ describe('sandbox toolCall index', () => {
 
     await expect(
       runSandboxTools({
-        ...appSource,
-        userId: 'user',
-        chatId: 'chat',
         toolName: 'unknown-tool',
         args: '{}',
         sandboxClient: sandbox
@@ -175,9 +181,6 @@ describe('sandbox toolCall index', () => {
 
     await expect(
       runSandboxTools({
-        ...appSource,
-        userId: 'user',
-        chatId: 'chat',
         toolName: SANDBOX_READ_FILE_TOOL_NAME,
         args: JSON.stringify({ path: '/workspace/a.txt', offset: 0 }),
         sandboxClient: sandbox
@@ -262,7 +265,14 @@ describe('sandbox toolCall index', () => {
     expect(fileApplicationMock.writeUrlFilesToSandbox).toHaveBeenCalledWith({
       sandbox: sandbox.opensandbox,
       files,
-      readInputFile: undefined
+      readInputFile: undefined,
+      eventContext: {
+        sandboxId: undefined,
+        claimName: undefined,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app',
+        userId: 'user'
+      }
     });
 
     // 新会话目录创建遇 ENOSPC 时在附件写入前同样统一返回配额错误。

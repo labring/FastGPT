@@ -115,7 +115,6 @@ export function createWorkflowDocumentCommandSpecs(): CliCommandSpec[] {
       execute: ({ options, container }) =>
         container.workflowLocalService.importWorkflow({
           dir: resolveWorkflowDir(options, container.env),
-          locale: resolveWorkflowLocale(options, container.env),
           inputPath: requireNonEmptyOption({ options, key: 'input', flagName: '--input' }),
           dryRun: options.dryRun === true
         })

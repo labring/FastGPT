@@ -12,6 +12,7 @@ import {
   joinSandboxPath,
   type SandboxInputFileNameAllocation
 } from '../../utils';
+import type { SandboxEventIdentityContext } from '../../observability/events';
 import { readSandboxUrlFile, writeUrlFilesToSandbox, type SandboxInputFileReader } from '../file';
 
 export type SandboxInputFile = {
@@ -34,13 +35,15 @@ export const injectInputFilesToSandbox = async ({
   files,
   workDirectory = '',
   readInputFile = readSandboxUrlFile,
-  allocation
+  allocation,
+  eventContext
 }: {
   sandbox: OpenSandboxClient;
   files: SandboxInputFile[];
   workDirectory?: string;
   readInputFile?: SandboxInputFileReader;
   allocation?: SandboxInputFileNameAllocation;
+  eventContext?: SandboxEventIdentityContext;
 }) => {
   if (files.length === 0) return;
 
@@ -82,6 +85,7 @@ export const injectInputFilesToSandbox = async ({
     sandbox,
     files: urlFiles,
     readInputFile,
-    errorPrefix: 'Failed to write sandbox input file'
+    errorPrefix: 'Failed to write sandbox input file',
+    ...(eventContext ? { eventContext } : {})
   });
 };

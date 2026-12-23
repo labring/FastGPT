@@ -20,8 +20,9 @@ const AgentEdit = () => {
   const { t } = useTranslation();
 
   const { currentTab, appDetail } = useContextSelector(AppContext, (v) => v);
-  const { forbiddenSaveSnapshot, past, setPast, saveSnapshot } = useSimpleAppSnapshots(
-    appDetail._id
+  const { forbiddenSaveSnapshot, past, saveSnapshot } = useSimpleAppSnapshots(
+    appDetail._id,
+    appDetail.versionId
   );
 
   const [appForm, setAppForm] = useState<AppFormEditFormType>(() => {
@@ -47,7 +48,8 @@ const AgentEdit = () => {
       saveSnapshot({
         appForm,
         title: t('app:initial_form'),
-        isSaved: true
+        isSaved: true,
+        sourceVersionId: appDetail.versionId
       });
     }
   });
@@ -83,7 +85,7 @@ const AgentEdit = () => {
         form2AppWorkflowFn={appWorkflow2AgentForm}
       />
       {currentTab === TabEnum.appEdit ? (
-        <Edit appForm={appForm} setAppForm={setAppForm} setPast={setPast} />
+        <Edit appForm={appForm} setAppForm={setAppForm} />
       ) : (
         <Box
           flex={'1 0 0'}

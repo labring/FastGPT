@@ -18,6 +18,7 @@ import {
   updateDatasetDataDocs,
   updateOneDatasetDataDoc
 } from '@test/utils/datasetDataFixture';
+import { cleanupDeletedCollections } from '@fastgpt/service/core/dataset/collection/controller';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -29,6 +30,7 @@ import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { mockVectorInsert } from '@test/mocks/common/vector';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
 import { formatDatasetDataValue } from '@fastgpt/service/core/dataset/data/controller';
+import { CreateS3DownloadAccessUrlsParamsSchema } from '@fastgpt/service/common/s3/accessLink/type';
 import * as s3AccessLink from '@fastgpt/service/common/s3/accessLink';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -36,6 +38,9 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@fastgpt/service/core/dataset/collection/mq', () => ({
   pushCollectionUpdateJob: vi.fn().mockResolvedValue(undefined)
 }));
+const { S3BaseBucket } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/buckets/base')
+>('@fastgpt/service/common/s3/buckets/base');
 const { executeS3DeleteJob } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/queue/delete')
 >('@fastgpt/service/common/s3/queue/delete');
@@ -64,16 +69,12 @@ const createContext = async () => {
 describe('direct data image ingestion', () => {
   const previousBuckets = global.s3BucketMap;
   let storage: ReturnType<typeof createVitestStorageMock>;
-  const enqueue = vi.fn().mockResolvedValue(undefined);
   beforeEach(() => {
     storage = createVitestStorageMock({ vi, bucketName: S3Buckets.private });
-    enqueue.mockClear();
-    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(({ bucketName, ...job }) =>
-      enqueue(job)
-    );
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
     global.s3BucketMap = {
-      [S3Buckets.private]: { client: storage, addDeleteJob: enqueue }
-    } as typeof global.s3BucketMap;
+      [S3Buckets.private]: new S3BaseBucket(storage, undefined)
+    };
     vi.spyOn(s3Utils, 'uploadImage2S3Bucket').mockImplementation(async (_bucket, params) => {
       await storage.uploadObject({ key: params.uploadKey, body: params.buffer! });
       return params.uploadKey;
@@ -200,15 +201,13 @@ describe('direct data image ingestion', () => {
         }
       }
     );
-    storage.uploadObject.mockClear();
+    vi.mocked(storage.uploadObject).mockClear();
     const rejected = await Call(updateTrainingHandler, {
       auth: root,
       body: { dataId: String(task._id), q: imageText }
     });
     expect(rejected.code).not.toBe(200);
-    expect(String(rejected.error?.message ?? rejected.message)).toContain(
-      'at most 3 inline images'
-    );
+    expect(String(rejected.error?.message ?? rejected.error)).toContain('at most 3 inline images');
     expect(storage.uploadObject).not.toHaveBeenCalled();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
@@ -221,7 +220,7 @@ describe('direct data image ingestion', () => {
       q: 'old q',
       a: imageText
     });
-    storage.uploadObject.mockClear();
+    vi.mocked(storage.uploadObject).mockClear();
     const editOnlyQ = await Call(updateTrainingHandler, {
       auth: root,
       body: { dataId: String(legacyValidTask._id), q: 'plain text updated q' }
@@ -334,7 +333,7 @@ describe('direct data image ingestion', () => {
     });
     expect(pushed.code, String(pushed.error?.message ?? JSON.stringify(pushed))).toBe(200);
     const items = await findDatasetDataDocs({ collectionId: scope.collectionId });
-    const key = storage.uploadObject.mock.calls[0][0].key;
+    const key = vi.mocked(storage.uploadObject).mock.calls[0][0].key;
     // 预落库数据等待索引，测试明确置为已就绪后调用真实删除入口。
     await updateDatasetDataDocs(
       { collectionId: scope.collectionId },
@@ -354,13 +353,15 @@ describe('direct data image ingestion', () => {
     expect(
       await injectRepo(DatasetCollectionRepoToken).findById({ id: scope.collectionId })
     ).toBeNull();
-    expect(enqueue).toHaveBeenCalledWith({
-      prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`
-    });
-    await executeS3DeleteJob({
+    expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
+    await cleanupDeletedCollections({ teamId: scope.teamId, datasetId: scope.datasetId });
+    expect(s3FileDeleteMQService.addJob).toHaveBeenCalledExactlyOnceWith({
       bucketName: S3Buckets.private,
-      prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`
+      prefix: `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/`,
+      ttlId: expect.any(String)
     });
+    const [[job]] = vi.mocked(s3FileDeleteMQService.addJob).mock.calls;
+    await executeS3DeleteJob(job);
     await expect(storage.getObjectMetadata({ key })).rejects.toThrow();
     expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
   });
@@ -368,7 +369,9 @@ describe('direct data image ingestion', () => {
   it('signs nested-bracket alt images and inline answers on independent imageId chunks after ingestion', async () => {
     const { root, scope } = await createContext();
     vi.spyOn(s3AccessLink, 'createS3DownloadAccessUrls').mockImplementation(async (params) =>
-      params.map(({ objectKey }) => `https://preview.test/${objectKey}`)
+      CreateS3DownloadAccessUrlsParamsSchema.parse(params).map(
+        ({ objectKey }) => `https://preview.test/${objectKey}`
+      )
     );
 
     const inserted = await Call(insertHandler, {

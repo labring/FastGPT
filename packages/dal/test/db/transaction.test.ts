@@ -10,12 +10,13 @@ import {
   isDbTransientConflictError
 } from '@fastgpt/dal/db/errors';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
-import { createMongoTransactionRunner } from '@fastgpt/dal/db/mongo/session';
+import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMongoTestHarness } from '@fastgpt/dal/testing';
 import {
   createManagedDbSession,
   onDbSessionDispose,
+  resolveValidatedTransactionRuntime,
   runInTransaction,
   unwrapNativeDbSession
 } from '@fastgpt/dal/db/transaction';
@@ -76,6 +77,65 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       'afterCommit-a-attempt-2',
       'afterCommit-b-attempt-2'
     ]);
+  });
+
+  it('isolates failing afterCommit callbacks, logs structured metadata, does not retry committed tx, and rejects post-commit registration', async () => {
+    const events: string[] = [];
+    const errorLogger = vi.fn();
+    let attempt = 0;
+    let committedSession: Parameters<Parameters<typeof runInTransaction>[0]>[0] | undefined;
+
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: errorLogger
+      },
+      transactionRunner: async ({ execute }) => {
+        attempt += 1;
+        return execute({ txAttempt: attempt });
+      }
+    });
+
+    const hookError = new Error('cache invalidation failed');
+    const output = await runInTransaction(async (tx) => {
+      committedSession = tx;
+      tx.afterCommit(() => {
+        events.push(`hook-a-attempt-${attempt}`);
+      });
+      tx.afterCommit(async () => {
+        events.push(`hook-b-attempt-${attempt}`);
+        throw hookError;
+      });
+      tx.afterCommit(() => {
+        events.push(`hook-c-attempt-${attempt}`);
+        // 事务已提交且会话已关闭，回调中不得再向原 DbSession 注册新的 afterCommit
+        expect(() => tx.afterCommit(() => undefined)).toThrow(DbConfigurationError);
+      });
+
+      if (attempt === 1) {
+        throw new DbTransactionConflictError(new Error('first round conflict'));
+      }
+      return 'committed-value';
+    });
+
+    expect(output).toBe('committed-value');
+    expect(attempt).toBe(2);
+    expect(events).toEqual(['hook-a-attempt-2', 'hook-b-attempt-2', 'hook-c-attempt-2']);
+    expect(errorLogger).toHaveBeenCalledTimes(1);
+    expect(errorLogger).toHaveBeenCalledWith(
+      'Database transaction afterCommit callback failed',
+      expect.objectContaining({
+        sessionId: committedSession?.id,
+        dialect: 'oceanbase',
+        datasource: 'main',
+        error: hookError
+      })
+    );
+    expect(() => committedSession?.afterCommit(() => undefined)).toThrow(DbConfigurationError);
   });
 
   it('routes log transaction to main pool in shared mode and log pool in separate mode while preserving logical datasource isolation', async () => {
@@ -204,6 +264,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       { label: 'OceanBase 6004', error: { code: '6004' } },
       { label: 'OceanBase 6210', error: { errno: 6210 } },
       { label: 'OceanBase 6223', error: { errno: 6223 } },
+      { label: 'OceanBase 6235 serialization failure', error: { errno: 6235 } },
       { label: 'OceanBase 1213 deadlock', error: { errno: 1213, code: 'ER_LOCK_DEADLOCK' } },
       { label: 'OceanBase 1205 lock timeout', error: { errno: 1205 } }
     ];
@@ -353,20 +414,54 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     expect(isDbTransientConflictError(preCommitTimeoutWith6002Cause)).toBe(false);
     expect(isDbTransactionOutcomeUnknownError(preCommitTimeoutWith4012Cause)).toBe(false);
 
-    // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性/仅提交限时选项必须 fail-closed，避免被静默忽略；
+    // OceanBase 已等价支持 snapshot/majority 事务选项并透传至事务执行器；commit-only timeoutScope 仍 fail-closed；
     // 通过 repos 自动路由到 fallbackMongo 的 Mongo-only 仓储仍可正常使用
     obRunner.mockClear();
     mongoRunner.mockClear();
     await expect(
-      runInTransaction(async () => 'ob-snapshot', { readConsistency: 'snapshot' })
-    ).rejects.toThrow(DbConfigurationError);
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({ readConsistency: 'snapshot' })
+    );
+
     await expect(
-      runInTransaction(async () => 'ob-majority', { writeDurability: 'majority' })
-    ).rejects.toThrow(DbConfigurationError);
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        writeDurability: 'majority'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({ writeDurability: 'majority' })
+    );
+
     await expect(
-      runInTransaction(async () => 'ob-commit-scope', { timeoutScope: 'commit' })
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        timeoutScope: 'transaction',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        timeoutScope: 'transaction',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    );
+
+    const obCallsBeforeCommitScope = obRunner.mock.calls.length;
+    await expect(
+      runInTransaction(async () => 'ob-commit-scope', {
+        repos: [dualRepoToken],
+        timeoutScope: 'commit'
+      })
     ).rejects.toThrow(DbConfigurationError);
-    expect(obRunner).not.toHaveBeenCalled();
+    expect(obRunner).toHaveBeenCalledTimes(obCallsBeforeCommitScope);
 
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
@@ -376,7 +471,6 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         writeDurability: 'default'
       })
     ).resolves.toBe('oceanbase');
-    expect(obRunner).toHaveBeenCalledTimes(1);
 
     await expect(
       runInTransaction(async (tx) => tx.dialect, {
@@ -393,6 +487,51 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         writeDurability: 'majority'
       })
     );
+
+    // 3. resolveValidatedTransactionRuntime 仅做只读解析与兼容性校验，不开启任何空事务。
+    obRunner.mockClear();
+    mongoRunner.mockClear();
+    expect(resolveValidatedTransactionRuntime({ repos: [dualRepoToken] }).dialect).toBe(
+      'oceanbase'
+    );
+    expect(
+      resolveValidatedTransactionRuntime({
+        repos: [mongoRepoToken],
+        timeoutScope: 'commit',
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      }).dialect
+    ).toBe('mongo');
+    expect(() =>
+      resolveValidatedTransactionRuntime({ repos: [mongoRepoToken, dualRepoToken] })
+    ).toThrow(/Cannot mix oceanbase-capable and mongo-only/);
+    expect(() =>
+      resolveValidatedTransactionRuntime({ dialect: 'oceanbase', repos: [mongoRepoToken] })
+    ).toThrow(/Explicit transaction dialect "oceanbase" conflicts with derived dialect "mongo"/);
+    expect(
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      }).dialect
+    ).toBe('oceanbase');
+    expect(() =>
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        readConsistency: 'snapshot'
+      })
+    ).not.toThrow();
+    expect(() =>
+      resolveValidatedTransactionRuntime({
+        repos: [dualRepoToken],
+        writeDurability: 'majority'
+      })
+    ).not.toThrow();
+    expect(() =>
+      resolveValidatedTransactionRuntime({ repos: [dualRepoToken], timeoutScope: 'commit' })
+    ).toThrow(/commit-only timeoutScope/);
+    expect(obRunner).not.toHaveBeenCalled();
+    expect(mongoRunner).not.toHaveBeenCalled();
   });
 
   it('enforces Mongo transaction timeoutMs across pre-commit operations and aborts slow writes on a real replica set', async () => {
@@ -410,9 +549,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       await expect(
         runInTransaction(
           async (tx) => {
-            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-              Parameters<typeof model.create>[1]
-            >['session'];
+            const session = unwrapMongoSession(tx);
             await new Promise((resolve) => setTimeout(resolve, 260));
             await model.create([{ key: 'slow-before-commit' }], { session });
           },
@@ -554,7 +691,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     });
     const harness = await createMongoTestHarness({ collections: [col] });
     try {
-      const model = harness.client.model(col.modelName, col.schema, col.name);
+      const model = harness.client.model(col.modelName ?? col.name, col.schema, col.name);
       await model.insertMany(
         Array.from({ length: 250 }, (_, idx) => ({ key: `item-${idx}`, seq: idx }))
       );
@@ -562,9 +699,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       // 默认初始批大小为 101，250 条文档必然触发 FindCursor.getMore；验证事务内读写与提交完整生效
       const countInTx = await runInTransaction(
         async (tx) => {
-          const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-            Parameters<typeof model.create>[1]
-          >['session'];
+          const session = unwrapMongoSession(tx);
           const rows = await model
             .find({}, { _id: 1, key: 1 }, { session })
             .sort({ _id: 1 })
@@ -647,9 +782,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           runInTransaction(
             async (tx) => {
               slowWriteAttempts += 1;
-              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-                Parameters<typeof model.create>[1]
-              >['session'];
+              const session = unwrapMongoSession(tx);
               await model.create([{ key: 'slow-insert-aborted' }], { session });
             },
             { timeoutMs: 300 }
@@ -682,9 +815,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           runInTransaction(
             async (tx) => {
               commitRetryAttempts += 1;
-              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
-                Parameters<typeof model.create>[1]
-              >['session'];
+              const session = unwrapMongoSession(tx);
               await model.create([{ key: 'commit-retry-timeout' }], { session });
             },
             { timeoutMs: 300 }

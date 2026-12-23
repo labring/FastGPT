@@ -362,8 +362,8 @@ export const getDatasetSynonymTransformContext = async ({
     version: config?.version ?? 0,
     transformText: (text: string) => matcher?.transform(text).transformedText ?? text,
     /** 无配置和禁用状态同样参与快照校验，防止 embedding 期间启用新配置。 */
-    isCurrent: async () => {
-      const current = await datasetSynonymService.getConfig({ teamId, datasetId });
+    isCurrent: async (tx?: DbSession) => {
+      const current = await datasetSynonymService.getConfig({ teamId, datasetId, tx });
       if (!config) return current === null;
       return current?.enabled === config.enabled && current.version === config.version;
     }

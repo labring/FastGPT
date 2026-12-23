@@ -21,6 +21,7 @@ export const CreateTmpDataWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   dataId: z.string().min(1),
   data: z.unknown().optional(),
+  /** 临时记录有效时长（正有限毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
   ttlMs: z.number().finite().positive()
 });
 export type CreateTmpDataWriteInput = z.input<typeof CreateTmpDataWriteSchema>;
@@ -28,6 +29,7 @@ export type CreateTmpDataWriteInput = z.input<typeof CreateTmpDataWriteSchema>;
 export const UpdateTmpDataIfActiveWriteSchema = z.object({
   dataId: z.string().min(1),
   data: z.unknown().optional(),
+  /** 临时记录续期时长（正有限毫秒，上限 `MAX_UTC_TIMESTAMP_OFFSET_MS`；超界在双引擎统一抛 `RangeError`）。 */
   ttlMs: z.number().finite().positive()
 });
 export type UpdateTmpDataIfActiveWriteInput = z.input<typeof UpdateTmpDataIfActiveWriteSchema>;
@@ -69,6 +71,18 @@ export type TmpDataUpdateIfActiveResult = {
   modifiedCount: number;
 };
 
+export type DeleteTmpDataByPrefixParams =
+  | {
+      prefix: string;
+      maxRows?: undefined;
+      tx?: DbSession;
+    }
+  | {
+      prefix: string;
+      maxRows: number;
+      tx: DbSession;
+    };
+
 export type TmpDataRepository = {
   create: (params: { data: CreateTmpDataWriteInput; tx?: DbSession }) => Promise<TmpDataDTO>;
   /** 若 `dataId` 无活跃记录则创建或覆盖已过期记录并返回落库记录；仍处于有效期内返回 `null`。 */
@@ -98,7 +112,13 @@ export type TmpDataRepository = {
     match?: TmpDataDataMatch;
     tx?: DbSession;
   }) => Promise<number>;
-  deleteByDataIdPrefix: (params: { prefix: string; tx?: DbSession }) => Promise<number>;
+  /**
+   * 按字面量前缀批量删除临时数据，返回实际删除条数；`prefix` 为空时安全返回 `0`。
+   * 传入正安全整数 `maxRows` 时必须同时传入活跃 `tx`（否则在任何读写及空前缀短路前抛 `RangeError`）：
+   * 累计删除行数超过预算时抛出 `DbBoundedDeleteBudgetError`（`code: 'DB_OPERATION_FAILED'`），
+   * 交由外层事务整体回滚（零部分提交），避免单笔事务持锁或回滚量无界增长。
+   */
+  deleteByDataIdPrefix: (params: DeleteTmpDataByPrefixParams) => Promise<number>;
   incrementActiveAttempts: (params: {
     data: IncrementTmpDataAttemptsWriteInput;
     tx?: DbSession;

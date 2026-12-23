@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LeaseCache,
@@ -33,11 +34,21 @@ import {
   syncModelNameInChannels,
   updateModelChannelBindings
 } from '@fastgpt/service/core/ai/model/channel/binding';
-import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
+import { findOneAIModelDoc } from '@test/utils/aiModelFixture';
+import * as channelLock from '@fastgpt/service/core/ai/model/channel/lock';
+import * as templates from '@fastgpt/service/core/ai/model/template';
+import { importFromChannel } from '@fastgpt/service/core/ai/model/importFromChannel';
+import {
+  createModel,
+  createModelsFromTemplates,
+  updateModel
+} from '@fastgpt/service/core/ai/model/service';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { updateChannel } from '@fastgpt/service/core/ai/model/channel/service';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 
+const { withChannelWriteLock } = channelLock;
 const TMB_ID = '60000000000000000000000a';
 
 describe('channel binding write serialization', () => {
@@ -171,33 +182,179 @@ describe('channel binding write serialization', () => {
     });
   });
 
-  it('preserves concurrently added models when rolling back a partial rename failure', async () => {
-    setChannel(1, {
-      models: ['old-model', 'keep-model'],
-      model_mapping: { 'old-model': 'upstream/old' }
+  describe('model identity during channel edits', () => {
+    const owner = {
+      channelType: 'team' as const,
+      teamId: '60000000000000000000000b',
+      tmbId: TMB_ID
+    };
+    const draft = (model: string) => ({
+      scope: ModelScopeEnum.team as const,
+      type: ModelTypeEnum.llm as const,
+      provider: 'OpenAI',
+      model,
+      name: model,
+      config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
     });
-    setChannel(2, { models: ['old-model'] });
 
-    mocks.group.update.mockImplementation(async (id, patch) => {
-      if (id === 2) {
-        // 模拟渠道 1 改名后、回滚前，有另一并发写入向渠道 1 追加了新模型。
-        channels.get(1)!.models.push('concurrent-model');
-        throw new Error('channel 2 update failed');
+    it.each([
+      ['template', false],
+      ['template', true],
+      ['import', false],
+      ['import', true]
+    ] as const)('skips a renamed %s target before locking (name reused=%s)', async (via, reuse) => {
+      const channel = setChannel(1);
+      const original = draft('a');
+      if (via === 'template') await createModel({ ...owner, modelData: original });
+      const templateSpy = vi
+        .spyOn(templates, 'refreshModelTemplates')
+        .mockResolvedValue([original]);
+      const audit = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+      let originalId = '';
+      // 在模型提交后、取得渠道锁前改名，模拟请求排队时模型的归属变化。
+      const queued = vi
+        .spyOn(channelLock, 'withChannelWriteLock')
+        .mockImplementationOnce(async (args) => {
+          const row = await findOneAIModelDoc({ model: 'a', tmbId: TMB_ID });
+          if (!row) throw new Error('Expected a committed model before binding');
+          originalId = row._id;
+          await updateModel({ ...owner, modelId: originalId, modelData: draft('b') });
+          if (reuse) await createModel({ ...owner, modelData: original });
+          return withChannelWriteLock(args);
+        });
+      try {
+        if (via === 'template') {
+          await createModelsFromTemplates({
+            ...owner,
+            templates: [{ type: original.type, model: original.model }],
+            channelIds: [1],
+            audit: { userId: 'u1', teamId: owner.teamId, tmbId: TMB_ID }
+          });
+          expect(audit).not.toHaveBeenCalled();
+          expect(mocks.group.update).not.toHaveBeenCalled();
+        } else {
+          const { results } = await importFromChannel({
+            ...owner,
+            channelId: 1,
+            models: [original, draft('other')]
+          });
+          expect(results).toEqual([
+            { status: 'failed', model: 'a', modelId: originalId, error: ModelErrEnum.unExist },
+            { status: 'success', model: 'other', modelId: expect.any(String) }
+          ]);
+          expect(mocks.group.update).toHaveBeenCalledTimes(1);
+        }
+        expect(channel.models).toEqual(via === 'template' ? [] : ['other']);
+        expect((await findOneAIModelDoc({ model: 'b', tmbId: TMB_ID }))?._id).toBe(originalId);
+        expect(!!(await findOneAIModelDoc({ model: 'a', tmbId: TMB_ID }))).toBe(reuse);
+      } finally {
+        queued.mockRestore();
+        audit.mockRestore();
+        templateSpy.mockRestore();
       }
+    });
+
+    const startRename = async () => {
+      const { modelId } = await createModel({ ...owner, modelData: draft('a') });
+      setChannel(1, { models: ['a'] });
+      setChannel(2, { models: ['a'] });
+      mocks.group.update.mockRejectedValueOnce(new Error('rename unavailable'));
+      await updateModel({ ...owner, modelId, modelData: draft('b') });
+      expect(channels.get(1)?.models).toEqual(['a']);
+      expect(channels.get(2)?.models).toEqual(['b']);
+      return modelId;
+    };
+
+    it.each(['model', 'delta', 'full'])(
+      'preserves a manual rebind via %s on the next rename',
+      async (via) => {
+        const modelId = await startRename();
+        await updateChannel({ ...owner, id: 1, channelData: { removeModels: ['a'] } });
+        expect(channels.get(1)?.models).toEqual([]);
+        if (via === 'model') {
+          await updateModelChannelBindings({ ...owner, model: 'b', addChannelIds: [1] });
+        } else {
+          await updateChannel({
+            ...owner,
+            id: 1,
+            channelData: via === 'delta' ? { addModels: ['b'] } : { models: ['b'] }
+          });
+        }
+        expect(channels.get(1)?.models).toEqual(['b']);
+        await updateModel({ ...owner, modelId, modelData: draft('c') });
+        expect(channels.get(1)?.models).toEqual(['c']);
+      }
+    );
+
+    it.each(['same save', 'separate saves'])(
+      'keeps the current binding when removing the old name (%s)',
+      async (via) => {
+        const modelId = await startRename();
+        if (via === 'separate saves') {
+          await updateModelChannelBindings({ ...owner, model: 'b', addChannelIds: [1] });
+          expect(channels.get(1)?.models).toEqual(['a', 'b']);
+        }
+        await updateChannel({ ...owner, id: 1, channelData: { models: ['b'] } });
+        await updateModel({ ...owner, modelId, modelData: draft('c') });
+        expect(channels.get(1)?.models).toEqual(['c']);
+      }
+    );
+
+    it.each([true, false])(
+      'uses the observed binding after a lost rebind response (applied=%s)',
+      async (applied) => {
+        const modelId = await startRename();
+        await updateChannel({ ...owner, id: 1, channelData: { removeModels: ['a'] } });
+        const error = new AxiosError('connection interrupted', 'ECONNRESET');
+        mocks.group.update.mockImplementationOnce(async (id, patch) => {
+          if (applied) Object.assign(channels.get(id)!, patch);
+          throw error;
+        });
+        await expect(
+          updateModelChannelBindings({ ...owner, model: 'b', addChannelIds: [1] })
+        ).rejects.toBe(error);
+        await updateModel({ ...owner, modelId, modelData: draft('c') });
+        expect(channels.get(1)?.models).toEqual(applied ? ['c'] : []);
+      }
+    );
+
+    it.each(['model', 'channel'])('does not replay a rejected unlink via %s', async (via) => {
+      // 渠道 1 改名失败，渠道 2 已经同步为 b，两个页面分别操作新旧名。
+      const modelId = await startRename();
+      const error = new Error('unlink rejected');
+      mocks.group.update.mockRejectedValueOnce(error);
+      await expect(
+        via === 'model'
+          ? updateModelChannelBindings({ ...owner, model: 'b', removeChannelIds: [2] })
+          : updateChannel({ ...owner, id: 1, channelData: { removeModels: ['a'] } })
+      ).rejects.toBe(error);
+      await updateModel({ ...owner, modelId, modelData: draft('c') });
+      expect(channels.get(1)?.models).toEqual(['a']);
+      expect(channels.get(2)?.models).toEqual(['c']);
+    });
+  });
+
+  it('continues after a failed channel write without reverting or retrying any channel', async () => {
+    setChannel(1, { models: ['old'] });
+    setChannel(2, { models: ['old'] });
+    setChannel(3, { models: ['old', 'new'], model_mapping: { old: 'before', new: 'manual' } });
+    mocks.group.update.mockImplementation(async (id, patch) => {
+      if (id === 2) throw new Error('channel 2 update failed');
       Object.assign(channels.get(id)!, patch);
     });
-
     await expect(
       syncModelNameInChannels({
-        oldModel: 'old-model',
-        newModel: 'new-model',
+        canWrite: async () => true,
+        oldModel: 'old',
+        newModel: 'new',
         channelType: 'team',
         tmbId: TMB_ID
       })
     ).rejects.toThrow('channel 2 update failed');
-
-    expect(channels.get(1)?.models).toEqual(['old-model', 'keep-model', 'concurrent-model']);
-    expect(channels.get(1)?.model_mapping).toEqual({ 'old-model': 'upstream/old' });
+    expect(mocks.group.update.mock.calls.map(([id]) => id)).toEqual([1, 2, 3]);
+    expect(channels.get(1)?.models).toEqual(['new']);
+    expect(channels.get(2)?.models).toEqual(['old']);
+    expect(channels.get(3)).toMatchObject({ models: ['new'], model_mapping: { new: 'manual' } });
   });
 
   it('removes deleted models against the latest channel state without clobbering concurrent additions', async () => {
@@ -223,6 +380,7 @@ describe('channel binding write serialization', () => {
     await Promise.race([addStarted.promise, addPromise]);
 
     const removePromise = removeModelsFromChannels({
+      selectUnclaimed: async (names) => new Set(names),
       models: ['delete-me'],
       channelType: 'team',
       tmbId: TMB_ID

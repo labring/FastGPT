@@ -213,6 +213,12 @@ export const UserIdentityStatusReadSchema = UserBaseReadSchema.pick({
 });
 export type UserIdentityStatusDTO = z.infer<typeof UserIdentityStatusReadSchema>;
 
+/** 仅续期、切换团队和凭证复核读取改密时间，不扩大成员同步的身份投影。 */
+export const UserSessionIdentityReadSchema = UserIdentityStatusReadSchema.extend({
+  passwordUpdateTime: UserBaseReadSchema.shape.passwordUpdateTime
+});
+export type UserSessionIdentityDTO = z.infer<typeof UserSessionIdentityReadSchema>;
+
 /** 账号注销流程用户基础资料窄 Read Schema（仅投影 `_id`/`username`/`status`/`language`）。 */
 export const UserCancellationProfileReadSchema = UserBaseReadSchema.pick({
   _id: true,
@@ -394,6 +400,11 @@ export type UserRepository = {
   findIdentityStatusById: (
     params: { id: string } & DbReadOptions
   ) => Promise<UserIdentityStatusDTO | null>;
+
+  /** 复核会话身份、账号状态与密码更新时间。 */
+  findSessionIdentityById: (
+    params: { id: string } & DbReadOptions
+  ) => Promise<UserSessionIdentityDTO | null>;
 
   /** 按主键查询账号注销流程所需窄资料（仅投影 `_id`/`username`/`status`/`language`）。 */
   findCancellationProfileById: (
@@ -585,6 +596,11 @@ export type UserRepository = {
   /** 按企微用户名更新 `meta.isActivatedWecomLicense` 标记。 */
   updateWecomLicenseByUsername: (
     params: { username: string; activated: boolean } & DbWriteOptions
+  ) => Promise<boolean>;
+
+  /** 按主键更新 `meta.isActivatedWecomLicense` 标记，避免并发改名写错对象。 */
+  updateWecomLicenseById: (
+    params: { id: string; activated: boolean } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 账号注销终态匿名化：置为禁用、替换不可登录用户名与随机密码，并 `$unset` 敏感/关联字段。 */

@@ -1,5 +1,6 @@
 import z from 'zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { AgentAskInteractiveSchema, AgentPlanSchema } from '@fastgpt/global/core/ai/agent/type';
 import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
@@ -42,7 +43,6 @@ import {
 } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import { stripNodeSummaryErrorFields } from '../../utils/summary';
-import { getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
 import {
   buildAgentLoopCoreFinalAssistantOutput,
@@ -315,6 +315,49 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       ...(errorText !== undefined ? { errorText } : {})
     };
   };
+  /**
+   * 统一构造 Agent 节点错误返回。
+   *
+   * 仅工作流包裹模式生成外层 Agent nodeResponse；平铺模式（对话 Agent / Skill 调试）不预构造
+   * responseData，交由 WorkflowQueue 按当前层是否已发布错误响应决定是否兜底合成。
+   */
+  const buildAgentErrorResult = ({
+    rawError,
+    errorText,
+    textOutput,
+    outputAssistantResponses = assistantResponses,
+    memories = buildAgentMemories()
+  }: {
+    rawError: unknown;
+    errorText: string;
+    textOutput?: string;
+    outputAssistantResponses?: AIChatItemValueItemType[];
+    memories?: Record<string, any>;
+  }): Response => {
+    const errorNodeResponse = buildAgentNodeResponse({ textOutput, errorText });
+
+    return {
+      rawError,
+      error: { [NodeOutputKeyEnum.errorText]: errorText },
+      ...(textOutput !== undefined
+        ? {
+            data: {
+              [NodeOutputKeyEnum.answerText]: textOutput
+            }
+          }
+        : {}),
+      [DispatchNodeResponseKeyEnum.toolResponse]: {
+        error: errorText
+      },
+      [DispatchNodeResponseKeyEnum.memories]: memories,
+      [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
+        ? outputAssistantResponses
+        : undefined,
+      ...(errorNodeResponse
+        ? { [DispatchNodeResponseKeyEnum.nodeResponse]: errorNodeResponse }
+        : {})
+    };
+  };
   try {
     if (!isAppChat && sandboxRequested) {
       await assertSandboxAvailable(sandboxContext.teamId);
@@ -523,16 +566,10 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     if (contextCheck.isBlocked) {
       checkpointContext?.clearScope();
       const errorText = contextCheck.blockErrorMessage ?? MODERATION_BLOCKED_ERROR_MESSAGE;
-      return {
-        ...getNodeErrResponse({
-          error: errorText,
-          responseData: buildAgentNodeResponse({ errorText }),
-          system_memories: buildAgentMemories()
-        }),
-        [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
-          ? assistantResponses
-          : undefined
-      };
+      return buildAgentErrorResult({
+        rawError: errorText,
+        errorText
+      });
     }
 
     const agentSystemPrompt = buildDefaultAgentSystemPrompt({
@@ -743,13 +780,22 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       checkpointContext?.clearScope();
     }
 
-    const errorText = outputSummary.errorText ?? '';
+    // 异常与错误分支输出必须同时返回，空错误文本也不能让节点走成功分支。
+    if (coreResult.status === 'error') {
+      return buildAgentErrorResult({
+        rawError: coreResult.error,
+        errorText: outputSummary.errorText ?? '',
+        textOutput: finalOutput.answerText,
+        outputAssistantResponses: finalOutput.assistantResponses,
+        memories: agentMemories
+      });
+    }
+
     const doneNodeResponse = buildAgentNodeResponse({
-      textOutput: finalOutput.answerText,
-      ...(coreResult.status === 'error' ? { errorText } : {})
+      textOutput: finalOutput.answerText
     });
 
-    const result = {
+    return {
       data: {
         [NodeOutputKeyEnum.answerText]: finalOutput.answerText
       },
@@ -760,17 +806,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         : undefined,
       ...(doneNodeResponse ? { [DispatchNodeResponseKeyEnum.nodeResponse]: doneNodeResponse } : {})
     };
-    // 异常与错误分支输出必须同时返回，空错误文本也不能让节点走成功分支。
-    return coreResult.status === 'error'
-      ? {
-          ...result,
-          rawError: coreResult.error,
-          error: { [NodeOutputKeyEnum.errorText]: errorText },
-          [DispatchNodeResponseKeyEnum.toolResponse]: {
-            error: errorText
-          }
-        }
-      : result;
   } catch (error) {
     // dispatch 层兜底：异常时清理当前节点的暂停恢复状态；内部详情已经由 sink 发布。
     if (!isWorkflowStopping(workflowContext)) {
@@ -779,16 +814,10 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     getLogger(LogCategories.MODULE.AI.AGENT).error(`[Agent] dispatchRunAgent caught error`, {
       error
     });
-    return {
-      ...getNodeErrResponse({
-        error,
-        [DispatchNodeResponseKeyEnum.nodeResponse]: buildAgentNodeResponse(),
-        [DispatchNodeResponseKeyEnum.memories]: buildAgentMemories()
-      }),
-      [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
-        ? assistantResponses
-        : undefined
-    };
+    return buildAgentErrorResult({
+      rawError: error,
+      errorText: getErrText(error)
+    });
   } finally {
     await nodeResponseCollector.flush();
   }

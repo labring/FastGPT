@@ -190,3 +190,11 @@ export const resolveModelDefault = <T extends ModelTypeEnum>(
 /** 从已验证目录读取实际可用的默认模型。 */
 export const getModelDefault = async <T extends ModelTypeEnum>(options: ModelDefaultQuery<T>) =>
   resolveModelDefault(await ensureModelCatalog(options), options);
+
+/** 同步读取已校验目录中的自动重排可用状态；目录未就绪或身份不匹配时返回 undefined。 */
+export const peekAutoRerankStatus = (options: ModelReadOptions = {}) =>
+  peekModelCatalog(options)?.autoRerankStatus;
+
+/** 读取当前身份在无应用发布快照时对系统全局默认重排模型的可用状态（与服务端自动重排口径一致）。 */
+export const getAutoRerankStatus = async (options: ModelReadOptions = {}) =>
+  (await ensureModelCatalog(options)).autoRerankStatus;

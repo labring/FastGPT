@@ -4,7 +4,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ loading: false, error: false }));
+const mocks = vi.hoisted(() => ({
+  loading: false,
+  error: false
+}));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({
   useModelSummary: ({ modelId }: { modelId?: string }) => ({
     loading: mocks.loading,
@@ -92,5 +95,27 @@ describe('SearchParamsTip', () => {
     mocks.error = true;
     expect(render('active')).toContain('common:model_detail_load_failed');
     expect(render('active')).not.toContain('该模型已下架');
+  });
+  it('shows automatic rerank label and hides similarity filter for multi-embedding non-fullText search when usingReRank is off', () => {
+    const autoMarkup = renderToStaticMarkup(
+      React.createElement(SearchParamsTip, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        similarity: 0.6,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true
+      })
+    );
+    expect(autoMarkup).toContain('common:core.dataset.search.auto_rerank_label');
+    expect(autoMarkup).toContain('common:core.dataset.search.Nonsupport');
+
+    const fullTextMarkup = renderToStaticMarkup(
+      React.createElement(SearchParamsTip, {
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        usingReRank: false,
+        hasMultiEmbeddingModels: true
+      })
+    );
+    expect(fullTextMarkup).not.toContain('common:core.dataset.search.auto_rerank_label');
+    expect(fullTextMarkup).toContain('common:core.app.whisper.Close');
   });
 });

@@ -314,8 +314,8 @@ export const getWorkflowNodeRunParams = ({
   if (node.flowNodeType === FlowNodeTypeEnum.pluginInput) {
     // Format plugin input to object
     return node.inputs.reduce<Record<string, any>>((acc, item) => {
-      // 内部变量不从工具参数进入，缺少 runtime value 时使用节点声明的默认值。
-      const value = item.value ?? item.defaultValue;
+      // 入口已处理历史空值，只有缺省的运行值才回退到节点默认值。
+      const value = item.value === undefined ? item.defaultValue : item.value;
       const isSecretInput = getSelectedInputRenderType(item) === FlowNodeInputTypeEnum.password;
       acc[item.key] = valueTypeFormat({
         value: isSecretInput ? resolveSecretInputReference(value) : value,

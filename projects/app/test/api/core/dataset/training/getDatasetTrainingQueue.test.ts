@@ -1,3 +1,4 @@
+import detail from '@/pages/api/core/dataset/detail';
 import handler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
@@ -88,5 +89,24 @@ it('returns only task existence, using data for rebuilds and excluding stale or 
   await datasetQaTrainingService.deleteOne({ id: qa._id });
   expect((await Call(handler, { auth: root, query: { datasetId: dataset._id } })).data).toEqual({
     hasTrainingTask: false
+  });
+});
+
+it.each([true, false])('刷新详情与轮询都只暴露权限任务方向 %s，完成后恢复正常', async (enable) => {
+  const { root, dataset, scope } = await createDatasetCollectionFixture();
+  const repo = injectRepo(DatasetRepoToken);
+  const task = { enable, progress: { runId: 'test', step: 0 } };
+  await repo.advancePermissionTask({ ...scope, next: task });
+  const request = { auth: root, query: { datasetId: dataset._id } };
+  const response = await Call(detail, { auth: root, query: { id: dataset._id } });
+  expect(response.data.collectionPermissionTask).toEqual({ enable });
+  expect((await Call(handler, request)).data).toEqual({
+    hasTrainingTask: false,
+    collectionPermissionTask: { enable }
+  });
+  await repo.advancePermissionTask({ ...scope, expected: task });
+  expect((await Call(handler, request)).data).toEqual({
+    hasTrainingTask: false,
+    ...(enable ? { collectionPermissionEnabled: true } : {})
   });
 });

@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   getEmbeddingModelData: vi.fn(),
   hasSameValue: vi.fn(),
   createDatasetData: vi.fn(),
-  pushGenerateVectorUsage: vi.fn(),
+  createVectorUsageRecorder: vi.fn(),
   addAuditLog: vi.fn(),
   getI18nDatasetType: vi.fn()
 }));
@@ -50,6 +50,10 @@ vi.mock('@fastgpt/service/core/dataset/controller', () => ({
   getCollectionWithDataset: mocks.getCollectionWithDataset
 }));
 
+vi.mock('@fastgpt/service/core/dataset/training/orchestration', () => ({
+  assertDatasetCollectionWritableDuringSync: vi.fn().mockResolvedValue(undefined)
+}));
+
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
   getSystemModelHandle: async () => ({ getModelData: mocks.getEmbeddingModelData }),
   getTeamModelHandle: async () => ({ getModelData: mocks.getEmbeddingModelData })
@@ -64,7 +68,7 @@ vi.mock('@/service/core/dataset/data/data', () => ({
 }));
 
 vi.mock('@/service/support/wallet/usage/push', () => ({
-  pushGenerateVectorUsage: mocks.pushGenerateVectorUsage
+  createVectorUsageRecorder: mocks.createVectorUsageRecorder
 }));
 
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
@@ -153,10 +157,10 @@ describe('POST /api/core/dataset/data/insertData', () => {
       })
     );
     expect(mocks.createDatasetData.mock.calls[0][0]).not.toHaveProperty('tx');
-    expect(mocks.pushGenerateVectorUsage).toHaveBeenCalledWith({
+    expect(mocks.createVectorUsageRecorder).toHaveBeenCalledWith({
       teamId: 'team-id',
       tmbId: 'tmb-id',
-      inputTokens: 10,
+      includeZero: true,
       model: embeddingModelData
     });
   });
@@ -182,11 +186,13 @@ describe('POST /api/core/dataset/data/insertData', () => {
 
   it('does not record usage when the transactional create fails', async () => {
     const error = new Error('create failed');
+    const recordUsage = vi.fn();
+    mocks.createVectorUsageRecorder.mockReturnValue(recordUsage);
     mocks.createDatasetData.mockRejectedValue(error);
 
     await expect(invokeHandler()).rejects.toBe(error);
 
-    expect(mocks.pushGenerateVectorUsage).not.toHaveBeenCalled();
+    expect(recordUsage).not.toHaveBeenCalled();
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
   });
 });

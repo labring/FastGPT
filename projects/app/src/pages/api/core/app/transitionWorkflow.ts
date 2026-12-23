@@ -4,6 +4,8 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { onCreateApp, onUpdateAppWorkflow } from './create';
+import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -14,6 +16,7 @@ import {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { stripUnauthorizedTeamSecretsFromNodes } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 async function handler(
   req: ApiRequestProps<TransitionWorkflowBodyType>
@@ -36,6 +39,11 @@ async function handler(
   const draftWorkflow = await getAppDraftWorkflow(app._id, app);
   assertWorkflowDocumentStructure(draftWorkflow);
   if (createNew) {
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: draftWorkflow.nodes,
+      teamId,
+      tmbId
+    });
     const newAppId = await onCreateApp({
       parentId: app.parentId,
       name: app.name + ' Copy',
@@ -59,6 +67,7 @@ async function handler(
       await onUpdateAppWorkflow({
         appId,
         nodes: draftWorkflow.nodes,
+        previousNodes: draftWorkflow.nodes,
         edges: draftWorkflow.edges,
         chatConfig: draftWorkflow.chatConfig,
         referenceSnapshots: draftWorkflow.referenceSnapshots,
@@ -69,7 +78,7 @@ async function handler(
         tx
       });
     },
-    { dialect: 'mongo', timeoutScope: 'commit' }
+    { repos: [AppRepoToken, AppVersionRepoToken] }
   );
 
   return TransitionWorkflowResponseSchema.parse(undefined);

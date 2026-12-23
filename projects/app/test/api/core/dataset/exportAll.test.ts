@@ -12,6 +12,7 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -472,6 +473,20 @@ describe('export dataset respects collection permission', () => {
     });
     await createFileCollection({ name: 'root-file', owner, datasetId: String(dataset._id) });
 
+    const deleting = await createFileCollection({
+      name: 'deleting-file',
+      owner,
+      datasetId: dataset._id
+    });
+    await runInTransaction((tx) =>
+      injectRepo(DatasetCollectionRepoToken).markForDeletion({
+        teamId: String(owner.teamId),
+        datasetId: String(dataset._id),
+        collectionIds: [deleting._id],
+        tx
+      })
+    );
+
     // root 可以跨团队：导出范围必须按 dataset 归属查，且 root 不需要文件 ACL。
     const res = await StreamCall(handler, {
       auth: { ...foreignRoot, isRoot: true },
@@ -479,6 +494,7 @@ describe('export dataset respects collection permission', () => {
     });
 
     expect(res.code).toBe(200);
+    expect(readXlsxRows(res.buffer)).not.toContainEqual(['deleting-file-q', 'deleting-file-a']);
     expect(readXlsxRows(res.buffer)).toContainEqual(['root-file-q', 'root-file-a']);
   });
 

@@ -13,40 +13,12 @@ import {
 } from '@fastgpt/global/core/ai/audio/type';
 import { calculateModelPrice, resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
 import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
-import type {
-  ConcatUsageProps,
-  CreateUsageProps,
-  PushUsageItemsProps
-} from '@fastgpt/global/support/wallet/usage/api';
+import type { ConcatUsageProps } from '@fastgpt/global/support/wallet/usage/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
-import { getLogger, LogCategories } from '../../../common/logger';
+import { newUsageEvent, submitUsage, submitNewUsage } from './submit';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { formatModelChars2Points } from './utils';
-
-const logger = getLogger(LogCategories.MODULE.WALLET.USAGE);
-
-export async function createUsage(data: CreateUsageProps) {
-  try {
-    return await global.createUsageHandler(data);
-  } catch (error) {
-    logger.error('Failed to create usage', { error });
-  }
-}
-export async function concatUsage(data: ConcatUsageProps) {
-  try {
-    await global.concatUsageHandler(data);
-  } catch (error) {
-    logger.error('Failed to concat usage', { error });
-  }
-}
-export async function pushUsageItems(data: PushUsageItemsProps) {
-  try {
-    await global.pushUsageItemsHandler(data);
-  } catch (error) {
-    logger.error('Failed to push usage items', { error });
-  }
-}
 
 export const createPdfParseUsage = async ({
   teamId,
@@ -63,13 +35,15 @@ export const createPdfParseUsage = async ({
   const totalPoints = pages * unitPrice;
 
   if (usageId) {
-    pushUsageItems({
+    await submitUsage({
+      ...newUsageEvent(),
+      detailMode: 'append',
       teamId,
       usageId,
-      list: [{ moduleName: i18nT('account_usage:pdf_enhanced_parse'), amount: totalPoints, pages }]
+      items: [{ moduleName: i18nT('account_usage:pdf_enhanced_parse'), amount: totalPoints, pages }]
     });
   } else {
-    createUsage({
+    await submitNewUsage({
       teamId,
       tmbId,
       appName: i18nT('account_usage:pdf_enhanced_parse'),
@@ -85,25 +59,28 @@ export const createPdfParseUsage = async ({
     });
   }
 };
-export const pushLLMTrainingUsage = async ({
-  teamId,
-  model,
-  inputTokens,
-  outputTokens,
-  cacheReadTokens,
-  cacheCreationTokens,
-  usageId,
-  type
-}: {
-  teamId: string;
-  model: AIModelDataType;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-  usageId: string;
-  type: UsageItemTypeEnum;
-}) => {
+export const pushLLMTrainingUsage = async (
+  {
+    teamId,
+    model,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    usageId,
+    type
+  }: {
+    teamId: string;
+    model: AIModelDataType;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+    usageId: string;
+    type: UsageItemTypeEnum;
+  },
+  { event, tx }: { event: ReturnType<typeof newUsageEvent>; tx: DbSession }
+) => {
   // Compute points
   const { modelId, totalPoints } = formatModelChars2Points({
     model,
@@ -113,17 +90,31 @@ export const pushLLMTrainingUsage = async ({
     cacheCreationTokens
   });
 
-  concatUsage({
-    usageId,
-    teamId,
-    itemType: type,
-    modelId,
-    totalPoints,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens
-  });
+  if (
+    type === UsageItemTypeEnum.evaluation_answerAccuracy ||
+    type === UsageItemTypeEnum.evaluation_generateAnswer
+  )
+    throw new Error('Expected training item');
+  await submitUsage(
+    {
+      ...event,
+      teamId,
+      usageId,
+      detailMode: 'aggregate',
+      items: [
+        {
+          itemType: type,
+          modelId,
+          amount: totalPoints,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheCreationTokens
+        }
+      ]
+    },
+    { tx }
+  );
 
   return { totalPoints };
 };
@@ -160,7 +151,7 @@ export const createChatUsageRecord = async ({
   });
   return created._id;
 };
-export const pushChatItemUsage = ({
+export const pushChatItemUsage = async ({
   teamId,
   usageId,
   nodeUsages
@@ -169,20 +160,44 @@ export const pushChatItemUsage = ({
   usageId: string;
   nodeUsages: ChatNodeUsageType[];
 }) => {
-  return pushUsageItems({
-    teamId,
-    usageId,
-    list: nodeUsages.map((item) => ({
-      moduleName: item.moduleName,
-      amount: item.totalPoints,
-      modelId: item.modelId,
-      inputTokens: item.inputTokens,
-      outputTokens: item.outputTokens,
-      cacheReadTokens: item.cacheReadTokens,
-      cacheCreationTokens: item.cacheCreationTokens,
-      pages: item.pages
-    }))
-  });
+  const items = nodeUsages.map((item) => ({
+    moduleName: item.moduleName,
+    amount: item.totalPoints,
+    modelId: item.modelId,
+    inputTokens: item.inputTokens,
+    outputTokens: item.outputTokens,
+    cacheReadTokens: item.cacheReadTokens,
+    cacheCreationTokens: item.cacheCreationTokens,
+    pages: item.pages
+  }));
+  const [first, ...rest] = items;
+  if (first)
+    await submitUsage({
+      ...newUsageEvent(),
+      detailMode: 'append',
+      teamId,
+      usageId,
+      items: [first, ...rest]
+    });
+};
+
+/** 同步回调立即启动登记，在所属运行结束前统一等待并向上抛出登记错误。 */
+export const createUsageSink = (teamId: string, usageId: string) => {
+  const pending: Promise<void>[] = [];
+  let failure: unknown;
+  return {
+    push: (nodeUsages: ChatNodeUsageType[]) => {
+      pending.push(
+        pushChatItemUsage({ teamId, usageId, nodeUsages }).catch((error) => {
+          failure = error;
+        })
+      );
+    },
+    flush: async () => {
+      await Promise.all(pending);
+      if (failure) throw failure;
+    }
+  };
 };
 
 /**
@@ -211,7 +226,7 @@ export const pushSTTUsage = async ({
 
   const name = i18nT('common:support.wallet.usage.Whisper');
 
-  await createUsage({
+  await submitNewUsage({
     teamId,
     tmbId,
     appName: name,
@@ -388,7 +403,10 @@ export const getTrainingUsageItems = ({
 
 /** 文档账单绑定或追加工作时，在同一事务内按阶段和模型补齐预建明细。 */
 export const ensureTrainingUsageItems = async (
-  input: Parameters<typeof getTrainingUsageItems>[0],
+  input: TrainingUsageModelIds & { teamId: string } & (
+      | { usageId: string }
+      | { usageIds: readonly string[] }
+    ),
   tx?: DbSession
 ): Promise<void> => {
   if (!tx) {
@@ -397,33 +415,39 @@ export const ensureTrainingUsageItems = async (
     });
   }
   const teamId = String(input.teamId);
-  const usageId = String(input.usageId);
+  const ids = 'usageIds' in input ? input.usageIds : [input.usageId];
+  const usageIds = [...new Set(ids.map((id) => normalizeEntityId(String(id))))];
+  if (!usageIds.length) return;
+
   const usageItemRepo = injectRepo(UsageItemRepoToken);
-  const existing = await usageItemRepo.listTrainingKeysByUsageId({ teamId, usageId, tx });
-  const missing = getTrainingUsageItems({ ...input, teamId, usageId }).filter(
-    ({ itemType, modelId }) => {
-      const normalizedModelId = modelId !== undefined ? normalizeEntityId(modelId) : undefined;
-      return !existing.some(
-        (item) =>
-          item.itemType === itemType &&
-          (item.modelId !== undefined ? normalizeEntityId(item.modelId) : undefined) ===
-            normalizedModelId
-      );
-    }
-  );
-  if (missing.length > 0) {
-    // 读到缺项后先写父账单版本号（不改时间）；若结算已创建该明细，写冲突会让事务重读。
-    const matched = await injectRepo(UsageRepoToken).incrementPoints({
+  const keys = await usageItemRepo.listTrainingKeysByUsageIds({ teamId, usageIds, tx });
+  const existingByUsage = Map.groupBy(keys, (key) => key.usageId);
+
+  const missing = usageIds.flatMap((usageId) => {
+    const existing = existingByUsage.get(usageId) ?? [];
+    return getTrainingUsageItems({ ...input, teamId, usageId }).filter(
+      ({ itemType, modelId }) =>
+        !existing.some(
+          (item) => item.itemType === itemType && item.modelId === normalizeEntityId(modelId)
+        )
+    );
+  });
+  if (!missing.length) return;
+
+  // 仅锁有缺项的父账单，每张一次。并发结算若已创建明细，写冲突会让本批事务重读。
+  const parents = [...new Set(missing.map(({ usageId }) => usageId))];
+  const matched = await injectRepo(UsageRepoToken).bulkIncrementPoints({
+    items: parents.map((usageId) => ({
       teamId,
       usageId,
       totalPointsDelta: 0,
       bumpVersion: true,
-      touchTime: false,
-      tx
-    });
-    if (!matched) throw new Error('Document training usage no longer exists');
-    await usageItemRepo.createMany({ items: missing, tx });
-  }
+      touchTime: false
+    })),
+    tx
+  });
+  if (matched !== parents.length) throw new Error('Document training usage no longer exists');
+  await usageItemRepo.createMany({ items: missing, tx });
 };
 
 export const createTrainingUsage = async ({

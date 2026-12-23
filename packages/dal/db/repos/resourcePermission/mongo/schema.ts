@@ -278,6 +278,42 @@ export const resourcePermissionMongoCollection = defineMongoCollection<ResourceP
           resourceName: { $exists: true }
         }
       }
+    },
+    // 启停文档权限时按知识库和 _id 分页读取。只索引知识库授权，避免每篇文档的授权写入维护此索引。
+    {
+      key: { resourceType: 1, teamId: 1, resourceId: 1, _id: 1 },
+      options: {
+        name: 'fg_rp_dataset_page',
+        partialFilterExpression: {
+          resourceType: PerResourceTypeEnum.dataset,
+          resourceId: { $exists: true }
+        }
+      }
+    },
+    // Collaborator-wide cleanup indexes (e.g. group/org deletion across all resource types)
+    {
+      key: {
+        teamId: 1,
+        groupId: 1
+      },
+      options: {
+        name: 'fg_rp_team_group',
+        partialFilterExpression: {
+          groupId: { $exists: true }
+        }
+      }
+    },
+    {
+      key: {
+        teamId: 1,
+        orgId: 1
+      },
+      options: {
+        name: 'fg_rp_team_org',
+        partialFilterExpression: {
+          orgId: { $exists: true }
+        }
+      }
     }
   ]
 });

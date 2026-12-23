@@ -2,12 +2,91 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PLANNER_SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PLANNER_REPO_ROOT = path.resolve(PLANNER_SCRIPT_DIR, '../..');
+const ADMIN_UNIT_TESTS_FILE = 'pro/admin/vitestUnitTests.json';
+
+/**
+ * 按需加载包内 L0 零库分组规则：
+ * 完整仓库与包含规则文件的稀疏检出均直接复用单一事实源；
+ * 仅检出 `scripts/test` 的历史稀疏工作流（例如旧 PR 的 Pro CI）缺文件时保守退化为空白名单（按需启 Mongo），
+ * 避免规划器因 `ERR_MODULE_NOT_FOUND` 启动失败。
+ */
+const loadZeroDbRuleModule = async ({ relativePath, includesKey, exceptionsKey }) => {
+  const fullPath = path.join(PLANNER_REPO_ROOT, relativePath);
+  if (!existsSync(fullPath)) {
+    return { includes: [], exceptions: [] };
+  }
+  const mod = await import(pathToFileURL(fullPath).href);
+  return {
+    includes: Array.isArray(mod[includesKey]) ? mod[includesKey] : [],
+    exceptions: Array.isArray(mod[exceptionsKey]) ? mod[exceptionsKey] : []
+  };
+};
+
+const [SERVICE_ZERO_DB_RULE_LISTS, APP_ZERO_DB_RULE_LISTS] = await Promise.all([
+  loadZeroDbRuleModule({
+    relativePath: 'packages/service/vitestProjectRules.mjs',
+    includesKey: 'SERVICE_UNIT_TEST_INCLUDES',
+    exceptionsKey: 'SERVICE_UNIT_TEST_DB_EXCEPTIONS'
+  }),
+  loadZeroDbRuleModule({
+    relativePath: 'projects/app/vitestProjectRules.mjs',
+    includesKey: 'APP_UNIT_TEST_INCLUDES',
+    exceptionsKey: 'APP_UNIT_TEST_DB_EXCEPTIONS'
+  })
+]);
 
 export const DEFAULT_FULL_PROBABILITY = 0.05;
-export const DEFAULT_MAX_INCREMENTAL_FILES = 200;
+// app 单测已超 790 文件，过低的绝对文件阈值（原 200）会使仅命中 26% 的普通 PR 被迫退化为全量回归；
+// 提高至 450 并保留 50% 比例上限，避免无效扇出退化。
+export const DEFAULT_MAX_INCREMENTAL_FILES = 450;
 export const DEFAULT_MAX_INCREMENTAL_RATIO = 0.5;
 export const DEFAULT_MIN_TESTS_FOR_RATIO_UPGRADE = 10;
+
+const FULL_CI_SHARD_COUNTS = {
+  service: 3,
+  app: 3,
+  admin: 2
+};
+const APP_TESTS_PER_SHARD = 150;
+
+const globToRegExp = (pattern) => {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '@@GLOBSTAR_DIR@@')
+    .replace(/\*\*/g, '@@GLOBSTAR@@')
+    .replace(/\*/g, '[^/]*')
+    .replace(/@@GLOBSTAR_DIR@@/g, '(?:.*/)?')
+    .replace(/@@GLOBSTAR@@/g, '.*');
+  return new RegExp(`^${escaped}$`);
+};
+
+const compileZeroDbRules = ({ includes, exceptions }) => ({
+  includeRegexes: includes.map(globToRegExp),
+  exceptionRegexes: exceptions.map(globToRegExp)
+});
+
+const ZERO_DB_PROJECT_RULES = {
+  app: compileZeroDbRules(APP_ZERO_DB_RULE_LISTS),
+  service: compileZeroDbRules(SERVICE_ZERO_DB_RULE_LISTS)
+};
+
+/**
+ * 判定 App / Service 测试文件（相对 workspace 目录 POSIX 路径）是否属于零数据库 `unit` project。
+ * 复用 `projects/app/vitestProjectRules.mjs` 与 `packages/service/vitestProjectRules.mjs` 的分组列表，
+ * 先排除 DB 例外（优先级高于 `*.unit.test.ts` 与目录匹配），再命中零库白名单。
+ */
+export const isZeroDbUnitTest = (scope, relativeTestPath) => {
+  const rules = ZERO_DB_PROJECT_RULES[scope];
+  if (!rules) return false;
+  if (rules.exceptionRegexes.some((regex) => regex.test(relativeTestPath))) {
+    return false;
+  }
+  return rules.includeRegexes.some((regex) => regex.test(relativeTestPath));
+};
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -57,7 +136,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/dal',
     configFile: 'vitest.config.ts',
     testDir: 'packages/dal/test',
-    setupEntries: ['packages/dal/test/global-setup.ts', 'packages/dal/vitestBoundary.ts'],
+    setupEntries: ['packages/dal/test/global-setup.ts', 'packages/dal/vitestBoundary.ts', 'test/vitestWorkers.ts'],
     coverageDirs: ['packages/dal/redis', 'packages/dal/db'],
     needsMongo: true,
     downstream: ['service', 'app', 'admin']
@@ -71,9 +150,11 @@ export const SCOPE_CONFIGS = {
     excludeTestPrefixes: ['packages/service/test/integrations/'],
     setupEntries: [
       'test/setup.ts',
+      'test/setup.unit.ts',
       'test/globalSetup.ts',
       'test/vitestWorkers.ts',
-      'packages/dal/vitestBoundary.ts'
+      'packages/dal/vitestBoundary.ts',
+      'packages/service/vitestProjectRules.mjs'
     ],
     coverageDirs: [
       'packages/service/common',
@@ -101,7 +182,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/workflow-core',
     configFile: 'vitest.config.ts',
     testDir: 'packages/workflow-core/test',
-    setupEntries: [],
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: ['packages/workflow-core/src'],
     needsMongo: false,
     downstream: ['app', 'cli', 'admin']
@@ -112,7 +193,13 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/app',
     configFile: 'vitest.config.ts',
     testDir: 'projects/app/test',
-    setupEntries: ['test/setup.ts', 'test/globalSetup.ts', 'packages/dal/vitestBoundary.ts'],
+    setupEntries: [
+      'test/setup.ts',
+      'test/setup.unit.ts',
+      'test/globalSetup.ts',
+      'packages/dal/vitestBoundary.ts',
+      'projects/app/vitestProjectRules.mjs'
+    ],
     coverageDirs: ['projects/app/src'],
     needsMongo: true,
     downstream: []
@@ -123,7 +210,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/cli',
     configFile: 'vitest.config.ts',
     testDir: 'cli/test',
-    setupEntries: [],
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: ['cli/src'],
     needsMongo: false,
     downstream: ['app', 'admin']
@@ -138,6 +225,8 @@ export const SCOPE_CONFIGS = {
       'pro/admin/test/support/polyfills.ts',
       'pro/admin/test/support/setup.ts',
       'pro/admin/test/support/globalSetup.ts',
+      'test/setup.unit.ts',
+      ADMIN_UNIT_TESTS_FILE,
       'packages/dal/vitestBoundary.ts'
     ],
     coverageDirs: ['pro/admin/src'],
@@ -187,6 +276,7 @@ const GLOBAL_FULL_PREFIXES = [
 ];
 
 const MAIN_WORKFLOW_FULL_FILES = new Set([
+  '.forgejo/scripts/setup-test-mongo.sh',
   '.github/workflows/test-fastgpt.yaml',
   '.forgejo/workflows/test-fastgpt.yaml'
 ]);
@@ -346,6 +436,11 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     id: 'pro-admin-crawler-fixtures',
     tests: ['pro/admin/test/service/common/crawler/index.proxy.test.ts'],
     match: (file) => matchesPrefix(file, 'pro/admin/test/service/common/crawler/fixtures')
+  },
+  {
+    id: 'scripts-test-typecheck',
+    tests: ['test/scripts/typecheck.test.ts'],
+    match: (file) => file === 'scripts/test/typecheck.mjs' || file === '.husky/pre-push'
   }
 ];
 
@@ -527,7 +622,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
 ];
 
 /**
- * 与 `lint-diff` CI 门禁对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
+ * 与 `test-light` 中的差异检查对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
  *
  * @param {string} filePath
  * @returns {boolean}
@@ -1371,6 +1466,7 @@ const isExcludedCoverageFile = (scopeName, repoRelativePath) => {
  *   globalFull: boolean;
  *   globalFullReason: string | null;
  *   runLintDiff: boolean;
+ *   runProLintDiff: boolean;
  *   runPlannerGuard: boolean;
  *   changedFileCount: number;
  *   changedFiles: string[];
@@ -1527,6 +1623,19 @@ export const computeAffectedTestPlan = ({
   const indexedFiles = repoIndex?.indexedFiles ?? collectRepoFiles({ repoRoot, includePro });
   const existingFileSet = repoIndex?.existingFileSet ?? new Set(indexedFiles);
 
+  /** Pro 规划器从可信基线稀疏检出，只读取目标子模块中已索引的静态路径清单，不加载其可执行配置。 */
+  const isUnitOnly = (scope, tests) => {
+    if (scope !== 'admin') return tests.every((file) => isZeroDbUnitTest(scope, file));
+    if (!existingFileSet.has(ADMIN_UNIT_TESTS_FILE)) return false;
+    try {
+      const files = JSON.parse(readFileSync(path.join(repoRoot, ADMIN_UNIT_TESTS_FILE), 'utf8'));
+      return Array.isArray(files) && tests.every((file) => files.includes(file));
+    } catch {
+      // 旧版本或清单不可读时保留 Mongo，避免输出包含私有路径的解析错误。
+      return false;
+    }
+  };
+
   const allTestsByScope = new Map(activeScopes.map((scope) => [scope, []]));
   for (const file of indexedFiles) {
     const scope = getScopeForTestFile(file);
@@ -1578,6 +1687,7 @@ export const computeAffectedTestPlan = ({
       globalFull: true,
       globalFullReason,
       runLintDiff: true,
+      runProLintDiff: includePro,
       runPlannerGuard: true,
       changedFileCount: normalizedChanged.length,
       changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1765,20 +1875,31 @@ export const computeAffectedTestPlan = ({
       .map((file) => toPosixPath(path.relative(config.dir, file)))
       .sort();
 
+    const selectedRelativeTests = selectedRepoPaths.map((file) =>
+      toPosixPath(path.relative(config.dir, file))
+    );
+    const incrementalNeedsMongo = config.needsMongo && !isUnitOnly(scope, selectedRelativeTests);
+
     scopePlans[scope] = {
       mode: 'incremental',
       reason: 'affected-graph',
       runChecks,
       totalTests,
-      selectedTests: selectedRepoPaths.map((file) => toPosixPath(path.relative(config.dir, file))),
+      selectedTests: selectedRelativeTests,
       changedCoverageFiles,
-      needsMongo: config.needsMongo
+      needsMongo: incrementalNeedsMongo
     };
   }
 
   const runLintDiff = normalizedChanged.some(
     (file) => isLintableTsFile(file) || matchesAnyPrefix(file, LINT_DIFF_CONFIG_PREFIXES)
   );
+  // 任何 pro 子包（admin/browser-sandbox/license-server/volume-manager/sso 等）TS 变更或子模块 diff 不可用时，
+  // 均触发 Pro CI 增量 ESLint 门禁，补齐非 admin 子包与非 DAL/Schema 文件的静态规则覆盖。
+  const runProLintDiff =
+    includePro &&
+    (proDiffFailed ||
+      normalizedChanged.some((file) => isLintableTsFile(file) && matchesPrefix(file, 'pro')));
   const runPlannerGuard = shouldRunPlannerGuard(normalizedChanged);
 
   return {
@@ -1786,6 +1907,7 @@ export const computeAffectedTestPlan = ({
     globalFull: false,
     globalFullReason: null,
     runLintDiff,
+    runProLintDiff,
     runPlannerGuard,
     changedFileCount: normalizedChanged.length,
     changedFiles: redactProPaths ? [] : normalizedChanged,
@@ -1800,34 +1922,46 @@ export const computeAffectedTestPlan = ({
  * @returns {Record<string, string>}
  */
 export const formatActionOutputs = (plan) => {
+  const lightScopes = ['global', 'web', 'workflow-core', 'cli'];
   const outputs = {
-    global_full: plan.globalFull ? 'true' : 'false',
-    global_full_reason: plan.globalFullReason ?? '',
+    run_light: String(plan.runLintDiff || plan.runPlannerGuard),
+    light_needs_plan: 'false',
     run_lint_diff: plan.runLintDiff ? 'true' : 'false',
+    run_pro_lint_diff: plan.runProLintDiff ? 'true' : 'false',
     run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
-
-  let shouldReportCoverage = false;
 
   for (const [scopeName, scopePlan] of Object.entries(plan.scopes)) {
     const key = SCOPE_CONFIGS[scopeName].outputKey;
     const shouldRunJob = scopePlan.mode !== 'skip' || scopePlan.runChecks;
-    if (shouldRunJob) shouldReportCoverage = true;
 
     outputs[`run_${key}`] = shouldRunJob ? 'true' : 'false';
     outputs[`mode_${key}`] = scopePlan.mode;
     outputs[`checks_${key}`] = scopePlan.runChecks ? 'true' : 'false';
-    outputs[`selected_${key}`] =
-      scopePlan.mode === 'full'
-        ? String(scopePlan.totalTests)
-        : String(scopePlan.selectedTests.length);
-    outputs[`total_${key}`] = String(scopePlan.totalTests);
-    outputs[`reason_${key}`] = scopePlan.reason;
+
+    // 轻量任务共用一次安装，只有选中增量测试时才需要下载计划。
+    if (lightScopes.includes(scopeName)) {
+      if (shouldRunJob) outputs.run_light = 'true';
+      if (scopePlan.mode === 'incremental') outputs.light_needs_plan = 'true';
+    }
+
+    if (scopeName in FULL_CI_SHARD_COUNTS) {
+      // 大批量 App 增量复用全量的并发上限，小增量与其他包只安装一次依赖。
+      const shardCount = (() => {
+        if (scopePlan.mode === 'full') return FULL_CI_SHARD_COUNTS[scopeName];
+        if (scopeName !== 'app' || scopePlan.mode !== 'incremental') return 1;
+        return Math.min(
+          FULL_CI_SHARD_COUNTS.app,
+          Math.ceil(scopePlan.selectedTests.length / APP_TESTS_PER_SHARD)
+        );
+      })();
+      outputs[`shard_count_${key}`] = String(shardCount);
+      outputs[`shards_${key}`] = JSON.stringify(
+        Array.from({ length: shardCount }, (_, idx) => idx + 1)
+      );
+    }
   }
 
-  outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';
-  outputs.should_report =
-    shouldReportCoverage || plan.runLintDiff || plan.runPlannerGuard ? 'true' : 'false';
   return outputs;
 };
 

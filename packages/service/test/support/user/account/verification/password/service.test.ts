@@ -1,6 +1,11 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { UserAccountRepoToken } from '@fastgpt/dal/db/repos/userAccount/repo';
+import { withHybridOceanBaseMongoRuntime } from '@test/utils/hybridOceanBaseMongoFixture';
 import { PasswordVerificationService } from '@fastgpt/service/support/user/account/verification/password/service';
 import type {
   PasswordVerificationDependencies,
@@ -259,9 +264,90 @@ describe('PasswordVerificationService.withVerifiedCredentials', () => {
         key: 'test@example.com',
         match: { preLoginCode: 'ABC123' }
       },
-      expect.any(Function)
+      expect.any(Function),
+      { repos: [UserRepoToken] }
     );
     expect(handler).toHaveBeenCalledTimes(1);
+
+    consumeInTransaction.mockClear();
+    await service.withVerifiedCredentials(
+      {
+        username: 'test@example.com',
+        password: 'hashed-password',
+        code: 'ABC123',
+        purpose: 'login'
+      },
+      handler,
+      { repos: [TeamRepoToken, UserRepoToken] }
+    );
+    expect(consumeInTransaction).toHaveBeenCalledWith(
+      {
+        scene: 'login',
+        type: 'password',
+        key: 'test@example.com',
+        match: { preLoginCode: 'ABC123' }
+      },
+      expect.any(Function),
+      { repos: [UserRepoToken, TeamRepoToken] }
+    );
+  });
+
+  it('merges and deduplicates extra repos with UserRepoToken when forwarding options', async () => {
+    const consumeInTransaction = vi.fn(async (_params, handler) =>
+      handler({ material: { preLoginCode: 'ABC123' }, tx: createMockTx() })
+    );
+    const service = new PasswordVerificationService(
+      createDependencies({
+        findUserByCredentials: vi.fn(async () => createMockUser()),
+        consumeInTransaction
+      })
+    );
+
+    await service.withVerifiedCredentials(
+      {
+        username: 'test@example.com',
+        password: 'hashed-password',
+        code: 'ABC123',
+        purpose: 'login'
+      },
+      async () => 'ok',
+      { repos: [UserRepoToken, UserAccountRepoToken] }
+    );
+
+    expect(consumeInTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'password', key: 'test@example.com' }),
+      expect.any(Function),
+      { repos: [UserRepoToken, UserAccountRepoToken] }
+    );
+  });
+
+  it('fails closed before callback in hybrid mode with default adapters', async () => {
+    const service = new PasswordVerificationService();
+    const handler = vi.fn(async () => 'unreachable');
+    await withHybridOceanBaseMongoRuntime(
+      async ({ mockOb, oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
+        const attempt = service.withVerifiedCredentials(
+          {
+            username: 'hybrid@example.com',
+            password: 'hashed-password',
+            code: 'ABC123',
+            purpose: 'login'
+          },
+          handler,
+          // UserRepoToken / UserAccountRepoToken / TmpDataRepoToken 均已支持 OceanBase；混入 Mongo 专属仓储验证混合模式回调前拒绝。
+          { repos: [DatasetRepoToken] }
+        );
+        await expect(attempt).rejects.toThrow(DbConfigurationError);
+        await expect(attempt).rejects.toThrow(
+          'Cannot mix oceanbase-capable and mongo-only repositories'
+        );
+        expect(hasCallbackExecuted()).toBe(false);
+        expect(handler).not.toHaveBeenCalled();
+        expect(oceanBaseTxSpy).not.toHaveBeenCalled();
+        expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+        expect(mockOb.queries).toHaveLength(0);
+      }
+    );
   });
 
   it('maps missing verification material to the original invalid-code error', async () => {

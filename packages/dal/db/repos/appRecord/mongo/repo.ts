@@ -6,6 +6,7 @@ import {
 } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -152,6 +153,36 @@ export class MongoAppRecordRepository
       .lean();
 
     return this.parseList(docs, RecentAppRecordReadSchema);
+  }
+
+  async countByTeamAndAppIds({
+    teamId,
+    appIds,
+    tx
+  }: {
+    teamId: string;
+    appIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<number> {
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return 0;
+    }
+
+    const validAppOids = this.validUniqueOids(appIds);
+    if (validAppOids.length === 0) {
+      return 0;
+    }
+
+    let total = 0;
+    for (const chunk of this.chunkBatch(validAppOids)) {
+      total += await this.model.countDocuments(
+        { teamId: teamOid, appId: buildEqOrInFilter(chunk) },
+        readOpts
+      );
+    }
+    return total;
   }
 
   async deleteByMemberAndApp({

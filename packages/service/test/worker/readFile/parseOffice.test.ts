@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
+import { createFastZipBuffer, precompressZipPayload } from '@test/utils/fastZip';
 import { detectFileEncoding } from '@fastgpt/global/common/file/tools';
 import { parseOffice } from '@fastgpt/service/worker/readFile/parseOffice';
 
@@ -460,15 +461,18 @@ describe('parseOffice', () => {
   it.each(['ppt/slides/slide1.xml', 'ppt/slides/_rels/slide1.xml.rels'])(
     '拒绝伪造 uncompressedSize 的高膨胀归档（%s）',
     async (path) => {
-      const zip = new JSZip();
-      zip.file('ppt/slides/slide1.xml', '<a:p><a:t>Hello</a:t></a:p>');
-      zip.file(path, `<a:p><a:t>${'x'.repeat(10 * 1024 * 1024 + 1)}</a:t></a:p>`);
-      const buffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        platform: 'UNIX',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 9 }
-      });
+      const buffer = createFastZipBuffer(
+        [
+          ...(path === 'ppt/slides/slide1.xml'
+            ? []
+            : [{ path: 'ppt/slides/slide1.xml', content: '<a:p><a:t>Hello</a:t></a:p>' }]),
+          {
+            path,
+            content: `<a:p><a:t>${'x'.repeat(10 * 1024 * 1024 + 1)}</a:t></a:p>`
+          }
+        ],
+        { compression: 'DEFLATE', level: 1 }
+      );
       const forgedBuffer = Buffer.from(buffer);
       const centralDirectoryOffset = findZipRecord(forgedBuffer, 0x02014b50, true);
       forgedBuffer.writeUInt32LE(1, centralDirectoryOffset + 24);
@@ -483,8 +487,9 @@ describe('parseOffice', () => {
       `<a:p xmlns:a="${drawingNamespace}"><a:t>Hello</a:t></a:p>`,
       10 * 1024 * 1024 + overflow
     );
-    const buffer = await createPptxWithEntries([{ path: 'ppt/slides/slide1.xml', content }], {
-      compression: 'DEFLATE'
+    const buffer = createFastZipBuffer([{ path: 'ppt/slides/slide1.xml', content }], {
+      compression: 'DEFLATE',
+      level: 1
     });
 
     if (overflow) {
@@ -499,12 +504,17 @@ describe('parseOffice', () => {
     async (overflow) => {
       const noteXml = `<a:p xmlns:a="${drawingNamespace}"><a:t>Hello</a:t></a:p>`;
       const slideXml = padXmlToBytes(noteXml, 10 * 1024 * 1024);
-      // 九个正文部件共 90 MiB，余量由关系文件和备注共同占用。
-      const entries: PptxEntry[] = Array.from({ length: 9 }, (_, index) => ({
-        path: `ppt/slides/slide${index + 1}.xml`,
-        content: slideXml
-      }));
-      entries.push(
+      // 9 个同构 10 MiB 正文部件复用同一份原生 zlib 预压缩载荷，保持真实 90 MiB 解压体量同时消除重复压缩开销。
+      const precompressedSlide = precompressZipPayload(slideXml, {
+        compression: 'DEFLATE',
+        level: 1
+      });
+      const entries = [
+        ...Array.from({ length: 9 }, (_, index) => ({
+          path: `ppt/slides/slide${index + 1}.xml`,
+          content: '',
+          precompressed: precompressedSlide
+        })),
         {
           path: 'ppt/slides/_rels/slide1.xml.rels',
           content: padXmlToBytes(
@@ -513,8 +523,8 @@ describe('parseOffice', () => {
           )
         },
         { path: 'ppt/notesSlides/notesSlide1.xml', content: noteXml }
-      );
-      const buffer = await createPptxWithEntries(entries, { compression: 'DEFLATE' });
+      ];
+      const buffer = createFastZipBuffer(entries, { compression: 'DEFLATE', level: 1 });
 
       if (overflow) {
         await expect(parsePptx(buffer)).rejects.toBe('解析 PPT 失败');

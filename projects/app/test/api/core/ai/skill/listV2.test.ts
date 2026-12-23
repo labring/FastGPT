@@ -1,3 +1,9 @@
+import {
+  modelInput,
+  questionInput,
+  startEdge,
+  startNode
+} from '#fastgpt/app/test/utils/workflowFixture';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 
 import handler from '@/pages/api/core/ai/skill/listV2';
@@ -28,7 +34,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import {
   countAgentSkillDocs,
@@ -410,33 +416,49 @@ describe('POST /api/core/ai/skill/listV2', () => {
       }
     ]);
 
-    const createSkillNode = (skill: { _id: unknown; name: string }): StoreNodeItemType =>
-      ({
-        nodeId: `node-${String(skill._id)}`,
-        name: 'Agent',
-        flowNodeType: FlowNodeTypeEnum.agent,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.skills,
-            label: 'Skills',
-            renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
-            valueType: WorkflowIOValueTypeEnum.arrayObject,
-            value: [
-              {
-                skillId: String(skill._id),
-                name: skill.name
-              }
-            ]
-          }
-        ],
-        outputs: []
-      }) as StoreNodeItemType;
+    const createSkillNode = (skill: { _id: unknown; name: string }): StoreNodeItemType => ({
+      nodeId: `node-${String(skill._id)}`,
+      name: 'Agent',
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
+        questionInput(NodeInputKeyEnum.userChatInput),
+        {
+          key: NodeInputKeyEnum.useAgentSandbox,
+          label: 'Sandbox',
+          renderTypeList: [FlowNodeInputTypeEnum.switch],
+          valueType: WorkflowIOValueTypeEnum.boolean,
+          value: true
+        },
+        {
+          key: NodeInputKeyEnum.skills,
+          label: 'Skills',
+          renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+          valueType: WorkflowIOValueTypeEnum.arrayObject,
+          value: [
+            {
+              skillId: String(skill._id),
+              name: skill.name
+            }
+          ]
+        }
+      ],
+      outputs: []
+    });
+
+    const skillGraph = (node: StoreNodeItemType) => ({
+      nodes: [node, startNode],
+      edges: [startEdge(node.nodeId)]
+    });
+    const publishedGraph = (skill: { _id: unknown; name: string }) => {
+      const node = createSkillNode(skill);
+      node.inputs.push(modelInput());
+      return skillGraph(node);
+    };
 
     const appId = await onCreateApp({
       name: 'Skill Ref App',
       type: AppTypeEnum.chatAgent,
-      nodes: [createSkillNode(publishedSkill)],
-      edges: [],
+      ...publishedGraph(publishedSkill),
       chatConfig: {},
       teamId: user.teamId,
       tmbId: user.tmbId
@@ -460,8 +482,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [draftNode],
-        edges: [],
+        ...skillGraph(draftNode),
         chatConfig: {},
         isPublish: false,
         versionName: 'draft'
@@ -502,8 +523,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [invalidDraftNode],
-        edges: [],
+        ...skillGraph(invalidDraftNode),
         chatConfig: {},
         isPublish: false,
         versionName: 'invalid model draft'
@@ -530,8 +550,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [invalidDraftNode],
-        edges: [],
+        ...skillGraph(invalidDraftNode),
         chatConfig: {},
         isPublish: true,
         versionName: 'invalid model publish'
@@ -560,8 +579,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       auth: user,
       query: { appId },
       body: {
-        nodes: [createSkillNode(draftSkill)],
-        edges: [],
+        ...publishedGraph(draftSkill),
         chatConfig: {},
         isPublish: true,
         versionName: 'publish draft'
@@ -795,5 +813,107 @@ describe('POST /api/core/ai/skill/listV2', () => {
       body: { skillIds: [], parentId: null, pageSize: 20 }
     });
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
+  });
+
+  it('excludes unknown-source skills before pagination and total count while preserving system skill ID lookup and read-only unknown-type permissions', async () => {
+    const owner = await getUser(`skill-list-unknown-source-${getNanoid(6)}`);
+    const olderNormalSkill = await insertAgentSkillDoc({
+      name: 'Older Normal Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: null,
+      updateTime: new Date('2026-01-01T00:00:00.000Z')
+    });
+    const newerUnknownSourceSkill = await insertAgentSkillDoc({
+      name: 'Newer Future Source Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: null,
+      updateTime: new Date('2026-02-01T00:00:00.000Z')
+    });
+    const systemSkill = await insertAgentSkillDoc({
+      name: 'Global System Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.system,
+      parentId: null
+    });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: newerUnknownSourceSkill._id }, { $set: { source: 'enterprise_store' } });
+
+    // 1. 省略 source 分页（page=1, pageSize=1）：更新更晚的未知来源不得占位或计入 total
+    const pagedRes = await Call<ListSkillsV2Query, Record<string, never>, ListSkillsResponse>(
+      handler,
+      {
+        auth: owner,
+        body: {
+          page: 1,
+          pageSize: 1
+        }
+      }
+    );
+    expect(pagedRes.code).toBe(200);
+    expect(pagedRes.data.total).toBe(1);
+    expect(pagedRes.data.list.map((item) => item._id)).toEqual([String(olderNormalSkill._id)]);
+
+    // 2. 省略 source 按 skillIds 查询：保留系统技能与团队技能，同时排除未知来源
+    const idsRes = await Call<ListSkillsV2Query, Record<string, never>, ListSkillsResponse>(
+      handler,
+      {
+        auth: owner,
+        body: {
+          skillIds: [
+            String(olderNormalSkill._id),
+            String(systemSkill._id),
+            String(newerUnknownSourceSkill._id)
+          ]
+        }
+      }
+    );
+    expect(idsRes.code).toBe(200);
+    expect(idsRes.data.list.map((item) => item._id).sort()).toEqual(
+      [String(olderNormalSkill._id), String(systemSkill._id)].sort()
+    );
+
+    // 3. 未知节点类型即使对 owner 也仅返回只读权限
+    const unknownTypeSkill = await insertAgentSkillDoc({
+      name: 'Unknown Type Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: null
+    });
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: unknownTypeSkill._id }, { $set: { type: 'bundle_v2' } });
+    const unknownTypeRes = await Call<ListSkillsV2Query, Record<string, never>, ListSkillsResponse>(
+      handler,
+      {
+        auth: owner,
+        body: {
+          skillIds: [String(unknownTypeSkill._id)]
+        }
+      }
+    );
+    expect(unknownTypeRes.code).toBe(200);
+    expect(unknownTypeRes.data.list).toHaveLength(1);
+    expect(unknownTypeRes.data.list[0].type).toBe('unknown');
+    expect(unknownTypeRes.data.list[0].permission).toMatchObject({
+      hasReadPer: true,
+      hasWritePer: false,
+      hasManagePer: false,
+      isOwner: false
+    });
+
+    const invalidFilterRes = await Call(handler, {
+      auth: owner,
+      body: { source: 'enterprise_store', page: 1, pageSize: 20 }
+    });
+    expect(invalidFilterRes.error).toBeInstanceOf(ApiRequestInputParseError);
   });
 });

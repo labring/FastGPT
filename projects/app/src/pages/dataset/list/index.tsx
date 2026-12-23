@@ -37,6 +37,7 @@ import {
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
 import ProModal from '@/components/ProTip/ProModal';
 import DatasetListFilters from '@/pageComponents/dataset/list/ListFilters';
+import ModelIssuesBanner from '@/pageComponents/model/ModelIssuesBanner';
 
 const EditFolderModal = dynamic(
   () => import('@fastgpt/web/components/common/MyModal/EditFolderModal')
@@ -282,6 +283,7 @@ const Dataset = () => {
 
           {!isPc && <Box mt={2}>{RenderSearchInput}</Box>}
 
+          <ModelIssuesBanner category={'dataset'} onReplaced={loadMyDatasets} />
           <MyBox flex={'1 0 0'} minH={0}>
             <List />
           </MyBox>

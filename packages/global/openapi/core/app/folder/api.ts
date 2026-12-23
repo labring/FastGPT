@@ -1,9 +1,11 @@
 import z from 'zod';
 import {
   FolderAccessModeSchema,
+  FolderPathTypeWriteSchema,
   GetPathPropsSchema,
   ParentIdSchema
 } from '../../../../common/parentFolder/type';
+import { strictEnum } from '../../../../common/zod/enum';
 import { AppTypeEnum } from '../../../../core/app/constants';
 import { AppSchemaTypeSchema } from '../../../../core/app/type';
 
@@ -33,7 +35,9 @@ export const CreateAppFolderBodySchema = z
       example: true,
       description: '是否继承父级文件夹权限，默认继承'
     }),
-    type: z.enum([AppTypeEnum.folder, AppTypeEnum.toolFolder]).meta({
+    type: strictEnum([AppTypeEnum.folder, AppTypeEnum.toolFolder] as const, {
+      reason: '创建应用目录写契约强校验，仅允许创建普通应用目录或工具目录'
+    }).meta({
       example: AppTypeEnum.folder,
       description: '文件夹类型'
     })
@@ -60,9 +64,10 @@ export const GetAppFolderPathQuerySchema = GetPathPropsSchema.extend({
     example: '68ad85a7463006c963799a05',
     description: '目标应用或文件夹 ID，为空时返回根路径'
   }),
-  type: z.enum(['current', 'parent']).optional().meta({
+  type: FolderPathTypeWriteSchema.optional().meta({
     example: 'current',
-    description: '路径查询方式：current 返回当前节点路径（非文件夹资源时为所在文件夹路径加资源自身），parent 返回父级路径'
+    description:
+      '路径查询方式：current 返回当前节点路径（非文件夹资源时为所在文件夹路径加资源自身），parent 返回父级路径'
   })
 }).meta({
   example: {

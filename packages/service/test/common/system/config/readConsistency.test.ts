@@ -5,12 +5,10 @@ import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { configureDalRuntime } from '../../../../common/db/dalRuntime';
 import { connectionMongo } from '../../../../common/mongo';
-import { MongoSystemConfigs } from '../../../../common/system/config/schema';
 import {
   batchUpdateDomainConfigs,
   getSystemInstanceConfigSnapshot
 } from '../../../../common/system/systemInstanceConfig/controller';
-import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 
 const systemInstanceConfigCollection = coreMongoCollections.find(
   (collection) => collection.name === 'system_instance_configs'
@@ -26,6 +24,7 @@ describe('system configuration database consistency', () => {
     // 使用同一个隔离测试库，以真实的连接级副本偏好验证模型可以覆盖它。
     connection = await connectionMongo
       .createConnection(inject('MONGODB_URI'), {
+        dbName: connectionMongo.connection.name,
         readPreference: 'secondaryPreferred',
         autoCreate: false,
         autoIndex: false
@@ -38,13 +37,6 @@ describe('system configuration database consistency', () => {
   });
 
   it.each([
-    {
-      name: 'legacy system settings',
-      modelName: MongoSystemConfigs.modelName,
-      schema: MongoSystemConfigs.schema,
-      collectionName: MongoSystemConfigs.collection.name,
-      document: { type: SystemConfigsTypeEnum.fastgpt, value: { feConfigs: {} } }
-    },
     {
       name: 'instance settings',
       modelName: systemInstanceConfigCollection.name,

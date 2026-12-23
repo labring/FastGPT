@@ -35,24 +35,20 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
   getTeamModelHandle: async () => ({ getModelData: mocks.getLLMModelData })
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
   getLogger: () => ({
     info: mocks.loggerInfo,
     error: mocks.loggerError
-  }),
-  LogCategories: {
-    HTTP: {
-      ERROR: 'http.error'
-    }
-  }
+  })
 }));
 
 vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
   formatModelChars2Points: mocks.formatModelChars2Points
 }));
 
-vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({
-  createUsage: vi.fn()
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
+  submitNewUsage: vi.fn()
 }));
 
 import handler from '@/pages/api/core/ai/optimizePrompt';

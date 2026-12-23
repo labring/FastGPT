@@ -2,7 +2,7 @@ import type { mongo, ProjectionType } from 'mongoose';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE, normalizeMongoNumericFields } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -41,9 +41,24 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
 
 const USAGE_ITEM_TRAINING_KEY_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   _id: 0,
+  usageId: 1,
   itemType: 1,
   modelId: 1
 };
+
+const USAGE_ITEM_NUMERIC_FIELDS = [
+  'amount',
+  'itemType',
+  'inputTokens',
+  'outputTokens',
+  'totalTokens',
+  'cacheReadTokens',
+  'cacheCreationTokens',
+  'charsLength',
+  'duration',
+  'pages',
+  'count'
+] as const;
 
 type UsageItemIncrementOperation = {
   filter: mongo.Filter<mongo.Document>;
@@ -101,7 +116,7 @@ export class UsageItemMongoRepository
 
     if (parsed.upsertName !== undefined) {
       setStage.name = { $ifNull: ['$name', { $literal: parsed.upsertName }] };
-      setStage.time = { $ifNull: ['$time', '$$NOW'] };
+      setStage.time = { $ifNull: ['$time', parsed.occurredAt ?? '$$NOW'] };
     }
     if (parsed.inputTokensDelta !== undefined) {
       setStage.inputTokens = { $add: [{ $ifNull: ['$inputTokens', 0] }, parsed.inputTokensDelta] };
@@ -214,6 +229,7 @@ export class UsageItemMongoRepository
         usageId: usageIdFilter
       }),
       projection: USAGE_ITEM_FULL_PROJECTION,
+      transformRaw: (doc) => normalizeMongoNumericFields(doc, USAGE_ITEM_NUMERIC_FIELDS),
       readOpts
     });
 
@@ -222,24 +238,26 @@ export class UsageItemMongoRepository
     return rows;
   }
 
-  async listTrainingKeysByUsageId({
+  async listTrainingKeysByUsageIds({
     teamId,
-    usageId,
+    usageIds,
     tx,
     useReadReplica
-  }: { teamId: string; usageId: string } & DbReadOptions): Promise<UsageItemTrainingKeyDTO[]> {
+  }: Parameters<UsageItemRepository['listTrainingKeysByUsageIds']>[0]): Promise<
+    UsageItemTrainingKeyDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
-    const usageOid = this.tryOid(usageId);
-    if (teamOid === null || usageOid === null) {
-      return [];
-    }
+    if (teamOid === null) return [];
 
-    const docs = await this.model
-      .find({ teamId: teamOid, usageId: usageOid }, USAGE_ITEM_TRAINING_KEY_PROJECTION, readOpts)
-      .lean();
-
-    return this.parseList(docs, UsageItemTrainingKeyReadSchema);
+    return this.findManyByInChunks({
+      values: this.validUniqueOids(usageIds),
+      buildFilter: (usageId) => ({ teamId: teamOid, usageId }),
+      projection: USAGE_ITEM_TRAINING_KEY_PROJECTION,
+      transformRaw: (doc) => normalizeMongoNumericFields(doc, ['itemType']),
+      readSchema: UsageItemTrainingKeyReadSchema,
+      readOpts
+    });
   }
 
   async incrementOne({
@@ -260,10 +278,10 @@ export class UsageItemMongoRepository
   async bulkIncrement({
     items,
     tx
-  }: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions): Promise<void> {
+  }: { items: readonly IncrementUsageItemWriteInput[] } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     if (items.length === 0) {
-      return;
+      return 0;
     }
 
     const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = items.map((item) => ({
@@ -271,13 +289,16 @@ export class UsageItemMongoRepository
     }));
     const ordered = this.isInActiveTransaction(txOpts);
 
+    let count = 0;
     for (const chunk of this.chunkBatch(operations, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
-      await this.withUniqueConflict(() =>
+      const result = await this.withUniqueConflict(() =>
         this.model.collection.bulkWrite(chunk, {
           ...txOpts,
           ordered
         })
       );
+      count += result.matchedCount + result.upsertedCount;
     }
+    return count;
   }
 }

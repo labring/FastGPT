@@ -82,6 +82,7 @@ export type MongoChunkedInOptions<TDoc, TValue> = {
   buildFilter: (chunkFilter: TValue | { $in: TValue[] }) => FilterQuery<TDoc>;
   projection?: ProjectionType<TDoc>;
   chunkSize?: number;
+  transformRaw?: (doc: unknown) => unknown;
   /** 单行解析失败策略：默认 `'skip'`（Warn & Skip，保留既有批量读语义）；设为 `'strict'` 时逐行 Fail-Fast，适用于删库/权限级联等权威遍历。 */
   onRowError?: 'skip' | 'strict';
   readOpts: MongoReadOpts;
@@ -177,6 +178,22 @@ export abstract class MongoRepositoryBase<
   // ---------------------------------------------------------------------------
   // 1. ID、会话路由与错误归类适配
   // ---------------------------------------------------------------------------
+
+  /** 流式读取投影，提前结束或读失败时也释放游标，清理失败不覆盖原异常。 */
+  protected async *iterateRows<S extends z.ZodTypeAny>(
+    cursor: AsyncIterable<unknown> & { close(): Promise<void> },
+    schema: S,
+    onRowError: 'skip' | 'strict' = 'skip'
+  ): AsyncGenerator<z.output<S>> {
+    try {
+      for await (const doc of cursor) {
+        if (onRowError === 'strict') yield this.parseRow(doc, schema);
+        else yield* this.parseList([doc], schema);
+      }
+    } finally {
+      await cursor.close().catch(() => undefined);
+    }
+  }
 
   protected oid(id: string): Types.ObjectId {
     return new Types.ObjectId(id);
@@ -503,6 +520,7 @@ export abstract class MongoRepositoryBase<
     buildFilter,
     projection,
     chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    transformRaw,
     readSchema,
     onRowError = 'skip',
     readOpts
@@ -518,12 +536,13 @@ export abstract class MongoRepositoryBase<
       const docs = await this.model
         .find(buildFilter(buildEqOrInFilter(chunk)), projection, readOpts)
         .lean();
+      const docsToParse = transformRaw !== undefined ? docs.map((doc) => transformRaw(doc)) : docs;
       if (onRowError === 'strict') {
-        for (const doc of docs) {
+        for (const doc of docsToParse) {
           parsedRows.push(this.parseRow(doc, readSchema));
         }
       } else {
-        for (const row of this.parseList(docs, readSchema)) {
+        for (const row of this.parseList(docsToParse, readSchema)) {
           parsedRows.push(row);
         }
       }
@@ -665,6 +684,37 @@ export abstract class MongoRepositoryBase<
   protected async deleteManyCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
     const res = await this.model.deleteMany(filter, txOpts);
     return res.deletedCount ?? 0;
+  }
+
+  /**
+   * 每次只投影一页主键，按原范围复核后删除。已删行自然退出结果集，故始终取首页。
+   * 无需排序或 skip。事务外并发清理时应循环到本页无记录，再推进其他表。
+   */
+  protected async deleteManyPage({
+    filter,
+    limit,
+    txOpts
+  }: {
+    filter: FilterQuery<TDoc>;
+    limit: number;
+    txOpts: MongoTxOpts;
+  }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MONGO_DELETE_BATCH_LIMIT) {
+      throw new RangeError('Invalid deletion page size');
+    }
+    // 事务外可能被并发任务抢先删完整页。只有选页本身为空才表示范围已经清空。
+    while (true) {
+      const rows = await this.model
+        .find(filter, { _id: 1 }, { ...txOpts, limit, batchSize: limit })
+        .read('primary')
+        .lean();
+      if (!rows.length) return 0;
+      const result = await this.model.deleteMany(
+        { ...filter, _id: { $in: rows.map((row) => row._id) } },
+        { ...txOpts, hint: { _id: 1 } }
+      );
+      if (result.deletedCount > 0) return result.deletedCount;
+    }
   }
 
   /** 按分片执行 `$in` 批量删除（单元素自动退化为等值）。 */

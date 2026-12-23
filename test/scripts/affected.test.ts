@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +18,7 @@ import {
   findUnregisteredFsTests,
   formatActionOutputs,
   formatUnregisteredFsGuardError,
+  isZeroDbUnitTest,
   parseGitNameStatus,
   resolveModuleSpecifier,
   shouldRunRandomFull
@@ -267,13 +276,13 @@ describe('affected test planner', () => {
     expect(eslintChange.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
     const outputs = formatActionOutputs(eslintChange);
     expect(outputs.run_lint_diff).toBe('true');
-    expect(outputs.should_report).toBe('true');
+    expect(outputs.run_light).toBe('true');
     expect(outputs.run_cli).toBe('true');
     expect(outputs.checks_cli).toBe('true');
     expect(outputs.mode_cli).toBe('skip');
     expect(outputs.run_service).toBe('false');
 
-    // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测与覆盖率评论
+    // 4b. 仅改动非 scope TS 文件（projects/mcp_server 与 projects/marketplace）→ 仅触发 lint-diff，不触发单测和计划下载
     for (const filePath of [
       'projects/mcp_server/src/index.ts',
       'projects/marketplace/src/pages/api/demo/newRoute.ts'
@@ -286,8 +295,8 @@ describe('affected test planner', () => {
       const nonScopeOutputs = formatActionOutputs(nonScopeChange);
       expect(nonScopeChange.globalFull).toBe(false);
       expect(nonScopeOutputs.run_lint_diff).toBe('true');
-      expect(nonScopeOutputs.should_report).toBe('true');
-      expect(nonScopeOutputs.should_report_coverage).toBe('false');
+      expect(nonScopeOutputs.run_light).toBe('true');
+      expect(nonScopeOutputs.light_needs_plan).toBe('false');
       expect(nonScopeOutputs.run_app).toBe('false');
       expect(nonScopeOutputs.run_global).toBe('false');
     }
@@ -301,9 +310,74 @@ describe('affected test planner', () => {
       forceFull: true,
       forceFullReason: 'pro-file-changed (pro/admin/src/service/secret.ts)'
     });
+    expect(formatActionOutputs(redacted)).toMatchObject({
+      run_light: 'true',
+      light_needs_plan: 'false'
+    });
     expect(redacted.changedFiles).toEqual([]);
     expect(redacted.changedFileCount).toBe(1);
     expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
+
+    // 4d. Pro 子包（非 admin）TS 变更仍触发 run_pro_lint_diff，且不依赖宿主机是否检出 Pro 目录
+    const withAdminFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-with-admin-'));
+    const withoutProFixture = mkdtempSync(path.join(tmpdir(), 'fastgpt-pro-lint-without-pro-'));
+    try {
+      mkdirSync(path.join(withAdminFixture, 'pro/admin/test'), { recursive: true });
+      writeFileSync(path.join(withAdminFixture, 'pro/admin/package.json'), '{"name":"@fastgpt/admin"}\n');
+
+      for (const proSubpackageFile of [
+        'pro/browser-sandbox/src/tools/schemas.ts',
+        'pro/license-server/src/env.ts',
+        'pro/volume-manager/src/env.ts',
+        'pro/sso/src/index.ts'
+      ]) {
+        const withAdminOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withAdminFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withAdminOutputs.run_pro_lint_diff).toBe('true');
+        expect(withAdminOutputs.run_admin).toBe('false');
+
+        const withoutProOutputs = formatActionOutputs(
+          computeAffectedTestPlan({
+            repoRoot: withoutProFixture,
+            scopes: ['admin'],
+            includePro: true,
+            changedFiles: [proSubpackageFile]
+          })
+        );
+        expect(withoutProOutputs.run_pro_lint_diff).toBe('true');
+        expect(withoutProOutputs.run_admin).toBeUndefined();
+      }
+
+      const appOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['projects/app/src/web/common/api/fetch.ts']
+        })
+      );
+      expect(appOnlyProOutputs.run_pro_lint_diff).toBe('false');
+
+      const cliOnlyProOutputs = formatActionOutputs(
+        computeAffectedTestPlan({
+          repoRoot: withAdminFixture,
+          scopes: ['admin'],
+          includePro: true,
+          changedFiles: ['cli/src/index.ts']
+        })
+      );
+      expect(cliOnlyProOutputs.run_pro_lint_diff).toBe('false');
+      expect(cliOnlyProOutputs.run_admin).toBe('false');
+    } finally {
+      rmSync(withAdminFixture, { recursive: true, force: true });
+      rmSync(withoutProFixture, { recursive: true, force: true });
+    }
 
     // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
     const apiChange = computeAffectedTestPlan({
@@ -318,7 +392,8 @@ describe('affected test planner', () => {
     );
 
     // 6. 隐式依赖规则：修改 i18n JSON 命中 web i18n 测试、静态 loader 校验及 app issueView 测试；
-    //    并在命中数超过单包阈值时自动升级为 full 模式。
+    //    默认阈值（450 / 50%）下保持 incremental（避免普通 UI/i18n 改动退化为全量），
+    //    并在命中数超过单包阈值时自动升级为 full 模式并输出分片参数。
     const i18nChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
@@ -328,19 +403,70 @@ describe('affected test planner', () => {
     expect(
       i18nChange.scopes.web.selectedTests.some((f: string) => f.startsWith('test/i18n/'))
     ).toBe(true);
-    expect(i18nChange.scopes.app.mode).toBe('full');
-    expect(i18nChange.scopes.app.reason).toContain('fanout-threshold');
+    expect(i18nChange.scopes.app.mode).toBe('incremental');
+    expect(i18nChange.scopes.app.selectedTests).toContain(
+      'test/web/core/workflow/issueView.test.ts'
+    );
+    const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
+    expect(i18nIncrementalOutputs.run_light).toBe('true');
+    expect(i18nIncrementalOutputs.light_needs_plan).toBe('true');
 
-    const i18nChangeNoUpgrade = computeAffectedTestPlan({
+    // 固定边界样本，避免测试总数或 i18n 依赖图变化影响分片断言。
+    for (const [count, shards] of [
+      [150, 1],
+      [151, 2],
+      [300, 2],
+      [301, 3],
+      [450, 3]
+    ]) {
+      const selectedTests = Array.from({ length: count }, (_, index) => `test/${index}.test.ts`);
+      const incremental = { ...i18nChange.scopes.app, selectedTests };
+      const outputs = formatActionOutputs({
+        ...i18nChange,
+        scopes: { app: incremental, service: incremental }
+      });
+      expect(outputs.shard_count_app).toBe(String(shards));
+      expect(JSON.parse(outputs.shards_app)).toEqual([1, 2, 3].slice(0, shards));
+      expect(outputs.shards_service).toBe('[1]');
+    }
+
+    const i18nChangeUpgrade = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
       changedFiles: ['packages/web/i18n/zh-CN/app.json'],
-      maxIncrementalFiles: 1000,
-      maxIncrementalRatio: 1
+      maxIncrementalFiles: 100
     });
-    expect(i18nChangeNoUpgrade.scopes.app.selectedTests).toContain(
-      'test/web/core/workflow/issueView.test.ts'
+    expect(i18nChangeUpgrade.scopes.app.mode).toBe('full');
+    expect(i18nChangeUpgrade.scopes.app.reason).toContain('fanout-threshold');
+    const i18nFullOutputs = formatActionOutputs(i18nChangeUpgrade);
+    expect(i18nFullOutputs.shard_count_app).toBe('3');
+    expect(i18nFullOutputs.shards_app).toBe('[1,2,3]');
+
+    // 7. 仅命中 L0 零数据库单测时增量计划设置 needsMongo=false，跳过 MongoMemoryReplSet 冷启动
+    expect(
+      isZeroDbUnitTest('app', 'test/pageComponents/app/detail/Edit/hooks/useDebugFullscreen.test.ts')
+    ).toBe(true);
+    expect(
+      isZeroDbUnitTest('app', 'test/pageComponents/admin/settings/subPlansPreservation.test.ts')
+    ).toBe(false);
+    expect(isZeroDbUnitTest('service', 'test/worker/readFile/parseOffice.test.ts')).toBe(true);
+    expect(isZeroDbUnitTest('service', 'test/core/workflow/dispatch/checkpoint.test.ts')).toBe(
+      false
     );
+    // DB 例外优先级高于 *.unit.test.ts，与 Vitest project exclude 语义严格一致
+    expect(isZeroDbUnitTest('service', 'test/core/workflow/dispatch/sample.unit.test.ts')).toBe(
+      false
+    );
+
+    const pureUiChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: [
+        'projects/app/test/pageComponents/app/detail/Edit/hooks/useDebugFullscreen.test.ts'
+      ]
+    });
+    expect(pureUiChange.scopes.app.mode).toBe('incremental');
+    expect(pureUiChange.scopes.app.needsMongo).toBe(false);
   });
 
   it('detects tests referencing deleted source files and skips deleted test files themselves', () => {
@@ -431,6 +557,79 @@ describe('affected test planner', () => {
       expect(cliRes.stderr).not.toContain('unregisteredGuard.test.ts');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('shards only full Pro runs and skips Mongo only for exact Pro unit tests', () => {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-admin-units-'));
+    try {
+      const admin = path.join(repoRoot, 'pro/admin');
+      const manifest = 'pro/admin/vitestUnitTests.json';
+      const unit = 'pro/admin/test/sample.test.ts';
+      const db = 'pro/admin/test/other.test.ts';
+      mkdirSync(path.join(admin, 'test'), { recursive: true });
+      writeFileSync(path.join(admin, 'package.json'), '{}');
+      for (const file of [unit, db]) writeFileSync(path.join(repoRoot, file), '');
+      const adminPlan = (...changedFiles: string[]) =>
+        computeAffectedTestPlan({ repoRoot, changedFiles, scopes: ['admin'], includePro: true });
+      const plan = (...changedFiles: string[]) => adminPlan(...changedFiles).scopes.admin;
+
+      // 旧子模块没有清单，损坏的清单也不能让数据库用例跳过初始化。
+      expect(plan(unit).needsMongo).toBe(true);
+      writeFileSync(path.join(repoRoot, manifest), 'invalid');
+      expect(plan(unit).needsMongo).toBe(true);
+      writeFileSync(path.join(repoRoot, manifest), '["test/sample.test.ts"]');
+      expect(plan(unit)).toMatchObject({ mode: 'incremental', needsMongo: false });
+      expect(plan(unit, db)).toMatchObject({ mode: 'incremental', needsMongo: true });
+      expect(plan(manifest).mode).toBe('full');
+      expect(plan('test/setup.unit.ts').mode).toBe('full');
+      expect(formatActionOutputs(adminPlan(manifest)).shards_admin).toBe('[1,2]');
+      expect(formatActionOutputs(adminPlan(unit)).shards_admin).toBe('[1]');
+      expect(formatActionOutputs(adminPlan()).shards_admin).toBe('[1]');
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs cleanly from a sparse scripts/test-only checkout without sibling vitestProjectRules files', () => {
+    const sparseRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-planner-')));
+    const targetRepo = realpathSync(mkdtempSync(path.join(tmpdir(), 'fastgpt-sparse-target-')));
+    try {
+      const sparseScript = path.join(sparseRoot, 'scripts/test/affected.mjs');
+      mkdirSync(path.dirname(sparseScript), { recursive: true });
+      copyFileSync(path.join(REPO_ROOT, 'scripts/test/affected.mjs'), sparseScript);
+
+      mkdirSync(path.join(targetRepo, 'pro/admin/test'), { recursive: true });
+      writeFileSync(
+        path.join(targetRepo, 'pro/admin/package.json'),
+        '{"name":"@fastgpt/admin"}\n'
+      );
+      writeFileSync(
+        path.join(targetRepo, 'pro/admin/test/sample.test.ts'),
+        'export const ok = true;\n'
+      );
+
+      const res = spawnSync(
+        process.execPath,
+        [
+          sparseScript,
+          '--repo-root',
+          targetRepo,
+          '--scopes',
+          'admin',
+          '--include-pro',
+          '--force-full',
+          '--json'
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(res.status, res.stderr).toBe(0);
+      const plan = JSON.parse(res.stdout);
+      expect(plan.scopes.admin.mode).toBe('full');
+      expect(plan.scopes.admin.totalTests).toBe(1);
+    } finally {
+      rmSync(sparseRoot, { recursive: true, force: true });
+      rmSync(targetRepo, { recursive: true, force: true });
     }
   });
 });

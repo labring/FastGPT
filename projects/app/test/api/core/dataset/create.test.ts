@@ -1,3 +1,4 @@
+import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import {
   getSystemInstanceConfig,
   publishSystemInstanceConfigSnapshot
@@ -7,7 +8,8 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 
-import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import { addModelTestModel, getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import createHandler from '@/pages/api/core/dataset/create';
 import folderCreateHandler from '@/pages/api/core/dataset/folder/create';
 import {
@@ -30,12 +32,43 @@ import {
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, onTestFinished } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 describe('create dataset', () => {
+  it('initializes issues for the selected model slots at creation', async () => {
+    const owner = await getRootUser();
+    const models = getCachedSystemModelHandle()!.getAllModels();
+    onTestFinished(() => setModelTestSnapshot({ models }));
+    const model = {
+      ...getModelTestDefaults().llm!,
+      modelId: String(new Types.ObjectId()),
+      model: 'dataset-create-deprecating-model',
+      isUpcomingDeprecation: true
+    };
+    addModelTestModel(model);
+    const result = await Call<CreateDatasetBody, Record<string, never>, CreateDatasetResponse>(
+      createHandler,
+      {
+        auth: owner,
+        body: {
+          name: 'new-model-issue',
+          type: DatasetTypeEnum.dataset,
+          intro: '',
+          agentModelId: model.modelId,
+          vlmModelId: null
+        }
+      }
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.code).toBe(200);
+    expect((await findDatasetRawDoc(result.data))?.modelIssues).toEqual([
+      { modelId: model.modelId, slot: 'agent', status: 'upcoming_deprecation' }
+    ]);
+  });
+
   it.each([undefined, null, '', '   '])(
     'only inherits the default VLM when its reference is omitted (%s)',
     async (vlmModelId) => {

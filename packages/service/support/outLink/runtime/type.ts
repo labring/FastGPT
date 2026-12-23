@@ -31,6 +31,8 @@ export type OutlinkResponder = {
 export type RunOutlinkRuntimeProps<T extends OutlinkAppType> = {
   outLinkConfig: OutLinkSchemaType<T>;
   message: OutlinkMessage;
+  /** 无 HTTP 语言上下文的后台渠道由宿主注入翻译能力。 */
+  translateError?: (message: string) => string | Promise<string>;
   respond: OutlinkResponder;
 };
 

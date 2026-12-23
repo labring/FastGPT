@@ -1,3 +1,6 @@
+import { hydrateWorkflowEditor } from '@fastgpt/workflow-core/src/editor/runtime';
+import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
+import { serializeWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, it, expect, vi } from 'vitest';
 import { dispatchUpdateVariable as dispatchUpdateVariableWithoutContext } from '@fastgpt/service/core/workflow/dispatch/tools/runUpdateVar';
@@ -13,6 +16,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
 type AnyProps = Parameters<typeof dispatchUpdateVariable>[0];
@@ -112,6 +116,106 @@ const buildProps = (
 };
 
 const ref = (key: string) => [VARIABLE_NODE_ID, key] as [string, string];
+
+it.each([undefined, null, ''])('手填字符串缺值 %s 时写入空串，保留引用结果', async (value) => {
+  const variables = { text: 'old', source: null, copy: 'old' };
+  await dispatchUpdateVariable(
+    buildProps(variables, [
+      {
+        variable: ref('text'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: value === undefined ? undefined : ['', value]
+      },
+      {
+        variable: ref('copy'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ref('source')
+      }
+    ])
+  );
+  expect(variables).toEqual({ text: '', source: null, copy: null });
+});
+
+it('手填系统字符串不带类型和值时，下一行立即读到空串', async () => {
+  const props = buildProps({}, [
+    { variable: ref('userId'), renderType: FlowNodeInputTypeEnum.input },
+    { variable: ref('copy'), renderType: FlowNodeInputTypeEnum.reference, value: ref('userId') }
+  ]);
+  const variableContext = await WorkflowVariableState.create(props);
+  expect(variableContext.get('userId')).toBe(props.uid);
+  const result = await dispatchUpdateVariable({ ...props, variableContext });
+  expect(result).toMatchObject({ responseData: { updateVarResult: ['', ''] } });
+  expect(variableContext.get('userId')).toBe('');
+  expect(variableContext.get('copy')).toBe('');
+});
+
+it('显式清空跳过残留操作数，下一行引用立即读取清空结果', async () => {
+  const variables = { count: 5, other: 8, files: ['file'], text: 'old' };
+  const result = await dispatchUpdateVariable(
+    buildProps(variables, [
+      {
+        variable: ref('count'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.number,
+        numberOperator: 'clear',
+        value: ['', 42]
+      },
+      {
+        variable: ref('copy'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.number,
+        value: ref('count')
+      },
+      {
+        variable: ref('files'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        arrayMode: 'clear'
+      },
+      {
+        variable: ref('copyFiles'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        arrayMode: 'clear',
+        value: ref('files')
+      },
+      {
+        variable: ref('text'),
+        renderType: FlowNodeInputTypeEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ['', '']
+      },
+      {
+        variable: ref('copyText'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: ref('text')
+      },
+      {
+        variable: ref('copyOther'),
+        renderType: FlowNodeInputTypeEnum.reference,
+        valueType: WorkflowIOValueTypeEnum.number,
+        numberOperator: 'clear',
+        value: ref('other')
+      }
+    ])
+  );
+  expect(result).toMatchObject({
+    responseData: { updateVarResult: [null, null, [], [], '', '', 8] }
+  });
+  expect(variables).toEqual({
+    count: null,
+    copy: null,
+    files: [],
+    copyFiles: [],
+    text: '',
+    copyText: '',
+    other: 8,
+    copyOther: 8
+  });
+});
 
 describe('dispatchUpdateVariable — Number 公式', () => {
   it.each([
@@ -239,7 +343,7 @@ describe('dispatchUpdateVariable — Store variables', () => {
     const variables = { pwd: 'old' };
     const storeVariables: Record<string, any> = {};
 
-    await dispatchUpdateVariable(
+    const result = await dispatchUpdateVariable(
       buildProps(
         variables,
         [
@@ -259,6 +363,7 @@ describe('dispatchUpdateVariable — Store variables', () => {
       )
     );
 
+    expect(result).toMatchObject({ responseData: { updateVarResult: ['n***t'] } });
     expect(variables.pwd).toBe('new-secret');
     expect(storeVariables.pwd).toHaveProperty('secret');
     expect(typeof storeVariables.pwd.secret).toBe('string');
@@ -763,5 +868,55 @@ describe('dispatchUpdateVariable — 多条 update 的顺序语义', () => {
     );
 
     expect(variables.target).toBe('new');
+  });
+});
+
+describe('legacy update', () => {
+  it.each([
+    { value: ['', '北京'], expected: '北京' },
+    { value: ['start', 'userChatInput'], expected: '上海' }
+  ])('sets city to $expected after saving and reopening', async ({ value, expected }) => {
+    const graph = {
+      nodes: [
+        {
+          nodeId: 'start',
+          flowNodeType: FlowNodeTypeEnum.workflowStart,
+          outputs: [{ key: 'userChatInput', valueType: 'string' }]
+        },
+        {
+          nodeId: 'updateVar',
+          flowNodeType: FlowNodeTypeEnum.variableUpdate,
+          inputs: [
+            {
+              key: 'updateList',
+              renderTypeList: ['hidden'],
+              value: [{ variable: ref('city'), valueType: 'string', value }]
+            }
+          ]
+        }
+      ],
+      edges: [
+        {
+          source: 'start',
+          target: 'updateVar',
+          sourceHandle: 'start-source-right',
+          targetHandle: 'updateVar-target-left'
+        }
+      ],
+      chatConfig: { variables: [{ key: 'city', type: 'input', valueType: 'string' }] }
+    };
+    const stored = migrateWorkflowToCurrent(serializeWorkflowEditor(hydrateWorkflowEditor(graph)));
+    const reopened = hydrateWorkflowEditor(stored);
+    const variables = { city: '杭州' };
+    const runtimeNodesMap = new Map([
+      [
+        'start',
+        { nodeId: 'start', outputs: [{ id: 'userChatInput', key: 'userChatInput', value: '上海' }] }
+      ]
+    ]);
+    await dispatchUpdateVariable(
+      buildProps(variables, reopened.getNode('updateVar')?.inputs[0].value, { runtimeNodesMap })
+    );
+    expect(variables.city).toBe(expected);
   });
 });

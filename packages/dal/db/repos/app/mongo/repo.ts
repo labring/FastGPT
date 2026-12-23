@@ -1,4 +1,9 @@
 import {
+  markedDeletionRoots,
+  buildEqOrInFilter,
+  MAX_MONGO_INSERT_CHUNK_SIZE
+} from '../../../mongo/query';
+import {
   mongo,
   type AnyBulkWriteOperation,
   type FilterQuery,
@@ -13,9 +18,9 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { AppListSortEnum, type AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AppListSortEnum, AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
+import { buildModelIssueUpdatePipeline, modelIssuesUpdate } from '../../../mongo/modelIssueUpdate';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter, MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, clampQueryOffset, resolveEntityIdScope } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -35,6 +40,8 @@ import {
   AppLegacyMcpChildReadSchema,
   AppListItemReadSchema,
   AppMcpSummaryReadSchema,
+  AppModelIssueCandidateReadSchema,
+  AppModelIssueScanReadSchema,
   AppNameAndDeletedReadSchema,
   AppNameReadSchema,
   AppOwnerRefReadSchema,
@@ -71,6 +78,8 @@ import {
   type AppListFilter,
   type AppListItemDTO,
   type AppMcpSummaryDTO,
+  type AppModelIssueCandidateDTO,
+  type AppModelIssueScanRow,
   type AppNameAndDeletedDTO,
   type AppOwnerRefDTO,
   type AppParentLinkDTO,
@@ -93,6 +102,15 @@ import {
   type UpdateAppMetadataWriteInput
 } from '../repo.type';
 import { appMongoCollection, type AppMongoDoc } from './schema';
+
+const MODEL_ISSUE_SCAN_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  publishedVersionId: 1,
+  updateTime: 1,
+  modelIssues: 1
+} as const;
+const PUBLISHED_MODEL_APP_TYPES = [...AppTypeList, AppTypeEnum.workflowTool];
 
 const ID_PROJECTION = { _id: 1 } as const;
 const TEAM_SCOPE_PROJECTION = { _id: 1, teamId: 1 } as const;
@@ -215,6 +233,17 @@ export class MongoAppRepository
       readSchema: AppReadSchema,
       runtime
     });
+  }
+
+  async *iterateDeletionRoots() {
+    const cursor = this.model
+      .aggregate(markedDeletionRoots(this.collection.name))
+      .read('primary')
+      .cursor({ batchSize: 100 });
+    const schema = AppReadSchema.pick({ _id: true, teamId: true });
+    for await (const row of this.iterateRows(cursor, schema)) {
+      if (row.teamId) yield { _id: row._id, teamId: row.teamId };
+    }
   }
 
   protected override readOpts({
@@ -1883,18 +1912,23 @@ export class MongoAppRepository
 
   async listPublishedAppsByTeam({
     teamId,
+    ids,
     tx,
     useReadReplica
-  }: { teamId: string } & DbReadOptions): Promise<AppPublishedLookupSummaryDTO[]> {
+  }: Parameters<AppRepository['listPublishedAppsByTeam']>[0]): Promise<
+    AppPublishedLookupSummaryDTO[]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
-    if (teamOid === null) {
+    const appOids = ids === undefined ? undefined : this.validUniqueOids(ids);
+    if (teamOid === null || appOids?.length === 0) {
       return [];
     }
     const docs = await this.model
       .find(
         {
           teamId: teamOid,
+          ...(appOids && { _id: { $in: appOids } }),
           deleteTime: null,
           publishedVersionId: { $exists: true, $ne: null }
         },
@@ -1903,6 +1937,119 @@ export class MongoAppRepository
       )
       .lean();
     return this.parseList(docs, AppPublishedLookupSummaryReadSchema);
+  }
+
+  async listModelIssueCandidates({
+    teamId,
+    category,
+    tx,
+    useReadReplica
+  }: Parameters<AppRepository['listModelIssueCandidates']>[0]): Promise<
+    AppModelIssueCandidateDTO[]
+  > {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) return [];
+    const docs = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          deleteTime: null,
+          type: category === 'agent' ? { $in: AppTypeList } : AppTypeEnum.workflowTool,
+          'modelIssues.0': { $exists: true }
+        },
+        { ...PUBLISHED_LOOKUP_SUMMARY_PROJECTION, modelIssues: 1 },
+        readOpts
+      )
+      .sort({ updateTime: -1, _id: -1 })
+      .lean();
+    return this.parseList(docs, AppModelIssueCandidateReadSchema);
+  }
+
+  async findModelIssueScanPage({
+    teamId,
+    afterAppId,
+    existingModelIds,
+    limit
+  }: Parameters<AppRepository['findModelIssueScanPage']>[0]): Promise<AppModelIssueScanRow[]> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    const teamOid = teamId === undefined ? undefined : this.tryOid(teamId);
+    const after = this.parseOptionalOid(afterAppId);
+    if (teamOid === null || !after.valid) return [];
+    const docs = await this.model
+      .find(
+        {
+          // 分页前排除无法按团队归属写回的记录，避免解析后页长缩短导致漏扫。
+          teamId: {
+            $type: 'objectId',
+            $not: { $type: 'array' },
+            ...(teamOid !== undefined ? { $eq: teamOid } : {})
+          },
+          deleteTime: null,
+          type: { $in: PUBLISHED_MODEL_APP_TYPES },
+          publishedVersionId: { $exists: true, $ne: null },
+          ...(after.oid && { _id: { $gt: after.oid } }),
+          ...(existingModelIds && {
+            'modelIssues.0': { $exists: true },
+            'modelIssues.modelId': { $in: existingModelIds }
+          })
+        },
+        MODEL_ISSUE_SCAN_PROJECTION,
+        readOpts
+      )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    return docs.map((doc) => AppModelIssueScanReadSchema.parse(doc));
+  }
+
+  async findModelIssueScanRow({
+    _id,
+    teamId,
+    publishedVersionId
+  }: Parameters<AppRepository['findModelIssueScanRow']>[0]): Promise<AppModelIssueScanRow | null> {
+    const readOpts = this.readOpts({ forcePrimary: true });
+    if (!publishedVersionId) return null;
+    const doc = await this.model
+      .findOne(
+        {
+          _id: this.oid(_id),
+          teamId: this.oid(teamId),
+          deleteTime: null,
+          type: { $in: PUBLISHED_MODEL_APP_TYPES },
+          publishedVersionId: this.oid(publishedVersionId)
+        },
+        MODEL_ISSUE_SCAN_PROJECTION,
+        readOpts
+      )
+      .lean();
+    return this.parseNullable(doc, AppModelIssueScanReadSchema);
+  }
+
+  async updateModelIssuesIfCurrent({
+    expected,
+    patch,
+    matchUpdateTime = false,
+    tx
+  }: Parameters<AppRepository['updateModelIssuesIfCurrent']>[0]): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const { _id, teamId, publishedVersionId, updateTime } = expected;
+    if (!publishedVersionId) return false;
+    const { matchedCount } = await this.model.collection.updateOne(
+      {
+        _id: this.oid(_id),
+        teamId: this.oid(teamId),
+        deleteTime: null,
+        publishedVersionId: this.oid(publishedVersionId),
+        ...(matchUpdateTime &&
+          (updateTime === undefined
+            ? { updateTime: { $exists: false } }
+            : { $expr: { $eq: ['$updateTime', { $literal: updateTime }] } }))
+      },
+      buildModelIssueUpdatePipeline(patch),
+      txOpts
+    );
+    return matchedCount === 1;
   }
 
   async listDueScheduledTriggers({
@@ -1998,8 +2145,9 @@ export class MongoAppRepository
   async updatePublishedVersionAndNodeVersion({
     id,
     versionId,
+    modelIssues,
     tx
-  }: { id: string; versionId: string } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<AppRepository['updatePublishedVersionAndNodeVersion']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const appOid = this.tryOid(id);
     const versionOid = this.tryOid(versionId);
@@ -2008,12 +2156,13 @@ export class MongoAppRepository
     }
     const result = await this.model.updateOne(
       { _id: appOid },
-      {
-        $set: {
+      modelIssuesUpdate(
+        {
           publishedVersionId: versionOid,
           'pluginData.nodeVersion': versionOid.toHexString()
-        }
-      },
+        },
+        modelIssues
+      ),
       txOpts
     );
     return result.matchedCount === 1;
@@ -2260,17 +2409,17 @@ export class MongoAppRepository
       setPayload.scheduledTriggerNextTime = parsed.scheduledTriggerNextTime;
     }
 
-    const update: Record<string, unknown> = {
-      $set: setPayload,
-      ...(parsed.clearScheduledTrigger
-        ? {
-            $unset: {
-              scheduledTriggerConfig: '',
-              scheduledTriggerNextTime: ''
-            }
+    const modelUpdate = modelIssuesUpdate(setPayload, parsed.modelIssues);
+    const update = parsed.clearScheduledTrigger
+      ? {
+          ...modelUpdate,
+          $unset: {
+            ...modelUpdate.$unset,
+            scheduledTriggerConfig: '',
+            scheduledTriggerNextTime: ''
           }
-        : {})
-    };
+        }
+      : modelUpdate;
 
     const result = await this.model.updateOne({ _id: this.oid(parsed.id) }, update, txOpts);
     return result.matchedCount === 1;
@@ -2282,14 +2431,9 @@ export class MongoAppRepository
     expectedVersionId,
     newVersionId,
     updateTime,
+    modelIssues,
     tx
-  }: {
-    teamId: string;
-    appId: string;
-    expectedVersionId: string;
-    newVersionId: string;
-    updateTime: Date;
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<AppRepository['casUpdatePublishedVersionPointer']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
@@ -2310,13 +2454,14 @@ export class MongoAppRepository
         deleteTime: null,
         publishedVersionId: expectedVersionOid
       },
-      {
-        $set: {
+      modelIssuesUpdate(
+        {
           publishedVersionId: newVersionOid,
           updateTime,
           'pluginData.nodeVersion': newVersionOid.toHexString()
-        }
-      },
+        },
+        modelIssues
+      ),
       txOpts
     );
     return result.modifiedCount === 1;
@@ -2327,13 +2472,9 @@ export class MongoAppRepository
     appId,
     expectedVersionId,
     nextUpdateTime,
+    modelIssues,
     tx
-  }: {
-    teamId: string;
-    appId: string;
-    expectedVersionId: string;
-    nextUpdateTime: Date;
-  } & DbWriteOptions): Promise<boolean> {
+  }: Parameters<AppRepository['casTouchUpdateTimeForPublishedVersion']>[0]): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
     const appOid = this.tryOid(appId);
@@ -2348,11 +2489,7 @@ export class MongoAppRepository
         deleteTime: null,
         publishedVersionId: expectedVersionOid
       },
-      {
-        $set: {
-          updateTime: nextUpdateTime
-        }
-      },
+      modelIssuesUpdate({ updateTime: nextUpdateTime }, modelIssues),
       txOpts
     );
     return result.modifiedCount === 1;

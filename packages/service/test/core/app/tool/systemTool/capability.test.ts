@@ -223,6 +223,7 @@ describe('getAuthorizedSystemToolTemplateCatalog', () => {
     expect(mocks.getClientToolPreviewNode).toHaveBeenCalledExactlyOnceWith({
       appId: 'systemTool-normal',
       teamId: context.teamId,
+      tmbId: context.tmbId,
       source: 'system',
       getLatestVersion: true,
       lang: context.lang
@@ -262,6 +263,7 @@ describe('getAuthorizedSystemToolTemplateCatalog', () => {
     expect(mocks.getClientToolPreviewNode).toHaveBeenCalledWith({
       appId: 'systemTool-shared',
       teamId: context.teamId,
+      tmbId: context.tmbId,
       source: teamSource,
       getLatestVersion: true,
       lang: context.lang

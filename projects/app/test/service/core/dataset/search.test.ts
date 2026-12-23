@@ -38,7 +38,7 @@ vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
 vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
   formatModelChars2Points: mocks.price
 }));
-vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({ createUsage: mocks.bill }));
+vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({ submitNewUsage: mocks.bill }));
 vi.mock('@fastgpt/service/support/openapi/tools', () => ({ updateApiKeyUsage: mocks.keyUsage }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   addAuditLog: mocks.audit,

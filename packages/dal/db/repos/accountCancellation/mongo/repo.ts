@@ -14,7 +14,8 @@ import {
   UpdateAccountCancellationStatusWriteSchema,
   type AccountCancellationDTO,
   type AccountCancellationRepository,
-  type CreateAccountCancellationWriteInput
+  type CreateAccountCancellationWriteInput,
+  type FinalizationScanParams
 } from '../repo.type';
 import { accountCancellationMongoCollection, type AccountCancellationMongoDoc } from './schema';
 
@@ -309,35 +310,31 @@ export class MongoAccountCancellationRepository
     return res.modifiedCount === 1;
   }
 
-  async findDuePendingOrFinalizing({
-    pendingRequestedBefore,
-    tx,
-    useReadReplica
-  }: {
-    pendingRequestedBefore: Date;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AccountCancellationDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const parsedCutoff = PersistedDateSchema.parse(pendingRequestedBefore);
+  async *iterateFinalizationCandidates(
+    params: FinalizationScanParams
+  ): AsyncGenerator<AccountCancellationDTO> {
+    const readOpts = this.readOpts({ tx: params.tx, useReadReplica: params.useReadReplica });
+    const filter =
+      params.status === AccountCancellationStatus.pending
+        ? {
+            status: params.status,
+            requestedAt: { $lt: PersistedDateSchema.parse(params.requestedBefore) }
+          }
+        : { status: AccountCancellationStatus.finalizing };
 
-    const docs = await this.model
-      .find(
-        {
-          $or: [
-            {
-              status: AccountCancellationStatus.pending,
-              requestedAt: { $lt: parsedCutoff }
-            },
-            {
-              status: AccountCancellationStatus.finalizing
-            }
-          ]
-        },
-        ACCOUNT_CANCELLATION_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(docs);
+    // 沿用 (status, requestedAt) 索引和同一个 Mongo 游标，认领后记录移出 pending 也不会跳页。
+    const cursor = this.model
+      .find(filter, ACCOUNT_CANCELLATION_PROJECTION, readOpts)
+      .sort({ requestedAt: 1 })
+      .lean()
+      .cursor({ batchSize: 100 });
+    try {
+      for await (const doc of cursor) {
+        // 与列表读取一致，记录并跳过无效数据，继续处理后续申请。
+        yield* this.parseList([doc]);
+      }
+    } finally {
+      await cursor.close().catch(() => undefined);
+    }
   }
 }

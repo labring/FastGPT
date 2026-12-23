@@ -10,7 +10,7 @@ import {
 import { createDatasetData } from '@/service/core/dataset/data/data';
 import { hasSameValue } from '@/service/core/dataset/data/utils';
 import { NextAPI } from '@/service/middleware/entry';
-import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
+import { createVectorUsageRecorder } from '@/service/support/wallet/usage/push';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { simpleText } from '@fastgpt/global/common/string/tools';
 import {
@@ -23,6 +23,7 @@ import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
+import { assertDatasetCollectionWritableDuringSync } from '@fastgpt/service/core/dataset/training/orchestration';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
@@ -43,6 +44,11 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     authApiKey: true,
     collectionId,
     per: WritePermissionVal
+  });
+  await assertDatasetCollectionWritableDuringSync({
+    teamId,
+    datasetId: String(collection.datasetId),
+    collectionId
   });
 
   await checkDatasetIndexLimit({
@@ -94,7 +100,7 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
   });
 
   // 向量写入在重试范围外，由创建服务在同一事务内保存引用并关闭写入登记。
-  const { insertId, tokens } = await createDatasetData({
+  const { insertId } = await createDatasetData({
     teamId,
     tmbId,
     datasetId,
@@ -104,6 +110,12 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     chunkIndex: 0,
     indexSize,
     indexPrefix: indexPrefixTitle ? `# ${name}` : undefined,
+    recordUsage: createVectorUsageRecorder({
+      teamId,
+      tmbId,
+      model: vectorModelData,
+      includeZero: true
+    }),
     embeddingModel: vectorModelData,
     imageIndex: !!imageIndex,
     indexes: formatIndexes,
@@ -111,13 +123,6 @@ async function handler(req: ApiRequestProps): Promise<InsertDataResponse> {
     ...(normalized.imageUploadKeys.length > 0 && {
       imageUploadKeys: normalized.imageUploadKeys
     })
-  });
-
-  pushGenerateVectorUsage({
-    teamId,
-    tmbId,
-    inputTokens: tokens,
-    model: vectorModelData
   });
 
   (() => {

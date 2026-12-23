@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
@@ -129,5 +130,32 @@ describe('model table projection', () => {
     expect(formatModelTableList({ ...props, sortByOrder: true }).map(({ model }) => model)).toEqual(
       ['chat-a', 'chat-c', 'embed-b']
     );
+  });
+
+  it('hides system pricing for explicit non-system scopes (team and unknown) while preserving system and public models', () => {
+    const baseEmbedding = {
+      name: 'Embed',
+      model: 'embed-x',
+      type: ModelTypeEnum.embedding,
+      provider: 'a',
+      pricing: { unitPrice: 2 }
+    };
+    const [teamRow, unknownRow, nullScopeRow, systemRow, publicRow] = formatModelTableList({
+      ...props,
+      models: [
+        { ...baseEmbedding, scope: ModelScopeEnum.team },
+        { ...baseEmbedding, scope: UNKNOWN_ENUM_VALUE },
+        { ...baseEmbedding, scope: null as any },
+        { ...baseEmbedding, scope: ModelScopeEnum.system },
+        baseEmbedding
+      ]
+    });
+
+    expect(teamRow.priceLabel).toBe('-');
+    expect(unknownRow.priceLabel).toBe('-');
+    expect(unknownRow.scope).toBe(UNKNOWN_ENUM_VALUE);
+    expect(nullScopeRow.priceLabel).toBe('-');
+    expect(systemRow.priceLabel).not.toBe('-');
+    expect(publicRow.priceLabel).not.toBe('-');
   });
 });

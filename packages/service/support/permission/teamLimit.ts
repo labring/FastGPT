@@ -1,6 +1,8 @@
+import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { quotaLock, type QuotaLockResource } from '@fastgpt/dal/redis/lease/quotaLock';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
@@ -72,20 +74,38 @@ export const checkTeamAIPoints = async (
   };
 };
 
-export const checkTeamMemberLimit = async (teamId: string, newCount: number) => {
-  const [{ standard }, memberCount] = await Promise.all([
-    getTeamStandPlan({
-      teamId,
-      // 成员上限属于强一致的权限校验，不能接受从库复制延迟导致放行超额成员。
-      readPreference: 'primary'
-    }),
-    countEffectiveTeamMembers(teamId)
-  ]);
+/** 校验团队成员数量上限（支持 `{ teamId, newCount, tx }` 在事务快照内串行校验，并兼容旧位置参数调用）。 */
+export function checkTeamMemberLimit(params: {
+  teamId: string;
+  newCount: number;
+  tx?: DbSession;
+}): Promise<void>;
+export function checkTeamMemberLimit(teamId: string, newCount: number): Promise<void>;
+export async function checkTeamMemberLimit(
+  teamIdOrParams: string | { teamId: string; newCount: number; tx?: DbSession },
+  newCountArg?: number
+): Promise<void> {
+  const { teamId, newCount, tx } =
+    typeof teamIdOrParams === 'string'
+      ? { teamId: teamIdOrParams, newCount: newCountArg ?? 0, tx: undefined }
+      : teamIdOrParams;
+
+  const [{ standard }, memberCount] = await runTransactionalReadPair({
+    tx,
+    runFirst: () =>
+      getTeamStandPlan({
+        teamId,
+        // 成员上限属于强一致的权限校验，不能接受从库复制延迟导致放行超额成员。
+        readPreference: 'primary',
+        tx
+      }),
+    runSecond: () => countEffectiveTeamMembers(teamId, { tx })
+  });
 
   if (standard?.maxTeamMember && newCount + memberCount > standard.maxTeamMember) {
     return Promise.reject(TeamErrEnum.teamOverSize);
   }
-};
+}
 
 export const checkTeamDatasetFolderLimit = async ({
   teamId,

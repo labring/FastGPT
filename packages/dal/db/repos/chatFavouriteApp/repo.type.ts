@@ -28,6 +28,15 @@ export const ChatFavouriteAppIdReadSchema = ChatFavouriteAppReadSchema.pick({
 });
 export type ChatFavouriteAppIdDTO = z.infer<typeof ChatFavouriteAppIdReadSchema>;
 
+/** 按团队与多个应用 ID 统计精选应用及标签子行清理量（供同步删前限额校验）。 */
+export const ChatFavouriteAppDeleteImpactReadSchema = z.object({
+  favouriteCount: z.number().int().nonnegative(),
+  favouriteTagCount: z.number().int().nonnegative()
+});
+export type ChatFavouriteAppDeleteImpactDTO = z.output<
+  typeof ChatFavouriteAppDeleteImpactReadSchema
+>;
+
 /** 批量新增/更新精选应用顺序条目写契约。 */
 export const UpsertChatFavouriteAppItemWriteSchema = z.object({
   appId: EntityIdStringSchema,
@@ -85,5 +94,9 @@ export type ChatFavouriteAppRepository = {
   deleteByTeamAndApps: (
     params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
   ) => Promise<number>;
+  /** 统计指定团队下多个应用命中的精选应用父行与标签子行总数（同一父/子快照内统计，用于同步删前限额校验）。 */
+  countByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbReadOptions
+  ) => Promise<ChatFavouriteAppDeleteImpactDTO>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 };

@@ -23,7 +23,13 @@ import type {
   SelectedAgentSkillItemType,
   SelectedToolItemType
 } from '@fastgpt/global/core/app/formEdit/type';
-import { getAppToolTemplates, getTeamAppTemplatesV2 } from '@/web/core/app/api/tool';
+import { isKnownAppType } from '@fastgpt/global/core/app/type';
+import {
+  getAppToolTemplates,
+  getTeamAppTemplatesV2,
+  isUnknownTeamAppTemplate,
+  type TeamAppTemplateListItemType
+} from '@/web/core/app/api/tool';
 import { AppTypeEnum, AppTypeList, ToolTypeList } from '@fastgpt/global/core/app/constants';
 import { useLatest } from 'ahooks';
 import { SubAppIds, systemSubInfo } from '@fastgpt/global/core/workflow/node/agent/constants';
@@ -31,6 +37,10 @@ import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/u
 import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getSkillListV2 } from '@/web/core/skill/api';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  isKnownAgentSkillSource,
+  isSelectableAgentSkill
+} from '@fastgpt/global/core/ai/skill/utils';
 import type { ListSkillsResponse } from '@fastgpt/global/core/ai/skill/api';
 import { inheritToolInputConfig } from '../../FormComponent/ToolSelector/utils';
 import { useAgentSandboxCapability } from '../../../hooks/useAgentSandboxCapability';
@@ -138,17 +148,18 @@ const isSubApp = (flowNodeType: FlowNodeTypeEnum) => {
   return subAppTypeMap[flowNodeType];
 };
 
-/** 系统工具与团队应用共用目录项转换，保留来源与文件夹的点击约定。 */
+/** 系统工具与团队应用共用目录项转换，保留来源与文件夹的点击约定，并禁用跨版本未知应用类型。 */
 const toToolItem = ({
   item,
   parentId,
   lang
 }: {
-  item: NodeTemplateListItemType;
+  item: TeamAppTemplateListItemType;
   parentId?: string;
   lang: string;
 }): SkillItemType => {
-  const isFolder = item.isFolder ?? false;
+  const isUnknown = isUnknownTeamAppTemplate(item);
+  const isFolder = !isUnknown && (item.isFolder ?? false);
 
   return {
     parentId: item.parentId ?? parentId,
@@ -158,12 +169,12 @@ const toToolItem = ({
     icon: item.avatar,
     description: selectPluginText(item.intro, lang),
     isFolder,
-    canClick: !isFolder
+    canClick: !isFolder && !isUnknown
   };
 };
 
 const toAgentSkillItem = (item: AgentSkillListItemType): SkillItemType => {
-  const isFolder = item.type === AgentSkillTypeEnum.folder;
+  const isFolder = isKnownAgentSkillSource(item.source) && item.type === AgentSkillTypeEnum.folder;
 
   return {
     id: item._id,
@@ -171,7 +182,7 @@ const toAgentSkillItem = (item: AgentSkillListItemType): SkillItemType => {
     icon: item.avatar || (isFolder ? 'common/folderFill' : 'core/skill/default'),
     description: item.description,
     isFolder,
-    canClick: item.type === AgentSkillTypeEnum.skill
+    canClick: isSelectableAgentSkill(item)
   };
 };
 
@@ -355,6 +366,7 @@ export const useSkillManager = ({
 
   /* ===== Team agents/tools ===== */
   const parentTypes = useRef(new Map<string, AppTypeEnum>());
+  const unknownTeamAppIds = useRef(new Set<string>());
   const loadTeamAppPage = useCallback(
     async (
       parentId: string | null,
@@ -372,11 +384,14 @@ export const useSkillManager = ({
         },
         cancelToken
       );
-      (response.list as (NodeTemplateListItemType & { appType?: AppTypeEnum })[]).forEach(
-        ({ id, appType }) => {
-          if (appType) parentTypes.current.set(id, appType);
+      response.list.forEach((item) => {
+        if (isUnknownTeamAppTemplate(item)) {
+          unknownTeamAppIds.current.add(item.id);
+          return;
         }
-      );
+        unknownTeamAppIds.current.delete(item.id);
+        if (isKnownAppType(item.appType)) parentTypes.current.set(item.id, item.appType);
+      });
       return {
         list: response.list.map((item) =>
           toToolItem({ item, parentId: parentId ?? undefined, lang: i18n.language })
@@ -415,7 +430,7 @@ export const useSkillManager = ({
   const agentSkillMapRef = useRef<Map<string, AgentSkillListItemType>>(new Map());
   const cacheAgentSkillList = useCallback((list: AgentSkillListItemType[]) => {
     list.forEach((item) => {
-      if (item.type === AgentSkillTypeEnum.skill) {
+      if (isSelectableAgentSkill(item)) {
         agentSkillMapRef.current.set(item._id, item);
       }
     });
@@ -486,6 +501,7 @@ export const useSkillManager = ({
 
   const onAddAppOrTool = useCallback(
     async (toolId: string, source?: string): Promise<SkillClickResult | undefined> => {
+      if (unknownTeamAppIds.current.has(toolId)) return;
       // Check if it's a sub agent tool
       if (toolId in systemSubInfo) {
         // 提示词 @虚拟机 时，同步尝试打开虚拟机开关。

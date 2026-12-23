@@ -8,6 +8,7 @@ import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { assertAppDatasetIndexModelsAvailable, getAssertedDatasetEmbeddingModel } from '../model';
+import { resolveAutoRerankModel } from './autoRerank';
 import { defaultSearchDatasetData } from './index';
 import { findFirstDatasetSearchVlmModel } from './vlm';
 import type { DatasetSearchActor, DatasetSearchRuntime } from './type';
@@ -49,7 +50,7 @@ export const createDatasetSearchRuntime = ({
           ...(datasetIds.length === 0 ? {} : { tmbInfo: await getTmbInfo(actor) })
         })
     },
-    resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
+    resolveModels: async ({ actor, datasets, rerank, queryExtension, allowAutoRerank = false }) => {
       const handle = modelHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
       const modelActor = actor.isRoot
         ? actor
@@ -65,7 +66,7 @@ export const createDatasetSearchRuntime = ({
       const embeddings = datasets.map((dataset) =>
         getAssertedDatasetEmbeddingModel(embeddingModels, String(dataset._id))
       );
-      const rerankModel = rerank.enabled
+      const explicitRerankModel = rerank.enabled
         ? handle.getModelData(
             { modelId: rerank.modelId },
             { type: 'rerank', authorizedIds, fallbackToDefault: rerank.modelId === undefined }
@@ -80,14 +81,28 @@ export const createDatasetSearchRuntime = ({
       await assertAuthModels({
         actor: modelActor,
         handle,
-        modelIds: [rerankModel, extensionModel]
+        modelIds: [explicitRerankModel, extensionModel]
           .filter((model) => model !== undefined)
           .map((model) => model.modelId),
         action: 'use'
       });
+
+      // 跨 Embedding 模型且未显式开启重排时，严格解析全局系统默认 Rerank；未配置或无权使用直接报错。
+      const hasMultipleEmbeddings = new Set(embeddings.map((model) => model.modelId)).size >= 2;
+      const autoRerankModel =
+        !rerank.enabled && allowAutoRerank && hasMultipleEmbeddings
+          ? await resolveAutoRerankModel({
+              modelHandle: handle,
+              loadMemberAuth: () => ({
+                actor: modelActor,
+                authorizedIds
+              })
+            })
+          : undefined;
+
       return {
         embeddings,
-        rerank: rerankModel,
+        rerank: explicitRerankModel ?? autoRerankModel,
         queryExtension: extensionModel,
         imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
       };

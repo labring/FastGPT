@@ -1,3 +1,4 @@
+import { recoverJobs } from '../../../common/system/mqRecovery';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import {
@@ -14,11 +15,8 @@ import { WechatRequestPolicyError } from './request';
 import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { wechatPollingFailureCache } from '@fastgpt/dal/redis/caches';
 import { groupMessagesByUser } from './messageParser';
-import { batchRun, retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
-import { setCron } from '../../../common/system/cron';
-import { TimerIdEnum } from '../../../common/system/timerLock/constants';
-import { checkTimerLock } from '../../../common/system/timerLock/utils';
-import { wechatOutlinkProvider } from './provider';
+import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
+import type { WechatOutlinkProvider } from './provider';
 import { getWechatBindingKey, isActiveWechatConnection } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.OUTLINK.WECHAT);
@@ -240,7 +238,10 @@ async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promi
 }
 
 /* ============ Reply Worker ============ */
-async function processWechatReplyJob(job: Job<WechatReplyJobData>): Promise<void> {
+async function processWechatReplyJob(
+  job: Job<WechatReplyJobData>,
+  wechatOutlinkProvider: WechatOutlinkProvider
+): Promise<void> {
   try {
     await wechatOutlinkProvider(job.data);
   } catch (error) {
@@ -308,7 +309,7 @@ async function continuePolling(shareId: string, result: PollResult | 'failed') {
 /**
  * 初始化微信轮询 / 回复 Worker
  */
-export const initWechatPollWorker = async () => {
+export const initWechatPollWorker = async (provider: WechatOutlinkProvider) => {
   const pollWorker = wechatMQService.getPollWorker(processWechatPollJob, {
     // poll job 主要阻塞在 getUpdates 长轮询 I/O（~30s），不吃 CPU
     concurrency: WECHAT_WORKER_CONCURRENCY,
@@ -335,7 +336,7 @@ export const initWechatPollWorker = async () => {
     await continuePolling(shareId, 'failed');
   });
 
-  wechatMQService.getReplyWorker(processWechatReplyJob, {
+  wechatMQService.getReplyWorker((job) => processWechatReplyJob(job, provider), {
     concurrency: WECHAT_WORKER_CONCURRENCY,
     lockDuration: REPLY_LOCK_MS,
     stalledInterval: 60_000,
@@ -349,41 +350,12 @@ export const initWechatPollWorker = async () => {
 /**
  * 扫描所有在线微信渠道并幂等补齐轮询任务，供定时巡检兜底恢复意外中断的轮询链。
  */
-export async function resumeAllWechatPolling(): Promise<void> {
-  const onlineShareIds = await injectRepo(OutLinkRepoToken).listOnlineWechatShareIds();
-  if (onlineShareIds.length === 0) return;
-
-  logger.debug('Reconciling wechat polling', { count: onlineShareIds.length });
-
-  await batchRun({
-    arr: onlineShareIds,
-    fn: async (shareId) => {
-      await scheduleNextPoll(shareId);
-    },
-    batchSize: 100
+export const resumeAllWechatPolling = (assertValid: () => void) =>
+  recoverJobs({
+    rows: injectRepo(OutLinkRepoToken).iterateOnlineWechatShareIds(),
+    assertValid,
+    enqueue: (shareId) => scheduleNextPoll(shareId)
   });
-}
-
-/**
- * 每 10 分钟巡检在线微信渠道，通过分布式锁避免多实例重复扫描。
- */
-export const wechatPollingReconcileCron = () => {
-  setCron({
-    time: '*/10 * * * *',
-    cb: async () => {
-      const locked = await checkTimerLock({
-        timerId: TimerIdEnum.wechatPollingReconcile,
-        // MongoDB TTL 清理间隔约 60 秒，8 分钟锁既阻止同轮多副本竞争，又确保下轮巡检前释放。
-        lockMinuted: 8
-      });
-      if (!locked) return;
-
-      await resumeAllWechatPolling().catch((error) => {
-        logger.error('Wechat polling reconcile cron failed', { error: String(error) });
-      });
-    }
-  });
-};
 
 /**
  * 幂等启动轮询。已在队列中的任务会读取执行时的最新绑定。

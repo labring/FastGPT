@@ -11,7 +11,7 @@ export type InternalAddressCheckerOptions = {
   port?: string | number;
 };
 
-// 云厂商元数据服务 IP（除 169.254.0.0/16 段外的特殊地址）
+// 云厂商元数据服务 IP（除 IPv4 169.254.0.0/16 与 IPv6 fe80::/10 link-local 段外的特殊地址）
 // 预先归一化为 ipaddr.js 的 normalizedString 形式以便比对
 const METADATA_IPS = new Set<string>(
   [
@@ -109,12 +109,16 @@ const isInternalIPAddress = (addr: ipaddr.IPv4 | ipaddr.IPv6): boolean => {
 };
 
 /**
- * 元数据端点：
- *  - 169.254.0.0/16 link-local 段全部视为元数据
- *  - 显式列表里的 IP（阿里云 100.100.100.200、AWS IPv6 fd00:ec2::254）
+ * 无论 CHECK_INTERNAL_IP 是否开启都始终拦截的地址：
+ *  - loopback（127.0.0.0/8、::1）与 unspecified（0.0.0.0、::）
+ *  - link-local（IPv4 169.254.0.0/16 云元数据段与 IPv6 fe80::/10 链路本地段）
+ *  - 显式列表里的云元数据 IP（阿里云 100.100.100.200、AWS IPv6 fd00:ec2::254）
  */
-const isMetadataIPAddress = (addr: ipaddr.IPv4 | ipaddr.IPv6): boolean => {
-  if (addr.kind() === 'ipv4' && addr.range() === 'linkLocal') return true;
+const isAlwaysBlockedIP = (addr: ipaddr.IPv4 | ipaddr.IPv6): boolean => {
+  const range = addr.range();
+  if (range === 'loopback' || range === 'unspecified' || range === 'linkLocal') {
+    return true;
+  }
   return METADATA_IPS.has(addr.toNormalizedString().toLowerCase());
 };
 
@@ -136,9 +140,7 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
     if (isDevEnv) return false;
     if (!ipaddr.isValid(rawIP)) return false;
     const addr = ipaddr.process(rawIP);
-    if (isMetadataIPAddress(addr)) return true;
-    const range = addr.range();
-    if (range === 'loopback' || range === 'unspecified') return true;
+    if (isAlwaysBlockedIP(addr)) return true;
     if (options.checkInternalIp() && isInternalIPAddress(addr)) return true;
     return false;
   };
@@ -170,15 +172,12 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
     const ip = parseHostAsIP(parsedUrl.hostname);
 
     if (ip) {
-      if (isMetadataIPAddress(ip)) return true;
-      // loopback/unspecified 等始终阻止（这些是显而易见的错误配置或攻击）
-      const range = ip.range();
-      if (range === 'loopback' || range === 'unspecified') return true;
+      if (isAlwaysBlockedIP(ip)) return true;
       if (options.checkInternalIp()) return isInternalIPAddress(ip);
       return false;
     }
 
-    // 4. 域名：解析 DNS；元数据命中始终阻止，私有段受 CHECK_INTERNAL_IP 控制
+    // 4. 域名：解析 DNS；恒拦地址（loopback/unspecified/link-local/元数据）始终阻止，私网段受 CHECK_INTERNAL_IP 控制
     try {
       const [v4Res, v6Res] = await Promise.allSettled([
         dns.resolve4(hostDomain),
@@ -192,9 +191,7 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
       for (const raw of resolvedIPs) {
         if (!ipaddr.isValid(raw)) continue;
         const addr = ipaddr.process(raw);
-        if (isMetadataIPAddress(addr)) return true;
-        const r = addr.range();
-        if (r === 'loopback' || r === 'unspecified') return true;
+        if (isAlwaysBlockedIP(addr)) return true;
         if (options.checkInternalIp() && isInternalIPAddress(addr)) return true;
       }
       return false;

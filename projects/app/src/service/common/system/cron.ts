@@ -1,3 +1,4 @@
+import { recoverDatasetRebuilds } from '@fastgpt/service/core/dataset/training/rebuild';
 import { setCron } from '@fastgpt/service/common/system/cron';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
@@ -12,22 +13,25 @@ import { getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
-import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
+import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
+import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
+import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
+import { recoverPermissionSwitches } from '@fastgpt/service/support/permission/collection/enable';
+import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/datasetPermissionSync';
+import { recoverChatCleanups } from '@fastgpt/service/core/chat/delete';
+import { recoverAppDeleteJobs } from '@fastgpt/service/core/app/delete';
+import { recoverCollectionDeleteJobs } from '@fastgpt/service/core/dataset/collection/delete';
+import { recoverDatasetDeleteJobs } from '@fastgpt/service/core/dataset/delete';
+import { resumeMarkedSkillDeleteJobs } from '@fastgpt/service/core/ai/skill/delete';
+import { resumePendingSkillCreationJobs } from '@fastgpt/service/core/ai/skill/manage/creation';
+import { resumeAllWechatPolling } from '@fastgpt/service/support/outLink/wechat/mq';
+import {
+  startCoreOceanBaseTtlCron,
+  type OceanBaseTtlCronHandle
+} from '@fastgpt/service/common/db/oceanbaseTtl';
 
 const logger = getLogger(LogCategories.SYSTEM);
-const datasetQueueLogger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
-
-const setTrainingReconcileCron = () => {
-  setCron({
-    time: '*/30 * * * *',
-    cb: async () => {
-      await reconcileDatasetTrainingDocuments().catch((error) => {
-        datasetQueueLogger.error('Dataset training reconciliation failed', { error });
-      });
-    }
-  });
-};
-
+let activeOceanBaseTtlCron: OceanBaseTtlCronHandle | undefined;
 // Clear tmp upload files every ten minutes
 const setClearTmpUploadFilesCron = () => {
   // Clear tmp upload files every ten minutes
@@ -55,45 +59,47 @@ const clearInvalidDataCron = () => {
   });
 };
 
-/** 共用调度时间。S3 继续按实例抢锁，向量按存储和单条任务租约领取。 */
-const setStorageCleanupCron = () => {
-  setTimeout(clearExpiredMinioFiles, 3000);
-
-  const cleanS3 = async () => {
-    if (await checkTimerLock({ timerId: TimerIdEnum.clearExpiredMinioFiles, lockMinuted: 9 })) {
-      await clearExpiredMinioFiles();
-    }
-  };
-
+/** 向量清理直接处理 Mongo 登记，不投递 MQ，保留原有业务周期。 */
+const setVectorCleanupCron = () => {
   setCron({
     time: '*/10 * * * *',
-    cb: async () => {
-      await Promise.all([
-        cleanS3().catch((error) => logger.error('Scheduled S3 cleanup failed', { error })),
-        processVectorTasks().catch((error) =>
-          logger.error('Scheduled vector cleanup failed', { error })
-        )
-      ]);
-    }
+    cb: () =>
+      processVectorTasks().catch((error) =>
+        logger.error('Scheduled vector cleanup failed', { error })
+      )
   });
 };
 
 // Run app timer trigger every hour
 const scheduleTriggerAppCron = () => {
+  const runWithTimerLock = async (lockMinuted: number) => {
+    if (
+      await checkTimerLock({
+        timerId: TimerIdEnum.scheduleTriggerApp,
+        lockMinuted
+      })
+    ) {
+      await getScheduleTriggerApp();
+    }
+  };
+
   setCron({
     time: '0 */1 * * *',
     cb: async () => {
-      if (
-        await checkTimerLock({
-          timerId: TimerIdEnum.scheduleTriggerApp,
-          lockMinuted: 59
-        })
-      ) {
-        getScheduleTriggerApp();
-      }
+      await runWithTimerLock(59).catch((error) => {
+        logger.error('Scheduled trigger app scan failed', { error });
+      });
     }
   });
-  getScheduleTriggerApp();
+
+  // 启动期补扫复用同一 `TimerIdEnum.scheduleTriggerApp` 锁，确保滚动升级期间与旧版本 59 分钟整点锁严格互斥；
+  // 锁时长收口到当前小时剩余分钟数（58 - 当前分钟，预留 1 分钟防时钟漂移），临近整点时交由下一次整点触发。
+  const startupLockMinuted = 58 - new Date().getMinutes();
+  if (startupLockMinuted > 0) {
+    void runWithTimerLock(startupLockMinuted).catch((error) => {
+      logger.error('Startup scheduled trigger app scan failed', { error });
+    });
+  }
 };
 
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */
@@ -128,12 +134,31 @@ const modelStatusProbeCron = () => {
 };
 
 export const startCron = () => {
-  setTrainingReconcileCron();
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
   scheduleTriggerAppCron();
-  setStorageCleanupCron();
+  setVectorCleanupCron();
+  activeOceanBaseTtlCron?.stop();
+  activeOceanBaseTtlCron = startCoreOceanBaseTtlCron();
   sandboxCronJob();
   modelStatusProbeCron();
-  wechatPollingReconcileCron();
+  startMqRecovery({
+    scope: 'app',
+    tasks: {
+      modelIssueScan: recoverModelIssueScans,
+      wechatPolling: resumeAllWechatPolling,
+      teamDelete: recoverTeamDeleteJobs,
+      appDelete: recoverAppDeleteJobs,
+      chatCleanup: recoverChatCleanups,
+      collectionPermissions: (assertValid) =>
+        recoverPermissionSwitches(assertValid, enqueueDatasetPermissionSync),
+      collectionDelete: recoverCollectionDeleteJobs,
+      datasetDelete: recoverDatasetDeleteJobs,
+      skillCreate: resumePendingSkillCreationJobs,
+      skillDelete: resumeMarkedSkillDeleteJobs,
+      datasetRebuild: recoverDatasetRebuilds,
+      datasetTraining: reconcileDatasetTrainingDocuments,
+      s3FileDelete: clearExpiredMinioFiles
+    }
+  });
 };

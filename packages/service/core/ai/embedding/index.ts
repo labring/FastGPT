@@ -7,6 +7,7 @@ import { delay } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { trackDatasetEmbeddingPerf } from '../../../common/opsPerf/datasetSearch';
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { truncateTextByFormattedTokenLimit } from './tokenLimit';
 import {
   createEmptyInputEmbeddingError,
@@ -29,7 +30,9 @@ type GetVectorsBaseProps = {
 };
 
 const InputItemSchema = z.object({
-  type: z.enum(['text', 'image']),
+  type: strictEnum(['text', 'image'] as const, {
+    reason: '向量化执行入口输入模态强校验，拒绝未知模态静默按文本请求上游'
+  }),
   input: z.string()
 });
 type GetVectorInputItem = z.infer<typeof InputItemSchema>;
@@ -53,7 +56,7 @@ const getRequestInput = (input: GetVectorInputItem) => {
 
 const countInputTokens = async (input: GetVectorInputItem) => {
   if (input.type === 'image') return 1;
-  return countPromptTokens(input.input);
+  return countPromptTokens(input.input, { source: 'embedding_usage_fallback' });
 };
 
 const getStructuredResponseError = (res: unknown): unknown => {
@@ -98,7 +101,8 @@ async function executeGetVectors({
   const textInputs = validatedInputs
     .filter((item) => item.type === 'text')
     .map((item) => item.input);
-  const textTokenCounts = textInputs.length > 0 ? await countPromptTokensBatch(textInputs) : [];
+  const textTokenCounts =
+    textInputs.length > 0 ? await countPromptTokensBatch(textInputs, 'embedding') : [];
   let textIndex = 0;
   const inputs = await Promise.all(
     validatedInputs.map(async (item) => {

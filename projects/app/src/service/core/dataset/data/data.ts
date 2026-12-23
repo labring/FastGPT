@@ -1,18 +1,31 @@
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { RecordVectorUsage } from '@/service/support/wallet/usage/push';
 import { isDeepStrictEqual } from 'node:util';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
+import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
+import { VectorTaskRepoToken } from '@fastgpt/dal/db/repos/vectorTask/repo';
+import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
 import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
 } from '@fastgpt/service/core/dataset/training/runtime';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type {
   UpdateDatasetDataPropsType,
+  DatasetDataIndexItemType,
+  DatasetDataIndexTypeRead,
   DatasetDataItemType,
   CreateDatasetDataPropsType
 } from '@fastgpt/global/core/dataset/type';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
+import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
@@ -37,7 +50,8 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { publishVectorChange } from '@fastgpt/service/core/dataset/vectorTask/service';
 import { assertDatasetDataWritable } from '@fastgpt/service/core/dataset/data/utils';
 import { persistChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/entity';
-import { parseChunkImageKey } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
+import { getChunkImageReferences } from '@fastgpt/service/core/dataset/data/inlineImages/utils';
+import { isDeletableDatasetImageKey } from '@fastgpt/service/core/dataset/image/utils';
 
 /** 删除只需要定位信息和派生资源，调用方无需构造页面展示字段。 */
 type DeleteDatasetDataProps = Pick<
@@ -45,8 +59,15 @@ type DeleteDatasetDataProps = Pick<
   'id' | 'teamId' | 'datasetId' | 'collectionId' | 'indexes' | 'imageId'
 >;
 
+/** 检查持久化快照中的索引或草稿索引是否包含当前版本无法识别的高版本未知类型。 */
+const hasUnknownIndexType = (indexes?: ReadonlyArray<{ type?: DatasetDataIndexTypeRead }>) =>
+  Boolean(indexes?.some((index) => index.type === UNKNOWN_ENUM_VALUE));
+
 /** 提交边界由上层注入；数据写入回调无需接收租约对象。 */
-type CommitDatasetData = (write: (tx: DbSession) => Promise<void>) => Promise<void>;
+export type CommitDatasetData = (
+  write: (tx: DbSession) => Promise<void>,
+  repos?: readonly DialectAwareRepoToken[]
+) => Promise<void>;
 
 /** 复用现有 tx 与自定义提交边界互斥；均未传入时自行开启事务。 */
 type DatasetDataWriteOptions =
@@ -54,6 +75,7 @@ type DatasetDataWriteOptions =
   | { tx?: never; commit: CommitDatasetData };
 
 type UpdateDatasetDataByIndexesProps = Omit<UpdateDatasetDataPropsType, 'indexes' | 'q'> & {
+  recordUsage?: RecordVectorUsage;
   /** 仅 API 转存阶段传入，业务数据与取消临时清理共享实际提交事务。 */
   imageUploadKeys?: string[];
   /** 替换索引必须等待整个事务提交，不能传入尚未提交的外部 session。 */
@@ -82,6 +104,7 @@ type RebuildDatasetDataIndexesProps = {
   dataId: string;
   model: EmbeddingModelDataType;
   commit?: CommitDatasetData;
+  recordUsage?: RecordVectorUsage;
   /** 仅同义词重建允许复用输入未变化的向量；模型切换必须全量生成。 */
   diffSynonym?: boolean;
 };
@@ -115,7 +138,7 @@ type RebuildDatasetDataIndexesProps = {
 export class DatasetDataOperation {
   private readonly indexOperation: DatasetDataIndexOperation;
 
-  constructor(model?: EmbeddingModelDataType) {
+  constructor(private readonly model?: EmbeddingModelDataType) {
     this.indexOperation = new DatasetDataIndexOperation(model);
   }
 
@@ -123,16 +146,18 @@ export class DatasetDataOperation {
   private commitDataWrite({
     tx,
     commit,
+    repos,
     fn
   }: {
     tx?: DbSession;
     commit?: CommitDatasetData;
+    repos: DialectAwareRepoToken[];
     fn: (tx: DbSession) => Promise<void>;
   }) {
     if (tx && commit) throw new Error('tx and commit are mutually exclusive');
-    if (commit) return commit(fn);
+    if (commit) return commit(fn, repos);
     if (tx) return fn(tx);
-    return runInTransaction(fn, { dialect: 'mongo', timeoutScope: 'commit' });
+    return runInTransaction(fn, { repos, timeoutScope: 'commit' });
   }
 
   /**
@@ -164,10 +189,12 @@ export class DatasetDataOperation {
     imageDescMap,
     metadata,
     imageUploadKeys,
+    recordUsage,
     tx,
     commit
   }: CreateDatasetDataPropsType &
     DatasetDataWriteOptions & {
+      recordUsage?: RecordVectorUsage;
       embeddingModel: EmbeddingModelDataType;
       indexSize?: number;
       imageIndex?: boolean;
@@ -213,18 +240,44 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
 
-    const assertSynonymContextCurrent = async () => {
-      if (!synonymContext) return;
-      if (await synonymContext.isCurrent()) return;
-      throw new Error('同义词配置已变化，请重试数据写入');
-    };
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
+    const hasCreateS3Ttl =
+      getChunkImageReferences([{ q: dataQ, a, imageId, indexes: results }]).size > 0 ||
+      (Boolean(imageId) &&
+        isS3ObjectKey(imageId, 'dataset') &&
+        isAuthorizedDatasetFileS3Key({ key: imageId, datasetId }));
+    const createRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      DatasetDataRepoToken,
+      VectorTaskRepoToken,
+      ...(recordUsage ? [UsageTaskRepoToken] : []),
+      ...(hasCreateS3Ttl ? [S3TtlRepoToken] : []),
+      ...(synonymContext ? [DatasetSynonymRepoToken] : [])
+    ];
+
     // 主数据保存的是带 dataId 的 indexes，因此需要先完成向量写入。
     let insertId = '';
     await this.commitDataWrite({
       tx,
       commit,
+      repos: createRepos,
       fn: async (activeTx) => {
+        // 向量生成期间可能已删除文档。与分块一起写集合时间，阻止旧请求在清理后重新发布。
+        const active = await injectRepo(DatasetCollectionRepoToken).touchForDataInsert({
+          teamId,
+          datasetId,
+          collectionId,
+          tx: activeTx
+        });
+        if (!active) throw DatasetErrEnum.unExistCollection;
+        await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          collectionId: String(collectionId),
+          tx: activeTx
+        });
         const [created] = await datasetDataRepo.createMany({
           items: [
             {
@@ -246,7 +299,9 @@ export class DatasetDataOperation {
         });
         insertId = created._id;
 
-        await assertSynonymContextCurrent();
+        if (synonymContext && !(await synonymContext.isCurrent(activeTx))) {
+          throw new Error('同义词配置已变化，请重试数据写入');
+        }
         await persistChunkImageReferences({
           teamId: String(teamId),
           datasetId: String(datasetId),
@@ -267,13 +322,8 @@ export class DatasetDataOperation {
           writingId,
           tx: activeTx
         });
+        await recordUsage?.(tokens, activeTx);
       }
-    });
-
-    notifyDatasetCollectionUpdate({
-      collectionId,
-      datasetId,
-      teamId
     });
 
     return {
@@ -304,6 +354,7 @@ export class DatasetDataOperation {
     forceRebuild = false,
     imageDescMap,
     imageUploadKeys,
+    recordUsage,
     commit
   }: UpdateDatasetDataByIndexesProps) {
     const embModel = model;
@@ -325,6 +376,10 @@ export class DatasetDataOperation {
 
     const isDocumentTraining = isDatasetDataDocumentWorkStatus(mongoData.indexStatus);
     const isFailed = isDatasetDataFailed(mongoData);
+    // 整组更新会全量替换 indexes 并清除 draftIndexes；任一集合含高版本未知索引时中止，避免改写或丢弃。
+    if (hasUnknownIndexType(mongoData.indexes) || hasUnknownIndexType(mongoData.draftIndexes)) {
+      return Promise.reject('Unsupported dataset data index type cannot be updated');
+    }
     // 获取新的索引组合
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
@@ -369,10 +424,32 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
     const newIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
+    const hasUpdateS3Ttl =
+      getChunkImageReferences([{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }])
+        .size > 0;
+    const updateRepos: DialectAwareRepoToken[] = [
+      ...(!commit ? [DatasetRepoToken, DatasetCollectionRepoToken] : []),
+      DatasetDataRepoToken,
+      ...(!commit && isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
+      VectorTaskRepoToken,
+      ...(recordUsage ? [UsageTaskRepoToken] : []),
+      ...(hasUpdateS3Ttl ? [S3TtlRepoToken] : []),
+      ...(synonymContext ? [DatasetSynonymRepoToken] : [])
+    ];
     await this.commitDataWrite({
       commit,
+      repos: updateRepos,
       fn: async (tx) => {
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        if (!commit) {
+          await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
+            teamId,
+            datasetId,
+            collectionId,
+            tx
+          });
+        }
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         const documentTraining =
@@ -430,6 +507,7 @@ export class DatasetDataOperation {
           tx
         });
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
+        await recordUsage?.(tokens, tx);
       }
     });
 
@@ -449,11 +527,23 @@ export class DatasetDataOperation {
    * 同义词重建复用转换输入未变化的向量；模型重建全量生成，不支持的图片由索引层跳过。
    * 新索引与任务完成原子提交，CAS 防止覆盖在途编辑；提交失败清理新向量，成功后清理旧向量。
    */
-  async rebuildIndexes({ dataId, commit, diffSynonym = false }: RebuildDatasetDataIndexesProps) {
+  async rebuildIndexes({
+    dataId,
+    commit,
+    recordUsage,
+    diffSynonym = false
+  }: RebuildDatasetDataIndexesProps) {
     // 1. 读取已存索引快照，保留 updateTime 用于提交时检查并发修改。
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findRebuildSnapshotById({ id: String(dataId) });
     if (!mongoData) return Promise.reject('Data not found');
+    // 包含高版本未知只读索引时中止整组重建，避免将其改写或静默丢弃。
+    if (hasUnknownIndexType(mongoData.indexes)) {
+      return Promise.reject('Unsupported dataset data index type cannot be rebuilt');
+    }
+    const knownIndexes = mongoData.indexes.filter(
+      (index): index is DatasetDataIndexItemType => index.type !== UNKNOWN_ENUM_VALUE
+    );
     const teamId = String(mongoData.teamId);
     const datasetId = String(mongoData.datasetId);
     const collectionId = String(mongoData.collectionId);
@@ -497,12 +587,12 @@ export class DatasetDataOperation {
     const patchResult = (() => {
       // 功能关闭或普通索引重建时，直接全量更新，不进入逐项 diff。
       if (!diffSynonym || !synonymContext) {
-        return mongoData.indexes.map((index) => ({ type: 'update' as const, index: { ...index } }));
+        return knownIndexes.map((index) => ({ type: 'update' as const, index: { ...index } }));
       }
 
       return this.indexOperation.buildPatch({
-        currentIndexes: mongoData.indexes,
-        nextIndexes: mongoData.indexes,
+        currentIndexes: knownIndexes,
+        nextIndexes: knownIndexes,
         isSameIndex: (current, next) => {
           // 同义词不会影响图片输入；其余索引比较实际送入 embedding 的文本。
           if (current.type === DatasetDataIndexTypeEnum.imageEmbedding) return true;
@@ -537,8 +627,14 @@ export class DatasetDataOperation {
     // 7. 校验词表和数据快照后，原子提交索引和任务完成状态。
     await this.commitDataWrite({
       commit,
+      repos: [
+        DatasetDataRepoToken,
+        VectorTaskRepoToken,
+        ...(recordUsage ? [UsageTaskRepoToken] : []),
+        ...(synonymContext ? [DatasetSynonymRepoToken] : [])
+      ],
       fn: async (tx) => {
-        if (synonymContext && !(await synonymContext.isCurrent())) {
+        if (synonymContext && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
 
@@ -564,6 +660,7 @@ export class DatasetDataOperation {
           retained: indexes.map((index) => index.dataId),
           tx
         });
+        await recordUsage?.(tokens, tx);
       }
     });
     // 索引无变化时集合统计与更新时间都不变，无需投递去抖任务。
@@ -595,7 +692,8 @@ export class DatasetDataOperation {
     indexSize = 512,
     indexPrefix,
     imageIndex,
-    imageUploadKeys
+    imageUploadKeys,
+    recordUsage
   }: UpdateDatasetDataSystemIndexesProps) {
     const datasetDataRepo = injectRepo(DatasetDataRepoToken);
     const mongoData = await datasetDataRepo.findEditSnapshotById({ id: String(dataId) });
@@ -607,6 +705,13 @@ export class DatasetDataOperation {
 
     const isDocumentTraining = isDatasetDataDocumentWorkStatus(mongoData.indexStatus);
     const isFailed = isDatasetDataFailed(mongoData);
+    // 失败态手工保存会全量替换 indexes，且写入仓储总会清除 draftIndexes；任一将被覆盖或清除的集合含未知索引时中止。
+    if (
+      (isFailed && hasUnknownIndexType(mongoData.indexes)) ||
+      hasUnknownIndexType(mongoData.draftIndexes)
+    ) {
+      return Promise.reject('Unsupported dataset data index type cannot be updated');
+    }
     const embModel = model;
     const nextQ = q ?? mongoData.q ?? '';
     const nextA = a ?? mongoData.a ?? '';
@@ -633,12 +738,15 @@ export class DatasetDataOperation {
       if (isDatasetDataDocumentTrainingStatus(mongoData.indexStatus)) {
         return this.indexOperation.formatIndexes({
           ...indexInput,
-          indexes: getDatasetDataExternalIndexes(mongoData.draftIndexes)
+          indexes: getDatasetDataExternalIndexes(mongoData.draftIndexes).map(({ type, text }) => ({
+            type: type ?? DatasetDataIndexTypeEnum.custom,
+            text
+          }))
         });
       }
       const externalIndexes = isFailed
         ? getDatasetDataExternalIndexes(mongoData.indexes).map(({ type, text, dataId }) => ({
-            type,
+            type: type ?? DatasetDataIndexTypeEnum.custom,
             text,
             dataId
           }))
@@ -672,9 +780,36 @@ export class DatasetDataOperation {
       transformText: synonymContext?.transformText
     });
     const nextIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
+    const expectedMergedIndexes = isFailed
+      ? nextIndexes
+      : [
+          ...mongoData.indexes.filter((index) => !isDatasetDataSystemIndexType(index.type)),
+          ...nextIndexes
+        ];
+    const hasSystemUpdateS3Ttl =
+      getChunkImageReferences([
+        { q: nextQ, a: nextA, imageId: nextImageId, indexes: expectedMergedIndexes }
+      ]).size > 0;
+    const systemUpdateRepos: DialectAwareRepoToken[] = [
+      DatasetRepoToken,
+      DatasetCollectionRepoToken,
+      DatasetDataRepoToken,
+      ...(isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
+      VectorTaskRepoToken,
+      ...(recordUsage ? [UsageTaskRepoToken] : []),
+      ...(hasSystemUpdateS3Ttl ? [S3TtlRepoToken] : []),
+      ...(synonymContext ? [DatasetSynonymRepoToken] : [])
+    ];
     await runInTransaction(
       async (tx) => {
-        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent())) {
+        await lockDatasetCollectionForChunkWrite({
+          vectorModelId: this.model?.modelId,
+          teamId,
+          datasetId,
+          collectionId,
+          tx
+        });
+        if (synonymContext?.isCurrent && !(await synonymContext.isCurrent(tx))) {
           throw new Error('同义词配置已变化，请重试索引更新');
         }
         // 手工新增会前插索引并更新分块时间。事务重试时也重新读取，只允许合并这类变化。
@@ -697,6 +832,14 @@ export class DatasetDataOperation {
           : mongoData;
         // 正文、历史、系统引用、训练状态等必须保持原样，包括时间戳相同的写入。
         if (!isDeepStrictEqual(current, expected)) throw new Error('数据已变化，请重试索引更新');
+        if (
+          canMerge &&
+          !hasSystemUpdateS3Ttl &&
+          getChunkImageReferences([{ indexes: additions }]).size > 0
+        ) {
+          // 并发前插的自定义索引新增了 chunk image；重试时重算 repos 并声明 S3TtlRepoToken。
+          throw new Error('数据已变化，请重试索引更新');
+        }
         const expectedTime = canMerge
           ? (current.updateTime ?? null)
           : synonymContext || isFailed
@@ -769,8 +912,9 @@ export class DatasetDataOperation {
           tx
         });
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
+        await recordUsage?.(tokens, tx);
       },
-      { dialect: 'mongo', timeoutScope: 'commit' }
+      { repos: systemUpdateRepos, timeoutScope: 'commit' }
     );
 
     notifyDatasetCollectionUpdate({
@@ -791,9 +935,27 @@ export class DatasetDataOperation {
    * 防止误删非 dataset 来源的 S3 对象。
    */
   async delete(data: DeleteDatasetDataProps, tx?: DbSession) {
+    const hasDeleteS3Ttl = isDeletableDatasetImageKey(data.imageId, data.datasetId);
     await this.commitDataWrite({
       tx,
+      repos: [
+        DatasetRepoToken,
+        DatasetCollectionRepoToken,
+        DatasetDataRepoToken,
+        DatasetQaTrainingRepoToken,
+        VectorTaskRepoToken,
+        ...(hasDeleteS3Ttl ? [S3TtlRepoToken] : [])
+      ],
       fn: async (activeTx) => {
+        if (!tx) {
+          await lockDatasetCollectionForChunkWrite({
+            vectorModelId: this.model?.modelId,
+            teamId: String(data.teamId),
+            datasetId: String(data.datasetId),
+            collectionId: String(data.collectionId),
+            tx: activeTx
+          });
+        }
         const current = await injectRepo(DatasetDataRepoToken).findRebuildSnapshotById({
           id: String(data.id),
           tx: activeTx
@@ -810,12 +972,7 @@ export class DatasetDataOperation {
 
         // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。
-        if (
-          data.imageId &&
-          !parseChunkImageKey(data.imageId) &&
-          isS3ObjectKey(data.imageId, 'dataset') &&
-          isAuthorizedDatasetFileS3Key({ key: data.imageId, datasetId: data.datasetId })
-        ) {
+        if (data.imageId && isDeletableDatasetImageKey(data.imageId, data.datasetId)) {
           await scheduleS3Deletion({
             key: data.imageId,
             bucketName: 'private',
@@ -847,6 +1004,7 @@ export class DatasetDataOperation {
 export const createDatasetData = async (
   props: CreateDatasetDataPropsType &
     DatasetDataWriteOptions & {
+      recordUsage?: RecordVectorUsage;
       embeddingModel: EmbeddingModelDataType;
       indexSize?: number;
       imageIndex?: boolean;

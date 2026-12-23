@@ -6,6 +6,7 @@
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { enqueueSandboxDiskCheck } from '../application/diskCheck';
 import { assertSandboxSourceActive } from '../application/sourceGuard';
 import type { SandboxClientQuery } from '../application/runtime/type';
@@ -36,7 +37,7 @@ export async function keepaliveSandboxSession(query: SandboxClientQuery): Promis
     sourceId: query.sourceId,
     userId: query.userId
   });
-  if (touched) {
+  if (touched && isSandboxSourceType(touched.sourceType)) {
     enqueueSandboxDiskCheck({
       sandboxId: touched.sandboxId,
       workspaceClaimName: getSessionVolumeClaimName(touched.storage),

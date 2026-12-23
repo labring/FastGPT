@@ -1,4 +1,5 @@
 import type { ModelTypeEnum } from '../../ai/constants';
+import type { AutoRerankStatus } from '../../dataset/search/utils';
 export type WorkflowModelFeature =
   | 'query_extension'
   | 'question_guide'
@@ -17,10 +18,12 @@ export type WorkflowModelReferenceStatus = {
   modelId: string;
   type: ModelTypeEnum;
   legacyModel?: string;
+  isUpcomingDeprecation?: boolean;
 };
 
 /** 引用可用性与空槽位默认值分别提供，应用授权摘要不会进入默认候选。 */
 export type WorkflowModelCheckData = {
   references: WorkflowModelReferenceStatus[];
   defaultModelIds: Partial<Record<ModelTypeEnum, string>>;
+  autoRerankStatus?: AutoRerankStatus;
 };
