@@ -173,6 +173,16 @@ function mapServerError({
     });
   }
 
+  // whoami 的账号拒绝仍是认证错误。账号不可用时，重新登录同一账号无法解决问题。
+  if (statusText === 'userForbidden') {
+    return new CliAuthError({
+      code: 'AUTH_INVALID',
+      message: 'This account is unavailable.',
+      hint: 'Check your account status with an administrator or switch to another account.',
+      details: { httpStatus, serverCode, statusText, url: safeUrl }
+    });
+  }
+
   // 明确的凭证失效/认证拒绝（含老版本以 HTTP 500 包装业务码 514 的场景），提示重新登录或检查 API Key。
   if (
     httpStatus === 401 ||
