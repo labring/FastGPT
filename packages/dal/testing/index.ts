@@ -1093,6 +1093,21 @@ export type OceanBaseAllowedUnfilteredFullScans = {
   reversePagination?: readonly OceanBaseAllowedUnfilteredFullScan[];
 };
 
+/**
+ * 无 `teamId`/`_id` 锚点的无索引子串 `REGEXP_LIKE` 管理检索窄例外（维护者拍板方案 A，见 `oceanbase.md` §5.1）。
+ * 仅当 SQL `WHERE` 实际含 `regexpFilters` 声明列的 `REGEXP_LIKE(<table>.<col>, ...)` 且不含 `team_id`/`_id` 锚点时生效。
+ */
+export type OceanBaseAllowedRegexpSubstringFullScans = {
+  /** 允许裸表全扫的无索引文本过滤基表与列名（如 `{ table: 't', column: 'name' }`）。 */
+  regexpFilters: readonly { table: string; column: string }[];
+  /** 允许关联表走 `fg_*` 覆盖二级索引扫描（要求 `is_index_back=false`）。 */
+  coveringIndexes?: readonly { table: string; indexNames: readonly string[] }[];
+  /** 允许无筛选联表逆序 `LIMIT` 驱动扫描（要求 `Reverse` 且 `LIMIT` 算子或扫描详情含 `limit(N)`；`indexName` 仅允许 `'PRIMARY'` 或 `fg_*`）。 */
+  reverseLimits?: readonly { table: string; indexName: string }[];
+  /** 允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（计划树须含 `HASH [LEFT|RIGHT|FULL] [OUTER] JOIN`）。 */
+  hashJoinTables?: readonly string[];
+};
+
 export type OceanBaseExplainFullScanOptions = {
   /**
    * 兼容既有覆盖索引扫描白名单（`is_index_back=false`）；与 `allowedUnfilteredFullScans` 取并集，
@@ -1101,6 +1116,8 @@ export type OceanBaseExplainFullScanOptions = {
   allowedCoveringIndexes?: readonly OceanBaseAllowedFullScanIndex[];
   /** 两类无筛选窄例外白名单；与 `allowedCoveringIndexes` 取并集。空配置等同未启用。 */
   allowedUnfilteredFullScans?: OceanBaseAllowedUnfilteredFullScans;
+  /** 无 `teamId`/`_id` 锚点的无索引 `REGEXP_LIKE` 管理检索窄例外白名单（须逐条 SQL 独立显式声明）。 */
+  allowedRegexpSubstringFullScans?: OceanBaseAllowedRegexpSubstringFullScans;
 };
 
 export type OceanBaseExplainQueriesOptions = OceanBaseExplainFullScanOptions & {
@@ -1135,6 +1152,8 @@ export type ParsedOceanBasePlan = {
   lines: readonly string[];
   scans: readonly OceanBasePlanScan[];
   fullScanOperators: readonly OceanBasePlanFullScanOperator[];
+  limitOpIds: readonly string[];
+  hasHashJoinOperator: boolean;
   hasSortOperator: boolean;
   hasUnparseableFullScan: boolean;
 };
@@ -1188,6 +1207,8 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
   const planTreeEnd = outputsIdx === -1 ? lines.length : outputsIdx;
   const fullScanOperators: OceanBasePlanFullScanOperator[] = [];
   const scans: OceanBasePlanScan[] = [];
+  const limitOpIds: string[] = [];
+  let hasHashJoinOperator = false;
   let hasSortOperator = false;
   let hasUnparseableFullScan = false;
 
@@ -1206,14 +1227,23 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
     if (/\bSORT\b/i.test(operator)) {
       hasSortOperator = true;
     }
+    if (/\bLIMIT\b/i.test(operator)) {
+      limitOpIds.push(opId);
+    }
+    if (/\bHASH[ \t]+(?:(?:LEFT|RIGHT|FULL)[ \t]+OUTER[ \t]+)?JOIN\b/i.test(operator)) {
+      hasHashJoinOperator = true;
+    }
     if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
-      const targetMatch = name.match(/^([A-Za-z0-9_]+)\(([A-Za-z0-9_]+)(?:,\s*(Reverse))?\)$/i);
+      // 兼容 `u`、`a(Reverse)`、`a(fg_idx)`、`t(fg_idx,Reverse)` 四种 SeekDB 写法，避免将 `Reverse` 误作索引名。
+      const targetMatch = name.match(
+        /^([A-Za-z0-9_]+)(?:\((?:(Reverse)|([A-Za-z0-9_]+)(?:,\s*(Reverse))?)\))?$/i
+      );
       fullScanOperators.push({
         opId,
         scanTarget: name,
         table: targetMatch?.[1],
-        indexName: targetMatch?.[2],
-        isReverse: targetMatch?.[3] !== undefined
+        indexName: targetMatch?.[3],
+        isReverse: targetMatch?.[2] !== undefined || targetMatch?.[4] !== undefined
       });
       continue;
     }
@@ -1231,7 +1261,15 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
       }
     }
   }
-  return { lines, scans, fullScanOperators, hasSortOperator, hasUnparseableFullScan };
+  return {
+    lines,
+    scans,
+    fullScanOperators,
+    limitOpIds,
+    hasHashJoinOperator,
+    hasSortOperator,
+    hasUnparseableFullScan
+  };
 };
 
 type UnfilteredFullScanExceptionKind = keyof OceanBaseAllowedUnfilteredFullScans;
@@ -1373,10 +1411,216 @@ const extractTableFullScanDetail = (lines: readonly string[], opId: string): str
   return detailLines.join('\n');
 };
 
+const SIMPLE_IDENT_RE = /^[A-Za-z0-9_]+$/;
+const ID_COL_REF_SOURCE =
+  '(?:(?:`[A-Za-z0-9_]+`|[A-Za-z0-9_]+)\\.)?(?:`_id`|_id|`team_id`|team_id)';
+const ID_COL_EXPR_SOURCE = `(?:cast\\s*\\(\\s*${ID_COL_REF_SOURCE}\\s+as\\s+binary\\s*\\)|binary\\s+${ID_COL_REF_SOURCE}|${ID_COL_REF_SOURCE})`;
+const ID_ANCHOR_RHS_SOURCE =
+  "(?:\\?|\\d+|'[^']*'|\"[^\"]*\"|[xX]'[0-9a-fA-F]*'|convert\\s*\\(|cast\\s*\\(|unhex\\s*\\(|binary\\s+)";
+const REGEXP_WHERE_ID_ANCHOR_RE = new RegExp(
+  `(?:^|[\\s(])${ID_COL_EXPR_SOURCE}\\s*(?:(?:<=>|=)\\s*${ID_ANCHOR_RHS_SOURCE}|\\bin\\s*\\()`,
+  'i'
+);
+const LIMIT_DETAIL_RE = /\blimit\(\s*[1-9]\d*\s*\)/i;
+
+const assertSimpleSqlIdent = (raw: string, label: string): string => {
+  const value = raw.trim();
+  if (!SIMPLE_IDENT_RE.test(value)) {
+    throw new Error(`OceanBase EXPLAIN ${label} must be a simple identifier, got "${raw}"`);
+  }
+  return value;
+};
+
+const isSqlIdentChar = (ch: string | undefined): boolean =>
+  ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+
+const matchesTopLevelSqlKeyword = (sql: string, idx: number, keywordRe: RegExp): number => {
+  if (isSqlIdentChar(sql[idx - 1])) {
+    return 0;
+  }
+  const match = keywordRe.exec(sql.slice(idx));
+  if (match === null || match.index !== 0) {
+    return 0;
+  }
+  return isSqlIdentChar(sql[idx + match[0].length]) ? 0 : match[0].length;
+};
+
+/**
+ * 提取单条平坦 `SELECT` 顶层（括号深度 0、跳过引号字面量与反引号标识符）的 `WHERE` 子句；
+ * 不支持 `WITH`/CTE、顶层 `UNION` 或顶层多 `WHERE` 形态，命中时 fail-closed 返回 `null`。
+ */
+const extractWhereClauseForRegexpCheck = (sql: string): string | null => {
+  const trimmed = sql.trimStart();
+  if (!/^select\b/i.test(trimmed)) {
+    return null;
+  }
+
+  let depth = 0;
+  let whereStart: number | null = null;
+  let whereEnd = trimmed.length;
+  for (let idx = 0; idx < trimmed.length; idx += 1) {
+    const ch = trimmed[idx]!;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      idx += 1;
+      while (idx < trimmed.length) {
+        if (trimmed[idx] === '\\' && quote !== '`') {
+          idx += 2;
+          continue;
+        }
+        if (trimmed[idx] === quote) {
+          if (trimmed[idx + 1] === quote) {
+            idx += 2;
+            continue;
+          }
+          break;
+        }
+        idx += 1;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth > 0) {
+        depth -= 1;
+      }
+      continue;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    if (ch === ';') {
+      whereEnd = idx;
+      break;
+    }
+    if (matchesTopLevelSqlKeyword(trimmed, idx, /^union\b/i) > 0) {
+      return null;
+    }
+    const whereLen = matchesTopLevelSqlKeyword(trimmed, idx, /^where\b/i);
+    if (whereLen > 0) {
+      if (whereStart !== null) {
+        return null;
+      }
+      whereStart = idx + whereLen;
+      idx += whereLen - 1;
+      continue;
+    }
+    if (
+      whereStart !== null &&
+      matchesTopLevelSqlKeyword(
+        trimmed,
+        idx,
+        /^(?:group\s+by|having|order\s+by|limit|for\s+update)\b/i
+      ) > 0
+    ) {
+      whereEnd = idx;
+      break;
+    }
+  }
+  return whereStart === null ? null : trimmed.slice(whereStart, whereEnd).trim();
+};
+
+const hasRegexpLikeOnColumn = ({
+  whereClause,
+  table,
+  column
+}: {
+  whereClause: string;
+  table: string;
+  column: string;
+}): boolean =>
+  new RegExp(
+    `\\bregexp_like\\s*\\(\\s*(?:\`${table}\`|${table})\\s*\\.\\s*(?:\`${column}\`|${column})\\s*,`,
+    'i'
+  ).test(whereClause);
+
+type NormalizedRegexpSubstringFullScans = {
+  regexpFilters: readonly { table: string; column: string }[];
+  coveringIndexes: readonly { table: string; indexNames: readonly string[] }[];
+  reverseLimits: readonly { table: string; indexName: string }[];
+  hashJoinTables: readonly string[];
+};
+
+const normalizeRegexpSubstringFullScans = (
+  raw?: OceanBaseAllowedRegexpSubstringFullScans
+): NormalizedRegexpSubstringFullScans | null => {
+  if (raw === undefined) {
+    return null;
+  }
+  const hasAnySubList =
+    raw.regexpFilters.length > 0 ||
+    (raw.coveringIndexes?.length ?? 0) > 0 ||
+    (raw.reverseLimits?.length ?? 0) > 0 ||
+    (raw.hashJoinTables?.length ?? 0) > 0;
+  if (!hasAnySubList) {
+    return null;
+  }
+  if (raw.regexpFilters.length === 0) {
+    throw new Error(
+      'OceanBase EXPLAIN allowedRegexpSubstringFullScans requires at least one regexpFilters entry'
+    );
+  }
+  const regexpFilters = raw.regexpFilters.map((item) => ({
+    table: assertSimpleSqlIdent(item.table, 'allowedRegexpSubstringFullScans.regexpFilters.table'),
+    column: assertSimpleSqlIdent(
+      item.column,
+      'allowedRegexpSubstringFullScans.regexpFilters.column'
+    )
+  }));
+  const coveringIndexes = (raw.coveringIndexes ?? []).map((item) => {
+    const table = assertSimpleSqlIdent(
+      item.table,
+      'allowedRegexpSubstringFullScans.coveringIndexes.table'
+    );
+    if (item.indexNames.length === 0) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans.coveringIndexes for "${table}" must declare at least one fg_* index`
+      );
+    }
+    const indexNames = item.indexNames.map((rawIdx) => {
+      const indexName = assertSimpleSqlIdent(
+        rawIdx,
+        `allowedRegexpSubstringFullScans.coveringIndexes["${table}"].indexNames`
+      );
+      if (!indexName.startsWith('fg_')) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedRegexpSubstringFullScans.coveringIndexes for "${table}" only allows managed fg_* secondary indexes, got "${indexName}"`
+        );
+      }
+      return indexName;
+    });
+    return { table, indexNames };
+  });
+  const reverseLimits = (raw.reverseLimits ?? []).map((item) => {
+    const table = assertSimpleSqlIdent(
+      item.table,
+      'allowedRegexpSubstringFullScans.reverseLimits.table'
+    );
+    const indexName = assertSimpleSqlIdent(
+      item.indexName,
+      `allowedRegexpSubstringFullScans.reverseLimits["${table}"].indexName`
+    );
+    if (indexName !== 'PRIMARY' && !indexName.startsWith('fg_')) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans.reverseLimits for "${table}" only allows PRIMARY or managed fg_* indexes, got "${indexName}"`
+      );
+    }
+    return { table, indexName };
+  });
+  const hashJoinTables = (raw.hashJoinTables ?? []).map((table) =>
+    assertSimpleSqlIdent(table, 'allowedRegexpSubstringFullScans.hashJoinTables')
+  );
+  return { regexpFilters, coveringIndexes, reverseLimits, hashJoinTables };
+};
+
 type NormalizedOceanBaseFullScanOptions = {
   allowedCoveringIndexes: readonly OceanBaseAllowedFullScanIndex[];
   exactCountTargets: readonly OceanBaseAllowedUnfilteredFullScan[];
   reversePaginationTargets: readonly OceanBaseAllowedUnfilteredFullScan[];
+  regexpSubstringFullScans: NormalizedRegexpSubstringFullScans | null;
   hasUnfilteredExceptionTargets: boolean;
 };
 
@@ -1391,10 +1635,14 @@ const normalizeOceanBaseFullScanOptions = (
     options?.allowedUnfilteredFullScans?.reversePagination,
     'reversePagination'
   );
+  const regexpSubstringFullScans = normalizeRegexpSubstringFullScans(
+    options?.allowedRegexpSubstringFullScans
+  );
   return {
     allowedCoveringIndexes: options?.allowedCoveringIndexes ?? [],
     exactCountTargets,
     reversePaginationTargets,
+    regexpSubstringFullScans,
     hasUnfilteredExceptionTargets:
       exactCountTargets.length > 0 || reversePaginationTargets.length > 0
   };
@@ -1421,8 +1669,17 @@ const validateOceanBasePlanFullScans = ({
     return [];
   }
 
-  const { allowedCoveringIndexes, exactCountTargets, reversePaginationTargets } = options;
-  if (allowedCoveringIndexes.length === 0 && !options.hasUnfilteredExceptionTargets) {
+  const {
+    allowedCoveringIndexes,
+    exactCountTargets,
+    reversePaginationTargets,
+    regexpSubstringFullScans
+  } = options;
+  if (
+    allowedCoveringIndexes.length === 0 &&
+    !options.hasUnfilteredExceptionTargets &&
+    regexpSubstringFullScans === null
+  ) {
     throw new Error(
       `OceanBase EXPLAIN detected TABLE FULL SCAN for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
     );
@@ -1430,6 +1687,42 @@ const validateOceanBasePlanFullScans = ({
 
   const exactCountSql = parseExactCountExceptionSql(entry.sql);
   const reversePaginationSql = parseReversePaginationExceptionSql(entry.sql);
+  let regexpWhereClause: string | null | undefined;
+  const assertRegexpSqlEligible = (): void => {
+    if (regexpSubstringFullScans === null) {
+      return;
+    }
+    if (regexpWhereClause !== undefined) {
+      return;
+    }
+    const whereClause = extractWhereClauseForRegexpCheck(entry.sql);
+    if (whereClause === null) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans requires SELECT ... WHERE REGEXP_LIKE(...) SQL, got:\n${entry.sql}\nPlan:\n${entry.plan}`
+      );
+    }
+    if (REGEXP_WHERE_ID_ANCHOR_RE.test(whereClause)) {
+      throw new Error(
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans forbids team_id/_id equality or IN anchors in WHERE for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+      );
+    }
+    for (const filter of regexpSubstringFullScans.regexpFilters) {
+      if (!hasRegexpLikeOnColumn({ whereClause, table: filter.table, column: filter.column })) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedRegexpSubstringFullScans requires WHERE REGEXP_LIKE(${filter.table}.${filter.column}, ...) for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+    }
+    regexpWhereClause = whereClause;
+  };
+  const hasRootLimitDetail = (): boolean =>
+    parsedPlan.limitOpIds.some((limitOpId) => {
+      if (limitOpId !== '0') {
+        return false;
+      }
+      const detail = extractTableFullScanDetail(parsedPlan.lines, limitOpId);
+      return detail !== null && LIMIT_DETAIL_RE.test(detail);
+    });
   const validatedFullScans: OceanBasePlanScan[] = [];
   let usedUnfilteredException = false;
 
@@ -1445,8 +1738,8 @@ const validateOceanBasePlanFullScans = ({
       return detailBlock;
     };
     const recordValidatedScan = (): void => {
-      if (targetTable !== undefined && targetIndex !== undefined) {
-        validatedFullScans.push({ table: targetTable, index: targetIndex });
+      if (targetTable !== undefined) {
+        validatedFullScans.push({ table: targetTable, index: targetIndex ?? 'PRIMARY' });
       }
     };
 
@@ -1521,6 +1814,67 @@ const validateOceanBasePlanFullScans = ({
       usedUnfilteredException = true;
       recordValidatedScan();
       continue;
+    }
+
+    if (regexpSubstringFullScans !== null && targetTable !== undefined) {
+      assertRegexpSqlEligible();
+      const isBarePrimaryScan = targetIndex === undefined || targetIndex === 'PRIMARY';
+      const isRegexpFilterTable =
+        isBarePrimaryScan &&
+        !isReverse &&
+        regexpSubstringFullScans.regexpFilters.some((item) => item.table === targetTable);
+      if (isRegexpFilterTable) {
+        recordValidatedScan();
+        continue;
+      }
+
+      const isRegexpCoveringIndex =
+        targetIndex !== undefined &&
+        regexpSubstringFullScans.coveringIndexes.some(
+          (item) => item.table === targetTable && item.indexNames.includes(targetIndex)
+        );
+      if (isRegexpCoveringIndex) {
+        const detailBlock = getDetailBlock();
+        if (!/\bis_index_back=false\b/i.test(detailBlock)) {
+          throw new Error(
+            `OceanBase EXPLAIN allowedRegexpSubstringFullScans covering index "${scanTarget}" requires is_index_back=false\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+          );
+        }
+        recordValidatedScan();
+        continue;
+      }
+
+      const isRegexpReverseLimit =
+        isReverse &&
+        regexpSubstringFullScans.reverseLimits.some(
+          (item) =>
+            item.table === targetTable &&
+            (item.indexName === 'PRIMARY' ? isBarePrimaryScan : item.indexName === targetIndex)
+        );
+      if (isRegexpReverseLimit) {
+        const detailBlock = getDetailBlock();
+        if (!LIMIT_DETAIL_RE.test(detailBlock) && !hasRootLimitDetail()) {
+          throw new Error(
+            `OceanBase EXPLAIN allowedRegexpSubstringFullScans reverse limit scan "${scanTarget}" requires limit(N) in LIMIT or scan operator details\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+          );
+        }
+        recordValidatedScan();
+        continue;
+      }
+
+      const isRegexpHashJoinTable =
+        isBarePrimaryScan &&
+        !isReverse &&
+        regexpSubstringFullScans.hashJoinTables.includes(targetTable);
+      if (isRegexpHashJoinTable) {
+        if (!parsedPlan.hasHashJoinOperator) {
+          throw new Error(
+            `OceanBase EXPLAIN allowedRegexpSubstringFullScans hashJoinTables "${scanTarget}" requires a HASH JOIN operator in the plan\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+          );
+        }
+        recordValidatedScan();
+        continue;
+      }
     }
 
     if (exactCountTargetMatched || reversePaginationTargetMatched) {
@@ -1639,7 +1993,8 @@ export const createOceanBaseExplainCapture = <TDatabase>({
       const entry: OceanBaseExplainPlanEntry = { sql: query.sql, plan };
       assertOceanBasePlanNoFullTableScan(entry, {
         allowedCoveringIndexes: options?.allowedCoveringIndexes,
-        allowedUnfilteredFullScans: options?.allowedUnfilteredFullScans
+        allowedUnfilteredFullScans: options?.allowedUnfilteredFullScans,
+        allowedRegexpSubstringFullScans: options?.allowedRegexpSubstringFullScans
       });
       results.push(entry);
     }
@@ -1687,23 +2042,30 @@ export const assertOceanBaseExplainEntries = async ({
   explainQueries,
   rules,
   label,
-  allowedUnfilteredFullScans
+  allowedUnfilteredFullScans,
+  allowedRegexpSubstringFullScans
 }: {
   captured: readonly CompiledQuery[];
   explainQueries: OceanBaseExplainCapture['explainQueries'];
   rules: readonly OceanBaseExplainPlanRule[];
   label: string;
   allowedUnfilteredFullScans?: OceanBaseAllowedUnfilteredFullScans;
+  allowedRegexpSubstringFullScans?: OceanBaseAllowedRegexpSubstringFullScans;
 }): Promise<OceanBaseExplainPlanEntry[]> => {
   if (rules.length === 0) {
     throw new Error(`Expected ${label} to declare at least one EXPLAIN rule`);
   }
   const normalizedOptions = normalizeOceanBaseFullScanOptions(
-    allowedUnfilteredFullScans === undefined ? undefined : { allowedUnfilteredFullScans }
+    allowedUnfilteredFullScans === undefined && allowedRegexpSubstringFullScans === undefined
+      ? undefined
+      : { allowedUnfilteredFullScans, allowedRegexpSubstringFullScans }
   );
   const plans = await explainQueries(
     captured,
-    normalizedOptions.hasUnfilteredExceptionTargets ? { allowedUnfilteredFullScans } : undefined
+    normalizedOptions.hasUnfilteredExceptionTargets ||
+      normalizedOptions.regexpSubstringFullScans !== null
+      ? { allowedUnfilteredFullScans, allowedRegexpSubstringFullScans }
+      : undefined
   );
   if (plans.length !== rules.length) {
     throw new Error(
@@ -1753,7 +2115,10 @@ export const assertOceanBaseExplainEntries = async ({
     const parsedPlan = parseOceanBaseExplainPlan(entry.plan);
     let actualScans: readonly OceanBasePlanScan[] = parsedPlan.scans;
     if (parsedPlan.hasUnparseableFullScan || parsedPlan.fullScanOperators.length > 0) {
-      if (!normalizedOptions.hasUnfilteredExceptionTargets) {
+      if (
+        !normalizedOptions.hasUnfilteredExceptionTargets &&
+        normalizedOptions.regexpSubstringFullScans === null
+      ) {
         throw new Error(
           `Expected ${rule.label} EXPLAIN to avoid TABLE FULL SCAN, got:\n${entry.plan}`
         );

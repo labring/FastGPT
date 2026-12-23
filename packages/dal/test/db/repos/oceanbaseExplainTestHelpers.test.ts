@@ -1360,4 +1360,217 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
       })
     ).rejects.toThrow(/avoid TABLE FULL SCAN/);
   });
+
+  it('validates allowedRegexpSubstringFullScans strictly without allowing anchored or undeclared full scans', async () => {
+    const baseSql =
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin, 'c')";
+    const regexpCoveringPlan = [
+      '|ID|OPERATOR           |NAME                    |EST.ROWS|EST.TIME(us)|',
+      '|0 |SCALAR GROUP BY    |                        |1       |7           |',
+      '|1 |└─MERGE JOIN       |                        |2       |7           |',
+      '|2 |  ├─TABLE FULL SCAN|t                       |1       |4           |',
+      '|3 |  └─TABLE FULL SCAN|a(fg_app_team_update_id)|45      |3           |',
+      '3 - output([a.team_id]), is_index_back=false'
+    ].join('\n');
+
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: baseSql, plan: regexpCoveringPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 't', column: 'name' }],
+            coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+          }
+        }
+      )
+    ).not.toThrow();
+
+    // 带 team_id / _id 锚点（含 base.ts 绑定原语、子查询 LIMIT/WHERE 干扰）或缺 REGEXP_LIKE 均必须拒绝
+    for (const badSql of [
+      `${baseSql} and \`t\`.\`_id\` = ?`,
+      `${baseSql} and \`a\`.\`team_id\` in (?, ?)`,
+      `${baseSql} and \`t\`.\`team_id\` = CONVERT(X'3132' USING utf8mb4) COLLATE utf8mb4_bin`,
+      `${baseSql} and CAST(\`t\`.\`team_id\` AS BINARY) = X'3132'`,
+      `${baseSql} and \`t\`.\`team_id\` <=> ?`,
+      `${baseSql} and \`t\`.\`team_id\` = UNHEX(?)`,
+      `${baseSql} and EXISTS (select 1 from \`apps\` as \`x\` limit 1) and \`t\`.\`team_id\` = ?`,
+      `select (select 1 from \`apps\` as \`x\` where \`x\`.\`team_id\` = \`t\`.\`_id\` limit 1) from \`teams\` as \`t\` inner join \`apps\` as \`a\` on \`a\`.\`team_id\` = \`t\`.\`_id\` where REGEXP_LIKE(\`t\`.\`name\`, ?, 'c') and \`t\`.\`team_id\` = ?`,
+      `with cte as (select 1) ${baseSql}`,
+      `${baseSql} union ${baseSql}`,
+      'select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where `t`.`name` = ?'
+    ]) {
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(
+          { sql: badSql, plan: regexpCoveringPlan },
+          {
+            allowedRegexpSubstringFullScans: {
+              regexpFilters: [{ table: 't', column: 'name' }],
+              coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+            }
+          }
+        )
+      ).toThrow(/allowedRegexpSubstringFullScans/);
+    }
+
+    // 覆盖索引回表、未登记表与非 fg_* 索引均拒绝
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: baseSql,
+          plan: regexpCoveringPlan.replace('is_index_back=false', 'is_index_back=true')
+        },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 't', column: 'name' }],
+            coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+          }
+        }
+      )
+    ).toThrow(/is_index_back=false/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: baseSql,
+          plan: [
+            '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
+            '|0 |NESTED-LOOP JOIN|    |2       |7           |',
+            '|1 |├─TABLE FULL SCAN|t  |1       |4           |',
+            '|2 |└─TABLE FULL SCAN|a  |45      |3           |'
+          ].join('\n')
+        },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 't', column: 'name' }],
+            coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+          }
+        }
+      )
+    ).toThrow(/disallowed TABLE FULL SCAN on "a"/);
+
+    // `a(Reverse)` 裸主键逆序扫描应解析为 table='a', indexName=undefined, isReverse=true 并要求 limit(N)
+    const reverseLimitSql =
+      "select `a`.`_id` from `users` as `u` inner join `apps` as `a` on `a`.`team_id` = `u`.`_id` where REGEXP_LIKE(`u`.`username`, ?, 'c') order by `a`.`_id` desc limit ?";
+    const reverseLimitPlan = [
+      '|ID|OPERATOR             |NAME      |EST.ROWS|EST.TIME(us)|',
+      '|0 |LIMIT                |          |10      |846         |',
+      '|1 |└─NESTED-LOOP JOIN   |          |10      |846         |',
+      '|2 |  ├─TABLE FULL SCAN  |a(Reverse)|19      |245         |',
+      '|3 |  └─TABLE GET        |u         |1       |16          |',
+      '0 - output([a._id]), limit(10), offset(0)',
+      '2 - output([a._id]), is_index_back=false'
+    ].join('\n');
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: reverseLimitSql, plan: reverseLimitPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            reverseLimits: [{ table: 'a', indexName: 'PRIMARY' }]
+          }
+        }
+      )
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: reverseLimitSql,
+          plan: reverseLimitPlan
+            .replace('|0 |LIMIT                |          |10      |846         |\n', '')
+            .replace('0 - output([a._id]), limit(10), offset(0)\n', '')
+        },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            reverseLimits: [{ table: 'a', indexName: 'PRIMARY' }]
+          }
+        }
+      )
+    ).toThrow(/requires limit\(N\)/);
+    // 仅有非根（如子查询）LIMIT 算子时不得放行外层 Reverse 全扫
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        {
+          sql: reverseLimitSql,
+          plan:
+            reverseLimitPlan
+              .replace(
+                '|0 |LIMIT                |          |10      |846         |',
+                '|0 |NESTED-LOOP JOIN     |          |10      |846         |'
+              )
+              .replace('0 - output([a._id]), limit(10), offset(0)', '0 - output([a._id])')
+              .replace(
+                '|3 |  └─TABLE GET        |u         |1       |16          |',
+                '|3 |  └─LIMIT            |          |1       |16          |'
+              ) + '\n3 - output([u._id]), limit(1), offset(0)'
+        },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            reverseLimits: [{ table: 'a', indexName: 'PRIMARY' }]
+          }
+        }
+      )
+    ).toThrow(/requires limit\(N\)/);
+
+    // hashJoinTables 仅在计划树实际存在 HASH JOIN 时放行，否则拒绝
+    const hashJoinSql =
+      "select `s`.`_id` from `users` as `u` inner join `team_subscriptions` as `s` on `s`.`team_id` = `u`.`_id` where REGEXP_LIKE(`u`.`username`, ?, 'c')";
+    const hashJoinPlan = [
+      '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN       |    |22      |514         |',
+      '|1 |├─TABLE FULL SCAN|u  |22      |432         |',
+      '|2 |└─TABLE FULL SCAN|s  |42      |26          |'
+    ].join('\n');
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: hashJoinSql, plan: hashJoinPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            hashJoinTables: ['s']
+          }
+        }
+      )
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: hashJoinSql, plan: hashJoinPlan.replace('HASH JOIN', 'NESTED-LOOP JOIN') },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            hashJoinTables: ['s']
+          }
+        }
+      )
+    ).toThrow(/requires a HASH JOIN operator/);
+
+    // 配置校验 fail-closed：非空子列表但缺失 regexpFilters / 非 fg_* 索引 / 非法标识符
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: baseSql, plan: regexpCoveringPlan },
+        { allowedRegexpSubstringFullScans: { regexpFilters: [], hashJoinTables: ['s'] } }
+      )
+    ).toThrow(/requires at least one regexpFilters entry/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: baseSql, plan: regexpCoveringPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 't', column: 'name' }],
+            coveringIndexes: [{ table: 'a', indexNames: ['PRIMARY'] }]
+          }
+        }
+      )
+    ).toThrow(/only allows managed fg_\* secondary indexes/);
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: baseSql, plan: regexpCoveringPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 't;drop', column: 'name' }]
+          }
+        }
+      )
+    ).toThrow(/must be a simple identifier/);
+  });
 });

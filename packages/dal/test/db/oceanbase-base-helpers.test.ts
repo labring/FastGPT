@@ -3166,4 +3166,98 @@ describe('@fastgpt/dal/db/oceanbase/base live OceanBase primitives', () => {
     ).toBe(1);
     expect(orderedQueries[0]!.sql).toMatch(/ORDER BY\s+`status`\s+ASC,\s*`_id`\s+ASC/i);
   });
+
+  it('parseOptionalEntityId and runPagedCountAndSelect normalize optional IDs and short-circuit empty/overflow pages', async () => {
+    const mock = createMockOceanBaseKysely(() => ({ rows: [] }));
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/mock',
+      oceanBaseExecutorResolver: () => mock.db
+    });
+    const repo = new TestHelperOceanBaseRepository(runtime);
+    const parseOptionalEntityId = (value?: string) =>
+      (
+        Reflect.get(repo, 'parseOptionalEntityId') as (
+          id?: string
+        ) => { valid: true; id?: string } | { valid: false }
+      ).call(repo, value);
+    const runPagedCountAndSelect = <TRow>(params: {
+      countQuery: () => Promise<{ count: string | number | bigint } | undefined>;
+      buildPageQuery: (page: { offset: number; limit: number }) => Promise<TRow[]>;
+      offset: number;
+      limit: number;
+      defaultLimit?: number;
+      maxLimit?: number;
+    }) =>
+      (
+        Reflect.get(repo, 'runPagedCountAndSelect') as (input: typeof params) => Promise<{
+          rows: TRow[];
+          total: number;
+        }>
+      ).call(repo, params);
+
+    expect(parseOptionalEntityId(undefined)).toEqual({ valid: true });
+    expect(parseOptionalEntityId('507F1F77BCF86CD799439011')).toEqual({
+      valid: true,
+      id: '507f1f77bcf86cd799439011'
+    });
+    expect(parseOptionalEntityId('')).toEqual({ valid: false });
+    expect(parseOptionalEntityId('not-an-id')).toEqual({ valid: false });
+
+    const pageSpy = vi.fn(async (page: { offset: number; limit: number }) => [page]);
+    expect(
+      await runPagedCountAndSelect({
+        countQuery: async () => ({ count: '0' }),
+        buildPageQuery: pageSpy,
+        offset: 0,
+        limit: 10
+      })
+    ).toEqual({ rows: [], total: 0 });
+    expect(
+      await runPagedCountAndSelect({
+        countQuery: async () => ({ count: 2n }),
+        buildPageQuery: pageSpy,
+        offset: 2,
+        limit: 10
+      })
+    ).toEqual({ rows: [], total: 2 });
+    expect(
+      await runPagedCountAndSelect({
+        countQuery: async () => ({ count: String(Number.MAX_SAFE_INTEGER) }),
+        buildPageQuery: pageSpy,
+        offset: Number.MAX_SAFE_INTEGER - 5,
+        limit: 20
+      })
+    ).toEqual({ rows: [], total: Number.MAX_SAFE_INTEGER });
+    expect(pageSpy).not.toHaveBeenCalled();
+
+    expect(
+      await runPagedCountAndSelect({
+        countQuery: async () => ({ count: '25' }),
+        buildPageQuery: pageSpy,
+        offset: -5,
+        limit: Number.NaN
+      })
+    ).toEqual({ rows: [{ offset: 0, limit: 20 }], total: 25 });
+    expect(pageSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runPagedCountAndSelect({
+        countQuery: async () => ({ count: '1' }),
+        buildPageQuery: pageSpy,
+        offset: 0,
+        limit: 10,
+        defaultLimit: 20,
+        maxLimit: 10
+      })
+    ).rejects.toThrow(RangeError);
+    await expect(
+      runPagedCountAndSelect({
+        countQuery: async () => ({ count: 'bad-count' }),
+        buildPageQuery: pageSpy,
+        offset: 0,
+        limit: 10
+      })
+    ).rejects.toThrow(RangeError);
+  });
 });

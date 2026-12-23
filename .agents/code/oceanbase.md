@@ -197,10 +197,15 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
    - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁子表 0 行噪声）；
    - 用**真实已写入数据**覆盖全部核心读写删及第 2 页 keyset `OR` 游标 / 跨双唯一索引 `OR` / `EXISTS` 子查询 / 管理分页分支（禁查 0 行空跑）；
    - 断言**显式拒绝 `TABLE FULL SCAN`**（禁宽松正则放行）并核对命中预期 `fg_*` / `PRIMARY` 索引。
-   - **固化窄例外（仅以下两类，且须经 `@fastgpt/dal/testing` 的 `allowedUnfilteredFullScans` 显式声明目标表启用）**：
-     1. **无筛选精确 `COUNT(*)` 覆盖索引下推**：无 `WHERE`/`GROUP BY`/`JOIN` 单表 `SELECT COUNT(*) FROM <table>`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN` 且详情同时含 `is_index_back=false` 与 `pushdown_aggregation([T_FUN_COUNT(*)])`、无 `SORT`；
-     2. **无筛选稳定逆序分页**：无 `WHERE` 单表 `ORDER BY <col1> DESC [, ...], _id DESC LIMIT n [OFFSET m]`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN table(index,Reverse)` 且详情含 `limit(N)`、无 `SORT`。
-     - 任何带 `WHERE` 过滤查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的扫描仍一律拒绝 `TABLE FULL SCAN`。
+   - **固化窄例外（仅以下两类无筛选例外 + 一类经维护者拍板的无索引子串管理检索例外，须经 `@fastgpt/dal/testing` 显式声明目标表启用）**：
+     1. **无筛选精确 `COUNT(*)` 覆盖索引下推**（`allowedUnfilteredFullScans.exactCount`）：无 `WHERE`/`GROUP BY`/`JOIN` 单表 `SELECT COUNT(*) FROM <table>`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN` 且详情同时含 `is_index_back=false` 与 `pushdown_aggregation([T_FUN_COUNT(*)])`、无 `SORT`；
+     2. **无筛选稳定逆序分页**（`allowedUnfilteredFullScans.reversePagination`）：无 `WHERE` 单表 `ORDER BY <col1> DESC [, ...], _id DESC LIMIT n [OFFSET m]`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN table(index,Reverse)` 且详情含 `limit(N)`、无 `SORT`；
+     3. **无 `teamId`/`_id` 锚点的管理检索无索引 `REGEXP_LIKE` 子串过滤**（`allowedRegexpSubstringFullScans`，与 Mongo `COLLSCAN` 同源，维护者在 `FastGPT#9238` 拍板方案 A）：仅当 `WHERE` 实际含声明列的 `REGEXP_LIKE(<table>.<col>, ...)` 且**不含** `team_id` / `_id` 等值或 `IN` 锚点时启用（须逐条 SQL 独立传入并经 `assertOceanBaseExplainEntries` 双向核验扫描算子）：
+        - `regexpFilters`：允许无索引文本过滤基表裸表全扫（如 `teams.name`、`users.username`、`bill_invoices.team_name`）；
+        - `coveringIndexes`：允许关联表显式登记的 `fg_*` 覆盖二级索引扫描（须 `is_index_back=false`）；
+        - `reverseLimits`：允许无筛选联表逆序 `LIMIT` 驱动扫描（须 `Reverse` 且根 `LIMIT` 算子或本算子详情含 `limit(N)`，仅接受 `'PRIMARY'` 或显式 `fg_*` 索引）；
+        - `hashJoinTables`：允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（计划树须含 `HASH [LEFT|RIGHT|FULL] [OUTER] JOIN`）。
+     - 除上述显式声明的窄例外外，任何带 `WHERE` 过滤查询、带 `team_id`/`_id` 锚点的查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的无筛选扫描仍一律拒绝 `TABLE FULL SCAN`。
 3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），按[对抗用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检适用项。
 
 ### 5.2 审查触发条件、一审输出与二审分工

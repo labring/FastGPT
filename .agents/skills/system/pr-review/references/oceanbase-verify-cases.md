@@ -57,7 +57,7 @@
 
 | 编号 | 用例名称 | 触发信号（Diff 扫描） | 历史漏审根因 | SeekDB 实库探测做法与通过红线 |
 | --- | --- | --- | --- | --- |
-| **Case E/F** | 全量 SQL `EXPLAIN`（四红线防弱断言/零噪声/漏域）+ ER 子表 `1062` 归因 + 方言收尾 | 所有 OB PR 常驻必查 | ① 多域 PR 中部分域只有 Mongo `explain` 漏写 SeekDB `EXPLAIN`；② `EXPLAIN` 正则写宽放行 `TABLE FULL SCAN`，或以「小表」豁免公网/key 点查；③ ER 子表 `ANALYZE TABLE` 前写入 0 行噪声导致计划失真；④ 查询 0 行状态导致第 2 页 keyset `OR` 游标分支从未编译验证；⑤ `EXISTS` 子查询漏下推外层时间过滤；⑥ ER 子表冲突漏传 `{ table }` 或覆写驱动证据；⑦ 同事务全适配后遗留 `{ dialect: 'mongo' }` 或静态 `*_TX_REPOS` 脏项 | ① 逐域引用 T5 实测计划，按统一规范 §5.1 检查噪声、分支、预期索引与全扫例外，并核对 `EXISTS` 时间/租户谓词下推。② 每个含唯一约束的 ER 子表实测冲突，断言 `error.table === SubTableName` 且 `error.constraint` 精确匹配实际 DDL 约束（复合主键断言 `'PRIMARY'`，命名唯一键断言 `fg_*`，严禁抹除驱动证据）；③ 核验同事务全适配后无遗留 `{ dialect: 'mongo' }` 及过时 `*_TX_REPOS`，且 `table.ts` 与 `migrations/registry.ts` 建表一致。 |
+| **Case E/F** | 全量 SQL `EXPLAIN`（四红线防弱断言/零噪声/漏域）+ ER 子表 `1062` 归因 + 方言收尾 | 所有 OB PR 常驻必查 | ① 多域 PR 中部分域只有 Mongo `explain` 漏写 SeekDB `EXPLAIN`；② `EXPLAIN` 正则写宽放行 `TABLE FULL SCAN`（含在管理端无 `teamId` `REGEXP_LIKE` 检索中手写宽松循环跳过 `assertOceanBaseExplainEntries`），或以「小表」豁免公网/key 点查；③ ER 子表 `ANALYZE TABLE` 前写入 0 行噪声导致计划失真；④ 查询 0 行状态导致第 2 页 keyset `OR` 游标分支从未编译验证；⑤ `EXISTS` 子查询漏下推外层时间过滤；⑥ ER 子表冲突漏传 `{ table }` 或覆写驱动证据；⑦ 同事务全适配后遗留 `{ dialect: 'mongo' }` 或静态 `*_TX_REPOS` 脏项 | ① 逐域引用 T5 实测计划，按统一规范 §5.1 检查噪声、分支、预期索引与全扫例外，并核对 `EXISTS` 时间/租户谓词下推。涉及无 `teamId`/`_id` 锚点的无索引子串 `REGEXP_LIKE` 管理检索（与 Mongo `COLLSCAN` 同源，维护者拍板方案 A）时，须逐条 SQL 并入 `assertOceanBaseExplainEntries` 并经 `allowedRegexpSubstringFullScans` 显式白名单核验（禁止泛放行全扫或放松任何带 `teamId`/`_id` 分支）。② 每个含唯一约束的 ER 子表实测冲突，断言 `error.table === SubTableName` 且 `error.constraint` 精确匹配实际 DDL 约束（复合主键断言 `'PRIMARY'`，命名唯一键断言 `fg_*`，严禁抹除驱动证据）；③ 核验同事务全适配后无遗留 `{ dialect: 'mongo' }` 及过时 `*_TX_REPOS`，且 `table.ts` 与 `migrations/registry.ts` 建表一致。 |
 
 ---
 
