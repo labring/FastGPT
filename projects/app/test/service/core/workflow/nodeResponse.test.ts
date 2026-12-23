@@ -186,6 +186,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'node-1',
+            nodeId: 'node-1',
+            moduleName: 'AI Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             errorText: 'Different error'
           }
@@ -200,6 +202,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'llm-node',
+            nodeId: 'llm-node',
+            moduleName: 'AI Chat',
             moduleType: FlowNodeTypeEnum.chatNode,
             error: { message: 'OpenAI API key expired' }
           }
@@ -214,6 +218,8 @@ describe('getWorkflowFinalResponseError', () => {
         finalResponseData: [
           {
             id: 'sandbox-tool-node',
+            nodeId: 'sandbox-tool-node',
+            moduleName: 'Tool',
             moduleType: FlowNodeTypeEnum.tool,
             errorText: 'Tool error: file not found'
           }

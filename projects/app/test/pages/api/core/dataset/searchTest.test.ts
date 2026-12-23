@@ -56,9 +56,8 @@ describe('legacy searchTest HTTP boundary', () => {
         similarity: 0
       };
     });
-    await handler(request({ datasetId: id, text: 'q' }), { setHeader } as Parameters<
-      typeof handler
-    >[1]);
+    const res: Partial<Parameters<typeof handler>[1]> = { setHeader };
+    await handler(request({ datasetId: id, text: 'q' }), res as Parameters<typeof handler>[1]);
     expect(setHeader.mock.calls).toEqual([
       ['X-RateLimit-Limit', 100],
       ['X-RateLimit-Remaining', 99],

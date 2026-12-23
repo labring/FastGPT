@@ -248,42 +248,44 @@ describe('filterPublicNodeResponseData', () => {
 
   it('should recursively filter childrenResponses', () => {
     const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: 'agent',
-        nodeId: 'agent-node',
-        moduleName: 'Agent',
-        moduleType: FlowNodeTypeEnum.agent,
-        childTotalPoints: 2,
-        childResponseCount: 1,
-        childrenResponses: [
-          {
-            id: 'dataset',
-            parentId: 'agent',
-            nodeId: 'dataset-node',
-            moduleName: 'Dataset Search',
-            moduleType: FlowNodeTypeEnum.datasetSearchNode,
-            quoteList: [
-              {
-                id: 'quote-1',
-                q: 'private question',
-                a: 'private answer',
-                datasetId: 'dataset-1',
-                collectionId: 'collection-1',
-                sourceName: 'source',
-                chunkIndex: 0,
-                score: []
-              }
-            ]
-          },
-          {
-            id: 'hidden',
-            nodeId: 'hidden-node',
-            moduleName: 'Hidden',
-            moduleType: FlowNodeTypeEnum.chatNode,
-            textOutput: 'hidden'
-          }
-        ]
-      }
+      Object.assign(
+        {
+          id: 'agent',
+          nodeId: 'agent-node',
+          moduleName: 'Agent',
+          moduleType: FlowNodeTypeEnum.agent,
+          childResponseCount: 1,
+          childrenResponses: [
+            {
+              id: 'dataset',
+              parentId: 'agent',
+              nodeId: 'dataset-node',
+              moduleName: 'Dataset Search',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              quoteList: [
+                {
+                  id: 'quote-1',
+                  q: 'private question',
+                  a: 'private answer',
+                  datasetId: 'dataset-1',
+                  collectionId: 'collection-1',
+                  sourceName: 'source',
+                  chunkIndex: 0,
+                  score: []
+                }
+              ]
+            },
+            {
+              id: 'hidden',
+              nodeId: 'hidden-node',
+              moduleName: 'Hidden',
+              moduleType: FlowNodeTypeEnum.chatNode,
+              textOutput: 'hidden'
+            }
+          ]
+        },
+        { childTotalPoints: 2 }
+      )
     ];
 
     const result = filterPublicNodeResponseData({
@@ -1032,6 +1034,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         {
           id: 'sandbox-tool',
+          nodeId: 'sandbox-tool',
           moduleName: '虚拟机/列出目录',
           moduleType: FlowNodeTypeEnum.tool,
           errorText: 'File not found'
@@ -1045,6 +1048,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         {
           id: 'catch-node',
+          nodeId: 'catch-node',
           moduleName: 'HTTP 请求',
           moduleType: FlowNodeTypeEnum.httpRequest468,
           errorText: 'Network timeout',
@@ -1057,6 +1061,7 @@ describe('findFailedResponseNode', () => {
   it('returns root node error when present', () => {
     const rootNode: ChatHistoryItemResType = {
       id: 'root-llm',
+      nodeId: 'root-llm',
       moduleName: '主模型',
       moduleType: FlowNodeTypeEnum.chatNode,
       errorText: 'Quota exhausted'
@@ -1068,6 +1073,7 @@ describe('findFailedResponseNode', () => {
   it('returns root toolCall node error when toolCall failed', () => {
     const toolCallNode: ChatHistoryItemResType = {
       id: 'root-tool-call',
+      nodeId: 'root-tool-call',
       moduleName: '工具调用',
       moduleType: FlowNodeTypeEnum.toolCall,
       errorText: 'Sandbox capacity exceeded'
@@ -1079,12 +1085,14 @@ describe('findFailedResponseNode', () => {
   it('prefers root node error over child node error', () => {
     const rootNode: ChatHistoryItemResType = {
       id: 'loop-run',
+      nodeId: 'loop-run',
       moduleName: '循环节点',
       moduleType: FlowNodeTypeEnum.loopRun,
       errorText: 'Loop failed'
     };
     const childNode: ChatHistoryItemResType = {
       id: 'child-step',
+      nodeId: 'child-step',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'loop-run',
@@ -1097,6 +1105,7 @@ describe('findFailedResponseNode', () => {
   it('falls back to orphan child node error when parent container crashed before writing nodeResponse', () => {
     const orphanChild: ChatHistoryItemResType = {
       id: 'orphan-code',
+      nodeId: 'orphan-code',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'crashed-container',
@@ -1109,6 +1118,7 @@ describe('findFailedResponseNode', () => {
   it('returns standalone canvas pluginModule error', () => {
     const pluginNode: ChatHistoryItemResType = {
       id: 'canvas-plugin',
+      nodeId: 'canvas-plugin',
       moduleName: '工作流插件',
       moduleType: FlowNodeTypeEnum.pluginModule,
       toolInput: { text: 'test' },
@@ -1121,11 +1131,13 @@ describe('findFailedResponseNode', () => {
   it('does not promote child node error when parent container is present and succeeded', () => {
     const parentNode: ChatHistoryItemResType = {
       id: 'parent-container',
+      nodeId: 'parent-container',
       moduleName: '循环容器',
       moduleType: FlowNodeTypeEnum.loopRun
     };
     const childNode: ChatHistoryItemResType = {
       id: 'child-step',
+      nodeId: 'child-step',
       parentId: 'parent-container',
       moduleName: '子节点',
       moduleType: FlowNodeTypeEnum.code,
