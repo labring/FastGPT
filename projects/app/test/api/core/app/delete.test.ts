@@ -76,8 +76,8 @@ import {
   MAX_SYNC_DELETE_AFFECTED_ROWS,
   SyncDeleteLimitExceededError
 } from '@fastgpt/service/core/app/syncDeleteLimit';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import * as dbTransaction from '@fastgpt/dal/db/transaction';
 import type { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import {
   restoreMongoRuntime,
@@ -529,7 +529,7 @@ describe('App Delete API Integration', () => {
     expect(result.error).toBe('appUnExist');
   });
 
-  it('rejects deleteApp before callback in OceanBase+fallbackMongo hybrid mode and completes normally after restoring Mongo mode', async () => {
+  it('executes deleteApp inside OceanBase transaction in OceanBase+fallbackMongo hybrid mode without touching Mongo, and completes normally after restoring Mongo mode', async () => {
     const teamId = String(rootUser.teamId);
     const tmbId = String(rootUser.tmbId);
     const testApp = await insertAppDoc({
@@ -648,27 +648,51 @@ describe('App Delete API Integration', () => {
       inited: 1,
       delete_time: null
     };
-    // 复用共享混库夹具处理 5 张鉴权表；mockObHandler 仅放行已迁入 OceanBase 的 apps 主键与直接子节点 SELECT，拒绝任何其他读写。
+    // 复用共享混库夹具处理 5 张鉴权表；DELETE_APP_TX_REPOS 全部仓储已迁入 OceanBase，验证完整删除事务走 OceanBase 且不触碰 Mongo。
+    const obQueries: string[] = [];
     const mockObHandler: Parameters<typeof createMockOceanBaseKysely>[0] = (query) => {
+      obQueries.push(query.sql);
       const lowerSql = query.sql.trim().toLowerCase();
-      if (!lowerSql.startsWith('select')) {
-        throw new Error(`Unexpected OceanBase write during hybrid reject test: ${query.sql}`);
-      }
-      if (lowerSql.includes('`apps`')) {
-        const whereClause = lowerSql.split(' where ')[1] ?? '';
-        // AppRepoToken 已迁入 OceanBase；authApp 与 findAppAndAllChildren 在进入事务前先读取 apps。
-        if (whereClause.includes('`parent_id`')) {
-          return { rows: [] };
+      if (lowerSql.startsWith('select')) {
+        if (lowerSql.includes('count(')) {
+          return {
+            rows: [
+              {
+                cnt: '0',
+                count: '0',
+                total: '0',
+                app_key_count: '0',
+                app_key_tag_count: '0',
+                favourite_count: '0',
+                favourite_tag_count: '0',
+                setting_count: '0',
+                quick_app_count: '0',
+                key_count: '0',
+                app_ref_count: '0'
+              }
+            ]
+          };
         }
-        if (whereClause.includes('`_id`')) {
-          return { rows: [mockAppRow] };
+        if (lowerSql.includes('from `apps`')) {
+          const whereClause = lowerSql.split(' where ')[1] ?? '';
+          if (whereClause.includes('`parent_id`') || whereClause.includes('`type`')) {
+            return { rows: [] };
+          }
+          if (whereClause.includes('`_id`')) {
+            return { rows: [mockAppRow] };
+          }
         }
+        return { rows: [] };
       }
-      throw new Error(`Unexpected OceanBase read during hybrid reject test: ${query.sql}`);
+      return {
+        rows: [],
+        numAffectedRows: 1n,
+        numUpdatedRows: 1n,
+        numChangedRows: 1n,
+        numDeletedRows: 1n
+      };
     };
-    const obTxSpy = vi.fn(async () => {
-      throw new Error('Unexpected OceanBase transaction during hybrid reject test');
-    });
+    const txSpy = vi.spyOn(dbTransaction, 'runInTransaction');
     const mongoStartSessionSpy = vi.spyOn(connectionMongo, 'startSession');
 
     try {
@@ -677,17 +701,26 @@ describe('App Delete API Integration', () => {
           expect(getDbRuntime().dialect).toBe('oceanbase');
           expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-          const deleteAttempt = deleteApp({ req, appId });
-          await expect(deleteAttempt).rejects.toThrow(DbConfigurationError);
-          await expect(deleteAttempt).rejects.toThrow(
-            /Cannot mix oceanbase-capable and mongo-only repositories in a single transaction/
+          const obDeletedIds = await deleteApp({ req, appId });
+          expect(obDeletedIds).toEqual([appId]);
+
+          expect(txSpy).toHaveBeenCalledTimes(1);
+          expect(txSpy.mock.calls[0]?.[1]?.timeoutScope).not.toBe('commit');
+          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
+          expect(
+            obQueries.some((sqlText) => /update\s+`apps`\s+set\s+`delete_time`/i.test(sqlText))
+          ).toBe(true);
+          expect(obQueries.some((sqlText) => /delete\s+from\s+`outlinks`/i.test(sqlText))).toBe(
+            true
+          );
+          expect(mockQueue.add).toHaveBeenCalledTimes(1);
+          expect(mockQueue.add).toHaveBeenCalledWith(
+            'delete_app',
+            { teamId, appId },
+            { jobId: `${teamId}-${appId}`, delay: 1000 }
           );
 
-          expect(obTxSpy).not.toHaveBeenCalled();
-          expect(mongoStartSessionSpy).not.toHaveBeenCalled();
-          expect(mockQueue.add).not.toHaveBeenCalled();
-
-          // 混合模式拒绝发生在事务回调开启前，Mongo 侧零写入。
+          // 混合模式下删除事务全程运行在 OceanBase 侧，Mongo 侧测试文档零修改。
           expect((await findOneAppDoc({ _id: testApp._id }))?.deleteTime).toBeNull();
           expect(await countOutLinksByAppId(testApp._id)).toBe(1);
           expect(await countOpenApiDocs({ appId })).toBe(1);
@@ -697,10 +730,11 @@ describe('App Delete API Integration', () => {
           seededPermissionRows: [appPermissionRow],
           owner: { userId: rootUser.userId, teamId, tmbId },
           ownerOptions: { memberName: 'Root', teamName: 'Root Team', username: 'root' },
-          transactionRunner: obTxSpy,
           mockObHandler
         }
       );
+
+      vi.mocked(mockQueue.add).mockClear();
 
       // 切回 Mongo 模式后，先核实双引擎仓储中原本的 Mongo 测试数据同样未被修改，再验证完整删除流程正常通过。
       expect(await chatFavouriteAppRepo.listAppIdsByTeam({ teamId })).toContain(appId);
@@ -732,6 +766,7 @@ describe('App Delete API Integration', () => {
         { jobId: `${teamId}-${appId}`, delay: 1000 }
       );
     } finally {
+      txSpy.mockRestore();
       mongoStartSessionSpy.mockRestore();
       await deleteOneAppDoc({ _id: testApp._id });
       await outLinkRepo.deleteByTeamAndApps({ teamId, appIds: [appId] });

@@ -74,7 +74,7 @@ export const deleteApp = async ({
         await addAppDeleteJob({ teamId, appId });
       });
     },
-    { repos: DELETE_APP_TX_REPOS, timeoutScope: 'commit' }
+    { repos: DELETE_APP_TX_REPOS }
   );
 
   addAuditLog({
