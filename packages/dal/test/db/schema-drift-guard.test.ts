@@ -36,11 +36,7 @@ const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
  * - 过渡期放宽非 DAL 业务 PR 新增物理表/只读视图（由 `inspectOceanBaseCoverage` 默认 `requireNewReposOceanBase = false` 控制），
  *   新增纯 Mongo-only 仓储无需同步补 OceanBase 实现，也无需修改本白名单，待全量 OceanBase 改造收口后切回 `true` 统一补齐。
  */
-const PENDING_OCEANBASE_REPOS = new Set([
-  'datasetParseChunk',
-  'datasetTrainingError',
-  'evaluationRecovery'
-]);
+const PENDING_OCEANBASE_REPOS = new Set(['datasetParseChunk']);
 
 describe('CI schema & registry guardrails (Main OSS)', () => {
   afterEach(async () => {

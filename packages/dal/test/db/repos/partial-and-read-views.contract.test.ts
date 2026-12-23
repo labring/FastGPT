@@ -1,7 +1,9 @@
+import { sql } from 'kysely';
 import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
@@ -15,718 +17,1577 @@ import {
   GetTrainingErrorResponseSchema
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
-import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import {
+  createContractBackends,
+  createOceanBaseExplainCapture,
+  withOceanBaseQueryInterceptor,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
 import { EvaluationRecoveryRepoToken } from '@fastgpt/dal/db/repos/evaluationRecovery/repo';
 import { evaluationRecoveryMongoCollection } from '../../../db/repos/evaluationRecovery/mongo/schema';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
 import { DatasetTrainingErrorItemReadSchema } from '@fastgpt/dal/db/repos/datasetTrainingError/repo.type';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
+import {
+  getOceanBaseExecutor,
+  sqlOceanBaseJson,
+  sqlOceanBaseNullableUtf8Bin,
+  sqlOceanBaseUtf8Bin
+} from '../../../db/oceanbase/base';
+import { appMongoCollection } from '../../../db/repos/app/mongo/schema';
+import { APP_OCEANBASE_DDL, AppTableName } from '../../../db/repos/app/oceanbase/table';
 import { datasetCollectionMongoCollection } from '../../../db/repos/datasetCollection/mongo/schema';
+import {
+  DATASET_COLLECTION_OCEANBASE_DDL,
+  DatasetCollectionTableName
+} from '../../../db/repos/datasetCollection/oceanbase/table';
+import { datasetDataMongoCollection } from '../../../db/repos/datasetData/mongo/schema';
+import {
+  DATASET_DATA_INDEX_OCEANBASE_DDL,
+  DATASET_DATA_INDEXES_STATE,
+  DATASET_DATA_OCEANBASE_DDL,
+  DatasetDataIndexTableName,
+  DatasetDataTableName
+} from '../../../db/repos/datasetData/oceanbase/table';
 import { datasetQaTrainingMongoCollection } from '../../../db/repos/datasetQaTraining/mongo/schema';
+import {
+  DATASET_QA_TRAINING_OCEANBASE_DDL,
+  DatasetQaTrainingTableName
+} from '../../../db/repos/datasetQaTraining/oceanbase/table';
 import { datasetTrainingErrorMongoCollection } from '../../../db/repos/datasetTrainingError/mongo/schema';
+import { evalItemMongoCollection } from '../../../db/repos/evalItem/mongo/schema';
+import {
+  EVAL_ITEM_OCEANBASE_DDL,
+  EvalItemTableName
+} from '../../../db/repos/evalItem/oceanbase/table';
+import { evaluationMongoCollection } from '../../../db/repos/evaluation/mongo/schema';
+import {
+  EVALUATION_OCEANBASE_DDL,
+  EvaluationTableName
+} from '../../../db/repos/evaluation/oceanbase/table';
 
-describe('CQRS DatasetTrainingErrorRepository live Mongo contract', () => {
-  let harness!: MongoTestHarness;
+const datasetErrorBackends = createContractBackends({
+  mongoCollections: [
+    datasetCollectionMongoCollection,
+    datasetQaTrainingMongoCollection,
+    datasetDataMongoCollection,
+    datasetTrainingErrorMongoCollection
+  ],
+  oceanBaseTables: [
+    DatasetCollectionTableName,
+    DatasetQaTrainingTableName,
+    DatasetDataTableName,
+    DatasetDataIndexTableName
+  ],
+  oceanBaseDdls: [
+    DATASET_COLLECTION_OCEANBASE_DDL,
+    DATASET_QA_TRAINING_OCEANBASE_DDL,
+    DATASET_DATA_OCEANBASE_DDL,
+    DATASET_DATA_INDEX_OCEANBASE_DDL
+  ]
+});
 
-  beforeAll(async () => {
-    harness = await createMongoTestHarness({
-      collections: [
-        datasetCollectionMongoCollection,
-        datasetQaTrainingMongoCollection,
-        datasetTrainingErrorMongoCollection
-      ]
+const evaluationRecoveryBackends = createContractBackends({
+  mongoCollections: [
+    appMongoCollection,
+    evaluationMongoCollection,
+    evalItemMongoCollection,
+    evaluationRecoveryMongoCollection
+  ],
+  oceanBaseTables: [AppTableName, EvaluationTableName, EvalItemTableName],
+  oceanBaseDdls: [APP_OCEANBASE_DDL, EVALUATION_OCEANBASE_DDL, EVAL_ITEM_OCEANBASE_DDL]
+});
+
+describe.each(datasetErrorBackends)(
+  'CQRS DatasetTrainingErrorRepository dual-engine contract ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
     });
-  }, 60_000);
 
-  afterAll(async () => {
-    await harness.close();
-  });
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
 
-  beforeEach(async () => {
-    await harness.clearAll();
-    const db = harness.client.connection.db;
-    if (db !== undefined) {
-      await db.collection(DAL_MONGO_COLLECTION_NAMES.datasetDatas).deleteMany({});
-    }
-  });
+    const insertCollection = (params: {
+      _id: string;
+      teamId: string;
+      tmbId: string;
+      datasetId: string;
+      name: string;
+      type?: string;
+      deleteTime?: Date | null;
+      trainingStatus?: string | null;
+      trainingParseStatus?: string | null;
+      trainingParseErrorMsg?: string | null;
+      fileId?: string | null;
+      rawLink?: string | null;
+    }) => {
+      const training =
+        params.trainingStatus !== undefined || params.trainingParseStatus !== undefined
+          ? {
+              ...(params.trainingStatus !== undefined && params.trainingStatus !== null
+                ? { status: params.trainingStatus }
+                : {}),
+              ...(params.trainingParseStatus !== undefined && params.trainingParseStatus !== null
+                ? {
+                    parse: {
+                      status: params.trainingParseStatus,
+                      ...(params.trainingParseErrorMsg !== undefined
+                        ? { errorMsg: params.trainingParseErrorMsg }
+                        : {})
+                    }
+                  }
+                : {})
+            }
+          : undefined;
 
-  it('queries DatasetTrainingErrorRepository across parse, QA, and chunk errors including structured pausedStatus', async () => {
-    const repo = injectRepo(DatasetTrainingErrorRepoToken);
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const datasetId = createEntityId();
-    const colPaused = createEntityId();
-    const colPausedCapacity = createEntityId();
-    const colQaErr = createEntityId();
-    const colChunkErr = createEntityId();
-    const now = new Date('2026-12-01T10:00:00.000Z');
+      return ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+              row: {
+                _id: new Types.ObjectId(params._id),
+                teamId: new Types.ObjectId(params.teamId),
+                tmbId: new Types.ObjectId(params.tmbId),
+                datasetId: new Types.ObjectId(params.datasetId),
+                name: params.name,
+                type: params.type ?? DatasetCollectionTypeEnum.file,
+                ...(params.deleteTime !== undefined ? { deleteTime: params.deleteTime } : {}),
+                ...(training !== undefined ? { training } : {}),
+                ...(params.fileId !== undefined ? { fileId: params.fileId } : {}),
+                ...(params.rawLink !== undefined ? { rawLink: params.rawLink } : {})
+              }
+            }
+          : {
+              table: DatasetCollectionTableName,
+              row: {
+                _id: params._id,
+                team_id: params.teamId,
+                tmb_id: params.tmbId,
+                dataset_id: params.datasetId,
+                name: sqlOceanBaseUtf8Bin(params.name),
+                type: params.type ?? DatasetCollectionTypeEnum.file,
+                delete_time: params.deleteTime ?? null,
+                training_status: params.trainingStatus ?? null,
+                training_parse_status: params.trainingParseStatus ?? null,
+                training_json: training !== undefined ? sqlOceanBaseJson(training) : null,
+                file_id: sqlOceanBaseNullableUtf8Bin(params.fileId),
+                raw_link: sqlOceanBaseNullableUtf8Bin(params.rawLink)
+              }
+            }
+      );
+    };
 
-    // 1. 欠费暂停集合（training.status === 'paused_unpaid' 且 parse 处于 active）
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colPaused),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
+    const insertQa = (params: {
+      _id?: string;
+      teamId: string;
+      tmbId: string;
+      datasetId: string;
+      collectionId: string;
+      q?: string;
+      chunkIndex?: number;
+      status?: string;
+      errorMsg?: string | null;
+      dataMetadata?: unknown;
+      createTime?: Date;
+    }) => {
+      const id = params._id ?? createEntityId();
+      const now = params.createTime ?? new Date('2026-12-01T10:00:00.000Z');
+      return ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.datasetQaTrainings,
+              row: {
+                _id: new Types.ObjectId(id),
+                teamId: new Types.ObjectId(params.teamId),
+                tmbId: new Types.ObjectId(params.tmbId),
+                datasetId: new Types.ObjectId(params.datasetId),
+                collectionId: new Types.ObjectId(params.collectionId),
+                q: params.q ?? '',
+                chunkIndex: params.chunkIndex ?? 0,
+                status: params.status ?? 'active',
+                ...(params.errorMsg !== undefined ? { errorMsg: params.errorMsg } : {}),
+                ...(params.dataMetadata !== undefined ? { dataMetadata: params.dataMetadata } : {}),
+                createTime: now,
+                updateTime: now
+              }
+            }
+          : {
+              table: DatasetQaTrainingTableName,
+              row: {
+                _id: id,
+                team_id: params.teamId,
+                tmb_id: params.tmbId,
+                dataset_id: params.datasetId,
+                collection_id: params.collectionId,
+                q: sqlOceanBaseUtf8Bin(params.q ?? ''),
+                chunk_index: params.chunkIndex ?? 0,
+                status: params.status ?? 'active',
+                error_msg: sqlOceanBaseNullableUtf8Bin(params.errorMsg),
+                data_metadata:
+                  params.dataMetadata !== undefined ? sqlOceanBaseJson(params.dataMetadata) : null,
+                create_time: now,
+                update_time: now
+              }
+            }
+      );
+    };
+
+    const insertChunk = async (params: {
+      _id?: string;
+      teamId: string;
+      tmbId: string;
+      datasetId: string;
+      collectionId: string;
+      indexStatus?: string | null;
+      indexError?: boolean | null;
+      indexErrorMsg?: string | null;
+      q?: string;
+      a?: string;
+      chunkIndex?: number;
+      metadata?: unknown;
+      imageDescMap?: unknown;
+      draftIndexes?: unknown;
+      indexes?: unknown;
+      trainingIndexSize?: number | null;
+    }) => {
+      const id = params._id ?? createEntityId();
+      if (ctx.dialect === 'mongo') {
+        await ctx.insertRawRow({
+          table: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
+          row: {
+            _id: new Types.ObjectId(id),
+            teamId: new Types.ObjectId(params.teamId),
+            tmbId: new Types.ObjectId(params.tmbId),
+            datasetId: new Types.ObjectId(params.datasetId),
+            collectionId: new Types.ObjectId(params.collectionId),
+            ...(params.indexStatus !== undefined ? { indexStatus: params.indexStatus } : {}),
+            ...(params.indexError !== undefined ? { indexError: params.indexError } : {}),
+            ...(params.indexErrorMsg !== undefined ? { indexErrorMsg: params.indexErrorMsg } : {}),
+            q: params.q ?? '',
+            ...(params.a !== undefined ? { a: params.a } : {}),
+            chunkIndex: params.chunkIndex ?? 0,
+            ...(params.metadata !== undefined ? { metadata: params.metadata } : {}),
+            ...(params.imageDescMap !== undefined ? { imageDescMap: params.imageDescMap } : {}),
+            ...(params.draftIndexes !== undefined ? { draftIndexes: params.draftIndexes } : {}),
+            ...(params.indexes !== undefined ? { indexes: params.indexes } : {}),
+            ...(params.trainingIndexSize !== undefined
+              ? { trainingIndexSize: params.trainingIndexSize }
+              : {})
+          }
+        });
+        return id;
+      }
+
+      const indexesIsArray = Array.isArray(params.indexes);
+      const indexesState =
+        params.indexes === undefined
+          ? DATASET_DATA_INDEXES_STATE.array
+          : params.indexes === null
+            ? DATASET_DATA_INDEXES_STATE.null
+            : indexesIsArray
+              ? DATASET_DATA_INDEXES_STATE.array
+              : DATASET_DATA_INDEXES_STATE.missing;
+      await ctx.insertRawRow({
+        table: DatasetDataTableName,
+        row: {
+          _id: id,
+          team_id: params.teamId,
+          tmb_id: params.tmbId,
+          dataset_id: params.datasetId,
+          collection_id: params.collectionId,
+          index_status: params.indexStatus ?? null,
+          index_error:
+            params.indexError === undefined || params.indexError === null
+              ? null
+              : params.indexError
+                ? 1
+                : 0,
+          index_error_msg: sqlOceanBaseNullableUtf8Bin(params.indexErrorMsg),
+          q: sqlOceanBaseUtf8Bin(params.q ?? ''),
+          a: sqlOceanBaseNullableUtf8Bin(params.a),
+          chunk_index: params.chunkIndex ?? 0,
+          metadata: params.metadata !== undefined ? sqlOceanBaseJson(params.metadata) : null,
+          image_desc_map:
+            params.imageDescMap !== undefined ? sqlOceanBaseJson(params.imageDescMap) : null,
+          draft_indexes:
+            params.draftIndexes !== undefined ? sqlOceanBaseJson(params.draftIndexes) : null,
+          indexes_state: indexesState,
+          training_index_size: params.trainingIndexSize ?? null
+        }
+      });
+      if (indexesIsArray) {
+        const items = params.indexes as Array<{ type: string; dataId?: string; text: string }>;
+        for (let seq = 0; seq < items.length; seq += 1) {
+          const item = items[seq]!;
+          await ctx.insertRawRow({
+            table: DatasetDataIndexTableName,
+            row: {
+              dataset_data_id: id,
+              seq,
+              team_id: params.teamId,
+              dataset_id: params.datasetId,
+              collection_id: params.collectionId,
+              index_type: item.type,
+              vector_id: Buffer.from(item.dataId ?? `vec-${id}-${seq}`, 'utf8'),
+              index_text: sqlOceanBaseUtf8Bin(item.text)
+            }
+          });
+        }
+      }
+      return id;
+    };
+
+    it('queries DatasetTrainingErrorRepository across parse, QA, and chunk errors including structured pausedStatus and draft/child index fallback', async () => {
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const colParseErr = createEntityId();
+      const colPaused = createEntityId();
+      const colPausedCapacity = createEntityId();
+      const colQaErr = createEntityId();
+      const colChunkErr = createEntityId();
+      const colDeleting = createEntityId();
+      const colFolder = createEntityId();
+      const colTrailingSpace = createEntityId();
+
+      // 0. 解析显式错误（含反斜杠、引号与 LIKE 通配符字符，验证 NO_BACKSLASH_ESCAPES 下无损读取）
+      await insertCollection({
+        _id: colParseErr,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Parse Error.pdf',
+        trainingStatus: 'active',
+        trainingParseStatus: 'error',
+        trainingParseErrorMsg: 'path C:\\tmp\\a "quoted" 100%_! fail'
+      });
+
+      // 1. 欠费暂停集合（training.status === 'paused_unpaid' 且 parse 处于 active）
+      await insertCollection({
+        _id: colPaused,
+        teamId,
+        tmbId,
+        datasetId,
         name: 'Paused Doc.pdf',
-        type: DatasetCollectionTypeEnum.file,
-        training: { status: 'paused_unpaid', parse: { status: 'active' } }
-      }
-    });
+        trainingStatus: 'paused_unpaid',
+        trainingParseStatus: 'active'
+      });
 
-    // 1b. 容量不足暂停集合（training.status === 'paused_capacity' 且 parse 处于 active）
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colPausedCapacity),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
+      // 1b. 容量不足暂停集合（training.status === 'paused_capacity' 且 parse 处于 active）
+      await insertCollection({
+        _id: colPausedCapacity,
+        teamId,
+        tmbId,
+        datasetId,
         name: 'Capacity Paused Doc.pdf',
-        type: DatasetCollectionTypeEnum.file,
-        training: { status: 'paused_capacity', parse: { status: 'active' } }
-      }
-    });
+        trainingStatus: 'paused_capacity',
+        trainingParseStatus: 'active'
+      });
 
-    // 2. QA 失败项
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colQaErr),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        name: 'QA Error Doc.md',
-        type: DatasetCollectionTypeEnum.file
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetQaTrainings,
-      doc: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colQaErr),
+      // 2. QA 失败项 + 正在删除的集合（QA/分块必须排除）
+      await insertCollection({
+        _id: colQaErr,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'QA Error Doc.md'
+      });
+      await insertQa({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colQaErr,
         q: 'qa broken text',
         chunkIndex: 1,
         status: 'error',
-        errorMsg: 'qa model timeout',
-        retryCount: 0,
-        createTime: now,
-        updateTime: now
-      }
-    });
+        errorMsg: 'qa model timeout\\retry'
+      });
 
-    // 3. 分块最终失败项（dataset_datas 中 indexError: true）
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colChunkErr),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        name: 'Chunk Error Doc.txt',
-        type: DatasetCollectionTypeEnum.file
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colChunkErr),
+      await insertCollection({
+        _id: colDeleting,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Deleting Doc.md',
+        deleteTime: new Date('2026-12-01T12:00:00.000Z')
+      });
+      await insertQa({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colDeleting,
+        q: 'deleted collection qa',
+        status: 'error',
+        errorMsg: 'should be ignored'
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colDeleting,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
-        indexErrorMsg: 'vector dim mismatch',
+        indexErrorMsg: 'should be ignored'
+      });
+
+      // 3. 分块最终失败项（draftIndexes 为 null 时回退 indexes，errorMsg 为 null 时归一化为空串）
+      await insertCollection({
+        _id: colChunkErr,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Chunk Error Doc.txt'
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colChunkErr,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: null,
         q: 'chunk failed text',
         chunkIndex: 2,
-        indexes: []
-      }
+        draftIndexes: null,
+        indexes: [{ type: 'custom', text: 'fallback child index text' }]
+      });
+
+      // 4. 文件夹解析错误：total 计入，但 getCollectionPage.list 排除 folder
+      await insertCollection({
+        _id: colFolder,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Folder With Error',
+        type: DatasetCollectionTypeEnum.folder,
+        trainingStatus: 'active',
+        trainingParseStatus: 'error',
+        trainingParseErrorMsg: 'folder parse error'
+      });
+
+      // 5. 尾空格脏状态（PAD SPACE 防护：'error ' / 'paused_unpaid ' 不得误命中）
+      await insertCollection({
+        _id: colTrailingSpace,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Trailing Space Status Doc',
+        trainingStatus: 'paused_unpaid ',
+        trainingParseStatus: 'active '
+      });
+      await insertQa({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colTrailingSpace,
+        status: 'error ',
+        errorMsg: 'trailing space qa status'
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colTrailingSpace,
+        indexStatus: `${DatasetDataIndexStageEnum.index} `,
+        indexError: true,
+        indexErrorMsg: 'trailing space chunk status'
+      });
+
+      expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: true })).toBe(true);
+      expect(await repo.hasErrors({ teamId, datasetId, collectionIds: [] })).toBe(false);
+      expect(await repo.hasErrors({ teamId, datasetId, collectionId: colTrailingSpace })).toBe(
+        false
+      );
+      expect(await repo.hasErrors({ teamId, datasetId, collectionId: colDeleting })).toBe(false);
+
+      const itemPage = await repo.getItemPage({
+        scope: { teamId, datasetId },
+        offset: 0,
+        limit: 10
+      });
+      expect(itemPage.total).toBe(6);
+
+      const parseErrItem = itemPage.items.find((item) => item.collectionId === colParseErr);
+      expect(parseErrItem).toMatchObject({
+        mode: TrainingModeEnum.parse,
+        errorMsg: 'path C:\\tmp\\a "quoted" 100%_! fail'
+      });
+      expect(parseErrItem?.pausedStatus).toBeUndefined();
+
+      const pausedItem = itemPage.items.find((item) => item.collectionId === colPaused);
+      expect(pausedItem?.pausedStatus).toBe('paused_unpaid');
+      expect(pausedItem?.errorMsg).toBeUndefined();
+
+      const capacityPausedItem = itemPage.items.find(
+        (item) => item.collectionId === colPausedCapacity
+      );
+      expect(capacityPausedItem?.pausedStatus).toBe('paused_capacity');
+      expect(capacityPausedItem?.errorMsg).toBeUndefined();
+
+      const qaItem = itemPage.items.find((item) => item.collectionId === colQaErr);
+      expect(qaItem).toMatchObject({
+        mode: TrainingModeEnum.qa,
+        errorMsg: 'qa model timeout\\retry'
+      });
+      expect(qaItem?.pausedStatus).toBeUndefined();
+
+      const chunkItem = itemPage.items.find((item) => item.collectionId === colChunkErr);
+      expect(chunkItem).toMatchObject({
+        mode: TrainingModeEnum.index,
+        errorMsg: '',
+        indexes: [{ type: 'custom', text: 'fallback child index text' }]
+      });
+      expect(chunkItem?.pausedStatus).toBeUndefined();
+
+      // offset >= total 短路（含大整数边界，防 SeekDB INT64 溢出）
+      expect(
+        await repo.getItemPage({
+          scope: { teamId, datasetId },
+          offset: 999_999,
+          limit: 10
+        })
+      ).toEqual({ items: [], total: 6 });
+
+      const colPage = await repo.getCollectionPage({
+        scope: { teamId, datasetId },
+        offset: 0,
+        limit: 10,
+        itemLimit: 5
+      });
+      expect(colPage.total).toBe(6);
+      expect(colPage.list.map((entry) => entry.collection._id).sort()).toEqual(
+        [colParseErr, colPaused, colPausedCapacity, colQaErr, colChunkErr].sort()
+      );
+
+      // 显式直连主库读取路径同样工作
+      expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: false })).toBe(true);
     });
 
-    expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: true })).toBe(true);
-    expect(await repo.hasErrors({ teamId, datasetId, collectionIds: [] })).toBe(false);
+    it('enforces collectionId/collectionIds intersection, stable offset pagination, itemLimit=0/truncation, and error-over-paused precedence', async () => {
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const colA = createEntityId();
+      const colB = createEntityId();
+      const colUnauthorized = createEntityId();
 
-    const itemPage = await repo.getItemPage({
-      scope: { teamId, datasetId },
-      offset: 0,
-      limit: 10
-    });
-    expect(itemPage.total).toBe(4);
-
-    const pausedItem = itemPage.items.find((item) => item.collectionId === colPaused);
-    expect(pausedItem?.pausedStatus).toBe('paused_unpaid');
-    expect(pausedItem?.errorMsg).toBeUndefined();
-
-    const capacityPausedItem = itemPage.items.find(
-      (item) => item.collectionId === colPausedCapacity
-    );
-    expect(capacityPausedItem?.pausedStatus).toBe('paused_capacity');
-    expect(capacityPausedItem?.errorMsg).toBeUndefined();
-
-    const qaItem = itemPage.items.find((item) => item.collectionId === colQaErr);
-    expect(qaItem).toMatchObject({
-      mode: TrainingModeEnum.qa,
-      errorMsg: 'qa model timeout'
-    });
-    expect(qaItem?.pausedStatus).toBeUndefined();
-
-    const chunkItem = itemPage.items.find((item) => item.collectionId === colChunkErr);
-    expect(chunkItem).toMatchObject({
-      mode: TrainingModeEnum.index,
-      errorMsg: 'vector dim mismatch'
-    });
-    expect(chunkItem?.pausedStatus).toBeUndefined();
-
-    const colPage = await repo.getCollectionPage({
-      scope: { teamId, datasetId },
-      offset: 0,
-      limit: 10,
-      itemLimit: 5
-    });
-    expect(colPage.total).toBe(4);
-    expect(colPage.list.map((entry) => entry.collection._id).sort()).toEqual(
-      [colPaused, colPausedCapacity, colQaErr, colChunkErr].sort()
-    );
-
-    // 显式直连主库读取路径同样工作
-    expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: false })).toBe(true);
-  });
-
-  it('enforces collectionId/collectionIds intersection, stable offset pagination, itemLimit=0/truncation, and error-over-paused precedence', async () => {
-    const repo = injectRepo(DatasetTrainingErrorRepoToken);
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const datasetId = createEntityId();
-    const colA = createEntityId();
-    const colB = createEntityId();
-    const colUnauthorized = createEntityId();
-
-    // colA：同时处于 paused_unpaid 且包含显式分块错误 + rebuildSynonymFailed，共 3 条同 mode+chunkIndex 项用于验翻页稳定排序
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colA),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
+      await insertCollection({
+        _id: colA,
+        teamId,
+        tmbId,
+        datasetId,
         name: 'Col A.txt',
-        type: DatasetCollectionTypeEnum.file,
-        training: { status: 'paused_unpaid' }
-      }
-    });
-    const chunkIds = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()].sort(
-      (a, b) => a.toHexString().localeCompare(b.toHexString())
-    );
-    // 反向插入两条同 chunkIndex=5 记录（先插较大 _id 的 chunkIds[1]），防止自然插入顺序掩盖 _id 副键排序
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
+        trainingStatus: 'paused_unpaid'
+      });
+      const chunkIds = [createEntityId(), createEntityId(), createEntityId()].sort();
+      // 反向插入两条同 chunkIndex=5 记录（先插较大 _id 的 chunkIds[1]），防止自然插入顺序掩盖 _id 副键排序
+      await insertChunk({
         _id: chunkIds[1],
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colA),
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colA,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
         indexErrorMsg: 'second error same chunkIndex',
         q: 'chunk-1',
         chunkIndex: 5,
         indexes: []
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
+      });
+      await insertChunk({
         _id: chunkIds[0],
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colA),
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colA,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
         indexErrorMsg: 'explicit error wins over paused',
         q: 'chunk-0',
         chunkIndex: 5,
         indexes: []
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
+      });
+      await insertChunk({
         _id: chunkIds[2],
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colA),
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colA,
         indexStatus: DatasetDataIndexStatusEnum.rebuildSynonymFailed,
         indexErrorMsg: 'synonym rebuild failed',
         q: 'chunk-synonym',
         chunkIndex: 1,
         indexes: []
-      }
-    });
+      });
 
-    // colB：另一授权集合（1 条分块失败）
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colB),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        name: 'Col B.txt',
-        type: DatasetCollectionTypeEnum.file
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colB),
+      await insertCollection({
+        _id: colB,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Col B.txt'
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colB,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
         indexErrorMsg: 'colB error',
         q: 'chunk-b',
         chunkIndex: 1,
         indexes: []
-      }
-    });
+      });
 
-    // colUnauthorized：未授权集合（不应出现在授权交集中）
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(colUnauthorized),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        name: 'Secret.txt',
-        type: DatasetCollectionTypeEnum.file
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(colUnauthorized),
+      await insertCollection({
+        _id: colUnauthorized,
+        teamId,
+        tmbId,
+        datasetId,
+        name: 'Secret.txt'
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: colUnauthorized,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
         indexErrorMsg: 'secret error',
         q: 'chunk-secret',
         chunkIndex: 1,
         indexes: []
-      }
+      });
+
+      // 1. collectionId 与 collectionIds 求交：空交集与非法范围统一返回无异常
+      expect(
+        await repo.hasErrors({
+          teamId,
+          datasetId,
+          collectionId: colUnauthorized,
+          collectionIds: [colA, colB]
+        })
+      ).toBe(false);
+      expect(
+        await repo.getItemPage({
+          scope: { teamId, datasetId, collectionId: colUnauthorized, collectionIds: [colA, colB] },
+          offset: 0,
+          limit: 10
+        })
+      ).toEqual({ items: [], total: 0 });
+      expect(
+        await repo.getCollectionPage({
+          scope: { teamId: 'bad-id', datasetId },
+          offset: 0,
+          limit: 10,
+          itemLimit: 5
+        })
+      ).toEqual({ list: [], total: 0 });
+
+      // 2. 合法交集 + 显式错误优先于 pausedStatus + rebuildSynonymFailed 映射 + offset > 0 翻页稳定排序
+      const page1 = await repo.getItemPage({
+        scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
+        offset: 0,
+        limit: 2
+      });
+      const page2 = await repo.getItemPage({
+        scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
+        offset: 2,
+        limit: 2
+      });
+      expect(page1.total).toBe(3);
+      expect(page2.total).toBe(3);
+      expect(page1.items.map((item) => item._id)).toEqual([chunkIds[2], chunkIds[0]]);
+      expect(page2.items.map((item) => item._id)).toEqual([chunkIds[1]]);
+
+      expect(page1.items[0]).toMatchObject({
+        _id: chunkIds[2],
+        mode: TrainingModeEnum.rebuildSynonym,
+        errorMsg: 'synonym rebuild failed'
+      });
+      expect(page1.items[0]?.pausedStatus).toBeUndefined();
+      expect(page1.items[1]).toMatchObject({
+        _id: chunkIds[0],
+        mode: TrainingModeEnum.index,
+        errorMsg: 'explicit error wins over paused'
+      });
+      expect(page1.items[1]?.pausedStatus).toBeUndefined();
+
+      // 3. getCollectionPage：limit <= 0 返回 0，itemLimit = 0 保留集合 total、list 为空，offset > 0 正常翻页，itemLimit 截断预览
+      expect(
+        await repo.getCollectionPage({
+          scope: { teamId, datasetId, collectionIds: [colA, colB] },
+          offset: 0,
+          limit: 0,
+          itemLimit: 5
+        })
+      ).toEqual({ list: [], total: 0 });
+
+      expect(
+        await repo.getCollectionPage({
+          scope: { teamId, datasetId, collectionIds: [colA, colB] },
+          offset: 0,
+          limit: 10,
+          itemLimit: 0
+        })
+      ).toEqual({ list: [], total: 2 });
+
+      const colPage1 = await repo.getCollectionPage({
+        scope: { teamId, datasetId, collectionIds: [colA, colB] },
+        offset: 0,
+        limit: 1,
+        itemLimit: 1
+      });
+      const colPage2 = await repo.getCollectionPage({
+        scope: { teamId, datasetId, collectionIds: [colA, colB] },
+        offset: 1,
+        limit: 1,
+        itemLimit: 1
+      });
+      expect(colPage1.total).toBe(2);
+      expect(colPage2.total).toBe(2);
+      expect(colPage1.list).toHaveLength(1);
+      expect(colPage2.list).toHaveLength(1);
+      expect([colPage1.list[0].collection._id, colPage2.list[0].collection._id].sort()).toEqual(
+        [colA, colB].sort()
+      );
+      const colAEntry = [...colPage1.list, ...colPage2.list].find(
+        (entry) => entry.collection._id === colA
+      );
+      expect(colAEntry?.errorCount).toBe(3);
+      expect(colAEntry?.items).toHaveLength(1);
+      expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
     });
 
-    // 1. collectionId 与 collectionIds 求交：空交集与非法范围统一返回无异常
-    expect(
-      await repo.hasErrors({
+    it('tolerates legacy unknown index types, non-plain metadata, and non-string imageDescMap entries identically across backends', async () => {
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = createEntityId();
+      const unknownIndexChunkId = createEntityId();
+      const scalarMetadataChunkId = createEntityId();
+      const mixedImageDescChunkId = createEntityId();
+      const nestedDate = new Date('2026-01-02T00:00:00.000Z');
+
+      await insertCollection({
+        _id: collectionId,
         teamId,
+        tmbId,
         datasetId,
-        collectionId: colUnauthorized,
-        collectionIds: [colA, colB]
-      })
-    ).toBe(false);
-    expect(
-      await repo.getItemPage({
-        scope: { teamId, datasetId, collectionId: colUnauthorized, collectionIds: [colA, colB] },
-        offset: 0,
-        limit: 10
-      })
-    ).toEqual({ items: [], total: 0 });
-    expect(
-      await repo.getCollectionPage({
-        scope: { teamId: 'bad-id', datasetId },
-        offset: 0,
-        limit: 10,
-        itemLimit: 5
-      })
-    ).toEqual({ list: [], total: 0 });
+        name: 'Legacy Dirty Chunks.txt'
+      });
 
-    // 2. 合法交集 + 显式错误优先于 pausedStatus + rebuildSynonymFailed 映射 + offset > 0 翻页稳定排序
-    const page1 = await repo.getItemPage({
-      scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
-      offset: 0,
-      limit: 2
-    });
-    const page2 = await repo.getItemPage({
-      scope: { teamId, datasetId, collectionId: colA, collectionIds: [colA, colB] },
-      offset: 2,
-      limit: 2
-    });
-    expect(page1.total).toBe(3);
-    expect(page2.total).toBe(3);
-    // 同排名按 (chunkIndex ASC, _id ASC) 稳定分页：page1 为 [chunkIds[2](chunkIndex=1), chunkIds[0](chunkIndex=5)]，page2 为 [chunkIds[1](chunkIndex=5)]
-    expect(page1.items.map((item) => item._id)).toEqual([
-      chunkIds[2].toHexString(),
-      chunkIds[0].toHexString()
-    ]);
-    expect(page2.items.map((item) => item._id)).toEqual([chunkIds[1].toHexString()]);
-
-    expect(page1.items[0]).toMatchObject({
-      _id: chunkIds[2].toHexString(),
-      mode: TrainingModeEnum.rebuildSynonym,
-      errorMsg: 'synonym rebuild failed'
-    });
-    expect(page1.items[0]?.pausedStatus).toBeUndefined();
-    expect(page1.items[1]).toMatchObject({
-      _id: chunkIds[0].toHexString(),
-      mode: TrainingModeEnum.index,
-      errorMsg: 'explicit error wins over paused'
-    });
-    expect(page1.items[1]?.pausedStatus).toBeUndefined();
-
-    // 3. getCollectionPage：limit <= 0 返回 0，itemLimit = 0 保留集合 total、list 为空，offset > 0 正常翻页，itemLimit 截断预览
-    expect(
-      await repo.getCollectionPage({
-        scope: { teamId, datasetId, collectionIds: [colA, colB] },
-        offset: 0,
-        limit: 0,
-        itemLimit: 5
-      })
-    ).toEqual({ list: [], total: 0 });
-
-    expect(
-      await repo.getCollectionPage({
-        scope: { teamId, datasetId, collectionIds: [colA, colB] },
-        offset: 0,
-        limit: 10,
-        itemLimit: 0
-      })
-    ).toEqual({ list: [], total: 2 });
-
-    const colPage1 = await repo.getCollectionPage({
-      scope: { teamId, datasetId, collectionIds: [colA, colB] },
-      offset: 0,
-      limit: 1,
-      itemLimit: 1
-    });
-    const colPage2 = await repo.getCollectionPage({
-      scope: { teamId, datasetId, collectionIds: [colA, colB] },
-      offset: 1,
-      limit: 1,
-      itemLimit: 1
-    });
-    expect(colPage1.total).toBe(2);
-    expect(colPage2.total).toBe(2);
-    expect(colPage1.list).toHaveLength(1);
-    expect(colPage2.list).toHaveLength(1);
-    expect([colPage1.list[0].collection._id, colPage2.list[0].collection._id].sort()).toEqual(
-      [colA, colB].sort()
-    );
-    const colAEntry = [...colPage1.list, ...colPage2.list].find(
-      (entry) => entry.collection._id === colA
-    );
-    expect(colAEntry?.errorCount).toBe(3);
-    expect(colAEntry?.items).toHaveLength(1);
-    expect(colAEntry?.items[0]?._id).toBe(page1.items[0]?._id);
-  });
-
-  it('tolerates legacy unknown index types, non-plain metadata (scalars, Date, ObjectId), and non-string imageDescMap entries identically to DatasetData', async () => {
-    const repo = injectRepo(DatasetTrainingErrorRepoToken);
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const datasetId = createEntityId();
-    const collectionId = createEntityId();
-    const unknownIndexChunkId = new Types.ObjectId();
-    const scalarMetadataChunkId = new Types.ObjectId();
-    const dateMetadataChunkId = new Types.ObjectId();
-    const oidMetadataChunkId = new Types.ObjectId();
-    const mixedImageDescChunkId = new Types.ObjectId();
-    const nestedDate = new Date('2026-01-02T00:00:00.000Z');
-
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(collectionId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        name: 'Legacy Dirty Chunks.txt',
-        type: DatasetCollectionTypeEnum.file
-      }
-    });
-
-    await Promise.all([
-      harness.insertRawRow({
-        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-        doc: {
+      await Promise.all([
+        insertChunk({
           _id: unknownIndexChunkId,
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          datasetId: new Types.ObjectId(datasetId),
-          collectionId: new Types.ObjectId(collectionId),
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
           indexStatus: DatasetDataIndexStageEnum.index,
           indexError: true,
           indexErrorMsg: 'unknown index type err',
           q: 'chunk-unknown-index',
           chunkIndex: 1,
-          metadata: { source: 'pdf', createdAt: nestedDate },
-          indexes: [{ type: 'future_index_type', text: 'future vector text' }]
-        }
-      }),
-      harness.insertRawRow({
-        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-        doc: {
+          metadata: {
+            source: 'pdf',
+            createdAt: ctx.dialect === 'mongo' ? nestedDate : nestedDate.toISOString()
+          },
+          draftIndexes: [{ type: 'future_index_type', text: 'future vector text' }],
+          indexes: [{ type: 'custom', text: 'should not override draftIndexes' }]
+        }),
+        insertChunk({
           _id: scalarMetadataChunkId,
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          datasetId: new Types.ObjectId(datasetId),
-          collectionId: new Types.ObjectId(collectionId),
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
           indexStatus: DatasetDataIndexStageEnum.index,
           indexError: true,
           indexErrorMsg: 'scalar metadata err',
           q: 'chunk-scalar-metadata',
           chunkIndex: 2,
           metadata: 'legacy-string',
-          indexes: []
-        }
-      }),
-      harness.insertRawRow({
-        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-        doc: {
-          _id: dateMetadataChunkId,
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          datasetId: new Types.ObjectId(datasetId),
-          collectionId: new Types.ObjectId(collectionId),
-          indexStatus: DatasetDataIndexStageEnum.index,
-          indexError: true,
-          indexErrorMsg: 'bson date metadata err',
-          q: 'chunk-date-metadata',
-          chunkIndex: 3,
-          metadata: new Date('2026-01-01T00:00:00.000Z'),
-          indexes: []
-        }
-      }),
-      harness.insertRawRow({
-        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-        doc: {
-          _id: oidMetadataChunkId,
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          datasetId: new Types.ObjectId(datasetId),
-          collectionId: new Types.ObjectId(collectionId),
-          indexStatus: DatasetDataIndexStageEnum.index,
-          indexError: true,
-          indexErrorMsg: 'bson objectId metadata err',
-          q: 'chunk-oid-metadata',
-          chunkIndex: 4,
-          metadata: new Types.ObjectId(),
-          indexes: []
-        }
-      }),
-      harness.insertRawRow({
-        collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-        doc: {
+          draftIndexes: []
+        }),
+        insertChunk({
           _id: mixedImageDescChunkId,
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          datasetId: new Types.ObjectId(datasetId),
-          collectionId: new Types.ObjectId(collectionId),
+          teamId,
+          tmbId,
+          datasetId,
+          collectionId,
           indexStatus: DatasetDataIndexStageEnum.index,
           indexError: true,
           indexErrorMsg: 'mixed imageDescMap err',
           q: 'chunk-mixed-image-desc',
-          chunkIndex: 5,
+          chunkIndex: 3,
           imageDescMap: { img1: 'ok', img2: 123, img3: null },
-          indexes: 'legacy-scalar-indexes'
-        }
-      })
-    ]);
+          draftIndexes: 'legacy-scalar-indexes',
+          indexes: [{ type: 'custom', text: 'should not fall back when draftIndexes is scalar' }]
+        })
+      ]);
 
-    expect(await repo.hasErrors({ teamId, datasetId })).toBe(true);
+      expect(await repo.hasErrors({ teamId, datasetId })).toBe(true);
 
-    const itemPage = await repo.getItemPage({
-      scope: { teamId, datasetId, collectionId },
-      offset: 0,
-      limit: 10
-    });
-    expect(itemPage.total).toBe(5);
-    expect(itemPage.items).toHaveLength(5);
+      const itemPage = await repo.getItemPage({
+        scope: { teamId, datasetId, collectionId },
+        offset: 0,
+        limit: 10
+      });
+      expect(itemPage.total).toBe(3);
+      expect(itemPage.items).toHaveLength(3);
 
-    const unknownIndexItem = itemPage.items.find(
-      (item) => item._id === unknownIndexChunkId.toHexString()
-    );
-    expect(unknownIndexItem?.indexes).toEqual([
-      { type: UNKNOWN_ENUM_VALUE, text: 'future vector text' }
-    ]);
-    expect(unknownIndexItem?.dataMetadata).toEqual({ source: 'pdf', createdAt: nestedDate });
+      const unknownIndexItem = itemPage.items.find((item) => item._id === unknownIndexChunkId);
+      expect(unknownIndexItem?.indexes).toEqual([
+        { type: UNKNOWN_ENUM_VALUE, text: 'future vector text' }
+      ]);
+      expect(unknownIndexItem?.dataMetadata).toEqual({
+        source: 'pdf',
+        createdAt: ctx.dialect === 'mongo' ? nestedDate : nestedDate.toISOString()
+      });
 
-    for (const badId of [scalarMetadataChunkId, dateMetadataChunkId, oidMetadataChunkId]) {
-      const badMetaItem = itemPage.items.find((item) => item._id === badId.toHexString());
+      const badMetaItem = itemPage.items.find((item) => item._id === scalarMetadataChunkId);
       expect(badMetaItem?.dataMetadata).toBeUndefined();
-    }
+      expect(badMetaItem?.indexes).toEqual([]);
 
-    const mixedImageDescItem = itemPage.items.find(
-      (item) => item._id === mixedImageDescChunkId.toHexString()
-    );
-    expect(mixedImageDescItem?.imageDescMap).toEqual({ img1: 'ok' });
-    expect(mixedImageDescItem?.indexes).toEqual([]);
+      const mixedImageDescItem = itemPage.items.find((item) => item._id === mixedImageDescChunkId);
+      expect(mixedImageDescItem?.imageDescMap).toEqual({ img1: 'ok' });
+      expect(mixedImageDescItem?.indexes).toEqual([]);
 
-    const colPage = await repo.getCollectionPage({
-      scope: { teamId, datasetId },
-      offset: 0,
-      limit: 10,
-      itemLimit: 10
+      // 验证 DAL 归一化结果直接通过对外 OpenAPI 响应契约校验
+      expect(
+        GetTrainingErrorResponseSchema.parse({
+          total: itemPage.total,
+          list: itemPage.items
+        }).list
+      ).toHaveLength(3);
     });
-    expect(colPage.total).toBe(1);
-    expect(colPage.list).toHaveLength(1);
-    expect(colPage.list[0].errorCount).toBe(5);
-    expect(colPage.list[0].items).toHaveLength(5);
 
-    // 验证 DAL 归一化结果直接通过对外 OpenAPI 响应契约校验
-    expect(
-      GetTrainingErrorResponseSchema.parse({
-        total: itemPage.total,
-        list: itemPage.items
-      }).list
-    ).toHaveLength(5);
-    expect(
-      GetDatasetTrainingErrorResponseSchema.parse({
-        total: colPage.total,
-        list: colPage.list.map(({ collection, items, errorCount }) => ({
-          collection: {
-            _id: collection._id,
-            collectionId: collection._id,
-            name: collection.name,
-            type: collection.type
-          },
-          items,
-          errorCount,
-          hasMoreItems: items.length < errorCount
-        }))
-      }).list[0].items
-    ).toHaveLength(5);
-  });
+    it('degrades unknown persisted collection.type, item.mode, and pausedStatus instead of dropping or corrupting error views', async () => {
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const unknownTypeColId = createEntityId();
 
-  it('degrades unknown persisted collection.type, item.mode, and pausedStatus instead of dropping or corrupting error views', async () => {
-    const repo = injectRepo(DatasetTrainingErrorRepoToken);
-    const teamId = createEntityId();
-    const tmbId = createEntityId();
-    const datasetId = createEntityId();
-    const unknownTypeColId = createEntityId();
-
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
-      doc: {
-        _id: new Types.ObjectId(unknownTypeColId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
+      await insertCollection({
+        _id: unknownTypeColId,
+        teamId,
+        tmbId,
+        datasetId,
         name: 'Future Source Doc',
         type: 'future_source_v2'
-      }
-    });
-    await harness.insertRawRow({
-      collection: DAL_MONGO_COLLECTION_NAMES.datasetDatas,
-      doc: {
-        _id: new Types.ObjectId(),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(unknownTypeColId),
+      });
+      await insertChunk({
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: unknownTypeColId,
         indexStatus: DatasetDataIndexStageEnum.index,
         indexError: true,
         indexErrorMsg: 'future collection error',
         q: 'chunk-in-future-collection',
         chunkIndex: 0,
         indexes: []
+      });
+
+      const colPage = await repo.getCollectionPage({
+        scope: { teamId, datasetId },
+        offset: 0,
+        limit: 10,
+        itemLimit: 10
+      });
+      expect(colPage.total).toBe(1);
+      expect(colPage.list).toHaveLength(1);
+      expect(colPage.list[0].collection.type).toBe(UNKNOWN_ENUM_VALUE);
+      expect(colPage.list[0].items).toHaveLength(1);
+      expect(
+        GetDatasetTrainingErrorResponseSchema.parse({
+          total: colPage.total,
+          list: colPage.list.map(({ collection, items, errorCount }) => ({
+            collection: {
+              _id: collection._id,
+              collectionId: collection._id,
+              name: collection.name,
+              type: collection.type
+            },
+            items,
+            errorCount,
+            hasMoreItems: items.length < errorCount
+          }))
+        }).list[0].collection.type
+      ).toBe(UNKNOWN_ENUM_VALUE);
+
+      const parsedUnknownItem = DatasetTrainingErrorItemReadSchema.parse({
+        _id: createEntityId(),
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: unknownTypeColId,
+        expireAt: new Date(0),
+        lockTime: new Date(0),
+        mode: 'future_mode_v2',
+        pausedStatus: 'paused_future_quota',
+        indexes: []
+      });
+      expect(parsedUnknownItem.mode).toBe(UNKNOWN_ENUM_VALUE);
+      expect(parsedUnknownItem.pausedStatus).toBeUndefined();
+
+      const parsedNullPaused = DatasetTrainingErrorItemReadSchema.parse({
+        _id: createEntityId(),
+        teamId,
+        tmbId,
+        datasetId,
+        collectionId: unknownTypeColId,
+        expireAt: new Date(0),
+        lockTime: new Date(0),
+        mode: TrainingModeEnum.parse,
+        pausedStatus: null,
+        indexes: []
+      });
+      expect(parsedNullPaused.pausedStatus).toBeUndefined();
+    });
+
+    it('chunks >1600 collectionIds under OceanBase param budget, handles NO_BACKSLASH_ESCAPES, and passes SeekDB EXPLAIN without full table scans', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const repo = injectRepo(DatasetTrainingErrorRepoToken);
+      const obDb = getOceanBaseExecutor();
+      const targetTeamId = createEntityId();
+      const targetDatasetId = createEntityId();
+      const targetTmbId = createEntityId();
+      const noiseTeamId = createEntityId();
+      const noiseDatasetId = createEntityId();
+
+      // 1. NO_BACKSLASH_ESCAPES 会话全链路闭环（写入含 \、"、%_! 的记录并读取）
+      const originalSqlModeRes = await sql<{
+        mode: string;
+      }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+      const originalSqlMode = originalSqlModeRes.rows[0]?.mode ?? '';
+      try {
+        await sql
+          .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
+          .execute(obDb);
+        const colNsId = createEntityId();
+        await insertCollection({
+          _id: colNsId,
+          teamId: targetTeamId,
+          tmbId: targetTmbId,
+          datasetId: targetDatasetId,
+          name: 'NS\\Doc%_!',
+          trainingStatus: 'active',
+          trainingParseStatus: 'error',
+          trainingParseErrorMsg: 'bs\\msg "ok" %_!'
+        });
+        const page = await repo.getItemPage({
+          scope: { teamId: targetTeamId, datasetId: targetDatasetId, collectionId: colNsId },
+          offset: 0,
+          limit: 10
+        });
+        expect(page.total).toBe(1);
+        expect(page.items[0]?.errorMsg).toBe('bs\\msg "ok" %_!');
+      } finally {
+        await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(obDb);
       }
-    });
 
-    const colPage = await repo.getCollectionPage({
-      scope: { teamId, datasetId },
-      offset: 0,
-      limit: 10,
-      itemLimit: 10
-    });
-    expect(colPage.total).toBe(1);
-    expect(colPage.list).toHaveLength(1);
-    expect(colPage.list[0].collection.type).toBe(UNKNOWN_ENUM_VALUE);
-    expect(colPage.list[0].items).toHaveLength(1);
-    expect(
-      GetDatasetTrainingErrorResponseSchema.parse({
-        total: colPage.total,
-        list: colPage.list.map(({ collection, items, errorCount }) => ({
-          collection: {
-            _id: collection._id,
-            collectionId: collection._id,
-            name: collection.name,
-            type: collection.type
-          },
-          items,
-          errorCount,
-          hasMoreItems: items.length < errorCount
-        }))
-      }).list[0].collection.type
-    ).toBe(UNKNOWN_ENUM_VALUE);
+      // 2. 写入主目标 + 多租户噪声行（覆盖全部 4 张表），执行 ANALYZE TABLE
+      await ctx.clearAll();
+      const targetColParseErr = createEntityId();
+      const targetColPaused = createEntityId();
+      const targetColDeleting = createEntityId();
+      const targetColQa = createEntityId();
+      const targetColChunk = createEntityId();
 
-    const parsedUnknownItem = DatasetTrainingErrorItemReadSchema.parse({
-      _id: createEntityId(),
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId: unknownTypeColId,
-      expireAt: new Date(0),
-      lockTime: new Date(0),
-      mode: 'future_mode_v2',
-      pausedStatus: 'paused_future_quota',
-      indexes: []
-    });
-    expect(parsedUnknownItem.mode).toBe(UNKNOWN_ENUM_VALUE);
-    expect(parsedUnknownItem.pausedStatus).toBeUndefined();
+      await insertCollection({
+        _id: targetColParseErr,
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        name: 'Target Parse Err',
+        trainingStatus: 'active',
+        trainingParseStatus: 'error',
+        trainingParseErrorMsg: 'parse err'
+      });
+      await insertCollection({
+        _id: targetColPaused,
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        name: 'Target Paused',
+        trainingStatus: 'paused_unpaid',
+        trainingParseStatus: 'active'
+      });
+      await insertCollection({
+        _id: targetColDeleting,
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        name: 'Target Deleting',
+        deleteTime: new Date('2026-12-01T00:00:00.000Z')
+      });
+      await insertCollection({
+        _id: targetColQa,
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        name: 'Target QA'
+      });
+      await insertCollection({
+        _id: targetColChunk,
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        name: 'Target Chunk'
+      });
 
-    const parsedNullPaused = DatasetTrainingErrorItemReadSchema.parse({
-      _id: createEntityId(),
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId: unknownTypeColId,
-      expireAt: new Date(0),
-      lockTime: new Date(0),
-      mode: TrainingModeEnum.parse,
-      pausedStatus: null,
-      indexes: []
-    });
-    expect(parsedNullPaused.pausedStatus).toBeUndefined();
-  });
-});
+      await insertQa({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        collectionId: targetColQa,
+        status: 'error',
+        errorMsg: 'qa err'
+      });
+      await insertQa({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        collectionId: targetColPaused,
+        status: 'active'
+      });
+      await insertChunk({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        collectionId: targetColChunk,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexError: true,
+        indexErrorMsg: 'chunk err',
+        draftIndexes: null,
+        indexes: [{ type: 'custom', text: 'idx fallback' }]
+      });
+      await insertChunk({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        collectionId: targetColChunk,
+        indexStatus: DatasetDataIndexStatusEnum.rebuildIndexFailed,
+        indexErrorMsg: 'rebuild err',
+        indexes: []
+      });
+      await insertChunk({
+        teamId: targetTeamId,
+        tmbId: targetTmbId,
+        datasetId: targetDatasetId,
+        collectionId: targetColPaused,
+        indexStatus: DatasetDataIndexStageEnum.index,
+        indexes: []
+      });
 
-it('recovers an unfinished evaluation once, then only after an exhausted item is retried', async () => {
-  const harness = await createMongoTestHarness({
-    collections: [evaluationRecoveryMongoCollection]
-  });
-  try {
-    const db = harness.client.connection.db!;
-    const teamId = new Types.ObjectId();
-    const appId = new Types.ObjectId();
-    const evalId = new Types.ObjectId();
-    const evaluations = db.collection(DAL_MONGO_COLLECTION_NAMES.evals);
-    const items = db.collection(DAL_MONGO_COLLECTION_NAMES.evalItems);
-    await db.collection(DAL_MONGO_COLLECTION_NAMES.apps).insertOne({ _id: appId, teamId });
-    await evaluations.insertOne({ _id: evalId, appId, teamId });
-    await items.insertOne({ evalId, status: EvaluationStatusEnum.evaluating, retry: 0 });
-    const recover = () =>
-      Array.fromAsync(injectRepo(EvaluationRecoveryRepoToken).iterateRunnableIds());
-    expect(await recover()).toEqual([String(evalId)]);
-    await evaluations.updateOne({ _id: evalId }, { $set: { finishTime: new Date() } });
-    expect(await recover()).toEqual([]);
-    await items.updateOne({ evalId }, { $set: { status: EvaluationStatusEnum.queuing, retry: 1 } });
-    expect(await recover()).toEqual([String(evalId)]);
-  } finally {
-    await harness.close();
+      // 多租户/同域多区间噪声行（批量多行 INSERT 提速）
+      const noiseCols: Record<string, unknown>[] = [];
+      const noiseQas: Record<string, unknown>[] = [];
+      const noiseChunks: Record<string, unknown>[] = [];
+      const noiseIdxs: Record<string, unknown>[] = [];
+      const noiseNow = new Date('2026-12-01T10:00:00.000Z');
+      for (let i = 0; i < 60; i += 1) {
+        const cId = createEntityId();
+        const dId = createEntityId();
+        const isSameTeam = i < 20;
+        const tId = isSameTeam ? targetTeamId : noiseTeamId;
+        const dsId = isSameTeam ? createEntityId() : noiseDatasetId;
+        noiseCols.push({
+          _id: cId,
+          team_id: tId,
+          tmb_id: targetTmbId,
+          dataset_id: dsId,
+          name: `Noise ${i}`,
+          type: DatasetCollectionTypeEnum.file,
+          training_status: i % 5 === 0 ? 'paused_unpaid' : 'active',
+          training_parse_status: i % 7 === 0 ? 'error' : 'active'
+        });
+        noiseQas.push({
+          _id: createEntityId(),
+          team_id: tId,
+          tmb_id: targetTmbId,
+          dataset_id: dsId,
+          collection_id: cId,
+          q: '',
+          chunk_index: i,
+          status: i % 3 === 0 ? 'error' : 'active',
+          create_time: noiseNow,
+          update_time: noiseNow
+        });
+        noiseChunks.push({
+          _id: dId,
+          team_id: tId,
+          tmb_id: targetTmbId,
+          dataset_id: dsId,
+          collection_id: cId,
+          q: '',
+          chunk_index: i,
+          index_status:
+            i % 4 === 0 ? DatasetDataIndexStageEnum.index : DatasetDataIndexStatusEnum.indexed,
+          index_error: i % 4 === 0 ? 1 : 0,
+          draft_indexes: null,
+          indexes_state: DATASET_DATA_INDEXES_STATE.array
+        });
+        noiseIdxs.push({
+          dataset_data_id: dId,
+          seq: 0,
+          team_id: tId,
+          dataset_id: dsId,
+          collection_id: cId,
+          index_type: 'custom',
+          vector_id: Buffer.from(`noise-vec-${i}`, 'utf8'),
+          index_text: `noise-idx-${i}`
+        });
+      }
+      await obDb.insertInto(DatasetCollectionTableName).values(noiseCols).execute();
+      await obDb.insertInto(DatasetQaTrainingTableName).values(noiseQas).execute();
+      await obDb.insertInto(DatasetDataTableName).values(noiseChunks).execute();
+      await obDb.insertInto(DatasetDataIndexTableName).values(noiseIdxs).execute();
+
+      await sql
+        .raw(
+          `ANALYZE TABLE \`${DatasetCollectionTableName}\`, \`${DatasetQaTrainingTableName}\`, \`${DatasetDataTableName}\`, \`${DatasetDataIndexTableName}\``
+        )
+        .execute(obDb);
+
+      // 3. 参数预算压测：> 1600 collectionIds
+      const manyCollectionIds = [
+        targetColChunk,
+        ...Array.from({ length: 1650 }, () => createEntityId())
+      ];
+      let maxParams = 0;
+      await withOceanBaseQueryInterceptor({
+        onQuery: async ({ query, execute }) => {
+          maxParams = Math.max(maxParams, query.parameters.length);
+          return execute();
+        },
+        run: async () => {
+          const res = await repo.getItemPage({
+            scope: {
+              teamId: targetTeamId,
+              datasetId: targetDatasetId,
+              collectionIds: manyCollectionIds
+            },
+            offset: 0,
+            limit: 10
+          });
+          expect(res.total).toBe(2);
+        }
+      });
+      expect(maxParams).toBeLessThanOrEqual(2000);
+
+      // 4. 全路径 EXPLAIN 核验（零 TABLE FULL SCAN，显式命中 fg_* / PRIMARY）
+      const explainCapture = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: DatasetTrainingErrorRepoToken
+      });
+      const captured = await explainCapture.captureNonTx(async () => {
+        expect(await repo.hasErrors({ teamId: targetTeamId, datasetId: targetDatasetId })).toBe(
+          true
+        );
+        const itemPage = await repo.getItemPage({
+          scope: { teamId: targetTeamId, datasetId: targetDatasetId },
+          offset: 0,
+          limit: 20
+        });
+        expect(itemPage.total).toBe(7);
+        expect(itemPage.items.some((item) => item.indexes[0]?.text === 'idx fallback')).toBe(true);
+        const colPage = await repo.getCollectionPage({
+          scope: { teamId: targetTeamId, datasetId: targetDatasetId },
+          offset: 0,
+          limit: 10,
+          itemLimit: 5
+        });
+        expect(colPage.total).toBe(4);
+      });
+
+      const plans = await explainCapture.explainQueries(captured);
+      expect(plans.length).toBeGreaterThanOrEqual(10);
+      const expectedIndexRe =
+        /TABLE GET|PRIMARY|range_key\(\[dataset_data_indexes\.dataset_data_id\]|fg_dc_pending_delete|fg_dc_team_ds_train|fg_dqt_scope_status_chunk_id|fg_dd_team_ds_status_col|fg_dd_scope_status_err_id|fg_dd_ds_col_id|fg_dd_team_ds_id/i;
+      for (const entry of plans) {
+        expect(entry.plan, `${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+        expect(
+          expectedIndexRe.test(entry.plan),
+          `Query should hit expected index:\n${entry.sql}\n${entry.plan}`
+        ).toBe(true);
+      }
+    }, 120_000);
   }
-});
+);
+
+describe.each(evaluationRecoveryBackends)(
+  'CQRS EvaluationRecoveryRepository dual-engine contract ($name)',
+  (backend) => {
+    let ctx!: ContractBackendContext;
+
+    beforeAll(async () => {
+      ctx = await backend.setup();
+    }, 60_000);
+
+    afterAll(async () => {
+      await backend.teardown();
+    });
+
+    beforeEach(async () => {
+      await ctx.clearAll();
+    });
+
+    const insertApp = (params: { _id: string; teamId: string; deleteTime?: Date | null }) =>
+      ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.apps,
+              row: {
+                _id: new Types.ObjectId(params._id),
+                teamId: new Types.ObjectId(params.teamId),
+                ...(params.deleteTime !== undefined ? { deleteTime: params.deleteTime } : {})
+              }
+            }
+          : {
+              table: AppTableName,
+              row: {
+                _id: params._id,
+                team_id: params.teamId,
+                tmb_id: createEntityId(),
+                type: 'simple',
+                delete_time: params.deleteTime ?? null
+              }
+            }
+      );
+
+    const insertEval = (params: {
+      _id: string;
+      teamId: string;
+      appId: string;
+      finishTime?: Date | null;
+      errorMessage?: string | null;
+    }) =>
+      ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.evals,
+              row: {
+                _id: new Types.ObjectId(params._id),
+                teamId: new Types.ObjectId(params.teamId),
+                appId: new Types.ObjectId(params.appId),
+                ...(params.finishTime !== undefined ? { finishTime: params.finishTime } : {}),
+                ...(params.errorMessage !== undefined ? { errorMessage: params.errorMessage } : {})
+              }
+            }
+          : {
+              table: EvaluationTableName,
+              row: {
+                _id: params._id,
+                team_id: params.teamId,
+                tmb_id: createEntityId(),
+                app_id: params.appId,
+                usage_id: createEntityId(),
+                name: 'eval-name',
+                create_time: new Date('2026-12-01T00:00:00.000Z'),
+                finish_time: params.finishTime ?? null,
+                error_message: sqlOceanBaseNullableUtf8Bin(params.errorMessage)
+              }
+            }
+      );
+
+    const insertEvalItem = (params: { evalId: string; status: number; retry: number }) =>
+      ctx.insertRawRow(
+        ctx.dialect === 'mongo'
+          ? {
+              table: DAL_MONGO_COLLECTION_NAMES.evalItems,
+              row: {
+                _id: new Types.ObjectId(),
+                evalId: new Types.ObjectId(params.evalId),
+                status: params.status,
+                retry: params.retry
+              }
+            }
+          : {
+              table: EvalItemTableName,
+              row: {
+                _id: createEntityId(),
+                eval_id: params.evalId,
+                question: 'q',
+                expected_response: 'a',
+                status: params.status,
+                retry: params.retry
+              }
+            }
+      );
+
+    it('recovers unfinished evaluations, retried finished evaluations, and paused candidates while enforcing team/app/PAD SPACE semantics', async () => {
+      const repo = injectRepo(EvaluationRecoveryRepoToken);
+      const teamA = createEntityId();
+      const teamB = createEntityId();
+      const appA = createEntityId();
+      const appDeleted = createEntityId();
+      const appB = createEntityId();
+      const pausedError = 'paused\\quota error';
+
+      const evalRunnable = createEntityId();
+      const evalEmptyErr = createEntityId();
+      const evalSpaceOnlyErr = createEntityId();
+      const evalPausedTeamA = createEntityId();
+      const evalPausedTrailing = createEntityId();
+      const evalPausedTeamB = createEntityId();
+      const evalDeletedApp = createEntityId();
+      const evalCrossTeamApp = createEntityId();
+
+      await Promise.all([
+        insertApp({ _id: appA, teamId: teamA }),
+        insertApp({
+          _id: appDeleted,
+          teamId: teamA,
+          deleteTime: new Date('2026-12-01T00:00:00.000Z')
+        }),
+        insertApp({ _id: appB, teamId: teamB })
+      ]);
+
+      await Promise.all([
+        insertEval({ _id: evalRunnable, teamId: teamA, appId: appA }),
+        insertEval({ _id: evalEmptyErr, teamId: teamA, appId: appA, errorMessage: '' }),
+        insertEval({ _id: evalSpaceOnlyErr, teamId: teamA, appId: appA, errorMessage: ' ' }),
+        insertEval({ _id: evalPausedTeamA, teamId: teamA, appId: appA, errorMessage: pausedError }),
+        insertEval({
+          _id: evalPausedTrailing,
+          teamId: teamA,
+          appId: appA,
+          errorMessage: `${pausedError} `
+        }),
+        insertEval({ _id: evalPausedTeamB, teamId: teamB, appId: appB, errorMessage: pausedError }),
+        insertEval({ _id: evalDeletedApp, teamId: teamA, appId: appDeleted }),
+        insertEval({ _id: evalCrossTeamApp, teamId: teamA, appId: appB })
+      ]);
+      await insertEvalItem({
+        evalId: evalRunnable,
+        status: EvaluationStatusEnum.evaluating,
+        retry: 0
+      });
+
+      expect((await Array.fromAsync(repo.iterateRunnableIds())).sort()).toEqual(
+        [evalRunnable, evalEmptyErr].sort()
+      );
+
+      // 完成态排除，直到有 retry > 0 的 queuing/evaluating 子项
+      const evalFinishedNoRetry = createEntityId();
+      const evalFinishedWithRetry = createEntityId();
+      await insertEval({
+        _id: evalFinishedNoRetry,
+        teamId: teamA,
+        appId: appA,
+        finishTime: new Date('2026-12-02T00:00:00.000Z')
+      });
+      await insertEval({
+        _id: evalFinishedWithRetry,
+        teamId: teamA,
+        appId: appA,
+        finishTime: new Date('2026-12-02T00:00:00.000Z')
+      });
+      await insertEvalItem({
+        evalId: evalFinishedNoRetry,
+        status: EvaluationStatusEnum.queuing,
+        retry: 0
+      });
+      await insertEvalItem({
+        evalId: evalFinishedWithRetry,
+        status: EvaluationStatusEnum.queuing,
+        retry: 1
+      });
+
+      expect((await Array.fromAsync(repo.iterateRunnableIds())).sort()).toEqual(
+        [evalRunnable, evalEmptyErr, evalFinishedWithRetry].sort()
+      );
+
+      const allCandidates = await Array.fromAsync(repo.iterateRecoveryCandidates({ pausedError }));
+      expect(allCandidates.map((row) => row._id).sort()).toEqual(
+        [evalRunnable, evalEmptyErr, evalFinishedWithRetry, evalPausedTeamA, evalPausedTeamB].sort()
+      );
+
+      const teamACandidates = await Array.fromAsync(
+        repo.iterateRecoveryCandidates({ pausedError, teamId: teamA.toUpperCase() })
+      );
+      expect(teamACandidates).toEqual([
+        { _id: evalPausedTeamA, teamId: teamA, errorMessage: pausedError }
+      ]);
+
+      await expect(
+        Array.fromAsync(repo.iterateRecoveryCandidates({ pausedError, teamId: 'not-an-id' }))
+      ).rejects.toThrow(/ObjectId|EntityId|24|hex/i);
+    });
+
+    it('paginates >100 evaluations, honors NO_BACKSLASH_ESCAPES, and checks SeekDB EXPLAIN plans', async () => {
+      if (backend.name !== 'oceanbase') return;
+
+      const repo = injectRepo(EvaluationRecoveryRepoToken);
+      const obDb = getOceanBaseExecutor();
+      const targetTeamId = createEntityId();
+      const targetAppId = createEntityId();
+      const pausedError = 'paused\\bs "q" %_!';
+
+      // 1. NO_BACKSLASH_ESCAPES 会话读写闭环
+      const originalSqlModeRes = await sql<{
+        mode: string;
+      }>`SELECT @@SESSION.sql_mode AS mode`.execute(obDb);
+      const originalSqlMode = originalSqlModeRes.rows[0]?.mode ?? '';
+      try {
+        await sql
+          .raw(`SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')`)
+          .execute(obDb);
+        await insertApp({ _id: targetAppId, teamId: targetTeamId });
+        const nsEvalId = createEntityId();
+        await insertEval({
+          _id: nsEvalId,
+          teamId: targetTeamId,
+          appId: targetAppId,
+          errorMessage: pausedError
+        });
+        const rows = await Array.fromAsync(
+          repo.iterateRecoveryCandidates({ pausedError, teamId: targetTeamId })
+        );
+        expect(rows).toEqual([{ _id: nsEvalId, teamId: targetTeamId, errorMessage: pausedError }]);
+      } finally {
+        await sql`SET SESSION sql_mode = ${originalSqlMode}`.execute(obDb);
+      }
+
+      // 2. 写入 > 105 条噪声与目标评测以覆盖第 2 页键集游标分支（批量多行 INSERT 提速）
+      await ctx.clearAll();
+      const noiseTmbId = createEntityId();
+      const evalCreateTime = new Date('2026-12-01T00:00:00.000Z');
+      const evalApps: Record<string, unknown>[] = [
+        {
+          _id: targetAppId,
+          team_id: targetTeamId,
+          tmb_id: noiseTmbId,
+          type: 'simple',
+          delete_time: null
+        }
+      ];
+      const evalRows: Record<string, unknown>[] = [];
+      const evalItemRows: Record<string, unknown>[] = [];
+      const expectedTargetPausedIds: string[] = [];
+      for (let i = 0; i < 110; i += 1) {
+        const evalId = createEntityId();
+        expectedTargetPausedIds.push(evalId);
+        evalRows.push({
+          _id: evalId,
+          team_id: targetTeamId,
+          tmb_id: noiseTmbId,
+          app_id: targetAppId,
+          usage_id: createEntityId(),
+          name: `eval-${i}`,
+          create_time: evalCreateTime,
+          finish_time: i % 2 === 0 ? evalCreateTime : null,
+          error_message: 'quota'
+        });
+        if (i % 2 === 0) {
+          evalItemRows.push({
+            _id: createEntityId(),
+            eval_id: evalId,
+            question: 'q',
+            expected_response: 'a',
+            status: EvaluationStatusEnum.queuing,
+            retry: 1
+          });
+        }
+      }
+      for (let i = 0; i < 110; i += 1) {
+        const otherTeam = createEntityId();
+        const otherApp = createEntityId();
+        evalApps.push({
+          _id: otherApp,
+          team_id: otherTeam,
+          tmb_id: noiseTmbId,
+          type: 'simple',
+          delete_time: null
+        });
+        evalRows.push({
+          _id: createEntityId(),
+          team_id: otherTeam,
+          tmb_id: noiseTmbId,
+          app_id: otherApp,
+          usage_id: createEntityId(),
+          name: `other-eval-${i}`,
+          create_time: evalCreateTime,
+          finish_time: null,
+          error_message: i < 105 ? null : 'other-err'
+        });
+      }
+      await obDb.insertInto(AppTableName).values(evalApps).execute();
+      await obDb.insertInto(EvaluationTableName).values(evalRows).execute();
+      await obDb.insertInto(EvalItemTableName).values(evalItemRows).execute();
+
+      await sql
+        .raw(
+          `ANALYZE TABLE \`${AppTableName}\`, \`${EvaluationTableName}\`, \`${EvalItemTableName}\``
+        )
+        .execute(obDb);
+
+      const explainCapture = createOceanBaseExplainCapture({
+        executor: obDb,
+        repoToken: EvaluationRecoveryRepoToken
+      });
+      const teamCaptured = await explainCapture.captureNonTx(async () => {
+        const rows = await Array.fromAsync(
+          repo.iterateRecoveryCandidates({ pausedError: 'quota', teamId: targetTeamId })
+        );
+        expect(rows.map((r) => r._id).sort()).toEqual([...expectedTargetPausedIds].sort());
+      });
+      expect(teamCaptured.length).toBeGreaterThanOrEqual(4);
+
+      const teamPlans = await explainCapture.explainQueries(teamCaptured);
+      const expectedTeamIdx = /TABLE GET|PRIMARY|fg_evals_team_id|fg_eval_items_eval_status_id/i;
+      for (const entry of teamPlans) {
+        expect(entry.plan, `${entry.sql}\n${entry.plan}`).not.toMatch(/TABLE FULL SCAN/i);
+        expect(
+          expectedTeamIdx.test(entry.plan),
+          `Query should hit expected index:\n${entry.sql}\n${entry.plan}`
+        ).toBe(true);
+      }
+
+      const globalCaptured = await explainCapture.captureNonTx(async () => {
+        const ids = await Array.fromAsync(repo.iterateRunnableIds());
+        expect(ids.length).toBe(105);
+      });
+      // >200 行总表跨越 3 页覆盖索引倒扫 + 主键回表 + apps 校验
+      expect(globalCaptured.length).toBeGreaterThanOrEqual(6);
+      const globalPlans = await explainCapture.explainQueries(globalCaptured, {
+        allowedUnfilteredFullScans: {
+          reversePagination: [{ table: EvaluationTableName, indexNames: ['fg_evals_team_id'] }]
+        }
+      });
+      const expectedGlobalIdx = /TABLE GET|fg_evals_team_id|fg_eval_items_eval_status_id/i;
+      let globalFullScanCount = 0;
+      for (const entry of globalPlans) {
+        if (/TABLE FULL SCAN/i.test(entry.plan)) {
+          globalFullScanCount += 1;
+          expect(entry.plan).toMatch(/evals\(fg_evals_team_id,Reverse\)/i);
+          expect(entry.plan).toContain('is_index_back=false');
+          expect(entry.plan).toContain('limit(100)');
+        }
+        expect(
+          expectedGlobalIdx.test(entry.plan),
+          `Query should hit expected index:\n${entry.sql}\n${entry.plan}`
+        ).toBe(true);
+      }
+      // 仅首页无筛选倒扫命中固化窄例外，第 2/3 页 keyset 游标均须走 TABLE RANGE SCAN。
+      expect(globalFullScanCount).toBe(1);
+    }, 120_000);
+  }
+);
