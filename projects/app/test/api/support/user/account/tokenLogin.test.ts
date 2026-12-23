@@ -18,6 +18,7 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
+import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 
 describe('tokenLogin API', () => {
@@ -272,9 +273,13 @@ describe('tokenLogin API', () => {
       userId: String(testUser._id),
       teamId: String(testTeam._id),
       tmbId: String(testTmb._id),
+      appId: '',
+      authType: AuthUserTypeEnum.token,
+      sourceName: undefined,
+      apikey: '',
       isRoot: false,
       sessionId: 'session123'
-    } as any;
+    } satisfies parseHeaderCertRet;
     const dbError = new Error('MongoServerSelectionError: connect ECONNREFUSED');
 
     vi.spyOn(

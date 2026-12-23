@@ -85,10 +85,9 @@ describe('getUserDetail error handling', () => {
     const dbError = new Error('MongoServerSelectionError: Server selection timed out');
     const createTeamIfUnavailable = vi.fn();
 
-    vi.spyOn(
-      resolveRepoInstance(TeamMemberRepoToken),
-      'findActiveOrPendingLeaveSessionById'
-    ).mockRejectedValue(dbError);
+    const findSessionSpy = vi
+      .spyOn(resolveRepoInstance(TeamMemberRepoToken), 'findActiveOrPendingLeaveSessionById')
+      .mockRejectedValue(dbError);
 
     await expect(getUserDetail({ tmbId: tmb._id })).rejects.toBe(dbError);
     await expect(
@@ -98,6 +97,7 @@ describe('getUserDetail error handling', () => {
         createTeamIfUnavailable
       })
     ).rejects.toBe(dbError);
+    expect(findSessionSpy).toHaveBeenCalledTimes(2);
     expect(createTeamIfUnavailable).not.toHaveBeenCalled();
   });
 
