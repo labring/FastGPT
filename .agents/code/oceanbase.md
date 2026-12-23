@@ -4,23 +4,21 @@
 
 - 架构背景与边界见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)；
 - 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫，本文不重复罗列其已拦截项；
-- **非 DAL 任务过渡期放宽**：全量 OceanBase 改造收口前，普通业务 PR 新增集合或只读视图允许以 Mongo-only 形态落地（不强制补齐 `oceanbase/`、`coreOceanBaseDdls`/`proOceanBaseDdls` 或 `oceanbase/migrations`，审查不得因此判 `必须修复`）；一旦 PR 主动新增/修改 `oceanbase/` 或涉及已适配 OceanBase 的存量仓储，按 §5.2 执行专项审查。
+- 新集合或只读视图能否暂用 Mongo-only，按 [DAL 的 Phase 1B 过渡期边界](./dal.md) 判断。已适配仓储的审查范围见 §5.2。
 
 ---
 
 ## 0. MongoDB 改动范围与双引擎契约
 
-1. **仅带 `refactor-dal` 标签的 PR 要求 MongoDB 零改动**
+1. **PR 标签中包含 `refactor-dal` 时才要求 MongoDB 零改动**
    - 一审、复审和二审均读取当前 PR 的 GitHub 标签，标签信息缺失时先补查。主仓 PR 同时核对其引入的 Pro 变更。创建 PR 前按任务明确指定的标签自查。命中 §5.2 专项审查、带 `oceanbase` 标签、标题或路径涉及 DAL 均不能代替 `refactor-dal`。
    - **带 `refactor-dal`** 的 PR 禁止新增、修改或删除 MongoDB 集合、Schema、字段、索引、仓储及底层实现。OceanBase 的事务、批量、索引或 SQL 限制通过 OceanBase 实现、统一接口协议（`repo.type.ts`）或上层编排解决。确需改 MongoDB 的独立需求或修复另开不带该标签的 PR。跨引擎契约冲突无法在本次迁移内解决时转 `needs_human`。
    - **未带 `refactor-dal`** 时，新功能、缺陷修复等可在同一 PR 内按需修改 MongoDB 和 OceanBase，无须按引擎拆分。例如为已适配的仓储新增业务字段，可同时更新契约、Mongo Schema 与索引、OceanBase DDL 与两端仓储。仍须核对存量兼容、索引与迁移规范、双引擎编译和契约测试。
 
-2. **优先利用数据库原生能力与最终结果一致原则（允许实现与数据过程存在差异）**
-   - MongoDB 与 OceanBase 是同一统一接口协议（`repo.type.ts`）下的二选一存储引擎实现，上层 Service / API 不感知底层方言。
-   - **尽可能使用各数据库原生能力，减少业务与仓储手动处理**：MongoDB 优先复用原生 TTL 索引（接受其约 60 秒后台清理窗口）、原生 `$dateToString` 时区聚合与原生文档嵌套；OceanBase 优先复用原生 `JSON`、`FOR UPDATE SKIP LOCKED`、`FULLTEXT ... WITH PARSER ik/space`、关系复合索引与自身侧的内联过期过滤 + 后台分批清理。
-   - **允许实现方式与数据过程存在差异**：不强求双引擎在物理建模（拆表 vs 原生 `JSON`）、查询/聚合管道形态、分批与游标内部步骤、锁与事务中间过程，或引擎特有内部机制（如未声明决胜键时的同毫秒平局顺序、Mongo 后台 TTL 索引 vs OceanBase 内联过期过滤、Mongo 原生 `$dateToString` vs OceanBase 时区分段、树遍历内部递归 vs 分层查询等）上保持一致。
-   - **只要求正常业务下对外可观测的最终结果一致**：相同合法业务输入下，两端对外返回的 DTO 形态（字段集合、`null`/`undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、数据持久态、业务筛选/计数/分页结果及约定的错误类型（如 `DbUniqueConflictError`、非法 ID 早退语义）一致即可。
-   - **契约测试与 Review 同样遵循结果一致原则**：双引擎共用测试仅断言最终业务结果与接口契约，**严禁**拿某一引擎的内部过程细节反向倒逼修改 MongoDB（例如不得要求 Mongo 侧常规 TTL 集合补写内联过期过滤或过期占位回收），也**不得**在 Review 中仅因双引擎实现方式或数据过程不同而判 `必须修复`。
+2. **两端遵守同一 `repo.type.ts`，以对外可观测的最终结果验收**
+   - 相同业务输入下，核对返回 DTO（字段集合、`null` / `undefined`、毫秒精度 `Date`、小写 24-hex `EntityId`）、持久化结果、筛选、计数、分页及错误契约（含非法 ID、空结果与唯一冲突）。上层 Service / API 不感知方言。
+   - 优先使用各引擎原生能力。允许物理建模、查询、分片、锁与事务步骤、未约定决胜键的平局顺序等实现差异。常规回收与强时效按 [DAL §3.6](./dal.md#36-复用基类原语保持有界) 区分。
+   - 共用断言只检查结果和契约。方言细节单独验证，禁止仅为统一实现过程而修改 MongoDB 或判 `必须修复`。
 
 ---
 
@@ -42,15 +40,12 @@ Phase 1B 并行接入几十个领域仓储，**架构一致性优先于局部个
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
 3. **单 PR 改动面严格收敛**
    - 带 `refactor-dal` 标签的 OceanBase 适配 PR 仅涉及目标域 `oceanbase/{table.ts,repo.ts}`、必要的 `repo.type.ts` 契约及编排调整、`repo.ts` 双引擎挂载、`registry.ts` 与版本化 `migrations/registry.ts` 登记、目标域 `repo.contract.test.ts` 启用 SeekDB 后端、从 `PENDING_OCEANBASE_REPOS` 移除该域，以及同事务全量适配后的 `{ dialect: 'mongo' }` / 静态 `*_TX_REPOS` 方言收尾。
-   - MongoDB 改动按 §0.1 判定。所有 PR 均严禁顺带改造无关业务逻辑或随意改动未涉及的 `repo.type.ts` 契约。
+   - 所有 PR 均不得夹带无关业务改造或改动无关契约。MongoDB 变更范围见 §0.1。
 4. **方法与契约对齐，零预测性方法**
-   - `repo.type.ts` 必须 100% 数据库无关（通过 `fastgpt/dal-contract-purity` 门禁：仅 24-hex `EntityId`、`DbReadOptions`/`DbWriteOptions`、`PersistedDateSchema`/`PersistedBinarySchema` 与 `z.input<typeof ...WriteSchema>`，禁泄露 `Kysely`/`mysql2`/SQL/物理列名/Mongo 驱动类型）。
+   - 契约纯净度及类型按 [DAL §2](./dal.md#2-仓储契约repotypets) 核对，不得泄露 `Kysely`、`mysql2`、SQL 或物理列名。
    - `oceanbase/repo.ts` 实现 `repo.type.ts` 声明的全部公开方法，对外最终结果与同域契约一致；严禁为 SQL 方便新增无生产调用方的预测性方法，严禁在 `@fastgpt/dal` 外暴露 `oceanbase/*` 私有实现。
-5. **多轮修复防发散与减法重构铁律（严禁叠补丁）**
-   - PR 经历 **≥ 2 轮** review 修复后，严禁按单条评论「只增不减」地往上叠补丁——推送前与复审时均须回看全量 `MERGE_BASE..HEAD` 做减法自检，确保整体实现像「第一天按最终方案一次写成」一样简洁直白：
-     - **源头替换优于 N 处外挂**：能通过修改初始 DDL 列类型（如直接改 `VARBINARY(N)` 一步消除 `PAD SPACE` 与转义）或静态声明 `{ repos }` 解决的，严禁保留脆弱列类型/动态裁剪后再在 N 处查询外挂双谓词或跨文件重试包装；
-     - **严禁新旧双路径与多套 helper 并存**：升级绑定/解析/事务写法后必须彻底替换并删净旧实现，严禁留着旧 `.where('col', '=', v)` 再叠加一层 `sqlOceanBaseBinary`、按 `chunks.length > 1` 分叉新旧逻辑，或在域内/`base.ts` 同时保留多套等价包装；
-     - **同步清理前轮残骸**：回退或收窄前轮过渡方案（如过渡封装、多余钩子、布尔标志位）时，同步删净死分支、未消费参数及仅服务废弃方案的冗余测试。
+5. **方言修复遵守[根因修复与迭代纪律](./root-cause-fix.md#review-迭代纪律)**
+   - 能从初始 DDL 消除 `PAD SPACE` 时优先选 `VARBINARY(N)`，不要在旧谓词上层叠 `sqlOceanBaseBinary`。替换绑定、解析或事务原语后清除旧实现，禁止按 `chunks.length > 1` 分叉新旧语义。已发布表按 §4.6 迁移。
 
 ---
 
@@ -160,7 +155,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 ### 4.5 多分支 `OR × IN` 参数预算分片与跨分片 UTF-8 序
 
-- **单条 SQL 总绑定参数预算**：涉及多分支 `OR` + `IN`（尤其含 `CAST(... AS BINARY)` 双倍占位符）时，按单条 SQL 累计绑定参数预算（建议 ≤ 1,000–2,000，复用 `chunkOceanBaseByParamBudget`）动态切批，严禁仅按外层分支数切批导致突破数万参数触发 SeekDB `errno 4013` 租户 OOM 或 65,535 占位符上限。
+- **多分支 `OR × IN`（B1）每条最终 SQL 的绑定参数总数 ≤ 2,000**。统计编译后的全部参数，含固定条件及 `CAST` 等重复绑定。按剩余预算调用 [`chunkOceanBaseByParamBudget`](../../packages/dal/db/oceanbase/base.ts) 切批。默认 1,500 是工具的批预算，10,000 仅为 `maxParams` 入参上界。单项超预算时工具会独立成批，调用方须再拆内部维度。行数与事务总量另按 [DAL §3.6](./dal.md#36-复用基类原语保持有界) 核算。
 - **跨分片内存归并 UTF-8 序**：比较字符串排序键统一用 `compareOceanBaseUtf8`，严禁 JS UTF-16 `<` / `>`（会导致 4 字节 Emoji `'😀'` 与 BMP 高码点 `'\uFFFF'` 序偏离 `utf8mb4_bin`）。
 
 ### 4.6 事务、错误分类、运行时拓扑、版本化迁移与物理隔离
@@ -170,7 +165,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
    - **短事务铁律**：SQL 事务内严禁夹带 LLM 流式调用、S3 对象读写/删除或外部 HTTP 请求；事务提交后的缓存失效、队列投递、Redis `SignalPubSubChannel` 通知一律注册在 `tx.afterCommit`。
    - **并发原语不退化**：队列/任务抢占采用 `SELECT ... FOR UPDATE SKIP LOCKED`（经 `this.claimOneWithSkipLocked`）或单条条件 `UPDATE`（CAS），严禁无锁先查后改；Upsert（`ON DUPLICATE KEY UPDATE`）不误改不可变列（`_id`/`team_id`/`created_at`）。
 2. **ER 父子拆表：同一快照防撕裂**
-   - 非事务读取 ER 聚合根严禁 `Promise.all` / `runReadPair` 并行读父子表；对支持并发父子联动更新（如改名 + 换标）的聚合**首选单条 `LEFT JOIN` 快照 SQL**（参考标杆 `packages/dal/db/repos/openApi/oceanbase/repo.ts`），仅对无联动更新语义的子表允许「先父后子」两步顺序读。
+   - 按 [DAL §4.1](./dal.md#41-决策原子i2) 验证并发创建与联动更新。`openApi` 的[单条 JOIN](../../packages/dal/db/repos/openApi/oceanbase/repo.ts) 和[改名换标并发测试](../../packages/dal/test/db/repos/openApi/repo.contract.test.ts) 可作参照。
 3. **事务错误分类与只读 `4012` 隔离**
    - 仅对确定已回滚的瞬态冲突/死锁/锁超时（`1213`/`1205`/`6002`/`6004`/`6210`/`6223`）允许 `runInTransaction` 自动重跑；
    - 写入提交结果未知错误（`6225`/`4012`，或 `COMMIT`/自动提交 DML 断连 `PROTOCOL_CONNECTION_LOST`/`PROTOCOL_SEQUENCE_TIMEOUT`/`ECONNRESET`/`ETIMEDOUT`）**必须抛 `DbTransactionOutcomeUnknownError` 保留 `cause`，严禁自动重放或静默吞错**；
@@ -180,15 +175,14 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
    - **后台调度器停机闭环（DAL I5）**：清理/巡检调度器在 `trigger()` 入口检查 `runtime.getState() !== 'open'`（`'closing'` 态静默短路），并将 `stop()` 注册至 `dalRuntime.ts` 的 `beforeShutdownHooks`。
    - **版本化 DDL 迁移**：已合入 OB 表改结构须在 `packages/dal/db/oceanbase/migrations/` 提供向前兼容（Expand-Contract）版本化迁移脚本（Redis 租约锁 + `_fg_migrations` 账本，二次幂等，滚动升级期禁删列或破坏性缩窄列宽）。
    - **向量库物理隔离与范围外**：业务 DAL Repository 与 `VectorController`（`packages/service/common/vectorDB/oceanbase`）在连接池、表定义与事务边界上 100% 隔离；`dataset_image`（GridFS 只读空降级）与 `projects/marketplace/**` 不纳入主仓 OceanBase 建表。
-   - **事务方言收尾**：同事务涉及的全部仓储均已支持 OceanBase 后，同步清理上层 `{ dialect: 'mongo' }` 临时方言及静态 `*_TX_REPOS` 脏项；低频/管理写路径**优先静态声明 `{ repos: [...] }`**，严禁自造泛化动态扩容重试封装；动态裁剪 `{ repos }` 须在事务内复验防 TOCTOU；接收可选 `tx?: DbSession` 的导出函数须保证外传 `tx` 与自开事务写入结果等价。
+   - **事务方言收尾**。按 [DAL §4.2](./dal.md#42-事务体可重放i3) 核对同事务的全部仓储、动态裁剪与外传 `tx` 路径，全部适配后移除临时方言和过时的 `*_TX_REPOS`。
 
 ### 4.7 慎用 `INSERT IGNORE`、TTL 语义与动态分段保护
 
 - **慎用 `INSERT IGNORE`**：对含可变长业务列的表禁止直接用 `INSERT IGNORE`（含 `this.insertChunked({ ..., ignore: true })`，会把 `1406 Data too long` 降级为静默截断），改用 `ON DUPLICATE KEY UPDATE <immutable_col> = <immutable_col>` 仅吸收唯一冲突。
-- **TTL 过期表（Mongo 用原生 TTL 索引，OceanBase 走集中声明式 TTL 框架）**：
-  - **MongoDB 一律使用数据库原生 TTL 索引**（`expireAfterSeconds`）自动回收，无需业务或仓储手动清理，严禁反向在 Mongo 侧叠加内联过期过滤或过期占位回收逻辑。
-  - **OceanBase 统一走集中声明式 TTL 定时清理框架**（主仓 `packages/dal/db/oceanbase/ttl/registry.ts`、Pro `pro/admin/src/dal/db/oceanbase/ttl/registry.ts`）做有界分批删除，过期列建支撑 `ORDER BY <time_col> ASC LIMIT N` 的 `fg_` 索引；**无需**在单个 `oceanbase/repo.ts` 各自暴露清理方法或污染 `repo.type.ts`。
-  - **区分两类 TTL 业务语义**：① **常规生命周期表**（日志、运维事件、监控统计桶、长周期站内信等）在 OceanBase 侧由集中 TTL 定时任务定期回收即可，不强制复杂内联占位重试；② **强时效/并发控制表**（租约锁、验证码、短期幂等令牌等）读与抢占 SQL 须内联未过期条件（优先服务端时间 `UTC_TIMESTAMP(3)` / `NOW(3)`），写路径命中 `1062` 且碰撞行瞬间过期时清理过期占位并做有限次（2–3 次）重试，不得裸抛 `DbUniqueConflictError`；
+- **OceanBase TTL**。按 [DAL §3.6](./dal.md#36-复用基类原语保持有界) 区分物理回收和业务失效。
+  - 物理回收登记主仓 `packages/dal/db/oceanbase/ttl/registry.ts` 或 Pro `pro/admin/src/dal/db/oceanbase/ttl/registry.ts`，建支撑 `ORDER BY <time_col> ASC LIMIT N` 的 `fg_` 索引并集中分批删除。常规生命周期表无需内联重试或给每个仓储新增清理方法。
+  - 强时效表读与抢占 SQL 须内联未过期条件，使用 `UTC_TIMESTAMP(3)` / `NOW(3)`。写入撞 `1062` 且碰撞行刚过期时清理过期占位并有限重试（2–3 次），不得直接抛 `DbUniqueConflictError`。
   - **写后回查禁重附过期条件**：`UPDATE`/`INSERT` 写入唯一凭据（`owner_token` / `_id`）后回读本行时，**严禁**再叠加 `expired_time > UTC_TIMESTAMP(3)`（防短 TTL 跨界导致已持锁却返回 `null`）。
 - **动态分段 SQL（如 IANA DST）**：探测跨度须设安全年份上限与粗粒度步长（7–14 天），禁止 12h 密步长无界循环阻塞事件循环；无上界查询的偏移表至少覆盖 `max(maxTime, now + 1d)`。
 
@@ -198,7 +192,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 ### 5.1 测试门禁与提交前自查
 
-1. **双引擎契约结果对拍**：目标域 `repo.contract.test.ts` 调用 `createContractBackends` 必须**同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`**，并在 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 下实库全绿。双引擎共用断言围绕统一接口协议与最终业务结果设计，允许两边内部实现过程不同（如平局顺序、内联 TTL 实现或时区分段策略仅在对应方言专属断言中校验，不反向倒逼修改 MongoDB）。
+1. **双引擎契约**。目标域 `repo.contract.test.ts` 的 `createContractBackends` 同时传非空 `oceanBaseTables` 和 `oceanBaseDdls`。同一 HEAD 配置真实 `FASTGPT_TEST_OCEANBASE_URI` 并启用 `FASTGPT_TEST_REQUIRED_OCEANBASE=1`，确认两端均实际执行且通过，归属 DDL 注册表二次建表幂等。CI 可能未配置 URI，须核对实际执行记录。
 2. **SeekDB `EXPLAIN` 四条硬门槛（逐域必过）**：
    - 多域 PR 中**每个**新适配 OB 的域都必须在各自 `repo.contract.test.ts` 补齐 SeekDB `EXPLAIN`（复用 `@fastgpt/dal/testing` 的 `createOceanBaseExplainCapture`），严禁仅留 Mongo `explain` 或漏域；
    - `ANALYZE TABLE` 前必须向**主表与所有 ER 子表**写入足量多租户噪声行（禁子表 0 行噪声）；
@@ -208,35 +202,29 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
      1. **无筛选精确 `COUNT(*)` 覆盖索引下推**：无 `WHERE`/`GROUP BY`/`JOIN` 单表 `SELECT COUNT(*) FROM <table>`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN` 且详情同时含 `is_index_back=false` 与 `pushdown_aggregation([T_FUN_COUNT(*)])`、无 `SORT`；
      2. **无筛选稳定逆序分页**：无 `WHERE` 单表 `ORDER BY <col1> DESC [, ...], _id DESC LIMIT n [OFFSET m]`，仅允许 `fg_*` 二级索引的 `TABLE FULL SCAN table(index,Reverse)` 且详情含 `limit(N)`、无 `SORT`。
      - 任何带 `WHERE` 过滤查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的扫描仍一律拒绝 `TABLE FULL SCAN`。
-3. **混合模式测试夹具解耦**：使用 `createHybridOceanBaseMongoTestHarness`（不注入 `oceanBaseExecutorResolver`）测试 API/Service 时，须 mock 无关上游鉴权/读服务（如 `authApp`/`assertAuthModels`），防止并行 PR 适配权限域后引发假红。
-4. **提交前必跑检查**：
-   - **MongoDB 改动复核**：用 `git diff --name-status "$MERGE_BASE"..HEAD` 检查主仓差异，涉及 Pro 时另查对应 gitlink 间的差异，按 §0.1 核对 `**/mongo/**`、`mongoCollectionNames.ts` 及其他 MongoDB 变更。
-   - **对抗用例自检**：按 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检命中项（`NO_BACKSLASH_ESCAPES`、`PAD SPACE`、参数预算、极值日期/非 BMP/64KB 容量、TTL 碰撞与写后回查、父子快照与全量 `EXPLAIN`）。
-   - **静态与守卫门禁**：`pnpm --filter @fastgpt/dal typecheck`（涉 App/Pro 加跑对应 `typecheck`）、`pnpm typecheck:test --diff upstream/main`、变更文件 `eslint --max-warnings=0`、`packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`（涉 Pro 加跑 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1` 下的 Pro 守卫）。
+3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），按[对抗用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检适用项。
 
 ### 5.2 审查触发条件、一审输出与二审分工
 
-- **触发条件**：PR 命中以下任意一项（不含历史向量库 `packages/service/common/vectorDB/oceanbase/**`）即执行本规范的专项审查，MongoDB 改动范围单独按 §0.1 判断：
-  - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`；
-  - 修改 `packages/dal/**` 或 `pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码（含 `coreOceanBaseDdls`/`proOceanBaseDdls`、`defineRepoToken({ mongo, oceanbase })`、OceanBase 运行时/事务/迁移器、双引擎契约测试或移除临时 `{ dialect: 'mongo' }` 收尾；不含纯 Phase 1A 注释与 fail-closed 守卫单测）；
-  - PR 显式带有 `oceanbase` 标签。
-- **一审强制输出要求**：命中本规范的 PR，一审须在报告 `## 验证与摘要` 中**单列 `- **OceanBase 接入专项审核**：` 子项**（不自造新的顶层 `##` 标题），逐项给出五部分核验结论：
-  - ⓪ **架构整洁与防发散**（说明 §0.1 的标签依据和 MongoDB 改动结论，核对目录纯净、`base.ts` `rg` 查重、反过度抽象与多轮收敛）；
-  - ① **统一接口协议与最终结果一致**（`repo.type.ts` 纯净度及最终可观测 DTO/空值/ID/时间/筛选计数/错误映射一致；允许实现与数据过程差异，不要求强行过程对拍）；
-  - ② **表结构与 DDL 设计原则**（四信号拆表、`utf8mb4_bin`/`VARCHAR(24)`/`DATETIME(3)`/`MEDIUMTEXT`、`fg_` 索引与可空哨兵/`NO-PAD` 精确键、DDL 注册与二次幂等）；
-  - ③ **事务、运行时、TTL、迁移与物理隔离**（显式 `tx`、错误分类与只读 `4012` 隔离、TTL 内联过滤与写后回查、停机闭环、方言收尾与向量库隔离）；
-  - ④ **双引擎契约、对抗用例与实库验证门禁**（`FASTGPT_TEST_REQUIRED_OCEANBASE=1` 契约、逐域 SeekDB `EXPLAIN` 四红线、`schema-drift-guard` 与对抗用例命中项）。
-- **一审与二审分工**：一审完成全量静态深审（沙箱无 SeekDB 且 CI 未跑完时，确认静态无阻塞缺陷后如实注明「SeekDB 实库待二审/CI 验证」；纯人工离线调用且无同提交实库证据时判 `blocked`）；自动二审在独占 SeekDB + MongoDB 上实跑 `T0`、契约、DDL 幂等、`SHOW CREATE TABLE`、最终结果对拍、`T4b` 对抗用例与全量 `EXPLAIN`。**二审通过后不自动合入**，最终合入由维护者确认。
+- **触发条件**。命中任一项即执行专项审查（排除历史向量库 `packages/service/common/vectorDB/oceanbase/**`）。MongoDB 改动另按 §0.1 判定。
+  - 显式带 `oceanbase` 标签。
+  - 新增或修改 `packages/dal/**/oceanbase/**`、`pro/admin/src/dal/**/oceanbase/**` 或 `scripts/db/*oceanbase*`。
+  - 修改已有 `oceanbase/repo.ts` 的仓储域（包括只改共享契约 `repo.type.ts` 或 Mongo 实现），或修改 `packages/dal/**`、`pro/admin/src/dal/**` 中涉及 OceanBase / SeekDB / Kysely 的代码，包括注册、运行时、事务、迁移、双引擎测试和临时方言收尾。纯 Phase 1A 注释与 fail-closed 守卫单测除外。
+
+- **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。自动流程缺库且尚无 CI 实测时，静态无阻塞可标明「SeekDB 实库待二审/CI 验证」。人工离线审核缺同提交实库证据则 `blocked`。
+- **二审**在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
+  - T0 核对架构、标签及范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
+  - T4 用独立输入逐个对拍目标仓储公开方法，按 §0.2 比较最终结果，覆盖非法 ID、空结果、冲突归因、事务提交与回滚、`afterCommit`。T4b 逐项核对用例库并实测适用边界与高风险并发。
+  - T5 按 §5.1 对目标域全部 `SELECT` / `UPDATE` / `DELETE` 的实际 SQL 核验执行计划，列出各域已测数/总数，须全覆盖。包含子查询谓词下推，公网或业务 key 点查无小表豁免。
+  - T6 按改动实测连接池路由、事务重试、未知结果不重放及迁移账本幂等。T7 触及 Mongo、共享契约或 Service 时核验 Mongo 契约及关联业务回归。
 
 ### 5.3 审查定级速查表
 
 | 发现情形 | 默认定级 |
 | --- | --- |
-| **带 `refactor-dal` 标签的 PR 违反 §0.1 的 MongoDB 零改动要求** | `必须修复`（规范） |
-| 违反架构整洁与多轮防发散红线（新建平行 `helpers.ts`/`utils.ts`、对照最新 `upstream/main` 重复造 `base.ts` 轮子或调已删 API、`base.ts` 缺边界/安全整数/`undefined` 透传校验、加 `resolveConstraint` 抹除驱动证据、自造 mini-ORM 或泛化动态扩容重试封装、多轮叠补丁/双路径/残骸未清、暴露零调用预测方法、泄露驱动/SQL 到 `repo.type.ts`、`pro` 指针未同步） | `必须修复`（规范 / 方案 / 收敛） |
-| **对外最终结果或边界行为错误**：最终返回 DTO、`null`/`undefined`、非法 ID 早退、毫秒时间、业务筛选/分页/计数结果、跨分片 UTF-8 字符序或唯一冲突归因（含 ER 子表漏传 `{ table }`）偏离接口契约；未在首行调 `readDb`/`db`；`NO_BACKSLASH_ESCAPES` 下写 JSON 报 `3140`/翻倍 `\`/`CAST(${str} AS BINARY)`/混用明文 `=` 与 `Buffer`/`LIKE` 缺 `ESCAPE '!'`；`PAD SPACE` 致尾空格冲突、`col > ''` 漏纯空格、单片 `IN` 绕过黑名单；空数组 `IN ()` 未短路、多分支 `OR×IN` 参数超预算、动态 DST 扫描无上限；ER 父子无事务并行读撕裂 | `必须修复`（BUG / 兼容 / 性能） |
-| **违反表与 DDL 设计原则**：机械拆表或无界数组塞单行 `JSON`；漏 `COLLATE=utf8mb4_bin`；主键非 `VARCHAR(24)` 或非 24-hex 列盲设 `VARCHAR(24)`；时间列非 `DATETIME(3)`；无上限正文/日志列用 `TEXT(64KB)`；`UNIQUE KEY` 含可 `NULL` 列或未 trim 精确业务键用 `VARCHAR utf8mb4_bin`；索引命名违规、公网/key 点查缺索引、`EXISTS` 漏下推过滤、`CASE WHEN` 排序；漏登记 `coreOceanBaseDdls`/`proOceanBaseDdls` 或 DDL 二次不幂等 | `必须修复`（方案 / 规范 / BUG） |
-| **事务、TTL、运维与测试门禁违规**：强时效/并发 TTL 表读/抢占漏内联过期过滤、写后回查冗余附带过期条件或 `1062` 过期碰撞未自愈；长事务跨 LLM/S3/HTTP、副作用未挂 `tx.afterCommit`；重放/吞掉写入 `DbTransactionOutcomeUnknownError` 或误判只读 `4012`；后台调度器缺 `'closing'` 短路或 `beforeShutdownHooks`；日志打参数明文；与 `VectorController` 混池/混事务；已合入 OB 表改结构缺版本化迁移；同事务全适配后遗留 `{ dialect: 'mongo' }` 或 `*_TX_REPOS` 脏项；`repo.contract.test.ts` 漏传 `oceanBaseTables`/`oceanBaseDdls` 或违反 SeekDB `EXPLAIN` 四红线 | `必须修复`（规范 / BUG / 测试） |
-| **仅因双引擎实现方式或数据过程不同**（如物理拆表 vs `JSON`、查询/分批步骤、无序平局顺序、Mongo 后台 TTL vs OB 内联 TTL），但对外最终业务结果与契约一致且无上述缺陷 | **不判问题（放行）** |
-| 迁移受引擎能力差异限制，需维护者裁决领域接口契约或业务语义 | `讨论项` → `needs_human`（交维护者拍板） |
-| 无自动二审宿主且缺少同一 `HEAD_SHA` 的真实 SeekDB / OceanBase 契约与 DDL 实测证据 | `blocked` |
+| 违反 §0.1 的 MongoDB 改动限制或 §1 的架构、复用与收敛要求 | `必须修复`（规范 / 方案 / 收敛） |
+| 违反 §0.2 或 §2–4 的契约、DDL、SQL、事务、TTL、运行时与迁移硬约束 | `必须修复`（BUG / 兼容 / 规范） |
+| 缺失 §5.1 强制契约、执行计划断言或适用的核心验证失败 | `必须修复`（测试） |
+| 仅实现过程不同，满足最终结果及全部硬约束 | 不判问题 |
+| 引擎能力限制要求维护者裁决契约或业务语义 | `讨论项` → `needs_human` |
+| 无法完成适用的核心实测且无可复用证据 | `blocked` |
