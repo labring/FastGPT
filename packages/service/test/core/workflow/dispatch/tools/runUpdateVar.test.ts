@@ -343,7 +343,7 @@ describe('dispatchUpdateVariable — Store variables', () => {
     const variables = { pwd: 'old' };
     const storeVariables: Record<string, any> = {};
 
-    await dispatchUpdateVariable(
+    const result = await dispatchUpdateVariable(
       buildProps(
         variables,
         [
@@ -363,6 +363,7 @@ describe('dispatchUpdateVariable — Store variables', () => {
       )
     );
 
+    expect(result).toMatchObject({ responseData: { updateVarResult: ['n***t'] } });
     expect(variables.pwd).toBe('new-secret');
     expect(storeVariables.pwd).toHaveProperty('secret');
     expect(typeof storeVariables.pwd.secret).toBe('string');

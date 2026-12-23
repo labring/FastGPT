@@ -1,3 +1,5 @@
+import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { maskSecretValue } from '../../../../utils/maskSecretValue';
 import {
   createWorkflowRuntimeSummary,
   getWorkflowRuntimeSummary,
@@ -78,16 +80,29 @@ type Props = Pick<
 
 export const dispatchApp = async (props: Props): Promise<DispatchSubAppResponse> => {
   const { app, customAppVariables, userChatInput, ...data } = props;
-  const { flowUsages, workflowInteractiveResponse, resolvedVariables, text, runtimeSummary } =
-    await runChildAppWorkflow({
-      ...data,
-      lastInteractive: props.lastInteractive,
-      appId: app.id,
-      versionId: app.version,
-      resourceType: 'tool',
-      userChatInput,
-      rawVariables: customAppVariables
-    });
+  const {
+    flowUsages,
+    workflowInteractiveResponse,
+    resolvedVariables,
+    variablesConfig,
+    text,
+    runtimeSummary
+  } = await runChildAppWorkflow({
+    ...data,
+    lastInteractive: props.lastInteractive,
+    appId: app.id,
+    versionId: app.version,
+    resourceType: 'tool',
+    userChatInput,
+    rawVariables: customAppVariables
+  });
+
+  const toolInput: Record<string, unknown> = { userChatInput, ...resolvedVariables };
+  for (const { key, type } of variablesConfig ?? []) {
+    if (type === VariableInputEnum.password && Object.hasOwn(resolvedVariables, key)) {
+      toolInput[key] = maskSecretValue(anyValueDecrypt(resolvedVariables[key]));
+    }
+  }
 
   // AgentV2 子应用固定关闭 stream；子流程 transcript 不属于父 Agent 的上下文，
   // 仅通过 response/nodeResponse/usage/interactive 返回，避免 child answer 被重复拼入最终回答。
@@ -106,10 +121,7 @@ export const dispatchApp = async (props: Props): Promise<DispatchSubAppResponse>
       moduleName: app.name,
       moduleLogo: app.avatar,
       totalPoints: 0,
-      toolInput: {
-        userChatInput,
-        ...resolvedVariables
-      },
+      toolInput,
       toolRes: finalText,
       childResponseCount: runtimeSummary.childResponseCount
     }
@@ -184,6 +196,7 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
     };
   })();
   const pluginInputs = getWorkflowToolInputsFromStoreNodes(nodes);
+  const maskedPasswords: Record<string, string> = {};
   const workflowToolVariables = filterWorkflowToolInputVariables({
     inputs: pluginInputs,
     variables: customAppVariables
@@ -275,6 +288,7 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
               val ??= input.defaultValue;
               if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
                 val = anyValueDecrypt(val);
+                if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
               } else if (
                 input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
                 Array.isArray(val)
@@ -432,7 +446,7 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
       moduleName: app.name,
       moduleLogo: app.avatar,
       totalPoints: ownUsagePoints,
-      toolInput: workflowToolVariables,
+      toolInput: { ...workflowToolVariables, ...maskedPasswords },
       toolRes: hasModerationBlock ? MODERATION_BLOCKED_REPLACE_TEXT : pluginOutput || {},
       childResponseCount: runtimeSummary.childResponseCount,
       ...(errorMessage ? { errorText: errorMessage } : {})

@@ -1,3 +1,4 @@
+import { maskSecretValue } from '../utils/maskSecretValue';
 import { splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   filterWorkflowToolInputVariables,
@@ -174,6 +175,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
           return acc;
         }, {}) ?? {};
     const pluginInputs = getWorkflowToolInputsFromStoreNodes(childWorkflowTool.nodes);
+    const maskedPasswords: Record<string, string> = {};
     const workflowToolVariables = filterWorkflowToolInputVariables({
       inputs: pluginInputs,
       variables: data
@@ -201,6 +203,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
             val ??= input.defaultValue;
             if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
               val = anyValueDecrypt(val);
+              if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
             } else if (
               input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&
               Array.isArray(val) &&
@@ -453,7 +456,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         moduleLogo: workflowTool.avatar,
         totalPoints: ownUsagePoints,
-        toolInput: workflowToolVariables,
+        toolInput: { ...workflowToolVariables, ...maskedPasswords },
         ...(isToolModerationBlocked
           ? { toolRes: MODERATION_BLOCKED_REPLACE_TEXT }
           : { pluginOutput }),

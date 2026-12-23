@@ -327,7 +327,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     ]);
   });
 
-  it('V2 按输入顺序逐条发布，并允许父响应只入库不发布', async () => {
+  it('V2 原样推送和保存指定回复，父响应可只入库不发布', async () => {
     const writer = createWriter();
     const workflowStreamResponse = vi.fn();
     return runWithTestWorkflowContext(
@@ -348,7 +348,8 @@ describe('createWorkflowEntryNodeResponseSink', () => {
           id: 'child',
           nodeId: 'child-node',
           moduleName: 'Child',
-          moduleType: FlowNodeTypeEnum.agent
+          moduleType: FlowNodeTypeEnum.answerNode,
+          textOutput: '示例格式 Bearer test / Basic dGVzdA=='
         };
         const parent = {
           id: 'parent',

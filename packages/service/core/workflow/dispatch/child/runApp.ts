@@ -239,6 +239,7 @@ export const runChildAppWorkflow = async ({
     ...workflowResult,
     appData,
     resolvedVariables,
+    variablesConfig: chatConfig.variables,
     text,
     runtimeSummary
   };
