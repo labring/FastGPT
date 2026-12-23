@@ -1397,6 +1397,34 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
       `select (select 1 from \`apps\` as \`x\` where \`x\`.\`team_id\` = \`t\`.\`_id\` limit 1) from \`teams\` as \`t\` inner join \`apps\` as \`a\` on \`a\`.\`team_id\` = \`t\`.\`_id\` where REGEXP_LIKE(\`t\`.\`name\`, ?, 'c') and \`t\`.\`team_id\` = ?`,
       `with cte as (select 1) ${baseSql}`,
       `${baseSql} union ${baseSql}`,
+      `${baseSql} group by \`t\`.\`_id\` union all ${baseSql}`,
+      `${baseSql} having count(*) > 0 union ${baseSql}`,
+      `${baseSql} order by \`t\`.\`_id\` desc intersect ${baseSql}`,
+      `${baseSql} limit 10 except ${baseSql}`,
+      `${baseSql} limit 10; select 1`,
+      `${baseSql} for update`,
+      `${baseSql} /* trailing comment */`,
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and `a`.`team_id` = ? where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id` and `a`.`team_id` = ?) where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') having `t`.`_id` = ?",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and `a`.`team_id` = `t`.`_id` + 0 where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and COALESCE(`a`.`team_id`, '') = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') and ? = `t`.`team_id`",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') and `t`.`team_id` = '660000000000000000000001'",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') and `t`.`team_id` = _utf8mb4'660000000000000000000001'",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where NOT REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where NOT (REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where !REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where !(REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c') = 0",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where EXISTS (select 1 from `teams` as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where `t`.`name` = 'REGEXP_LIKE(t.name, ?, c)'",
+      "select count(*) as `count` from (select `_id`, `name` from `teams`) as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select count(*) as `count` from (`teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` and `a`.`team_id` = ?) where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select `t`.`_id` from `teams` as `t` join `apps` as `a` using (`team_id`), (select 1 from `teams` where `team_id` = ?) as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select `t`.`_id` from `teams` as `t` cross join `apps` as `a`, (select 1 from `teams` where `team_id` = ?) as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select `t`.`_id` from `teams` as `t` join `apps` as `a` using (`team_id`), (`teams` as `t2` join `apps` as `a2` on `a2`.`team_id` = ?) where REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select `t`.`_id` from `teams` as `t` join `apps` as `a` on `a`.`team_id` = `t`.`_id`, (select 1 union select 2) as `x` where REGEXP_LIKE(`t`.`name`, ?, 'c')",
       'select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where `t`.`name` = ?'
     ]) {
       expect(() =>
@@ -1410,6 +1438,26 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
           }
         )
       ).toThrow(/allowedRegexpSubstringFullScans/);
+    }
+
+    // 字符串字面量内含关键字或正常列间等值关联（含 GROUP BY / ORDER BY / LIMIT 与括号）均应放行
+    for (const allowedSql of [
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id`) where REGEXP_LIKE(`t`.`name`, 'union all', 'c')",
+      "select count(*) as `count` from `teams` as `t` inner join `apps` as `a` on (`a`.`team_id` = `t`.`_id`) where NOT (`a`.`team_id` = `t`.`_id` and 1 = 0) and (REGEXP_LIKE(`t`.`name`, ?, 'c'))",
+      "select count(*) as `count` from `teams` as `t`, `apps` as `a` where `a`.`team_id` = `t`.`_id` and REGEXP_LIKE(`t`.`name`, ?, 'c')",
+      "select `t`.`_id` from `teams` as `t` inner join `apps` as `a` on `a`.`team_id` = `t`.`_id` where REGEXP_LIKE(`t`.`name`, '/* ok */', 'c') group by `t`.`_id` order by `t`.`_id` desc limit 10 offset 0"
+    ]) {
+      expect(() =>
+        assertOceanBasePlanNoFullTableScan(
+          { sql: allowedSql, plan: regexpCoveringPlan },
+          {
+            allowedRegexpSubstringFullScans: {
+              regexpFilters: [{ table: 't', column: 'name' }],
+              coveringIndexes: [{ table: 'a', indexNames: ['fg_app_team_update_id'] }]
+            }
+          }
+        )
+      ).not.toThrow();
     }
 
     // 覆盖索引回表、未登记表与非 fg_* 索引均拒绝
@@ -1512,14 +1560,67 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
       )
     ).toThrow(/requires limit\(N\)/);
 
-    // hashJoinTables 仅在计划树实际存在 HASH JOIN 时放行，否则拒绝
+    // hashJoinTables 仅在目标全扫算子自身的最近 JOIN 算子为 HASH JOIN 时放行，否则拒绝
     const hashJoinSql =
-      "select `s`.`_id` from `users` as `u` inner join `team_subscriptions` as `s` on `s`.`team_id` = `u`.`_id` where REGEXP_LIKE(`u`.`username`, ?, 'c')";
+      "select `s`.`_id` from `users` as `u` inner join `teams` as `t` on `t`.`owner_id` = `u`.`_id` inner join `team_subscriptions` as `s` on `s`.`team_id` = `t`.`_id` where REGEXP_LIKE(`u`.`username`, ?, 'c')";
     const hashJoinPlan = [
       '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
       '|0 |HASH JOIN       |    |22      |514         |',
       '|1 |├─TABLE FULL SCAN|u  |22      |432         |',
       '|2 |└─TABLE FULL SCAN|s  |42      |26          |'
+    ].join('\n');
+    const nestedThreeTableHashJoinPlan = [
+      '|ID|OPERATOR            |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |LIMIT               |    |10      |600         |',
+      '|1 |└─TOP-N SORT        |    |10      |590         |',
+      '|2 |  └─HASH RIGHT OUTER JOIN| |22   |514         |',
+      '|3 |    ├─HASH JOIN     |    |22      |432         |',
+      '|4 |    │ ├─TABLE FULL SCAN|u|22      |200         |',
+      '|5 |    │ └─TABLE FULL SCAN|t|42      |120         |',
+      '|6 |    └─TABLE FULL SCAN|s  |42      |26          |'
+    ].join('\n');
+    const mixedNljOutsideHashJoinPlan = [
+      '|ID|OPERATOR            |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |NESTED-LOOP JOIN    |    |22      |514         |',
+      '|1 |├─HASH JOIN         |    |22      |432         |',
+      '|2 |│ ├─TABLE FULL SCAN |u   |22      |200         |',
+      '|3 |│ └─TABLE FULL SCAN |t   |42      |120         |',
+      '|4 |└─TABLE FULL SCAN   |s   |42      |26          |'
+    ].join('\n');
+    const mixedHashOutsideNljPlan = [
+      '|ID|OPERATOR            |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN           |    |22      |514         |',
+      '|1 |├─NESTED-LOOP JOIN  |    |22      |432         |',
+      '|2 |│ ├─TABLE FULL SCAN |t   |22      |200         |',
+      '|3 |│ └─TABLE FULL SCAN |s   |42      |120         |',
+      '|4 |└─TABLE FULL SCAN   |u   |42      |26          |'
+    ].join('\n');
+    const subplanFilterUnderHashJoinPlan = [
+      '|ID|OPERATOR            |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN           |    |22      |514         |',
+      '|1 |├─TABLE FULL SCAN   |u   |22      |200         |',
+      '|2 |└─SUBPLAN FILTER    |    |42      |120         |',
+      '|3 |  ├─TABLE FULL SCAN |t   |22      |60          |',
+      '|4 |  └─TABLE FULL SCAN |s   |42      |60          |'
+    ].join('\n');
+    const unparentedFullScanWithHashJoinPlan = [
+      '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN       |    |22      |514         |',
+      '|1 |├─TABLE FULL SCAN|u  |22      |432         |',
+      '|2 |└─TABLE FULL SCAN|t  |42      |26          |',
+      '|3 |TABLE FULL SCAN |s   |42      |26          |'
+    ].join('\n');
+    const hashJoinWithSingleChildWrapperPlan = [
+      '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN       |    |22      |514         |',
+      '|1 |├─TABLE FULL SCAN|u  |22      |432         |',
+      '|2 |└─MATERIAL      |    |42      |100         |',
+      '|3 |  └─TABLE FULL SCAN|s|42      |26          |'
+    ].join('\n');
+    const hashJoinWithSingleChildJoinPlan = [
+      '|ID|OPERATOR        |NAME|EST.ROWS|EST.TIME(us)|',
+      '|0 |HASH JOIN       |    |22      |514         |',
+      '|1 |└─TABLE FULL SCAN|s  |42      |26          |'
     ].join('\n');
     expect(() =>
       assertOceanBasePlanNoFullTableScan(
@@ -1534,7 +1635,18 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
     ).not.toThrow();
     expect(() =>
       assertOceanBasePlanNoFullTableScan(
-        { sql: hashJoinSql, plan: hashJoinPlan.replace('HASH JOIN', 'NESTED-LOOP JOIN') },
+        { sql: hashJoinSql, plan: nestedThreeTableHashJoinPlan },
+        {
+          allowedRegexpSubstringFullScans: {
+            regexpFilters: [{ table: 'u', column: 'username' }],
+            hashJoinTables: ['t', 's']
+          }
+        }
+      )
+    ).not.toThrow();
+    expect(() =>
+      assertOceanBasePlanNoFullTableScan(
+        { sql: hashJoinSql, plan: hashJoinWithSingleChildWrapperPlan },
         {
           allowedRegexpSubstringFullScans: {
             regexpFilters: [{ table: 'u', column: 'username' }],
@@ -1542,7 +1654,35 @@ describe('narrow unfiltered TABLE FULL SCAN exceptions', () => {
           }
         }
       )
-    ).toThrow(/requires a HASH JOIN operator/);
+    ).not.toThrow();
+    for (const [label, badPlan, expectedTarget] of [
+      [
+        'nested-loop replaces hash join',
+        hashJoinPlan.replace('HASH JOIN', 'NESTED-LOOP JOIN'),
+        '"s"'
+      ],
+      ['nested-loop wraps hash join and bare s', mixedNljOutsideHashJoinPlan, '"s"'],
+      ['hash join wraps nested-loop over t and s', mixedHashOutsideNljPlan, '"t"'],
+      ['subplan filter blocks hash join inheritance', subplanFilterUnderHashJoinPlan, '"t"'],
+      ['unparented full scan with unrelated hash join', unparentedFullScanWithHashJoinPlan, '"s"'],
+      ['malformed single-child hash join', hashJoinWithSingleChildJoinPlan, '"s"']
+    ] as const) {
+      expect(
+        () =>
+          assertOceanBasePlanNoFullTableScan(
+            { sql: hashJoinSql, plan: badPlan },
+            {
+              allowedRegexpSubstringFullScans: {
+                regexpFilters: [{ table: 'u', column: 'username' }],
+                hashJoinTables: ['t', 's']
+              }
+            }
+          ),
+        label
+      ).toThrow(
+        new RegExp(`${expectedTarget} requires its owning JOIN operator to be a HASH JOIN`)
+      );
+    }
 
     // 配置校验 fail-closed：非空子列表但缺失 regexpFilters / 非 fg_* 索引 / 非法标识符
     expect(() =>

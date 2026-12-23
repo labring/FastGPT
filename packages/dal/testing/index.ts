@@ -1095,7 +1095,8 @@ export type OceanBaseAllowedUnfilteredFullScans = {
 
 /**
  * 无 `teamId`/`_id` 锚点的无索引子串 `REGEXP_LIKE` 管理检索窄例外（维护者拍板方案 A，见 `oceanbase.md` §5.1）。
- * 仅当 SQL `WHERE` 实际含 `regexpFilters` 声明列的 `REGEXP_LIKE(<table>.<col>, ...)` 且不含 `team_id`/`_id` 锚点时生效。
+ * 仅当单条平坦 `SELECT` 的 `WHERE` 实际含 `regexpFilters` 声明列的 `REGEXP_LIKE(<table>.<col>, ...)`，
+ * 且完整语句的 `ON` / `WHERE` / `HAVING` 均不含 `team_id`/`_id` 绑定锚点或未确认复杂表达式（仅保留纯列间等值关联）时生效。
  */
 export type OceanBaseAllowedRegexpSubstringFullScans = {
   /** 允许裸表全扫的无索引文本过滤基表与列名（如 `{ table: 't', column: 'name' }`）。 */
@@ -1104,7 +1105,7 @@ export type OceanBaseAllowedRegexpSubstringFullScans = {
   coveringIndexes?: readonly { table: string; indexNames: readonly string[] }[];
   /** 允许无筛选联表逆序 `LIMIT` 驱动扫描（要求 `Reverse` 且 `LIMIT` 算子或扫描详情含 `limit(N)`；`indexName` 仅允许 `'PRIMARY'` 或 `fg_*`）。 */
   reverseLimits?: readonly { table: string; indexName: string }[];
-  /** 允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（计划树须含 `HASH [LEFT|RIGHT|FULL] [OUTER] JOIN`）。 */
+  /** 允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（该全扫算子自身所属的最近 `JOIN` 算子须为 `HASH [(LEFT|RIGHT|FULL) OUTER] JOIN`）。 */
   hashJoinTables?: readonly string[];
 };
 
@@ -1146,6 +1147,7 @@ export type OceanBasePlanFullScanOperator = {
   table?: string;
   indexName?: string;
   isReverse: boolean;
+  isOwnedByHashJoin: boolean;
 };
 
 export type ParsedOceanBasePlan = {
@@ -1153,7 +1155,6 @@ export type ParsedOceanBasePlan = {
   scans: readonly OceanBasePlanScan[];
   fullScanOperators: readonly OceanBasePlanFullScanOperator[];
   limitOpIds: readonly string[];
-  hasHashJoinOperator: boolean;
   hasSortOperator: boolean;
   hasUnparseableFullScan: boolean;
 };
@@ -1199,6 +1200,11 @@ const normalizeOceanBaseExplainPlanText = (plan: string): string => {
  *   并统一识别多空格/制表符分隔的 `TABLE FULL SCAN` 算子；
  * - 计划树段内出现无法归属到标准算子行的全扫标记时标记 `hasUnparseableFullScan`，由校验器 fail-closed 拒绝。
  */
+const OPERATOR_TREE_PREFIX_RE = /^[ \t│├└─┌┐┘┴┬┼]*/;
+const HASH_JOIN_OPERATOR_RE = /\bHASH[ \t]+(?:(?:LEFT|RIGHT|FULL)[ \t]+OUTER[ \t]+)?JOIN\b/i;
+const NON_TRANSPARENT_JOIN_ANCESTOR_RE =
+  /\b(?:JOIN|SUBPLAN[ \t]+FILTER|UNION|INTERSECT|EXCEPT|MINUS)\b/i;
+
 export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => {
   const lines = normalizeOceanBaseExplainPlanText(plan).split(/\r?\n/);
   const outputsIdx = lines.findIndex((line) =>
@@ -1206,9 +1212,16 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
   );
   const planTreeEnd = outputsIdx === -1 ? lines.length : outputsIdx;
   const fullScanOperators: OceanBasePlanFullScanOperator[] = [];
+  const fullScanNodeIndices: number[] = [];
+  const treeNodes: Array<{
+    operator: string;
+    indent: number;
+    parentIndex: number | null;
+    childCount: number;
+  }> = [];
+  const nodeStack: number[] = [];
   const scans: OceanBasePlanScan[] = [];
   const limitOpIds: string[] = [];
-  let hasHashJoinOperator = false;
   let hasSortOperator = false;
   let hasUnparseableFullScan = false;
 
@@ -1222,28 +1235,42 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
     }
     const cols = line.split('|');
     const opId = (cols[1] ?? '').trim();
-    const operator = (cols[2] ?? '').trim();
+    const rawOperator = cols[2] ?? '';
+    const prefix = rawOperator.match(OPERATOR_TREE_PREFIX_RE)?.[0] ?? '';
+    const indent = prefix.replace(/\t/g, '  ').length;
+    const operator = rawOperator.slice(prefix.length).trim();
     const name = (cols[3] ?? '').trim();
+
+    while (nodeStack.length > 0 && treeNodes[nodeStack.at(-1)!]!.indent >= indent) {
+      nodeStack.pop();
+    }
+    const parentIndex = nodeStack.at(-1) ?? null;
+    const nodeIndex = treeNodes.length;
+    treeNodes.push({ operator, indent, parentIndex, childCount: 0 });
+    if (parentIndex !== null) {
+      treeNodes[parentIndex]!.childCount += 1;
+    }
+    nodeStack.push(nodeIndex);
+
     if (/\bSORT\b/i.test(operator)) {
       hasSortOperator = true;
     }
     if (/\bLIMIT\b/i.test(operator)) {
       limitOpIds.push(opId);
     }
-    if (/\bHASH[ \t]+(?:(?:LEFT|RIGHT|FULL)[ \t]+OUTER[ \t]+)?JOIN\b/i.test(operator)) {
-      hasHashJoinOperator = true;
-    }
     if (/\bTABLE[ \t]+FULL[ \t]+SCAN\b/i.test(operator)) {
       // 兼容 `u`、`a(Reverse)`、`a(fg_idx)`、`t(fg_idx,Reverse)` 四种 SeekDB 写法，避免将 `Reverse` 误作索引名。
       const targetMatch = name.match(
         /^([A-Za-z0-9_]+)(?:\((?:(Reverse)|([A-Za-z0-9_]+)(?:,\s*(Reverse))?)\))?$/i
       );
+      fullScanNodeIndices.push(nodeIndex);
       fullScanOperators.push({
         opId,
         scanTarget: name,
         table: targetMatch?.[1],
         indexName: targetMatch?.[3],
-        isReverse: targetMatch?.[2] !== undefined || targetMatch?.[4] !== undefined
+        isReverse: targetMatch?.[2] !== undefined || targetMatch?.[4] !== undefined,
+        isOwnedByHashJoin: false
       });
       continue;
     }
@@ -1261,12 +1288,32 @@ export const parseOceanBaseExplainPlan = (plan: string): ParsedOceanBasePlan => 
       }
     }
   }
+
+  // 沿树向上查找每个全扫算子所属的最近 JOIN / 多子边界算子；仅单子透明包装可穿透，
+  // 遇到 NESTED-LOOP/MERGE JOIN、SUBPLAN FILTER、集合算子或无法定位归属时一律 fail-closed。
+  const isNodeOwnedByHashJoin = (nodeIndex: number): boolean => {
+    let currentIndex = treeNodes[nodeIndex]!.parentIndex;
+    while (currentIndex !== null) {
+      const node = treeNodes[currentIndex]!;
+      if (HASH_JOIN_OPERATOR_RE.test(node.operator)) {
+        return node.childCount === 2;
+      }
+      if (NON_TRANSPARENT_JOIN_ANCESTOR_RE.test(node.operator) || node.childCount !== 1) {
+        return false;
+      }
+      currentIndex = node.parentIndex;
+    }
+    return false;
+  };
+  for (let i = 0; i < fullScanOperators.length; i += 1) {
+    fullScanOperators[i]!.isOwnedByHashJoin = isNodeOwnedByHashJoin(fullScanNodeIndices[i]!);
+  }
+
   return {
     lines,
     scans,
     fullScanOperators,
     limitOpIds,
-    hasHashJoinOperator,
     hasSortOperator,
     hasUnparseableFullScan
   };
@@ -1412,16 +1459,96 @@ const extractTableFullScanDetail = (lines: readonly string[], opId: string): str
 };
 
 const SIMPLE_IDENT_RE = /^[A-Za-z0-9_]+$/;
-const ID_COL_REF_SOURCE =
-  '(?:(?:`[A-Za-z0-9_]+`|[A-Za-z0-9_]+)\\.)?(?:`_id`|_id|`team_id`|team_id)';
-const ID_COL_EXPR_SOURCE = `(?:cast\\s*\\(\\s*${ID_COL_REF_SOURCE}\\s+as\\s+binary\\s*\\)|binary\\s+${ID_COL_REF_SOURCE}|${ID_COL_REF_SOURCE})`;
-const ID_ANCHOR_RHS_SOURCE =
-  "(?:\\?|\\d+|'[^']*'|\"[^\"]*\"|[xX]'[0-9a-fA-F]*'|convert\\s*\\(|cast\\s*\\(|unhex\\s*\\(|binary\\s+)";
-const REGEXP_WHERE_ID_ANCHOR_RE = new RegExp(
-  `(?:^|[\\s(])${ID_COL_EXPR_SOURCE}\\s*(?:(?:<=>|=)\\s*${ID_ANCHOR_RHS_SOURCE}|\\bin\\s*\\()`,
-  'i'
-);
 const LIMIT_DETAIL_RE = /\blimit\(\s*[1-9]\d*\s*\)/i;
+const FORBIDDEN_TOP_LEVEL_SQL_RE =
+  /^(?:union|intersect|except|minus|with|into|for\s+(?:update|share)|lock\s+in\s+share\s+mode)\b/i;
+const JOIN_START_SQL_RE =
+  /^(?:(?:left|right|full)\s+(?:outer\s+)?join|inner\s+join|cross\s+join|natural\s+(?:(?:left|right)\s+(?:outer\s+)?)?join|straight_join|join)\b/i;
+const SQL_NON_COLUMN_KEYWORDS = new Set([
+  'NULL',
+  'TRUE',
+  'FALSE',
+  'UNKNOWN',
+  'DEFAULT',
+  'CURRENT_DATE',
+  'CURRENT_TIME',
+  'CURRENT_TIMESTAMP',
+  'LOCALTIME',
+  'LOCALTIMESTAMP',
+  'CURRENT_USER',
+  'SESSION_USER',
+  'SYSTEM_USER',
+  'USER',
+  'BINARY',
+  'CAST',
+  'CONVERT',
+  'UNHEX',
+  'IN',
+  'IS',
+  'LIKE',
+  'REGEXP',
+  'RLIKE',
+  'AND',
+  'OR',
+  'XOR',
+  'NOT',
+  'BETWEEN',
+  'EXISTS',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'ON',
+  'USING',
+  'GROUP',
+  'BY',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'AS',
+  'CASE',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'COLLATE',
+  'ESCAPE',
+  'DISTINCT',
+  'ALL',
+  'ANY',
+  'SOME',
+  'ASC',
+  'DESC'
+]);
+const PREDICATE_LEFT_KEYWORDS = new Set(['ON', 'WHERE', 'HAVING', 'AND', 'OR', 'XOR', 'NOT']);
+const PREDICATE_RIGHT_KEYWORDS = new Set([
+  'AND',
+  'OR',
+  'XOR',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET'
+]);
+
+type SqlPredicateToken =
+  | { kind: 'col'; parts: readonly string[]; quoted: boolean }
+  | { kind: 'keyword'; upper: string }
+  | { kind: 'literal' }
+  | { kind: 'number' }
+  | { kind: 'param' }
+  | { kind: 'op'; value: string }
+  | { kind: 'lparen' }
+  | { kind: 'rparen' }
+  | { kind: 'comma' }
+  | { kind: 'symbol'; value: string };
+
+type RegexpPredicateClauses = {
+  onClauses: readonly string[];
+  whereClause: string;
+  havingClauses: readonly string[];
+};
 
 const assertSimpleSqlIdent = (raw: string, label: string): string => {
   const value = raw.trim();
@@ -1434,108 +1561,572 @@ const assertSimpleSqlIdent = (raw: string, label: string): string => {
 const isSqlIdentChar = (ch: string | undefined): boolean =>
   ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
 
-const matchesTopLevelSqlKeyword = (sql: string, idx: number, keywordRe: RegExp): number => {
-  if (isSqlIdentChar(sql[idx - 1])) {
-    return 0;
-  }
-  const match = keywordRe.exec(sql.slice(idx));
-  if (match === null || match.index !== 0) {
-    return 0;
-  }
-  return isSqlIdentChar(sql[idx + match[0].length]) ? 0 : match[0].length;
+const isSqlCommentStart = (sql: string, idx: number): boolean => {
+  const ch = sql[idx];
+  return ch === '#' || (ch === '-' && sql[idx + 1] === '-') || (ch === '/' && sql[idx + 1] === '*');
 };
 
 /**
- * 提取单条平坦 `SELECT` 顶层（括号深度 0、跳过引号字面量与反引号标识符）的 `WHERE` 子句；
- * 不支持 `WITH`/CTE、顶层 `UNION` 或顶层多 `WHERE` 形态，命中时 fail-closed 返回 `null`。
+ * 跳过引号字面量或反引号标识符，返回闭合引号索引；未闭合时返回 `null`（fail-closed）。
  */
-const extractWhereClauseForRegexpCheck = (sql: string): string | null => {
+const findQuotedLiteralEnd = (sql: string, startIdx: number): number | null => {
+  const quote = sql[startIdx]!;
+  for (let idx = startIdx + 1; idx < sql.length; idx += 1) {
+    if (sql[idx] === '\\' && quote !== '`') {
+      idx += 1;
+      continue;
+    }
+    if (sql[idx] === quote) {
+      if (sql[idx + 1] === quote) {
+        idx += 1;
+        continue;
+      }
+      return idx;
+    }
+  }
+  return null;
+};
+
+/**
+ * 提取单条平坦 `SELECT` 完整顶层语句中的全部 `ON`、`WHERE`、`HAVING` 谓词子句。
+ * 判定表：
+ * - 必须以 `SELECT` 开头并扫至 EOF（不在 `GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT` 处早停）；
+ * - 顶层拒绝：`UNION`/`INTERSECT`/`EXCEPT`/`MINUS`、`WITH`/CTE、`INTO`、`FOR UPDATE`/`FOR SHARE`、`LOCK IN SHARE MODE`、
+ *   注释（`--`/`#`/`/*`）、多语句 `;`、未闭合引号/括号、派生表或括号联表（`FROM (` / `JOIN (`）；
+ * - 子句顺序严格受控：`SELECT -> FROM -> [JOIN [ON]]* -> WHERE(必选且唯一) -> [GROUP BY] -> [HAVING] -> [ORDER BY] -> [LIMIT [OFFSET]] -> [;]`；
+ * - 明确不解析 `SELECT`/`GROUP BY`/`ORDER BY` 内的标量子查询、`WINDOW` 子句或外层 `NOT (... OR ...)` 布尔反演（计划树守卫仍独立拒绝任何未登记的额外 `TABLE FULL SCAN`）。
+ */
+const extractRegexpPredicateClauses = (sql: string): RegexpPredicateClauses | null => {
   const trimmed = sql.trimStart();
   if (!/^select\b/i.test(trimmed)) {
     return null;
   }
 
+  const matchesTopLevelKeyword = (idx: number, keywordRe: RegExp): number => {
+    if (isSqlIdentChar(trimmed[idx - 1])) {
+      return 0;
+    }
+    const match = keywordRe.exec(trimmed.slice(idx));
+    if (match === null || match.index !== 0) {
+      return 0;
+    }
+    return isSqlIdentChar(trimmed[idx + match[0].length]) ? 0 : match[0].length;
+  };
+
+  type SqlClauseStage =
+    | 'select'
+    | 'from'
+    | 'join'
+    | 'on'
+    | 'where'
+    | 'group_by'
+    | 'having'
+    | 'order_by'
+    | 'limit'
+    | 'offset';
+
   let depth = 0;
-  let whereStart: number | null = null;
-  let whereEnd = trimmed.length;
+  let stage: SqlClauseStage = 'select';
+  let expectTableSource = false;
+  let sawFrom = false;
+  let sawWhere = false;
+  let sawGroupBy = false;
+  let sawHaving = false;
+  let sawOrderBy = false;
+  let sawLimit = false;
+  let sawOffset = false;
+  let predicateStart: number | null = null;
+  const onClauses: string[] = [];
+  const whereClauses: string[] = [];
+  const havingClauses: string[] = [];
+
+  const flushPredicate = (endIdx: number): boolean => {
+    if (predicateStart === null) {
+      return true;
+    }
+    const text = trimmed.slice(predicateStart, endIdx).trim();
+    if (text.length === 0) {
+      return false;
+    }
+    if (stage === 'on') {
+      onClauses.push(text);
+    } else if (stage === 'where') {
+      whereClauses.push(text);
+    } else if (stage === 'having') {
+      havingClauses.push(text);
+    }
+    predicateStart = null;
+    return true;
+  };
+
   for (let idx = 0; idx < trimmed.length; idx += 1) {
     const ch = trimmed[idx]!;
     if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      idx += 1;
-      while (idx < trimmed.length) {
-        if (trimmed[idx] === '\\' && quote !== '`') {
-          idx += 2;
-          continue;
-        }
-        if (trimmed[idx] === quote) {
-          if (trimmed[idx + 1] === quote) {
-            idx += 2;
-            continue;
-          }
-          break;
-        }
-        idx += 1;
+      if (depth === 0 && expectTableSource) {
+        expectTableSource = false;
       }
+      const endIdx = findQuotedLiteralEnd(trimmed, idx);
+      if (endIdx === null) {
+        return null;
+      }
+      idx = endIdx;
       continue;
     }
+    if (isSqlCommentStart(trimmed, idx)) {
+      return null;
+    }
     if (ch === '(') {
+      if (depth === 0 && expectTableSource) {
+        // 拒绝派生表 `FROM (SELECT ...)` 与括号联表 `FROM (t JOIN s ON ...)`，防止隐藏顶层 ON/WHERE。
+        return null;
+      }
       depth += 1;
       continue;
     }
     if (ch === ')') {
-      if (depth > 0) {
-        depth -= 1;
+      if (depth === 0) {
+        return null;
       }
+      depth -= 1;
       continue;
     }
     if (depth !== 0) {
       continue;
     }
     if (ch === ';') {
-      whereEnd = idx;
-      break;
-    }
-    if (matchesTopLevelSqlKeyword(trimmed, idx, /^union\b/i) > 0) {
-      return null;
-    }
-    const whereLen = matchesTopLevelSqlKeyword(trimmed, idx, /^where\b/i);
-    if (whereLen > 0) {
-      if (whereStart !== null) {
+      if (!flushPredicate(idx) || trimmed.slice(idx + 1).trim().length > 0) {
         return null;
       }
-      whereStart = idx + whereLen;
+      break;
+    }
+    if (ch === ',' && (stage === 'from' || stage === 'join' || stage === 'on')) {
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      stage = 'from';
+      expectTableSource = true;
+      continue;
+    }
+    if (!/\s/.test(ch) && expectTableSource) {
+      expectTableSource = false;
+    }
+    if (matchesTopLevelKeyword(idx, FORBIDDEN_TOP_LEVEL_SQL_RE) > 0) {
+      return null;
+    }
+
+    const fromLen = matchesTopLevelKeyword(idx, /^from\b/i);
+    if (fromLen > 0) {
+      if (stage !== 'select') {
+        return null;
+      }
+      sawFrom = true;
+      stage = 'from';
+      expectTableSource = true;
+      idx += fromLen - 1;
+      continue;
+    }
+
+    const joinLen = matchesTopLevelKeyword(idx, JOIN_START_SQL_RE);
+    if (joinLen > 0) {
+      if (!sawFrom || (stage !== 'from' && stage !== 'join' && stage !== 'on')) {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      stage = 'join';
+      expectTableSource = true;
+      idx += joinLen - 1;
+      continue;
+    }
+
+    const onLen = matchesTopLevelKeyword(idx, /^on\b/i);
+    if (onLen > 0) {
+      if (stage !== 'join') {
+        return null;
+      }
+      stage = 'on';
+      predicateStart = idx + onLen;
+      idx += onLen - 1;
+      continue;
+    }
+
+    const whereLen = matchesTopLevelKeyword(idx, /^where\b/i);
+    if (whereLen > 0) {
+      if (!sawFrom || sawWhere || (stage !== 'from' && stage !== 'join' && stage !== 'on')) {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      sawWhere = true;
+      stage = 'where';
+      predicateStart = idx + whereLen;
       idx += whereLen - 1;
       continue;
     }
-    if (
-      whereStart !== null &&
-      matchesTopLevelSqlKeyword(
-        trimmed,
-        idx,
-        /^(?:group\s+by|having|order\s+by|limit|for\s+update)\b/i
-      ) > 0
-    ) {
-      whereEnd = idx;
-      break;
+
+    const groupByLen = matchesTopLevelKeyword(idx, /^group\s+by\b/i);
+    if (groupByLen > 0) {
+      if (!sawWhere || sawGroupBy || stage !== 'where') {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      sawGroupBy = true;
+      stage = 'group_by';
+      idx += groupByLen - 1;
+      continue;
+    }
+
+    const havingLen = matchesTopLevelKeyword(idx, /^having\b/i);
+    if (havingLen > 0) {
+      if (!sawWhere || sawHaving || (stage !== 'where' && stage !== 'group_by')) {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      sawHaving = true;
+      stage = 'having';
+      predicateStart = idx + havingLen;
+      idx += havingLen - 1;
+      continue;
+    }
+
+    const orderByLen = matchesTopLevelKeyword(idx, /^order\s+by\b/i);
+    if (orderByLen > 0) {
+      if (
+        !sawWhere ||
+        sawOrderBy ||
+        (stage !== 'where' && stage !== 'group_by' && stage !== 'having')
+      ) {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      sawOrderBy = true;
+      stage = 'order_by';
+      idx += orderByLen - 1;
+      continue;
+    }
+
+    const limitLen = matchesTopLevelKeyword(idx, /^limit\b/i);
+    if (limitLen > 0) {
+      if (
+        !sawWhere ||
+        sawLimit ||
+        (stage !== 'where' && stage !== 'group_by' && stage !== 'having' && stage !== 'order_by')
+      ) {
+        return null;
+      }
+      if (!flushPredicate(idx)) {
+        return null;
+      }
+      sawLimit = true;
+      stage = 'limit';
+      idx += limitLen - 1;
+      continue;
+    }
+
+    const offsetLen = matchesTopLevelKeyword(idx, /^offset\b/i);
+    if (offsetLen > 0) {
+      if (!sawLimit || sawOffset || stage !== 'limit') {
+        return null;
+      }
+      sawOffset = true;
+      stage = 'offset';
+      idx += offsetLen - 1;
     }
   }
-  return whereStart === null ? null : trimmed.slice(whereStart, whereEnd).trim();
+
+  if (depth !== 0 || !flushPredicate(trimmed.length) || !sawFrom || whereClauses.length !== 1) {
+    return null;
+  }
+  return {
+    onClauses,
+    whereClause: whereClauses[0]!,
+    havingClauses
+  };
+};
+
+/**
+ * 将 `ON`/`WHERE`/`HAVING` 谓词文本切分为 Token 序列（含括号内嵌套表达式与子查询）。
+ * 引号字面量、字符集前缀串、十六进制/位字面量统一归为 `literal`；未闭合引号或注释返回 `null`。
+ */
+const tokenizeSqlPredicate = (clause: string): SqlPredicateToken[] | null => {
+  const tokens: SqlPredicateToken[] = [];
+  const readIdentSegment = (
+    startIdx: number
+  ): { value: string; quoted: boolean; nextIdx: number } | null => {
+    const ch = clause[startIdx];
+    if (ch === '`') {
+      const endIdx = findQuotedLiteralEnd(clause, startIdx);
+      if (endIdx === null) {
+        return null;
+      }
+      const value = clause.slice(startIdx + 1, endIdx).replace(/``/g, '`');
+      return value.length === 0 ? null : { value, quoted: true, nextIdx: endIdx + 1 };
+    }
+    if (ch === undefined || !/[A-Za-z_]/.test(ch)) {
+      return null;
+    }
+    let endIdx = startIdx + 1;
+    while (endIdx < clause.length && isSqlIdentChar(clause[endIdx])) {
+      endIdx += 1;
+    }
+    return { value: clause.slice(startIdx, endIdx), quoted: false, nextIdx: endIdx };
+  };
+
+  let idx = 0;
+  while (idx < clause.length) {
+    const ch = clause[idx]!;
+    if (/\s/.test(ch)) {
+      idx += 1;
+      continue;
+    }
+    if (isSqlCommentStart(clause, idx)) {
+      return null;
+    }
+    if (ch === "'" || ch === '"') {
+      const endIdx = findQuotedLiteralEnd(clause, idx);
+      if (endIdx === null) {
+        return null;
+      }
+      tokens.push({ kind: 'literal' });
+      idx = endIdx + 1;
+      continue;
+    }
+    // 识别字符集/十六进制/位串前缀字面量（如 X'3132'、N'abc'、_utf8mb4'abc'）。
+    const prefixedLiteralMatch = /^(?:[xXbBnN]|_[A-Za-z0-9]+)(?=['"])/.exec(clause.slice(idx));
+    if (prefixedLiteralMatch !== null) {
+      const quoteStart = idx + prefixedLiteralMatch[0].length;
+      const endIdx = findQuotedLiteralEnd(clause, quoteStart);
+      if (endIdx === null) {
+        return null;
+      }
+      tokens.push({ kind: 'literal' });
+      idx = endIdx + 1;
+      continue;
+    }
+    const hexOrBitMatch = /^0(?:[xX][0-9a-fA-F]+|[bB][01]+)(?![A-Za-z0-9_$])/.exec(
+      clause.slice(idx)
+    );
+    if (hexOrBitMatch !== null) {
+      tokens.push({ kind: 'literal' });
+      idx += hexOrBitMatch[0].length;
+      continue;
+    }
+    if (ch === '?') {
+      tokens.push({ kind: 'param' });
+      idx += 1;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ kind: 'lparen' });
+      idx += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ kind: 'rparen' });
+      idx += 1;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ kind: 'comma' });
+      idx += 1;
+      continue;
+    }
+    const opMatch = /^(?:<=>|<>|!=|<=|>=|\|\||&&|=|<|>)/.exec(clause.slice(idx));
+    if (opMatch !== null) {
+      tokens.push({ kind: 'op', value: opMatch[0] });
+      idx += opMatch[0].length;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let endIdx = idx + 1;
+      while (endIdx < clause.length && /[0-9.]/.test(clause[endIdx]!)) {
+        endIdx += 1;
+      }
+      tokens.push({ kind: 'number' });
+      idx = endIdx;
+      continue;
+    }
+    const firstSegment = readIdentSegment(idx);
+    if (firstSegment !== null) {
+      const parts = [firstSegment.value];
+      let nextIdx = firstSegment.nextIdx;
+      while (nextIdx < clause.length) {
+        let probe = nextIdx;
+        while (probe < clause.length && /\s/.test(clause[probe]!)) {
+          probe += 1;
+        }
+        if (clause[probe] !== '.') {
+          break;
+        }
+        probe += 1;
+        while (probe < clause.length && /\s/.test(clause[probe]!)) {
+          probe += 1;
+        }
+        const segment = readIdentSegment(probe);
+        if (segment === null) {
+          break;
+        }
+        parts.push(segment.value);
+        nextIdx = segment.nextIdx;
+      }
+      if (
+        parts.length === 1 &&
+        !firstSegment.quoted &&
+        SQL_NON_COLUMN_KEYWORDS.has(parts[0]!.toUpperCase())
+      ) {
+        tokens.push({ kind: 'keyword', upper: parts[0]!.toUpperCase() });
+      } else {
+        tokens.push({ kind: 'col', parts, quoted: firstSegment.quoted });
+      }
+      idx = nextIdx;
+      continue;
+    }
+    if (ch === '`') {
+      return null;
+    }
+    tokens.push({ kind: 'symbol', value: ch });
+    idx += 1;
+  }
+  return tokens;
+};
+
+/**
+ * 校验谓词 Token 中不存在 `team_id` / `_id` 绑定锚点或复杂表达式；
+ * 仅允许左右均处于独立布尔边界内的纯列间等值关联（如 `s.team_id = t._id`、`m.user_id = u._id`）。
+ */
+const hasNoDisallowedIdBinding = (tokens: readonly SqlPredicateToken[]): boolean => {
+  const isTargetIdColumn = (token: SqlPredicateToken | undefined): boolean => {
+    if (token?.kind !== 'col') {
+      return false;
+    }
+    const columnName = token.parts.at(-1)?.toLowerCase();
+    return columnName === 'team_id' || columnName === '_id';
+  };
+  const isValidLeftBoundary = (idx: number): boolean => {
+    let cursor = idx - 1;
+    while (cursor >= 0 && tokens[cursor]?.kind === 'lparen') {
+      cursor -= 1;
+    }
+    const prev = cursor < 0 ? undefined : tokens[cursor];
+    return (
+      prev === undefined || (prev.kind === 'keyword' && PREDICATE_LEFT_KEYWORDS.has(prev.upper))
+    );
+  };
+  const isValidRightBoundary = (idx: number): boolean => {
+    let cursor = idx + 1;
+    while (cursor < tokens.length && tokens[cursor]?.kind === 'rparen') {
+      cursor += 1;
+    }
+    const next = cursor >= tokens.length ? undefined : tokens[cursor];
+    return (
+      next === undefined || (next.kind === 'keyword' && PREDICATE_RIGHT_KEYWORDS.has(next.upper))
+    );
+  };
+  const isPureColumnEquality = (idx: number): boolean => {
+    const lhs = tokens[idx];
+    const op = tokens[idx + 1];
+    const rhs = tokens[idx + 2];
+    return (
+      lhs?.kind === 'col' &&
+      op?.kind === 'op' &&
+      (op.value === '=' || op.value === '<=>') &&
+      rhs?.kind === 'col' &&
+      isValidLeftBoundary(idx) &&
+      isValidRightBoundary(idx + 2)
+    );
+  };
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    if (isPureColumnEquality(idx)) {
+      idx += 2;
+      continue;
+    }
+    if (isTargetIdColumn(tokens[idx])) {
+      return false;
+    }
+  }
+  return true;
 };
 
 const hasRegexpLikeOnColumn = ({
-  whereClause,
+  whereTokens,
   table,
   column
 }: {
-  whereClause: string;
+  whereTokens: readonly SqlPredicateToken[];
   table: string;
   column: string;
-}): boolean =>
-  new RegExp(
-    `\\bregexp_like\\s*\\(\\s*(?:\`${table}\`|${table})\\s*\\.\\s*(?:\`${column}\`|${column})\\s*,`,
-    'i'
-  ).test(whereClause);
+}): boolean => {
+  const expectedTable = table.toLowerCase();
+  const expectedColumn = column.toLowerCase();
+  for (let idx = 0; idx + 3 < whereTokens.length; idx += 1) {
+    const fnToken = whereTokens[idx];
+    const lparen = whereTokens[idx + 1];
+    const colToken = whereTokens[idx + 2];
+    const comma = whereTokens[idx + 3];
+    if (
+      fnToken?.kind !== 'col' ||
+      fnToken.quoted ||
+      fnToken.parts.length !== 1 ||
+      fnToken.parts[0]!.toLowerCase() !== 'regexp_like' ||
+      lparen?.kind !== 'lparen' ||
+      colToken?.kind !== 'col' ||
+      colToken.parts.length !== 2 ||
+      colToken.parts[0]!.toLowerCase() !== expectedTable ||
+      colToken.parts[1]!.toLowerCase() !== expectedColumn ||
+      comma?.kind !== 'comma'
+    ) {
+      continue;
+    }
+    // 跳过紧邻的左括号以拦截 `NOT (REGEXP_LIKE(...))`、`!REGEXP_LIKE(...)`、`!(REGEXP_LIKE(...))` 及 `EXISTS (... WHERE REGEXP_LIKE(...))`。
+    let prevIdx = idx - 1;
+    while (prevIdx >= 0 && whereTokens[prevIdx]?.kind === 'lparen') {
+      prevIdx -= 1;
+    }
+    const prev = prevIdx < 0 ? undefined : whereTokens[prevIdx];
+    const isAllowedBefore =
+      prev === undefined ||
+      (prev.kind === 'keyword' &&
+        (prev.upper === 'AND' || prev.upper === 'OR' || prev.upper === 'XOR'));
+    if (!isAllowedBefore) {
+      continue;
+    }
+    let depth = 1;
+    let closeIdx = idx + 2;
+    while (closeIdx < whereTokens.length && depth > 0) {
+      const tok = whereTokens[closeIdx]!;
+      if (tok.kind === 'lparen') {
+        depth += 1;
+      } else if (tok.kind === 'rparen') {
+        depth -= 1;
+      }
+      closeIdx += 1;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    while (closeIdx < whereTokens.length && whereTokens[closeIdx]?.kind === 'rparen') {
+      closeIdx += 1;
+    }
+    const next = closeIdx >= whereTokens.length ? undefined : whereTokens[closeIdx];
+    const isAllowedAfter =
+      next === undefined ||
+      (next.kind === 'keyword' &&
+        (next.upper === 'AND' || next.upper === 'OR' || next.upper === 'XOR'));
+    if (isAllowedAfter) {
+      return true;
+    }
+  }
+  return false;
+};
 
 type NormalizedRegexpSubstringFullScans = {
   regexpFilters: readonly { table: string; column: string }[];
@@ -1687,33 +2278,59 @@ const validateOceanBasePlanFullScans = ({
 
   const exactCountSql = parseExactCountExceptionSql(entry.sql);
   const reversePaginationSql = parseReversePaginationExceptionSql(entry.sql);
-  let regexpWhereClause: string | null | undefined;
+  let regexpSqlChecked = false;
   const assertRegexpSqlEligible = (): void => {
-    if (regexpSubstringFullScans === null) {
+    if (regexpSubstringFullScans === null || regexpSqlChecked) {
       return;
     }
-    if (regexpWhereClause !== undefined) {
-      return;
-    }
-    const whereClause = extractWhereClauseForRegexpCheck(entry.sql);
-    if (whereClause === null) {
+    const clauses = extractRegexpPredicateClauses(entry.sql);
+    if (clauses === null) {
       throw new Error(
-        `OceanBase EXPLAIN allowedRegexpSubstringFullScans requires SELECT ... WHERE REGEXP_LIKE(...) SQL, got:\n${entry.sql}\nPlan:\n${entry.plan}`
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans requires a single flat SELECT ... WHERE REGEXP_LIKE(...) SQL, got:\n${entry.sql}\nPlan:\n${entry.plan}`
       );
     }
-    if (REGEXP_WHERE_ID_ANCHOR_RE.test(whereClause)) {
+    const whereTokens = tokenizeSqlPredicate(clauses.whereClause);
+    if (whereTokens === null) {
       throw new Error(
-        `OceanBase EXPLAIN allowedRegexpSubstringFullScans forbids team_id/_id equality or IN anchors in WHERE for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        `OceanBase EXPLAIN allowedRegexpSubstringFullScans failed to parse WHERE predicate for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
       );
+    }
+    const predicateTokenGroups: Array<{ label: string; tokens: readonly SqlPredicateToken[] }> = [
+      { label: 'WHERE', tokens: whereTokens }
+    ];
+    for (const onClause of clauses.onClauses) {
+      const onTokens = tokenizeSqlPredicate(onClause);
+      if (onTokens === null) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedRegexpSubstringFullScans failed to parse ON predicate for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      predicateTokenGroups.push({ label: 'ON', tokens: onTokens });
+    }
+    for (const havingClause of clauses.havingClauses) {
+      const havingTokens = tokenizeSqlPredicate(havingClause);
+      if (havingTokens === null) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedRegexpSubstringFullScans failed to parse HAVING predicate for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
+      predicateTokenGroups.push({ label: 'HAVING', tokens: havingTokens });
+    }
+    for (const group of predicateTokenGroups) {
+      if (!hasNoDisallowedIdBinding(group.tokens)) {
+        throw new Error(
+          `OceanBase EXPLAIN allowedRegexpSubstringFullScans forbids team_id/_id binding anchors or unverified expressions in ${group.label} for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+        );
+      }
     }
     for (const filter of regexpSubstringFullScans.regexpFilters) {
-      if (!hasRegexpLikeOnColumn({ whereClause, table: filter.table, column: filter.column })) {
+      if (!hasRegexpLikeOnColumn({ whereTokens, table: filter.table, column: filter.column })) {
         throw new Error(
           `OceanBase EXPLAIN allowedRegexpSubstringFullScans requires WHERE REGEXP_LIKE(${filter.table}.${filter.column}, ...) for SQL:\n${entry.sql}\nPlan:\n${entry.plan}`
         );
       }
     }
-    regexpWhereClause = whereClause;
+    regexpSqlChecked = true;
   };
   const hasRootLimitDetail = (): boolean =>
     parsedPlan.limitOpIds.some((limitOpId) => {
@@ -1867,9 +2484,9 @@ const validateOceanBasePlanFullScans = ({
         !isReverse &&
         regexpSubstringFullScans.hashJoinTables.includes(targetTable);
       if (isRegexpHashJoinTable) {
-        if (!parsedPlan.hasHashJoinOperator) {
+        if (!operator.isOwnedByHashJoin) {
           throw new Error(
-            `OceanBase EXPLAIN allowedRegexpSubstringFullScans hashJoinTables "${scanTarget}" requires a HASH JOIN operator in the plan\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
+            `OceanBase EXPLAIN allowedRegexpSubstringFullScans hashJoinTables "${scanTarget}" requires its owning JOIN operator to be a HASH JOIN\nSQL:\n${entry.sql}\nPlan:\n${entry.plan}`
           );
         }
         recordValidatedScan();
