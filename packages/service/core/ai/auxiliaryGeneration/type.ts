@@ -56,6 +56,7 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   isRoot: boolean;
   lang: localeType;
   appName: string;
+  relatedObjectName?: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;

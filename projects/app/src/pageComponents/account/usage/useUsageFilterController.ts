@@ -350,10 +350,7 @@ export const useUsageFilterController = ({
   /** 导出前先校验最新范围与权限；若发生变更则刷新筛选状态并中止本次下载。 */
   const exportUsage = useMemoizedFn(
     async (
-      mapping: Pick<
-        ExportUsageBodyType,
-        'appNameMap' | 'sourcesMap' | 'categoryMap' | 'channelMap' | 'title'
-      >
+      mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'categoryMap' | 'title'>
     ) => {
       const isExportCurrent = captureSnapshot({ filters: true });
       const exportId = ++exportIdRef.current;

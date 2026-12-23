@@ -1,3 +1,4 @@
+import { MULTIPLE_USAGE_MODELS } from '@fastgpt/global/support/wallet/usage/constants';
 import type { mongo, ProjectionType } from 'mongoose';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
@@ -38,7 +39,6 @@ const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   modelId: 1,
   relatedObjectType: 1,
   relatedObjectId: 1,
-  multipleModels: 1,
   model: 1
 };
 
@@ -122,22 +122,10 @@ export class UsageItemMongoRepository
     }
 
     // 同一原子更新内读取旧模型。多模型为终态，后续乱序增量不能还原为单一模型。
-    if (parsed.multipleModels || parsed.summaryModelId !== undefined) {
-      const mixed = parsed.multipleModels ?? {
-        $or: [
-          { $eq: ['$multipleModels', true] },
-          {
-            $ne: [
-              { $ifNull: ['$modelId', { $literal: parsed.summaryModelId }] },
-              { $literal: parsed.summaryModelId }
-            ]
-          }
-        ]
-      };
-      setStage.multipleModels = { $cond: [mixed, true, '$$REMOVE'] };
-      setStage.modelId = {
-        $cond: [mixed, '$$REMOVE', { $literal: parsed.summaryModelId ?? null }]
-      };
+    if (parsed.summaryModelId !== undefined) {
+      const next = { $literal: parsed.summaryModelId };
+      const mixed = { $ne: [{ $ifNull: ['$modelId', next] }, next] };
+      setStage.modelId = { $cond: [mixed, MULTIPLE_USAGE_MODELS, next] };
       setStage.model = { $cond: [mixed, '$$REMOVE', '$model'] };
     }
 
@@ -212,7 +200,6 @@ export class UsageItemMongoRepository
         ...(parsed.relatedObjectType
           ? { relatedObjectType: parsed.relatedObjectType, relatedObjectId: parsed.relatedObjectId }
           : {}),
-        ...(parsed.multipleModels ? { multipleModels: true } : {}),
         usageId: this.oid(parsed.usageId),
         name: parsed.name,
         amount: parsed.amount,

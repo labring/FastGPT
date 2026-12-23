@@ -27,6 +27,18 @@ export const AdminLlmParagraphBodySchema = z.object({
 export type AdminLlmParagraphBody = z.infer<typeof AdminLlmParagraphBodySchema>;
 
 export const AdminLlmParagraphResponseSchema = z.object({
+  calls: z
+    .array(
+      z.object({
+        totalTokens: z.number().int().nonnegative().optional(),
+        inputTokens: z.number().int().nonnegative().optional(),
+        outputTokens: z.number().int().nonnegative().optional(),
+        cacheReadTokens: z.number().int().nonnegative().optional(),
+        cacheCreationTokens: z.number().int().nonnegative().optional()
+      })
+    )
+    .optional()
+    .meta({ description: '各次分段模型调用的用量。计价继续使用合计字段。' }),
   resultText: z.string().meta({ description: '补充段落标题后的文本' }),
   totalInputTokens: z.number().nonnegative().meta({ description: '模型输入 Token 数' }),
   totalOutputTokens: z.number().nonnegative().meta({ description: '模型输出 Token 数' }),

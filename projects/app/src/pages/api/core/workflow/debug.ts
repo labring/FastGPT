@@ -102,6 +102,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     sourceChannel: 'web',
     relatedObjectId: app._id,
     relatedObjectType: 'app',
+    relatedObjectName: app.name,
     appName: app.name,
     appId: app._id,
     teamId: app.teamId,

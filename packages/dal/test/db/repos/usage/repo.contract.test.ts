@@ -1794,12 +1794,20 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       nativeTx: {}
     });
     try {
+      for (const id of [platformId, 'invalid']) {
+        await expect(repo.hasPlatformTitle({ usageId: id, tx: foreign.session })).rejects.toThrow(
+          DbConfigurationError
+        );
+      }
       await expect(repo.findTeamUsage({ teamId, usageId, tx: foreign.session })).rejects.toThrow(
         DbConfigurationError
       );
     } finally {
       foreign.dispose('aborted');
     }
+    expect(await repo.hasPlatformTitle({ usageId: platformId })).toBe(true);
+    expect(await repo.hasPlatformTitle({ usageId })).toBe(false);
+    expect(await repo.hasPlatformTitle({ usageId: 'invalid' })).toBe(false);
     expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
     expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
   });
@@ -2117,6 +2125,13 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       });
       expect(detail.explain.hasCollscan).toBe(false);
       expect(detail.explain.usesIndex('_id_')).toBe(true);
+      const title = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'findOne',
+        run: () => repo.hasPlatformTitle({ usageId: id1.toHexString() })
+      });
+      expect(title.explain.hasCollscan).toBe(false);
+      expect(title.explain.usesIndex('_id_')).toBe(true);
 
       // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
       const { explain } = await captureAndExplainMongoQuery({
@@ -2237,6 +2252,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         explainQueries,
         rules: usageExplainRules('select', 'PRIMARY', 'usage.findTeamUsage'),
         label: 'usage.findTeamUsage'
+      });
+      await assertOceanBaseExplainEntries({
+        captured: await captureNonTx(() => repo.hasPlatformTitle({ usageId: id1.toHexString() })),
+        explainQueries,
+        rules: usageExplainRules('select', 'PRIMARY', 'usage.hasPlatformTitle'),
+        label: 'usage.hasPlatformTitle'
       });
 
       const pageCaptured = await captureNonTx(() =>

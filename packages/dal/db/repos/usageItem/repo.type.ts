@@ -11,7 +11,11 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
-import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  MULTIPLE_USAGE_MODELS,
+  isUsageSummary,
+  UsageItemTypeEnum
+} from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -82,7 +86,6 @@ const UsageItemDomainBaseReadSchema = z.object({
   count: optionalNullToUndefined(z.number().finite()),
   relatedObjectType: UsageObjectReadSchema,
   relatedObjectId: optionalNullToUndefined(z.string()),
-  multipleModels: optionalNullToUndefined(z.literal(true)),
   modelId: OptionalUsageModelIdReadSchema,
   model: optionalNullToUndefined(z.string())
 });
@@ -107,7 +110,6 @@ export const UsageItemDomainReadSchema = UsageItemDomainBaseReadSchema.transform
     count: doc.count,
     relatedObjectType: doc.relatedObjectType,
     relatedObjectId: doc.relatedObjectId,
-    multipleModels: doc.multipleModels,
     modelId: doc.modelId,
     model: doc.model
   })
@@ -132,7 +134,6 @@ const NonEmptyUsageModelIdWriteSchema = z.string().min(1).transform(normalizeEnt
 const legacyItem = z.object({
   relatedObjectType: z.never().optional(),
   relatedObjectId: z.never().optional(),
-  multipleModels: z.never().optional(),
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
@@ -175,7 +176,6 @@ export const IncrementUsageItemWriteSchema = z
     summaryId: EntityIdStringSchema.optional(),
     relatedObjectType: z.literal(['app', 'tool']).optional(),
     relatedObjectId: z.string().min(1).optional(),
-    multipleModels: z.literal(true).optional(),
     /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
     occurredAt: PersistedDateSchema.optional(),
     upsertName: z.string().min(1).optional(),
@@ -192,10 +192,8 @@ export const IncrementUsageItemWriteSchema = z
   })
   .refine(
     (row) =>
-      !(
-        (row.summaryModelId && row.multipleModels) ||
-        (row.modelId && (row.summaryModelId || row.multipleModels))
-      ),
+      row.modelId !== MULTIPLE_USAGE_MODELS &&
+      (!row.summaryModelId || (!row.modelId && isUsageSummary(row.itemType))),
     'Conflicting model selectors'
   )
   .refine((row) => {

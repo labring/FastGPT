@@ -309,6 +309,7 @@ export async function dispatchWorkFlow({
               teamId: runningUserInfo.teamId,
               tmbId: runningUserInfo.tmbId,
               ...getChatUsageOrigin({
+                relatedObjectName: runningAppInfo.name,
                 source: usageSource,
                 debug: mode === 'test',
                 isWorkflowTool,

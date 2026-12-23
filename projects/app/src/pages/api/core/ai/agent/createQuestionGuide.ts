@@ -42,7 +42,7 @@ async function handler(
   });
   const qgModel = modelHandle.getDefaultModelData('llm', { authorizedIds });
 
-  const { result, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
+  const { result, calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
     await createQuestionGuide({
       messages: messages as ChatCompletionMessageParam[],
       model: qgModel,
@@ -54,6 +54,7 @@ async function handler(
       ? getChatUsageOrigin({ appId, source: authType2UsageSource({ authType }) })
       : undefined,
     model: qgModel,
+    calls,
     inputTokens,
     outputTokens,
     cacheReadTokens,

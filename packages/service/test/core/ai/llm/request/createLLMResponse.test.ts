@@ -2742,7 +2742,12 @@ describe('createLLMResponse', () => {
       const abortController = new AbortController();
       mockCheckOutputTextModeration.mockImplementationOnce(async () => {
         abortController.abort();
-        return { isPass: false, blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE };
+        return {
+          isPass: false,
+          action: ModerationActionEnum.block,
+          text: '',
+          blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE
+        };
       });
       mockCompletion(async () => ({
         choices: [

@@ -100,8 +100,10 @@ const runFormalInspectCliSubprocess = ({
 const createInMemoryOceanBaseLedgerDb = ({
   initialLedgerExists = false,
   initialRows = [],
-  onExecute
+  onExecute,
+  existingColumn
 }: {
+  existingColumn?: (table: string, column: string) => string | undefined;
   initialLedgerExists?: boolean;
   initialRows?: readonly OceanBaseMigrationLedgerRow[];
   onExecute?: (
@@ -118,6 +120,10 @@ const createInMemoryOceanBaseLedgerDb = ({
     onExecute?.(compiled, state);
 
     const normalized = compiled.sql.trim();
+    if (existingColumn && normalized.includes('information_schema.COLUMNS')) {
+      const [table, column] = compiled.parameters as [string, string];
+      return { rows: [{ column_type: existingColumn(table, column) }] };
+    }
     if (
       normalized.startsWith(`CREATE TABLE IF NOT EXISTS \`${OCEANBASE_MIGRATIONS_TABLE_NAME}\``)
     ) {
@@ -257,6 +263,53 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await closeDbRuntime();
+  });
+
+  it('resumes usage DDL after column creation before ledger commit and rejects schema drift', async () => {
+    const migration = coreOceanBaseDdlMigrations.find(
+      (row) => row.id === '20261223_0001_granular_usage'
+    )!;
+    const columns = new Map<string, string>();
+    let interrupted = false;
+    const db = createInMemoryOceanBaseLedgerDb({
+      existingColumn: (table, column) => columns.get(table + '.' + column),
+      onExecute: ({ sql }) => {
+        const add = /^ALTER TABLE `(\w+)` ADD COLUMN `(\w+)` (\S+) NULL/.exec(sql);
+        if (add) {
+          const key = add[1] + '.' + add[2];
+          if (columns.has(key))
+            throw Object.assign(new Error('Duplicate column'), {
+              errno: 1060,
+              code: 'ER_DUP_FIELDNAME'
+            });
+          columns.set(key, add[3]!.toLowerCase());
+        }
+        if (!interrupted && sql.startsWith('insert into `_fg_migrations`')) {
+          interrupted = true;
+          throw new Error('interrupted');
+        }
+      }
+    });
+    const runtime = new DbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      oceanBaseExecutorResolver: () => db.db
+    });
+    const run = () =>
+      runOceanBaseDdlMigrations({
+        scope: 'core',
+        migrations: [migration],
+        runtime,
+        leaseCache: createTrackedLeaseRunner().leaseCache
+      });
+    await expect(run()).rejects.toThrow();
+    expect(columns.size).toBe(10);
+    expect(db.rows).toHaveLength(0);
+    columns.set('usages.total_tokens', 'int');
+    await expect(run()).rejects.toMatchObject({ reason: 'execution_failed' });
+    columns.set('usages.total_tokens', 'double');
+    expect((await run()).datasources[0]?.applied).toEqual([migration.id]);
+    expect((await run()).datasources[0]?.skippedApplied).toEqual([migration.id]);
   });
 
   it('validates migration ordering, uniqueness, SQL non-emptiness, and deterministic SHA-256 checksums', () => {

@@ -17,7 +17,10 @@ import {
   type STTBillableUsageType
 } from '@fastgpt/global/core/ai/audio/type';
 import { calculateModelPrice, resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
-import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import {
+  type ChatNodeUsageType,
+  type ModelCallUsage
+} from '@fastgpt/global/support/wallet/bill/type';
 import type { ConcatUsageProps } from '@fastgpt/global/support/wallet/usage/api';
 import { TrainingUsageTypeSchema } from '@fastgpt/global/support/wallet/usage/task';
 import {
@@ -31,6 +34,7 @@ import {
 } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   getUsedCacheTokens,
+  modelCallCharges,
   usageTokens,
   summarizeUsage
 } from '@fastgpt/global/support/wallet/usage/tools';
@@ -99,6 +103,7 @@ export const pushLLMTrainingUsage = async (
   {
     teamId,
     model,
+    calls,
     inputTokens,
     outputTokens,
     cacheReadTokens,
@@ -108,6 +113,7 @@ export const pushLLMTrainingUsage = async (
   }: {
     teamId: string;
     model: AIModelDataType;
+    calls?: ModelCallUsage[];
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens?: number;
@@ -126,26 +132,20 @@ export const pushLLMTrainingUsage = async (
     cacheCreationTokens
   });
 
-  await submitUsage(
-    {
-      ...event,
-      teamId,
-      usageId,
-      detailMode: 'aggregate',
-      items: [
-        {
-          itemType: TrainingUsageTypeSchema.parse(type),
-          modelId,
-          amount: totalPoints,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
-    },
-    { tx }
-  );
+  const [first, ...rest] = modelCallCharges(
+    { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens },
+    totalPoints
+  ).map(({ totalPoints: amount, ...meter }) => ({
+    itemType: TrainingUsageTypeSchema.parse(type),
+    modelId,
+    amount,
+    ...meter
+  }));
+  if (first)
+    await submitUsage(
+      { ...event, teamId, usageId, detailMode: 'aggregate', items: [first, ...rest] },
+      { tx }
+    );
 
   return { totalPoints };
 };
@@ -185,12 +185,7 @@ export const createChatUsageRecord = async ({
       tmbId,
       appName,
       totalPoints: 0,
-      ...TeamUsageOriginSchema.parse({
-        ...origin,
-        relatedObjectName: origin.relatedObjectType
-          ? (origin.relatedObjectName ?? appName)
-          : undefined
-      })
+      ...TeamUsageOriginSchema.parse(origin)
     }
   });
   return created._id;
@@ -252,7 +247,6 @@ export const getChatUsageOrigin = ({
 export const toEvaluationGenerationItem = (row: ChatNodeUsageType) => ({
   itemType: UsageItemTypeEnum.evaluation_generateAnswer as const,
   modelId: row.modelId,
-  multipleModels: row.multipleModels,
   amount: row.totalPoints,
   inputTokens: row.inputTokens,
   outputTokens: row.outputTokens,
@@ -326,7 +320,6 @@ export const pushChatItemUsage = async (
     summaryId: item.summaryId,
     itemType: item.itemType,
     ...getChargeTarget(item),
-    multipleModels: item.multipleModels,
     totalTokens: usageTokens(item),
     moduleName: item.moduleName,
     amount: item.totalPoints,

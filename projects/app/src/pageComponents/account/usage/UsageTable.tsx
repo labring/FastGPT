@@ -88,6 +88,7 @@ const UsageTableList = ({
       </Flex>
       <FixedTableContainer
         maxH="none"
+        sx={{ '& th, & td': { px: 3 }, '& th': { textTransform: 'none' } }}
         ref={scrollContainerRef}
         {...accountContentScrollStyles}
         mt={3}
@@ -120,9 +121,16 @@ const UsageTableList = ({
                 </Td>
                 <Td>{formatUsageType(item, t)}</Td>
                 <Td maxW={'400px'}>
-                  <MyTooltip label={item.relatedObjectName || t(item.appName)} showOnlyWhenOverflow>
+                  <MyTooltip
+                    label={
+                      item.relatedObjectName || (item.relatedObjectType ? '—' : t(item.appName))
+                    }
+                    showOnlyWhenOverflow
+                  >
                     <Box className="textEllipsis">
-                      {item.relatedObjectName || t(item.appName) || '—'}
+                      {item.relatedObjectName ||
+                        (item.relatedObjectType ? '—' : t(item.appName)) ||
+                        '—'}
                     </Box>
                   </MyTooltip>
                 </Td>

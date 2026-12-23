@@ -398,8 +398,36 @@ describe('UsageItemRepository contract suite', () => {
           ]
         });
         const rows = await read();
-        expect(rows).toMatchObject([{ amount: 3, totalTokens: 15, multipleModels: true }]);
-        expect(rows[0]).not.toHaveProperty('modelId');
+        expect(rows).toMatchObject([{ amount: 3, totalTokens: 15, modelId: '__multiple__' }]);
+      });
+
+      it('isolates attempts by summary ID and retains a mixed model after a late callback', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const key = {
+          teamId: createEntityId(),
+          usageId: createEntityId(),
+          itemType: UsageItemTypeEnum.workflowSummary,
+          amountDelta: 1,
+          totalTokensDelta: 3,
+          upsertName: 'loop'
+        };
+        const id = createEntityId();
+        for (const [summaryId, summaryModelId] of [
+          [id, 'A'],
+          [createEntityId(), 'A'],
+          [id, 'B'],
+          [id, 'A']
+        ] as const) {
+          await repo.incrementOne({ data: { ...key, summaryId, summaryModelId } });
+        }
+        const rows = await repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ amount: 3, totalTokens: 9, modelId: '__multiple__' }),
+            expect.objectContaining({ amount: 1, totalTokens: 3, modelId: 'A' })
+          ])
+        );
       });
 
       it('round-trips metered targets and excludes platform rows from team lookups', async () => {

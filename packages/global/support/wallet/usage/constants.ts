@@ -276,3 +276,11 @@ export const formatUsageType = (
     ? [label, translate(usageLabels[usageScene])].join(' / ')
     : label;
 };
+
+/** 仅用于汇总明细，不参与模型查找或计价。 */
+export const MULTIPLE_USAGE_MODELS = '__multiple__';
+export const isUsageSummary = (itemType?: number) =>
+  itemType === UsageItemTypeEnum.workflowSummary ||
+  itemType === UsageItemTypeEnum.appCall ||
+  itemType === UsageItemTypeEnum.toolCall ||
+  itemType === UsageItemTypeEnum.evaluation_generateAnswer;

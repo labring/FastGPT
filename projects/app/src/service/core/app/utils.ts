@@ -228,6 +228,7 @@ export const runScheduledTriggerApp = async ({
 
   // 计费记录写入非幂等，不包裹外层 retryFn，避免网络抖动时生成重复账单。
   const usageId = await createChatUsageRecord({
+    relatedObjectName: app.name,
     appName: app.name,
     appId: app._id,
     teamId: app.teamId,

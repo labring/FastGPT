@@ -1,3 +1,4 @@
+import { sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -16,6 +17,7 @@ import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wall
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   getChatUsageOrigin,
+  toEvaluationGenerationItem,
   buildUsageItemIncrementInput,
   createEvaluationUsage,
   ensureTrainingUsageItems,
@@ -409,3 +411,19 @@ describe('recordChatTitleUsage', () => {
     ).toEqual([]);
   });
 });
+
+it.each([UsageItemTypeEnum.appCall, UsageItemTypeEnum.workflowSummary, UsageItemTypeEnum.toolCall])(
+  'does not recompute missing totals after converting summary %i to evaluation',
+  (itemType) => {
+    const event = toEvaluationGenerationItem({
+      moduleName: 'child',
+      itemType,
+      totalPoints: 0,
+      modelId: 'm',
+      inputTokens: 8,
+      outputTokens: 2
+    });
+    expect(sumUsageTokens([event])).toBeUndefined();
+    expect(sumUsageTokens([event, { totalTokens: 15 }])).toBe(15);
+  }
+);

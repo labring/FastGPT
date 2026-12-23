@@ -192,7 +192,7 @@ describe('loop/service', () => {
           summaryId: expect.any(String),
           moduleName: 'loop-3',
           totalPoints: 15,
-          multipleModels: true,
+          modelId: '__multiple__',
           inputTokens: 7,
           outputTokens: 3,
           totalTokens: 2

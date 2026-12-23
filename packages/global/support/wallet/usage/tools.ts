@@ -1,7 +1,12 @@
 import type { ModelCallUsage, ChatNodeUsageType } from '../bill/type';
 /* bill common  */
 import { PRICE_SCALE } from '../constants';
-import { UsageSourceEnum, UsageItemTypeEnum as Item } from './constants';
+import {
+  isUsageSummary,
+  MULTIPLE_USAGE_MODELS,
+  UsageSourceEnum,
+  UsageItemTypeEnum as Item
+} from './constants';
 import { AuthUserTypeEnum } from '../../permission/constant';
 import { PublishChannelEnum } from '../../outLink/constant';
 
@@ -80,8 +85,7 @@ export const usageTokens = ({
   itemType
 }: ModelCallUsage & { itemType?: number }) => {
   if (totalTokens !== undefined) return totalTokens;
-  if (itemType === Item.workflowSummary || itemType === Item.appCall || itemType === Item.toolCall)
-    return;
+  if (isUsageSummary(itemType)) return;
   if (inputTokens === undefined) return;
   if (outputTokens !== undefined) return inputTokens + outputTokens;
   if (
@@ -121,16 +125,12 @@ export const expandUsageCalls = (item: ChatNodeUsageType): ChatNodeUsageType[] =
   return item.calls.map((call) => ({ moduleName, itemType, modelId, toolId, datasetId, ...call }));
 };
 
-type SummaryModel = { modelId?: string; multipleModels?: true };
+type SummaryModel = { modelId?: string };
 
 /** 汇总结果只能从无模型变为单模型，再变为多模型。 */
 export const mergeUsageModels = (current: SummaryModel, next: SummaryModel): SummaryModel => {
-  if (
-    current.multipleModels ||
-    next.multipleModels ||
-    (current.modelId && next.modelId && current.modelId !== next.modelId)
-  )
-    return { multipleModels: true };
+  if (current.modelId && next.modelId && current.modelId !== next.modelId)
+    return { modelId: MULTIPLE_USAGE_MODELS };
   const modelId = current.modelId ?? next.modelId;
   return modelId ? { modelId } : {};
 };

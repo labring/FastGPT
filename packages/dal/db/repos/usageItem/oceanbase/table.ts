@@ -4,7 +4,6 @@ export type UsageItemOceanBaseRow = {
   _id: string;
   related_object_type: string | null;
   related_object_id: string | null;
-  multiple_models: number | null;
   team_id: string | null;
   usage_id: string;
   name: string | null;
@@ -55,7 +54,6 @@ export const USAGE_ITEM_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usage_item
   \`model\` MEDIUMTEXT NULL,
   \`related_object_type\` VARCHAR(24) NULL,
   \`related_object_id\` MEDIUMTEXT NULL,
-  \`multiple_models\` TINYINT NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usage_items_usage_id\` (\`usage_id\`, \`_id\`),
   KEY \`fg_usage_items_time_id\` (\`time\`, \`_id\`)

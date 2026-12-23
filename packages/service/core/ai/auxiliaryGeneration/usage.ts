@@ -7,6 +7,7 @@ type CreateAuxiliaryGenerationUsageParams = {
   teamId: string;
   tmbId: string;
   appName: string;
+  relatedObjectName?: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   usageSource: UsageSourceEnum.fastgpt | UsageSourceEnum.assist_generate_skill;
@@ -21,6 +22,7 @@ export const createAuxiliaryGenerationUsage = async ({
   teamId,
   tmbId,
   appName,
+  relatedObjectName,
   sourceType,
   sourceId,
   usageSource
@@ -29,6 +31,7 @@ export const createAuxiliaryGenerationUsage = async ({
 
   const usageId = await createChatUsageRecord({
     appName,
+    relatedObjectName,
     teamId,
     tmbId,
     usageCategory: 'buildAssist',

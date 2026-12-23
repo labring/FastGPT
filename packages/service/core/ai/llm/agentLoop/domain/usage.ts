@@ -19,7 +19,6 @@ export type AgentLoopUsage = AgentModelCall & {
   toolId?: string;
   appId?: string;
   summaryId?: string;
-  multipleModels?: true;
   datasetId?: string;
   pages?: number;
 };

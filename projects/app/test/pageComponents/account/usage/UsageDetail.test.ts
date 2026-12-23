@@ -115,7 +115,8 @@ it('uses translated charge names and does not invent a total for partial aggrega
       moduleName: 'User node-1',
       amount: 0,
       chargeItem: 'workflowSummary',
-      multipleModels: true,
+      itemType: 25,
+      modelId: '__multiple__',
       inputTokens: 8,
       outputTokens: 2
     }

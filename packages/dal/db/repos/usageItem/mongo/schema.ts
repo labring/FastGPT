@@ -12,7 +12,6 @@ export type UsageItemMongoDoc = {
   amount?: number;
   relatedObjectType?: string;
   relatedObjectId?: string;
-  multipleModels?: boolean;
   itemType?: number;
   time?: Date;
   inputTokens?: number;
@@ -46,7 +45,6 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
     amount: Number,
     relatedObjectType: String,
     relatedObjectId: String,
-    multipleModels: Boolean,
     itemType: Number,
     time: {
       type: Date,

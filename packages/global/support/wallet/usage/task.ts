@@ -2,7 +2,13 @@ import z from 'zod';
 import { strictEnum } from '../../../common/zod/enum';
 import { EntityIdStringSchema, normalizeEntityId } from '../../../common/string/entityId';
 import { TeamUsageOriginSchema } from './origin';
-import { type UsageCategory, UsageItemTypeEnum as Item, UsageSourceEnum } from './constants';
+import {
+  MULTIPLE_USAGE_MODELS,
+  isUsageSummary,
+  type UsageCategory,
+  UsageItemTypeEnum as Item,
+  UsageSourceEnum
+} from './constants';
 
 const value = z.number().nonnegative();
 const quantity = value.int();
@@ -39,7 +45,6 @@ const noMeter = {
   count: none,
   modelId: none,
   model: none,
-  multipleModels: none,
   relatedObjectId: none,
   relatedObjectType: none
 };
@@ -54,8 +59,7 @@ const model = {
 };
 const summary = {
   ...model,
-  modelId: modelId.optional(),
-  multipleModels: z.literal(true).optional()
+  modelId: modelId.optional()
 };
 export const TrainingUsageTypeSchema = z.literal([
   Item.training_vector,
@@ -123,17 +127,14 @@ export const UsageMeterWriteSchema = z
   ])
   .refine((row) => {
     if ((row.relatedObjectType === undefined) !== (row.relatedObjectId === undefined)) return false;
-    if (row.multipleModels && row.modelId) return false;
+    if (row.modelId === MULTIPLE_USAGE_MODELS && !isUsageSummary(row.itemType)) return false;
     const tokens =
       row.inputTokens !== undefined ||
       row.outputTokens !== undefined ||
       row.totalTokens !== undefined;
     if (!tokens && (row.cacheReadTokens !== undefined || row.cacheCreationTokens !== undefined))
       return false;
-    if (row.itemType === Item.tts) return row.charsLength !== undefined || tokens;
-    if (row.itemType === Item.stt) return row.duration !== undefined || tokens;
-    if (row.itemType === Item.toolCall && tokens)
-      return !!row.relatedObjectId && !!(row.modelId || row.multipleModels);
+    if (row.itemType === Item.toolCall && tokens) return !!row.relatedObjectId && !!row.modelId;
     return true;
   }, 'Invalid meter or object for this charge');
 
@@ -141,6 +142,7 @@ export const PlatformUsageMeterSchema = z
   .object({
     ...model,
     itemType: z.literal(Item.chatTitle),
+    modelId: modelId.refine((id) => id !== MULTIPLE_USAGE_MODELS),
     teamId: none,
     amount: value.optional()
   })
@@ -160,7 +162,6 @@ const detail = z
     ...usageMetrics,
     ...objectRef,
     summaryId: EntityIdStringSchema.optional(),
-    multipleModels: z.literal(true).optional(),
     moduleName: z.string().min(1),
     modelId: modelId.optional(),
     model: z.string().optional(),
@@ -177,7 +178,7 @@ const detail = z
   .refine(
     (row) =>
       row.itemType === undefined || row.itemType <= Item.evaluation_answerAccuracy
-        ? !row.relatedObjectId && !row.relatedObjectType && !row.multipleModels
+        ? !row.relatedObjectId && !row.relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS
         : UsageMeterWriteSchema.safeParse(row).success,
     'Invalid usage meter'
   );
@@ -189,15 +190,13 @@ const aggregateItem = z
       usageCategory: none,
       usageScene: none,
       itemType: TrainingUsageTypeSchema,
-      modelId,
-      multipleModels: none
+      modelId
     }),
     z.object({
       ...usageMetrics,
       usageCategory: none,
       usageScene: none,
       modelId: modelId.optional(),
-      multipleModels: z.literal(true).optional(),
       itemType: evaluation
     })
   ])

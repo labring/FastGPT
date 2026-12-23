@@ -1938,7 +1938,6 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
       'ALTER TABLE `usages` ADD COLUMN `total_tokens` DOUBLE NULL',
       'ALTER TABLE `usage_items` ADD COLUMN `related_object_type` VARCHAR(24) NULL',
       'ALTER TABLE `usage_items` ADD COLUMN `related_object_id` MEDIUMTEXT NULL',
-      'ALTER TABLE `usage_items` ADD COLUMN `multiple_models` TINYINT NULL',
       'ALTER TABLE `eval_items` ADD COLUMN `claim_model_id` MEDIUMTEXT NULL'
     ]
   }

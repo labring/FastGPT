@@ -70,10 +70,6 @@ const UsageItemSchema = z
       .string()
       .optional()
       .meta({ description: '实际调用对象 ID', example: 'search' }),
-    multipleModels: BoolSchema.optional().meta({
-      description: '该行合并了多个模型',
-      example: true
-    }),
     moduleName: z.string().meta({ example: 'AI 对话', description: '消耗模块名称' }),
     amount: NumSchema.meta({ example: 10.5, description: '该模块消耗的积分' }),
     modelId: z.string().optional().meta({ description: '模型 ID' }),
@@ -231,10 +227,6 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
     example: { 'core.app.Question Guide': '问题引导' },
     description: '应用名称翻译映射'
   }),
-  channelMap: z
-    .record(z.string(), z.string())
-    .optional()
-    .meta({ description: '导出来源多语言映射', example: { web: '平台网页' } }),
   categoryMap: z
     .record(z.string(), z.string())
     .optional()

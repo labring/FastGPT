@@ -1,3 +1,4 @@
+import { MULTIPLE_USAGE_MODELS } from '@fastgpt/global/support/wallet/usage/constants';
 import { sql, type InsertObject, type Kysely, type RawBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
@@ -53,7 +54,6 @@ const USAGE_ITEM_SELECT_COLUMNS = [
   'model_id',
   'related_object_type',
   'related_object_id',
-  'multiple_models',
   'model'
 ] as const;
 
@@ -101,7 +101,6 @@ const buildInsertRowFromIncrement = (
     output_tokens: parsed.outputTokensDelta ?? null,
     related_object_type: parsed.relatedObjectType ?? null,
     related_object_id: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectId),
-    multiple_models: parsed.multipleModels ? 1 : null,
     total_tokens: parsed.totalTokensDelta ?? null,
     cache_read_tokens: usedCacheReadTokens ?? null,
     cache_creation_tokens: usedCacheCreationTokens ?? null,
@@ -152,7 +151,6 @@ export class OceanBaseUsageItemRepository
       modelId: row.model_id,
       relatedObjectType: row.related_object_type,
       relatedObjectId: row.related_object_id,
-      multipleModels: row.multiple_models ? true : undefined,
       model: row.model
     };
   }
@@ -166,21 +164,19 @@ export class OceanBaseUsageItemRepository
     const hasEntityModelId = parsed.modelId !== undefined && isValidEntityId(parsed.modelId);
 
     // 首次不同模型即进入多模型状态。判定同时兼容 SQL 使用原值或从左到右求值。
-    const mixed = parsed.multipleModels
-      ? sql`1`
-      : parsed.summaryModelId !== undefined
-        ? sql`(multiple_models = 1 OR (model_id IS NOT NULL AND CAST(model_id AS BINARY) <> ${sqlOceanBaseBinary(parsed.summaryModelId)}))`
+    const mixed =
+      parsed.summaryModelId !== undefined
+        ? sql`(model_id IS NOT NULL AND CAST(model_id AS BINARY) <> ${sqlOceanBaseBinary(parsed.summaryModelId)})`
         : undefined;
     let updateQuery = executor
       .updateTable(UsageItemTableName)
       .set({
         ...(mixed
           ? {
-              multiple_models: sql<number | null>`CASE WHEN ${mixed} THEN 1 ELSE NULL END`,
               model: sql<string | null>`CASE WHEN ${mixed} THEN NULL ELSE model END`,
               model_id: sql<
                 string | null
-              >`CASE WHEN ${mixed} THEN NULL ELSE ${sqlOceanBaseNullableUtf8Bin(parsed.summaryModelId)} END`
+              >`CASE WHEN ${mixed} THEN ${sqlOceanBaseUtf8Bin(MULTIPLE_USAGE_MODELS)} ELSE ${sqlOceanBaseNullableUtf8Bin(parsed.summaryModelId)} END`
             }
           : {}),
         amount: sql`COALESCE(${sql.ref('amount')}, 0) + ${parsed.amountDelta}`,
@@ -291,7 +287,6 @@ export class OceanBaseUsageItemRepository
             team_id: parsed.teamId ?? null,
             related_object_type: parsed.relatedObjectType ?? null,
             related_object_id: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectId),
-            multiple_models: parsed.multipleModels ? 1 : null,
             usage_id: parsed.usageId,
             name: sqlOceanBaseUtf8Bin(parsed.name),
             amount: parsed.amount ?? null,

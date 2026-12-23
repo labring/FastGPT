@@ -575,15 +575,17 @@ export class UsageMongoRepository
   }
 
   async hasPlatformTitle({ usageId, tx, useReadReplica }: { usageId: string } & DbReadOptions) {
+    const opts = this.readOpts({ tx, useReadReplica });
     const id = this.tryOid(usageId);
     if (!id) return false;
-    return !!(await this.model
-      .findOne(
-        { _id: id, teamId: { $exists: false }, usageCategory: 'platform', usageScene: 'chatTitle' },
-        { _id: 1 },
-        this.readOpts({ tx, useReadReplica })
-      )
-      .lean());
+    const row = await this.model
+      .findOne({ _id: id }, { teamId: 1, usageCategory: 1, usageScene: 1 }, opts)
+      .lean();
+    return (
+      row?.usageCategory === 'platform' &&
+      row.usageScene === 'chatTitle' &&
+      row.teamId === undefined
+    );
   }
 
   async findTeamUsage({

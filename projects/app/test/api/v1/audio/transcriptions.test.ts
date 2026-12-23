@@ -1,3 +1,4 @@
+import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import * as submission from '@fastgpt/service/support/wallet/usage/submit';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
@@ -186,6 +187,10 @@ describe('audio transcription API', () => {
   });
 
   it('bills tokens according to the selected model even when seconds are present', async () => {
+    mocks.authChatTargetCrud.mockResolvedValue({
+      teamId: '507f1f77bcf86cd799439011',
+      tmbId: '507f1f77bcf86cd799439012'
+    });
     const model = mocks.getDefaultModelData();
     mocks.getDefaultModelData.mockReturnValue({
       ...model,
@@ -197,6 +202,14 @@ describe('audio transcription API', () => {
     });
     await invoke({ appId: '68ad85a7463006c963799a05', chatId: 'chat' });
     const bill = createUsageHandler.mock.calls[0][0];
+    const { teamId, ...record } = bill;
+    SubmitUsageSchema.parse({
+      ...submission.newUsageEvent(),
+      teamId,
+      detailMode: 'create',
+      usage: record
+    });
+    expect(bill.list?.[0]?.totalTokens).toBe(999);
     expect(bill.totalPoints).toBeCloseTo((60 * 10 + 17 * 20) / 1000000, 10);
     expect(bill.list?.[0]).toMatchObject({ inputTokens: 60, outputTokens: 17 });
     expect(bill.list?.[0]).not.toHaveProperty('duration');
@@ -204,20 +217,36 @@ describe('audio transcription API', () => {
     expect(mocks.getDefaultModelData).toHaveBeenCalledTimes(2);
   });
 
-  it('does not bill token pricing from seconds when input/output counters are absent', async () => {
-    mocks.getDefaultModelData.mockReturnValue({
-      ...mocks.getDefaultModelData(),
-      pricing: { type: 'tokens', inputPrice: 10, outputPrice: 20 }
-    });
-    mocks.aiTranscriptions.mockResolvedValue({ text: '测试文本', usage: { seconds: 77 } });
-    await invoke({ appId: '68ad85a7463006c963799a05', chatId: 'chat' });
-    expect(createUsageHandler.mock.calls[0][0]).toMatchObject({
-      totalPoints: 0
-    });
-    const item = createUsageHandler.mock.calls[0][0].list?.[0];
-    expect(item?.inputTokens).toBeUndefined();
-    expect(item?.outputTokens).toBeUndefined();
-  });
+  it.each([undefined, { seconds: 77 }, { total_tokens: 0 }])(
+    'preserves missing and explicit zero counters %j',
+    async (usage) => {
+      mocks.authChatTargetCrud.mockResolvedValue({
+        teamId: '507f1f77bcf86cd799439011',
+        tmbId: '507f1f77bcf86cd799439012'
+      });
+      mocks.getDefaultModelData.mockReturnValue({
+        ...mocks.getDefaultModelData(),
+        pricing: { type: 'tokens', inputPrice: 10, outputPrice: 20 }
+      });
+      mocks.aiTranscriptions.mockResolvedValue({ text: '测试文本', usage });
+      await invoke({ appId: '68ad85a7463006c963799a05', chatId: 'chat' });
+      expect(createUsageHandler.mock.calls[0][0]).toMatchObject({
+        totalPoints: 0
+      });
+      const { teamId, ...record } = createUsageHandler.mock.calls[0][0];
+      SubmitUsageSchema.parse({
+        ...submission.newUsageEvent(),
+        teamId,
+        detailMode: 'create',
+        usage: record
+      });
+      const item = record.list?.[0];
+      expect(item?.totalTokens).toBe(usage?.total_tokens);
+      expect(item?.duration).toBeUndefined();
+      expect(item?.inputTokens).toBeUndefined();
+      expect(item?.outputTokens).toBeUndefined();
+    }
+  );
 
   it('does not create a bill when upstream transcription fails', async () => {
     const error = new Error('upstream failed');

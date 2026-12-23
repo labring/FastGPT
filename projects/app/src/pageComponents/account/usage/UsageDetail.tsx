@@ -4,6 +4,8 @@ import { Flex, Box, Table, Thead, Tbody, Tr, Th, Td } from '@chakra-ui/react';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 
 import {
+  MULTIPLE_USAGE_MODELS,
+  isUsageSummary,
   formatUsageType,
   channelLabels,
   chargeLabels,
@@ -53,7 +55,7 @@ const UsageDetail = ({
     let hasCount = false;
 
     filterBillList.forEach((item) => {
-      if (item.multipleModels || item.modelId !== undefined || item.model !== undefined) {
+      if (item.modelId !== undefined || item.model !== undefined) {
         hasModel = true;
       }
 
@@ -99,7 +101,10 @@ const UsageDetail = ({
   const fields = [
     [t('account_usage:record_id'), usage.id],
     [t('account_usage:user_type'), formatUsageType(usage, t)],
-    [t('account_usage:related_object'), usage.relatedObjectName || t(usage.appName) || '—'],
+    [
+      t('account_usage:related_object'),
+      usage.relatedObjectName || (usage.relatedObjectType ? '—' : t(usage.appName)) || '—'
+    ],
     [
       t('account_usage:source'),
       usage.sourceChannel
@@ -113,7 +118,7 @@ const UsageDetail = ({
     ]
   ];
   return (
-    <MyModal isOpen={true} onClose={onClose} title={t('account_usage:usage_detail')} w={'1000px'}>
+    <MyModal isOpen={true} onClose={onClose} title={t('account_usage:usage_detail')} w={'1100px'}>
       <Flex direction="column" gap={3} pb={4}>
         {fields.map(
           ([label, value]) =>
@@ -126,7 +131,11 @@ const UsageDetail = ({
         )}
       </Flex>
       <Box pb={4}>
-        <FixedTableContainer fontSize={'sm'} maxH="none">
+        <FixedTableContainer
+          fontSize={'sm'}
+          maxH="none"
+          sx={{ '& th, & td': { px: 3 }, '& th': { textTransform: 'none' } }}
+        >
           <Table>
             <Thead>
               <Tr>
@@ -158,12 +167,12 @@ const UsageDetail = ({
                   </Td>
                   {hasModel && (
                     <Td>
-                      {item.multipleModels
+                      {item.modelId === MULTIPLE_USAGE_MODELS && isUsageSummary(item.itemType)
                         ? t('account_usage:multiple_models')
                         : (item.model ?? item.modelId ?? '—')}
                     </Td>
                   )}
-                  {hasToken && <Td>{detailTokens(item) ?? '—'}</Td>}
+                  {hasToken && <Td>{detailTokens(item)?.toLocaleString() ?? '—'}</Td>}
                   {hasInputToken && <Td>{item.inputTokens ?? '—'}</Td>}
                   {hasOutputToken && <Td>{item.outputTokens ?? '—'}</Td>}
                   {hasCacheReadToken && <Td>{getUsedCacheTokens(item.cacheReadTokens) ?? '—'}</Td>}

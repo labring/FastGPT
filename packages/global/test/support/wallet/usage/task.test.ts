@@ -121,7 +121,7 @@ describe('usage event contracts', () => {
     const child = { ...base, ...partial, itemType: Item.appCall };
     expect(usageTokens(child)).toBeUndefined();
     expect(summarizeUsage([child, { ...base, modelId: 'B', totalTokens: 5 }, base])).toEqual({
-      multipleModels: true,
+      modelId: '__multiple__',
       inputTokens: 4,
       outputTokens: 7,
       totalTokens: 5
@@ -133,12 +133,12 @@ describe('usage event contracts', () => {
       TeamUsageOriginSchema.safeParse({ ...run, relatedObjectId: '68ad85a7463006c963799a07' })
         .success
     ).toBe(false);
-    expect(UsageMeterWriteSchema.safeParse({ ...chat, itemType: Item.tts }).success).toBe(false);
+    expect(UsageMeterWriteSchema.safeParse({ ...chat, itemType: Item.tts }).success).toBe(true);
     expect(
       UsageMeterWriteSchema.safeParse({
         ...chat,
-        itemType: Item.workflowSummary,
-        multipleModels: true
+        itemType: Item.chat,
+        modelId: '__multiple__'
       }).success
     ).toBe(false);
     expect(

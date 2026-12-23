@@ -51,7 +51,6 @@ export type UsageItemCountType = {
 export type UsageItemType = UsageItemCountType & {
   relatedObjectType?: 'app' | 'skill' | 'tool' | 'dataset';
   relatedObjectId?: string;
-  multipleModels?: true;
   moduleName: string;
   amount: number;
   itemType?: UsageItemTypeEnum;
