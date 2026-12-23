@@ -8,6 +8,12 @@ import { Alert } from '@/components/docs/Alert';
 
 <ApiReferenceNotice />
 
+<Alert context="info">
+
+当前已发布正式版 **`0.1.0`** 适用于 FastGPT `v4.18.x`；配套 FastGPT `v4.19.0` 的 **`0.2.0`** 破坏性更新说明与迁移指南请见 [版本说明与升级迁移](/openapi/sdk/migration)。
+
+</Alert>
+
 **版本适配：Node.js 20.0.0 及以上（同步支持 Bun、Deno 与 Edge Runtime），对应 FastGPT System OpenAPI。**
 
 `@fastgpt/sdk` 是 FastGPT 官方维护的 TypeScript / JavaScript SDK，**零运行时第三方依赖**，完全基于标准 Web `fetch`、`FormData`、`Blob` 与 `ReadableStream` 构建，同时提供 ESM 与 CJS 双产物及完整的 `.d.mts` / `.d.cts` 类型声明。全套接口由 System OpenAPI IR 确定性生成，覆盖**对话补全、SSE 流式响应、工作流交互续跑、知识库与集合管理、应用日志及模型目录**共 47 个接口。

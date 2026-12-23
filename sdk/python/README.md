@@ -1,5 +1,10 @@
 # `fastgpt-sdk`
 
+> [!WARNING]
+> **Version compatibility (`main` = upcoming `0.2.0`)**: Documentation and APIs on `main` target **`0.2.0`**, which ships alongside **FastGPT `>= v4.19.0`** (`0.1.0` is frozen / EOL and targets **FastGPT `v4.18.x`** only).
+> The currently published PyPI package is still **`0.1.0`** — if your FastGPT server is on **`v4.18.x`**, pin `fastgpt-sdk==0.1.0` and follow the [`0.1.0` Python SDK docs](https://doc.fastgpt.io/openapi/sdk/python) rather than copying `0.2.0` `interrupt_id` examples below (which raise `AttributeError` on `0.1.0`).
+> Full compatibility matrix & `0.1.0 -> 0.2.0` migration guide: [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration) ([中文](https://doc.fastgpt.cn/openapi/sdk/migration) | AI agent Markdown: `https://doc.fastgpt.io/openapi/sdk/migration.md` / `https://doc.fastgpt.cn/openapi/sdk/migration.md`).
+
 Official Python SDK (`import fastgpt_sdk`) for FastGPT System OpenAPI, built on `httpx` and Pydantic v2 with both synchronous (`FastGPT`) and asynchronous (`AsyncFastGPT`) clients.
 
 - **Sync & Async dual clients** — `FastGPT` and `AsyncFastGPT` share identical Pydantic v2 models, method trees (`apps.logs`, `chat`, `datasets`, `models`), SSE streaming, interactive workflow continuation, and auto-pagination.
@@ -13,10 +18,13 @@ Official Python SDK (`import fastgpt_sdk`) for FastGPT System OpenAPI, built on 
 Requires **Python >= 3.10**.
 
 ```bash
-pip install fastgpt-sdk
+# FastGPT v4.18.x (current published GA release on PyPI)
+pip install "fastgpt-sdk==0.1.0"
 # or
-uv add fastgpt-sdk
+uv add "fastgpt-sdk==0.1.0"
 ```
+
+> **Upgrading to FastGPT `>= v4.19.0`?** Upgrade to `fastgpt-sdk>=0.2.0,<0.3.0` once `0.2.0` ships alongside `FastGPT v4.19.0` GA. See [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration).
 
 ---
 
@@ -94,6 +102,8 @@ with user_client.chat.completions_v2_stream(
 ```
 
 ### Workflow Interactive Pause & Resume
+
+> The example below targets upcoming **`0.2.0`** (`FastGPT >= v4.19.0`). In published **`0.1.0`** (`FastGPT v4.18.x`), `prompt.interrupt_id` and `interrupt_id=` do not exist; see the [`0.1.0` guide](https://doc.fastgpt.io/openapi/sdk/python).
 
 ```python
 prompt = user_client.chat.interactive.extract(completion)

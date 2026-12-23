@@ -1,5 +1,10 @@
 # `@fastgpt/sdk`
 
+> [!WARNING]
+> **Version compatibility (`main` = upcoming `0.2.0`)**: Documentation and APIs on `main` target **`0.2.0`**, which ships alongside **FastGPT `>= v4.19.0`** (`0.1.0` is frozen / EOL and targets **FastGPT `v4.18.x`** only).
+> The currently published npm package is still **`0.1.0`** — if your FastGPT server is on **`v4.18.x`**, pin `@fastgpt/sdk@0.1.0` and follow the [`0.1.0` TypeScript SDK docs](https://doc.fastgpt.io/openapi/sdk/typescript) rather than the `0.2.0` `interruptId` examples below.
+> Full compatibility matrix & `0.1.0 -> 0.2.0` migration guide: [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration) ([中文](https://doc.fastgpt.cn/openapi/sdk/migration) | AI agent Markdown: `https://doc.fastgpt.io/openapi/sdk/migration.md` / `https://doc.fastgpt.cn/openapi/sdk/migration.md`).
+
 Official TypeScript / JavaScript SDK for FastGPT System OpenAPI.
 
 - **Zero runtime dependencies** — built on standard Web Fetch, `FormData`, `Blob`, and `ReadableStream` (Node.js `>= 20`, Bun, Deno, Edge Runtime).
@@ -12,10 +17,13 @@ Official TypeScript / JavaScript SDK for FastGPT System OpenAPI.
 ## Installation
 
 ```bash
-npm install @fastgpt/sdk
+# FastGPT v4.18.x (current published GA release on npm)
+npm install --save-exact @fastgpt/sdk@0.1.0
 # or
-pnpm add @fastgpt/sdk
+pnpm add --save-exact @fastgpt/sdk@0.1.0
 ```
+
+> **Upgrading to FastGPT `>= v4.19.0`?** Install `@fastgpt/sdk@0.2.0` once `0.2.0` ships alongside `FastGPT v4.19.0` GA. See [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration).
 
 ---
 
@@ -96,6 +104,8 @@ console.log('Quotes:', summary.quotes, 'Interactive:', summary.interactive);
 ```
 
 ### Workflow Interactive Pause & Resume
+
+> The example below uses the flat interactive card contract and optional `interruptId` introduced in upcoming **`0.2.0`** (`FastGPT >= v4.19.0`). For published **`0.1.0`** (`FastGPT v4.18.x`), omit `interruptId` and refer to the [`0.1.0` guide](https://doc.fastgpt.io/openapi/sdk/typescript).
 
 ```ts
 const prompt = userClient.chat.interactive.extract(completion);
@@ -206,16 +216,18 @@ Each capability is published directly from its defining module for minimal bundl
 
 ---
 
-## Release Scope (`0.1.0`) & Migration from `0.1.0-beta.1`
+## Release Scope & Migration from `0.1.0-beta.1`
 
 Starting from `0.1.0`, `@fastgpt/sdk` is strictly scoped to **published System OpenAPI operations only** (**47 active operations** across `apps.logs`, `chat`, `datasets`, and `models`). Routes not yet formally added to System OpenAPI are deferred so that every SDK method maintains verified API Key semantics and generated type contracts.
 
-### Retained Capabilities (`0.1.0`)
+> Looking for breaking changes from **`0.1.0` to upcoming `0.2.0`** (flat interactive cards, `unwrap*` removal, fail-closed `isPending`, `interruptId`)? See [Releases & Migration](https://doc.fastgpt.io/openapi/sdk/migration).
+
+### Retained Capabilities (`0.1.0` / `0.2.0`)
 
 - **Core client & auth**: Personal and App API Keys, `withIdentity({ customUid })` / `authProxy`, per-request `RequestOptions`, `.withRawResponse()`, redacted hooks/logger, and retry/timeout handling.
 - **47 System OpenAPI methods** across `client.apps.logs.*` (cursor `search` / `listUsers` / `getTotalData` / `getChartData`), `client.chat.*` (`completionsV2`, `completionsV2Stream`, `init`, `stop`, `histories.*`, `records.*`, `feedbacks.*`), `client.datasets.*` (CRUD, `search`, `batchMove`, `batchDelete`, `collections.*`, `data.*`), and `client.models.*` (`list`, `catalog`, `summary`).
 - **OpenAPI-backed helpers**:
-  - **Workflow interactive continuation**: `client.chat.interactive.{isPending,extract,replyUserSelect,replyUserSelectStream,replyUserForm,replyUserFormStream}` (built on `POST /v2/chat/completions`).
+  - **Workflow interactive continuation**: `client.chat.interactive.{isPending,extract,replyUserSelect,replyUserSelectStream,replyUserForm,replyUserFormStream}` (built on `POST /v2/chat/completions`; `unwrap()` exists in `0.1.0` only and is removed in `0.2.0`).
   - **Auto-pagination**: `*AutoPaging` methods (including `client.apps.logs.searchAutoPaging`) plus `@fastgpt/sdk/pagination`.
 
 ### Breaking Import Path Changes (Root Entry -> Subpath Exports)
@@ -251,7 +263,7 @@ import type { ChatCompletionsV2Req } from '@fastgpt/sdk/types';
 | `@fastgpt/sdk` | `FastGPT` (sole root export in `0.1.0`) |
 | `@fastgpt/sdk/errors` | `FastGptError`, `FastGptAuthError`, `FastGptBadRequestError`, `FastGptNotFoundError`, `FastGptConflictError`, `FastGptRateLimitError`, `FastGptServerError`, `FastGptTimeoutError`, `FastGptNetworkError` (alongside `type FastGptErrorDetails`, `redactSecrets`, `createMappedApiError`) |
 | `@fastgpt/sdk/sse` | `ChatStream`, `type ChatSseEvent`, `type ChatStreamFinalResult` (plus `type ChatStreamTerminalState`, `parseChatSseFrame`, `iterateRawSseFrames`, `type RawSseFrame`) |
-| `@fastgpt/sdk/interactive` | `extractInteractive`, `isInteractivePending`, `buildUserSelectMessage`, `buildUserFormMessage`, `isUserSelectInteractive`, `isUserInputInteractive`, `isPaymentPauseInteractive`, `isAgentAskInteractive`, `isWorkflowBuilderPreviewInteractive`, `type InteractiveCardStatus`, `type InteractiveCardMeta`, `type InteractivePayload`, `type InteractiveToolParams`, `type InteractiveUserMessage`, `type ReplyUserSelectParams`, `type ReplyUserFormParams`, `type UserSelectInteractiveOption` |
+| `@fastgpt/sdk/interactive` | `extractInteractive`, `isInteractivePending`, `buildUserSelectMessage`, `buildUserFormMessage`, `isUserSelectInteractive`, `isUserInputInteractive`, `isPaymentPauseInteractive`, `type InteractivePayload`, `type InteractiveUserMessage`, `type ReplyUserSelectParams`, `type ReplyUserFormParams`, `type UserSelectInteractiveOption` (`0.1.0` also exports `unwrapInteractive` / `NestedInteractive*`; upcoming `0.2.0` removes them and adds `isAgentAskInteractive`, `isWorkflowBuilderPreviewInteractive`, `InteractiveCardStatus`, `InteractiveCardMeta`, `InteractiveToolParams`) |
 | `@fastgpt/sdk/pagination` | `createOffsetPaginator`, `createPageNumPaginator`, `type AutoPagingOptions`, `type PageSlice`, `type AsyncPageIterable` (plus cursor pagination: `createCursorPaginator`, `type CursorAutoPagingOptions`, `type CursorPageSlice`) |
 | `@fastgpt/sdk/options` | `type FastGptClientOptions`, `type RequestOptions`, `type CredentialProvider`, `type AuthProxyIdentity`, `type FastGptIdentity`, `type FastGptHooks`, `type FastGptLogger`, `type FastGptLogLevel`, `type RequestHookContext`, `type ResponseHookContext`, `type ErrorHookContext`, `type Uploadable`, `type UploadableFileObject`, `type BinaryInput`, `type RawResponseInfo`, `type WithRawResponseResult` |
 | `@fastgpt/sdk/types` | All retained System OpenAPI `*Req` / `*Res` contract types (e.g. `ChatCompletionsV2Req`, `ChatCompletionsV2Res`, `DatasetsSearchReq`, `ModelsCatalogRes`, plus new `AppsLogsSearchReq` / `AppsLogsSearchRes`) |
