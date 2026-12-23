@@ -1261,7 +1261,7 @@ export class MongoTeamMemberRepository
         {
           userId: userOid,
           status: TeamMemberStatusEnum.active,
-          ...(cursorTeamOid !== null ? { teamId: { $gt: cursorTeamOid } } : {})
+          teamId: cursorTeamOid !== null ? { $gt: cursorTeamOid } : { $type: 'objectId' }
         },
         TEAM_MEMBER_TEAM_ID_PROJECTION,
         {

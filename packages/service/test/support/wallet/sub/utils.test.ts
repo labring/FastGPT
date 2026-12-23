@@ -1068,7 +1068,7 @@ describe('initTeamFreePlan', () => {
     expect(updateMock).not.toHaveBeenCalled();
   });
 
-  it('uses conditional resetExpiredFreePlanById with expectedExpiredTime and expectedSurplusPoints', async () => {
+  it('uses conditional resetExpiredFreePlanById with expectedExpiredTime and grantPoints', async () => {
     const teamId = mockTeamId;
     const expiredTime = new Date('2026-10-01T00:00:00.000Z');
     const existingPlan: TeamSubscriptionDTO = {
@@ -1092,18 +1092,154 @@ describe('initTeamFreePlan', () => {
 
     const result = await initTeamFreePlan({
       teamId,
-      expectedExpiredTime: expiredTime,
-      expectedSurplusPoints: -750
+      expectedExpiredTime: expiredTime
     });
     expect(resetMock).toHaveBeenCalledWith(
       expect.objectContaining({
         id: existingPlan._id,
         expectedExpiredTime: expiredTime,
-        expectedSurplusPoints: -750
+        grantPoints: 100
       })
     );
     expect(updateMock).not.toHaveBeenCalled();
     expect(result).toBe(existingPlan);
+  });
+
+  it('preserves concurrent overdraft deduction when resetting missing-surplusPoints plan via getTeamPlanStatus', async () => {
+    const teamId = mockTeamId;
+    const oldExpired = new Date('2020-01-01T00:00:00.000Z');
+    const nextExpired = new Date('2099-01-01T00:00:00.000Z');
+    let storedPlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      expiredTime: oldExpired,
+      totalPoints: 100
+    };
+    let deducted = false;
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockImplementation(async () => [storedPlan]);
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockImplementation(async () => storedPlan);
+    teamSubRepoOverrides.resetExpiredFreePlanById = vi
+      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .mockImplementation(async ({ expectedExpiredTime, grantPoints }) => {
+        if (!deducted) {
+          deducted = true;
+          // 模拟重置写入前并发发生透支扣费 -30
+          storedPlan = { ...storedPlan, surplusPoints: -30 };
+        }
+        if (storedPlan.expiredTime?.getTime() !== expectedExpiredTime.getTime()) {
+          return false;
+        }
+        const current = storedPlan.surplusPoints ?? 0;
+        storedPlan = {
+          ...storedPlan,
+          expiredTime: nextExpired,
+          totalPoints: grantPoints,
+          surplusPoints: current < 0 ? current + grantPoints : grantPoints
+        };
+        return true;
+      });
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        [StandardSubLevelEnum.free]: {
+          price: 0,
+          totalPoints: 500,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+
+    const status = await getTeamPlanStatus({ teamId });
+    expect(status.totalPoints).toBe(500);
+    expect(status.usedPoints).toBe(30);
+    expect(storedPlan.surplusPoints).toBe(470);
+  });
+
+  it('creates free plan only once under concurrent getTeamPlanStatus race and preserves deductions', async () => {
+    const teamId = mockTeamId;
+    const futureExpired = new Date('2099-01-01T00:00:00.000Z');
+    let storedPlans: TeamSubscriptionDTO[] = [];
+    const createMock = vi.fn<TeamSubscriptionRepository['create']>();
+    const updateMock = vi.fn<TeamSubscriptionRepository['updateById']>();
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockImplementation(async () => storedPlans);
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockImplementation(async () => {
+        // 模拟 A 查空后 B 已创建并扣费至 470
+        if (storedPlans.length === 0) {
+          storedPlans = [
+            {
+              _id: mockPlanId,
+              teamId,
+              type: SubTypeEnum.standard,
+              currentSubLevel: StandardSubLevelEnum.free,
+              expiredTime: futureExpired,
+              totalPoints: 500,
+              surplusPoints: 470
+            }
+          ];
+        }
+        return storedPlans[0] ?? null;
+      });
+    teamSubRepoOverrides.create = createMock;
+    teamSubRepoOverrides.updateById = updateMock;
+    getTestInstanceConfig().commercial.subPlans = {
+      standard: {
+        [StandardSubLevelEnum.free]: {
+          price: 0,
+          totalPoints: 500,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+
+    const status = await getTeamPlanStatus({ teamId });
+    expect(status.totalPoints).toBe(500);
+    expect(status.usedPoints).toBe(30);
+    expect(createMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it('throws instead of recursing unboundedly when expired free plan makes no progress after retry', async () => {
+    const teamId = mockTeamId;
+    const oldExpired = new Date('2020-01-01T00:00:00.000Z');
+    const stuckPlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      expiredTime: oldExpired,
+      totalPoints: 500,
+      surplusPoints: 50
+    };
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([stuckPlan]);
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockResolvedValue(stuckPlan);
+    teamSubRepoOverrides.resetExpiredFreePlanById = vi
+      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .mockResolvedValue(false);
+
+    await expect(getTeamPlanStatus({ teamId })).rejects.toThrow(
+      /Failed to reset expired free standard plan/
+    );
   });
 });
 

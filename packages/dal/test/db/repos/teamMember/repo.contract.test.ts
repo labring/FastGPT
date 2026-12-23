@@ -178,6 +178,81 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, cursorTeamId: 'bad', limit: 2 })
     ).toEqual({ items: [] });
 
+    // 脏 teamId 行位于页末或页首时不能导致满页提前截断，必须继续返回所有合法团队且仅返回一次
+    const dirtyPagedUser = createEntityId();
+    const dirtyValidTeams = [
+      '507f1f77bcf86cd799000010',
+      '507f1f77bcf86cd799000020',
+      '507f1f77bcf86cd799000030'
+    ];
+    for (const tid of dirtyValidTeams) {
+      await repo.create({
+        data: {
+          teamId: tid,
+          userId: dirtyPagedUser,
+          name: 'dirty-page-valid',
+          nameSortKey: '0:d:valid',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+    }
+    if (ctx.dialect === 'oceanbase') {
+      await ctx.insertRawRow({
+        table: TeamMemberTableName,
+        row: {
+          _id: createEntityId(),
+          team_id: '507f1f77bcf86cd79900002g',
+          user_id: dirtyPagedUser,
+          name: 'dirty-tail',
+          name_sort_key: Buffer.from('0:d:dirty', 'utf8'),
+          avatar: '',
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active,
+          is_set_member_name: 0,
+          create_time: new Date('2026-01-01T00:00:00.000Z'),
+          update_time: new Date('2026-01-01T00:00:00.000Z'),
+          last_switch_time: null
+        }
+      });
+      const collectedDirty: string[] = [];
+      let dirtyCursor: string | undefined;
+      for (let i = 0; i < 5; i++) {
+        const res = await repo.listActiveTeamIdsByUserPage({
+          userId: dirtyPagedUser,
+          ...(dirtyCursor ? { cursorTeamId: dirtyCursor } : {}),
+          limit: 2
+        });
+        collectedDirty.push(...res.items.map((r) => r.teamId));
+        if (!res.nextCursorTeamId) break;
+        dirtyCursor = res.nextCursorTeamId;
+      }
+      expect(collectedDirty).toEqual(dirtyValidTeams);
+    } else {
+      await ctx.insertRawRow({
+        table: TeamMemberCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          teamId: 'bad-team-id',
+          userId: new Types.ObjectId(dirtyPagedUser),
+          name: 'dirty-head',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      const collectedDirty: string[] = [];
+      let dirtyCursor: string | undefined;
+      for (let i = 0; i < 5; i++) {
+        const res = await repo.listActiveTeamIdsByUserPage({
+          userId: dirtyPagedUser,
+          ...(dirtyCursor ? { cursorTeamId: dirtyCursor } : {}),
+          limit: 1
+        });
+        collectedDirty.push(...res.items.map((r) => r.teamId));
+        if (!res.nextCursorTeamId) break;
+        dirtyCursor = res.nextCursorTeamId;
+      }
+      expect(collectedDirty).toEqual(dirtyValidTeams);
+    }
+
     // upsertRootMember 创建与并发收敛
     const rootTeam = createEntityId();
     const rootUser = createEntityId();
@@ -1899,6 +1974,24 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await captureNonTx(() => repo.findFirstActiveSessionByUser({ userId: targetUserId }))
       ],
       [
+        'listActiveTeamIdsByUserPage_first',
+        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
+        await captureNonTx(() =>
+          repo.listActiveTeamIdsByUserPage({ userId: targetUserId, limit: 20 })
+        )
+      ],
+      [
+        'listActiveTeamIdsByUserPage_next',
+        /fg_tmb_user_status_switch|fg_tmb_user_status_create|fg_tmb_user_team/i,
+        await captureNonTx(() =>
+          repo.listActiveTeamIdsByUserPage({
+            userId: targetUserId,
+            cursorTeamId: '000000000000000000000000',
+            limit: 20
+          })
+        )
+      ],
+      [
         'findOwnerDisplayByTeam',
         /fg_tmb_team_role/i,
         await captureNonTx(() => repo.findOwnerDisplayByTeam({ teamId: targetTeamId }))
@@ -2209,6 +2302,40 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
           adminListExplain.explain.usesIndex('fg_team_member_status_sort')
       ).toBe(true);
       expect(adminListExplain.explain.hasCollscan).toBe(false);
+
+      const secondTeamId = createEntityId();
+      await repo.create({
+        data: {
+          teamId: secondTeamId,
+          userId,
+          name: 'Indexed Member 2',
+          nameSortKey: '0:i:indexed2',
+          status: TeamMemberStatusEnum.active
+        }
+      });
+      const orderedTeamIds = [teamId, secondTeamId].sort();
+      const firstPageExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listActiveTeamIdsByUserPage({ userId, limit: 1 })
+      });
+      expect(firstPageExplain.explain.usesIndex('userId_1_teamId_1')).toBe(true);
+      expect(firstPageExplain.explain.hasCollscan).toBe(false);
+      expect(firstPageExplain.explain.hasStage('SORT')).toBe(false);
+
+      const nextPageExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listActiveTeamIdsByUserPage({
+            userId,
+            cursorTeamId: orderedTeamIds[0],
+            limit: 1
+          })
+      });
+      expect(nextPageExplain.explain.usesIndex('userId_1_teamId_1')).toBe(true);
+      expect(nextPageExplain.explain.hasCollscan).toBe(false);
+      expect(nextPageExplain.explain.hasStage('SORT')).toBe(false);
 
       await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,

@@ -1,4 +1,4 @@
-import type { FilterQuery, PipelineStage, ProjectionType, UpdateQuery } from 'mongoose';
+import type { FilterQuery, PipelineStage, ProjectionType } from 'mongoose';
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
@@ -116,7 +116,7 @@ const normalizeRawSubscriptionDoc = (raw: unknown): unknown =>
 
 const buildMongoUpdatePayload = (
   parsed: z.output<typeof UpdateTeamSubscriptionWriteSchema>
-): UpdateQuery<TeamSubscriptionMongoDoc> | null => {
+): { $set?: Record<string, unknown>; $unset?: Record<string, 1> } | null => {
   const { canHideShareBrandOverride, enableSandbox, ...directFields } = parsed;
   // startTime、expiredTime 与 13 个数值配额覆盖字段保留显式 null，其余未传字段（undefined）由 omitUndefinedFields 过滤。
   const setFields: Record<string, unknown> = omitUndefinedFields(directFields);
@@ -625,26 +625,44 @@ export class MongoTeamSubscriptionRepository
   async resetExpiredFreePlanById({
     id,
     expectedExpiredTime,
-    expectedSurplusPoints,
+    grantPoints,
     data,
     tx
   }: {
     id: string;
     expectedExpiredTime: Date;
-    expectedSurplusPoints?: number | null;
+    grantPoints: number;
     data: UpdateTeamSubscriptionWriteInput;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateTeamSubscriptionWriteSchema.parse(data);
     const validExpected = PersistedDateSchema.parse(expectedExpiredTime);
+    const validGrantPoints = FiniteDeltaSchema.parse(grantPoints);
     const oid = this.tryOid(id);
     if (oid === null) {
       return false;
     }
 
     const update = buildMongoUpdatePayload(parsed);
-    if (update === null) {
-      return false;
+    const setFields = update?.$set ?? {};
+    const unsetKeys = Object.keys(update?.$unset ?? {});
+
+    const pipeline: Array<Record<string, unknown>> = [
+      {
+        $set: {
+          ...setFields,
+          surplusPoints: {
+            $cond: [
+              { $lt: [{ $ifNull: ['$surplusPoints', 0] }, 0] },
+              { $add: ['$surplusPoints', validGrantPoints] },
+              validGrantPoints
+            ]
+          }
+        }
+      }
+    ];
+    if (unsetKeys.length > 0) {
+      pipeline.push({ $unset: unsetKeys });
     }
 
     const res = await this.withUniqueConflict(() =>
@@ -653,10 +671,9 @@ export class MongoTeamSubscriptionRepository
           _id: oid,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
-          expiredTime: validExpected,
-          ...(expectedSurplusPoints !== undefined ? { surplusPoints: expectedSurplusPoints } : {})
+          expiredTime: validExpected
         },
-        update,
+        pipeline,
         txOpts
       )
     );

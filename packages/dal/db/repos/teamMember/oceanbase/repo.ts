@@ -1691,27 +1691,61 @@ export class OceanBaseTeamMemberRepository
     }
     const safeLimit = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
 
-    let query = executor
-      .selectFrom(TeamMemberTableName)
-      .select(['_id', 'team_id'])
-      .where('user_id', '=', normalizedUserId)
-      .where('status', '=', TeamMemberStatusEnum.active);
+    const collected: TeamMemberTeamIdDTO[] = [];
+    let scanCursor: string | null = normalizedCursorTeamId;
+    let nextCursorTeamId: string | undefined;
 
-    if (normalizedCursorTeamId !== null) {
-      query = query.where('team_id', '>', normalizedCursorTeamId);
-    }
+    while (collected.length < safeLimit) {
+      const remaining = safeLimit - collected.length;
+      let query = executor
+        .selectFrom(TeamMemberTableName)
+        .select(['_id', 'team_id'])
+        .where('user_id', '=', normalizedUserId)
+        .where('status', '=', TeamMemberStatusEnum.active);
 
-    const rows = await query.orderBy('team_id', 'asc').limit(safeLimit).execute();
-    const lastRaw = rows.length === safeLimit ? rows[rows.length - 1] : undefined;
-    const nextCursorTeamId =
-      lastRaw?.team_id !== undefined && lastRaw.team_id !== null
-        ? (this.tryNormalizeId(String(lastRaw.team_id)) ?? undefined)
-        : undefined;
-    return {
-      items: this.parseList(
+      if (scanCursor !== null) {
+        query = query.where('team_id', '>', scanCursor);
+      }
+
+      const rows = await query.orderBy('team_id', 'asc').limit(remaining).execute();
+      if (rows.length === 0) {
+        nextCursorTeamId = undefined;
+        break;
+      }
+
+      const parsed = this.parseList(
         rows.map((r) => ({ _id: r._id, teamId: r.team_id })),
         TeamMemberTeamIdReadSchema
-      ),
+      );
+      collected.push(...parsed);
+
+      if (rows.length < remaining) {
+        nextCursorTeamId = undefined;
+        break;
+      }
+
+      const lastRawTeamId = rows[rows.length - 1]?.team_id;
+      if (collected.length === safeLimit) {
+        nextCursorTeamId =
+          lastRawTeamId !== undefined && lastRawTeamId !== null
+            ? (this.tryNormalizeId(String(lastRawTeamId)) ?? undefined)
+            : undefined;
+        break;
+      }
+
+      if (
+        lastRawTeamId === undefined ||
+        lastRawTeamId === null ||
+        String(lastRawTeamId) === scanCursor
+      ) {
+        nextCursorTeamId = undefined;
+        break;
+      }
+      scanCursor = String(lastRawTeamId);
+    }
+
+    return {
+      items: collected,
       ...(nextCursorTeamId ? { nextCursorTeamId } : {})
     };
   }

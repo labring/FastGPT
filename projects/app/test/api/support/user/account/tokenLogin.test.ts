@@ -95,9 +95,13 @@ describe('tokenLogin API', () => {
           userId: String(testUser._id),
           teamId: String(testTeam._id),
           tmbId: String(testTmb._id),
+          appId: '',
+          authType: AuthUserTypeEnum.token,
+          sourceName: undefined,
+          apikey: '',
           isRoot: false,
           sessionId: 'session123'
-        } as any
+        }
       });
       expect(res.code).toBe(200);
       await vi.waitFor(() => {
