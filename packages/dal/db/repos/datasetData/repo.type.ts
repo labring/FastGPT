@@ -672,6 +672,12 @@ export type DatasetDataRepository = {
     params: { id: string } & DbReadOptions
   ) => Promise<DatasetDataRebuildSnapshotDTO | null>;
 
+  /**
+   * 按向量 ID 批查召回分块；同一分块跨批命中时按归一化小写 `_id` 去重，仅返回一次（保留首次出现顺序）。
+   * 非法 `teamId`、无合法 `datasetIds` / `collectionIds`、空或全空 `vectorIds` 及无匹配均返回 `[]`（不抛错）；
+   * 可选传入 `tx`（须与当前仓储方言一致，外方言 `tx` 在入参解析与空输入早退前 fail-closed 拒绝），支持 `useReadReplica`。
+   * `dataset_datas` 无软删除过滤中间件。
+   */
   findRecallItemsByVectorIds: (
     params: {
       teamId: string;
@@ -801,6 +807,15 @@ export type DatasetDataRepository = {
     collectionId: string;
     vectorIds: string[];
   }) => Promise<string[]>;
+  /**
+   * 按批次（单次最多 500 行，无偏移分页，含无向量分块）读取待删分块及关联向量 ID；
+   * 传入 `collectionIds: 'all'` 时按 `collectionId` 升序覆盖整库（含已失去集合记录的分块），
+   * 传入数组时忽略其中非法 ID（空数组或全非法返回 `[]`）；
+   * 损坏分块返回 `{ invalidCollectionId }` 而非跳过，避免调用方提前移除父资源删除标记；
+   * 返回 DTO 的 `datasetId` 统一归一化为小写 24-hex `EntityId`。
+   * 非法 `teamId` 或 `datasetId` 抛错（不返回空批次）；强制走主库读取，可选传入 `tx`（外方言 `tx` 在 ID 校验前 fail-closed 拒绝）。
+   * `dataset_datas` 无软删除过滤中间件。
+   */
   listDeletionBatch: (
     params: {
       teamId: string;
@@ -1068,6 +1083,10 @@ export type DatasetDataRepository = {
     params: { items: readonly CreateDatasetDataWriteInput[] } & DbWriteOptions
   ) => Promise<DatasetDataDTO[]>;
 
+  /**
+   * 更新正文与索引；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），条件失配或记录不存在返回 `0`。
+   * 非法 `id` 返回 `0`（不抛错）；可选传入 `tx`（须与当前仓储方言一致，外方言 `tx` 在 ID 校验前 fail-closed 拒绝）。
+   */
   updateContentAndIndexes: (
     params: {
       id: string;
@@ -1099,6 +1118,10 @@ export type DatasetDataRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /**
+   * 更新系统索引与正文；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），条件失配或记录不存在返回 `0`。
+   * 非法 `id` 返回 `0`（不抛错）；可选传入 `tx`（须与当前仓储方言一致，外方言 `tx` 在 ID 校验前 fail-closed 拒绝）。
+   */
   updateSystemIndexesAndContent: (
     params: {
       id: string;
@@ -1117,6 +1140,10 @@ export type DatasetDataRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /**
+   * 替换指定自定义索引；按乐观锁前置条件命中返回 `1`（同毫秒等值重放仍为 `1`），条件失配、目标向量缺失或记录不存在返回 `0`。
+   * 非法 `id` 返回 `0`（不抛错）；可选传入 `tx`（须与当前仓储方言一致，外方言 `tx` 在 ID 校验前 fail-closed 拒绝）。
+   */
   replaceCustomIndex: (
     params: {
       id: string;

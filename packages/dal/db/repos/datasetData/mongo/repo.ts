@@ -626,7 +626,7 @@ export class MongoDatasetDataRepository
     const datasetFilter = buildEqOrInFilter(datasetOids);
     const collectionFilter = buildEqOrInFilter(collectionOids);
 
-    return this.findManyByInChunks({
+    const rows = await this.findManyByInChunks({
       values: uniqueVectorIds,
       projection: DATASET_DATA_RECALL_PROJECTION,
       readSchema: DatasetDataRecallItemReadSchema,
@@ -637,6 +637,13 @@ export class MongoDatasetDataRepository
         collectionId: collectionFilter,
         'indexes.dataId': vectorIdFilter
       })
+    });
+    // 同一分块的多个向量可能跨分片命中，按归一化后的 _id 保序去重，与跨引擎唯一契约对齐。
+    const seenIds = new Set<string>();
+    return rows.filter((item) => {
+      if (seenIds.has(item._id)) return false;
+      seenIds.add(item._id);
+      return true;
     });
   }
 
@@ -1291,11 +1298,13 @@ export class MongoDatasetDataRepository
     const readOpts = this.readOpts({ tx, forcePrimary: true });
     // 整库按集合索引顺序聚合向量登记，覆盖已失去集合记录的分块。图片由知识库前缀统一回收。
     const all = collectionIds === 'all';
+    const datasetOid = this.oid(datasetId);
+    const normalizedDatasetId = datasetOid.toHexString();
     const docs = await this.model
       .find(
         {
           teamId: this.oid(teamId),
-          datasetId: this.oid(datasetId),
+          datasetId: datasetOid,
           ...(all ? {} : { collectionId: { $in: this.validUniqueOids(collectionIds) } })
         },
         { _id: 1, collectionId: 1, 'indexes.dataId': 1, ...(all ? {} : { imageId: 1 }) },
@@ -1307,7 +1316,7 @@ export class MongoDatasetDataRepository
       try {
         return {
           ...this.parseRow(row, DatasetDataDeletionReadSchema),
-          datasetId,
+          datasetId: normalizedDatasetId,
           vectorIds: readVectorIds(row.indexes)
         };
       } catch (error) {
@@ -2622,7 +2631,8 @@ export class MongoDatasetDataRepository
       { $set: setPayload, $unset: unsetPayload },
       txOpts
     );
-    return res.modifiedCount ?? 0;
+    // 按前置条件命中判成功（与 updateRebuiltIndexes 及跨引擎契约一致），避免同毫秒等值重放误报冲突。
+    return res.matchedCount ?? 0;
   }
 
   async updateRebuiltIndexes({
@@ -2754,7 +2764,8 @@ export class MongoDatasetDataRepository
     };
 
     const res = await this.model.updateOne(filter, [{ $set: pipelineSet }], txOpts);
-    return res.modifiedCount ?? 0;
+    // 按前置条件命中判成功（与 updateRebuiltIndexes 及跨引擎契约一致），避免同毫秒等值重放误报冲突。
+    return res.matchedCount ?? 0;
   }
 
   async replaceCustomIndex({
@@ -2792,7 +2803,8 @@ export class MongoDatasetDataRepository
       },
       txOpts
     );
-    return res.modifiedCount ?? 0;
+    // 按前置条件命中判成功（与 updateRebuiltIndexes 及跨引擎契约一致），避免同毫秒等值重放误报冲突。
+    return res.matchedCount ?? 0;
   }
 
   async prependCustomIndex({
