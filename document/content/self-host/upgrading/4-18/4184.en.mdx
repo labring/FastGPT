@@ -11,6 +11,7 @@ upgradeTags:
 
 - **Numeric Clear in the Variable Update node**: Upgrade all Workflow execution instances before publishing Workflows that use the numeric Clear operator (`numberOperator: "clear"`). Before rolling back to an older executor, restore compatible Workflow versions first.
 - **Workflows paused before the upgrade must be run again.** Users who respond to an old prompt will see a message asking them to start a new run. The system won't restart it automatically. After the upgrade, renaming a node preserves the checkpoint. Republishing after changing connections or choices may require a new run, even if a new choice has no outgoing connection.
+- **Password-type global variables.** When you assign a number, boolean, object, or array to a password variable, downstream nodes receive it as text. Before upgrading, check any nodes that depend on the original type. The upgrade leaves existing records unchanged. During a rolling upgrade or rollback, older instances still write values using the previous rules.
 
 ## Upgrade guide
 
@@ -96,3 +97,5 @@ We tested improvement 14 in a Node.js 24 container with 4 CPU cores and 8 GiB of
 16. **[Chat experience]** Fixed a blank screen that could appear when opening a shared chat link in Safari on iOS versions earlier than 16.4.
 17. **[Workflows & Agents]** If you try to link an unpublished Workflow tool to a new or existing system tool, you’ll see a prompt to publish it first. Any existing link stays intact. If the tools are already linked, just publish the Workflow tool to start using it.
 18. **[Workflows & Agents]** Cleared length or numeric limits in legacy **Form input** nodes no longer prevent you from republishing a Workflow or cause an imported Workflow to be saved only as a draft. Valid values such as `0` are preserved.
+19. **[Workflows & Agents]** Node details for form inputs, variable updates, Workflow tools, and sub-apps now mask only fields marked as passwords. Other fields keep their original values even if they match a password. Explicit Workflow outputs stay unchanged.
+20. **[Workflows & Agents]** Password-type global variables now preserve numeric strings and text such as `true` exactly as entered. The system encrypts passwords when saving or syncing variables, including passwords converted from non-text values.
