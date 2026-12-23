@@ -9,6 +9,7 @@ import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { withUserLock } from '../lock';
 import {
+  activateUserRelatedTeams,
   delUserAllSession,
   delUserSession,
   getSessionCredentialTime,
@@ -93,7 +94,13 @@ export const refreshUserSession = async ({
     }
     if (!data.isRoot) await assertUserCanLogin(data.userId);
     assertValid();
-    return userSessionTokenService.refresh({ refreshToken, accessToken, currentData: data });
+    const refreshed = await userSessionTokenService.refresh({
+      refreshToken,
+      accessToken,
+      currentData: data
+    });
+    void activateUserRelatedTeams(data.userId);
+    return refreshed;
   });
 };
 

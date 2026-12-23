@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserRepoToken } from '@fastgpt/dal/db/repos/user/repo';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -7,6 +9,7 @@ import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import type { SessionData, SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
+import { getTeamPlanStatus } from '../../wallet/sub/utils';
 import { UserSessionTokenService } from './tokenService';
 import type {
   SessionCredentials,
@@ -69,6 +72,54 @@ const delRedundantSession = async (userId: string) => {
   }
 };
 
+const TEAM_KEEP_ALIVE_TTL_SECONDS = 24 * 60 * 60;
+
+/**
+ * 账号登录/活跃后，按用户+团队双重 24h Redis 节流懒激活其所属全部活跃团队的免费套餐，
+ * 避免长期停留在其他团队的用户被误判为未切换团队长期沉睡而收到清理短信。
+ * Redis 故障时 fail-closed 跳过扇出；单个团队失败仅记告警，不阻断主流程或其他团队。
+ */
+export const activateUserRelatedTeams = async (userId: string) => {
+  const normalizedUserId = normalizeEntityId(String(userId));
+  try {
+    const acquiredUser = await redisCacheAdapter.setIfAbsent({
+      key: asRedisLogicalKey(`cache:teamKeepAlive:user:${normalizedUserId}`),
+      value: '1',
+      ttlSeconds: TEAM_KEEP_ALIVE_TTL_SECONDS
+    });
+    if (!acquiredUser) return;
+
+    const memberships = await injectRepo(TeamMemberRepoToken).listActiveTeamIdsByUser({
+      userId: normalizedUserId
+    });
+    const teamIds = [...new Set(memberships.map((m) => normalizeEntityId(String(m.teamId))))];
+
+    for (const teamId of teamIds) {
+      try {
+        const acquiredTeam = await redisCacheAdapter.setIfAbsent({
+          key: asRedisLogicalKey(`cache:teamKeepAlive:team:${teamId}`),
+          value: '1',
+          ttlSeconds: TEAM_KEEP_ALIVE_TTL_SECONDS
+        });
+        if (!acquiredTeam) continue;
+
+        await getTeamPlanStatus({ teamId });
+      } catch (error) {
+        logger.warn('Failed to activate related team plan status', {
+          userId: normalizedUserId,
+          teamId,
+          error
+        });
+      }
+    }
+  } catch (error) {
+    logger.warn('Failed to activate user related teams', {
+      userId: normalizedUserId,
+      error
+    });
+  }
+};
+
 /** 创建会话；调用方必须显式传入账号的 root 身份，避免重签会话时静默丢失管理员权限。 */
 export const createUserSession = async ({
   userId,
@@ -98,6 +149,7 @@ export const createUserSession = async ({
     ...(oauth ? { oauth } : {})
   });
   void delRedundantSession(normalizedUserId);
+  void activateUserRelatedTeams(normalizedUserId);
   return credentials;
 };
 
