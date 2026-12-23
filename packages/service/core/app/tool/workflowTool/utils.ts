@@ -1,6 +1,6 @@
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { anyValueDecrypt, encryptSecretValue } from '../../../../common/secret/utils';
+import { decryptSecretValue, encryptSecretValue } from '../../../../common/secret/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import {
   FlowNodeInputTypeEnum,
@@ -37,7 +37,7 @@ export const updateWorkflowToolInputByVariables = (
             const parseValue = (() => {
               try {
                 if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-                  return anyValueDecrypt(variables[input.key]);
+                  return decryptSecretValue(variables[input.key]);
                 }
                 if (
                   input.valueType === WorkflowIOValueTypeEnum.string ||

@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { ENTRY_POINT_VARIABLE_KEY } from '@fastgpt/global/core/app/constants';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
-import { anyValueDecrypt } from '@fastgpt/service/common/secret/utils';
+import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 
 const mockGetChatFilePreviewUrl = vi.fn(async (key: string) => `http://preview.local/${key}`);
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
@@ -358,22 +358,58 @@ describe('WorkflowVariableState', () => {
     }
   );
 
-  it('should encrypt password store value while keeping runtime plain text', async () => {
+  it.each([
+    ['123456', '123456'],
+    ['true', 'true'],
+    ['', ''],
+    ['null', 'null'],
+    ['{"k": 1}', '{"k": 1}'],
+    [0, '0'],
+    [false, 'false'],
+    [{ value: '123456' }, '123456']
+  ] as const)('密码 %j 在初始化、提前停止及恢复时使用同一文本和密文格式', async (pwd, text) => {
+    const variablesConfig = [
+      { key: 'pwd', label: 'pwd', description: '', type: VariableInputEnum.password }
+    ];
+    const props = { variablesConfig, inputVariables: { pwd } };
+    const state = await createState(props);
+    expect(state.get('pwd')).toBe(text);
+    for (const store of [
+      state.toStoreRecord(),
+      WorkflowVariableState.toInitialStoreRecord(props)
+    ]) {
+      expect(store.pwd).toEqual({ secret: expect.any(String) });
+      expect(decryptSecretValue(store.pwd)).toBe(text);
+    }
+    const restored = await createState({
+      variablesConfig,
+      checkpointVariables: state.toStoreRecord()
+    });
+    expect(restored.get('pwd')).toBe(text);
+  });
+
+  it('旧版 any 密码变量写入时加密，运行中的文本不二次解码，清空不产生密码', async () => {
     const state = await createState({
       variablesConfig: [
         {
           key: 'pwd',
+          label: 'pwd',
+          description: '',
           type: VariableInputEnum.password,
-          valueType: WorkflowIOValueTypeEnum.string
-        } as any
+          valueType: WorkflowIOValueTypeEnum.any
+        }
       ]
     });
-
-    await state.set('pwd', 'new-secret');
-
-    expect(state.get('pwd')).toBe('new-secret');
-    expect(state.toStoreRecord().pwd).toMatchObject({ secret: expect.any(String) });
-    expect((state.toStoreRecord().pwd as any).secret).not.toBe('new-secret');
+    expect(state.getStoreValue('pwd')).toBeUndefined();
+    await state.set('pwd', { k: 'test' });
+    expect(state.getStoreValue('pwd')).toEqual({ secret: expect.any(String) });
+    expect(decryptSecretValue(state.getStoreValue('pwd'))).toBe('{"k":"test"}');
+    const text = '{"value":"literal"}';
+    await state.set('pwd', text);
+    expect(state.get('pwd')).toBe(text);
+    expect(decryptSecretValue(state.getStoreValue('pwd'))).toBe(text);
+    await state.set('pwd', null);
+    expect(state.getStoreValue('pwd')).toBeNull();
   });
 
   it.each(['object', 'json'] as const)('密码以 %s 存储值初始化时不重复加密', async (format) => {
@@ -392,7 +428,7 @@ describe('WorkflowVariableState', () => {
     });
 
     expect(state.get('pwd')).toBe('old-secret');
-    expect(anyValueDecrypt(state.toStoreRecord().pwd)).toBe('old-secret');
+    expect(decryptSecretValue(state.toStoreRecord().pwd)).toBe('old-secret');
   });
 
   it('should convert key files to runtime urls and keep store value clean', async () => {
@@ -705,6 +741,6 @@ describe('WorkflowVariableState', () => {
     });
     expect(store).not.toHaveProperty('unconfiguredRuntime');
     expect(JSON.stringify(store)).not.toContain('plain-secret');
-    expect(anyValueDecrypt(store.pwd)).toBe('plain-secret');
+    expect(decryptSecretValue(store.pwd)).toBe('plain-secret');
   });
 });

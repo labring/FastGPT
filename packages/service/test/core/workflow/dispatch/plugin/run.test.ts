@@ -411,7 +411,7 @@ describe('dispatchRunPlugin', () => {
         tmbId: 'member'
       },
       query: [{ text: { content: '' } }],
-      params: { code: '09', internal: 'external value' },
+      params: { code: '123456', internal: 'external value' },
       histories: [],
       timezone: 'Asia/Shanghai',
       uid: 'user',
@@ -437,7 +437,7 @@ describe('dispatchRunPlugin', () => {
     );
     expect(childWorkflowProps.runtimeNodes[0].inputs).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: 'code', value: '09' }),
+        expect.objectContaining({ key: 'code', value: '123456' }),
         expect.objectContaining({ key: 'internal', value: 'internal default' })
       ])
     );
@@ -447,7 +447,7 @@ describe('dispatchRunPlugin', () => {
     );
     expect(result[DispatchNodeResponseKeyEnum.nodeResponse]).toMatchObject({
       moduleLogo: 'system-avatar',
-      toolInput: { code: '***' },
+      toolInput: { code: '1***6' },
       childResponseCount: 1
     });
     expect(nodeSummary).toMatchObject({ llmInputTokens: 0, llmOutputTokens: 0 });

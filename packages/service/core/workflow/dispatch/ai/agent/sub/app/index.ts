@@ -33,7 +33,7 @@ import {
 } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 import type { RunWorkflowProps } from '../../../../type';
 import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool.repo';
-import { anyValueDecrypt } from '../../../../../../../common/secret/utils';
+import { decryptSecretValue } from '../../../../../../../common/secret/utils';
 import {
   getWorkflowFileInputsFromValue,
   getWorkflowFileVariableInputs,
@@ -100,7 +100,7 @@ export const dispatchApp = async (props: Props): Promise<DispatchSubAppResponse>
   const toolInput: Record<string, unknown> = { userChatInput, ...resolvedVariables };
   for (const { key, type } of variablesConfig ?? []) {
     if (type === VariableInputEnum.password && Object.hasOwn(resolvedVariables, key)) {
-      toolInput[key] = maskSecretValue(anyValueDecrypt(resolvedVariables[key]));
+      toolInput[key] = maskSecretValue(decryptSecretValue(resolvedVariables[key]));
     }
   }
 
@@ -287,7 +287,7 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
               let val = hasExternalValue ? workflowToolVariables[input.key] : input.value;
               val ??= input.defaultValue;
               if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-                val = anyValueDecrypt(val);
+                val = decryptSecretValue(val);
                 if (hasExternalValue) maskedPasswords[input.key] = maskSecretValue(val);
               } else if (
                 input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect) &&

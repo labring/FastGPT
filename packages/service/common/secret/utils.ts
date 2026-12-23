@@ -90,17 +90,3 @@ export const getSecretValue = ({
     return acc;
   }, {});
 };
-
-/** 兼容旧请求中的 JSON 编码值；凭据分支判断和解密复用统一解码器。 */
-export const anyValueDecrypt = (value: any) => {
-  const val = (() => {
-    if (typeof value !== 'string') return value;
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value;
-    }
-  })();
-
-  return decryptSecretValue(val);
-};

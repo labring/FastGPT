@@ -1,6 +1,5 @@
 import { assert, describe, expect, it } from 'vitest';
 import {
-  anyValueDecrypt,
   decryptSecretValue,
   encryptSecretValue,
   getSecretValue,
@@ -24,12 +23,17 @@ describe('decryptSecretValue', () => {
 
   it('preserves references and values outside the credential protocol', () => {
     expect(decryptSecretValue(reference)).toEqual(reference);
+    expect(decryptSecretValue(JSON.stringify(reference))).toEqual(reference);
     for (const value of [
       undefined,
       null,
       false,
       0,
       'plain',
+      '42',
+      'true',
+      'null',
+      '{"business":true}',
       {},
       { value: 'business', extra: true },
       { value: 'plain', ref: ['node', 'token'] }
@@ -156,22 +160,5 @@ describe('getSecretValue', () => {
         ).toThrow(`Secret header ${key || '<empty>'} must resolve to a string`);
       }
     }
-  });
-});
-
-describe('anyValueDecrypt', () => {
-  it('delegates credentials to the shared decoder after transport parsing', () => {
-    const value = { value: '', secret: encryptSecret('legacy') };
-    expect(anyValueDecrypt(value)).toBe('legacy');
-    expect(anyValueDecrypt(JSON.stringify(value))).toBe('legacy');
-    expect(anyValueDecrypt(JSON.stringify(reference))).toEqual(reference);
-  });
-
-  it('retains generic JSON transport parsing and native values', () => {
-    expect(anyValueDecrypt('{"business":true}')).toEqual({ business: true });
-    expect(anyValueDecrypt('42')).toBe(42);
-    expect(anyValueDecrypt('null')).toBeNull();
-    expect(anyValueDecrypt('')).toBe('');
-    expect(anyValueDecrypt(false)).toBe(false);
   });
 });

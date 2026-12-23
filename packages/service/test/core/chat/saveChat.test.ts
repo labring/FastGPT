@@ -1,3 +1,4 @@
+import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
 import {
   type Props,
@@ -1428,7 +1429,7 @@ describe('pushChatRecords', () => {
             obj: ChatRoleEnum.Human,
             value: [
               {
-                text: { content: JSON.stringify({ username: 'john_doe' }) }
+                text: { content: JSON.stringify({ username: '123456', pin: '123456' }) }
               }
             ]
           },
@@ -1453,6 +1454,13 @@ describe('pushChatRecords', () => {
               value: undefined,
               valueType: WorkflowIOValueTypeEnum.string,
               required: false
+            },
+            {
+              key: 'pin',
+              type: FlowNodeInputTypeEnum.password,
+              label: 'PIN',
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: false
             }
           ]
         },
@@ -1468,19 +1476,14 @@ describe('pushChatRecords', () => {
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
       });
-      if (chatItem) {
-        if (chatItem.obj === ChatRoleEnum.AI) {
-          const lastValue = chatItem.value[chatItem.value.length - 1];
-          if (lastValue.interactive?.type === 'userInput') {
-            expect(lastValue.interactive?.params.submitted).toBe(true);
-            expect(lastValue.interactive?.params.inputForm[0].value).toBe('john_doe');
-          } else {
-            throw new Error('chatItem does not have userInput interactive');
-          }
-        } else {
-          throw new Error('chatItem does not have value');
-        }
-      }
+      if (chatItem?.obj !== ChatRoleEnum.AI) throw new Error('Missing saved AI chat item');
+      const card = chatItem.value.at(-1)?.interactive;
+      if (card?.type !== 'userInput') throw new Error('Missing userInput interactive');
+      expect(card.params.submitted).toBe(true);
+      const [username, pin] = card.params.inputForm;
+      expect(username.value).toBe('123456');
+      expect(pin.value).toEqual({ secret: expect.any(String) });
+      expect(decryptSecretValue(pin.value)).toBe('123456');
     });
 
     it('should sanitize fileSelect form value before storing interactive history', async () => {

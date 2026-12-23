@@ -263,7 +263,7 @@ describe('agent sub app dispatchPlugin', () => {
       },
       customAppVariables: {
         query: 'hello',
-        pin: '09',
+        pin: '123456',
         internal: 'external value'
       },
       userChatInput: '',
@@ -278,7 +278,7 @@ describe('agent sub app dispatchPlugin', () => {
       workflowDispatchDeep: 0
     } as any);
 
-    expect(result.nodeResponse?.toolInput).toMatchObject({ pin: '***' });
+    expect(result.nodeResponse?.toolInput).toMatchObject({ pin: '1***6' });
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(1);
     expect(mocks.getAppVersionById).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -308,7 +308,7 @@ describe('agent sub app dispatchPlugin', () => {
     );
     expect(mocks.runWorkflow.mock.calls[0][0].runtimeNodes[0].inputs).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ key: 'pin', value: '09' }),
+        expect.objectContaining({ key: 'pin', value: '123456' }),
         expect.objectContaining({ key: 'internal', value: 'internal default' })
       ])
     );
@@ -847,7 +847,7 @@ describe('agent sub app dispatchApp', () => {
         tmbId: 'member'
       },
       customAppVariables: {
-        code: '09',
+        code: '123456',
         internal: 'external value'
       },
       userChatInput: 'hello',
@@ -861,10 +861,10 @@ describe('agent sub app dispatchApp', () => {
       workflowDispatchDeep: 0
     } as any);
 
-    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '***', userChatInput: 'hello' });
+    expect(result.nodeResponse?.toolInput).toMatchObject({ code: '1***6', userChatInput: 'hello' });
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get('code')
-    ).toBe('09');
+    ).toBe('123456');
     expect(
       getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]).variableContext.get(
         'internal'

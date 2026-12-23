@@ -112,6 +112,10 @@ describe('workflow tool internal inputs', () => {
             renderTypeList: [FlowNodeInputTypeEnum.hidden]
           },
           {
+            key: 'pin',
+            renderTypeList: [FlowNodeInputTypeEnum.password]
+          },
+          {
             key: 'query',
             value: 'old query',
             renderTypeList: [FlowNodeInputTypeEnum.input]
@@ -122,12 +126,14 @@ describe('workflow tool internal inputs', () => {
 
     const runtimeNodes = updateWorkflowToolInputByVariables(nodes, {
       internal: 'external value',
+      pin: '123456',
       query: 'new query'
     });
     const runtimeInput = runtimeNodes[0].inputs;
 
     expect(runtimeInput).toEqual([
       expect.objectContaining({ key: 'internal', value: 'internal default' }),
+      expect.objectContaining({ key: 'pin', value: '123456' }),
       expect.objectContaining({ key: 'query', value: 'new query' })
     ]);
 
