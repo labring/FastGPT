@@ -77,8 +77,18 @@ describe('tokenLogin API', () => {
     const setIfAbsentSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
     const prevSubPlans = getSystemInstanceConfig().commercial.subPlans;
     getSystemInstanceConfig().commercial.subPlans = {
-      standard: { free: { totalPoints: 100 } }
-    } as any;
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
     try {
       const res = await Call(tokenLoginApi.default, {
         auth: {

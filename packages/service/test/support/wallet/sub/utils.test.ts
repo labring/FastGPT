@@ -1046,6 +1046,65 @@ describe('initTeamFreePlan', () => {
       })
     );
   });
+
+  it('returns existing plan without overwriting points when createOnlyIfMissing is true', async () => {
+    const teamId = mockTeamId;
+    const existingPlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      totalPoints: 500,
+      surplusPoints: 470
+    };
+    const updateMock = vi.fn<TeamSubscriptionRepository['updateById']>();
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockResolvedValue(existingPlan);
+    teamSubRepoOverrides.updateById = updateMock;
+
+    const result = await initTeamFreePlan({ teamId, createOnlyIfMissing: true });
+    expect(result).toBe(existingPlan);
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it('uses conditional resetExpiredFreePlanById with expectedExpiredTime and expectedSurplusPoints', async () => {
+    const teamId = mockTeamId;
+    const expiredTime = new Date('2026-10-01T00:00:00.000Z');
+    const existingPlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      expiredTime,
+      totalPoints: 500,
+      surplusPoints: -750
+    };
+    const resetMock = vi
+      .fn<TeamSubscriptionRepository['resetExpiredFreePlanById']>()
+      .mockResolvedValue(false);
+    const updateMock = vi.fn<TeamSubscriptionRepository['updateById']>();
+    teamSubRepoOverrides.findByTeamAndStandardLevel = vi
+      .fn<TeamSubscriptionRepository['findByTeamAndStandardLevel']>()
+      .mockResolvedValue(existingPlan);
+    teamSubRepoOverrides.resetExpiredFreePlanById = resetMock;
+    teamSubRepoOverrides.updateById = updateMock;
+
+    const result = await initTeamFreePlan({
+      teamId,
+      expectedExpiredTime: expiredTime,
+      expectedSurplusPoints: -750
+    });
+    expect(resetMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: existingPlan._id,
+        expectedExpiredTime: expiredTime,
+        expectedSurplusPoints: -750
+      })
+    );
+    expect(updateMock).not.toHaveBeenCalled();
+    expect(result).toBe(existingPlan);
+  });
 });
 
 describe('getTeamStandPlan', () => {

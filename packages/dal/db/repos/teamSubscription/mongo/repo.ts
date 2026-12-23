@@ -625,11 +625,13 @@ export class MongoTeamSubscriptionRepository
   async resetExpiredFreePlanById({
     id,
     expectedExpiredTime,
+    expectedSurplusPoints,
     data,
     tx
   }: {
     id: string;
     expectedExpiredTime: Date;
+    expectedSurplusPoints?: number | null;
     data: UpdateTeamSubscriptionWriteInput;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
@@ -651,13 +653,14 @@ export class MongoTeamSubscriptionRepository
           _id: oid,
           type: SubTypeEnum.standard,
           currentSubLevel: StandardSubLevelEnum.free,
-          expiredTime: validExpected
+          expiredTime: validExpected,
+          ...(expectedSurplusPoints !== undefined ? { surplusPoints: expectedSurplusPoints } : {})
         },
         update,
         txOpts
       )
     );
-    return (res.modifiedCount ?? 0) > 0;
+    return (res.matchedCount ?? 0) > 0;
   }
 
   async updateFirstStandardPlanByTeam({

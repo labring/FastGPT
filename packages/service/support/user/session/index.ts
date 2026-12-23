@@ -102,9 +102,8 @@ export const activateUserRelatedTeams = async (userId: string) => {
         cursorTeamId,
         limit: TEAM_KEEP_ALIVE_PAGE_SIZE
       });
-      if (page.length === 0) break;
 
-      const teamIds = toUniqueEntityIds(page.map((m) => String(m.teamId)));
+      const teamIds = toUniqueEntityIds(page.items.map((m) => String(m.teamId)));
       for (const teamId of teamIds) {
         try {
           const acquiredTeam = await redisCacheAdapter.setIfAbsent({
@@ -124,8 +123,8 @@ export const activateUserRelatedTeams = async (userId: string) => {
         }
       }
 
-      if (page.length < TEAM_KEEP_ALIVE_PAGE_SIZE) break;
-      cursorTeamId = page[page.length - 1]?.teamId;
+      if (!page.nextCursorTeamId) break;
+      cursorTeamId = page.nextCursorTeamId;
     }
   } catch (error) {
     logger.warn('Failed to activate user related teams', {

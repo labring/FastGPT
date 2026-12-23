@@ -1245,13 +1245,16 @@ export class MongoTeamMemberRepository
     userId: string;
     cursorTeamId?: string;
     limit: number;
-  } & DbReadOptions): Promise<TeamMemberTeamIdDTO[]> {
+  } & DbReadOptions): Promise<{
+    items: TeamMemberTeamIdDTO[];
+    nextCursorTeamId?: string;
+  }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const userOid = this.tryOid(userId);
-    if (userOid === null) return [];
+    if (userOid === null) return { items: [] };
     const cursorTeamOid = cursorTeamId !== undefined ? this.tryOid(cursorTeamId) : null;
-    if (cursorTeamId !== undefined && cursorTeamOid === null) return [];
-    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    if (cursorTeamId !== undefined && cursorTeamOid === null) return { items: [] };
+    const safeLimit = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
 
     const docs = await this.model
       .find(
@@ -1268,7 +1271,15 @@ export class MongoTeamMemberRepository
         }
       )
       .lean();
-    return this.parseList(docs, TeamMemberTeamIdReadSchema);
+    const lastRaw = docs.length === safeLimit ? docs[docs.length - 1] : undefined;
+    const nextCursorTeamId =
+      lastRaw?.teamId !== undefined && lastRaw.teamId !== null
+        ? this.tryOid(String(lastRaw.teamId))?.toHexString()
+        : undefined;
+    return {
+      items: this.parseList(docs, TeamMemberTeamIdReadSchema),
+      ...(nextCursorTeamId ? { nextCursorTeamId } : {})
+    };
   }
 
   async listMembershipsByUser({

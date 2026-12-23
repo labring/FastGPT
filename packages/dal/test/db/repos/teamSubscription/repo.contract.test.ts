@@ -632,6 +632,16 @@ describe.each(
       await repo.resetExpiredFreePlanById({
         id: freeSub._id,
         expectedExpiredTime: oldExpired,
+        expectedSurplusPoints: 20,
+        data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
+      })
+    ).toBe(true);
+    // 同值写入与 updateById 保持双引擎一致（Mongo matchedCount / OceanBase matched-or-updated），均返回 true
+    expect(
+      await repo.resetExpiredFreePlanById({
+        id: freeSub._id,
+        expectedExpiredTime: nextExpired,
+        expectedSurplusPoints: 500,
         data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
       })
     ).toBe(true);
@@ -641,6 +651,15 @@ describe.each(
       await repo.resetExpiredFreePlanById({
         id: freeSub._id,
         expectedExpiredTime: oldExpired,
+        data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
+      })
+    ).toBe(false);
+    // 模拟到期时间未变但并发透支扣费改变了 surplusPoints（-750 -> -780），必须返回 false
+    expect(
+      await repo.resetExpiredFreePlanById({
+        id: freeSub._id,
+        expectedExpiredTime: nextExpired,
+        expectedSurplusPoints: 500,
         data: { expiredTime: nextExpired, totalPoints: 500, surplusPoints: 500 }
       })
     ).toBe(false);
@@ -2180,6 +2199,14 @@ describe.each(
         await expect(repo.hasPaidSubscription({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
+        await expect(
+          repo.resetExpiredFreePlanById({
+            id: 'bad',
+            expectedExpiredTime: new Date('2026-10-01T00:00:00.000Z'),
+            data: { surplusPoints: 100 },
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
         await expect(repo.findAdminPage({ teamId: 'bad', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );

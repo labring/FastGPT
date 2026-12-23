@@ -1093,11 +1093,13 @@ export class OceanBaseTeamSubscriptionRepository
   async resetExpiredFreePlanById({
     id,
     expectedExpiredTime,
+    expectedSurplusPoints,
     data,
     tx
   }: {
     id: string;
     expectedExpiredTime: Date;
+    expectedSurplusPoints?: number | null;
     data: UpdateTeamSubscriptionWriteInput;
   } & DbWriteOptions): Promise<boolean> {
     const executor = this.db(tx);
@@ -1113,18 +1115,24 @@ export class OceanBaseTeamSubscriptionRepository
       return false;
     }
 
-    const res = await this.withUniqueConflict(
-      () =>
-        executor
-          .updateTable(TeamSubscriptionTableName)
-          .set(update)
-          .where('_id', '=', normalizedId)
-          .where('type', '=', SubTypeEnum.standard)
-          .where('current_sub_level', '=', StandardSubLevelEnum.free)
-          .where('expired_time', '=', validExpected)
-          .executeTakeFirst(),
-      { constraint: STANDARD_SUB_LEVEL_UNIQUE_KEY }
-    );
+    let query = executor
+      .updateTable(TeamSubscriptionTableName)
+      .set(update)
+      .where('_id', '=', normalizedId)
+      .where('type', '=', SubTypeEnum.standard)
+      .where('current_sub_level', '=', StandardSubLevelEnum.free)
+      .where('expired_time', '=', validExpected);
+
+    if (expectedSurplusPoints !== undefined) {
+      query =
+        expectedSurplusPoints === null
+          ? query.where('surplus_points', 'is', null)
+          : query.where('surplus_points', '=', expectedSurplusPoints);
+    }
+
+    const res = await this.withUniqueConflict(() => query.executeTakeFirst(), {
+      constraint: STANDARD_SUB_LEVEL_UNIQUE_KEY
+    });
 
     return Number(res?.numUpdatedRows ?? 0n) > 0;
   }

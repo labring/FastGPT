@@ -82,9 +82,9 @@ describe('activateUserRelatedTeams', () => {
     mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage.mockImplementation(
       async ({ userId }: { userId: string }) => {
         if (userId === userId1) {
-          return [{ teamId: teamA.toUpperCase() }, { teamId: teamA }, { teamId: teamB }];
+          return { items: [{ teamId: teamA.toUpperCase() }, { teamId: teamA }, { teamId: teamB }] };
         }
-        return [{ teamId: teamB }];
+        return { items: [{ teamId: teamB }] };
       }
     );
     mocks.getTeamPlanStatus.mockResolvedValue({});
@@ -129,17 +129,17 @@ describe('activateUserRelatedTeams', () => {
     expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(2);
   });
 
-  it('paginates through multiple pages using cursorTeamId without missing teams', async () => {
+  it('paginates through multiple pages using nextCursorTeamId even when a dirty row reduces items.length below limit', async () => {
     mocks.setIfAbsent.mockResolvedValue(true);
-    const page1 = Array.from({ length: 100 }, (_, i) => ({
+    const page1Items = Array.from({ length: 99 }, (_, i) => ({
       teamId: `65f00000000000000000${String(i).padStart(4, '0')}`
     }));
+    const page1Cursor = '65f000000000000000000099';
     const lastTeamId = '65f000000000000000000100';
-    const page2 = [{ teamId: lastTeamId }];
 
     mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage
-      .mockResolvedValueOnce(page1)
-      .mockResolvedValueOnce(page2);
+      .mockResolvedValueOnce({ items: page1Items, nextCursorTeamId: page1Cursor })
+      .mockResolvedValueOnce({ items: [{ teamId: lastTeamId }] });
     mocks.getTeamPlanStatus.mockResolvedValue({});
 
     await activateUserRelatedTeams(userId1);
@@ -152,10 +152,10 @@ describe('activateUserRelatedTeams', () => {
     });
     expect(mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage).toHaveBeenNthCalledWith(2, {
       userId: userId1,
-      cursorTeamId: page1[99].teamId,
+      cursorTeamId: page1Cursor,
       limit: 100
     });
-    expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(101);
+    expect(mocks.getTeamPlanStatus).toHaveBeenCalledTimes(100);
     expect(mocks.getTeamPlanStatus).toHaveBeenLastCalledWith({ teamId: lastTeamId });
   });
 
@@ -175,10 +175,9 @@ describe('activateUserRelatedTeams', () => {
   it('isolates single-team failures so remaining teams are still activated', async () => {
     const teamError = new Error('plan status failed');
     mocks.setIfAbsent.mockResolvedValue(true);
-    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage.mockResolvedValue([
-      { teamId: teamA },
-      { teamId: teamB }
-    ]);
+    mocks.teamMemberRepoOverrides.listActiveTeamIdsByUserPage.mockResolvedValue({
+      items: [{ teamId: teamA }, { teamId: teamB }]
+    });
     mocks.getTeamPlanStatus.mockRejectedValueOnce(teamError).mockResolvedValueOnce({});
 
     await expect(activateUserRelatedTeams(userId1)).resolves.toBeUndefined();

@@ -575,14 +575,21 @@ export type TeamMemberRepository = {
     params: { userId: string; excludeTeamId?: string } & DbReadOptions
   ) => Promise<TeamMemberTeamIdDTO[]>;
 
-  /** 按 `(userId, teamId)` 稳定升序游标分页列举活跃团队摘要（命中 `userId_1_teamId_1` 唯一索引）。 */
+  /**
+   * 按 `(userId, teamId)` 稳定升序游标分页列举活跃团队摘要。
+   * - `userId` 或显式传入的 `cursorTeamId` 非法时返回 `{ items: [] }`；
+   * - `nextCursorTeamId` 按实际扫描到的末行决定（即使本页含被归一化跳过的脏行仍可继续推进）。
+   */
   listActiveTeamIdsByUserPage: (
     params: {
       userId: string;
       cursorTeamId?: string;
       limit: number;
     } & DbReadOptions
-  ) => Promise<TeamMemberTeamIdDTO[]>;
+  ) => Promise<{
+    items: TeamMemberTeamIdDTO[];
+    nextCursorTeamId?: string;
+  }>;
 
   /** 按用户列举成员关系摘要（仅投影 `_id`/`teamId`/`userId`/`role`/`status`）。 */
   listMembershipsByUser: (

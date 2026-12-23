@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import type {
   TeamSubscriptionDTO,
@@ -178,12 +179,18 @@ export const initTeamFreePlan = async ({
   teamId,
   isWecomTeam = false,
   expectedExpiredTime,
+  expectedSurplusPoints,
+  createOnlyIfMissing = false,
   tx
 }: {
   teamId: string;
   isWecomTeam?: boolean;
   /** 仅用于懒重置并发防重：传入观察到的旧 `expiredTime`，仅首个匹配更新会重置积分与周期。 */
   expectedExpiredTime?: Date;
+  /** 仅用于懒重置并发防重：传入观察到的旧 `surplusPoints`，防止并发透支扣费被旧快照覆盖。 */
+  expectedSurplusPoints?: number | null;
+  /** 仅用于缺失套餐时的懒初始化：若已被并发创建，直接返回现有记录而不覆盖积分。 */
+  createOnlyIfMissing?: boolean;
   tx?: DbSession;
 }) => {
   const normalizedTeamId = String(teamId);
@@ -228,6 +235,10 @@ export const initTeamFreePlan = async ({
 
   // Reset one month free plan
   if (freePlan) {
+    if (createOnlyIfMissing) {
+      return freePlan;
+    }
+
     const now = new Date();
     const nextSurplusPoints =
       freePlan.surplusPoints && freePlan.surplusPoints < 0
@@ -253,6 +264,7 @@ export const initTeamFreePlan = async ({
       const updated = await teamSubRepo.resetExpiredFreePlanById({
         id: freePlan._id,
         expectedExpiredTime,
+        expectedSurplusPoints,
         data: resetPatch,
         tx
       });
@@ -273,24 +285,32 @@ export const initTeamFreePlan = async ({
   }
 
   const now = new Date();
-  const created = await teamSubRepo.create({
-    data: {
-      teamId: normalizedTeamId,
-      type: SubTypeEnum.standard,
-      currentMode: SubModeEnum.month,
-      nextMode: SubModeEnum.month,
-      startTime: now,
-      expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
+  let created;
+  try {
+    created = await teamSubRepo.create({
+      data: {
+        teamId: normalizedTeamId,
+        type: SubTypeEnum.standard,
+        currentMode: SubModeEnum.month,
+        nextMode: SubModeEnum.month,
+        startTime: now,
+        expiredTime: isWecomTeam ? addDays(now, 15) : addMonths(now, 1),
 
-      currentSubLevel: StandardSubLevelEnum.free,
-      nextSubLevel: StandardSubLevelEnum.free,
+        currentSubLevel: StandardSubLevelEnum.free,
+        nextSubLevel: StandardSubLevelEnum.free,
 
-      totalPoints: freePoints,
-      surplusPoints: freePoints,
-      ...(specialConfig ?? {})
-    },
-    tx
-  });
+        totalPoints: freePoints,
+        surplusPoints: freePoints,
+        ...(specialConfig ?? {})
+      },
+      tx
+    });
+  } catch (error) {
+    if (createOnlyIfMissing && isDbUniqueConflictError(error)) {
+      return [];
+    }
+    throw error;
+  }
   return [created];
 };
 
@@ -395,19 +415,22 @@ const readTeamPlanSnapshot = async ({
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
 
   // Free user, first login after expiration. The free subscription plan will be reset
+  if (teamStandardPlans.length === 0) {
+    logger.info('Initializing free standard plan', { teamId });
+    await initTeamFreePlan({ teamId, createOnlyIfMissing: true });
+    return readTeamPlanSnapshot({ teamId });
+  }
   if (
-    (standardPlan &&
-      standardPlan.expiredTime &&
-      standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
-      dayjs(standardPlan.expiredTime).isBefore(new Date())) ||
-    teamStandardPlans.length === 0
+    standardPlan &&
+    standardPlan.expiredTime &&
+    standardPlan.currentSubLevel === StandardSubLevelEnum.free &&
+    dayjs(standardPlan.expiredTime).isBefore(new Date())
   ) {
     logger.info('Initializing free standard plan', { teamId });
     await initTeamFreePlan({
       teamId,
-      ...(standardPlan?.currentSubLevel === StandardSubLevelEnum.free && standardPlan.expiredTime
-        ? { expectedExpiredTime: standardPlan.expiredTime }
-        : {})
+      expectedExpiredTime: standardPlan.expiredTime,
+      expectedSurplusPoints: standardPlan.surplusPoints
     });
     return readTeamPlanSnapshot({ teamId });
   }

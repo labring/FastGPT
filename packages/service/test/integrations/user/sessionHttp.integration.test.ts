@@ -237,11 +237,24 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(missing.response.headers.getSetCookie()).toEqual([]);
 
     // 排除 createUserSession 的首次触发，单独验证 /refresh 成功续期也会触发当前用户的保活去重
-    await new Promise((resolve) => setTimeout(resolve, 20));
     const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
-    const prevSubPlans = (global as any).systemInstanceConfig?.commercial?.subPlans;
-    (global as any).systemInstanceConfig.commercial.subPlans = {
-      standard: { free: { totalPoints: 100 } }
+    const instanceConfig = global.systemInstanceConfig;
+    if (!instanceConfig) {
+      throw new Error('Expected global.systemInstanceConfig to be initialized');
+    }
+    const prevSubPlans = instanceConfig.commercial.subPlans;
+    instanceConfig.commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
     };
     const keepAliveSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
     let renewed: Awaited<ReturnType<typeof request>>;
@@ -261,7 +274,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       });
     } finally {
       keepAliveSpy.mockRestore();
-      (global as any).systemInstanceConfig.commercial.subPlans = prevSubPlans;
+      instanceConfig.commercial.subPlans = prevSubPlans;
     }
     expect(renewed.body.data.status).toBe('rotated');
     expect(renewed.body.data).not.toHaveProperty('token');

@@ -1675,18 +1675,21 @@ export class OceanBaseTeamMemberRepository
     userId: string;
     cursorTeamId?: string;
     limit: number;
-  } & DbReadOptions): Promise<TeamMemberTeamIdDTO[]> {
+  } & DbReadOptions): Promise<{
+    items: TeamMemberTeamIdDTO[];
+    nextCursorTeamId?: string;
+  }> {
     const executor = this.readDb({ tx, useReadReplica });
     const normalizedUserId = this.tryNormalizeId(userId);
     if (normalizedUserId === null) {
-      return [];
+      return { items: [] };
     }
     const normalizedCursorTeamId =
       cursorTeamId !== undefined ? this.tryNormalizeId(cursorTeamId) : null;
     if (cursorTeamId !== undefined && normalizedCursorTeamId === null) {
-      return [];
+      return { items: [] };
     }
-    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    const safeLimit = clampQueryLimit(limit, { defaultLimit: 100, maxLimit: 500 });
 
     let query = executor
       .selectFrom(TeamMemberTableName)
@@ -1699,10 +1702,18 @@ export class OceanBaseTeamMemberRepository
     }
 
     const rows = await query.orderBy('team_id', 'asc').limit(safeLimit).execute();
-    return this.parseList(
-      rows.map((r) => ({ _id: r._id, teamId: r.team_id })),
-      TeamMemberTeamIdReadSchema
-    );
+    const lastRaw = rows.length === safeLimit ? rows[rows.length - 1] : undefined;
+    const nextCursorTeamId =
+      lastRaw?.team_id !== undefined && lastRaw.team_id !== null
+        ? (this.tryNormalizeId(String(lastRaw.team_id)) ?? undefined)
+        : undefined;
+    return {
+      items: this.parseList(
+        rows.map((r) => ({ _id: r._id, teamId: r.team_id })),
+        TeamMemberTeamIdReadSchema
+      ),
+      ...(nextCursorTeamId ? { nextCursorTeamId } : {})
+    };
   }
 
   async listMembershipsByUser({

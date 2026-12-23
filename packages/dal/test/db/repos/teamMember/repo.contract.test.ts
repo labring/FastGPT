@@ -162,17 +162,21 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       });
     }
     const page1 = await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, limit: 2 });
-    expect(page1.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(0, 2));
+    expect(page1.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(0, 2));
+    expect(page1.nextCursorTeamId).toBe(pagedTeamIds[1]);
     const page2 = await repo.listActiveTeamIdsByUserPage({
       userId: pagedUser,
-      cursorTeamId: page1[1].teamId,
+      cursorTeamId: page1.nextCursorTeamId,
       limit: 2
     });
-    expect(page2.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(2));
-    expect(await repo.listActiveTeamIdsByUserPage({ userId: 'bad', limit: 2 })).toEqual([]);
+    expect(page2.items.map((r) => r.teamId)).toEqual(pagedTeamIds.slice(2));
+    expect(page2.nextCursorTeamId).toBeUndefined();
+    expect(await repo.listActiveTeamIdsByUserPage({ userId: 'bad', limit: 2 })).toEqual({
+      items: []
+    });
     expect(
       await repo.listActiveTeamIdsByUserPage({ userId: pagedUser, cursorTeamId: 'bad', limit: 2 })
-    ).toEqual([]);
+    ).toEqual({ items: [] });
 
     // upsertRootMember 创建与并发收敛
     const rootTeam = createEntityId();
@@ -1330,6 +1334,9 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
         await expect(repo.listIdsByTeam({ teamId: 'invalid', tx: badTx })).rejects.toThrow(
           expectedPattern
         );
+        await expect(
+          repo.listActiveTeamIdsByUserPage({ userId: 'invalid', limit: 2, tx: badTx })
+        ).rejects.toThrow(expectedPattern);
         await expect(
           repo.listAdminMembershipsByTeam({ teamId: 'invalid', tx: badTx })
         ).rejects.toThrow(expectedPattern);

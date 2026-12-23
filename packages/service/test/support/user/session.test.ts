@@ -435,9 +435,20 @@ describe('user session service', () => {
   it('triggers team keepalive dedupe on createUserSession when free plan is configured', async () => {
     const { redisCacheAdapter } = await import('@fastgpt/dal/redis/adapter');
     const setIfAbsentSpy = vi.spyOn(redisCacheAdapter, 'setIfAbsent').mockResolvedValue(false);
-    const prevSubPlans = (global as any).systemInstanceConfig?.commercial?.subPlans;
-    (global as any).systemInstanceConfig.commercial.subPlans = {
-      standard: { free: { totalPoints: 100 } }
+    const config = getTestInstanceConfig();
+    const prevSubPlans = config.commercial.subPlans;
+    config.commercial.subPlans = {
+      standard: {
+        free: {
+          price: 0,
+          totalPoints: 100,
+          maxTeamMember: 1,
+          maxAppAmount: 5,
+          maxDatasetAmount: 1,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
     };
     try {
       await createUserSession({
@@ -455,7 +466,7 @@ describe('user session service', () => {
       });
     } finally {
       setIfAbsentSpy.mockRestore();
-      (global as any).systemInstanceConfig.commercial.subPlans = prevSubPlans;
+      config.commercial.subPlans = prevSubPlans;
     }
   });
 });
