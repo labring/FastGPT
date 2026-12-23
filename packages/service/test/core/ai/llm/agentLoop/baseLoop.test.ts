@@ -557,202 +557,233 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     });
   });
 
-  it('disables tools after five consecutive requests with the same tool signature', async () => {
-    const onRunTool = vi.fn(async () => ({
-      response: 'search result',
-      assistantMessages: [],
-      usages: []
-    }));
-
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      ...Array.from({ length: 5 }, (_, index) =>
-        toolCall({
-          id: `call_search_${index}`,
-          name: 'search',
-          args: { q: `query ${index}` }
-        })
-      ),
-      text({ requestId: 'req_forced_answer', content: 'forced answer' })
-    ]);
-
-    await runAgentLoop({
-      teamId: 'team-1',
-      maxRunAgentTimes: 6,
-      body: {
-        model: modelData,
-        stream: true,
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'search repeatedly'
-          }
-        ],
-        tools: [searchTool]
-      },
-      isAborted: () => false,
-      onRunTool,
-      onRunInteractiveTool: vi.fn()
-    });
-
-    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual([
-      'auto',
-      'auto',
-      'auto',
-      'auto',
-      'auto',
-      'none'
-    ]);
-  });
-
-  it('resets the consecutive counter when the requested tool changes', async () => {
-    const onRunTool = vi.fn(async () => ({
-      response: 'tool result',
-      assistantMessages: [],
-      usages: []
-    }));
-    const repeatedToolCalls = (name: string, amount: number) =>
-      Array.from({ length: amount }, (_, index) =>
-        toolCall({
-          id: `call_${name}_${index}`,
-          name,
-          args: { index }
-        })
-      );
-
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      ...repeatedToolCalls('search', 4),
-      toolCall({ id: 'call_calculator', name: 'calculator' }),
-      ...repeatedToolCalls('search', 4),
-      text({ requestId: 'req_final', content: 'final answer' })
-    ]);
-
-    await runAgentLoop({
-      teamId: 'team-1',
-      maxRunAgentTimes: 10,
-      body: {
-        model: modelData,
-        stream: true,
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'use multiple tools'
-          }
-        ],
-        tools: [searchTool, calculatorTool]
-      },
-      isAborted: () => false,
-      onRunTool,
-      onRunInteractiveTool: vi.fn()
-    });
-
-    expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
-    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
-      Array.from({ length: 10 }, () => 'auto')
-    );
-  });
-
-  it('resets the consecutive counter when parallel tool order changes', async () => {
-    const onRunTool = vi.fn(async () => ({
-      response: 'tool result',
-      assistantMessages: [],
-      usages: []
-    }));
-    const parallelToolCall = (names: string[], round: number) => ({
-      requestId: `req_parallel_${round}`,
+  describe('consecutive tool batches', () => {
+    const batch = (round: number, names = ['search']) => ({
+      requestId: `req_${round}`,
       finishReason: 'tool_calls' as const,
       toolCalls: names.map((name, index) => ({
         id: `call_${round}_${index}`,
         type: 'function' as const,
-        function: {
-          name,
-          arguments: '{}'
-        }
+        function: { name, arguments: '{}' }
       })),
       inputTokens: 100,
       outputTokens: 20
     });
-    const sameOrderCalls = (startRound: number) =>
-      Array.from({ length: 4 }, (_, index) =>
-        parallelToolCall(['search', 'calculator'], startRound + index)
-      );
-
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      ...sameOrderCalls(0),
-      parallelToolCall(['calculator', 'search'], 4),
-      ...sameOrderCalls(5),
-      text({ requestId: 'req_final', content: 'final answer' })
-    ]);
-
-    await runAgentLoop({
+    const repeated = (names?: string[]) => Array.from({ length: 5 }, (_, i) => batch(i, names));
+    const final = text({ content: 'final answer' });
+    const setup = () => ({
       teamId: 'team-1',
       maxRunAgentTimes: 10,
-      batchToolSize: 2,
       body: {
         model: modelData,
-        stream: true,
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'use parallel tools in order'
-          }
-        ],
+        messages: [{ role: 'user' as const, content: 'search' }],
         tools: [searchTool, calculatorTool]
       },
       isAborted: () => false,
-      onRunTool,
-      onRunInteractiveTool: vi.fn()
+      onRunTool: vi.fn(async () => ({ response: 'result', assistantMessages: [], usages: [] })),
+      onRunInteractiveTool: vi.fn(),
+      onUserMessage: vi.fn(),
+      onToolRunEnd: vi.fn(),
+      onToolRunStart: vi.fn()
     });
 
-    expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
-    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
-      Array.from({ length: 10 }, () => 'auto')
+    it.each([false, true])(
+      'keeps tools enabled with one hidden instruction, compressed=%s',
+      async (compressed) => {
+        const options = setup();
+        if (compressed) {
+          // 维护版的摘要可能替换整段历史，包括刚追加的提醒。
+          compressRequestMessagesMock.mockImplementation(async ({ messages }) =>
+            messages.at(-1)?.hideInUI
+              ? { messages: [{ role: 'user', content: 'checkpoint', hideInUI: true }] }
+              : { messages }
+          );
+        }
+        mockCreateLLMResponseQueue(createLLMResponseMock, [...repeated(), final]);
+        const result = await runAgentLoop(options);
+        expect(result.error).toBeUndefined();
+        expect(options.onRunTool).toHaveBeenCalledTimes(5);
+        expect(options.onUserMessage).toHaveBeenCalledExactlyOnceWith({
+          source: 'server',
+          content: expect.stringContaining('Do not repeat')
+        });
+        expect(createLLMResponseMock).toHaveBeenCalledTimes(6);
+        const { body } = createLLMResponseMock.mock.calls[5][0];
+        expect(body).toMatchObject({
+          tool_choice: 'auto',
+          tools: options.body.tools,
+          parallel_tool_calls: true
+        });
+        expect(
+          body.messages.filter(
+            (message: { content?: unknown }) =>
+              message.content === options.onUserMessage.mock.calls[0][0].content
+          )
+        ).toEqual([expect.objectContaining({ role: 'user', hideInUI: true })]);
+        if (compressed) expect(body.messages[0].content).toBe('checkpoint');
+        expect(result.assistantMessages.slice(-3)).toEqual([
+          { role: 'tool', tool_call_id: 'call_4_0', content: 'result' },
+          { role: 'user', hideInUI: true, content: options.onUserMessage.mock.calls[0][0].content },
+          { role: 'assistant', content: 'final answer' }
+        ]);
+      }
     );
-  });
 
-  it('resets the consecutive counter when tool argument length changes', async () => {
-    const onRunTool = vi.fn(async () => ({
-      response: 'search result',
-      assistantMessages: [],
-      usages: []
-    }));
-    const sameLengthCalls = (startRound: number) =>
-      Array.from({ length: 4 }, (_, index) =>
-        toolCall({
-          id: `call_search_${startRound + index}`,
-          name: 'search',
-          args: `{"q":"${startRound + index}"}`
-        })
-      );
-
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      ...sameLengthCalls(0),
-      toolCall({ id: 'call_search_long_args', name: 'search', args: '{"q":"longer"}' }),
-      ...sameLengthCalls(5),
-      text({ requestId: 'req_final', content: 'final answer' })
-    ]);
-
-    await runAgentLoop({
-      teamId: 'team-1',
-      maxRunAgentTimes: 10,
-      body: {
-        model: modelData,
-        stream: true,
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'search with changing argument lengths'
+    it.each([true, false])(
+      'blocks the whole repeated batch before dispatch, native=%s',
+      async (native) => {
+        const options = setup();
+        const names = ['search', 'calculator'];
+        const completionPolicy = vi.fn();
+        mockCreateLLMResponseQueue(createLLMResponseMock, [
+          ...repeated(names),
+          { ...batch(5, names), answerText: native ? 'still trying' : '' },
+          final
+        ]);
+        const result = await runAgentLoop({
+          ...options,
+          lang: 'zh-CN',
+          completionPolicy,
+          batchToolSize: 2,
+          body: {
+            ...options.body,
+            model: { ...modelData, config: { ...modelData.config, toolChoice: native } }
           }
-        ],
-        tools: [searchTool]
-      },
-      isAborted: () => false,
-      onRunTool,
-      onRunInteractiveTool: vi.fn()
+        });
+        expect(options.onRunTool).toHaveBeenCalledTimes(10);
+        expect(options.onToolRunStart).toHaveBeenCalledTimes(10);
+        expect(options.onToolRunEnd).toHaveBeenCalledTimes(12);
+        expect(completionPolicy).not.toHaveBeenCalled();
+        expect(result.error).toEqual(
+          expect.objectContaining({ message: expect.stringContaining('已停止重复调用') })
+        );
+        expect(result.requestIds).toHaveLength(6);
+        expect(result).toMatchObject({
+          inputTokens: 600,
+          outputTokens: 120,
+          llmTotalPoints: 6,
+          finish_reason: 'tool_calls'
+        });
+        const skipped = names.map((_, i) => ({
+          role: 'tool',
+          tool_call_id: `call_5_${i}`,
+          content: result.error.message
+        }));
+        expect(result.assistantMessages.slice(-2)).toEqual(skipped);
+        expect(result.completeMessages.slice(-2)).toEqual(skipped);
+        for (const [event] of options.onToolRunEnd.mock.calls.slice(-2)) {
+          expect(event).toMatchObject({ response: result.error.message, seconds: 0, usages: [] });
+        }
+      }
+    );
+
+    it('preserves dynamic visibility and moderation when skipping repeated calls', async () => {
+      const options = setup();
+      const calls = Array.from({ length: 6 }, (_, i) => {
+        const item = batch(i, ['search', 'calculator']);
+        return { ...item, blockedToolCalls: { [item.toolCalls[1].id]: 'moderation' as const } };
+      });
+      mockCreateLLMResponseQueue(createLLMResponseMock, calls);
+      const result = await runAgentLoop({
+        ...options,
+        onRunTool: async () => ({
+          response: 'internal',
+          hideInUI: true,
+          assistantMessages: [],
+          usages: []
+        })
+      });
+      const ends = options.onToolRunEnd.mock.calls.map(([event]) => event);
+      expect(ends.at(-2)).toMatchObject({
+        hideInUI: true,
+        response: result.error.message
+      });
+      expect(ends.at(-1).response).toBe(ends[1].response);
+      expect(ends.at(-1).response).not.toBe(result.error.message);
     });
 
-    expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
-    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
-      Array.from({ length: 10 }, () => 'auto')
+    it.each(['new arguments', 'reordered batch', 'corrected empty arguments'])(
+      'allows %s after the warning',
+      async (change) => {
+        const options = setup();
+        const names = ['search', 'calculator'];
+        const first = repeated(names).map((item) => ({
+          ...item,
+          ...(change === 'corrected empty arguments' && {
+            blockedToolCalls: { [item.toolCalls[0].id]: 'invalid_args' as const }
+          })
+        }));
+        const next = batch(5, change === 'reordered batch' ? [...names].reverse() : names);
+        if (change === 'new arguments') next.toolCalls[0].function.arguments = '{"q":"new"}';
+        mockCreateLLMResponseQueue(createLLMResponseMock, [...first, next, final]);
+        const result = await runAgentLoop(options);
+        expect(result.error).toBeUndefined();
+        expect(options.onUserMessage).toHaveBeenCalledTimes(1);
+        expect(options.onRunTool).toHaveBeenCalledTimes(
+          change === 'corrected empty arguments' ? 7 : 12
+        );
+        expect(result.assistantMessages.at(-1)).toEqual({
+          role: 'assistant',
+          content: 'final answer'
+        });
+      }
+    );
+
+    it.each(['step', 'round', 'pause', 'stop', 'cancel'])(
+      'does not prompt after a fifth-round %s exit',
+      async (exit) => {
+        const options = setup();
+        mockCreateLLMResponseQueue(createLLMResponseMock, repeated());
+        let steps = 0;
+        let cancelled = false;
+        await runAgentLoop({
+          ...options,
+          maxRunAgentTimes: exit === 'round' ? 5 : 10,
+          consumeStep: () => exit !== 'step' || ++steps <= 5,
+          isAborted: () => cancelled,
+          onRunTool: async ({ call }) => {
+            const last = call.id === 'call_4_0';
+            cancelled = last && exit === 'cancel';
+            return {
+              response: 'result',
+              assistantMessages: [],
+              usages: [],
+              stop: last && exit === 'stop',
+              ...(last && exit === 'pause' && { interactive: { pending: true } })
+            };
+          }
+        });
+        expect(createLLMResponseMock).toHaveBeenCalledTimes(5);
+        expect(options.onToolRunEnd).toHaveBeenCalledTimes(5);
+        expect(options.onUserMessage).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['tool', 'order', 'answer', 'pagination'])(
+      'breaks the streak on a change in %s',
+      async (change) => {
+        const options = setup();
+        const calls = Array.from({ length: 9 }, (_, i) => {
+          const names = change === 'order' ? ['search', 'calculator'] : ['search'];
+          if (i === 4 && change === 'order') names.reverse();
+          if (i === 4 && change === 'tool') names[0] = 'calculator';
+          if (change === 'pagination')
+            return toolCall({
+              id: 'page_' + i,
+              name: 'read_tool_output',
+              args: { spillId: 'sp_123456', startLine: 10 + i, lineCount: 50 }
+            });
+          return {
+            ...batch(i, names),
+            answerText: i === 4 && change === 'answer' ? 'progress' : ''
+          };
+        });
+        mockCreateLLMResponseQueue(createLLMResponseMock, [...calls, final]);
+        const result = await runAgentLoop(options);
+        expect(result.error).toBeUndefined();
+        expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
+        expect(options.onUserMessage).not.toHaveBeenCalled();
+      }
     );
   });
 
