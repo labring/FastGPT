@@ -1002,12 +1002,9 @@ describe('loginByPassword API', () => {
     it('should still allow an unbound hyphenated user to login when the policy is enabled', async () => {
       enableSsoPasswordPolicy();
 
-      const unboundHyphenUser = await injectRepo(UserRepoToken).create({
-        data: {
-          username: 'tenant-user',
-          password: 'testpassword',
-          status: UserStatusEnum.active
-        }
+      await injectRepo(UserRepoToken).updateProfileById({
+        id: testUser._id,
+        data: { username: 'tenant-user' }
       });
       await saveLoginCode('tenant-user');
 
@@ -1025,10 +1022,6 @@ describe('loginByPassword API', () => {
 
       expect(res.code).toBe(200);
       expect(res.data.token).toBeDefined();
-
-      await connectionMongo.connection
-        .collection('users')
-        .deleteOne({ _id: new Types.ObjectId(unboundHyphenUser._id) });
     });
 
     it('should still allow a non-SSO user to login when the policy is enabled', async () => {
