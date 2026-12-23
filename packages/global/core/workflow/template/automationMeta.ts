@@ -3,6 +3,7 @@ import type { NodeTemplateAutomationMeta } from './type';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '../constants';
 import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../node/constant';
 import { VariableConditionEnum } from './system/ifElse/constant';
+import { AiChatQuoteSettingsSchema } from './system/aiChat/type';
 import { StoredSelectedDatasetSchema } from '../type/io';
 import z from 'zod';
 
@@ -81,6 +82,9 @@ const automationMetaMap: Record<string, NodeTemplateAutomationMeta> = {
   },
   'builtin:ai-chat': {
     inputs: {
+      [NodeInputKeyEnum.aiChatQuoteSettings]: {
+        valueSchema: z.toJSONSchema(AiChatQuoteSettingsSchema, { io: 'input' })
+      },
       [NodeInputKeyEnum.aiModelId]: {
         ...remoteModelInput,
         agentHint: i18nT('workflow:cli.input.ai_model')

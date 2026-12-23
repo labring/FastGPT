@@ -1,7 +1,8 @@
 import { MEDIA_CITE_IDS_ATTR } from '../../dataset/mediaCitation';
 
 export const getDatasetMediaEmbedPrompt = (
-  mediaCites?: Array<{ id: string; mediaType: 'audio' | 'video'; sourceName?: string }>
+  mediaCites?: Array<{ id: string; mediaType: 'audio' | 'video'; sourceName?: string }>,
+  showCite = true
 ) => {
   const availableListSection =
     mediaCites && mediaCites.length > 0
@@ -20,8 +21,7 @@ export const getDatasetMediaEmbedPrompt = (
 - 若当前段落涉及**同一音视频的多个相关片段**，请将它们的 id 用英文逗号合并写在同一个标签的 \`${MEDIA_CITE_IDS_ATTR}\` 属性中，前端会自动融合为一个播放器并在下方生成片段切换条，例如：
   \`<video ${MEDIA_CITE_IDS_ATTR}="67e517e74767063e882d6861,67e517e74767063e882d6862"></video>\`
 - 按需嵌入：仅在画面演示、关键原声或具体操作步骤对用户有直接价值时插入；纯过渡总结或文字已充分说明的段落不要插入，避免刷屏。
-- 严格约束：\`${MEDIA_CITE_IDS_ATTR}\` 内**只能**填写真实存在的音视频引文 id，禁止伪造 id、禁止填入普通文本文档 id，不要输出文件 URL、src 属性、标题或时间轴说明（来源、时间与标题由系统自动解析），也不要使用 Markdown 代码块包裹该标签。
-- 正文段落末尾仍正常使用 \`[id](CITE)\` 标注引用来源。${availableListSection}`;
+- 严格约束：\`${MEDIA_CITE_IDS_ATTR}\` 内**只能**填写真实存在的音视频引文 id，禁止伪造 id、禁止填入普通文本文档 id，不要输出文件 URL、src 属性、标题或时间轴说明（来源、时间与标题由系统自动解析），也不要使用 Markdown 代码块包裹该标签。${showCite ? '\n- 正文段落末尾仍正常使用 `[id](CITE)` 标注引用来源。' : ''}${availableListSection}`;
 };
 
 export const getDatasetSearchToolResponsePrompt = () => {

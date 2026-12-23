@@ -119,7 +119,7 @@ JSON 和 multipart 输入统一经过 Zod 业务 schema。API 使用 `parseApiIn
 | 层 | 载体 | 作用 | 读取方 |
 | --- | --- | --- | --- |
 | 运行开关 | `serviceEnv.DATASET_SYNONYM_ENABLED`（默认 false） | 决定索引、检索、重排、Prompt 代入是否走同义词链路 | 服务端，直接读取 `serviceEnv.DATASET_SYNONYM_ENABLED` |
-| 能力投影 | `feConfigs.datasetSynonymEnabled` | 决定编辑器是否提供带 `{{synonymMappings}}` 的引用模板 | 前端 |
+| 能力投影 | `feConfigs.datasetSynonymEnabled` | 决定旧节点内容模板编辑器是否提供 `{{synonymMappings}}` 变量 | 前端 |
 
 服务端逻辑**不得**读取 `feConfigs.datasetSynonymEnabled`，否则会出现 env 与配置不一致的双开关。
 
@@ -146,12 +146,12 @@ JSON 和 multipart 输入统一经过 Zod 业务 schema。API 使用 `parseApiIn
 - `content` 模板（`<Quote>` 形态）：注入 `{{synonymMappings}}` 占位符；
 - 自然语言模板：追加静态“词汇映射说明 / Vocabulary Mapping”，约束模型只在本条引用内做术语对齐，不得为映射生成引用标记。
 
-引擎内没有调用方是设计结果：消费方是宿主 UI。FastGPT app 直接 import 引擎源码；agent-builder 的 UI 使用本地副本，并由测试读取本文件逐字比对，防止两份逻辑漂移。
+FastGPT 的 [AI 对话引用设置](../workflow/ai-chat-quote-settings.md) 已移除模板选择，旧节点仍可手动编辑已保存的映射变量。独立部署的 agent-builder 使用本地副本，并由测试读取引擎文件逐字比对。
 
 ### 8.5 独立部署启用步骤
 
 1. 设置 `DATASET_SYNONYM_ENABLED=true`，开启全部服务端行为；`projects/app/src/service/common/system/index.ts` 的 `initSystemConfig()` 会自动派生 `feConfigs.datasetSynonymEnabled: serviceEnv.DATASET_SYNONYM_ENABLED`。
-2. 前端在引用模板设置与新节点默认模板处用 `withSynonymQuoteTemplates` 装饰模板，`enabled` 取 `feConfigs.datasetSynonymEnabled === true`。
+2. 仍提供模板选择的独立宿主可用 `withSynonymQuoteTemplates` 装饰模板，`enabled` 取 `feConfigs.datasetSynonymEnabled === true`。
 3. 校验默认关闭时沿用原有链路；开启后 `getInitData` 返回 true、检索结果带映射、编辑器提供占位符。开启后再关闭的差异不纳入本期验收。
 
 ### 8.6 与重排的关系

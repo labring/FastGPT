@@ -1,5 +1,13 @@
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
-import { mergeAiSettingsFromModal } from '@fastgpt/global/core/app/formEdit/utils';
+import {
+  AiChatQuoteRole,
+  AiChatQuotePrompt,
+  AiChatQuoteTemplate
+} from '@fastgpt/global/core/workflow/template/system/aiChat';
+import {
+  mergeAiSettingsFromModal,
+  serializeAppFormForExport
+} from '@fastgpt/global/core/app/formEdit/utils';
 import { PublishAppBodySchema } from '@fastgpt/global/openapi/core/app/version/api';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -261,23 +269,38 @@ describe('form2AppWorkflow model reference', () => {
       (node) => node.flowNodeType === FlowNodeTypeEnum.chatNode
     );
     expect(
-      newChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteRole)?.value
-    ).toBe('user');
+      newChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteRole)
+    ).toBeUndefined();
+    expect(
+      newChatNode?.inputs.some(
+        (input) => input.key === 'quoteTemplate' || input.key === 'quotePrompt'
+      )
+    ).toBe(false);
+    expect(newChatNode?.inputs.find((input) => input.key === 'aiChatQuoteSettings')?.value).toEqual(
+      { replyLanguage: '与问题相同的语言', showCite: true }
+    );
 
     // 模拟存量 v4.17.5 简易应用保存了 aiChatQuoteRole: 'system'，编辑温度后重新发布。
     const legacyNodes = newWorkflow.nodes.map((node) =>
       node.flowNodeType === FlowNodeTypeEnum.chatNode
         ? {
             ...node,
-            inputs: node.inputs.map((input) =>
-              input.key === NodeInputKeyEnum.aiChatQuoteRole ? { ...input, value: 'system' } : input
-            )
+            inputs: [
+              ...node.inputs.filter((input) => input.key !== 'aiChatQuoteSettings'),
+              { ...AiChatQuoteRole, value: 'system' },
+              { ...AiChatQuoteTemplate, value: '{{q}}' },
+              { ...AiChatQuotePrompt, value: '资料：{{quote}}' }
+            ]
           }
         : node
     );
     const restoredForm = appWorkflow2Form({ nodes: legacyNodes, chatConfig: {} });
     expect(restoredForm.aiSettings.aiChatQuoteRole).toBe('system');
 
+    expect(
+      restoredForm.aiSettings.rawQuoteInputs?.some((input) => input.key === AiChatQuoteRole.key)
+    ).toBe(false);
+    expect(serializeAppFormForExport(restoredForm).aiSettings).not.toHaveProperty('rawQuoteInputs');
     restoredForm.aiSettings.temperature = 0.7;
     const republishedWorkflow = form2AppWorkflow(restoredForm, (key: string) => key);
     const republishedChatNode = republishedWorkflow.nodes.find(
@@ -287,6 +310,15 @@ describe('form2AppWorkflow model reference', () => {
       republishedChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteRole)
         ?.value
     ).toBe('system');
+    expect(republishedChatNode?.inputs.find((input) => input.key === 'quotePrompt')?.value).toBe(
+      '资料：{{quote}}'
+    );
+    expect(republishedChatNode?.inputs.find((input) => input.key === 'quoteTemplate')?.value).toBe(
+      '{{q}}'
+    );
+    expect(republishedChatNode?.inputs.some((input) => input.key === 'aiChatQuoteSettings')).toBe(
+      false
+    );
     expect(
       republishedChatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatTemperature)
         ?.value
@@ -304,8 +336,8 @@ describe('form2AppWorkflow model reference', () => {
         (node) => node.flowNodeType === FlowNodeTypeEnum.chatNode
       );
       expect(
-        chatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteRole)?.value
-      ).toBe('user');
+        chatNode?.inputs.find((input) => input.key === NodeInputKeyEnum.aiChatQuoteRole)
+      ).toBeUndefined();
     }
   );
 

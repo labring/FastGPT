@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import {
-  Prompt_QuoteTemplateList,
-  Prompt_systemQuotePromptList,
-  Prompt_userQuotePromptList
-} from '@fastgpt/global/core/ai/prompt/AIChat';
+import { legacyQuoteTemplate, legacyQuotePrompts } from '@fastgpt/global/core/ai/prompt/AIChat';
 import { withSynonymQuoteTemplates } from '@fastgpt/global/core/ai/prompt/synonymQuote';
+
+const template = (text: string) => ({ title: '', desc: '', value: { '4.9.7': text } });
+const userTemplates = [template(legacyQuotePrompts.user)];
 
 /** 模板只有一个版本时，直接取该版本文本，测试只关心拼接结果。 */
 const getValue = (list: ReturnType<typeof withSynonymQuoteTemplates>, index = 0) =>
@@ -12,15 +11,21 @@ const getValue = (list: ReturnType<typeof withSynonymQuoteTemplates>, index = 0)
 
 describe('withSynonymQuoteTemplates', () => {
   it('returns the original templates untouched when disabled', () => {
-    const result = withSynonymQuoteTemplates(Prompt_userQuotePromptList, { enabled: false });
-    expect(result[0].value).toEqual(Prompt_userQuotePromptList[0].value);
+    const result = withSynonymQuoteTemplates(userTemplates, { enabled: false });
+    expect(result[0].value).toEqual(userTemplates[0].value);
   });
 
   it('injects synonymMappings into content templates by shape', () => {
-    const result = withSynonymQuoteTemplates(Prompt_QuoteTemplateList, {
-      enabled: true,
-      content: true
-    });
+    const result = withSynonymQuoteTemplates(
+      [
+        template(legacyQuoteTemplate),
+        template('<Question>\n{{q}}\n</Question>\n<Answer>\n{{a}}\n</Answer>')
+      ],
+      {
+        enabled: true,
+        content: true
+      }
+    );
 
     // JSON 形态：占位符作为新字段插在结尾右括号之前，保持合法 JSON。
     const jsonText = getValue(result, 0);
@@ -33,7 +38,7 @@ describe('withSynonymQuoteTemplates', () => {
   });
 
   it('inserts the explanation inside </system-reminder> before {{question}} for user role templates', () => {
-    const result = withSynonymQuoteTemplates(Prompt_userQuotePromptList, {
+    const result = withSynonymQuoteTemplates(userTemplates, {
       enabled: true,
       content: false
     });
@@ -80,7 +85,7 @@ describe('withSynonymQuoteTemplates', () => {
   });
 
   it('uses the English explanation for English prompts', () => {
-    const result = withSynonymQuoteTemplates(Prompt_systemQuotePromptList, {
+    const result = withSynonymQuoteTemplates([template(legacyQuotePrompts.system)], {
       enabled: true,
       content: false,
       english: true

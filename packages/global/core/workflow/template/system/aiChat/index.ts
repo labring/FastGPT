@@ -22,26 +22,40 @@ import {
 import { i18nT } from '../../../../../common/i18n/utils';
 import { Output_Template_Error_Message } from '../../output';
 import { isEmptyModelValue } from '../../../../ai/model/reference';
-import { DEFAULT_AI_CHAT_QUOTE_ROLE } from './type';
+import { AiChatQuoteSettingsSchema, DEFAULT_AI_CHAT_QUOTE_ROLE } from './type';
 
+/** @deprecated 仅保留旧节点已有的配置。 */
 export const AiChatQuoteRole = {
   key: NodeInputKeyEnum.aiChatQuoteRole,
+  deprecated: true,
   renderTypeList: [FlowNodeInputTypeEnum.hidden],
   label: '',
   valueType: WorkflowIOValueTypeEnum.string,
   value: DEFAULT_AI_CHAT_QUOTE_ROLE // user or system
 };
+/** @deprecated 仅保留旧节点已有的配置。 */
 export const AiChatQuoteTemplate = {
   key: NodeInputKeyEnum.aiChatQuoteTemplate,
+  deprecated: true,
   renderTypeList: [FlowNodeInputTypeEnum.hidden],
   label: '',
   valueType: WorkflowIOValueTypeEnum.string
 };
+/** @deprecated 仅保留旧节点已有的配置。 */
 export const AiChatQuotePrompt = {
   key: NodeInputKeyEnum.aiChatQuotePrompt,
+  deprecated: true,
   renderTypeList: [FlowNodeInputTypeEnum.hidden],
   label: '',
   valueType: WorkflowIOValueTypeEnum.string
+};
+
+export const AiChatQuoteSettings = {
+  key: NodeInputKeyEnum.aiChatQuoteSettings,
+  renderTypeList: [FlowNodeInputTypeEnum.hidden],
+  label: '',
+  valueType: WorkflowIOValueTypeEnum.object,
+  defaultValue: AiChatQuoteSettingsSchema.parse({})
 };
 
 export const AiChatModule: FlowNodeTemplateType = {
@@ -86,6 +100,7 @@ export const AiChatModule: FlowNodeTemplateType = {
     AiChatQuoteRole,
     AiChatQuoteTemplate,
     AiChatQuotePrompt,
+    AiChatQuoteSettings,
     {
       key: NodeInputKeyEnum.aiChatVision,
       renderTypeList: [FlowNodeInputTypeEnum.hidden],

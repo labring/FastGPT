@@ -153,10 +153,12 @@ describe('normalizeSimpleImportForm', () => {
           model: 'gpt-4o',
           isResponseAnswerText: true,
           maxHistories: 6,
-          rawAiChatReasoningEffort: 123
+          rawAiChatReasoningEffort: 123,
+          rawQuoteInputs: [{ key: 'quotePrompt', value: 'forged' }]
         }
       })
     );
+    expect(forgedInternalField.aiSettings).not.toHaveProperty('rawQuoteInputs');
     expect(forgedInternalField.aiSettings.aiChatReasoningEffort).toBeUndefined();
     expect(forgedInternalField.aiSettings).not.toHaveProperty('rawAiChatReasoningEffort');
   });
